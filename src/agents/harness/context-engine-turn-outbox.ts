@@ -12,6 +12,7 @@ import type {
   ContextEngineSessionTarget,
 } from "../../context-engine/types.js";
 import type { QueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
+import { readTranscriptInputRunId } from "../../sessions/user-turn-transcript.metadata.js";
 
 export type ContextEngineTurnAttemptFacts = {
   boundary: TranscriptTurnBoundary;
@@ -190,11 +191,20 @@ async function commitPendingContextEngineTurn(params: {
     if (payload.state !== "ready") {
       return false;
     }
+    const { messages } = payload;
+    const terminal = messages.at(-1);
+    const writer = terminal && readTranscriptInputRunId(terminal);
+    const moved = terminal?.role === "assistant" && terminal.openclawDelivery?.replyToId;
     const commonParams = {
       advancementKey: row.advancement_key,
       admission: payload.boundary.admission,
       terminal: payload.boundary.terminal,
-      messages: payload.messages,
+      messages: writer
+        ? messages.filter((message, index) => {
+            const owner = readTranscriptInputRunId(message);
+            return index === 0 || (owner ? owner === writer : !moved);
+          })
+        : messages,
       sessionId: payload.boundary.admission.sessionId,
       sessionKey: payload.boundary.admission.sessionKey,
       sessionTarget: {

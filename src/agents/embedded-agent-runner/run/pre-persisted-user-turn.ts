@@ -36,11 +36,14 @@ import {
 } from "../../../config/sessions/work-start-error.js";
 import { WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE } from "../../../gateway/worker-environments/workspace-conflicts.js";
 import { readOwnNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
-import { readSessionTranscriptRunId } from "../../../sessions/transcript-events.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import {
+  getUserTurnTranscriptAdmissionOwner,
+  readPendingUserTurnTranscriptAdmission,
+} from "../../../sessions/user-turn-transcript-admission.js";
+import {
   buildRunUserTurnIdempotencyKey,
-  normalizePersistedSteerTargetRunId,
+  readTranscriptInputRunId,
 } from "../../../sessions/user-turn-transcript.metadata.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { MODEL_FALLBACK_NOTICE_KIND } from "../../../shared/model-fallback-notice.js";
@@ -73,7 +76,6 @@ export type InitialUserTurnReplayPreparation = (
   signal?: AbortSignal,
 ) => Promise<((onAdmitted: () => void) => Promise<void>) | undefined>;
 
-type CurrentTurnReplayWitness = CurrentTurnReplaySelection & { anchor: TranscriptEntryAnchor };
 type InitialPersistedUserTurn = {
   anchor: TranscriptEntryAnchor | undefined;
   reuse?: SessionManagerTranscriptCohort["reuse"];
@@ -116,9 +118,8 @@ function isInterruptedTurnEntry(
   ) {
     return true;
   }
-  const writer = readSessionTranscriptRunId(message);
-  if (writer !== runId) {
-    return Boolean(writer && message.role === "assistant" && message.openclawDelivery?.replyToId);
+  if (Reflect.get(message, "__openclaw")?.runId !== runId) {
+    return false;
   }
   if (message.role !== "assistant") {
     return message.role === "toolResult";
@@ -145,7 +146,7 @@ function selectCurrentUserTurnFromCohort(params: {
   assertView: () => void;
   allowInitial: boolean;
   initialWriter: InitialSessionTranscriptWriter | undefined;
-}): { current: CurrentTurnReplayWitness | undefined } | undefined {
+}): { current: TranscriptEntryAnchor | undefined } | undefined {
   const { sessionManager, prepared, assertView } = params;
   assertView();
   const facts = prepared.kind === "bounded" ? prepared.transcript : undefined;
@@ -175,17 +176,7 @@ function selectCurrentUserTurnFromCohort(params: {
   if (matchesUser && !anchor) {
     return undefined;
   }
-  return {
-    current:
-      matchesUser && anchor
-        ? {
-            entryId: anchor.entryId,
-            anchor,
-            version: prepared.snapshot.version,
-            assertCurrent: assertView,
-          }
-        : undefined,
-  };
+  return { current: matchesUser ? anchor : undefined };
 }
 
 export function prepareInitialPersistedUserTurnCohort(params: {
@@ -241,11 +232,11 @@ export function prepareInitialPersistedUserTurnCohort(params: {
       });
       if (selected) {
         if (selected.current) {
-          recorder.markRuntimePersisted(message, selected.current.anchor, { appended: false });
+          recorder.markRuntimePersisted(message, selected.current, { appended: false });
         }
         const target = sessionManager.getSessionTarget();
         initial = {
-          anchor: selected.current?.anchor,
+          anchor: selected.current,
           reuse:
             selected.current && target && prepared.kind === "bounded"
               ? {
@@ -319,21 +310,25 @@ export async function preparePersistedCurrentUserTurn(params: {
           signal,
         );
   };
+  const original = getUserTurnTranscriptAdmissionOwner(recorder)?.originalInputCommitted()
+    ? readPendingUserTurnTranscriptAdmission(recorder)
+    : undefined;
   const validate = async (
     target: typeof scope,
     assertSource: () => void,
     prepared: CurrentTurnReplaySelection | undefined,
     signal: AbortSignal | undefined,
-    consume: (witness: CurrentTurnReplayWitness | undefined) => void,
+    consume: (witness: TranscriptEntryAnchor | undefined) => void,
   ) => {
     signal?.throwIfAborted();
     assertCurrent();
+    const input = original ?? prepared;
     const allowInitial = !prepared && Boolean(initialWriter) && !initialWriter?.committedFence;
     let accepted = false;
     await readSessionTranscriptAnchorsAsync(
       target,
       {
-        entryIds: prepared ? [prepared.entryId] : [],
+        entryIds: input ? [input.entryId] : [],
         replayValidation: {
           expectedLifecycleRevision: scope.expectedLifecycleRevision,
           expectedWriterRunId: scope.expectedWriterRunId,
@@ -356,8 +351,7 @@ export async function preparePersistedCurrentUserTurn(params: {
         if (prepared && !facts.contextValidated) {
           throw new SessionReplayAdmissionConflictError();
         }
-        const anchor = facts.anchors[0];
-        consume(prepared && anchor ? { ...prepared, anchor } : undefined);
+        consume(facts.anchors[0]);
         accepted = true;
       },
     );
@@ -368,7 +362,7 @@ export async function preparePersistedCurrentUserTurn(params: {
   };
   const readCurrentTurn = async (
     signal: AbortSignal | undefined,
-    consume: (prepared: CurrentTurnReplayWitness | undefined) => void,
+    consume: (prepared: TranscriptEntryAnchor | undefined) => void,
     initial?: TranscriptEntryAnchor,
     replayStart?: SessionTranscriptWatermark | null,
     reuse?: InitialPersistedUserTurn["reuse"],
@@ -381,14 +375,14 @@ export async function preparePersistedCurrentUserTurn(params: {
           entry?.type === "message" &&
           entry.message.role === "user" &&
           isDeepStrictEqual(entry.message, message);
-        let witness: CurrentTurnReplayWitness | undefined;
-        const accept = (current: CurrentTurnReplayWitness | undefined) => {
+        let witness: TranscriptEntryAnchor | undefined;
+        const accept = (current: TranscriptEntryAnchor | undefined) => {
           if (
             selection &&
             (!current ||
-              current.anchor.entryId !== selection.entryId ||
-              current.anchor.generation !== selection.generation ||
-              (initial && !sameTranscriptEntryAnchor(initial, current.anchor)))
+              current.entryId !== selection.entryId ||
+              current.generation !== selection.generation ||
+              (initial && !sameTranscriptEntryAnchor(initial, current)))
           ) {
             throw new SessionReplayAdmissionConflictError();
           }
@@ -396,6 +390,10 @@ export async function preparePersistedCurrentUserTurn(params: {
           consumed = true;
           consume(current);
         };
+        if (original) {
+          await validate(target, assertSource, undefined, signal, accept);
+          return witness;
+        }
         if (refresh || getOwnedSessionTranscriptReader(target)) {
           const allowInitial = Boolean(initialWriter) && !initialWriter?.committedFence;
           const hint =
@@ -469,15 +467,15 @@ export async function preparePersistedCurrentUserTurn(params: {
       return await read(true);
     }
   };
-  const initial = params.initial
-    ? params.initial.anchor
-    : (
-        await readCurrentTurn(params.signal, (prepared) => {
+  const initial =
+    original ??
+    (params.initial
+      ? params.initial.anchor
+      : await readCurrentTurn(params.signal, (prepared) => {
           if (prepared) {
-            recorder.markRuntimePersisted(message, prepared.anchor, { appended: false });
+            recorder.markRuntimePersisted(message, prepared, { appended: false });
           }
-        })
-      )?.anchor;
+        }));
   if (!initial) {
     const currentId = sessionManager.resolveCurrentTurnEntryId((entry) =>
       isInterruptedTurnEntry(entry, runId),
@@ -529,7 +527,9 @@ export async function preparePersistedCurrentUserTurn(params: {
     replaySignal?.throwIfAborted();
     assertCurrent();
     const replayStart =
-      !params.fallbackReason && sessionManager.resolveCurrentTurnEntryId() === initial.entryId
+      !original &&
+      !params.fallbackReason &&
+      sessionManager.resolveCurrentTurnEntryId() === initial.entryId
         ? sessionManager[sessionManagerReadTranscriptStart]()
         : undefined;
     return async (onAdmitted) => {
@@ -578,16 +578,14 @@ export function reconcilePrePersistedCurrentUserTurn(params: {
     return false;
   }
   const messages = params.activeSession.agent.state.messages;
-  const tail = messages.at(-1);
-  const activeTailMatches =
-    tail?.role === "user" && "idempotencyKey" in tail && tail.idempotencyKey === idempotencyKey;
-  if (activeTailMatches) {
-    params.activeSession.agent.state.messages = messages.slice(0, -1);
+  const current = messages.findLastIndex(
+    (message) => readUserIdempotencyKey(message) === idempotencyKey,
+  );
+  if (current >= 0) {
+    params.activeSession.agent.state.messages = messages.toSpliced(current, 1);
   }
   return (
-    activeTailMatches ||
-    durableTurnMatches ||
-    params.currentUserTurnMessage?.excludeFromContext === true
+    current >= 0 || durableTurnMatches || params.currentUserTurnMessage?.excludeFromContext === true
   );
 }
 
@@ -607,14 +605,6 @@ function readUserIdempotencyKey(message: AgentMessage): string | undefined {
     typeof message.idempotencyKey === "string"
     ? message.idempotencyKey
     : undefined;
-}
-
-function inputRunId(message: AgentMessage) {
-  return message.role === "user"
-    ? normalizePersistedSteerTargetRunId(
-        asOptionalRecord(Reflect.get(message, "__openclaw"))?.steerTargetRunId,
-      )
-    : readSessionTranscriptRunId(message);
 }
 
 export async function prepareForeignPendingUserTurns(
@@ -663,7 +653,7 @@ export async function prepareForeignPendingUserTurns(
       if (question >= 0) {
         activeSession.agent.state.messages = messages.filter(
           (message, index) =>
-            index <= question || continuingRuns.includes(inputRunId(message) ?? ""),
+            index <= question || continuingRuns.includes(readTranscriptInputRunId(message) ?? ""),
         );
       }
     }
@@ -690,7 +680,7 @@ export async function prepareForeignPendingUserTurns(
     const omitInput = (messages: AgentMessage[]) =>
       messages.filter((message) => {
         if (backgroundRunIds.length) {
-          const runId = inputRunId(message);
+          const runId = readTranscriptInputRunId(message);
           if (runId && backgroundRunIds.includes(runId)) {
             return false;
           }

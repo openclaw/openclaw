@@ -62,7 +62,7 @@ import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
 import { CHAT_HISTORY_RETRY_WINDOW_MS } from "./chat-history-retry.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { chatBackgroundRuns, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import {
   activeHistory,
@@ -2164,6 +2164,45 @@ describe("handleSendChat", () => {
       stopPeer();
       stopEditing();
     }
+  });
+
+  it.each(["/reset", "/clear"])("resumes %s after the last background reply", async (command) => {
+    const item = createQueuedLocalCommand("waiting-command", command);
+    const { sessionKey } = item;
+    const sessionId = "selected-session";
+    const runId = "order-check";
+    const confirmConversationReset = vi.fn(async () => false);
+    const settled = createDeferred<ChatHistoryResult>();
+    const history = vi
+      .fn()
+      .mockReturnValueOnce({
+        sessionId,
+        sessionInfo: row(sessionKey, { sessionId, hasActiveRun: true, activeRunIds: [runId] }),
+        backgroundRuns: [{ runId, label: "Check orders" }],
+        messages: [],
+      })
+      .mockReturnValue(settled.promise);
+    const host = makeChatHost({
+      sessionKey,
+      currentSessionId: sessionId,
+      requestHandlers: { "chat.history": history },
+      chatQueue: [item],
+      confirmConversationReset,
+    });
+    await loadChatHistory(host);
+    expect(chatBackgroundRuns(host)).toHaveLength(1);
+    admitHostQueueItems(host);
+    await resumeStoredChatOutboxes(host);
+    const event = gatewayEventFrame("chat", { sessionKey, runId, state: "final" });
+    handlePageGatewayEvent(asChatPageHost(host), event);
+    const peer = makeChatHost({ client: host.client, sessionKey: "agent:main:other" });
+    await resumeStoredChatOutboxes(peer, event);
+    await waitForFast(() => expect(history).toHaveBeenCalledTimes(2));
+    expect(confirmConversationReset).not.toHaveBeenCalled();
+    settled.resolve({ ...idleChatHistory(sessionKey), sessionId });
+    await waitForFast(() => expect(chatBackgroundRuns(host)).toBeUndefined());
+    await waitForFast(() => expect(confirmConversationReset).toHaveBeenCalledOnce());
+    expect(listStoredChatOutboxes(host)).toEqual([]);
   });
 
   it("returns a confirmed clear to waiting-idle when a run starts during the dialog", async () => {

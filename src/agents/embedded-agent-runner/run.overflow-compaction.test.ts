@@ -86,7 +86,7 @@ function makeRecoveryInput(
     runParams,
     state: createEmbeddedRunContextRecoveryState(),
     assertRecoveryActive: vi.fn(),
-    prepareRecoveryOwner: async () => ({
+    prepareRecoveryOwner: () => ({
       session: {
         id: runParams.sessionId,
         file: runParams.sessionFile ?? runParams.sessionKey ?? runParams.sessionId,

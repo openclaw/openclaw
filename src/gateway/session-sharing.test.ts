@@ -75,7 +75,9 @@ describe("session sharing policy", () => {
   it("allows an invited sender with write access to move a request", async () => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
       const cfg = rolePolicyConfig();
-      cfg.gateway!.roles!.definitions!.invited.sessions = {
+      const invited = cfg.gateway?.roles?.definitions?.invited;
+      assert(invited);
+      invited.sessions = {
         others: "invited",
         maxInvitedAccess: "send",
       };

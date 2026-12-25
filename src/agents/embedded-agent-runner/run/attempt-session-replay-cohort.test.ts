@@ -20,8 +20,9 @@ import {
 } from "../../../config/sessions/work-start-error.js";
 import { LegacyContextEngine } from "../../../context-engine/legacy.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
-import type { Context } from "../../../llm/types.js";
+import type { Context, ToolResultMessage } from "../../../llm/types.js";
 import { recordGatewaySessionRunFailure } from "../../../sessions/session-run-error.js";
+import { attachSessionTranscriptRunId } from "../../../sessions/transcript-events.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../../state/openclaw-agent-db-readonly.js";
 import {
@@ -219,6 +220,79 @@ describe("transcript replay cohorts", () => {
           toolProgress: shape === "tool-result-heavy",
           oversizedMetadata: shape === "tool-result-heavy",
         },
+      );
+    },
+  );
+
+  it.each(["before preparation", "before submission"])(
+    "submits the new question once when a moved command writes output %s",
+    async (timing) => {
+      await withInterruptedTurn(
+        false,
+        async (fixture) => {
+          const finish = async () => {
+            const writer = await SessionManager.openAsync(fixture.target);
+            await writer.appendMessageAsync({
+              role: "custom",
+              customType: "openclaw:shell-approval-outcome",
+              content: "The shell command exited with code 0.",
+              display: false,
+              details: { toolCallId: "order-check", kind: "exited", exitCode: 0 },
+              timestamp: 2,
+            });
+            await writer.appendMessageAsync(
+              attachSessionTranscriptRunId<ToolResultMessage>(
+                {
+                  role: "toolResult",
+                  toolName: "exec",
+                  toolCallId: "order-check",
+                  content: [{ type: "text", text: "37 orders" }],
+                  isError: false,
+                  timestamp: 3,
+                },
+                "earlier",
+              ),
+            );
+            if (timing !== "before preparation") {
+              return;
+            }
+            await writer.appendMessageAsync(
+              makeAssistantMessageFixture({
+                stopReason: "stop",
+                errorMessage: undefined,
+                openclawDelivery: { replyToId: "earlier-question" },
+                content: [{ type: "text", text: "37 orders checked." }],
+              }),
+            );
+          };
+          if (timing === "before preparation") {
+            await finish();
+          }
+          const requests: Context["messages"][] = [];
+          streamMocks.streamSimple.mockImplementation((_model, context) => {
+            requests.push(structuredClone(context.messages));
+            const answer = holdAssistantResponse("The new answer.");
+            answer.release();
+            return answer.response;
+          });
+          await withReplaySession(
+            fixture,
+            async (session, submit) => {
+              await submit();
+              expect(requests).toHaveLength(1);
+              expect(
+                requests[0]?.filter(
+                  (message) =>
+                    message.role === "user" &&
+                    JSON.stringify(message.content).includes(fixture.attempt.prompt),
+                ),
+              ).toHaveLength(1);
+              expect(session.getLastAssistantText()).toBe("The new answer.");
+            },
+            { afterReplayPreparation: timing === "before submission" ? finish : undefined },
+          );
+        },
+        { interruptedTurn: false, selectedOwner: true, liveInput: true },
       );
     },
   );

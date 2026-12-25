@@ -2,6 +2,8 @@ import {
   resolveSessionTranscriptDatabasePath,
   type TranscriptTurnBoundary,
 } from "../../config/sessions/session-accessor.js";
+import { retainCompletedTurnTranscriptAnchor } from "../../config/sessions/session-transcript-authority.js";
+import { sameExactTranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { supportsContextEngineDurableTurnAdvancement } from "../../context-engine/host-compat.js";
 import type { ContextEngine, ContextEngineSessionTarget } from "../../context-engine/types.js";
@@ -57,6 +59,16 @@ export async function drainPendingContextEngineTurnsBeforeRun(params: {
       path: databasePath,
       sessionKey: target.sessionKey,
       sessionId: target.sessionId,
+      retainAdmission(source, identity) {
+        if (params.lease.disposed || params.lease.retainedAdmission?.source === source) {
+          return;
+        }
+        params.lease.retainedAdmission?.prefix.release();
+        params.lease.retainedAdmission = {
+          source,
+          prefix: retainCompletedTurnTranscriptAnchor(source, identity),
+        };
+      },
     });
     const owner = {
       engineId: params.lease.effectiveEngineId,
@@ -197,8 +209,16 @@ export async function finalizeAcceptedContextEngineTurn(params: {
       sessionKey: admission.sessionKey,
       sessionId: admission.sessionId,
     });
+    const retained = params.lease.retainedAdmission;
+    const boundary =
+      retained && sameExactTranscriptEntryAnchor(retained.source, admission)
+        ? {
+            ...params.facts.boundary,
+            admission: { ...admission, generation: retained.prefix.through.generation },
+          }
+        : params.facts.boundary;
     const accepted = {
-      boundary: params.facts.boundary,
+      boundary,
       engineId: params.lease.effectiveEngineId,
       ownerPluginId: params.lease.effectiveEnginePluginId,
       runtimeContext: params.facts.runtimeContext,

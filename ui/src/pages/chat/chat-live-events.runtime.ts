@@ -34,7 +34,7 @@ import {
 import { clearPendingQueueItemsForRun } from "./chat-queue.ts";
 import { readRetainedReconnectReply, retainSilentReconnectReply } from "./chat-reconnect-reply.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
-import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import {
   retireDeliveredQueuedUserTurn,
   reportChatQueueStorageFailure,
@@ -62,8 +62,8 @@ function refreshChatEventHistory(
   state: ChatPageHost,
   presented: boolean,
   supersedeInFlight?: true,
-): void {
-  void loadChatHistory(state, {
+) {
+  return loadChatHistory(state, {
     deferBranches: !presented,
     reconcileBeforeSend: true,
     ...(supersedeInFlight ? { supersedeInFlight } : {}),
@@ -87,7 +87,7 @@ function replayPendingSessionMessageReload(
     return false;
   }
   state.pendingSessionMessageReloadSessionKey = null;
-  refreshChatEventHistory(state, presentation());
+  void refreshChatEventHistory(state, presentation());
   return true;
 }
 
@@ -239,7 +239,18 @@ function applyPageGatewayEvent(
               retireSessionWorkspaceCheckout(state);
             }
             if (chatBackgroundRuns(state)?.some((run) => run.runId === terminalPayload.runId)) {
-              refreshChatEventHistory(state, isPresented(), true);
+              const sessionId = state.currentSessionId;
+              void refreshChatEventHistory(state, isPresented(), true).then((history) => {
+                if (
+                  resumeOutbox &&
+                  history &&
+                  state.currentSessionId === sessionId &&
+                  state.connectionEpoch === connectionEpoch &&
+                  ownerIsCurrent()
+                ) {
+                  void flushChatQueueForEvent(state);
+                }
+              });
               return;
             }
           }
@@ -299,7 +310,7 @@ function applyPageGatewayEvent(
             claimTerminalRecovery(state, recoveryRunId)
           ) {
             state.pendingSessionMessageReloadSessionKey = null;
-            refreshChatEventHistory(state, isPresented(), true);
+            void refreshChatEventHistory(state, isPresented(), true);
           } else {
             replayPendingSessionMessageReload(state, payload, isPresented);
           }

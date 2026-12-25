@@ -1,13 +1,15 @@
+import { addAbortListener } from "node:events";
 import { parseCompactionDetails } from "../../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
 } from "../../../config/sessions/session-actor-storage-binding.js";
-import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntrySourceAssertion } from "../../../config/sessions/session-entry-source-authority.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
 import { withSessionTranscriptHydrationCaller } from "../../../config/sessions/session-transcript-hydration-caller.js";
+import { acquireTranscriptLease } from "../../../config/sessions/transcript-lease.js";
 import { sameSessionTranscriptStorePath } from "../../../config/sessions/transcript-store-identity.js";
+import { matchesTranscriptWriter } from "../../../config/sessions/transcript-write-context-store.js";
 import {
   withOwnedSessionTranscriptWrites,
   SessionTranscriptWriterClaimReboundError,
@@ -19,6 +21,7 @@ import {
   type ContextEngineSessionTarget,
 } from "../../../context-engine/types.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
+import { chatRef } from "../../../sessions/chat-ref.js";
 import {
   getBackgroundSessionOperation,
   getBackgroundSessionOwner,
@@ -107,7 +110,7 @@ export async function compactEmbeddedRunForRecovery(
   input: EmbeddedRunCompactionRecoveryInput,
   recovery: RecoveryCompactionRequest,
 ) {
-  const owner = await input.prepareRecoveryOwner();
+  const owner = input.prepareRecoveryOwner();
   const emitProgress = (
     phase: "start" | "end",
     end?: { completed: boolean; qualityDegraded?: true; summaryRefused?: true },
@@ -164,7 +167,7 @@ export async function compactEmbeddedRunForRecovery(
 async function executeRecoveryCompaction(
   input: EmbeddedRunCompactionRecoveryInput,
   recovery: RecoveryCompactionRequest,
-  owner: Awaited<ReturnType<EmbeddedRunCompactionRecoveryInput["prepareRecoveryOwner"]>>,
+  owner: ReturnType<EmbeddedRunCompactionRecoveryInput["prepareRecoveryOwner"]>,
 ) {
   const { runParams } = input;
   const activeSession = owner.session;
@@ -349,7 +352,7 @@ async function executeRecoveryCompaction(
   }
   owner.assertActive();
   const retainTranscript =
-    (owner.sessionManager || owner.shared) &&
+    (owner.sessionManager || moved) &&
     sameTarget &&
     (target?.threadId === undefined || target.threadId === activeSession.target.threadId);
   const previousSessionId =
@@ -427,7 +430,12 @@ export function createEmbeddedRunCompactionRuntime(input: {
     const moved = movedRequest();
     if (moved) {
       assertSessionControllerOperation(moved.operation);
-      if (moved.operation.sessionId !== sessionId || moved.backendRunId !== runId) {
+      if (
+        !matchesTranscriptWriter(
+          { sessionId, ...writerFence },
+          { sessionId: moved.operation.sessionId, backendRunId: moved.backendRunId },
+        )
+      ) {
         throw new SessionTranscriptWriterClaimReboundError();
       }
     }
@@ -459,45 +467,22 @@ export function createEmbeddedRunCompactionRuntime(input: {
       storePath: target.storePath,
     };
   };
-  const prepareRecoveryOwner = async () => {
+  const prepareRecoveryOwner = () => {
     assertRecoveryActive();
     const sessionId = sessionPromptState.sessionId;
     const sessionFile = sessionPromptState.sessionFile;
     const writerFence = sessionPromptState.sessionWriterFence;
-    const target = getPreparedTarget();
     const moved = movedRequest();
-    let activeWriterRunId = writerFence?.expectedWriterRunId;
-    if (moved && writerFence) {
-      const current = await readSessionEntryReadOnlyInWorker(
-        { ...target, readConsistency: "latest" },
-        assertRecoveryActive,
-      );
-      assertSessionControllerOperation(moved.operation);
-      if (
-        current?.sessionId !== sessionId ||
-        current.lifecycleRevision !== writerFence.expectedLifecycleRevision ||
-        !current.activeWriterRunId
-      ) {
-        throw new SessionTranscriptWriterClaimReboundError();
-      }
-      activeWriterRunId = current.activeWriterRunId;
-    }
-    const lifecycleRevision = writerFence?.expectedLifecycleRevision;
-    const shared = activeWriterRunId !== writerFence?.expectedWriterRunId;
-    const sessionTarget = shared
-      ? { ...target, expectedOwner: { lifecycleRevision, activeWriterRunId } }
-      : { ...target, ...writerFence };
+    const target = { ...getPreparedTarget(), ...(moved ? undefined : writerFence) };
+    const transcript = { sessionId, lifecycleRevision: writerFence?.expectedLifecycleRevision };
     const source =
-      !memoryManager && !detached
+      !memoryManager && !detached && !moved
         ? captureSessionEntrySourceAssertion({
             scope: target,
-            expected: { sessionId, lifecycleRevision, activeWriterRunId },
+            expected: { ...transcript, activeWriterRunId: writerFence?.expectedWriterRunId },
             fields: ["sessionId", "lifecycleRevision", "activeWriterRunId"],
             assertCurrent: () => assertRecoveryTarget(target, sessionId, writerFence),
             assertHostCurrent: () => {
-              if (moved) {
-                assertSessionControllerOperation(moved.operation);
-              }
               if (!writerFence || writerFence.expectedWriterRunId !== runId) {
                 throw new SessionTranscriptWriterClaimReboundError();
               }
@@ -511,6 +496,9 @@ export function createEmbeddedRunCompactionRuntime(input: {
       [assertAdmittedActive, source],
       (assertSources) => {
         assertSources();
+        if (moved) {
+          assertSessionControllerOperation(moved.operation);
+        }
         const current = sessionPromptState.sessionTarget;
         if (
           sessionPromptState.sessionId !== sessionId ||
@@ -524,13 +512,20 @@ export function createEmbeddedRunCompactionRuntime(input: {
       },
     );
     return {
-      session: { id: sessionId, file: sessionFile, target: sessionTarget },
-      ...(shared ? { shared } : {}),
+      session: { id: sessionId, file: sessionFile, target },
       ...(memoryManager ? { sessionManager: memoryManager } : {}),
       assertActive,
-      withTranscriptWrites: <T>(signal: AbortSignal | undefined, run: () => Promise<T>) => {
+      withTranscriptWrites: async <T>(signal: AbortSignal | undefined, run: () => Promise<T>) => {
+        const lease = moved ? await acquireTranscriptLease(chatRef(target), transcript) : undefined;
+        using cleanup = new DisposableStack();
+        if (lease) {
+          cleanup.defer(lease.release);
+          if (signal) {
+            cleanup.use(addAbortListener(signal, lease.release));
+          }
+        }
         const assertInvocationActive = composeSessionSourceAssertion(
-          [assertActive],
+          [assertActive, lease?.assertCurrent],
           (assertSource) => {
             signal?.throwIfAborted();
             assertSource();
@@ -545,9 +540,9 @@ export function createEmbeddedRunCompactionRuntime(input: {
             }
           },
         );
-        return withOwnedSessionTranscriptWrites(
+        return await withOwnedSessionTranscriptWrites(
           {
-            sessionTarget,
+            sessionTarget: target,
             assertCommitAllowed,
             withTranscriptWrite: async (write) => await write(),
           },
@@ -560,7 +555,7 @@ export function createEmbeddedRunCompactionRuntime(input: {
     };
   };
   const prepareRecoverySession = async () => {
-    const owner = await prepareRecoveryOwner();
+    const owner = prepareRecoveryOwner();
     const sessionManager =
       memoryManager ??
       (detached

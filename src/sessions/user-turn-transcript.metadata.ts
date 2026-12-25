@@ -8,6 +8,7 @@ import type { MsgContext } from "../auto-reply/templating.js";
 import { readExternalReplyReference } from "../chat/external-reply.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { normalizeInputProvenance } from "./input-provenance.js";
+import { readSessionTranscriptRunId } from "./transcript-events.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
 import type { UserTurnMessagePersistenceParams } from "./user-turn-transcript.types.js";
 
@@ -22,6 +23,14 @@ export function buildRunUserTurnIdempotencyKey(runId: string): string {
 export function normalizePersistedSteerTargetRunId(value: unknown): string | undefined {
   const normalized = normalizeOptionalString(value);
   return normalized && normalized.length <= STEER_TARGET_RUN_ID_MAX_CHARS ? normalized : undefined;
+}
+
+export function readTranscriptInputRunId(message: AgentMessage) {
+  return message.role === "user"
+    ? normalizePersistedSteerTargetRunId(
+        asOptionalRecord(Reflect.get(message, "__openclaw"))?.steerTargetRunId,
+      )
+    : readSessionTranscriptRunId(message);
 }
 
 export function isSteeredTurnInput(message: object): boolean {

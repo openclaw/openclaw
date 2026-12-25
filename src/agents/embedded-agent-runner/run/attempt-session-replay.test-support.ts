@@ -116,6 +116,7 @@ export async function withInterruptedTurn(
   options: {
     runId?: string;
     interruptedTurn?: boolean;
+    liveInput?: boolean;
     partialText?: string;
     toolProgress?: boolean;
     settledPrefix?: boolean;
@@ -258,12 +259,15 @@ export async function withInterruptedTurn(
         );
       });
     }
-    previous.releasePendingInput!();
-    rotateAgentEventLifecycleGeneration();
-    await closeOpenClawAgentDatabasesAsync();
-    closeOpenClawAgentDatabasesForTest();
-    const recorder = makeRecorder(true);
-    await recorder.stageApproved!({ runId, assertCurrent: () => {} });
+    let recorder = previous;
+    if (!options.liveInput) {
+      previous.releasePendingInput!();
+      rotateAgentEventLifecycleGeneration();
+      await closeOpenClawAgentDatabasesAsync();
+      closeOpenClawAgentDatabasesForTest();
+      recorder = makeRecorder(true);
+      await recorder.stageApproved!({ runId, assertCurrent: () => {} });
+    }
     if (options.admittedReceipt) {
       recorder.markRuntimePersisted(
         previous.getPersistedMessage?.(),

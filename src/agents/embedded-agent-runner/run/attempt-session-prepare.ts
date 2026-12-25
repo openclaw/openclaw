@@ -261,7 +261,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(
     : Array.from(otherBackgroundRequests(attempt.replyOperation));
   const omittedRuns = [...new Set(peers.flatMap((peer) => peer.runIds))];
   const instruction =
-    "These earlier requests were running in the background in this chat when the turn started. Refer to them when relevant. Do not repeat them. If the user asks to cancel one, direct them to Stop beside that request.";
+    "These earlier requests were running in the background in this chat when the turn started. Refer to them when relevant. Do not repeat them. If the user asks to cancel one, suggest Stop beside that request if the button is available.";
   const requests = peers.length ? JSON.stringify(peers.map((peer) => peer.text)) : undefined;
   const running =
     requests &&
