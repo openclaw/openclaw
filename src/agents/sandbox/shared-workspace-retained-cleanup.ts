@@ -2,6 +2,7 @@ import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
@@ -10,6 +11,7 @@ import { containerState } from "./container-inspect.js";
 import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import { bindPodmanSandboxEngine } from "./podman-runtime.js";
+import { pendingSandboxWorkspaceActivation } from "./registry-lifecycle.js";
 import { readSharedWorkspaceMigrations, writeSharedWorkspaceMigration } from "./registry.js";
 import { shouldPruneSandboxRegistryEntry } from "./registry.kernel.js";
 import {
@@ -137,8 +139,11 @@ export async function runRetainedSharedWorkspacePrune(
       continue;
     }
     attempted++;
-    cursor.afterRetainedWorkspaceRuntime = migration.key;
     try {
+      if (await pendingSandboxWorkspaceActivation(captureOpenClawStateWorkerContext())) {
+        return;
+      }
+      cursor.afterRetainedWorkspaceRuntime = migration.key;
       await withSandboxContainerLifecycle(migration.retainedName, undefined, async () => {
         const signal = createSharedWorkspaceProbeSignal(deadline);
         const target = migration.engineTarget;
