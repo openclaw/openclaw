@@ -1,6 +1,8 @@
 import { readSessionProjectionFinalMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionObserverDigest } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
+import { resolveAgentRunLifecycleTerminalFacts } from "../../../../packages/normalization-core/src/agent-run-terminal-outcome.js";
+import { BOUNDED_CONTEXT_NOTICE } from "../../../../src/context-engine/transcript-byte-limit.js";
 import { pruneMapToMaxSize } from "../../../../src/infra/map-size.ts";
 import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
 import { getOrCreateWeakOwnerMap } from "../../../../src/shared/weak-owner-map.js";
@@ -22,12 +24,14 @@ import {
   type ChatEventPayload,
 } from "./chat-gateway.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import {
   pullRequestLinksIn,
   refreshPullRequestsForFinalReply,
   refreshPullRequestsForStreamedLinks,
 } from "./chat-pull-request-refresh.ts";
 import { clearPendingQueueItemsForRun } from "./chat-queue.ts";
+import { readRetainedReconnectReply, retainSilentReconnectReply } from "./chat-reconnect-reply.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import {
@@ -46,6 +50,7 @@ import { getChatSessionProjection, readChatSessionProjectionScope } from "./hist
 import { captureOutboxPayloadOwner } from "./outbox-payloads.ts";
 import { isSidebarSlotVisible } from "./sidebar-layout.ts";
 import type { AgentEventPayload } from "./tool-stream-contract.ts";
+import { publishGuardianNotice } from "./tool-stream-state.ts";
 import { handleSessionOperationEvent } from "./tool-stream-status.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
@@ -59,6 +64,7 @@ function refreshChatEventHistory(
 ): void {
   void loadChatHistory(state, {
     deferBranches: !presented,
+    reconcileBeforeSend: true,
     ...(supersedeInFlight ? { supersedeInFlight } : {}),
   });
 }
@@ -156,6 +162,44 @@ export function handleChatLiveEvent(
   );
 }
 
+function separateBoundedNotice(state: ChatPageHost, payload: ChatEventPayload): ChatEventPayload {
+  const raw = asNullableRecord(payload.message);
+  const message = raw && projectAssistantDisplayContent(raw);
+  if (!payload.runId || message?.role !== "assistant" || !Array.isArray(message.content)) {
+    return payload;
+  }
+  const isBoundedNotice = (part: unknown) => {
+    const block = asNullableRecord(part);
+    return (
+      block?.openclawStatusNotice === true &&
+      block.type === "text" &&
+      block.text === BOUNDED_CONTEXT_NOTICE
+    );
+  };
+  if (!message.content.some(isBoundedNotice)) {
+    return payload;
+  }
+  const content = message.content.filter((part: unknown) => !isBoundedNotice(part));
+  const key = `system:${payload.runId}:context_bounded`;
+  if (!state.guardianNotices?.some((notice) => notice.key === key && notice.source === "webchat")) {
+    publishGuardianNotice(state, {
+      key,
+      runId: payload.runId,
+      timestamp: typeof message.timestamp === "number" ? message.timestamp : Date.now(),
+      kind: "warning",
+      source: "webchat",
+      message: BOUNDED_CONTEXT_NOTICE,
+    });
+  }
+  if (state.chatRunId === payload.runId && state.chatStream === BOUNDED_CONTEXT_NOTICE) {
+    state.chatStream = null;
+  }
+  return {
+    ...payload,
+    message: content.length ? { ...message, content, text: undefined } : undefined,
+  };
+}
+
 function applyPageGatewayEvent(
   state: ChatPageHost,
   event: GatewayEventFrame,
@@ -163,19 +207,23 @@ function applyPageGatewayEvent(
 ): void {
   if (event.event === "chat") {
     // SAFETY: Gateway chat payload; its reducer checks run/session identity and normalizes content.
-    const payload = event.payload as ChatEventPayload | undefined;
+    const incoming = event.payload as ChatEventPayload | undefined;
     const terminalPayload =
-      payload &&
-      (payload.state === "final" || payload.state === "aborted" || payload.state === "error")
-        ? payload
+      incoming &&
+      (incoming.state === "final" || incoming.state === "aborted" || incoming.state === "error")
+        ? incoming
         : undefined;
     const apply = (resumeOutbox = true) =>
       chatRunPresentation(state).batch(
         () => {
           const sessionMatches = Boolean(
-            payload &&
-            uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId),
+            incoming &&
+            uiConversationMatches(state, state.sessionKey, incoming.sessionKey, incoming.agentId),
           );
+          const payload =
+            incoming?.state === "final" && sessionMatches
+              ? separateBoundedNotice(state, incoming)
+              : incoming;
           const recoveryRunId =
             (payload?.state === "error" || payload?.state === "final") &&
             sessionMatches &&
@@ -225,8 +273,9 @@ function applyPageGatewayEvent(
               const display = message && projectAssistantDisplayContent(message);
               const accepted =
                 display === run.message && run.acceptedFinalMessageIdentities?.length;
-              shouldRecoverMissingTerminal =
-                !display || (!accepted && !readSessionProjectionFinalMessageIdentity(display));
+              shouldRecoverMissingTerminal = !display
+                ? payload === incoming || !run.acceptedFinalMessageIdentities?.length
+                : !accepted && !readSessionProjectionFinalMessageIdentity(display);
             }
           }
           if (
@@ -259,9 +308,15 @@ function applyPageGatewayEvent(
               payload?.state === "delta" ? "animation-frame" : "immediate",
               payload?.state !== "delta",
             );
+            if (
+              terminalPayload &&
+              readRetainedReconnectReply(state)?.silentTerminalEpoch === state.connectionEpoch
+            ) {
+              state.transcriptLoadingChanged?.();
+            }
           }
         },
-        payload?.state === "delta" ? "animation-frame" : "immediate",
+        incoming?.state === "delta" ? "animation-frame" : "immediate",
       );
     if (readInjectedChatMessageId(terminalPayload)) {
       apply(false);
@@ -354,8 +409,51 @@ function applyPageGatewayEvent(
     const knownToolActivity =
       (payload?.stream === "tool" || payload?.stream === "item") &&
       state.knownAgentRunIds?.has(payload.runId);
-    if (handleAgentEvent(state, payload) && !knownToolActivity) {
+    let acceptedSilent = false;
+    const silentCandidate =
+      event.event === "agent" &&
+      payload?.stream === "lifecycle" &&
+      payload.data.phase === "end" &&
+      asNullableRecord(payload.data.terminalReply)?.disposition === "silent";
+    const handled = handleAgentEvent(
+      state,
+      payload,
+      "live",
+      silentCandidate ? () => (acceptedSilent = true) : undefined,
+    );
+    if (handled && !knownToolActivity) {
       chatRunPresentation(state).publish("animation-frame");
+    }
+    if (acceptedSilent && payload) {
+      const wire = asNullableRecord(event.payload);
+      const binding = chatOutboxPaneBinding(state);
+      if (
+        binding !== null &&
+        payload.data.executionSettled === true &&
+        payload.data.yielded !== true &&
+        payload.data.replayInvalid !== true &&
+        resolveAgentRunLifecycleTerminalFacts({ phase: "end", data: payload.data }).reason ===
+          "completed" &&
+        typeof payload.sessionKey === "string" &&
+        typeof wire?.sessionId === "string" &&
+        uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId)
+      ) {
+        const scope = resolveStoredUiConversationIdentity(
+          state,
+          payload.sessionKey,
+          isUiGlobalSessionKey(payload.sessionKey)
+            ? selectedGlobalEventAgentId(state, payload.agentId ?? null)
+            : payload.agentId,
+        );
+        retainSilentReconnectReply(
+          state,
+          payload.runId,
+          scope,
+          payload.sessionKey,
+          wire.sessionId,
+          binding?.owner.ownerGatewayKey,
+        );
+      }
     }
     return;
   }

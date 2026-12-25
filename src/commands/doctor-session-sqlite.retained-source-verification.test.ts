@@ -455,7 +455,7 @@ it("reads each archive manifest once when verifying 32 retained transcripts", as
         target: { agentId: "main", storePath },
         sqlitePath: resolveSqliteTargetFromSessionStorePath(storePath, scope).path,
       });
-    const reads = vi.spyOn(fs, "readFileSync");
+    const reads = vi.spyOn(fs, "openSync");
     const manifestsRead = () =>
       reads.mock.calls.flatMap(([file]) =>
         typeof file === "string" && manifestPaths.includes(file) ? [file] : [],

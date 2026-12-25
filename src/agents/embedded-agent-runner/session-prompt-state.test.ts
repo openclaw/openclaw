@@ -500,10 +500,12 @@ describe("system prompt series", () => {
   });
 
   it("replaces duplicate-heading groups without ambiguous partial removals", () => {
-    project("First.\n## File\nOne.\n## File\nTwo.");
-    const next = project("Second.\n## File\nChanged.\n## File\nTwo.");
+    project("First.\n## File\nOne.\n## Rules\nKeep this.\n## File\nTwo.");
+    const current = "Second.\n## File\nChanged.\n## Rules\nKeep this.\n## File\nTwo.";
+    const next = project(current);
     expect(next.update?.content).toContain("Second.\n");
     expect(next.update?.content).toContain("## File\nChanged.\n## File\nTwo.");
+    expect(project(current).updateFor([next.update!])).toBeUndefined();
     const partial = project("Second.\n## File\nTwo.");
     expect(partial.update?.content).toContain("Section order changed.");
     expect(project("Second.\n## File\nTwo.").update).toBeUndefined();

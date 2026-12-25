@@ -115,7 +115,9 @@ it("retains relayed health across native generations and rejects older observati
 });
 
 it("recycles an oversized completed WAL during admitted periodic maintenance without waiting for readers", async () => {
+  const realNow = performance.now.bind(performance);
   const clock = sqliteSchedulerClock();
+  vi.spyOn(performance, "now").mockImplementation(() => clock.clock.monotonicNow());
   let admitted = false;
   const { databasePath, writer, maintenance } = fixture(
     {
@@ -138,9 +140,9 @@ it("recycles an oversized completed WAL during admitted periodic maintenance wit
   reader.exec("BEGIN");
   expect(reader.prepare("SELECT length(value) AS bytes FROM payload").get()?.bytes).toBe(1048576);
   admitted = true;
-  const started = performance.now();
+  const started = realNow();
   await clock.advanceBy(100);
-  expect(performance.now() - started).toBeLessThan(1_000);
+  expect(realNow() - started).toBeLessThan(1_000);
   expect(fs.statSync(`${databasePath}-wal`).size).toBe(oversized);
   expect(maintenance.health?.state).toBe("blocked");
   expect(writer.prepare("PRAGMA busy_timeout").get()?.timeout).toBe(5_000);
@@ -153,13 +155,18 @@ it("recycles an oversized completed WAL during admitted periodic maintenance wit
 
 it("keeps a completed checkpoint successful when file-size observation fails", () => {
   const onCheckpointError = vi.fn();
-  const { writer, maintenance } = fixture({ onCheckpointError }, {});
+  const { writer, maintenance, databasePath } = fixture({ onCheckpointError }, {});
   writer.exec("CREATE TABLE events (value TEXT); INSERT INTO events VALUES ('committed');");
   const failure = new Error("file-size observation unavailable");
-  vi.spyOn(fs, "statSync").mockImplementationOnce(() => {
-    throw failure;
+  const stat = fs.statSync;
+  const observation = vi.spyOn(fs, "statSync").mockImplementation((pathname, options) => {
+    if (pathname === databasePath && options === undefined) {
+      throw failure;
+    }
+    return stat(pathname, options);
   });
   expect(maintenance.checkpoint()).toBe(true);
+  observation.mockRestore();
   expect(maintenance.health).toMatchObject({
     state: "complete",
     warning: false,

@@ -336,6 +336,7 @@ export function createSidebarNarration(subscriptions: SidebarNarrationSubscripti
   return {
     read: () => ({ lines, observerDigests, tools, runIds }),
     subscribe: listeners.subscribe,
+    refresh: notify,
     handleEvent,
     clearLine,
   };

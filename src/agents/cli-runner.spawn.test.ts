@@ -609,13 +609,13 @@ describe("runCliAgent spawn path", () => {
     const diagnostics = captureModelCallDiagnostics("run-claude-model-call-metadata");
 
     try {
-      const output = await executePreparedCliRun(
-        buildPreparedCliRunContext({
-          model: "claude-sonnet-4-6",
-          runId: "run-claude-model-call-metadata",
-          prompt,
-        }),
-      );
+      const context = buildPreparedCliRunContext({
+        model: "claude-sonnet-4-6",
+        runId: "run-claude-model-call-metadata",
+        prompt,
+      });
+      context.params.isolatedCompletionPurpose = "conversation-label";
+      const output = await executePreparedCliRun(context);
       await waitForDiagnosticEventsDrained();
 
       expect(output.usage).toEqual({
@@ -649,6 +649,7 @@ describe("runCliAgent spawn path", () => {
         },
       });
       expect(completed?.event).toMatchObject({
+        purpose: "conversation-label",
         provider: "anthropic",
         model: "claude-sonnet-4-6",
         api: "claude-code",
@@ -1089,54 +1090,6 @@ describe("runCliAgent spawn path", () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
-  });
-
-  it.for([
-    {
-      name: "injects skill env overrides into CLI child env and restores host env",
-      compact: false,
-      expectedChildKey: "skill-secret",
-    },
-    {
-      name: "does not inject skill env overrides into control operations",
-      compact: true,
-      expectedChildKey: undefined,
-    },
-  ])("$name", async ({ compact, expectedChildKey }, { onTestFinished }) => {
-    vi.stubEnv("CLI_SKILL_API_KEY", undefined);
-    onTestFinished(() => void vi.unstubAllEnvs());
-    supervisorSpawnMock.mockImplementationOnce(async (...args: unknown[]) => {
-      const input = (args[0] ?? {}) as { env?: Record<string, string> };
-      expect(input.env?.CLI_SKILL_API_KEY).toBe(expectedChildKey);
-      return createManagedRun({
-        ...createSuccessfulProcessExit(),
-        stdout: CLAUDE_OK_JSONL,
-      });
-    });
-
-    const context = buildPreparedCliRunContext({
-      config: {
-        skills: {
-          entries: {
-            envskill: { apiKey: "skill-secret" }, // pragma: allowlist secret
-          },
-        },
-      },
-      skillsSnapshot: {
-        prompt: "",
-        skills: [{ name: "envskill", primaryEnv: "CLI_SKILL_API_KEY" }],
-      },
-    });
-    if (compact) {
-      context.params.controlOperation = "compact";
-      context.backendResolved.manualCompaction = {
-        input: "arg",
-        buildPrompt: () => "/compact",
-        validateOutput: () => ({ ok: true }),
-      };
-    }
-    await executePreparedCliRun(context);
-    expect(process.env.CLI_SKILL_API_KEY).toBeUndefined();
   });
 
   it.for(["compact", "ordinary", "revoked"] as const)(

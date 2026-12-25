@@ -9,6 +9,10 @@ import {
   isProviderAuthProfileConfigured,
   isProviderAuthProfileConfiguredAsync,
 } from "openclaw/plugin-sdk/provider-auth";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawStateDatabaseAsync,
+} from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSpeechDirectivePolicy } from "../test-support/speech-directive-policy.test-support.js";
 
@@ -158,10 +162,15 @@ describe("MiniMax auth and synthesis", () => {
   });
 
   afterEach(async () => {
-    clearRuntimeAuthProfileStoreSnapshots();
-    vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
+    try {
+      await closeOpenClawAgentDatabasesAsync();
+      await closeOpenClawStateDatabaseAsync();
+      clearRuntimeAuthProfileStoreSnapshots();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
     await rm(stateDir, { recursive: true, force: true });
   });
 

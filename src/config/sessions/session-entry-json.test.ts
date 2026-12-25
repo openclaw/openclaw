@@ -115,6 +115,29 @@ describe("canonical session numeric metadata", () => {
     expect(projected).not.toHaveProperty("snoozedAt");
   });
 
+  it("keeps pending setup private to the original session during public updates", () => {
+    const entry = {
+      sessionId: "session",
+      lifecycleRevision: "original",
+      updatedAt: 1,
+      pendingWorktree: { titleSource: "checkout", setupConsent: "b".repeat(64) },
+    };
+    const patch = {
+      label: "Renamed",
+      pendingWorktree: { titleSource: "copied", setupConsent: "a".repeat(64) },
+    };
+    const publicEntry = projectPublicSessionEntry(entry);
+    expect(preserveGenerationPrivateFields(publicEntry, patch).pendingWorktree).toBeUndefined();
+    expect(preserveGenerationPrivateFields(entry, patch).pendingWorktree).toEqual(
+      entry.pendingWorktree,
+    );
+    for (const change of [{ sessionId: "next" }, { lifecycleRevision: "next" }]) {
+      expect(
+        preserveGenerationPrivateFields(entry, { ...patch, ...change }).pendingWorktree,
+      ).toBeUndefined();
+    }
+  });
+
   it("keeps a graceful resume marker private and scoped to its current incarnation", () => {
     const resumeAfterRestart = {};
     const entry = admitCanonicalSessionEntry({

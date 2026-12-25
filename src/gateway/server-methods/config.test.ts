@@ -17,6 +17,7 @@ import {
 import { replyWithBillingRouteWarnings } from "./config-write-reply.js";
 import { configHandlers } from "./config.js";
 import { createConfigHandlerHarness, createConfigWriteSnapshot } from "./config.test-helpers.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { RespondFn } from "./types.js";
 
 const configWriteMocks = vi.hoisted(() => ({
@@ -260,6 +261,8 @@ it.each([
 );
 it.each([
   { method: "config.patch", outcome: "applied-restart-required" },
+  { method: "config.set", outcome: "applied-restart-required" },
+  { method: "config.apply", outcome: "applied-restart-required" },
   { method: "config.apply", outcome: "restart-pending" },
 ] as const)(
   "reports $method $outcome without misrepresenting active config",
@@ -282,22 +285,26 @@ it.each([
     });
     await operation;
 
-    const expectedMessage =
-      outcome === "restart-pending" ? "accepted for restart" : "updated the active Gateway";
-    const message = expect.stringContaining(expectedMessage);
-    expect(harness.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "UNAVAILABLE", message }),
-    );
-    const excludedMessages =
-      outcome === "restart-pending"
-        ? ["updated the active Gateway", "recovery restart", "reapply"]
-        : ["was not applied", "reapply"];
+    const pending = outcome === "restart-pending";
+    expectRpcError(harness.respond, {
+      code: "UNAVAILABLE",
+      message: expect.stringContaining(
+        pending ? "accepted for restart" : "updated the active Gateway",
+      ),
+      details: expect.objectContaining({
+        persistedConfig: expect.objectContaining({ hash: "restart-hash" }),
+      }),
+    });
+    const wait = "wait for the Gateway to restart";
+    const manual = "restart the Gateway manually if no restart is scheduled";
+    expectFailure(harness.respond, expect.stringContaining(pending ? wait : manual));
+    expectFailure(harness.respond, expect.stringContaining("config.get"));
+    const excludedMessages = pending
+      ? ["updated the active Gateway", "recovery restart", "reapply", manual]
+      : ["was not applied", "reapply", wait];
     for (const excluded of excludedMessages) {
       expectFailure(harness.respond, expect.not.stringContaining(excluded));
     }
-    expectFailure(harness.respond, expect.stringContaining("wait for the Gateway to restart"));
     expect(harness.respond).toHaveBeenCalledOnce();
     expect(queueFollowUp).toHaveBeenCalledOnce();
   },

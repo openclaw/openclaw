@@ -9,10 +9,10 @@ import {
 } from "../config/runtime-snapshot.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { listSkillLibrary, readSkillLibrary, saveSkillLibrary } from "../skills/library/service.js";
+import { closeAgentAndStateDatabasesForTest } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { linkEmail, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
-import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { decideTurnGrant } from "./operator-admission.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import {
@@ -36,9 +36,12 @@ const temps = useAutoCleanupTempDirTracker((cleanup) =>
     for (const release of catalogReleases.splice(0)) {
       release();
     }
-    await closeStateDatabaseForTest();
-    clearRuntimeConfigSnapshot();
-    vi.unstubAllEnvs();
+    try {
+      await closeAgentAndStateDatabasesForTest();
+    } finally {
+      clearRuntimeConfigSnapshot();
+      vi.unstubAllEnvs();
+    }
     cleanup();
   }),
 );
@@ -82,8 +85,12 @@ const grantFor = (owner: SkillLibraryRequestOwner) =>
   decideTurnGrant(owner.client?.connect.scopes ?? []);
 const authoring = async (owner: SkillLibraryRequestOwner) =>
   (await prepareGatewaySkillAuthoring(owner, sessionKey, grantFor(owner)))!;
-const prepareTurn = (owner: SkillLibraryRequestOwner, prepare = async () => {}) =>
-  prepareGatewaySkillLibraryTurn({ owner, sessionKey, grant: grantFor(owner) }, prepare, () => {});
+const prepareTurn = (owner: SkillLibraryRequestOwner) =>
+  prepareGatewaySkillLibraryTurn(
+    { owner, sessionKey, grant: grantFor(owner) },
+    async () => {},
+    () => {},
+  );
 async function admitted(
   capability: NonNullable<Awaited<ReturnType<typeof prepareGatewaySkillAuthoring>>>,
   runId = "ordinary-turn",

@@ -163,7 +163,49 @@ export type MaintenanceContext = Omit<CheckpointContext, "binary"> & {
   periodic?: true;
 };
 
-export class CrabboxCheckpointDeleteTimeoutError extends Error {}
+export class CrabboxCheckpointDeletePendingError extends Error {}
+
+function isRetryableCheckpointDeletion(
+  result: SpawnResult,
+  checkpointId: string | undefined,
+): boolean {
+  if (
+    !checkpointId ||
+    result.termination !== "exit" ||
+    result.code !== 1 ||
+    result.killed ||
+    result.signal !== null ||
+    result.outputLimitExceeded ||
+    result.outputErrorStream ||
+    result.stdoutTruncatedBytes ||
+    result.stderrTruncatedBytes ||
+    result.stdout.trim()
+  ) {
+    return false;
+  }
+  const diagnostic = result.stderr.trim();
+  const path = `/v1/checkpoints/${checkpointId}`;
+  const pending = `coordinator DELETE ${path}: http 409: `;
+  const prefix = [
+    pending,
+    `coordinator GET ${path}: http 503: `,
+    `coordinator DELETE ${path}: http 503: `,
+  ].find((candidate) => diagnostic.startsWith(candidate));
+  if (!prefix) {
+    return false;
+  }
+  try {
+    const response: unknown = JSON.parse(diagnostic.slice(prefix.length));
+    return (
+      isRecord(response) &&
+      (prefix === pending
+        ? response.error === "checkpoint_delete_in_progress"
+        : response.error === "coordinator_overloaded" && response.retryable === true)
+    );
+  } catch {
+    return false;
+  }
+}
 
 function assertCurrent(context: CheckpointContext | MaintenanceContext) {
   context.assertCurrent?.();
@@ -190,8 +232,11 @@ export async function checkpointCommand(
   if (action === "create" && (result.termination !== "exit" || result.code !== 0)) {
     throw new CrabboxCheckpointCreateError(result);
   }
-  if (action === "delete" && result.termination === "timeout") {
-    throw new CrabboxCheckpointDeleteTimeoutError(
+  if (
+    action === "delete" &&
+    (result.termination === "timeout" || isRetryableCheckpointDeletion(result, args[2]))
+  ) {
+    throw new CrabboxCheckpointDeletePendingError(
       crabboxCommandError(commandAction, result).message,
     );
   }

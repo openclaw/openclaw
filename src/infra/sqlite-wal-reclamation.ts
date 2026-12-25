@@ -13,6 +13,7 @@ const vacuumPageBudgets = new WeakMap<DatabaseSync, number>();
 
 export type SqliteWalReclamationOptions = {
   maxPages?: number;
+  yieldAfterCheckpointMs?: number;
   checkpointMode?: SqliteWalCheckpointMode;
   beforeMutation?: () => void;
   onCommit?: () => void;
@@ -71,26 +72,35 @@ export function reclaimSqliteWalFreePages(
   database: DatabaseSync,
   runCheckpoint: (mode: SqliteWalCheckpointMode) => boolean,
   options: SqliteWalReclamationOptions,
+  beforeCheckpoint?: () => void,
 ): SqliteWalReclamationResult {
   const result = createSqliteWalReclamationResult();
   const checkpoint = () => {
-    options.beforeMutation?.();
-    const startedAt = performance.now();
+    let elapsed = 0;
+    const runTimedCheckpoint = (checkpointMode: SqliteWalCheckpointMode) => {
+      // Give fallback its own admission and inspection, outside SQL timing.
+      options.beforeMutation?.();
+      beforeCheckpoint?.();
+      const startedAt = performance.now();
+      try {
+        return runCheckpoint(checkpointMode);
+      } finally {
+        elapsed += performance.now() - startedAt;
+      }
+    };
     try {
       const mode = options.checkpointMode ?? "TRUNCATE";
-      let completed = runCheckpoint(mode);
+      let completed = runTimedCheckpoint(mode);
       result.checkpointCalls++;
       result.checkpointIncomplete += Number(!completed);
       if (!completed && mode === "TRUNCATE") {
-        options.beforeMutation?.();
-        completed = runCheckpoint("PASSIVE");
+        completed = runTimedCheckpoint("PASSIVE");
         result.checkpointCalls++;
         result.checkpointIncomplete += Number(!completed);
       }
       result.checkpointCompleted = completed;
       return completed;
     } finally {
-      const elapsed = performance.now() - startedAt;
       result.checkpointMs += elapsed;
       result.checkpointMaxMs = Math.max(result.checkpointMaxMs, elapsed);
     }
@@ -100,7 +110,11 @@ export function reclaimSqliteWalFreePages(
     return result;
   }
   return runWithSqliteBusyTimeout(database, 0, () => {
-    if (!checkpoint() || options.maxPages === 0) {
+    if (
+      !checkpoint() ||
+      options.maxPages === 0 ||
+      result.checkpointMs >= (options.yieldAfterCheckpointMs ?? Infinity)
+    ) {
       return result;
     }
     const before = readSqliteFreePageCount(database, result);

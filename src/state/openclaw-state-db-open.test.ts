@@ -25,7 +25,10 @@ import {
 } from "./openclaw-state-db-cache.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION as SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { expectRow, expectRows } from "./openclaw-state-db-fixtures.test-support.js";
-import { closeTrackedStateDatabase as closeTracked } from "./openclaw-state-db-handle.js";
+import {
+  closeTrackedStateDatabase as closeTracked,
+  openTrackedStateDatabase,
+} from "./openclaw-state-db-handle.js";
 import * as initialization from "./openclaw-state-db-initialization.js";
 import {
   openUnpublishedStateDatabase as openDatabase,
@@ -168,6 +171,8 @@ function acquisitionFixture() {
 }
 
 async function expectSuccessfulReopen(params: Parameters<typeof acquire>[0]) {
+  vi.restoreAllMocks();
+  const clock = sqliteSchedulerClock();
   const maintenanceOwnerCount = observeMaintenanceOwners();
   const reopened = acquire(params);
   const prepare = vi.spyOn(reopened.db, "prepare");
@@ -176,7 +181,7 @@ async function expectSuccessfulReopen(params: Parameters<typeof acquire>[0]) {
     expectRows(reopened.db, "SELECT value FROM payload", [{ value: "committed" }]);
     expect(reopened.db.isOpen).toBe(true);
     expect(maintenanceOwnerCount()).toBe(1);
-    await vi.advanceTimersByTimeAsync(10_000);
+    await clock.advanceBy(10_000);
     expect(prepare).toHaveBeenCalledWith("PRAGMA wal_checkpoint(PASSIVE);");
   } finally {
     closeAcquisition(reopened);
@@ -184,7 +189,7 @@ async function expectSuccessfulReopen(params: Parameters<typeof acquire>[0]) {
   expect(maintenanceOwnerCount()).toBe(0);
   prepare.mockClear();
   exec.mockClear();
-  await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+  await clock.advanceBy(30 * 60 * 1000);
   expect(prepare).not.toHaveBeenCalled();
   expect(exec).not.toHaveBeenCalled();
 }
@@ -207,30 +212,27 @@ it.each(["SDK sync", "Doctor async"] as const)(
     const failure = new Error("schema lease release failed after native acquisition");
     const syncMaintenance = schemaMaintenance.withStateDatabaseSchemaMaintenance;
     const asyncMaintenance = schemaMaintenance.withStateDatabaseSchemaMaintenanceAsync;
-    const release =
-      mode === "SDK sync"
-        ? vi
-            .spyOn(schemaMaintenance, "withStateDatabaseSchemaMaintenance")
-            .mockImplementation((...args) => {
-              syncMaintenance(...args);
-              throw failure;
-            })
-        : vi
-            .spyOn(schemaMaintenance, "withStateDatabaseSchemaMaintenanceAsync")
-            .mockImplementation(async (...args) => {
-              await asyncMaintenance(...args);
-              throw failure;
-            });
     if (mode === "SDK sync") {
+      vi.spyOn(schemaMaintenance, "withStateDatabaseSchemaMaintenance").mockImplementation(
+        (...args) => {
+          syncMaintenance(...args);
+          throw failure;
+        },
+      );
       expect(() => acquire(fresh)).toThrow(failure);
     } else {
+      vi.spyOn(schemaMaintenance, "withStateDatabaseSchemaMaintenanceAsync").mockImplementation(
+        async (...args) => {
+          await asyncMaintenance(...args);
+          throw failure;
+        },
+      );
       await expect(openUnpublishedStateDatabaseAsync(fresh)).rejects.toBe(failure);
     }
     const db = expectDefined(opened.at(-1), "fresh native acquisition");
     expectReleased(db, maintenanceOwnerCount);
     expect(cache.getOpenClawStateDatabaseIfOpenAtPath(pathname)).toBeUndefined();
     expectPayload(pathname);
-    release.mockRestore();
     await expectSuccessfulReopen({ ...fresh, ensureSchema: () => {} });
   },
 );
@@ -275,6 +277,30 @@ it.each(["initialization", "native open"] as const)(
     expectPayload(preservedPath);
   },
 );
+
+it("opens the shared-state writer and lease heartbeat with NORMAL and leaves other writers on FULL", () => {
+  const { params } = acquisitionFixture();
+  const writer = acquire(params);
+  try {
+    expect(writer.db.prepare("PRAGMA synchronous").get()).toEqual({ synchronous: 1 });
+    // The lease heartbeat opts in (asserted in openclaw-state-lease-heartbeat.diagnostics.test.ts).
+    const heartbeat = openTrackedStateDatabase(params.pathname, {
+      existingOnly: true,
+      synchronous: "NORMAL",
+    });
+    const other = openTrackedStateDatabase(params.pathname, { existingOnly: true });
+    try {
+      expect(heartbeat.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
+      expect(heartbeat.prepare("PRAGMA synchronous").get()).toEqual({ synchronous: 1 });
+      expect(other.prepare("PRAGMA synchronous").get()).toEqual({ synchronous: 2 });
+    } finally {
+      closeTracked(heartbeat);
+      closeTracked(other);
+    }
+  } finally {
+    closeAcquisition(writer);
+  }
+});
 
 it("refuses a replacement generation before running schema setup", () => {
   const { params, open, openNative, openTracked } = acquisitionFixture();
@@ -398,6 +424,7 @@ it.each([
   { kind: "schema maintenance", owner: { role: "sqlite-maintenance", stateOwnerKind: "schema" } },
 ])("defers checkpoints for a foreign $kind owner", async ({ owner }) => {
   await withCheckpointLogging(async (warn) => {
+    const clock = sqliteSchedulerClock();
     const { params } = acquisitionFixture();
     const database = acquire(params);
     const seed = acquireGatewayStateOwner({ databasePath: params.pathname });
@@ -415,12 +442,14 @@ it.each([
     const prepare = vi.spyOn(database.db, "prepare");
     try {
       warn.mockClear();
-      await vi.advanceTimersByTimeAsync(30_000);
+      for (let tick = 0; tick < 3; tick++) {
+        await clock.advanceBy(10_000);
+      }
       expect(prepare).not.toHaveBeenCalledWith("PRAGMA wal_checkpoint(PASSIVE);");
       expect(database.walMaintenance.health).toBeUndefined();
       expect(warn).not.toHaveBeenCalled();
       fs.rmSync(ownerPath);
-      await vi.advanceTimersByTimeAsync(10_000);
+      await clock.advanceBy(10_000);
       expect(prepare).toHaveBeenCalledWith("PRAGMA wal_checkpoint(PASSIVE);");
       expect(database.walMaintenance.health).toMatchObject({ state: "complete" });
     } finally {
@@ -467,7 +496,6 @@ it.each(["statement cache", "busy timeout finalization", "schema", "hardening"])
       expectReleased(db, maintenanceOwnerCount);
     }
     expect(params.recordOpenFailure).not.toHaveBeenCalled();
-    vi.restoreAllMocks();
     await expectSuccessfulReopen({
       ...params,
       ensureSchema: (db) => {
@@ -484,10 +512,10 @@ it.each(["maintenance", "native", "both"])(
     const failure = new Error("schema failed");
     const maintenanceFailure = new Error("maintenance close failed");
     const nativeFailure = new Error("native close failed");
-    const configure = sqliteWal.configureSqliteConnectionPragmas;
+    const configure = sqliteWal.configureStateSqliteConnectionPragmas;
     const maintenanceFails = cleanupFailure !== "native";
     const nativeFails = cleanupFailure !== "maintenance";
-    vi.spyOn(sqliteWal, "configureSqliteConnectionPragmas").mockImplementation((...args) => {
+    vi.spyOn(sqliteWal, "configureStateSqliteConnectionPragmas").mockImplementation((...args) => {
       const maintenance = configure(...args);
       const close = maintenance.close;
       vi.spyOn(maintenance, "close").mockImplementation((options) => {
@@ -530,7 +558,6 @@ it.each(["maintenance", "native", "both"])(
       expect(cache.isOpenClawStateDatabaseOpen()).toBe(false);
       expect(db.isOpen).toBe(true);
     }
-    vi.restoreAllMocks();
     await expectSuccessfulReopen({
       ...params,
       ensureSchema: () => {},

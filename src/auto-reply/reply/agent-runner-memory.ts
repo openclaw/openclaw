@@ -353,6 +353,7 @@ export async function runMemoryFlushIfNeeded(
         const result = await runtime.runEmbeddedAgent({
           preparedRunAdmission,
           ...runBaseParams,
+          requestedThinkLevel: runOptions.plan.requestedThinkLevel,
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
           ...stallGuard?.runObservers(deferredLifecycle.signal),
@@ -377,7 +378,6 @@ export async function runMemoryFlushIfNeeded(
           initialTurnTainted:
             !params.followupRun.run.senderIsOwner || sessionLogSnapshot?.turnTainted === true,
           prompt: memoryFlushPlan.prompt,
-          transcriptPrompt: "",
           extraSystemPrompt: flushSystemPrompt,
           isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
           resolvedModelSelection: runOptions.resolvedModelSelection,

@@ -5,7 +5,6 @@ import {
   hasCommittedSourceReplyDeliveryEvidence,
   hasCompletedSourceReplyDeliveryEvidence,
   hasVisibleCommittedMessagingToolDeliveryEvidence,
-  resolveExplicitFinalSourceReplyDeliveryEvidence,
   resolveSourceReplyDelivery,
 } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import {
@@ -13,7 +12,6 @@ import {
   MISSING_REPLY_NOTICE_TEXT,
   isRequiredReplyExpectation,
   isSyntheticSourceReplyTurn,
-  resolveClaimedReplyExpectation,
   resolveReplyCompletion,
   shouldDeliverMissingReplyNotice,
 } from "../../agents/reply-completion.js";
@@ -45,6 +43,7 @@ import {
 import type { AccountedAgentTurn } from "./agent-runner-result-accounting.js";
 import { appendUsageLine, resolveResponseUsageLine } from "./agent-runner-usage-line.js";
 import {
+  canCompleteMessagingToolDuplicate,
   resolveAutomationReplyState,
   retainAutomationReasoningWithFinal,
 } from "./automation-reply-payloads.js";
@@ -59,10 +58,11 @@ import { createFollowupSpeechPreparer } from "./followup-delivery-tts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveFollowupReplyOrigin, resolveOriginMessageProvider } from "./origin-routing.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
-import { prepareProviderFailurePayload } from "./provider-failure-payload.js";
+import { canOfferLogs, prepareProviderFailurePayload } from "./provider-failure-payload.js";
 import { enqueueFollowupRun, resolveQueueSettings, type FollowupRun } from "./queue.js";
 import { resolveFollowupSourceMessageId } from "./queue/delivery-context.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
+import { omitRewrittenSentMedia } from "./reply-payloads-dedupe.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
 import {
@@ -208,6 +208,7 @@ export async function resolveFollowupDeliveryDecision(params: {
     currentInboundEventKind: turn.queued.currentInboundEventKind,
   });
   const {
+    resolveCompletion,
     successfulTerminal,
     authoredSilence,
     pendingContinuation,
@@ -226,20 +227,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       sourceReplyDeliveryState: result.sourceReplyDeliveryState,
     }),
   );
-  let completion = resolveReplyCompletion(
-    resolveClaimedReplyExpectation(terminalReplyExpectation, result.meta),
-    result.meta?.error?.kind === "hook_block" || result.didSendDeterministicApprovalPrompt === true
-      ? "blocked"
-      : authoredSilence
-        ? "silent"
-        : sourceReplyDelivery !== "missing"
-          ? sourceReplyDelivery
-          : automationNoChange
-            ? "silent"
-            : pendingContinuation
-              ? "pending"
-              : "empty",
-  );
+  let completion = resolveCompletion(terminalReplyExpectation, sourceReplyDelivery);
   const quietFinal =
     (completion.outcome === "silent" || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
@@ -251,30 +239,32 @@ export async function resolveFollowupDeliveryDecision(params: {
     return { kind: "suppress" as const, reason: "silent" as const };
   }
   const completedSourceDelivery = hasCompletedSourceReplyDeliveryEvidence(result);
-  const canCompleteFromMessagingToolDuplicate =
-    result.sourceReplyDeliveryState === undefined &&
-    (resolveExplicitFinalSourceReplyDeliveryEvidence(result) === undefined ||
-      (successfulTerminal &&
-        !pendingContinuation &&
-        sourcePolicy.sourceReplyDeliveryMode !== "message_tool_only"));
   const assistantFinalText = normalizeAssistantFinalDeliveryText(
     result.meta?.finalAssistantVisibleText ?? "",
   );
+  const unchangedSent = await omitRewrittenSentMedia(result);
   let payloads = preparePayloads(sourcePayloads, {
     reasoningPayloadsEnabled,
     commentaryPayloadsEnabled: opts?.commentaryPayloadsEnabled === true,
-    sentMediaUrls: result.messagingToolSentMediaUrls,
-    sentTargets: result.messagingToolSentTargets,
+    sentMediaUrls: unchangedSent.sentMediaUrls,
+    sentTargets: unchangedSent.messagingToolSentTargets,
     sentTexts: result.messagingToolSentTexts,
-    onDeliveredTerminalDuplicate: canCompleteFromMessagingToolDuplicate
-      ? () => {
-          if (completion.outcome !== "blocked") {
-            completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
-          }
-        }
-      : undefined,
+    onDeliveredTerminalDuplicate: () => {
+      if (
+        canCompleteMessagingToolDuplicate({
+          result,
+          completion,
+          successfulTerminal,
+          pendingContinuation,
+          sourceReplyDeliveryMode: sourcePolicy.sourceReplyDeliveryMode,
+          steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
+        })
+      ) {
+        completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
+      }
+    },
   });
-  if (!completedSourceDelivery && completion.outcome === "delivered") {
+  if (successfulTerminal && !completedSourceDelivery && completion.outcome === "delivered") {
     await opts?.onObservedReplyDelivery?.();
   }
   const recovery =
@@ -521,12 +511,31 @@ export async function deliverFollowupDecision(params: {
     return { kind: "completed" as const, payloads: [] };
   }
   const deliverQueuedBatch = sourceDisposition?.deliver;
-  const prepareFailureForChannel = (payload: ReplyPayload, channel: string | undefined) =>
-    payload.failure
-      ? renderPostCompactionModelFailurePayload(
-          prepareProviderFailurePayload(payload, { cfg: turn.config, channel }),
-        )
-      : payload;
+  const { sameChannelOrigin, crossChannelOrigin, transportCurrentMessageId } =
+    resolveFollowupReplyOrigin(turn.queued);
+  const prepareFailureForChannel = (
+    payload: ReplyPayload,
+    channel: string | undefined,
+    toOrigin = false,
+  ) => {
+    if (!payload.failure && !getReplyPayloadMetadata(payload)?.genericRunFailure) {
+      return payload;
+    }
+    const prepared = prepareProviderFailurePayload(payload, {
+      cfg: turn.config,
+      channel,
+      canViewLogs:
+        toOrigin &&
+        sameChannelOrigin &&
+        kind === "final" &&
+        originatingTo === turn.queued.originatingTo &&
+        !turn.queued.run.scheduledAutomation &&
+        (!turn.queued.run.inputProvenance ||
+          turn.queued.run.inputProvenance.kind === "external_user") &&
+        canOfferLogs(turn.queued.operatorAuthority, turn.queued.originatingChatType),
+    });
+    return payload.failure ? renderPostCompactionModelFailurePayload(prepared) : prepared;
+  };
   const progressCompletion =
     kind === "tool"
       ? { kind: "progress" as const, toolResult: true as const }
@@ -581,8 +590,6 @@ export async function deliverFollowupDecision(params: {
     }
   };
   let deliveredCrossChannelOrigin = false;
-  const { sameChannelOrigin, crossChannelOrigin, transportCurrentMessageId } =
-    resolveFollowupReplyOrigin(turn.queued);
   const prepareSpeech = createFollowupSpeechPreparer({ turn, defaults, kind });
   const sessionGeneration: ChatRef | undefined =
     turn.session.kind === "session" && turn.session.storePath && turn.session.current()
@@ -626,6 +633,7 @@ export async function deliverFollowupDecision(params: {
         : deliverQueuedBatch
           ? undefined
           : defaults.opts?.providerNoticeDeliveryChannel,
+      route === "origin",
     );
     if (route === "origin") {
       const suppressions = (turn.queued.deliveryCorrelations ?? []).flatMap((correlation) =>
@@ -716,8 +724,11 @@ export async function deliverFollowupDecision(params: {
         for (const correlation of turn.queued.deliveryCorrelations ?? []) {
           correlation.onReplyDelivered?.(payload);
         }
-        await observe(payload);
-        if (!result.ok) {
+        if (result.ok) {
+          await observe(payload);
+        } else {
+          pending = true;
+          await onObservedReplyDelivery?.(false);
           logVerbose(
             `followup queue: route-reply partially failed after delivery: ${
               result.error ?? "unknown error"

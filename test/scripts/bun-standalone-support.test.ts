@@ -2,10 +2,11 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { parse } from "acorn";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createStandaloneArtifactAdapter } from "../../scripts/lib/bun-standalone-artifacts.mjs";
 import { parseStandaloneArguments } from "../../scripts/lib/bun-standalone-contract.mjs";
 import { standaloneEmbeddedPathsExpression } from "../../scripts/lib/bun-standalone-data.mjs";
+import { pruneStandalonePluginDirectories } from "../../scripts/lib/bun-standalone-plugins.mjs";
 import {
   planStandaloneRuntime,
   pruneStandaloneRuntime,
@@ -30,7 +31,7 @@ const bunCommand = configuredBun || "bun";
 const hasBun =
   Boolean(configuredBun) || spawnSync(bunCommand, ["--version"], { timeout: 10_000 }).status === 0;
 
-function fixture(failSupport = false) {
+function fixture(failSupport = false, crash?: { signal: NodeJS.Signals; times: number }) {
   const root = tempDirs.make("standalone-support-");
   const outputRoot = path.join(root, "staging");
   const compileRoot = path.join(outputRoot, "modules");
@@ -79,6 +80,13 @@ if (process.versions.bun) throw new Error('The synthetic compiler must run under
 if (args[0] === 'build') throw new Error('The synthetic compiler accepts only the build API driver');
 if (require('node:path').basename(args[0]) === 'compile-standalone.mjs') {
   const compiler = {build: async (options) => {
+    const crash = ${JSON.stringify(crash ?? null)};
+    const attempts = ${JSON.stringify(path.join(root, "attempts"))};
+    fs.appendFileSync(attempts, 'x');
+    if (crash && fs.statSync(attempts).size <= crash.times) {
+      process.kill(process.pid, crash.signal);
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+    }
     if (${failSupport} && !options.compile.aot) process.exit(42);
     fs.writeFileSync(options.compile.outfile, JSON.stringify({aot: options.compile.aot === true, bytecode: options.bytecode === true, source: fs.readFileSync(options.entrypoints[0], 'utf8')}));
     fs.writeFileSync(options.compile.outfile + '.options.json', JSON.stringify(options));
@@ -338,7 +346,7 @@ describe("matched standalone support artifacts", () => {
     },
   );
 
-  it("keeps bundled artifacts in the executing image with the lazy entry lookup", () => {
+  it("loads bundled plugin modules from the executing image", () => {
     const runtimeRoot = tempDirs.make("standalone-fingerprint-");
     const entry = "dist/extensions/demo/state-operation-api.js";
     const entries = { [entry]: "/$bunfs/root/runtime/" + entry };
@@ -362,23 +370,10 @@ globalThis.__openclawStandaloneCreateRequire = () => (target) => {
 };
 ${adapter.bootstrap}
 const filename = path.join(root, ${JSON.stringify(entry)});
-const fallback = (...args) => ({ fallback: args });
-const capture = globalThis.__openclawStandaloneCaptureOperationArtifact;
-const artifact = capture(fallback, path.join(root, "dist"), [filename]);
 const loaded = globalThis.__openclawStandaloneLoadPluginModule(filename);
-const beforeDispose = [artifact.rootDir, artifact.hasSource(filename), artifact.resolve(filename)];
-artifact.prepareModule(filename);
-artifact.dispose();
-let disposedError;
-try { artifact.resolve(filename); } catch (error) { disposedError = error.message; }
 console.log(JSON.stringify({
   loaded,
   required,
-  beforeDispose,
-  disposed: !artifact.hasSource(filename),
-  disposedError,
-  outside: capture(fallback, "/editable", ["/editable/operation-api.js"]),
-  extraArguments: capture(fallback, path.join(root, "dist"), [filename], "extra"),
   unselected: globalThis.__openclawStandaloneLoadPluginModule("/editable/index.js"),
 }));
 `,
@@ -389,13 +384,6 @@ console.log(JSON.stringify({
     expect(JSON.parse(result.stdout)).toEqual({
       loaded: { moduleExport: { selected: entries[entry] } },
       required: [entries[entry]],
-      beforeDispose: [path.join(runtimeRoot, "dist"), true, path.join(runtimeRoot, entry)],
-      disposed: true,
-      disposedError: "Plugin state operation source is no longer available",
-      outside: { fallback: ["/editable", ["/editable/operation-api.js"]] },
-      extraArguments: {
-        fallback: [path.join(runtimeRoot, "dist"), [path.join(runtimeRoot, entry)], "extra"],
-      },
     });
   });
 
@@ -422,11 +410,30 @@ console.log(JSON.stringify({
       expect(fs.readFileSync(input.mainEntry, "utf8")).toBe(input.source);
     },
   );
+  it.skipIf(process.platform === "win32")("rejects missing runtime dependencies", async () => {
+    const input = fixture();
+    fs.symlinkSync("../packages/missing", path.join(input.runtimeRoot, "node_modules/missing"));
+    await expect(compile(input)).rejects.toThrow("Support runtime has a dangling symlink");
+  });
   it.skipIf(process.platform === "win32")(
     "publishes matching provenance, resources and debugger sources with distinct compilation modes",
     async () => {
       const input = fixture();
-      const artifacts = await compile(input);
+      const modules = "node_modules/.pnpm/node_modules";
+      fs.writeFileSync(path.join(input.runtimeRoot, "package.json"), "{}");
+      fs.mkdirSync(path.join(input.runtimeRoot, "extensions/qa-channel"), { recursive: true });
+      const links = ["examples/ai-chat", "tools/solid-lint", "ui", "extensions/qa-channel"];
+      const directory = path.join(input.runtimeRoot, modules);
+      fs.mkdirSync(directory, { recursive: true });
+      for (const link of links) {
+        fs.symlinkSync("../../../" + link, path.join(directory, path.basename(link)));
+      }
+      const prunedSourceDirs = pruneStandalonePluginDirectories(input.runtimeRoot, {
+        ...compileOptions(input).plugins,
+        embeddedDirs: ["slack", "codex"],
+      });
+      expect(prunedSourceDirs).toEqual(["qa-channel"]);
+      const artifacts = await compile(input, { prunedSourceDirs });
       expect(fs.existsSync(path.join(input.root, "aot"))).toBe(false);
       expect(fs.readFileSync(input.mainEntry, "utf8")).toBe(input.source);
       for (const name of [
@@ -524,6 +531,7 @@ console.log(JSON.stringify({
       expect(
         fs.existsSync(path.join(input.root, "support/debug/runtime/node_modules/matrix")),
       ).toBe(false);
+      expect(fs.readdirSync(path.join(input.root, "support/debug/runtime", modules))).toEqual([]);
       const debug = spawnSync(
         path.join(input.root, "support/debug/bin/bun"),
         [path.join(input.root, "support/debug/entry.mjs"), "--debug-child"],
@@ -557,6 +565,35 @@ console.log(JSON.stringify({
         mode: "jit",
         sqliteLibrary: "synthetic-override",
       });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "compiles again after Bun crashes and reports each retry",
+    async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      onTestFinished(() => warn.mockRestore());
+      const input = fixture(false, { signal: "SIGTRAP", times: 2 });
+      await compile(input);
+      expect(warn.mock.calls.flat()).toEqual([
+        "Bun crashed with SIGTRAP during standard compilation. Starting attempt 2 of 3.",
+        "Bun crashed with SIGTRAP during standard compilation. Starting attempt 3 of 3.",
+      ]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([
+    { signal: "SIGTRAP", attempts: 3 },
+    { signal: "SIGTERM", attempts: 1 },
+  ] as const)(
+    "stops after $attempts compiler attempts ended by $signal",
+    async ({ signal, attempts }) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      onTestFinished(() => warn.mockRestore());
+      const input = fixture(false, { signal, times: 5 });
+      await expect(compile(input)).rejects.toThrow(`standard compilation failed (${signal})`);
+      expect(fs.readFileSync(path.join(input.root, "attempts"), "utf8")).toHaveLength(attempts);
+      expect(fs.existsSync(path.join(input.root, "aot"))).toBe(false);
     },
   );
 

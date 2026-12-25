@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import * as configJournal from "../config/config-journal-snapshot.js";
@@ -23,6 +23,7 @@ import {
   flushReload,
   getOnlyHotReloadCall,
   makeSnapshot,
+  makeWrite,
   makeZeroDebounceHookWrite,
   prepareConfigReloadTest,
   waitForReloadState,
@@ -68,11 +69,12 @@ async function readyHarness(
 }
 
 async function admittedWrite(hash: string) {
-  const harness = await readyHarness(hash);
+  const onConfigCandidateFailed = vi.fn();
+  const harness = await readyHarness(hash, { onConfigCandidateFailed });
   const application = harness.admit();
   const settled = vi.fn();
   void application.result.then(settled);
-  return { ...harness, application, settled };
+  return { ...harness, application, settled, onConfigCandidateFailed };
 }
 
 it("keeps config observation and application free of main-thread lease reads", async () => {
@@ -326,6 +328,7 @@ it("settles an exhausted admission receipt and retries a later observation with 
   await flushReload(harness.reloader);
 
   for (const delayMs of [250, 500, 1000, 2000, 4000, 5000]) {
+    expect(harness.onConfigCandidateFailed).not.toHaveBeenCalled();
     const attempts = acquire.mock.calls.length;
     await flushReload(harness.reloader, delayMs - 1);
     expect(acquire).toHaveBeenCalledTimes(attempts);
@@ -334,6 +337,7 @@ it("settles an exhausted admission receipt and retries a later observation with 
     expect(harness.onHotReload).not.toHaveBeenCalled();
   }
   expect(settled).toHaveBeenCalledExactlyOnceWith("failed");
+  expect(harness.onConfigCandidateFailed).toHaveBeenCalledExactlyOnceWith("backoff");
   const exhaustedAttempts = acquire.mock.calls.length;
   await flushReload(harness.reloader, 10_000);
   expect(acquire).toHaveBeenCalledTimes(exhaustedAttempts);
@@ -411,6 +415,53 @@ it.each([
   );
   expect(settled).toHaveBeenCalledExactlyOnceWith(entered ? "applied" : "failed");
 });
+
+it.each([
+  { mode: "hybrid", appliesWhen: "processed automatically", reloads: 1 },
+  { mode: "off", appliesWhen: "Restart the Gateway", reloads: 0 },
+] as const)(
+  "describes how a write held by the lease becomes live in $mode mode",
+  async ({ mode, appliesWhen, reloads }) => {
+    const withLease = pluginLifecycleLease.withPluginLifecycleLeaseAsync;
+    const release = createDeferred();
+    const held = createDeferred<(elapsedMs: number) => void>();
+    vi.spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync").mockImplementationOnce(
+      async (options, run) => {
+        assert.isDefined(options.onHeld);
+        held.resolve(options.onHeld);
+        await release.promise;
+        return await withLease(options, run);
+      },
+    );
+    const initial: OpenClawConfig = { gateway: { reload: { mode } } };
+    const write = makeWrite({ ...initial, hooks: { enabled: true } }, `held-${mode}`);
+    const harness = createReloaderHarness(async () => write.snapshot, { initialConfig: initial });
+    await harness.reloader.ready;
+    const application = createRuntimeConfigWriteApplication(undefined, {
+      allowDeferredAcknowledgement: true,
+    });
+    const settled = vi.fn();
+    void application.result.then(settled);
+    harness.emitWrite(attachRuntimeConfigWriteApplication(write, application));
+    await vi.advanceTimersByTimeAsync(0);
+    try {
+      const onHeld = await held.promise;
+      onHeld(4_999);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).not.toHaveBeenCalled();
+      onHeld(5_000);
+      await expect(application.result).resolves.toMatchObject({
+        status: "deferred",
+        appliesWhen: expect.stringContaining(appliesWhen),
+      });
+    } finally {
+      release.resolve();
+    }
+    await flushReload(harness.reloader);
+    expect(harness.onConfigAccepted).toHaveBeenCalledOnce();
+    expect(harness.onHotReload).toHaveBeenCalledTimes(reloads);
+  },
+);
 
 it("settles a superseded write while lease admission is still pending", async ({ signal }) => {
   const lease = createDeferred<never>();

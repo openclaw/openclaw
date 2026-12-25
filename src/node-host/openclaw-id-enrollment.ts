@@ -17,10 +17,7 @@ import {
   nodeDiscoveryCall,
   NodeDiscoveryError,
 } from "./openclaw-id-discovery.js";
-import type {
-  NodeHostOpenClawIdTarget,
-  SavedNodeHostOpenClawIdTarget,
-} from "./openclaw-id-target.js";
+import type { NodeV1Target, SavedNodeV1Target } from "./openclaw-id-target.js";
 
 export async function enrollNode(params: {
   link: NodeJoinLink;
@@ -28,12 +25,12 @@ export async function enrollNode(params: {
   signer: StatementSigner;
   description: NodeDescription;
   previous?: {
-    target: SavedNodeHostOpenClawIdTarget;
-    persist: (target: NodeHostOpenClawIdTarget) => Promise<unknown>;
+    target: SavedNodeV1Target;
+    persist: (target: NodeV1Target) => Promise<unknown>;
   };
   signal?: AbortSignal;
   log: (message: string) => void;
-}): Promise<NodeHostOpenClawIdTarget> {
+}): Promise<NodeV1Target> {
   const deadline = AbortSignal.timeout(MAX_NODE_INVITE_LIFETIME_SECONDS * 1000);
   const signal = AbortSignal.any([deadline, ...(params.signal ? [params.signal] : [])]);
   const peer_key = formatIrohEndpointKey(params.signer.publicKey);

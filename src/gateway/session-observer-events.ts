@@ -38,6 +38,14 @@ export function createSessionObserverEventSink(
     const activityOnly =
       event.stream === "usage" ||
       event.stream === "thinking" ||
+      // A later cumulative snapshot can refresh the answer. Keep replacements
+      // and standalone text or delta events eligible for the reserve.
+      (event.stream === "assistant" &&
+        event.data.replace !== true &&
+        typeof event.data.text === "string" &&
+        event.data.text.length > 0 &&
+        typeof event.data.delta === "string" &&
+        event.data.delta.length > 0) ||
       (event.stream === "tool" && event.data.phase === "update") ||
       (event.stream === "command_output" && event.data.phase === "delta");
     const limit = activityOnly ? ACTIVITY_ONLY_LIMIT : MAX_PENDING_PROGRESS;
@@ -72,7 +80,13 @@ export function createSessionObserverEventSink(
         pending++;
       }
       const work = observer.handleEventAsync(event);
-      void (progress ? work.finally(onSettled) : work).catch(reportError);
+      const completion = progress
+        ? work.then(onSettled, (error: unknown) => {
+            onSettled();
+            throw error;
+          })
+        : work;
+      void completion.catch(reportError);
     });
   };
 }

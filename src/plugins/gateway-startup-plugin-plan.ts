@@ -1,3 +1,5 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { getConfiguredDecisionProviderIds } from "../agents/decision-model-setting.js";
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
@@ -35,6 +37,7 @@ import {
 } from "./gateway-startup-plugin-providers.js";
 import { collectConfiguredSpeechProviderIds } from "./gateway-startup-speech-providers.js";
 import type { PluginManifestRegistry } from "./manifest-registry.js";
+import { hasNonEmptyManifestEnvCandidate } from "./manifest-tool-availability.js";
 import { resolveMemoryBackendPolicyIds } from "./memory-backend.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { createPluginRegistryIdNormalizer } from "./plugin-registry-contributions.js";
@@ -42,6 +45,47 @@ import type { PluginRegistrySnapshot } from "./plugin-registry-snapshot.js";
 import { collectConfiguredStorageProviderIds } from "./storage-provider-manifest.js";
 import { collectConfiguredWorkerProviderIds } from "./worker-provider-config.js";
 import { normalizeWorkerProviderIds } from "./worker-provider-id.js";
+
+function collectConfiguredAuthProviderIds(
+  config: OpenClawConfig,
+  manifestRegistry: PluginManifestRegistry,
+  env: NodeJS.ProcessEnv,
+): ReadonlySet<string> {
+  const providerIds = new Set<string>();
+  const profiles = config.auth?.profiles;
+  if (isRecord(profiles)) {
+    for (const profile of Object.values(profiles)) {
+      if (isRecord(profile) && typeof profile.provider === "string") {
+        const normalized = normalizeProviderId(profile.provider);
+        if (normalized) {
+          providerIds.add(normalized);
+        }
+      }
+    }
+  }
+  const providers = config.models?.providers;
+  if (isRecord(providers)) {
+    for (const [providerId, provider] of Object.entries(providers)) {
+      if (isRecord(provider)) {
+        const normalized = normalizeProviderId(providerId);
+        if (normalized) {
+          providerIds.add(normalized);
+        }
+      }
+    }
+  }
+  for (const manifest of manifestRegistry.plugins) {
+    for (const provider of manifest.setup?.providers ?? []) {
+      if (hasNonEmptyManifestEnvCandidate(env, provider.envVars ?? [])) {
+        const normalized = normalizeProviderId(provider.id);
+        if (normalized) {
+          providerIds.add(normalized);
+        }
+      }
+    }
+  }
+  return providerIds;
+}
 
 function resolveChannelPluginIdsFromRegistry(params: {
   manifestRegistry: PluginManifestRegistry;
@@ -60,6 +104,7 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
   manifestRegistry: PluginManifestRegistry;
   normalizePluginId?: NormalizePluginId;
   workerProviderIds?: readonly string[];
+  preparedAuthProviderIds?: ReadonlySet<string>;
   discovery?: PluginDiscoveryResult;
   platform?: NodeJS.Platform;
   ambientEnvTriggers?: AmbientEnvTriggerPolicy;
@@ -119,6 +164,12 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
       activationSourceConfig,
       params.manifestRegistry,
     ),
+    configuredAuthProviderIds: collectConfiguredAuthProviderIds(
+      activationSourceConfig,
+      params.manifestRegistry,
+      params.env,
+    ),
+    preparedAuthProviderIds: params.preparedAuthProviderIds,
     configuredGenerationProviderIds: collectConfiguredGenerationProviderIds(activationSourceConfig),
     configuredVoiceProviderIds: collectConfiguredVoiceProviderIds(activationSourceConfig),
     configuredMemoryEmbeddingProviderIds:

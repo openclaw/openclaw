@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import bunPin from "../../../scripts/lib/openclaw-bun.json" with { type: "json" };
 import { createFixtureLifetime } from "../../../test/helpers/fixture-lifetime.js";
 import {
   awaitGateBeforeSettlement,
@@ -9,10 +10,11 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
+import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-native.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { getRegistryWorktree } from "../../agents/worktrees/registry.test-support.js";
 import {
-  removeForExpiry,
+  finishRetiredCheckoutForExpiryFixture,
   waitForRetiredCheckoutCleanup,
 } from "../../agents/worktrees/service.test-support.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -178,6 +180,18 @@ it.each(["canonical", "projection"] as const)(
 );
 
 it("reuses warm workspaces and reconciles edits", () => proveWarmWorkspaceReuse(owner));
+
+it("cleans checkout files with the enclosing projection staging directory", async () => {
+  const remove = vi.spyOn(nativeWorktreeFilesystem, "remove");
+  const projection = await prepare();
+  const parent = path.dirname(projection);
+  const stagingRemovals = remove.mock.calls
+    .map(([destination]) => destination)
+    .filter((destination) => destination.startsWith(path.join(parent, ".prepare-")));
+  expect(stagingRemovals.map(path.dirname)).toEqual([parent]);
+  expect((await fs.readdir(parent)).filter((entry) => entry.startsWith(".prepare-"))).toEqual([]);
+  await expectText(projection, "source.txt", "original\n");
+});
 
 it("isolates cold capacity", ({ signal }) => proveColdPreparationCapacityIsolation(owner, signal));
 
@@ -910,11 +924,12 @@ it("reports successful native eviction and restores accepted workspace contents"
   expect((await readProjection())?.pending_ref).toBeNull();
 });
 
-it("waits between failed scheduled expiry checks but allows immediate manual recovery", async () => {
+it("doubles the wait after failed scheduled expiry checks up to a day and checks manually at once", async () => {
   const { service, registry, retentionMs } = await archiveFixture();
   const projection = await prepare();
-  const removed = await removeForExpiry(service, owner.worktree);
+  const removed = await service.remove({ id: owner.worktree.id, reason: "retention" });
   expect(removed.removed).toBe(true);
+  await finishRetiredCheckoutForExpiryFixture(owner.worktree);
   expect(await readProjection()).toMatchObject({ pending_ref: null, baseline_json: null });
   const gitWorker = await import("../../infra/git-worker.js");
   using operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
@@ -935,32 +950,89 @@ it("waits between failed scheduled expiry checks but allows immediate manual rec
     );
     expect(deferred.failedCount).toBe(0);
   };
-  await expectDeferred();
-  expect(manifestReads()).toHaveLength(1);
   const now = performance.now.bind(performance);
   using clock = vi.spyOn(performance, "now");
-  clock.mockImplementation(() => now() + 31 * 60_000);
-  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
-  clock.mockImplementation(() => now() + 62 * 60_000);
-  await expectDeferred();
-  expect(manifestReads()).toHaveLength(2);
-  clock.mockImplementation(() => now() + 154 * 60_000);
-  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
-  clock.mockImplementation(() => now() + 185 * 60_000);
-  await expectDeferred();
-  clock.mockImplementation(() => now() + 215 * 60_000);
-  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  let elapsed = 0;
+  const advanceTo = (minutes: number) => {
+    elapsed = minutes;
+    clock.mockImplementation(() => now() + minutes * 60_000);
+  };
+  const waits = [30, 60, 120, 240, 480, 960, 1440];
+  for (const wait of waits) {
+    const failedAt = elapsed;
+    advanceTo(failedAt + wait - 1);
+    await expectDeferred();
+    advanceTo(failedAt + wait + 1);
+    expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  }
 
   await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
     removedAt: removedAt - 1,
   });
   expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  expect(await service.collectArtifacts({})).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  expect(manifestReads()).toHaveLength(waits.length + 3);
   expect(await readText(projection, "source.txt")).toBe("unaccepted edit\n");
   await writeText(projection, "source.txt", "original\n");
-  expect((await service.collectArtifacts({})).snapshotsPruned).toBe(1);
-  expect(manifestReads()).toHaveLength(6);
+  await expectDeferred();
+  advanceTo(elapsed + 31);
+  expect((await scheduled()).snapshotsPruned).toBe(1);
   expect(await readProjection()).toBeUndefined();
 });
+
+const bunCache = `.cache/openclaw-bun/${bunPin.tag}`;
+
+it.each([
+  { left: "the Bun cache", pruned: true },
+  { left: "an edited file", file: "source.txt" },
+  { left: "an ignored file", file: ".env.local" },
+  { left: "a file in ignored dist", file: "dist/notes.md" },
+  { left: "a backup in the Bun cache", file: `${bunCache}/manifest.json.backup` },
+  { left: "another Bun cache folder", file: ".cache/openclaw-bun/openclaw-v1-notes/manifest.json" },
+  { left: "a Bun cache Git does not ignore", rules: "" },
+  { left: "the Bun cache beside a saved ignored file", accepted: true, pruned: true },
+])(
+  "expires a retired sandbox only when nothing but the Bun cache is unsaved: $left",
+  async ({ file, accepted, pruned, rules = "dist\n.cache/\n" }) => {
+    const { service, registry, retentionMs } = await archiveFixture();
+    await writeText(canonical, ".gitignore", `*.local\n${rules}`);
+    const projection = await prepare();
+    if (accepted) {
+      await writeText(projection, "guest.local", "accepted\n");
+      await synchronize();
+    }
+    await service.remove({ id: owner.worktree.id, reason: "retention" });
+    expect(Boolean((await readProjection())?.pending_ref)).toBe(Boolean(accepted));
+    await finishRetiredCheckoutForExpiryFixture(owner.worktree);
+    await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
+      removedAt: Date.now() - retentionMs - 1,
+    });
+    for (const name of [
+      `${bunCache}/SHA256SUMS`,
+      `${bunCache}/${bunPin.artifacts["linux-x64"].asset}`,
+      file ?? "",
+    ]) {
+      if (name) {
+        await fs.mkdir(path.dirname(path.join(projection, name)), { recursive: true });
+        await writeText(projection, name, "unsaved\n");
+      }
+    }
+
+    const result = await service.collectArtifacts({});
+
+    if (pruned) {
+      expect(result).toMatchObject({ failedCount: 0, snapshotsPruned: 1 });
+      await expectMissing(projection);
+      return;
+    }
+    expect(result).toMatchObject({
+      failedCount: 1,
+      snapshotsPruned: 0,
+      issues: [expect.objectContaining({ reason: expect.stringContaining("unaccepted edits") })],
+    });
+    await expectText(projection, file ?? `${bunCache}/SHA256SUMS`, "unsaved\n");
+  },
+);
 
 it.each([
   "legacy decoder",

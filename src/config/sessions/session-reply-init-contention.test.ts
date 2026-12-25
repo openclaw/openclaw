@@ -1,6 +1,7 @@
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { initSessionState } from "../../auto-reply/reply/session.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -23,15 +24,11 @@ it("initializes twelve independent sessions while unrelated archive work is held
     for (const agentId of ["main", "other"]) {
       await initialize(agentId, "warmup");
     }
-    const held = createDeferredCore();
-    const release = createDeferredCore();
+    const heldGate = createEnteredGate();
     const queuedArchive = createDeferredCore();
     const runArchive = archives.runExclusiveSqliteTranscriptArchiveWorker;
-    const archive = runArchive(async () => {
-      held.resolve();
-      await release.promise;
-    });
-    await held.promise;
+    const archive = runArchive(heldGate.wait);
+    await heldGate.entered;
     const observer = vi
       .spyOn(archives, "runExclusiveSqliteTranscriptArchiveWorker")
       .mockImplementation((...args) => {
@@ -63,7 +60,7 @@ it("initializes twelve independent sessions while unrelated archive work is held
       }
     } finally {
       observer.mockRestore();
-      release.resolve();
+      heldGate.release();
       await archive;
       await Promise.allSettled(turns);
     }

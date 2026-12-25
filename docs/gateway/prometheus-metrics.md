@@ -17,8 +17,10 @@ parentheses, then the `# HELP` text from the scrape.
 
 - **Type** is the Prometheus metric type. A histogram also exposes `_bucket`,
   `_sum`, and `_count` series.
-- **Label-set ceiling** is the maximum number of label sets the exporter keeps
-  for the family. All families also share a total cap of 16,576 label sets. See
+- **Label-set ceiling** is the maximum number of label sets per family within
+  the shared cap of 16,576. For the model-call counter and histogram, the listed
+  ceiling applies separately to ordinary calls and to all utility purposes combined.
+  The two utility allowances sit outside the shared cap. See
   [Series cap and overflow](/gateway/prometheus#series-cap-and-overflow).
 
 A family appears in a scrape only after its first observation. Labels appear in
@@ -43,13 +45,28 @@ the scrape output for each series. Plugin metric families
 - `openclaw_agent_run_registry_queued_leases` (gauge, 1): Queued leases on resident agent run contexts.
 - `openclaw_agent_run_registry_removals_total` (counter, 2): Agent run contexts removed by clear or stale sweep.
 - `openclaw_agent_run_registry_replacements_total` (counter, 1): Agent run contexts displaced by a new installation.
+- `openclaw_audit_buffered_run_starts` (gauge, 1): Buffered run starts not yet accepted by the audit writer.
+- `openclaw_audit_oldest_buffered_start_seconds` (gauge, 1): Oldest buffered run start age; a long-running run is not necessarily an audit failure.
+- `openclaw_audit_pending_run_terminals` (gauge, 1): Run terminals awaiting audit outcome settlement.
+- `openclaw_audit_writer_in_flight_rows` (gauge, 1): Audit row units in a worker operation awaiting its result.
+- `openclaw_audit_writer_maintenance_errors_total` (counter, 1): Reported audit maintenance errors.
+- `openclaw_audit_writer_oldest_pending_seconds` (gauge, 1): Oldest unresolved audit queue admission age; not database persistence latency.
+- `openclaw_audit_writer_pending_requests` (gauge, 1): Audit writer requests awaiting a terminal disposition, including in-flight work.
+- `openclaw_audit_writer_pending_rows` (gauge, 1): Audit writer row units awaiting a terminal disposition, including in-flight work.
+- `openclaw_audit_writer_retries_total` (counter, 1): Audit writer backoff schedules, including maintenance.
+- `openclaw_audit_writer_retrying` (gauge, 1): Audit writers waiting for retry backoff.
+- `openclaw_audit_writer_rows_total` (counter, 8): Process audit writer row units by queue disposition; not persisted or lost database rows.
+- `openclaw_audit_writer_unknown_outcomes_total` (counter, 1): Audit worker attempts with an unknown outcome; not lost records.
+- `openclaw_audit_writers` (gauge, 1): Current audit writers in this process.
 - `openclaw_chat_history_requests_total` (counter, 128): Successful chat history requests by request shape and response outcome.
+- `openclaw_chat_history_resets_total` (counter, 128): Successful chat history replies that made the client reload, by request shape and reason.
 - `openclaw_chat_history_response_bytes_total` (counter, 128): Encoded successful chat history response bytes by request shape and response outcome.
 - `openclaw_chat_send_phase_seconds` (histogram, 128): Elapsed chat.send owner phases before acknowledgement, during startup, or awaiting steering and queued follow-up delivery.
 - `openclaw_child_process_spawn_total` (counter, 128): Successful child launches through the shared spawn and exec owners.
 - `openclaw_code_mode_worker_heap_bytes` (gauge, 128): Latest live Code Mode isolate heap usage and limit by reusable worker slot.
 - `openclaw_code_mode_worker_memory_bytes` (gauge, 128): Latest live Code Mode isolate external and ArrayBuffer memory (included in external) by reusable worker slot.
 - `openclaw_control_ui_document_duration_seconds` (histogram, 128): Elapsed Control UI HTML document handler stages in seconds; stages can overlap.
+- `openclaw_control_ui_interaction_seconds` (histogram, 64): Control UI interaction latency from user input to visible paint in seconds.
 - `openclaw_cron_list_requests_total` (counter, 128): Cron list requests by source and bounded request shape.
 - `openclaw_diagnostic_async_queue_dropped_total` (counter, 128): Async diagnostic queue drops by dropped event class.
 - `openclaw_diagnostic_async_queue_length` (gauge, 128): Latest async diagnostic queue length after a drop summary.

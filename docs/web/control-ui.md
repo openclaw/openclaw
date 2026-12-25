@@ -8,8 +8,7 @@ title: "Control UI"
 sidebarTitle: "Control UI"
 ---
 
-The Control UI is a **Vite + Solid** single-page app served by the Gateway. It
-speaks directly to the Gateway WebSocket on the same port.
+The Control UI is the browser app for OpenClaw. The Gateway serves it on the same port as its WebSocket.
 
 ## Open it
 
@@ -22,13 +21,11 @@ start the Gateway first: `openclaw gateway`.
 On native Windows LAN binds, Windows Firewall or organization-managed Group Policy can still block the advertised LAN URL even when `127.0.0.1` works on the Gateway host. Run `openclaw gateway status --deep` on the Windows host; it reports likely-blocked ports, profile mismatches, and local firewall rules that policy may ignore.
 </Note>
 
-The browser authenticates during the WebSocket handshake with one of:
+You can sign in with:
 
-- the configured shared secret in `connect.params.auth.token` or
-  `connect.params.auth.password`; `gateway.auth.mode` selects the configured
-  value (`gateway.auth.token` or `gateway.auth.password`)
-- Tailscale Serve identity headers when `gateway.auth.allowTailscale: true`
-- trusted-proxy identity headers when `gateway.auth.mode: "trusted-proxy"`
+- the Gateway token or password (`gateway.auth.token` or `gateway.auth.password`, selected by `gateway.auth.mode`)
+- Tailscale Serve identity, when `gateway.auth.allowTailscale: true`
+- a trusted proxy, when `gateway.auth.mode: "trusted-proxy"`
 
 Paste the token or password into **Gateway secret**. A new browser also needs a
 one-time device pairing. See
@@ -36,6 +33,22 @@ one-time device pairing. See
 and [Device pairing](/web/control-ui/connect-and-pair#device-pairing-first-connection).
 Running the Gateway in Docker? See
 [Using the Control UI browser](/install/docker#using-the-control-ui-browser).
+
+## Gateway health notifications
+
+Admins can open **Notifications → System** to see problems with the running Gateway,
+such as plugin failures, unavailable channels, a failed configuration file watcher,
+overload, or low disk space. A
+[Node.js security recommendation](/install/node#check-your-version) is advice and does
+not block updates.
+
+The disk alert covers only the volume that holds Gateway state. It appears below 5% or
+1 GiB free, whichever is smaller. It can take a minute to clear after you free space.
+
+Expand an alert to see the next step. When regular chat is available,
+**Investigate** opens a new chat with a draft requesting read-only checks, and
+**Plan a fix** drafts a request for a repair plan. Review or edit the draft before
+sending it. Selecting it does not send a message or approve a change.
 
 ## Serving settings
 
@@ -70,8 +83,7 @@ Chrome or Firefox released within the last six months (Chrome 147+ and Firefox
 
 Browsers missing required features show an update screen before the dashboard
 starts. In the native apps, **Open in browser** opens the current page in your
-default browser. If that browser also shows the update screen, update the
-browser or operating system.
+default browser.
 
 ## Pages
 

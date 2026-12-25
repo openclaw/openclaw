@@ -19,6 +19,8 @@ export const enUpdateToast = {
         "Check the update details. OpenClaw couldn’t complete the package update. If no failed step is shown, ask whoever maintains this installation to investigate.",
       restartDisabled:
         "The update was not applied because Gateway restarts are disabled. Enable restarts in config, then retry.",
+      launcherNodeUnavailable:
+        "The Gateway launcher's Node.js is missing or can't run OpenClaw. Restart the Gateway with a supported Node.js installation, then retry the update.",
       restartUnavailable:
         "Ask whoever runs this Gateway for help. OpenClaw skipped this update because automatic restart wasn’t available.",
       externalSupervisorUpdateRequired:
@@ -54,7 +56,6 @@ export const enUpdateToast = {
       toast: {
         preparing: "Preparing OpenClaw update…",
         processing: "Updating OpenClaw…",
-        succeeded: "OpenClaw updated",
         failed: "OpenClaw couldn’t finish the update.",
         skipped: "OpenClaw update skipped",
         "rolled-back": "OpenClaw update rolled back",

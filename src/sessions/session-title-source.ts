@@ -5,6 +5,7 @@ import { resolveSkillCommandInvocation } from "../skills/discovery/chat-command-
 import type { SkillCommandSpec } from "../skills/types.js";
 
 export const SESSION_TITLE_SOURCE_MAX_CHARS = 1_000;
+export const SESSION_TITLE_OPENING_MAX_CHARS = SESSION_TITLE_SOURCE_MAX_CHARS / 2;
 
 export function resolveSessionTitleSource(
   message: string,

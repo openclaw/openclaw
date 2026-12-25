@@ -8,12 +8,15 @@ export function historicalIndexOrderingPort(
   descriptor: PortDescriptor,
   version: number,
   postgres: string,
-  policy: "sqlite" | "schema-nullability" = "sqlite",
+  policy: "sqlite" | "schema-nullability" | "current" = "sqlite",
 ): PortDescriptor {
   return {
     ...descriptor,
     version,
-    postData: withLegacyPostgresIndexOrdering(descriptor.postData, policy, descriptor.preData),
+    postData:
+      policy === "current"
+        ? descriptor.postData
+        : withLegacyPostgresIndexOrdering(descriptor.postData, policy, descriptor.preData),
     inspectSqliteSource: undefined,
     migrateSqliteSource: undefined,
     admit(file, input) {
@@ -29,7 +32,8 @@ export function historicalIndexOrderingPort(
             id: descriptor.id,
             version,
             sqlite: descriptor.sqlite,
-            postgres: withLegacyPostgresIndexOrdering(postgres, policy),
+            postgres:
+              policy === "current" ? postgres : withLegacyPostgresIndexOrdering(postgres, policy),
           },
           existingOnly: true,
           inspectSqlite: () => ({

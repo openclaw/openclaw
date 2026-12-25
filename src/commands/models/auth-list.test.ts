@@ -442,6 +442,17 @@ describe("models auth order", () => {
     expect(runtime.log).toHaveBeenCalledWith("Auth profile order override: xai:a");
   });
 
+  it("keeps the selected agent in order recovery commands", async () => {
+    const target = { agent: "ops", provider: "anthropic" };
+    await expect(
+      modelsAuthOrderUpdateCommand({ ...target, order: ["anthropic:missing"] }, runtime),
+    ).rejects.toThrow("models auth list --provider anthropic --agent ops");
+    mocks.setAuthProfileOrder.mockResolvedValue(null);
+    await expect(modelsAuthOrderUpdateCommand({ ...target, order: null }, runtime)).rejects.toThrow(
+      "models auth order clear --provider anthropic --agent ops",
+    );
+  });
+
   it("does not refresh the gateway when the store update fails", async () => {
     mocks.setAuthProfileOrder.mockResolvedValue(null);
     await expect(

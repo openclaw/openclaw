@@ -543,7 +543,7 @@ describe("sanitizeChatHistoryMessages", () => {
       ],
     },
     {
-      name: "preserves OpenAI-compatible assistant usage aliases for display context",
+      name: "adds canonical counters to OpenAI-compatible assistant usage aliases",
       messages: [
         assistantHistoryMessage("done", {
           usage: {
@@ -562,6 +562,8 @@ describe("sanitizeChatHistoryMessages", () => {
             prompt_tokens: 11,
             completion_tokens: 1,
             total_tokens: 12,
+            input: 11,
+            output: 1,
           },
           timestamp: 1,
         }),
@@ -1434,10 +1436,12 @@ describe("exec approval handlers", () => {
         request: {
           id: "approval-reviewer-runtime-admin",
           twoPhase: true,
+          acceptsNote: true,
           approvalReviewerDeviceIds: ["device-ios-reviewer"],
         },
       },
-      async ({ manager, handlers, context, requestPromise }) => {
+      async ({ manager, handlers, context, requestPromise, request }) => {
+        expect(request).not.toHaveProperty("acceptsNote");
         const resolveRespond = await resolveExecApprovalForTest({
           handlers,
           id: "approval-reviewer-runtime-admin",

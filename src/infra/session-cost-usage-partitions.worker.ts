@@ -45,6 +45,7 @@ import {
   type UsageCostFreshnessCheckpoint,
   type UsageCostRollupFacts,
 } from "./session-cost-usage-rollup-codec.js";
+import type { SessionUsageRollupContribution } from "./session-cost-usage-rollup.js";
 import {
   MESSAGE_COLUMNS,
   TOTAL_COLUMNS,
@@ -52,7 +53,11 @@ import {
   type SessionUsageRows,
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
-import { repairTranscriptUsageTailInTransaction } from "./session-cost-usage-write-through.js";
+import {
+  priceCountedUsageInTransaction,
+  repairTranscriptUsageTailInTransaction,
+  UNPRICED_ROWS_FINGERPRINT,
+} from "./session-cost-usage-write-through.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
 type CacheDatabase = Pick<DB, "cache_entries">;
@@ -143,6 +148,7 @@ export type SessionUsageRowsWrite = {
   replace: boolean;
   untimestamped: SessionUsageRows;
   recount?: true;
+  tailCosts?: SessionUsageRollupContribution[];
 };
 
 export function writeSessionUsageRowsInDatabase(
@@ -183,18 +189,25 @@ export function writeSessionUsageRowsInDatabase(
         .select(["applied_seq", "checkpoint_generation", "pricing_fingerprint", "rollup_facts"])
         .where("rollup_key", "=", write.rollupId),
     ).rows[0];
+    const unpricedTail =
+      stored?.pricing_fingerprint === UNPRICED_ROWS_FINGERPRINT &&
+      stored.applied_seq === factColumns.applied_seq
+        ? write.tailCosts
+        : undefined;
     const ownedAppliedSeq =
       !write.recount &&
       stored?.applied_seq != null &&
       factColumns.applied_seq !== null &&
       stored.applied_seq >= factColumns.applied_seq &&
       stored.checkpoint_generation === factColumns.checkpoint_generation &&
-      stored.pricing_fingerprint === write.pricingFingerprint &&
+      (unpricedTail || stored.pricing_fingerprint === write.pricingFingerprint) &&
       USAGE_COST_ROLLUP_FACTS_PREFIXES.some((prefix) => stored.rollup_facts?.startsWith(prefix))
         ? stored.applied_seq
         : undefined;
     if (ownedAppliedSeq !== undefined) {
       factColumns.applied_seq = ownedAppliedSeq;
+    } else if (write.tailCosts) {
+      continue;
     }
     const sourceId = executeSqliteQuerySync(
       db,
@@ -225,6 +238,7 @@ export function writeSessionUsageRowsInDatabase(
     ).rows[0]!.source_id;
     sourceIds.push(sourceId);
     if (ownedAppliedSeq !== undefined) {
+      priceCountedUsageInTransaction(db, sourceId, unpricedTail ?? []);
       repairTranscriptUsageTailInTransaction(db, sourceId);
       continue;
     }
@@ -864,6 +878,21 @@ export type SessionUsageSourceCheckpoint = {
   rollupFacts: string | null;
 };
 
+export function readNonSqliteSessionUsageUpdatesInDatabase(
+  db: EngineConnection,
+  checkProgress?: () => void,
+): Map<string, number> | undefined {
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "rollup_facts") ||
+    !tableHasColumn(db, "session_usage_sources", "checkpoint_mtime_ms")
+  ) {
+    return undefined;
+  }
+  return readSessionUsageArchiveUpdatesInDatabase(db, undefined, checkProgress);
+}
+
 export function readSessionUsageSourceCheckpointsInDatabase(
   db: EngineConnection,
   rollupKeys?: readonly string[],
@@ -996,29 +1025,31 @@ export function readUsageFileKeysInRange(
 
 export function readSessionUsageArchiveUpdatesInDatabase(
   db: EngineConnection,
-  currentKey: (key: string) => string | undefined,
+  archive?: {
+    currentKey: (key: string) => string | undefined;
+    readonly exactKeys: readonly string[] | undefined;
+  },
   checkProgress?: () => void,
 ): Map<string, number> {
   const updates = new Map<string, number>();
   if (isPostgresSqlConnection(db) || !hasSessionUsageTables(db)) {
     return updates;
   }
-  // Old decode paths may belong to another temporary directory. Match their
-  // archive hashes without loading transcript checkpoints or rollup bodies.
   const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
     .selectFrom("session_usage_sources")
     .select(["rollup_key", "rollup_updated_at"]);
-  // Two indexed ranges skip the entire sqlite: prefix, including on large shared stores.
+  const keys = archive?.exactKeys;
+  checkProgress?.();
+  const ranges = keys
+    ? [query.where("rollup_key", "in", sqliteStringSet(keys)).orderBy("rollup_key")]
+    : [query.where("rollup_key", "<", "sqlite:"), query.where("rollup_key", ">=", "sqlite;")];
   let scanned = 0;
-  for (const range of [
-    query.where("rollup_key", "<", "sqlite:"),
-    query.where("rollup_key", ">=", "sqlite;"),
-  ]) {
+  for (const range of ranges) {
     for (const row of iterateSqliteQuerySync(db, range)) {
-      if (scanned++ % 256 === 0) {
+      if (++scanned % 256 === 0) {
         checkProgress?.();
       }
-      if (currentKey(row.rollup_key)) {
+      if (!archive || archive.currentKey(row.rollup_key)) {
         updates.set(row.rollup_key, row.rollup_updated_at);
       }
     }

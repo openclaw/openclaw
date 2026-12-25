@@ -119,6 +119,7 @@ vi.mock("./agent.shared.js", () => ({
         profileCtx: typeof routeState.profileCtx;
         tab: { targetId: string; url: string; wsUrl: string; wsLookup: typeof tabLookup };
         cdpUrl: string;
+        signal: AbortSignal;
       }) => Promise<void>;
     }) =>
       await params.run({
@@ -130,6 +131,7 @@ vi.mock("./agent.shared.js", () => ({
           wsLookup: tabLookup,
         },
         cdpUrl: "http://127.0.0.1:18800",
+        signal: new AbortController().signal,
       }),
   ),
 }));
@@ -219,6 +221,7 @@ describe("local-managed browser snapshot routes", () => {
         limit: 3,
         timeoutMs: 2_147_483_647,
         options: { interactive: undefined, compact: undefined, maxDepth: 2 },
+        assignRef: expect.any(Function),
       }),
     );
     expect(pw.storeSnapshotRefsViaPlaywright).toHaveBeenCalledWith({
@@ -299,6 +302,7 @@ describe("local-managed browser snapshot routes", () => {
       timeoutMs: undefined,
       urls: undefined,
       delta: undefined,
+      assignRef: expect.any(Function),
       ...expected,
     });
   });

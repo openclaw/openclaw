@@ -1,14 +1,14 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "../../agents/embedded-agent-runner/run/attempt-queue-message.js";
-import { hydratePromptMediaMessages } from "../../agents/embedded-agent-runner/run/images.js";
+import {
+  hydratePromptMediaMessages,
+  materializeProviderContext,
+} from "../../agents/embedded-agent-runner/run/images.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { runAgentHarnessGatewayQuestion } from "../../agents/harness/gateway-question.js";
 import { withQuestionGateway } from "../../agents/harness/gateway-question.test-support.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
@@ -31,6 +31,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { logMessageProcessed } from "../../logging/diagnostic.js";
+import { saveMediaBuffer } from "../../media/store.js";
 import {
   replyMessageInjectionTargetOwner,
   type ReplyBackendMessageInjectionV2,
@@ -56,6 +57,7 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
@@ -444,7 +446,7 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
         const refusal = new Error("source canceled during projection");
         const source = new AbortController();
         let available = true;
-        const entered = createDeferred();
+        const entered = createTestCheckpoint();
         const resume = createDeferred();
         const operation = createReplyOperation({
           sessionKey,
@@ -518,10 +520,7 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           (error: unknown) => ({ error }),
         );
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(entered.promise, starting, "Projection did not await"),
-            signal,
-          );
+          await entered.waitBefore(starting, "Projection did not await", signal);
           expect(queueMessage).not.toHaveBeenCalled();
           if (change === "source canceled") {
             source.abort(refusal);
@@ -733,25 +732,21 @@ describe("gateway steer contract after the injection-start fence", () => {
         expect(logMessageProcessed).toHaveBeenCalledWith(
           expect.objectContaining({ outcome: "completed", reason: "active_run_injected" }),
         );
-        expect(emitInboundMessageAuditTerminal).toHaveBeenCalledWith(
-          expect.objectContaining({
-            terminal: { outcome: "completed", options: { reason: "active_run_injected" } },
-          }),
-        );
+        expectPartialCall(emitInboundMessageAuditTerminal, {
+          terminal: { outcome: "completed", options: { reason: "active_run_injected" } },
+        });
         expect(updateSessionEntry).toHaveBeenCalledOnce();
         expect(entry.updatedAt).toBe(1);
         expect(starter.session.entry?.updatedAt).toBeGreaterThan(1);
         return;
       }
       if (scenario === "ordinary") {
-        expect(emitInboundMessageAuditTerminal).toHaveBeenCalledWith(
-          expect.objectContaining({
-            terminal: {
-              outcome: "error",
-              options: { reason: "question_response_indeterminate", error: errorMessage },
-            },
-          }),
-        );
+        expectPartialCall(emitInboundMessageAuditTerminal, {
+          terminal: {
+            outcome: "error",
+            options: { reason: "question_response_indeterminate", error: errorMessage },
+          },
+        });
       }
       expect(cancel).not.toHaveBeenCalled();
       expect(operation.abortSignal.aborted).toBe(false);
@@ -909,6 +904,66 @@ describe("createChatSendMessageInjectionStarter", () => {
             await question.catch(() => undefined);
           }
         });
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "preserves the original image and recording order through an accepted steer (image first: %s)",
+    async (imageFirst) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const { session } = await createTestSession();
+        onTestFinished(() => session.dispose());
+        const admission = vi.spyOn(session.agent, "admitSteeringMessage");
+        const png = createSolidPngBuffer(2, 2, { r: 32, g: 64, b: 96 });
+        const wav = Buffer.from(
+          "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+          "hex",
+        );
+        const image = {
+          type: "image" as const,
+          mimeType: "image/png",
+          data: png.toString("base64"),
+        };
+        const audio = {
+          type: "audio" as const,
+          mimeType: "audio/wav",
+          data: wav.toString("base64"),
+        };
+        const clip = {
+          path: (await saveMediaBuffer(wav, "audio/wav", "inbound")).path,
+          contentType: "audio/wav",
+          nativeAudio: true as const,
+        };
+        const photo = {
+          path: (await saveMediaBuffer(png, "image/png", "inbound")).path,
+          contentType: "image/png",
+        };
+        const recorder = createUserTurnTranscriptRecorder({
+          input: {
+            text: "Listen",
+            media: imageFirst ? [photo, clip] : [clip, photo],
+            mediaImageLayout: { slots: [{ kind: "inline", factIndex: imageFirst ? 0 : 1 }] },
+          },
+          target: createTestUserTurnTranscriptTarget({
+            sessionKey: "agent:main:steer",
+            sessionId: "session-1",
+          }),
+        });
+        await session.steer("Listen", [image], recorder, [clip], ["inline"]);
+        const message = expectDefined(admission.mock.calls[0]?.[0], "accepted steer");
+        if (message.role !== "user") {
+          throw new Error("Expected a user steer");
+        }
+        const provider = await materializeProviderContext({
+          context: { messages: [message], systemPrompt: "system", tools: [] },
+          workspaceDir: state.workspaceDir,
+          supportsNativeAudio: true,
+        });
+        expect(provider.messages[0]?.content).toEqual([
+          { type: "text", text: "Listen" },
+          ...(imageFirst ? [image, audio] : [audio, image]),
+        ]);
       });
     },
   );

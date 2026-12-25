@@ -4,8 +4,9 @@ import type {
   SpawnSyncReturns,
 } from "node:child_process";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import type { GatewayServiceState } from "../daemon/service-types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { captureEnv } from "../test-utils/env.js";
@@ -252,6 +253,7 @@ it.each(["systemd", "launchd"] as const)(
       env: supervisor === "systemd" ? serviceEnv : expect.objectContaining(serviceEnv),
       timeout: 1_000,
       maxBuffer: 8_192,
+      windowsHide: true,
     });
     expect(io.restart).toHaveBeenCalledExactlyOnceWith("gateway.runtime-unavailable");
     expectUnavailable();
@@ -263,12 +265,29 @@ it.each(["systemd", "launchd"] as const)(
   },
 );
 
+it("only reports when the service runtime does not answer in time", async () => {
+  io.probe.mockReturnValueOnce({
+    ...probeResult("", "", 1),
+    status: null,
+    signal: "SIGTERM",
+    error: Object.assign(new Error("timed out"), { killed: true, signal: "SIGTERM" }),
+  });
+  await recover();
+  expectReported(/service Node cannot run OpenClaw/);
+});
+
 it("stays up and reports the unusable service runtime without requesting restart", async () => {
   io.probe.mockReturnValueOnce(
     probeResult("", "error while loading shared libraries: libnode.so", 127),
   );
   await recover();
-  expectReported(/service Node cannot start/);
+  expectReported(/service Node cannot run OpenClaw/);
+});
+
+it("only reports when the service runtime is not supported", async () => {
+  io.probe.mockReturnValueOnce(probeResult("v22.24.0\n"));
+  await recover();
+  expectReported(/service Node cannot run OpenClaw/);
 });
 
 it.each([
@@ -319,7 +338,7 @@ it("does not request restart after its lifecycle retires during preflight", asyn
 it("does not request restart after its lifecycle retires during the runtime probe", async ({
   signal,
 }) => {
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const probe = createDeferredCore<ProbeResult>();
   let current = true;
   io.probe.mockImplementationOnce(() => {
@@ -328,14 +347,7 @@ it("does not request restart after its lifecycle retires during the runtime prob
   });
   const pending = recover(systemd, true, () => current);
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "Recovery skipped the native runtime probe",
-      ),
-      signal,
-    );
+    await entered.waitBefore(pending, "Recovery skipped the native runtime probe", signal);
     expect(io.restart).not.toHaveBeenCalled();
     current = false;
     probe.resolve(probeResult("v24.20.0\n"));

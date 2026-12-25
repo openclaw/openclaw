@@ -200,7 +200,7 @@ export type WorkspaceManifestComputationOperations = {
   };
 } & WorkspaceReconciliationOperations & {
     "workspace.manifest.local": {
-      input: { owner: string };
+      input: { owner: string; pairProbes?: boolean };
       output: LocalWorkspaceManifestValue;
     };
     "workspace.manifest.base-refresh": {

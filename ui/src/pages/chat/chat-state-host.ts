@@ -98,6 +98,7 @@ export type ChatPageHost = ChatHost &
     chatModelCatalogError: string | null;
     chatModelCatalogRefreshFailed?: boolean;
     chatModelCatalogPendingProviders?: readonly string[];
+    chatModelRecording?: ModelCatalogResult["recording"];
     chatModelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
     chatModelCatalogRetired?: boolean;
     chatAccountSelection?: ChatAccountSelection | null;
