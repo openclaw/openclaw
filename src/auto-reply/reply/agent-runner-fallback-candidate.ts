@@ -82,7 +82,7 @@ export function recordFallbackContinuation(
   record: FallbackContinuationRecord,
 ): void {
   const { result, ...metadata } = record;
-  (result as ResultWithContinuation)[continuationMetadataKey] = metadata;
+  Object.assign(result, { [continuationMetadataKey]: metadata });
   records.push(record);
 }
 
