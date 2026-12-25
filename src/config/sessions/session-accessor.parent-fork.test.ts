@@ -6,6 +6,7 @@ import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-su
 import { rewriteTranscriptEntriesInSessionManager } from "../../agents/embedded-agent-runner/transcript-rewrite.js";
 import { sanitizeToolUseResultPairingForModel } from "../../agents/session-transcript-repair.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { createZeroUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -337,8 +338,16 @@ it.each(["transcript", "last-completed", "entry", "message"] as const)(
       messageEvent("user-2", "assistant-1", "user", "second question"),
     ]);
     const parent = await SessionManager.openAsync({ ...parentScope, sessionId });
-    const answer = (content: string) =>
-      ({ role: "assistant", content, stopReason: "stop" }) as unknown as AssistantMessage;
+    const answer = (text: string): AssistantMessage => ({
+      role: "assistant",
+      content: [{ type: "text", text }],
+      api: "openai-responses",
+      provider: "openai",
+      model: "gpt-test",
+      usage: createZeroUsageFixture(),
+      stopReason: "stop",
+      timestamp: 1,
+    });
     const rewrite = await rewriteTranscriptEntriesInSessionManager({
       sessionManager: parent,
       replacements: [{ entryId: "assistant-1", message: answer("rewritten answer") }],
@@ -379,9 +388,9 @@ it.each(["transcript", "last-completed", "entry", "message"] as const)(
 
     expect(child.buildSessionContext().messages).toMatchObject([
       { role: "user", content: "first question" },
-      { role: "assistant", content: "rewritten answer" },
+      { role: "assistant", content: [{ type: "text", text: "rewritten answer" }] },
       { role: "user", content: "second question" },
-      { role: "assistant", content: "second answer" },
+      { role: "assistant", content: [{ type: "text", text: "second answer" }] },
       ...(mode === "transcript" || mode === "entry"
         ? [{ role: "user", content: "third question" }]
         : []),
