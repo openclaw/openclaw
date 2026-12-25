@@ -64,7 +64,7 @@ export type ClientRecoveryTrustSource = {
   notifyOwners(clawId: string, notice: ClientTrust["notices"][number]): Promise<boolean>;
 };
 
-export function scheduleLineageOfBinding({ clawId, generation }: Binding): GenerationLineage {
+function scheduleLineageOfBinding({ clawId, generation }: Binding): GenerationLineage {
   return { v: 2, clawId, generation };
 }
 

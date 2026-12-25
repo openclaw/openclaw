@@ -225,11 +225,3 @@ export function normalizeGatewayOperatorRecoverySnapshot(
   );
   return parsed.success ? freezeJsonSnapshot(parsed.data) : undefined;
 }
-
-export function hasAutomationAdminDelegation(snapshot: OperatorRunRecoverySnapshot): boolean {
-  return (
-    snapshot.sourceIngress !== "principal" &&
-    (snapshot.automationAdmin ?? snapshot.controlUiAdmin) &&
-    snapshot.scopes.includes("operator.admin")
-  );
-}

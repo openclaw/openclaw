@@ -81,7 +81,6 @@ import * as clawStore from "./claw-store.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
 import {
-  scheduleLineageOfBinding,
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
 import type { DeliveryHead } from "./client-trust.js";
@@ -1232,7 +1231,12 @@ it("keeps scheduled work attached across a jointly signed key change", async ({ 
   const principal = () => ({
     kind: "owner" as const,
     peerKey,
-    authority: { ...scheduleLineageOfBinding(verified), grantId: owner.grant.grantId },
+    authority: {
+      v: 2 as const,
+      clawId: verified.clawId,
+      generation: verified.generation,
+      grantId: owner.grant.grantId,
+    },
   });
   setOpenClawIdTunnelPrincipalLookup((key) => (key === peerKey ? principal() : undefined));
   const context = createContext([], () => config);
@@ -1358,7 +1362,12 @@ it("suspends only the OpenClaw ID owner's scheduled work after a signed reset", 
   const principal = () => ({
     kind: "owner" as const,
     peerKey,
-    authority: { ...scheduleLineageOfBinding(verified), grantId: owner.grant.grantId },
+    authority: {
+      v: 2 as const,
+      clawId: verified.clawId,
+      generation: verified.generation,
+      grantId: owner.grant.grantId,
+    },
   });
   setOpenClawIdTunnelPrincipalLookup((key) => (key === peerKey ? principal() : undefined));
   const gateway = createContext([], () => config);
