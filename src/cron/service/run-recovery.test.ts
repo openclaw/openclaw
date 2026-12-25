@@ -434,9 +434,20 @@ describe("worker-owned startup recovery", () => {
       expect((await store.history())[0]!.summary).toContain("Resumed after restart");
     }
     if (action === "disable queued") {
-      await update(makeCronRecoveryState(logger, store.storePath, now + 5_000), entry.id, {
-        enabled: true,
-      });
+      const state = makeCronRecoveryState(logger, store.storePath, now + 5_000);
+      await expect(update(state, entry.id, { enabled: true })).rejects.toThrow(
+        "original requester",
+      );
+      await update(
+        state,
+        entry.id,
+        { enabled: true },
+        {
+          operatorSource: source,
+          operatorSourceCaptured: true,
+          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(entry),
+        },
+      );
       const enabled = (await loadCronStore(store.storePath)).jobs[0]!;
       const nextRunAtMs = enabled.state.nextRunAtMs!;
       const nextReceiptId = createCronScheduledRunId(store.storeKey, entry.id, nextRunAtMs);

@@ -45,6 +45,14 @@ it.each([
     });
     job.enabled = enabled;
     job.ownerProfileId = owners.alice;
+    const { snapshot } = createTestCronOperatorSource("agent:main:main").source;
+    const source = {
+      version: 1 as const,
+      kind: "gateway" as const,
+      agentId: "main",
+      sourceRunId: "operator-run",
+      snapshot: { ...snapshot, profileId: owners.alice },
+    };
     const held = createHeldCronRunner();
     const { state, readJob } = await createCronRunFixture(fixtures.makeStorePath().storePath, job, {
       runIsolatedAgentJob: held.runner,
@@ -77,7 +85,6 @@ it.each([
         if (!offered) {
           throw new Error("offered job missing");
         }
-        const { snapshot } = createTestCronOperatorSource("agent:main:main").source;
         await update(
           state,
           job.id,
@@ -85,13 +92,7 @@ it.each([
           {
             expectedOfferedOwner: owners.bob,
             operatorSourceCaptured: true,
-            operatorSource: {
-              version: 1,
-              kind: "gateway",
-              agentId: "main",
-              sourceRunId: "receiving-run",
-              snapshot: { ...snapshot, profileId: owners.bob },
-            },
+            operatorSource: { ...source, snapshot: { ...snapshot, profileId: owners.bob } },
             operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(offered),
           },
         );
@@ -105,7 +106,16 @@ it.each([
       await vi.waitFor(async () => expect((await readJob())?.state.runningAtMs).toBeUndefined());
       if ("enabled" in patch) {
         const previousRuns = held.runner.mock.calls.length;
-        await update(state, job.id, { enabled: true });
+        await update(
+          state,
+          job.id,
+          { enabled: true },
+          {
+            operatorSource: source,
+            operatorSourceCaptured: true,
+            operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(job),
+          },
+        );
         expect(signal?.aborted).toBe(true);
         expect(held.runner).toHaveBeenCalledTimes(previousRuns);
         await expect(run(state, job.id, "force")).resolves.toMatchObject({ ran: true });
