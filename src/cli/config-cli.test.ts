@@ -136,8 +136,11 @@ vi.mock("../gateway/config-reload-plan.js", () => ({
         changedPath === "plugins" ||
         changedPath.startsWith("plugins."),
     );
-    const noopPaths = changedPaths.filter((changedPath) =>
-      changedPath.startsWith("gateway.reload."),
+    const noopPaths = changedPaths.filter(
+      (changedPath) =>
+        changedPath.startsWith("gateway.reload.") ||
+        changedPath.startsWith("gateway.remote.") ||
+        changedPath === "ui.seamColor",
     );
     const restartReasons = changedPaths.filter(
       (changedPath) => !hotReasons.includes(changedPath) && !noopPaths.includes(changedPath),
@@ -1348,6 +1351,34 @@ describe("config cli", () => {
       ` OPENCLAW_GATEWAY_PORT currently selects port ${active}; set it to ${port} for the CLI and Gateway, inside any target container.`;
 
     it.each([
+      {
+        name: "a display change with reload disabled",
+        config: { gateway: { reload: { mode: "off" as const } } },
+        args: ["set", "ui.seamColor", "#334455"],
+        includes: ["Updated ui.seamColor. Automatic reload is off.", "Restart the gateway"],
+        excludes: ["No gateway restart needed."],
+      },
+      {
+        name: "clearing a display change with reload disabled",
+        config: { gateway: { reload: { mode: "off" as const } }, ui: { seamColor: "#334455" } },
+        args: ["unset", "ui.seamColor"],
+        includes: ["Removed ui.seamColor. Automatic reload is off."],
+        excludes: ["No gateway restart needed."],
+      },
+      {
+        name: "a client setting with reload disabled",
+        config: { gateway: { reload: { mode: "off" as const } } },
+        args: ["set", "gateway.remote.sshIdentity", "work-key"],
+        includes: ["Restart the gateway if it uses the changed settings."],
+        excludes: ["Restart the gateway to use the saved settings."],
+      },
+      {
+        name: "a display change with automatic reload",
+        config: {},
+        args: ["set", "ui.seamColor", "#334455"],
+        includes: ["Updated ui.seamColor. No gateway restart needed."],
+        excludes: ["Automatic reload is off."],
+      },
       {
         name: "hot path with reload disabled",
         config: {
