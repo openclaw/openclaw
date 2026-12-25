@@ -44,6 +44,23 @@ function createPlacementStore() {
   });
 }
 
+async function failStoppedPlacement(
+  placements: ReturnType<typeof createPlacementStore>,
+  active: Parameters<typeof placementTransition>[0],
+) {
+  const draining = await placements.startDrain(placementTransition(active));
+  const reconciling = await placements.startReconcile({
+    ...placementTransition(active),
+    expectedGeneration: draining.generation,
+  });
+  await placements.fail({
+    sessionId: reconciling.sessionId,
+    expectedGeneration: reconciling.generation,
+    recoveryError:
+      "agent run aborted for restart; environment destroy: Worker environment service is stopping",
+  });
+}
+
 describe("worker placement restart recovery", () => {
   support.setupWorkerEnvironmentServiceSuite();
 
@@ -147,18 +164,10 @@ describe("worker placement restart recovery", () => {
       const original = await createHarness(support.testState.stateDb, placements);
       const active = await original.placements.seedActive(2, "remote-exec");
       assert(active.state === "active");
-      const draining = await placements.startDrain(placementTransition(active));
-      if (mode === "stop recorded as failed") {
-        const reconciling = await placements.startReconcile({
-          ...placementTransition(active),
-          expectedGeneration: draining.generation,
-        });
-        await placements.fail({
-          sessionId: reconciling.sessionId,
-          expectedGeneration: reconciling.generation,
-          recoveryError:
-            "agent run aborted for restart; environment destroy: Worker environment service is stopping",
-        });
+      if (mode !== "stop recorded as failed") {
+        await placements.startDrain(placementTransition(active));
+      } else {
+        await failStoppedPlacement(placements, active);
         support.testState.stateDb.db.exec(`
           CREATE TEMP TABLE earlier_chat AS SELECT * FROM worker_session_placements;
           UPDATE earlier_chat SET session_id = '0-earlier', session_key = 'agent:main:earlier',
@@ -254,6 +263,25 @@ describe("worker placement restart recovery", () => {
       expect(restarted.environments.createWithRequest).not.toHaveBeenCalled();
     },
   );
+
+  it("cleans up a chat that fails again after startup", async () => {
+    const placements = createPlacementStore();
+    const original = await createHarness(support.testState.stateDb, placements);
+    const failedBefore = await original.placements.seedActive(2, "remote-exec");
+    assert(failedBefore.state === "active");
+    await failStoppedPlacement(placements, failedBefore);
+    const restarted = await createHarness(support.testState.stateDb, placements);
+    const redispatched = await restarted.placements.seedActive(3, "remote-exec");
+    assert(redispatched.state === "active");
+    restarted.markEnvironmentOwnerEpoch(3);
+    await failStoppedPlacement(placements, redispatched);
+
+    await restarted.service.reconcileActive(redispatched.environmentId);
+
+    expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+    expectPlacement(placements, "failed", { turnClaim: null });
+    expect(restarted.environments.destroy).toHaveBeenCalledWith(redispatched.environmentId);
+  });
 
   it.each(["claimed turn", "replaced owner", "detached owner", "provider loss"] as const)(
     "does not enroll interrupted-drain recovery over a %s",

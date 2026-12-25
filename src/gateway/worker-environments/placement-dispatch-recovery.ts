@@ -33,6 +33,7 @@ import type {
 import {
   isCurrentActiveWorkerEnvironment,
   isExactAttachedEnvironment,
+  matchesWorkerPlacementTarget,
 } from "./placement-target.js";
 import { WorkerRuntimeRefreshPendingError } from "./provider-runtime-refresh.js";
 
@@ -69,11 +70,8 @@ export function createPlacementRecoveryActions(
   initialPlacements: readonly WorkerDispatchPlacement[],
 ) {
   const { environments, failure, placements } = deps;
-  const startupClaims = new Map(
-    initialPlacements.map((placement) => [placement.sessionId, placement.turnClaim]),
-  );
-  const failedAtStartup = new Set(
-    initialPlacements.flatMap(({ state, sessionId }) => (state === "failed" ? [sessionId] : [])),
+  const startupPlacements = new Map(
+    initialPlacements.map((placement) => [placement.sessionId, placement]),
   );
   let orphanCleanupPending: PendingWorkspaceResultOrphanCleanup | undefined;
 
@@ -85,7 +83,8 @@ export function createPlacementRecoveryActions(
       !environmentId ||
       activeOwnerEpoch === null ||
       (placement.state === "failed" &&
-        (placement.turnClaim || !failedAtStartup.has(placement.sessionId))) ||
+        (placement.turnClaim ||
+          !matchesWorkerPlacementTarget(startupPlacements.get(placement.sessionId), placement))) ||
       !isExactAttachedEnvironment(environments.get(environmentId), placement)
     ) {
       return false;
@@ -114,7 +113,6 @@ export function createPlacementRecoveryActions(
         assertCurrent,
         placement.state === "failed" ? placement.generation : undefined,
       ));
-    failedAtStartup.delete(placement.sessionId);
     if (placement.state === "draining") {
       await placements.retainInterruptedTurnWorkspace(claim, assertCurrent);
     }
@@ -140,7 +138,7 @@ export function createPlacementRecoveryActions(
     }
     if (mode === "restart" && placement.turnClaim) {
       const current = placement.turnClaim;
-      const interrupted = startupClaims.get(placement.sessionId);
+      const interrupted = startupPlacements.get(placement.sessionId)?.turnClaim;
       if (
         !interrupted ||
         current.claimId !== interrupted.claimId ||
