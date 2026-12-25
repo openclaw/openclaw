@@ -415,6 +415,9 @@ export function renderChatPrimaryActionsSolid(
       if (!talkGuardArmed()) {
         return undefined;
       }
+      if (talkGuardDeadline === 0 && !props.canStop && (props.draft || props.hasAttachments)) {
+        return 0;
+      }
       if (showIdleTalk() && talkGuardDeadline === 0) {
         talkGuardDeadline = Date.now() + STOP_TO_TALK_GUARD_MS;
       }

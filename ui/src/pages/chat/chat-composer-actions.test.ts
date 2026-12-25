@@ -349,6 +349,32 @@ describe("renderChatComposer controls", () => {
     expect(onToggleRealtimeTalk).toHaveBeenCalledOnce();
   });
 
+  it("clears the pending Talk guard when a draft takes over from Stop", async () => {
+    const { container, props, onToggleRealtimeTalk } = await renderTalkComposer(activeRun());
+    primaryButton(container).dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }),
+    );
+    props.draft = "follow up";
+    renderComposerInto(container, props);
+    props.canAbort = false;
+    renderComposerInto(container, props);
+    expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    props.draft = "";
+    renderComposerInto(container, props);
+    const talk = await vi.waitFor(
+      () => {
+        const found = query(container, ".chat-send-btn--talk-idle");
+        expect(found).not.toBeNull();
+        return found;
+      },
+      { timeout: 4_000, interval: 10 },
+    );
+    expect(talk?.disabled).toBe(false);
+    talk?.click();
+    expect(onToggleRealtimeTalk).toHaveBeenCalledOnce();
+  });
+
   it("holds Talk during initial history while preserving draft input and dictation", async () => {
     const { container } = await renderTalkComposer({
       submitDisabledReason: t("chat.thread.loading"),
