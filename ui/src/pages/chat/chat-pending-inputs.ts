@@ -271,9 +271,18 @@ export function applyChatPendingInputs(
     queriedRunIds?: readonly string[];
   } = {},
 ): void {
-  const { receipts } = options;
-  const displayPage = reconcilePendingInputPage(state, page, receipts, options.queriedRunIds ?? []);
   let view = getChatPendingInputs(state);
+  const ids = options.queriedRunIds ?? [];
+  const runtime = loadPendingInputRuntime.peek();
+  const update =
+    view && !view.ownOnly && runtime && view.page.items.some((row) => row.endCause === "revoked")
+      ? runtime.preparePendingInputPage(state, view, { page, receipts: options.receipts }, ids)
+      : { page, receipts: options.receipts };
+  if (!update) {
+    return;
+  }
+  const { receipts } = update;
+  const displayPage = reconcilePendingInputPage(state, update.page, receipts, ids);
   if (view?.ownOnly) {
     view.ownOnly = undefined;
     view.request = undefined;
@@ -286,7 +295,7 @@ export function applyChatPendingInputs(
     receipts,
     options.queriedRunIds,
   );
-  view?.request?.observeHistory?.(displayPage, options, queuedInputs);
+  view?.request?.observeHistory?.(displayPage, { receipts, queriedRunIds: ids }, queuedInputs);
   if (!view) {
     view = createPendingInputView(state, displayPage, queuedInputs);
   } else {

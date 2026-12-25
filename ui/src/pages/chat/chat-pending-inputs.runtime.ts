@@ -279,6 +279,16 @@ function mergePendingInputs(
   );
   const unchanged = !page && queuedInputs.length === previous.length;
   const selected = view?.page;
+  if (view && receipts?.length) {
+    const items = view.page.items.filter(
+      (row) =>
+        row.endCause !== "revoked" ||
+        !receipts.some((receipt) => receipt.state === "consumed" && receipt.runId === row.runId),
+    );
+    if (items.length !== view.page.items.length) {
+      view.page = { ...view.page, items };
+    }
+  }
   if (view?.request?.observeHistory) {
     view.request.observeHistory(
       displayPage,
@@ -421,6 +431,43 @@ function settleCancelledChips(
   }
 }
 
+export function preparePendingInputPage(
+  state: ChatState,
+  view: ChatPendingInputView,
+  { page, receipts }: PendingInputHistory,
+  inputRunIds: readonly string[],
+  request?: PendingInputRequest,
+  observed: ObservedPendingInputs = {},
+) {
+  const revoked = view.page.items.filter(
+    (row) => row.endCause === "revoked" && !view.dismissed?.has(row.id),
+  );
+  const confirmed = confirmedInputReceipts(receipts, inputRunIds);
+  if (revoked.length) {
+    observePendingInputs({ page: { items: revoked, total: revoked.length } }, observed);
+  }
+  if (!page || revoked.length || view.ownCancellationRuns) {
+    observePendingInputs({ receipts: confirmed }, observed);
+  }
+  const held = revoked.filter((row) => !row.runId || !observed.consumed?.has(row.runId));
+  if (!page) {
+    if (request?.kind === "navigation" && request.before !== view.before) {
+      view.page = { items: held, total: view.page.total };
+      view.before = request.before;
+    }
+    if (confirmed?.length) {
+      reconcilePendingInputPage(state, undefined, confirmed);
+      mergePendingInputs(state, view, undefined, confirmed);
+    }
+    return undefined;
+  }
+  const settled = settlePendingPage(observed, page, receipts);
+  return {
+    page: keepRevokedInputs(settled.pending ?? page, held),
+    receipts: settled.receipts,
+  };
+}
+
 export async function fetchPendingInputPage(
   state: ChatState,
   view: ChatPendingInputView,
@@ -480,39 +527,19 @@ export async function fetchPendingInputPage(
     if (!current() || result.sessionId !== view.sessionId) {
       return;
     }
-    let recovered =
-      request.before === view.before
-        ? view.page.items.filter((row) => row.endCause === "revoked")
-        : request.recoveredRevocations;
-    if (!result.pendingInputs || recovered?.length || view.ownCancellationRuns) {
-      const confirmed = confirmedInputReceipts(result.inputReceipts, inputRunIds);
-      observePendingInputs({ receipts: confirmed }, observed);
-      if (observed.consumed) {
-        recovered = recovered?.filter((item) => !item.runId || !observed.consumed?.has(item.runId));
-      }
-      if (!result.pendingInputs) {
-        if (request.kind === "navigation" && request.before !== view.before) {
-          view.page = { items: recovered ?? [], total: view.page.total };
-          view.before = request.before;
-        } else if (confirmed?.length) {
-          view.page = settlePendingPage(observed, view.page, undefined).pending ?? view.page;
-        }
-        if (confirmed?.length) {
-          reconcilePendingInputPage(state, undefined, confirmed);
-          mergePendingInputs(state, view, undefined, confirmed);
-        }
-        return;
-      }
-    }
-    const { pending, receipts } = settlePendingPage(
+    const update = preparePendingInputPage(
+      state,
+      view,
+      { page: result.pendingInputs, receipts: result.inputReceipts },
+      inputRunIds,
+      request,
       observed,
-      result.pendingInputs,
-      result.inputReceipts,
     );
-    const page = keepRevokedInputs(
-      reconcilePendingInputPage(state, pending, receipts, inputRunIds),
-      recovered,
-    );
+    if (!update) {
+      return;
+    }
+    const { receipts } = update;
+    const page = reconcilePendingInputPage(state, update.page, receipts, inputRunIds);
     if (view.queuedInputs === queuedAtRequest || view.queuedInputs === observed.settledQueue) {
       view.queuedInputs = reconcileQueuedInputs(
         state,
@@ -578,9 +605,6 @@ function settleOwnRevocations(
       holdsQueuedInput(view.queuedInputs, row, view.ownCancellationRuns),
   );
   if (items.length) {
-    if (view.request) {
-      view.request.recoveredRevocations = items;
-    }
     view.page = keepRevokedInputs(view.page, items);
     mergePendingInputs(
       state,

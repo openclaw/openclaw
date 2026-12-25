@@ -2968,6 +2968,10 @@ describe("shared chat history transient recovery", () => {
     "manual receipt after own",
     "manual receipt late refresh",
     "manual receipt populated refresh",
+    "latest omitted",
+    "latest supplied",
+    "latest stale",
+    "latest consumed",
     "refresh before own",
     "refresh after own",
     "page consumed before own",
@@ -2991,6 +2995,7 @@ describe("shared chat history transient recovery", () => {
     const { first, later } = queuedPair();
     const populated = kind === "manual receipt populated refresh";
     const lateRefresh = kind === "manual receipt late refresh" || populated;
+    const latest = kind.startsWith("latest ");
     const manualReceipt = kind.startsWith("manual receipt ");
     const refresh = manualReceipt || kind.startsWith("refresh ");
     const consumedPage = kind.startsWith("page consumed ");
@@ -3003,7 +3008,7 @@ describe("shared chat history transient recovery", () => {
       endCause: "user-stop" as const,
     };
     const page = {
-      items: refresh ? [first, later, stopped] : [first, later],
+      items: refresh || latest ? [first, later, stopped] : [first, later],
       total: 22,
       queuedCount: 2,
       nextBefore: 21,
@@ -3233,6 +3238,8 @@ describe("shared chat history transient recovery", () => {
     if (kind === "retained first") {
       await deliverRetained();
     }
+    const consuming =
+      kind === "latest consumed" ? loadChatHistory(state, { deferBranches: true }) : undefined;
     const cancelled = {
       ...first,
       queued: undefined,
@@ -3250,6 +3257,42 @@ describe("shared chat history transient recovery", () => {
       }),
     );
     await vi.advanceTimersByTimeAsync(0);
+    if (latest) {
+      expect(view.ownCancellationRuns).toBeUndefined();
+      expect(view.page.items.find((row) => row.id === first.id)?.endCause).toBe("revoked");
+      const refreshRead = consuming ?? loadChatHistory(state, { deferBranches: true });
+      const current = history().at(-1)!;
+      expect(current.params.inputRunIds).toEqual(
+        consuming ? [first.runId, later.runId] : [later.runId],
+      );
+      const extra = { ...stopped, id: "extra", runId: "extra" };
+      socket.emitMessage(
+        gatewaySuccessFrame(current.id, {
+          sessionId: "s",
+          sessionInfo: info,
+          messages: [],
+          pendingInputs:
+            kind === "latest supplied"
+              ? { ...page, items: [later, stopped, extra], queuedCount: 1 }
+              : kind === "latest stale"
+                ? page
+                : undefined,
+          inputReceipts: [
+            { runId: later.runId, state: "pending", queued: true },
+            ...(consuming
+              ? [{ runId: first.runId, state: "consumed", consumedByEventId: "accepted" }]
+              : []),
+          ],
+        }),
+      );
+      await refreshRead;
+      await vi.dynamicImportSettled();
+      expect(getChatHistoryLoadState(state).phase).toBe("committed");
+      expect(view.page.items).toContainEqual(stopped);
+      if (kind === "latest supplied") {
+        expect(view.page.items).toContainEqual(extra);
+      }
+    }
     if (lateRefresh) {
       expect(view.ownCancellationRuns).toBeUndefined();
       expect(view.page.items.find((row) => row.id === first.id)?.endCause).toBe("revoked");
@@ -3285,7 +3328,8 @@ describe("shared chat history transient recovery", () => {
           Boolean(navigating)));
     const matched =
       !consumedPage &&
-      (refresh ||
+      ((latest && !consuming) ||
+        refresh ||
         (selected && kind !== "receipt consumed") ||
         kind === "idle" ||
         retained ||
@@ -3297,7 +3341,7 @@ describe("shared chat history transient recovery", () => {
     const expected =
       kind === "new queue" || kind === "newer page"
         ? ["later", "new"]
-        : matched || receiptFirst || consumedPage
+        : latest || matched || receiptFirst || consumedPage
           ? ["later"]
           : ["first", "later"];
     expect(view.queuedInputs.map((row) => row.id)).toEqual(expected);
