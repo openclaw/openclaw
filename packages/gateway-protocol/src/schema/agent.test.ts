@@ -6,6 +6,13 @@ import { accepts, rejects } from "./schema.test-support.js";
 
 describe("AgentParamsSchema", () => {
   const request = { message: "resume", idempotencyKey: "creation" };
+  it("accepts only native per-turn Fast selections", () => {
+    for (const fastMode of [true, false, "auto", "ultrafast"] as const) {
+      accepts(S.AgentParamsSchema, { ...request, fastMode });
+    }
+    rejects(S.AgentParamsSchema, { ...request, fastMode: "true" });
+  });
+
   it.each([undefined, false, true, "true"])(
     "accepts only boolean session creation intent (%s)",
     (createSessionIfMissing) => {

@@ -81,6 +81,7 @@ import {
 import {
   formatUnknownAgentError,
   readSessionsSendContent,
+  readSessionsSendFastMode,
   readSessionsSendMode,
   readSessionsSendTarget,
 } from "./sessions-send-tool.input.js";
@@ -112,6 +113,12 @@ export async function executeSessionsSend(
   const gatewayCall = opts?.callGateway ?? callAgentToolGatewayRequest;
   const sendGatewayCall = opts?.callGateway ?? callSessionsSendGateway;
   const { message, description } = readSessionsSendContent(params);
+  const fastMode = readSessionsSendFastMode(params);
+  if (mode === "notify" && fastMode !== undefined) {
+    throw new ToolInputError(
+      "fastMode cannot be used with mode=notify because notify does not start a turn",
+    );
+  }
   const resumeCaller =
     mode === undefined || mode === "resume"
       ? captureSessionsSendResumeCaller(opts?.retainedReplay ? opts.assertSourceCurrent : undefined)
@@ -650,6 +657,7 @@ export async function executeSessionsSend(
           agentId: targetAgentId,
           sessionKey: deliveryKey,
           idempotencyKey: runId,
+          fastMode,
           nativeChild: targetIsSubagent && !targetAcpMeta,
           inputProvenance,
           replyDestination: opts.replyDestination,
