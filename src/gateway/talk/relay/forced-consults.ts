@@ -299,6 +299,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
   params: {
     result: unknown;
     options?: RealtimeVoiceToolResultOptions;
+    onAccepted?: () => void;
   },
 ): void | Promise<void> {
   const callId = forcedConsult.id;
@@ -396,5 +397,6 @@ export function submitForcedTalkRealtimeRelayToolResult(
       forced: true,
       final: true,
     });
+    params.onAccepted?.();
   });
 }

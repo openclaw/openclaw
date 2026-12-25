@@ -109,7 +109,7 @@ export class TalkRealtimeRelayOutputOwnership {
   responseId?: string;
   drain?: { promise: Promise<void>; resolve: () => void };
   private cancelledTerminal?: { responseId?: string };
-  private waitingSpeech: Array<() => boolean> = [];
+  onIdle?: () => void;
 
   constructor(
     private readonly activeTurnId: () => string | undefined,
@@ -120,19 +120,6 @@ export class TalkRealtimeRelayOutputOwnership {
 
   get discarding(): boolean {
     return this.phase === "discarding";
-  }
-
-  whenIdle(speak: () => boolean): void {
-    this.waitingSpeech.push(speak);
-    this.sendWaitingSpeech();
-  }
-
-  private sendWaitingSpeech(): void {
-    while (this.phase === "unowned" && this.waitingSpeech.length > 0) {
-      if (this.waitingSpeech.shift()!()) {
-        return;
-      }
-    }
   }
 
   isDiscarding(generation: number): boolean {
@@ -205,7 +192,7 @@ export class TalkRealtimeRelayOutputOwnership {
     }
     this.drain?.resolve();
     Object.assign(this, { phase: "unowned" as const, turnId: undefined, responseId: undefined });
-    queueMicrotask(() => this.sendWaitingSpeech());
+    queueMicrotask(() => this.onIdle?.());
     return cancelled ? "cancelled" : "completed";
   }
 
@@ -320,7 +307,10 @@ export type RelaySession = {
   toolResultEpoch: number;
   lateResults: {
     follow: (runId: string) => void;
-    settle: (registration: RelayAgentRunRegistration | undefined, result: unknown) => unknown;
+    settle: (
+      registration: RelayAgentRunRegistration | undefined,
+      result: unknown,
+    ) => { result: unknown; onAccepted?: () => void };
     discard: () => void;
     close: () => void;
   };

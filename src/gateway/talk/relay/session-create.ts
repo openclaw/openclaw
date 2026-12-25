@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
-import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
+import {
+  buildRealtimeVoiceAgentCancelProviderResult,
+  resolveRealtimeVoiceAgentControlIntent,
+} from "../../../talk/agent-run-control-shared.js";
 import { createClientVoiceTranscriptReadiness } from "../../../talk/client-voice-transcript-readiness.js";
 import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
@@ -476,6 +479,9 @@ export function createTalkRealtimeRelaySession(
         if (relay.harness.isLikelyAssistantEchoTranscript(question)) {
           return;
         }
+        if (resolveRealtimeVoiceAgentControlIntent({ text: question }).mode === "cancel") {
+          relay.lateResults.discard();
+        }
         if (runControl.handleSpoken(question)) {
           return;
         }
@@ -621,6 +627,8 @@ export function createTalkRealtimeRelaySession(
     }
     void closeRelaySession(active, "error");
   };
+  const lateResults = new RelayLateResults(getActiveRelay);
+  outputOwnership.onIdle = () => lateResults.flush();
   const relay: RelaySession = {
     getToolAuthorityOverlay: consultRunner.getToolAuthorityOverlay,
     id: relaySessionId,
@@ -654,7 +662,7 @@ export function createTalkRealtimeRelaySession(
     pendingWorkingToolResults: new Map(),
     forcedTerminalProviderResults: new Map(),
     toolResultEpoch: 0,
-    lateResults: new RelayLateResults(getActiveRelay),
+    lateResults,
     ...(params.cfg ? { voiceConfig: params.cfg } : {}),
     voiceSessionCreated: false,
     voiceTranscriptSeq: 0,

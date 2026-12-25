@@ -1,11 +1,13 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { prepareAgentRunTerminalReply } from "../../../agents/agent-run-terminal-reply.js";
-import { hasRunningCommandFromRun } from "../../../agents/bash-process-registry.js";
+import { hasPendingExecResultFromRun } from "../../../agents/bash-process-registry.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { pruneMapToMaxSize } from "../../../infra/map-size.js";
 import {
   onInternalSessionTranscriptUpdate,
   readSessionTranscriptRunId,
+  type InternalSessionTranscriptUpdate,
 } from "../../../sessions/transcript-events.js";
 import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import {
@@ -15,75 +17,124 @@ import {
 } from "../../../talk/agent-consult-tool.js";
 import { readSpeakableRealtimeVoiceToolResult } from "../../../talk/consult-question.js";
 import { isTalkAgentConsultFinalMessage } from "../agent-consult-transcript.js";
-import { relaySessions, type RelayAgentRunRegistration, type RelaySession } from "./state.js";
+import type { RelayAgentRunRegistration, RelaySession } from "./state.js";
 
-type LateRun = { late: boolean; reply?: string };
+const MAX_FOLLOWED_RUNS = 64;
+
+type FollowedRun = {
+  source?: FollowedRun;
+  answered: boolean;
+  late: boolean;
+  reply?: string;
+};
 
 export class RelayLateResults {
-  private readonly runs = new Map<string, LateRun>();
-  readonly close: () => void;
+  private readonly runs = new Map<string, FollowedRun>();
+  private waiting: string[] = [];
+  private readonly unsubscribe = onInternalSessionTranscriptUpdate((update) =>
+    this.observe(update),
+  );
 
-  constructor(private readonly getSession: () => RelaySession | undefined) {
-    this.close = onInternalSessionTranscriptUpdate(({ runId, message }) =>
-      this.observe(runId ?? readSessionTranscriptRunId(message), message),
-    );
-  }
+  constructor(private readonly getSession: () => RelaySession | undefined) {}
 
   follow(runId: string): void {
     if (this.getSession()?.bridge.bridge.sendUserMessage && !this.runs.has(runId)) {
-      this.runs.set(runId, { late: false });
+      this.track(runId, { answered: false, late: false });
     }
   }
 
   discard(): void {
     this.runs.clear();
+    this.waiting = [];
   }
 
-  settle(registration: RelayAgentRunRegistration | undefined, result: unknown): unknown {
+  close(): void {
+    this.unsubscribe();
+    this.discard();
+  }
+
+  settle(
+    registration: RelayAgentRunRegistration | undefined,
+    result: unknown,
+  ): { result: unknown; onAccepted?: () => void } {
     const runId = registration?.run.runId;
     const run = runId && this.runs.get(runId);
     if (!run) {
-      return result;
+      return { result };
     }
     const { error, status } = asOptionalRecord(result) ?? {};
     if (status === "cancelled") {
       this.runs.delete(runId);
-      return result;
+      return { result };
     }
-    if (error === undefined) {
-      if (run.reply || !hasRunningCommandFromRun(runId)) {
-        return result;
-      }
-    } else if (run.reply) {
-      return { result: run.reply };
-    } else if (!registration.isRunning()) {
-      return result;
-    } else {
-      registration.onEnded(() => {
-        if (!run.reply && !hasRunningCommandFromRun(runId)) {
-          this.speak(run, runId, REALTIME_VOICE_AGENT_CONSULT_NO_ANSWER_TEXT);
+    const failed = error !== undefined;
+    const late =
+      !run.reply && (failed ? registration.isRunning() : hasPendingExecResultFromRun(runId));
+    const answer = failed && run.reply ? { result: run.reply } : result;
+    return {
+      result: late ? REALTIME_VOICE_AGENT_CONSULT_STILL_WORKING_RESULT : answer,
+      onAccepted: () => {
+        if (run.answered) {
+          return;
         }
-      });
-    }
-    run.late = true;
-    return REALTIME_VOICE_AGENT_CONSULT_STILL_WORKING_RESULT;
+        run.answered = true;
+        run.late = late;
+        for (const followed of this.runs.values()) {
+          if ((followed === run || followed.source === run) && followed.late && followed.reply) {
+            this.speak(followed.reply);
+          }
+        }
+        if (late && failed) {
+          registration.onEnded(() => {
+            if (this.runs.get(runId) === run && !run.reply && !hasPendingExecResultFromRun(runId)) {
+              this.speak(REALTIME_VOICE_AGENT_CONSULT_NO_ANSWER_TEXT);
+            }
+          });
+        }
+      },
+    };
   }
 
-  private observe(runId: string | undefined, message: unknown): void {
-    if (!runId) {
+  flush(): void {
+    const session = this.getSession();
+    if (!session) {
+      return;
+    }
+    const continuous = session.bridge.bridge.outputAudioMode === "continuous";
+    const canSpeak = () => continuous || session.outputOwnership.phase === "unowned";
+    while (this.waiting.length > 0 && canSpeak()) {
+      if (this.send(session, this.waiting.shift()!) && !continuous) {
+        return;
+      }
+    }
+  }
+
+  private track(runId: string, run: FollowedRun): void {
+    this.runs.set(runId, run);
+    pruneMapToMaxSize(this.runs, MAX_FOLLOWED_RUNS);
+  }
+
+  private observe({ agentId, sessionKey, message, ...update }: InternalSessionTranscriptUpdate) {
+    const target = this.getSession()?.sessionTarget;
+    const runId = update.runId ?? readSessionTranscriptRunId(message);
+    if (
+      !runId ||
+      !target ||
+      agentId !== target.agentId ||
+      sessionKey !== target.canonicalKey ||
+      !isTalkAgentConsultFinalMessage(message)
+    ) {
       return;
     }
     let run = this.runs.get(runId);
     if (!run) {
       const sourceRunId = getAgentRunContext(runId)?.execSourceRunId;
-      if (!sourceRunId || !this.runs.has(sourceRunId)) {
+      const source = sourceRunId && this.runs.get(sourceRunId);
+      if (!source) {
         return;
       }
-      run = { late: true };
-      this.runs.set(runId, run);
-    }
-    if (!isTalkAgentConsultFinalMessage(message)) {
-      return;
+      run = { source: source.source ?? source, answered: false, late: true };
+      this.track(runId, run);
     }
     const { terminalReply } = prepareAgentRunTerminalReply({
       rawText: extractAssistantPhaseText(message),
@@ -96,34 +147,30 @@ export class RelayLateResults {
       return;
     }
     run.reply = text;
-    if (run.late) {
-      this.speak(run, runId, text);
+    if (run.late && (run.source ?? run).answered) {
+      this.speak(text);
     }
   }
 
-  private speak(run: LateRun, runId: string, text: string): void {
-    const send = () => {
-      const session = this.getSession();
-      if (!session || relaySessions.get(session.id) !== session || this.runs.get(runId) !== run) {
-        return false;
-      }
-      try {
-        session.runAuthority?.assertCurrent();
-        session.sessionTarget.assertCurrent(session.context.getRuntimeConfig());
-        session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text));
-        return true;
-      } catch (error) {
-        session.context.logGateway.warn(
-          `realtime relay late result was not spoken: ${formatErrorMessage(error)}`,
-        );
-        return false;
-      }
-    };
-    const session = this.getSession();
-    if (session?.bridge.bridge.outputAudioMode === "continuous") {
-      send();
-    } else {
-      session?.outputOwnership.whenIdle(send);
+  private speak(text: string): void {
+    this.waiting.push(text);
+    if (this.waiting.length > MAX_FOLLOWED_RUNS) {
+      this.waiting.shift();
+    }
+    this.flush();
+  }
+
+  private send(session: RelaySession, text: string): boolean {
+    try {
+      session.runAuthority?.assertCurrent();
+      session.sessionTarget.assertCurrent(session.context.getRuntimeConfig());
+      session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text));
+      return true;
+    } catch (error) {
+      session.context.logGateway.warn(
+        `realtime relay late result was not spoken: ${formatErrorMessage(error)}`,
+      );
+      return false;
     }
   }
 }
