@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "grammy";
+import type { CallbackQuery } from "grammy/types";
 import { resolveAgentDir, resolveDefaultModelForAgent } from "openclaw/plugin-sdk/agent-runtime";
 import { parseExecApprovalCommandText } from "openclaw/plugin-sdk/approval-reply-runtime";
 import {
@@ -47,7 +48,10 @@ import {
   buildSyntheticTextMessage,
   resolveTelegramCallbackMessageStamp,
 } from "./bot-handlers.message-context.js";
-import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
+import type {
+  RegisterTelegramHandlerParams,
+  TelegramInboundPipeline,
+} from "./bot-handlers.types.js";
 import {
   isTelegramSpooledReplayUpdate,
   recordTelegramMessageProcessingResult,
@@ -83,8 +87,10 @@ import {
 import {
   hasTelegramOpaqueCallbackPrefix,
   parseTelegramAgentCallbackData,
+  liveTelegramStopButtons,
   parseTelegramNativeCommandCallbackData,
   parseTelegramOpaqueCallbackData,
+  TELEGRAM_STOP_CALLBACK_DATA,
 } from "./native-command-callback-data.js";
 import { isTelegramMessageNotModifiedError } from "./network-errors.js";
 import {
@@ -98,38 +104,123 @@ export function createTelegramCallbackRouter({
   params: { accountId, bot, runtime, shouldSkipUpdate, nativeCommandCallbackDispatcher },
   message: messageRuntime,
   authorization: authorizationRuntime,
+  cancelPending,
 }: {
   params: RegisterTelegramHandlerParams;
   message: TelegramCallbackMessageRuntime;
   authorization: TelegramHandlerAuthorization;
+  cancelPending: TelegramInboundPipeline["cancelPending"];
 }) {
   const { processMessageWithReplyChain } = messageRuntime;
   const {
     resolveTelegramEventAuthorizationContext,
     authorizeTelegramEventSender,
     isTelegramModelCallbackAuthorized,
+    isTelegramAbortAuthorized,
+    authorizeInboundMessage,
   } = authorizationRuntime;
   const getChat: TelegramGetChat = bot.api.getChat.bind(bot.api);
+
+  const handleStopTap = async (
+    ctx: Context,
+    callback: CallbackQuery,
+    base: CallbackQuery["message"],
+    answer: (text?: string) => Promise<void>,
+  ) => {
+    let answerText: string | undefined;
+    let stop: (() => Promise<unknown>) | undefined;
+    let answered: Promise<void> | undefined;
+    try {
+      if (!base) {
+        return;
+      }
+      const chatId = base.chat.id;
+      const isGroup = base.chat.type === "group" || base.chat.type === "supergroup";
+      const isForum = await resolveTelegramForumFlag({
+        chatId,
+        chatType: base.chat.type,
+        isGroup,
+        isForum: base.chat.is_forum,
+        isTopicMessage: base.is_topic_message,
+        getChat,
+      });
+      const senderId = String(callback.from.id);
+      const stamp = resolveTelegramCallbackMessageStamp({
+        callbackId: callback.id,
+        text: "/stop",
+        update: ctx.update,
+        botUsername: ctx.me?.username,
+      });
+      const msg = buildSyntheticTextMessage({
+        base: withResolvedTelegramForumFlag(base, isForum),
+        from: callback.from,
+        text: "/stop",
+        entities: [{ type: "bot_command", offset: 0, length: "/stop".length }],
+        date: stamp.date,
+      });
+      const gate = await authorizeInboundMessage({
+        msg,
+        chatId,
+        isGroup,
+        isForum,
+        senderId,
+        requireConfiguredGroup: callback.message?.chat.type === "channel",
+        dmAccess: "silent",
+      });
+      if (
+        !gate.allowed ||
+        !(await isTelegramAbortAuthorized({ chatId, isGroup, senderId, gate }))
+      ) {
+        answerText = "You are not authorized to stop this run.";
+        return;
+      }
+      if (!liveTelegramStopButtons.has(`${accountId}:${chatId}:${base.message_id}`)) {
+        answerText = "This Stop button is out of date.";
+        return;
+      }
+      const { threadSpec, storeAllowFrom } = gate.context;
+      const cancelledQueuedCount = cancelPending({ chatId, threadSpec, senderId });
+      stop = () =>
+        processMessageWithReplyChain({
+          ctx: buildSyntheticContext(ctx, msg),
+          msg,
+          allMedia: [],
+          storeAllowFrom,
+          options: {
+            threadSpec,
+            commandSource: "native",
+            forceWasMentioned: true,
+            messageIdOverride: stamp.messageId,
+            channelIngressResolvers: [gate.resolveChannelIngress],
+            ...(cancelledQueuedCount > 0 ? { cancelledQueuedCount } : {}),
+          },
+        });
+    } finally {
+      answered = answer(answerText);
+    }
+    await Promise.all([answered, stop?.()]);
+  };
 
   const handleCallback = async (ctx: Context) => {
     const callback = ctx.callbackQuery;
     if (!callback) {
       return;
     }
-    const answerCallbackQuery = async () => {
+    const answerCallbackQuery = async (text?: string) => {
       await withTelegramApiErrorLogging({
         operation: "answerCallbackQuery",
         runtime,
-        fn: () => startTelegramCallbackQueryAnswer(bot, callback.id, false),
+        fn: () => startTelegramCallbackQueryAnswer(bot, callback.id, false, text),
       }).catch(() => {});
     };
     const skipUpdate = shouldSkipUpdate(ctx);
     const data = (callback.data ?? "").trim();
+    const isStopTap = data === TELEGRAM_STOP_CALLBACK_DATA;
     const typedQuestionCallback = parseTelegramQuestionCallbackData(data);
     const earlyAnswerPromise = getTelegramCallbackQueryAnswerPromise(ctx);
     if (earlyAnswerPromise) {
-      await earlyAnswerPromise.catch(answerCallbackQuery);
-    } else {
+      await earlyAnswerPromise.catch(() => answerCallbackQuery());
+    } else if (skipUpdate || !isStopTap) {
       await answerCallbackQuery();
     }
     if (skipUpdate) {
@@ -144,6 +235,10 @@ export function createTelegramCallbackRouter({
               chat: { ...callback.message.chat, type: "supergroup" as const },
             }
           : callback.message;
+      if (isStopTap) {
+        await handleStopTap(ctx, callback, callbackMessage, answerCallbackQuery);
+        return;
+      }
       if (!data || !callbackMessage) {
         return;
       }
