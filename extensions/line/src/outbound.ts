@@ -9,6 +9,7 @@ import type { ChannelPlugin, OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { resolveOutboundMediaAccess } from "openclaw/plugin-sdk/outbound-media";
+import { chunkMarkdownTextWithMode, resolveChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { resolveOutboundMediaUrls } from "openclaw/plugin-sdk/reply-payload";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import { buildLineMediaMessage } from "./outbound-media.js";
@@ -30,7 +31,7 @@ const loadLineOutboundRuntime = createLazyRuntimeModule(() => import("./outbound
 
 export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>["outbound"]> = {
   deliveryMode: "direct",
-  chunker: (text, limit) => getLineRuntime().channel.text.chunkMarkdownText(text, limit),
+  // Keep source Markdown intact for the LINE renderer; only rendered text is chunked.
   textChunkLimit: LINE_TEXT_LIMIT,
   resolveEffectiveTextChunkLimit: resolveLineTextLimit,
   sanitizeText: ({ text }) => sanitizeAssistantVisibleText(text),
@@ -104,6 +105,10 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     const processed = payload.text ? outboundRuntime.processLineMessage(payload.text) : [];
 
     const chunkLimit = resolveLineTextLimit({ cfg, accountId });
+    const chunkText =
+      resolveChunkMode(cfg, "line", accountId) === "newline"
+        ? (text: string, limit: number) => chunkMarkdownTextWithMode(text, limit, "newline")
+        : runtime.channel.text.chunkMarkdownText;
 
     const orderedMessages = processed.flatMap<messagingApi.FlexMessage | messagingApi.TextMessage>(
       (segment) => {
@@ -111,7 +116,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
           return [segment.message];
         }
         return outboundRuntime
-          .chunkLineText(segment, chunkLimit, runtime.channel.text.chunkMarkdownText)
+          .chunkLineText(segment, chunkLimit, chunkText)
           .map(({ text, pushText }) => ({ type: "text" as const, text: pushText ?? text.trim() }))
           .filter((message) => message.text.length > 0);
       },

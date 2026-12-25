@@ -1,0 +1,91 @@
+import { json } from "node:stream/consumers";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import { withServer } from "openclaw/plugin-sdk/test-env";
+import { afterEach, expect, it, vi } from "vitest";
+import { linePlugin } from "../extensions/line/api.js";
+import { setLineRuntime } from "../extensions/line/runtime-api.js";
+import { chunkMarkdownText } from "../src/auto-reply/chunk.js";
+import { deliverOutboundPayloadsCore } from "../src/infra/outbound/deliver-core.js";
+import { prepareOutboundPayloadBatch } from "../src/infra/outbound/deliver-prepare.js";
+import { createEmptyPluginRegistry } from "../src/plugins/registry-empty.js";
+import { setActivePluginRegistry } from "../src/plugins/runtime.js";
+import { createTestRegistry } from "../src/test-utils/channel-plugins.js";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  setActivePluginRegistry(createEmptyPluginRegistry());
+});
+
+async function deliverToLoopback(text: string, chunkMode: "length" | "newline" = "length") {
+  const cfg = {
+    channels: {
+      line: {
+        channelAccessToken: "synthetic-loopback-token",
+        textChunkLimit: 5,
+        streaming: { chunkMode },
+      },
+    },
+  };
+  const target = "U01234567890123456789012345678901";
+  const runtime = createPluginRuntimeMock();
+  runtime.channel.text.chunkMarkdownText = chunkMarkdownText;
+  setLineRuntime(runtime);
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "line", source: "test", plugin: linePlugin }]),
+  );
+  type PushBody = { messages: { type: string; text?: string; contents?: unknown }[] };
+  const batches: PushBody[] = [];
+  const paths: string[] = [];
+  await withServer(
+    (req, res) => {
+      void json(req).then((body) => {
+        const batch = body as PushBody;
+        paths.push(`${req.method} ${req.url}`);
+        batches.push(batch);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            sentMessages: batch.messages.map((_, i) => ({ id: String(i + 1) })),
+          }),
+        );
+      });
+    },
+    async (origin) => {
+      const originalFetch = globalThis.fetch;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : input);
+          expect(url.href).toBe("https://api.line.me/v2/bot/message/push");
+          return originalFetch(new URL(url.pathname, origin), init);
+        }),
+      );
+      const params = { cfg, channel: "line" as const, to: target, payloads: [{ text }] };
+      const preparedBatch = await prepareOutboundPayloadBatch(params);
+      const results = await deliverOutboundPayloadsCore({ ...params, preparedBatch });
+      expect(paths).toEqual(["POST /v2/bot/message/push"]);
+      expect(results.map((result) => result.receipt?.platformMessageIds)).toEqual(
+        batches.map(({ messages }) => messages.map((_, index) => String(index + 1))),
+      );
+    },
+  );
+  return batches.map(({ messages }) => messages);
+}
+
+it.each(["length", "newline"] as const)(
+  "delivers both sides of a divider in %s mode at a five-character LINE limit",
+  async (mode) => {
+    expect(await deliverToLoopback("Hello\n\n---\n\nWorld", mode)).toEqual([
+      [
+        { type: "text", text: "Hello" },
+        { type: "text", text: "World" },
+      ],
+    ]);
+  },
+);
+
+it("delivers an intact Flex table with inline-code spacing at a five-character LINE limit", async () => {
+  const batches = await deliverToLoopback("| Name | Command |\n| --- | --- |\n| Run | `a  b` |");
+  expect(batches).toMatchObject([[{ type: "flex" }]]);
+  expect(JSON.stringify(batches[0]?.[0]?.contents)).toContain("a  b");
+});
