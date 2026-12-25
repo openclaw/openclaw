@@ -1,7 +1,10 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
-import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import {
+  BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+  readBackgroundResultPlacement,
+} from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { jsonNativeFieldsValid, jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
@@ -457,7 +460,7 @@ export function createSessionTranscriptActiveContextReader(
                 ),
           )
           .selectFrom("dependency")
-          .select(["event_seq", "navigation_json", "serialized_bytes"])
+          .select(["active_position", "event_seq", "navigation_json", "serialized_bytes"])
           .where((eb) =>
             eb.or([
               ...(postgres ? [eb.not(dependencyNative)] : []),
@@ -489,6 +492,7 @@ export function createSessionTranscriptActiveContextReader(
       ),
       (row) => ({
         seq: row.event_seq,
+        activePosition: row.active_position,
         serialized_bytes: row.serialized_bytes,
         event: JSON.parse(row.navigation_json) as unknown,
       }),
@@ -526,8 +530,11 @@ export function createSessionTranscriptActiveContextReader(
                   .orderBy("active.active_position", "desc"),
               );
         for (const row of rows) {
-          const entry = asOptionalRecord(JSON.parse(row.navigation_json));
-          if (type === "model_change" && isTranscriptArtifactProvider(entry?.provider)) {
+          const entry: unknown = JSON.parse(row.navigation_json);
+          if (
+            !isIndexedSessionEntry(entry) ||
+            (entry.type === "model_change" && isTranscriptArtifactProvider(entry.provider))
+          ) {
             continue;
           }
           settings.push({ seq: row.seq, serialized_bytes: row.serialized_bytes + 1 });
@@ -538,14 +545,28 @@ export function createSessionTranscriptActiveContextReader(
     if (forkFrom) {
       settings.push(...readForkCodeModeStoreRows(projection, fence?.beforeRawSeq));
     }
+    const firstKeptPosition =
+      forkFrom && window?.boundaryType === "reset" ? window.firstKeptActivePosition : undefined;
+    const retainedPlacements =
+      window && firstKeptPosition !== undefined
+        ? dependencyCandidates.filter(
+            (row) =>
+              row.activePosition >= firstKeptPosition &&
+              row.activePosition < window.boundaryActivePosition &&
+              readBackgroundResultPlacement(row.event),
+          )
+        : [];
     const fitted = fitBackgroundResultDependencies(
-      candidateSequences.map((seq) => ({
-        seq,
-        serialized_bytes:
-          seq === boundary?.seq
-            ? boundary.serialized_bytes
-            : selectedBySeq.get(seq)!.serialized_bytes,
-      })),
+      [
+        ...candidateSequences.map((seq) => ({
+          seq,
+          serialized_bytes:
+            seq === boundary?.seq
+              ? boundary.serialized_bytes
+              : selectedBySeq.get(seq)!.serialized_bytes,
+        })),
+        ...retainedPlacements,
+      ],
       dependencyCandidates,
       headerBytes,
       limits?.maxBytes,

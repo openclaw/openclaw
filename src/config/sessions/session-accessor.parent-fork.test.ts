@@ -643,7 +643,12 @@ it.each<{
   {
     name: "the latest compaction of an upgraded chat with unindexed rows",
     unindexed: true,
-    events: [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")],
+    events: [
+      event("model_change", "malformed", { provider: "openai" }),
+      ...turn("kept"),
+      compaction("cut", "kept-user"),
+      ...turn("later"),
+    ],
     copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
   },
   {
@@ -666,6 +671,52 @@ it.each<{
       ...turn("active", "toolUse"),
       compaction("busy-cut", "active-user"),
       messageEvent("active-tail", undefined, "user", "steer"),
+    ],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
+    name: "a reset that keeps a placed background result",
+    events: [
+      ...turn("kept"),
+      event("message", "background", {
+        message: {
+          role: "assistant",
+          provider: "openclaw",
+          model: "automation-result",
+          excludeFromContext: true,
+          openclawModelPlacement: "pending",
+          content: [{ type: "text", text: "background answer" }],
+          stopReason: "stop",
+        },
+      }),
+      custom("placed", "openclaw.background-result-placement", {
+        afterEntryId: "kept-reply",
+        resultEntryIds: ["background"],
+      }),
+      event("reset", "cut", { reason: "reset", firstKeptEntryId: "kept-user" }),
+      ...turn("later"),
+    ],
+    copied: [
+      "pruned",
+      "kept-user",
+      "kept-reply",
+      "background",
+      "placed",
+      "cut",
+      "later-user",
+      "later-reply",
+    ],
+  },
+  {
+    name: "the last completed reply before a malformed model change",
+    forkFrom: "last-completed",
+    events: [
+      ...turn("kept"),
+      compaction("cut", "kept-user"),
+      ...turn("later"),
+      event("model_change", "malformed", { provider: "openai" }),
+      compaction("busy-cut", "later-user"),
+      ...turn("active", "toolUse"),
     ],
     copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
   },
@@ -716,6 +767,7 @@ it.each<{
   const full = await prepare(false);
   expect(side.ids).toEqual([...carried, ...copied]);
   expect(side.header).toMatchObject({ inheritedThrough: [copied.at(-1)] });
+  expect(full.ids.at(-1)).toBe(copied.at(-1));
   expect(full.ids).toEqual(expect.arrayContaining(["retired-user", "retired-reply"]));
   expect(side.context).toEqual(full.context);
 });

@@ -4,6 +4,7 @@ import {
   readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER } from "../../shared/transcript-only-openclaw-assistant.js";
+import { isIndexedSessionEntry } from "./session-entry-codec.js";
 
 export function isCompletedForkEntry(entry: unknown): boolean {
   if (!isRecord(entry)) {
@@ -21,15 +22,16 @@ export function isCompletedForkEntry(entry: unknown): boolean {
   );
 }
 
-export function findLastCompletedForkIndex(entries: readonly unknown[]): number {
-  let index = entries.findLastIndex(isCompletedForkEntry);
-  for (let i = index + 1; index >= 0 && i < entries.length; i++) {
-    const entry = entries[i];
-    if (!isRecord(entry)) {
+export function countSettledForkEntries(following: Iterable<unknown>): number {
+  let visited = 0;
+  let settled = 0;
+  for (const entry of following) {
+    visited++;
+    if (!isIndexedSessionEntry(entry)) {
       break;
     }
     if (entry.type === "compaction") {
-      index = i;
+      settled = visited;
     } else if (
       entry.type !== "thinking_level_change" &&
       entry.type !== "model_change" &&
@@ -38,5 +40,10 @@ export function findLastCompletedForkIndex(entries: readonly unknown[]): number 
       break;
     }
   }
-  return index;
+  return settled;
+}
+
+export function findLastCompletedForkIndex(entries: readonly unknown[]): number {
+  const index = entries.findLastIndex(isCompletedForkEntry);
+  return index < 0 ? index : index + countSettledForkEntries(entries.slice(index + 1));
 }
