@@ -6,9 +6,9 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { t } from "../../i18n/index.ts";
 import {
+  mergeOlderNativeMessages,
   nativeHistoryMessageSourceIdentity,
   oldestNativeHistoryMessage,
-  prependUniqueNativeMessages,
 } from "../../lib/chat/history-message-identity.ts";
 import { yieldAfterLayout } from "../../lib/layout-frame.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
@@ -278,16 +278,9 @@ async function applyOlderHistoryPage({
   }
   const prepare = () => {
     const current = state.chatMessages;
-    const next = prependUniqueNativeMessages(messages, current);
-    const visible =
-      !readerIntent ||
-      hasVisibleOlderHistoryPage(
-        state,
-        paneId,
-        next.slice(0, next.length - current.length),
-        projector,
-      );
-    return { current, next, visible };
+    const { next, added } = mergeOlderNativeMessages(messages, current);
+    const visible = !readerIntent || hasVisibleOlderHistoryPage(state, paneId, added, projector);
+    return { current, next, added, visible };
   };
   let page = prepare();
   if (readerIntent && !pendingRunIds.length && messages.length >= CHAT_HISTORY_OLDER_PAGE_LIMIT) {
@@ -324,12 +317,12 @@ async function applyOlderHistoryPage({
       page = prepare();
     }
   }
-  const { next, visible } = page;
+  const { next, added: addedRows, visible } = page;
   const previousCount = state.chatMessages.length;
   publishChatSessionProjectionMessages(state, next);
   const added = state.chatMessages.length - previousCount;
-  for (let i = 0; i < added && state.chatStreamSegments.length; i++) {
-    prunePersistedAssistantStreamSegments(state, state.chatMessages[i]);
+  for (let i = 0; i < addedRows.length && state.chatStreamSegments.length; i++) {
+    prunePersistedAssistantStreamSegments(state, addedRows[i]);
   }
   if (added > 0 && state.chatRunId) {
     reconcileNativeToolPreambles(state, state.chatRunId);

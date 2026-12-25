@@ -628,13 +628,16 @@ export async function hydrateChatHistory(
     if (!isCurrent()) {
       return undefined;
     }
+    const cursorlessBridge = cursor === undefined;
+    let heldGapBridged = false;
     if (
-      beforeReset &&
+      (beforeReset || cursorlessBridge) &&
       !isHistoryCursor(response) &&
       !requests.windowReset?.isCurrent() &&
       heldSession &&
       fillHeldHistoryGap
     ) {
+      const tailBeforeBridge = response;
       response = await fillHeldHistoryGap(
         state,
         client,
@@ -643,7 +646,12 @@ export async function hydrateChatHistory(
         response,
         isCurrent,
         read.signal,
+        cursorlessBridge,
       );
+      // fillHeldHistoryGap returns the tail untouched unless a cursorless bridge
+      // contributed rows. Its merged display and published continuation are
+      // authoritative; tail reconciliation would re-derive retention over them.
+      heldGapBridged = cursorlessBridge && response !== tailBeforeBridge;
       if (!isCurrent()) {
         return undefined;
       }
@@ -861,6 +869,7 @@ export async function hydrateChatHistory(
     const held = prepareHeldHistory?.(state, res, {
       heldSession,
       beforeReset,
+      heldGapBridged,
       nextSessionId,
       nextDisplayedLeafEntryId,
       previousMessages: previousTerminalMessages,

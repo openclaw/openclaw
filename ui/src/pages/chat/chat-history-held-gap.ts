@@ -144,6 +144,7 @@ export function prepareHeldHistory(
   options: {
     heldSession: ChatHistoryHost["currentSessionId"];
     beforeReset: ReturnType<typeof getChatSessionProjection> | undefined;
+    heldGapBridged: boolean;
     nextSessionId: string | null;
     nextDisplayedLeafEntryId: string | null;
     previousMessages: unknown[];
@@ -154,6 +155,7 @@ export function prepareHeldHistory(
   const {
     heldSession,
     beforeReset,
+    heldGapBridged,
     nextSessionId,
     nextDisplayedLeafEntryId,
     previousMessages,
@@ -165,8 +167,10 @@ export function prepareHeldHistory(
     !chatHistoryRequests(state).windowReset?.isCurrent() &&
     res.windowReset !== true &&
     (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId);
+  // A cursorless bridge already merged and published its own continuation;
+  // tail reconciliation would re-derive retention over that authoritative page.
   const tail =
-    retainsTranscriptIdentity && heldSession
+    retainsTranscriptIdentity && heldSession && !heldGapBridged
       ? reconcileHistoryTail({
           sameLeaf:
             state.chatDisplayedLeafEntryId === undefined ||
@@ -466,6 +470,13 @@ function reconcileHistoryTail(options: {
   if (!options.nextPagination.hasMore) {
     return reconciled;
   }
+  if (!options.nextPagination.olderCursor) {
+    // A cursorless continuation is the bridge's retained-cache boundary: it re-anchors
+    // by message id and was published after the bridge already re-read past the pending
+    // older page. That page is superseded, so do not claim a retained boundary that
+    // would keep it alive or restore its stale cursor over the published one.
+    return reconciled;
+  }
   const previousTotal = options.previousPagination.totalMessages;
   const nextTotal = options.nextPagination.totalMessages;
   if (previousTotal !== undefined && nextTotal !== undefined && nextTotal < previousTotal) {
@@ -524,7 +535,7 @@ function heldHistoryGapCursor(options: {
   previousMessages: unknown[];
   previousPagination: ChatHistoryPagination;
   previousSessionId: string | null;
-}): string | null {
+}): { cursor: string; gap: number } | null {
   const next = resolveChatHistoryPagination(options.result);
   if (
     !next.hasMore ||
@@ -563,8 +574,188 @@ function heldHistoryGapCursor(options: {
   const gap =
     omittedPrefix === undefined ? undefined : next.totalMessages - next.nextOffset - omittedPrefix;
   return gap !== undefined && gap >= 0 && gap <= CHAT_HISTORY_OLDER_PAGE_LIMIT
-    ? next.olderCursor
+    ? { cursor: next.olderCursor, gap }
     : null;
+}
+
+// Total bridge reads (including the first) before an unjoined window is
+// published fresh-only. Each read covers up to CHAT_HISTORY_OLDER_PAGE_LIMIT
+// rows, so the budget bounds recovery of a byte-limited gap without looping.
+const CURSORLESS_BRIDGE_READ_LIMIT = 3;
+
+function cursorlessHeldGap(options: {
+  result: ChatHistoryResult;
+  previousMessages: unknown[];
+  previousPagination: ChatHistoryPagination;
+  previousSessionId: string | null;
+  sameLeaf: boolean;
+}): { cursor: string; gap: number; requestLimit: number } | null {
+  const next = resolveChatHistoryPagination(options.result);
+  const nextStart = retainedRawHistoryStart(next);
+  if (
+    !next.hasMore ||
+    !next.olderCursor ||
+    nextStart === null ||
+    options.result.windowReset === true ||
+    options.previousMessages.length === 0 ||
+    // Same physical-session admission as the delta path: a replacement session
+    // shares no window with the held rows, so there is nothing to bridge.
+    !options.previousSessionId ||
+    options.previousSessionId !== historySessionId(options.result)
+  ) {
+    return null;
+  }
+  let heldNewest: number | undefined;
+  for (const message of options.previousMessages) {
+    const position = nativeHistoryMessagePosition(message);
+    if (position && (heldNewest === undefined || position.rawSeq > heldNewest)) {
+      heldNewest = position.rawSeq;
+    }
+  }
+  const heldTotal = asSafeIntegerInRange(options.previousPagination.totalMessages, { min: 0 });
+  const newest = heldNewest === undefined ? heldTotal : Math.max(heldNewest, heldTotal ?? 0);
+  if (newest === undefined) {
+    return null;
+  }
+  const gap = nextStart - newest - 1;
+  if (!(gap >= 0 && gap < CHAT_HISTORY_OLDER_PAGE_LIMIT)) {
+    return null;
+  }
+  if (gap === 0 && options.sameLeaf) {
+    // Adjoining rows on the same leaf are provably continuous: the tail
+    // reconciler joins them without a bridge read.
+    return null;
+  }
+  // Read one row beyond the gap so the reply also carries the held boundary row.
+  // A changed leaf can only be joined through a row both pages hold, and numeric
+  // adjacency alone cannot tell an append from a replacement. At gap zero that
+  // is a single boundary-row overlap read.
+  return { cursor: next.olderCursor, gap, requestLimit: gap + 1 };
+}
+
+// Claude-only imports keep a stable source ID but no transcript position, so the
+// join compares IDs first and falls back to the native source identity.
+function historyJoinKey(message: unknown): string | null {
+  return nativeHistoryMessageSourceId(message) ?? nativeHistoryMessageSourceIdentity(message);
+}
+
+function retainedCursorlessPrefix(
+  previousMessages: unknown[],
+  merged: unknown[],
+  olderHasMore: boolean,
+): { prefix: unknown[] | null; joined: boolean } {
+  const mergedKeys = new Set<string>();
+  for (const message of merged) {
+    const key = historyJoinKey(message);
+    if (key) {
+      mergedKeys.add(key);
+    }
+  }
+  // Pending steer rows and live stream rows carry no persisted identity. The
+  // projection re-materializes them, so they neither join nor veto the join of
+  // the persisted cache window.
+  const heldRows: unknown[] = [];
+  const heldKeys: string[] = [];
+  for (const message of previousMessages) {
+    const key = historyJoinKey(message);
+    if (key !== null) {
+      heldRows.push(message);
+      heldKeys.push(key);
+    }
+  }
+  // Find how many of the newest held rows the merged page also carries.
+  // The join must reach through the newest held row so a page that never
+  // covered the cache cannot retain rows it never re-read.
+  let boundary = heldKeys.length;
+  while (boundary > 0 && mergedKeys.has(heldKeys[boundary - 1]!)) {
+    boundary--;
+  }
+  if (boundary === heldKeys.length) {
+    // The merged page does not contain the newest held row. A reply with a
+    // continuation stopped short of the cache (byte budget, page limit): the
+    // caller follows that continuation until the window joins or the budget
+    // runs out. An end-of-history reply that misses the cache establishes no
+    // join, so the fresh page stands alone.
+    return {
+      prefix: olderHasMore && heldRows.length > 0 ? heldRows : null,
+      joined: false,
+    };
+  }
+  const prefix = heldRows.slice(0, boundary);
+  return { prefix: prefix.length > 0 ? prefix : null, joined: true };
+}
+
+// Backscroll follows the published continuation, so it must describe the oldest
+// displayed row rather than the newest page's boundary. A joined window is
+// contiguous from its oldest displayed row, so the bridge's own cursor points
+// into its middle and is withheld; the pane re-anchors by message id.
+function publishedCursorlessPagination(options: {
+  tail: ChatHistoryResult;
+  older: ChatHistoryResult;
+  olderPage: ChatHistoryPagination;
+  previousPagination: ChatHistoryPagination;
+  prefixRetained: boolean;
+  joined: boolean;
+  prefixStart?: number;
+}): ChatHistoryPagination {
+  const totalMessages = asSafeIntegerInRange(
+    options.tail.totalMessages ?? options.older.totalMessages,
+    { min: 0 },
+  );
+  const withTotal = (pagination: ChatHistoryPagination): ChatHistoryPagination =>
+    totalMessages === undefined ? pagination : { ...pagination, totalMessages };
+  if (options.prefixRetained) {
+    // A retained prefix implies the bridge joined through the newest held row,
+    // so the displayed window is contiguous from the prefix's first row.
+    if (!options.olderPage.hasMore || !options.previousPagination.hasMore) {
+      // Either the bridge reached the start of the transcript or the cached
+      // window already claimed it; the join extends that window, so the merged
+      // result is complete and backscroll must not re-read displayed rows.
+      return withTotal({
+        hasMore: false,
+        ...(options.older.completeSnapshot === true ? { completeSnapshot: true as const } : {}),
+      });
+    }
+    // Older history remains below the retained prefix, but the bridge's cursor
+    // describes a boundary inside the displayed window. Withhold it and let the
+    // pane re-anchor from the oldest shown message id (the older selector falls
+    // back to a message-id boundary when no cursor exists).
+    return withTotal({
+      hasMore: true,
+      ...(options.prefixStart === undefined || totalMessages === undefined
+        ? {}
+        : { nextOffset: totalMessages - options.prefixStart + 1 }),
+    });
+  }
+  if (options.olderPage.hasMore) {
+    // Backscroll continues from the bridged rows, so publish the continuation the
+    // bridge itself returned instead of the newest page's boundary.
+    return withTotal(options.olderPage);
+  }
+  const oldest = oldestPositionedHistoryMessage(options.older.messages ?? []);
+  if (options.joined || oldest?.position.rawSeq === 1) {
+    // The Gateway reported this bridge page reached the start of the transcript.
+    // When the bridge re-read through the newest held row, honor that result even
+    // if the oldest bridged row is an unpositioned import (Claude CLI rows carry
+    // a source id but no rawSeq), so backscroll does not re-read displayed rows.
+    return withTotal({
+      hasMore: false,
+      ...(options.older.completeSnapshot === true ? { completeSnapshot: true as const } : {}),
+    });
+  }
+  // An end-of-history reply that never reached the cached window cannot be
+  // verified against the held rows. Keep a retryable boundary at the oldest
+  // bridged row so backscroll continues there instead of at the newest page's
+  // boundary.
+  return withTotal({
+    hasMore: true,
+    ...(options.tail.olderCursor ? { olderCursor: options.tail.olderCursor } : {}),
+    ...(oldest && totalMessages !== undefined
+      ? { nextOffset: totalMessages - oldest.position.rawSeq + 1 }
+      : options.tail.nextOffset !== undefined
+        ? { nextOffset: options.tail.nextOffset }
+        : {}),
+  });
 }
 
 export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
@@ -575,25 +766,136 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
   tail: Tail,
   isCurrent: () => boolean,
   signal: AbortSignal,
+  cursorless = false,
 ): Promise<Tail> {
-  const cursor = heldHistoryGapCursor({
+  if (
+    cursorless &&
+    state.chatHistoryPagination &&
+    state.chatMessages.length > 0 &&
+    compactOpeningOverlapsSavedHistory(state, tail)
+  ) {
+    return tail;
+  }
+  const gap = heldHistoryGapCursor({
     result: tail,
     previousMessages: state.chatMessages,
     previousPagination: state.chatHistoryPagination,
     previousSessionId: state.currentSessionId ?? null,
   });
-  const older = cursor
+  const bridge = cursorless
+    ? cursorlessHeldGap({
+        result: tail,
+        previousMessages: state.chatMessages,
+        previousPagination: state.chatHistoryPagination,
+        previousSessionId: state.currentSessionId ?? null,
+        sameLeaf:
+          state.chatDisplayedLeafEntryId === undefined ||
+          !Object.hasOwn(tail.sessionInfo ?? {}, "activeLeafEntryId") ||
+          state.chatDisplayedLeafEntryId === (tail.sessionInfo?.activeLeafEntryId?.trim() || null),
+      })
+    : null;
+  if (cursorless && !bridge) {
+    return tail;
+  }
+  const selected = bridge ?? gap;
+  let older = selected
     ? await requestOlderChatHistoryPage(
         client,
         sessionKey,
         requestAgentId,
-        { cursor },
+        { cursor: selected.cursor },
         isCurrent,
         signal,
+        cursorless,
+        bridge ? bridge.requestLimit : undefined,
       ).catch(() => undefined)
     : undefined;
   if (!older || older.windowReset || historySessionId(older) !== historySessionId(tail)) {
     return tail;
+  }
+  if (cursorless) {
+    const tailMessages = tail.messages ?? [];
+    let merged = prependUniqueNativeMessages(older.messages ?? [], tailMessages);
+    // A bridge that contributed no rows establishes nothing; keep the tail as-is
+    // so a failed or empty read never resurrects a stale cache over the fresh page.
+    if (merged.length === tailMessages.length) {
+      return tail;
+    }
+    let olderPage = resolveChatHistoryPagination(older);
+    let { prefix, joined } = retainedCursorlessPrefix(
+      state.chatMessages,
+      merged,
+      olderPage.hasMore,
+    );
+    // A byte-limited bridge can stop short of the cache. Follow its own
+    // continuation until the merged window joins through the newest held row,
+    // the transcript start proves the cache was replaced, or the read budget
+    // runs out. The held rows stay displayed while the gap is recovered.
+    let reads = 1;
+    while (
+      !joined &&
+      prefix !== null &&
+      olderPage.hasMore &&
+      olderPage.olderCursor &&
+      reads < CURSORLESS_BRIDGE_READ_LIMIT
+    ) {
+      const continuation = await requestOlderChatHistoryPage(
+        client,
+        sessionKey,
+        requestAgentId,
+        { cursor: olderPage.olderCursor },
+        isCurrent,
+        signal,
+        true,
+      ).catch(() => undefined);
+      if (
+        !continuation ||
+        continuation.windowReset ||
+        historySessionId(continuation) !== historySessionId(tail)
+      ) {
+        break;
+      }
+      const extended = prependUniqueNativeMessages(continuation.messages ?? [], merged);
+      const progressed = extended.length > merged.length;
+      older = continuation;
+      olderPage = resolveChatHistoryPagination(continuation);
+      merged = extended;
+      reads += 1;
+      if (!progressed) {
+        break;
+      }
+      ({ prefix, joined } = retainedCursorlessPrefix(
+        state.chatMessages,
+        merged,
+        olderPage.hasMore,
+      ));
+    }
+    if (!joined) {
+      // Replacement confirmed, or the read budget ran out: the fresh merged
+      // window stands alone with its own continuation. Never republish the
+      // stale cache through a join no page verified.
+      prefix = null;
+    }
+    const pagination = publishedCursorlessPagination({
+      tail,
+      older,
+      olderPage,
+      previousPagination: state.chatHistoryPagination,
+      prefixRetained: prefix !== null,
+      joined,
+      prefixStart: prefix ? oldestPositionedHistoryMessage(prefix)?.position.rawSeq : undefined,
+    });
+    // The tail's continuation describes its newest-page boundary, which the bridged
+    // rows no longer sit behind, so publish the page the merge actually displays.
+    return {
+      ...tail,
+      messages: prefix ? prependUniqueNativeMessages(prefix, merged) : merged,
+      hasMore: pagination.hasMore,
+      olderCursor: pagination.hasMore ? pagination.olderCursor : undefined,
+      nextOffset: pagination.hasMore ? pagination.nextOffset : undefined,
+      totalMessages: pagination.totalMessages,
+      ...(pagination.hasMore ? {} : { completeSnapshot: pagination.completeSnapshot }),
+    } as Tail;
   }
   return {
     ...tail,

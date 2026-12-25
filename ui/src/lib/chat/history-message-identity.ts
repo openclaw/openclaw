@@ -82,6 +82,53 @@ export function nativeHistoryMessageIdentity(message: unknown): string | null {
 }
 
 export function prependUniqueNativeMessages(messages: unknown[], current: unknown[]): unknown[] {
+  return [...uniqueIncomingNativeMessages(messages, current), ...current];
+}
+
+// Older pages usually sit below everything displayed, but a byte-limited bridge
+// can leave a retained prefix older than the gap its continuation fills. Walk the
+// incoming page in order: a row already displayed anchors the insertion point, and
+// each unique row lands right after that anchor, so gap rows merge between the
+// retained prefix and the bridged window instead of blindly at the head.
+export function mergeOlderNativeMessages(
+  messages: unknown[],
+  current: unknown[],
+): { next: unknown[]; added: unknown[] } {
+  const next = [...current];
+  const added: unknown[] = [];
+  let anchor = -1;
+  for (const { message, keep } of incomingNativeMessageDecisions(messages, current)) {
+    if (keep) {
+      next.splice(anchor + 1, 0, message);
+      anchor += 1;
+      added.push(message);
+      continue;
+    }
+    const source = nativeHistoryMessageSourceIdentity(message);
+    const identity = nativeHistoryMessageIdentity(message);
+    for (let index = anchor + 1; index < next.length; index += 1) {
+      if (
+        nativeHistoryMessageSourceIdentity(next[index]) === source &&
+        nativeHistoryMessageIdentity(next[index]) === identity
+      ) {
+        anchor = index;
+        break;
+      }
+    }
+  }
+  return { next, added };
+}
+
+function uniqueIncomingNativeMessages(messages: unknown[], current: unknown[]): unknown[] {
+  return incomingNativeMessageDecisions(messages, current)
+    .filter((decision) => decision.keep)
+    .map((decision) => decision.message);
+}
+
+function incomingNativeMessageDecisions(
+  messages: unknown[],
+  current: unknown[],
+): { message: unknown; keep: boolean }[] {
   const incomingSources = new Set<string>();
   for (const message of messages) {
     const source = nativeHistoryMessageSourceIdentity(message);
@@ -102,18 +149,17 @@ export function prependUniqueNativeMessages(messages: unknown[], current: unknow
       duplicateCounts.set(identity, (duplicateCounts.get(identity) ?? 0) + 1);
     }
   }
-  const uniqueMessages = messages.filter((message) => {
+  return messages.map((message) => {
     const source = nativeHistoryMessageSourceIdentity(message);
     if (!source || !overlappingSources.has(source)) {
-      return true;
+      return { message, keep: true };
     }
     const identity = nativeHistoryMessageIdentity(message);
     const remaining = identity ? (duplicateCounts.get(identity) ?? 0) : 0;
     if (!identity || remaining === 0) {
-      return true;
+      return { message, keep: true };
     }
     duplicateCounts.set(identity, remaining - 1);
-    return false;
+    return { message, keep: false };
   });
-  return [...uniqueMessages, ...current];
 }

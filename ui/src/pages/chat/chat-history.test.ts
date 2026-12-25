@@ -14,6 +14,7 @@ import {
   switchChatHistoryBranch,
 } from "./chat-history-actions.ts";
 import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
+import { fillHeldHistoryGap } from "./chat-history-held-gap.ts";
 import { loadOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
@@ -40,6 +41,7 @@ import {
   type ChatMessageCache,
 } from "./session-message-cache.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
+import { buildLocalUserMessage } from "./user-message-content.ts";
 
 function activeHistory(runId: string) {
   const history = emptyActiveHistory(runId);
@@ -723,6 +725,7 @@ describe("full tail after a long live turn", () => {
     older: () => Promise<ChatHistoryResult>,
     {
       cursorReset = true,
+      savedCursor = true,
       initialEnd = 1,
       previousLeaf,
       supersedeFallback = false,
@@ -730,6 +733,7 @@ describe("full tail after a long live turn", () => {
       liveDuringFallback,
     }: {
       cursorReset?: boolean;
+      savedCursor?: boolean;
       initialEnd?: number;
       previousLeaf?: string;
       supersedeFallback?: boolean;
@@ -744,7 +748,7 @@ describe("full tail after a long live turn", () => {
       {
         messages: transcript.slice(0, initialEnd),
         totalMessages: initialEnd,
-        deltaCursor: "before-stop",
+        ...(savedCursor ? { deltaCursor: "before-stop" } : {}),
         sessionInfo: { ...sessionInfo, hasActiveRun: true, activeLeafEntryId: previousLeaf },
       },
       tail,
@@ -883,16 +887,704 @@ describe("full tail after a long live turn", () => {
     }));
     expect(request).toHaveBeenCalledWith(
       "chat.history",
-      expect.objectContaining({ cursor: "before-stop" }),
+      expect.objectContaining({ cursor: "older:tail" }),
       expect.anything(),
     );
     expect(request).toHaveBeenCalledWith(
       "chat.history",
-      expect.objectContaining({ cursor: "older:tail" }),
+      expect.objectContaining({ cursor: "before-stop" }),
       expect.anything(),
     );
     expect(state.chatMessages).toEqual(transcript);
     expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 7 });
+  });
+
+  it("sizes a cursorless read to the gap plus the shared boundary row", async () => {
+    const older = vi.fn(async () => ({ messages: transcript, sessionInfo }));
+    const { state, request } = await loadAfterLiveTurn(tailFrom(2), older, {
+      savedCursor: false,
+    });
+    expect(older).toHaveBeenCalledOnce();
+    // The gap is one row (row 2) plus the row the tail starts after (row 3).
+    expect(request).toHaveBeenCalledWith(
+      "chat.history",
+      expect.objectContaining({ cursor: "older:tail", limit: 2 }),
+      expect.anything(),
+    );
+    expect(state.chatMessages).toEqual(transcript);
+  });
+
+  it("skips the cursorless bridge when the tail is a replacement session", async () => {
+    const older = vi.fn(async () => ({ messages: transcript, sessionInfo }));
+    const replacement = {
+      ...tailFrom(2),
+      sessionInfo: { ...historySession, sessionId: "replacement", hasActiveRun: false },
+    };
+    const { state } = await loadAfterLiveTurn(replacement, older, { savedCursor: false });
+    expect(older).not.toHaveBeenCalled();
+    expect(state.chatMessages).not.toContainEqual(prompt);
+  });
+
+  it.each([
+    ["joins byte-limited through the newest held row", true],
+    ["reaches the transcript start behind an unpositioned import", false],
+  ])("keeps the held prefix when a Claude import bridge %s", async (_case, byteLimited) => {
+    // Claude-only imports carry a stable source id but no transcript position, so a
+    // changed leaf cannot be joined by comparing rawSeq.
+    const imported = (seq: number) => ({
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text: `row ${seq}` }],
+      __openclaw: { id: `claude-${seq}`, seq, importedFrom: "claude-cli" },
+    });
+    const positioned = (seq: number) =>
+      historyMessage("assistant", `row-${seq}`, seq, `row ${seq}`);
+    const row = byteLimited ? imported : positioned;
+    const held = Array.from({ length: 8 }, (_, index) => row(33 + index));
+    const tail = {
+      messages: [row(81), row(82)],
+      hasMore: true,
+      olderCursor: "older:row-81",
+      nextOffset: 40,
+      totalMessages: 120,
+      sessionInfo: {
+        ...historySession,
+        hasActiveRun: false,
+        activeLeafEntryId: byteLimited ? "claude-82" : "row-82",
+      },
+    };
+    const state = createState(tail);
+    state.currentSessionId = "session";
+    state.chatMessages = held as ChatState["chatMessages"];
+    state.chatHistoryPagination = {
+      hasMore: true,
+      olderCursor: "older:row-33",
+      nextOffset: 8,
+      totalMessages: 40,
+    };
+    vi.spyOn(state.client!, "request").mockResolvedValue(
+      byteLimited
+        ? {
+            // A byte-limited bridge joins through the newest held row and stops
+            // there: its own cursor points into the middle of the joined window.
+            messages: Array.from({ length: 41 }, (_, index) => imported(40 + index)),
+            hasMore: true,
+            olderCursor: "older:row-40",
+            nextOffset: 81,
+            totalMessages: 120,
+            sessionInfo: historySession,
+          }
+        : {
+            // The bridge reaches the transcript start: its oldest visible row is an
+            // unpositioned Claude import and the Gateway reports no further history.
+            messages: [
+              imported(1),
+              ...Array.from({ length: 39 }, (_, index) => positioned(2 + index)),
+            ],
+            hasMore: false,
+            totalMessages: 120,
+            sessionInfo: historySession,
+          },
+    );
+
+    const bridged = await fillHeldHistoryGap(
+      state,
+      state.client!,
+      "main",
+      undefined,
+      tail,
+      () => true,
+      new AbortController().signal,
+      true,
+    );
+
+    const ids = (bridged.messages ?? []).map(
+      // eslint-disable-next-line no-underscore-dangle -- OpenClaw native message metadata.
+      (entry) => (entry as { __openclaw?: { id?: string } }).__openclaw?.id,
+    );
+    // Rows the bridge never re-read must survive a changed leaf; a bridge that
+    // re-read the whole cache window shows every row exactly once.
+    expect(ids).toEqual(
+      byteLimited
+        ? Array.from({ length: 50 }, (_, index) => `claude-${33 + index}`)
+        : [
+            "claude-1",
+            ...Array.from({ length: 39 }, (_, index) => `row-${2 + index}`),
+            "row-81",
+            "row-82",
+          ],
+    );
+    // The joined window is contiguous from the oldest displayed row, so the
+    // bridge's interior cursor is withheld: backscroll re-anchors at the oldest
+    // shown message id, or stops when the merged window is complete.
+    expect(bridged.hasMore).toBe(byteLimited);
+    expect(bridged.olderCursor).toBeUndefined();
+    expect(bridged.totalMessages).toBe(120);
+  });
+
+  it("reads through a byte-limited bridge until the merged window joins the cache", async () => {
+    const row = (seq: number) => historyMessage("assistant", `row-${seq}`, seq, `row ${seq}`);
+    const held = Array.from({ length: 8 }, (_, index) => row(33 + index));
+    const tail = {
+      messages: [row(81), row(82)],
+      hasMore: true,
+      olderCursor: "older:row-81",
+      nextOffset: 40,
+      totalMessages: 120,
+      sessionInfo: { ...historySession, hasActiveRun: false, activeLeafEntryId: "row-82" },
+    };
+    const state = createState(tail);
+    state.currentSessionId = "session";
+    state.chatMessages = held as ChatState["chatMessages"];
+    state.chatHistoryPagination = {
+      hasMore: true,
+      olderCursor: "older:row-33",
+      nextOffset: 8,
+      totalMessages: 40,
+    };
+    const request = vi
+      .spyOn(state.client!, "request")
+      .mockResolvedValueOnce({
+        // Byte-limited: the reply stops at row 65, above the newest held row 40.
+        messages: Array.from({ length: 16 }, (_, index) => row(65 + index)),
+        hasMore: true,
+        olderCursor: "older:row-65",
+        nextOffset: 56,
+        totalMessages: 120,
+        sessionInfo: historySession,
+      })
+      .mockResolvedValueOnce({
+        messages: Array.from({ length: 16 }, (_, index) => row(49 + index)),
+        hasMore: true,
+        olderCursor: "older:row-49",
+        nextOffset: 72,
+        totalMessages: 120,
+        sessionInfo: historySession,
+      })
+      .mockResolvedValueOnce({
+        messages: Array.from({ length: 16 }, (_, index) => row(33 + index)),
+        hasMore: true,
+        olderCursor: "older:row-33",
+        nextOffset: 88,
+        totalMessages: 120,
+        sessionInfo: historySession,
+      });
+
+    const bridged = await fillHeldHistoryGap(
+      state,
+      state.client!,
+      "main",
+      undefined,
+      tail,
+      () => true,
+      new AbortController().signal,
+      true,
+    );
+
+    // The reply stopped above the cache; its own continuation is followed until
+    // the merged window joins through the newest held row.
+    expect(request.mock.calls.map(([, params]) => params)).toEqual([
+      expect.objectContaining({ sessionKey: "main", cursor: "older:row-81", limit: 41 }),
+      expect.objectContaining({ sessionKey: "main", cursor: "older:row-65" }),
+      expect.objectContaining({ sessionKey: "main", cursor: "older:row-49" }),
+    ]);
+    const ids = (bridged.messages ?? []).map(
+      // eslint-disable-next-line no-underscore-dangle -- OpenClaw native message metadata.
+      (entry) => (entry as { __openclaw?: { id?: string } }).__openclaw?.id,
+    );
+    expect(ids).toEqual(Array.from({ length: 50 }, (_, index) => `row-${33 + index}`));
+    // The joined window covers the whole cache, so the last bridge page's own
+    // continuation describes the oldest displayed row.
+    expect(bridged.hasMore).toBe(true);
+    expect(bridged.olderCursor).toBe("older:row-33");
+    expect(bridged.nextOffset).toBe(88);
+    expect(bridged.totalMessages).toBe(120);
+  });
+
+  it("publishes only the fresh window when a bridge continuation makes no progress", async () => {
+    const row = (seq: number) => historyMessage("assistant", `row-${seq}`, seq, `row ${seq}`);
+    const tail = {
+      messages: [row(81), row(82)],
+      hasMore: true,
+      olderCursor: "older:row-81",
+      nextOffset: 40,
+      totalMessages: 120,
+      sessionInfo: historySession,
+    };
+    const state = createState(tail);
+    state.currentSessionId = "session";
+    state.chatMessages = Array.from({ length: 8 }, (_, index) =>
+      row(33 + index),
+    ) as ChatState["chatMessages"];
+    state.chatHistoryPagination = {
+      hasMore: true,
+      olderCursor: "older:row-33",
+      nextOffset: 8,
+      totalMessages: 40,
+    };
+    const request = vi.spyOn(state.client!, "request").mockResolvedValue({
+      messages: Array.from({ length: 16 }, (_, index) => row(65 + index)),
+      hasMore: true,
+      olderCursor: "older:row-65",
+      nextOffset: 56,
+      totalMessages: 120,
+      sessionInfo: historySession,
+    });
+
+    const bridged = await fillHeldHistoryGap(
+      state,
+      state.client!,
+      "main",
+      undefined,
+      tail,
+      () => true,
+      new AbortController().signal,
+      true,
+    );
+
+    // A continuation that re-serves its own rows proves nothing about the gap;
+    // the unverified cache is never republished.
+    expect(request).toHaveBeenCalledTimes(2);
+    const ids = (bridged.messages ?? []).map(
+      // eslint-disable-next-line no-underscore-dangle -- OpenClaw native message metadata.
+      (entry) => (entry as { __openclaw?: { id?: string } }).__openclaw?.id,
+    );
+    expect(ids).toEqual(Array.from({ length: 18 }, (_, index) => `row-${65 + index}`));
+    expect(bridged.hasMore).toBe(true);
+    expect(bridged.olderCursor).toBe("older:row-65");
+    expect(bridged.nextOffset).toBe(56);
+  });
+
+  it("drops the stale cache when read-through reaches the transcript start without a join", async () => {
+    const row = (seq: number) => historyMessage("assistant", `row-${seq}`, seq, `row ${seq}`);
+    const imported = (seq: number) => ({
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text: `row ${seq}` }],
+      // eslint-disable-next-line no-underscore-dangle -- OpenClaw native message metadata.
+      __openclaw: { id: `claude-${seq}`, seq, importedFrom: "claude-cli" },
+    });
+    const tail = {
+      messages: [row(81), row(82)],
+      hasMore: true,
+      olderCursor: "older:row-81",
+      nextOffset: 40,
+      totalMessages: 120,
+      sessionInfo: historySession,
+    };
+    const state = createState(tail);
+    state.currentSessionId = "session";
+    state.chatMessages = Array.from({ length: 8 }, (_, index) =>
+      imported(index + 1),
+    ) as ChatState["chatMessages"];
+    state.chatHistoryPagination = {
+      hasMore: true,
+      olderCursor: "older:claude-1",
+      nextOffset: 8,
+      totalMessages: 8,
+    };
+    const request = vi
+      .spyOn(state.client!, "request")
+      .mockResolvedValueOnce({
+        messages: Array.from({ length: 16 }, (_, index) => row(65 + index)),
+        hasMore: true,
+        olderCursor: "older:row-65",
+        nextOffset: 56,
+        totalMessages: 120,
+        sessionInfo: historySession,
+      })
+      .mockResolvedValueOnce({
+        messages: Array.from({ length: 64 }, (_, index) => row(index + 1)),
+        hasMore: false,
+        totalMessages: 120,
+        sessionInfo: historySession,
+      });
+
+    const bridged = await fillHeldHistoryGap(
+      state,
+      state.client!,
+      "main",
+      undefined,
+      tail,
+      () => true,
+      new AbortController().signal,
+      true,
+    );
+
+    // The transcript start never carried the cached rows: the cache was
+    // replaced, so only the fresh window is published.
+    expect(request).toHaveBeenCalledTimes(2);
+    const ids = (bridged.messages ?? []).map(
+      // eslint-disable-next-line no-underscore-dangle -- OpenClaw native message metadata.
+      (entry) => (entry as { __openclaw?: { id?: string } }).__openclaw?.id,
+    );
+    expect(ids).toEqual(Array.from({ length: 82 }, (_, index) => `row-${index + 1}`));
+    expect(bridged.hasMore).toBe(false);
+    expect(bridged.totalMessages).toBe(120);
+  });
+
+  it("publishes only the fresh window when read-through exhausts its page budget", async () => {
+    const row = (seq: number) => historyMessage("assistant", `row-${seq}`, seq, `row ${seq}`);
+    const tail = {
+      messages: [row(81), row(82)],
+      hasMore: true,
+      olderCursor: "older:row-81",
+      nextOffset: 40,
+      totalMessages: 120,
+      sessionInfo: historySession,
+    };
+    const state = createState(tail);
+    state.currentSessionId = "session";
+    state.chatMessages = Array.from({ length: 8 }, (_, index) =>
+      row(33 + index),
+    ) as ChatState["chatMessages"];
+    state.chatHistoryPagination = {
+      hasMore: true,
+      olderCursor: "older:row-33",
+      nextOffset: 8,
+      totalMessages: 40,
+    };
+    const request = vi
+      .spyOn(state.client!, "request")
+      .mockResolvedValueOnce({
+        messages: Array.from({ length: 8 }, (_, index) => row(73 + index)),
+        hasMore: true,
+        olderCursor: "older:row-73",
+        nextOffset: 48,
+        totalMessages: 120,
+        sessionInfo: historySession,
+      })
+      .mockResolvedValueOnce({
+        messages: Array.from({ length: 8 }, (_, index) => row(65 + index)),
+        hasMore: true,
+        olderCursor: "older:row-65",
+        nextOffset: 56,
+        totalMessages: 120,
+        sessionInfo: historySession,
+      })
+      .mockResolvedValueOnce({
+        messages: Array.from({ length: 8 }, (_, index) => row(57 + index)),
+        hasMore: true,
+        olderCursor: "older:row-57",
+        nextOffset: 64,
+        totalMessages: 120,
+        sessionInfo: historySession,
+      });
+
+    const bridged = await fillHeldHistoryGap(
+      state,
+      state.client!,
+      "main",
+      undefined,
+      tail,
+      () => true,
+      new AbortController().signal,
+      true,
+    );
+
+    // Three reads never reached the cache; the fresh merged window stands alone
+    // with its own continuation instead of an unverified join.
+    expect(request).toHaveBeenCalledTimes(3);
+    const ids = (bridged.messages ?? []).map(
+      // eslint-disable-next-line no-underscore-dangle -- OpenClaw native message metadata.
+      (entry) => (entry as { __openclaw?: { id?: string } }).__openclaw?.id,
+    );
+    expect(ids).toEqual(Array.from({ length: 26 }, (_, index) => `row-${57 + index}`));
+    expect(bridged.hasMore).toBe(true);
+    expect(bridged.olderCursor).toBe("older:row-57");
+    expect(bridged.nextOffset).toBe(64);
+    expect(bridged.totalMessages).toBe(120);
+  });
+
+  it.each([
+    ["with a pending steer row", true],
+    ["without pending rows", false],
+  ])("joins persisted Claude imports %s", async (_case, withSteer) => {
+    const imported = (seq: number) => ({
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text: `row ${seq}` }],
+      // eslint-disable-next-line no-underscore-dangle -- OpenClaw native message metadata.
+      __openclaw: { id: `claude-${seq}`, seq, importedFrom: "claude-cli" },
+    });
+    // A pending steer row carries no persisted transcript identity; it must not
+    // veto the join of the persisted cache window.
+    const steer = buildLocalUserMessage({
+      text: "keep going",
+      createdAt: 1,
+      runId: "steer-run-1",
+      queueMode: "steer",
+    })!;
+    const tail = {
+      messages: Array.from({ length: 80 }, (_, index) => imported(59 + index)),
+      hasMore: true,
+      olderCursor: "older:claude-59",
+      nextOffset: 80,
+      totalMessages: 138,
+      sessionInfo: { ...historySession, hasActiveRun: false, activeLeafEntryId: "claude-138" },
+    };
+    const state = createState(tail);
+    state.currentSessionId = "session";
+    const held = Array.from({ length: 24 }, (_, index) => imported(index + 1));
+    state.chatMessages = (withSteer ? [...held, steer] : held) as ChatState["chatMessages"];
+    state.chatHistoryPagination = {
+      hasMore: true,
+      olderCursor: "older:claude-1",
+      nextOffset: 24,
+      totalMessages: 24,
+    };
+    const request = vi.spyOn(state.client!, "request").mockResolvedValue({
+      messages: Array.from({ length: 35 }, (_, index) => imported(24 + index)),
+      hasMore: true,
+      olderCursor: "older:claude-24",
+      nextOffset: 115,
+      totalMessages: 138,
+      sessionInfo: historySession,
+    });
+
+    const bridged = await fillHeldHistoryGap(
+      state,
+      state.client!,
+      "main",
+      undefined,
+      tail,
+      () => true,
+      new AbortController().signal,
+      true,
+    );
+
+    expect(request).toHaveBeenCalledWith(
+      "chat.history",
+      expect.objectContaining({ sessionKey: "main", cursor: "older:claude-59", limit: 35 }),
+      expect.anything(),
+    );
+    const ids = (bridged.messages ?? []).map(
+      // eslint-disable-next-line no-underscore-dangle -- OpenClaw native message metadata.
+      (entry) => (entry as { __openclaw?: { id?: string } }).__openclaw?.id,
+    );
+    expect(ids).toEqual(Array.from({ length: 138 }, (_, index) => `claude-${index + 1}`));
+    expect(bridged.hasMore).toBe(true);
+    expect(bridged.olderCursor).toBeUndefined();
+    expect(bridged.totalMessages).toBe(138);
+  });
+
+  it("publishes a complete window when a joined bridge extends a complete cached import", async () => {
+    const imported = (seq: number) => ({
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text: `row ${seq}` }],
+      // eslint-disable-next-line no-underscore-dangle -- OpenClaw native message metadata.
+      __openclaw: { id: `claude-${seq}`, seq, importedFrom: "claude-cli" },
+    });
+    const tail = {
+      messages: Array.from({ length: 80 }, (_, index) => imported(59 + index)),
+      hasMore: true,
+      olderCursor: "older:claude-59",
+      nextOffset: 80,
+      totalMessages: 138,
+      sessionInfo: { ...historySession, hasActiveRun: false, activeLeafEntryId: "claude-138" },
+    };
+    const state = createState(tail);
+    state.currentSessionId = "session";
+    state.chatMessages = Array.from({ length: 24 }, (_, index) =>
+      imported(index + 1),
+    ) as ChatState["chatMessages"];
+    state.chatHistoryPagination = { hasMore: false, totalMessages: 24 };
+    vi.spyOn(state.client!, "request").mockResolvedValue({
+      messages: Array.from({ length: 35 }, (_, index) => imported(24 + index)),
+      hasMore: true,
+      olderCursor: "older:claude-24",
+      nextOffset: 115,
+      totalMessages: 138,
+      sessionInfo: historySession,
+    });
+
+    const bridged = await fillHeldHistoryGap(
+      state,
+      state.client!,
+      "main",
+      undefined,
+      tail,
+      () => true,
+      new AbortController().signal,
+      true,
+    );
+
+    // The cached window claimed the transcript start and the bridge joined it,
+    // so the merged window is complete: backscroll must not re-read displayed rows.
+    const ids = (bridged.messages ?? []).map(
+      // eslint-disable-next-line no-underscore-dangle -- OpenClaw native message metadata.
+      (entry) => (entry as { __openclaw?: { id?: string } }).__openclaw?.id,
+    );
+    expect(ids).toEqual(Array.from({ length: 138 }, (_, index) => `claude-${index + 1}`));
+    expect(bridged.hasMore).toBe(false);
+    expect(bridged.olderCursor).toBeUndefined();
+    expect(bridged.totalMessages).toBe(138);
+  });
+
+  it("withholds the interior bridge cursor when a joined window still has older history", async () => {
+    const row = (seq: number) => historyMessage("assistant", `row-${seq}`, seq, `row ${seq}`);
+    const tail = {
+      messages: Array.from({ length: 80 }, (_, index) => row(1985 + index)),
+      hasMore: true,
+      olderCursor: "older:row-1985",
+      nextOffset: 80,
+      totalMessages: 2064,
+      sessionInfo: { ...historySession, hasActiveRun: false, activeLeafEntryId: "row-2064" },
+    };
+    const state = createState(tail);
+    state.currentSessionId = "session";
+    state.chatMessages = Array.from({ length: 24 }, (_, index) =>
+      row(1927 + index),
+    ) as ChatState["chatMessages"];
+    state.chatHistoryPagination = {
+      hasMore: true,
+      olderCursor: "older:row-1927",
+      nextOffset: 24,
+      totalMessages: 1950,
+    };
+    const request = vi.spyOn(state.client!, "request").mockResolvedValue({
+      messages: Array.from({ length: 35 }, (_, index) => row(1950 + index)),
+      hasMore: true,
+      olderCursor: "older:row-1950",
+      nextOffset: 115,
+      totalMessages: 2064,
+      sessionInfo: historySession,
+    });
+
+    const bridged = await fillHeldHistoryGap(
+      state,
+      state.client!,
+      "main",
+      undefined,
+      tail,
+      () => true,
+      new AbortController().signal,
+      true,
+    );
+
+    expect(request).toHaveBeenCalledWith(
+      "chat.history",
+      expect.objectContaining({ sessionKey: "main", cursor: "older:row-1985", limit: 35 }),
+      expect.anything(),
+    );
+    const ids = (bridged.messages ?? []).map(
+      // eslint-disable-next-line no-underscore-dangle -- OpenClaw native message metadata.
+      (entry) => (entry as { __openclaw?: { id?: string } }).__openclaw?.id,
+    );
+    expect(ids).toEqual(Array.from({ length: 138 }, (_, index) => `row-${1927 + index}`));
+    // The bridge cursor points into the middle of the joined window; the pane
+    // re-anchors from the oldest displayed row instead of re-reading the window.
+    expect(bridged.hasMore).toBe(true);
+    expect(bridged.olderCursor).toBeUndefined();
+    expect(bridged.nextOffset).toBe(138);
+    expect(bridged.totalMessages).toBe(2064);
+  });
+
+  it("reads one boundary row when a changed leaf adjoins the cached window at gap zero", async () => {
+    const imported = (seq: number) => ({
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text: `row ${seq}` }],
+      // eslint-disable-next-line no-underscore-dangle -- OpenClaw native message metadata.
+      __openclaw: { id: `claude-${seq}`, seq, importedFrom: "claude-cli" },
+    });
+    const tail = {
+      messages: Array.from({ length: 80 }, (_, index) => imported(25 + index)),
+      hasMore: true,
+      olderCursor: "older:claude-25",
+      nextOffset: 80,
+      totalMessages: 104,
+      sessionInfo: { ...historySession, hasActiveRun: false, activeLeafEntryId: "claude-104" },
+    };
+    const state = createState(tail);
+    state.currentSessionId = "session";
+    state.chatDisplayedLeafEntryId = "claude-24";
+    state.chatMessages = Array.from({ length: 24 }, (_, index) =>
+      imported(index + 1),
+    ) as ChatState["chatMessages"];
+    state.chatHistoryPagination = {
+      hasMore: true,
+      olderCursor: "older:claude-1",
+      nextOffset: 24,
+      totalMessages: 24,
+    };
+    const request = vi.spyOn(state.client!, "request").mockResolvedValue({
+      messages: [imported(24)],
+      hasMore: true,
+      olderCursor: "older:claude-24",
+      nextOffset: 81,
+      totalMessages: 104,
+      sessionInfo: historySession,
+    });
+
+    const bridged = await fillHeldHistoryGap(
+      state,
+      state.client!,
+      "main",
+      undefined,
+      tail,
+      () => true,
+      new AbortController().signal,
+      true,
+    );
+
+    // Numeric adjacency cannot tell an append from a replacement on a changed
+    // leaf; one boundary-row overlap read proves the join.
+    expect(request).toHaveBeenCalledWith(
+      "chat.history",
+      expect.objectContaining({ sessionKey: "main", cursor: "older:claude-25", limit: 1 }),
+      expect.anything(),
+    );
+    const ids = (bridged.messages ?? []).map(
+      // eslint-disable-next-line no-underscore-dangle -- OpenClaw native message metadata.
+      (entry) => (entry as { __openclaw?: { id?: string } }).__openclaw?.id,
+    );
+    expect(ids).toEqual(Array.from({ length: 104 }, (_, index) => `claude-${index + 1}`));
+    expect(bridged.hasMore).toBe(true);
+    expect(bridged.olderCursor).toBeUndefined();
+    expect(bridged.totalMessages).toBe(104);
+  });
+
+  it("skips the gap-zero bridge when the same leaf adjoins the cached window", async () => {
+    const imported = (seq: number) => ({
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text: `row ${seq}` }],
+      // eslint-disable-next-line no-underscore-dangle -- OpenClaw native message metadata.
+      __openclaw: { id: `claude-${seq}`, seq, importedFrom: "claude-cli" },
+    });
+    const tail = {
+      messages: Array.from({ length: 80 }, (_, index) => imported(25 + index)),
+      hasMore: true,
+      olderCursor: "older:claude-25",
+      nextOffset: 80,
+      totalMessages: 104,
+      sessionInfo: { ...historySession, hasActiveRun: false, activeLeafEntryId: "claude-104" },
+    };
+    const state = createState(tail);
+    state.currentSessionId = "session";
+    state.chatDisplayedLeafEntryId = "claude-104";
+    state.chatMessages = Array.from({ length: 24 }, (_, index) =>
+      imported(index + 1),
+    ) as ChatState["chatMessages"];
+    state.chatHistoryPagination = {
+      hasMore: true,
+      olderCursor: "older:claude-1",
+      nextOffset: 24,
+      totalMessages: 24,
+    };
+    const request = vi.spyOn(state.client!, "request");
+
+    const bridged = await fillHeldHistoryGap(
+      state,
+      state.client!,
+      "main",
+      undefined,
+      tail,
+      () => true,
+      new AbortController().signal,
+      true,
+    );
+
+    // Adjoining rows on the same leaf are provably continuous; the tail
+    // reconciler joins them without a bridge read.
+    expect(bridged).toBe(tail);
+    expect(request).not.toHaveBeenCalled();
   });
 
   it.each([

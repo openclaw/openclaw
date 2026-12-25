@@ -812,6 +812,7 @@ it.each([false, true])(
       held.promise,
       historyPage([7, 8], { sessionId: "current", ...pagination(8, 2), windowReset: reset }),
       historyPage([5, 6], { sessionId: "current", totalMessages: 8 }),
+      historyPage([1, 2, 3, 4], { sessionId: "current", totalMessages: 8 }),
     );
     state.currentSessionId = "current";
     const older = pane.loadOlderMessages();
@@ -823,7 +824,9 @@ it.each([false, true])(
     await pane.loadOlderMessages();
     held.resolve(historyPage([1, 2], { sessionId: "current" }));
     await older;
-    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([5, 6, 7, 8]);
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual(
+      reset ? [5, 6, 7, 8] : [1, 2, 3, 4, 5, 6, 7, 8],
+    );
     expect(pane.history.olderError).toBeNull();
   },
 );
@@ -1201,6 +1204,30 @@ it.each([false, true])(
     expect(request.mock.calls[1]?.[1]).toMatchObject({ cursor: "before-two" });
   },
 );
+
+it("fills the gap below a byte-limited bridge from the published bridge cursor", async () => {
+  const row = (seq: number) => nativeHistoryMessage(seq);
+  const held = Array.from({ length: 8 }, (_, index) => row(index + 1));
+  const bridged = Array.from({ length: 8 }, (_, index) => row(17 + index));
+  const { pane, state, request } = historyPane({
+    messages: Array.from({ length: 16 }, (_, index) => row(index + 1)),
+    sessionId: "current",
+  });
+  state.currentSessionId = "current";
+  state.chatMessages = [...held, ...bridged, row(25), row(26)];
+  // The byte-limited bridge retained the held prefix and published its own
+  // continuation describing its oldest row (17), not the held head.
+  state.chatHistoryPagination = { hasMore: true, olderCursor: "older:row-17", totalMessages: 26 };
+
+  await pane.loadOlderMessages();
+
+  expect(request.mock.calls[0]?.[1]).toMatchObject({ cursor: "older:row-17" });
+  // The continuation re-reads the held rows; dedupe keeps every row exactly once.
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual(
+    Array.from({ length: 26 }, (_, index) => index + 1),
+  );
+  expect(state.chatHistoryPagination.hasMore).toBe(false);
+});
 
 it.each(["disk", "memory"] as const)(
   "recovers every source row after reopening a %s-trimmed display projection",
