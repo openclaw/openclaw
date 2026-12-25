@@ -262,6 +262,18 @@ async function runDoctorHealthFlowWithResult(
     const runChecks = async () => {
       signal?.throwIfAborted();
       const doctorRuntime = maintenance ? repairRuntime : effectiveRuntime;
+      if (maintenance && (options.repair === true || options.yes === true)) {
+        const [{ createConfigIO }, { parkForeignAgentFolders }] = await Promise.all([
+          import("../config/io.factory.js"),
+          import("../commands/doctor-parked-agent-folder.js"),
+        ]);
+        const { sourceConfig } = await createConfigIO({
+          env: process.env,
+          observe: false,
+          pluginValidation: "core-only",
+        }).readConfigFileSnapshot();
+        parkForeignAgentFolders(sourceConfig, process.env);
+      }
       const { createDoctorPrompter } = await import("../commands/doctor-prompter.js");
       const { prepareDoctorDatabasePreflight } =
         await import("../commands/doctor-database-preflight.js");

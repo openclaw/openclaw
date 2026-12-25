@@ -7,7 +7,6 @@ import {
   resolveDefaultAgentId,
 } from "../../agents/agent-scope-config.js";
 import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   isValidAgentId,
   normalizeAgentId,
@@ -30,7 +29,6 @@ import {
   resolveUnsuffixedSqliteTargetFromSessionStorePath,
 } from "./session-sqlite-target-paths.js";
 import {
-  resolveDatabaseOwner,
   resolveSqliteTargetFromSessionStorePath,
   type SessionStoreRegistryRead,
 } from "./session-sqlite-target.js";
@@ -152,7 +150,6 @@ export function resolveAllAgentSessionStoreTargetsSync(
     agentIds?: ReadonlySet<string>;
     fixedStoreAgentIds?: ReadonlySet<string>;
     onLegacyOnlyTarget?: (target: SessionStoreTarget) => void;
-    onForeignTarget?: (target: SessionStoreTarget) => void;
     registeredDatabases?: SessionStoreRegistryRead;
     readCandidates?: readonly SessionStoreReadCandidate[];
     readPaths?: CapturedSessionStorePaths;
@@ -168,22 +165,12 @@ export function resolveAllAgentSessionStoreCandidateTargetsSync(
   params: {
     env?: NodeJS.ProcessEnv;
     registeredDatabases?: SessionStoreRegistryRead;
-    onForeignTarget?: (target: SessionStoreTarget) => void;
   } = {},
 ): SessionStoreTarget[] {
-  return resolveAllAgentSessionStoreTargets(cfg, params, true);
-}
-
-const log = createSubsystemLogger("sessions");
-const warnedForeignFolders = new Set<string>();
-
-function warnForeignAgentFolder(folder: string, owner: string): void {
-  if (warnedForeignFolders.has(folder)) {
-    return;
-  }
-  warnedForeignFolders.add(folder);
-  log.warn(
-    `Agent folder ${folder} belongs to agent "${owner}", but no configured agent uses it, so OpenClaw skips it. Its files are kept, and its chats stay hidden.`,
+  return resolveAllAgentSessionStoreTargets(
+    cfg,
+    { env: params.env, registeredDatabases: params.registeredDatabases },
+    true,
   );
 }
 
@@ -260,21 +247,9 @@ function resolveAllAgentSessionStoreTargets(
         if (!valid) {
           return [];
         }
-        nativeOwners ??= resolveConfiguredAgentDatabaseOwners(cfg, env, false);
-        const database = resolveUnsuffixedSqliteTargetFromSessionStorePath(discovered.storePath);
-        // A folder that no configured agent uses can still hold another agent's database.
-        if (
-          !nativeOwners.has(database.path) &&
-          fsSync.lstatSync(database.path, { throwIfNoEntry: false })?.isFile()
-        ) {
-          const owner = resolveDatabaseOwner(database.path, params.readCandidates);
-          if (owner && owner !== discovered.agentId) {
-            params.onForeignTarget?.(discovered);
-            warnForeignAgentFolder(path.dirname(database.path), owner);
-            return [];
-          }
-        }
         if (!recoveryCandidates) {
+          nativeOwners ??= resolveConfiguredAgentDatabaseOwners(cfg, env, false);
+          const database = resolveUnsuffixedSqliteTargetFromSessionStorePath(discovered.storePath);
           const nativeOwner = nativeOwners.get(database.path);
           if (nativeOwner && nativeOwner !== discovered.agentId) {
             params.onLegacyOnlyTarget?.(discovered);

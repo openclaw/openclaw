@@ -1,9 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import {
-  resolveAllAgentSessionStoreCandidateTargetsSync,
-  type SessionStoreTarget,
-} from "../config/sessions/targets.js";
+import { resolveAllAgentSessionStoreCandidateTargetsSync } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
@@ -69,17 +66,13 @@ function absolutePaths(value: unknown, env: NodeJS.ProcessEnv): string[] {
 }
 
 function activePaths(cfg: OpenClawConfig, env: NodeJS.ProcessEnv, inventory: Inventory): string[] {
-  const foreign: SessionStoreTarget[] = [];
   const paths = [
     path.join(inventory.report.stateDir, "state", "openclaw.sqlite"),
     ...absolutePaths(cfg, env),
-    ...[
-      ...resolveAllAgentSessionStoreCandidateTargetsSync(cfg, {
-        env,
-        onForeignTarget: (target) => foreign.push(target),
-      }),
-      ...foreign,
-    ].flatMap((target) => [target.storePath, resolveTargetSqlitePath(target, env)]),
+    ...resolveAllAgentSessionStoreCandidateTargetsSync(cfg, { env }).flatMap((target) => [
+      target.storePath,
+      resolveTargetSqlitePath(target, env),
+    ]),
     ...[...inventory.references.values()].flatMap((refs) =>
       refs.flatMap(({ target }) => [target.storePath, target.sqlitePath]),
     ),

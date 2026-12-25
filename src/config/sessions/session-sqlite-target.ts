@@ -132,7 +132,7 @@ function resolvePersistedOwners(
   return { registeredOwners, databaseOwner };
 }
 
-export function resolveDatabaseOwner(
+function resolveDatabaseOwner(
   pathname: string,
   readCandidates?: readonly SessionStoreReadCandidate[],
   onReadError?: (error: unknown) => never,
