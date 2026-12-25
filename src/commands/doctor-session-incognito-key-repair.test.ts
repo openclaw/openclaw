@@ -258,6 +258,22 @@ describe("doctor reserved incognito session key repair", () => {
     current`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (${currentKey}, 'current', ${JSON.stringify({ sessionId: "current" })}, 1)`.run();
 
     await repairKeys({ apply: true, cfg, env: updating });
+    const keysOf = (agentId: string, pathname?: string) =>
+      sessionSqlFixture(
+        openAgentDatabase({ agentId, env, path: pathname }).db,
+      )`SELECT session_key FROM session_nodes ORDER BY session_key`.all();
+    expect(keysOf("scribe", former)).toEqual([{ session_key: oldKey }]);
+    expect(keysOf("main")).toContainEqual({
+      session_key: "agent:main:dashboard:legacy-incognito-current",
+    });
+    expect(
+      sessionSqlFixture(
+        openStateDatabase({ env }).db,
+      )`SELECT scope FROM state_leases WHERE owner = 'openclaw-doctor'`.get(),
+    ).toBeDefined();
+    await closeAgentDatabases(stateDir);
+    closeAgentHandles(stateDir);
+
     await repairKeys({ apply: true, cfg, env });
     const child = sessionSqlFixture(openAgentDatabase({ agentId: "main", env }).db);
     expect(
@@ -269,7 +285,7 @@ describe("doctor reserved incognito session key repair", () => {
     ]);
   });
 
-  it("finishes a saved rename when a restored former database holds both keys", async () => {
+  it("keeps a saved rename when a restored former database holds both keys", async () => {
     const { stateDir, env } = createState("openclaw-doctor-incognito-restored-");
     const former = path.join(stateDir, "agents", "former", "agent", "openclaw-agent.sqlite");
     const database = openAgentDatabase({ agentId: "scribe", env, path: former });
@@ -295,11 +311,36 @@ describe("doctor reserved incognito session key repair", () => {
       sessionSqlFixture(
         openStateDatabase({ env }).db,
       )`SELECT scope FROM state_leases WHERE owner = 'openclaw-doctor'`.get(),
-    ).toBeUndefined();
+    ).toBeDefined();
     const reopened = openAgentDatabase({ agentId: "scribe", env, path: former });
     expect(
       sessionSqlFixture(reopened.db)`SELECT session_key FROM session_nodes`.all(),
     ).toHaveLength(2);
+  });
+
+  it("keeps a saved rename while an unregistered former database holds its key", async () => {
+    const { stateDir, env } = createState("openclaw-doctor-incognito-unregistered-");
+    const former = path.join(stateDir, "agents", "former", "agent", "openclaw-agent.sqlite");
+    const sql = sessionSqlFixture(openAgentDatabase({ agentId: "scribe", env, path: former }).db);
+    const from = "agent:scribe:dashboard:incognito-unregistered";
+    const to = "agent:scribe:dashboard:legacy-incognito-unregistered";
+    sql`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (${from}, 'old', ${JSON.stringify({ sessionId: "old" })}, 1)`.run();
+    sql`INSERT INTO session_windows (session_id, session_key, session_scope, created_at, updated_at) VALUES ('old', ${from}, 'conversation', 1, 1)`.run();
+    const state = openStateDatabase({ env }).db;
+    sessionSqlFixture(
+      state,
+    )`INSERT INTO state_leases (scope, lease_key, owner, payload_json, created_at, updated_at) VALUES ('doctor-session-key-migration', 'reserved-incognito-v1', 'openclaw-doctor', ${JSON.stringify({ version: 1, renames: [{ from, to }] })}, 1, 1)`.run();
+    state.exec("DELETE FROM agent_databases");
+    await closeAgentDatabases(stateDir);
+    closeAgentHandles(stateDir);
+
+    await repairKeys({ apply: true, cfg: { agents: { entries: { scribe: {} } } }, env });
+
+    expect(
+      sessionSqlFixture(
+        openStateDatabase({ env }).db,
+      )`SELECT scope FROM state_leases WHERE owner = 'openclaw-doctor'`.get(),
+    ).toBeDefined();
   });
 
   it("rewrites dense incognito references in bounded batches without changing payloads", async () => {

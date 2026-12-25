@@ -172,6 +172,9 @@ function describeLegacySessionOutcome(outcome: LegacyMainSessionMigrationOutcome
   const claims = (outcome.sourceKeys ?? []).map(
     (key, index) => `${outcome.paths?.[index] ?? outcome.paths?.[0] ?? "session store"}#${key}`,
   );
+  if (outcome.formerStore) {
+    return `a former agent database still holds main sessions and Doctor does not migrate it: ${outcome.paths?.join(", ") ?? "unknown"}. Keep the file; rerunning Doctor will not change this`;
+  }
   switch (outcome.kind) {
     case "divergent-aliases":
     case "divergent-canonical":
@@ -179,9 +182,6 @@ function describeLegacySessionOutcome(outcome: LegacyMainSessionMigrationOutcome
     case "legacy-json-store":
       return `legacy JSON session store ${outcome.paths?.join(", ") ?? "requires import"}`;
     case "store-unreadable":
-      if (outcome.formerStore) {
-        return `a former agent database still holds main sessions and Doctor does not migrate it: ${outcome.paths?.join(", ") ?? "unknown"}. Keep the file; rerunning Doctor will not change this`;
-      }
       return `unreadable session store ${outcome.paths?.join(", ") ?? "unknown"}${outcome.detail ? ` (${outcome.detail})` : ""}`;
     case "migrated-in-place":
     case "migrated-cross-store":
@@ -220,9 +220,11 @@ async function evaluateMainCreationGate(
   const blocked = migration.armed ? !migration.ledgerComplete : !provenClean;
   if (blocked) {
     const details = migration.outcomes.map(describeLegacySessionOutcome).join("; ");
+    const onlyFormer =
+      migration.outcomes.length > 0 && migration.outcomes.every((outcome) => outcome.formerStore);
     return createError(
       "legacy-session-migration-required",
-      `Cannot create agent "main": ${details}. Run openclaw doctor --fix, then retry.`,
+      `Cannot create agent "main": ${details}.${onlyFormer ? "" : " Run openclaw doctor --fix, then retry."}`,
       agentId,
     );
   }

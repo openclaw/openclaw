@@ -603,7 +603,7 @@ export function projectExistingAgentDatabaseTargets(
   const isRetained = createRetainedAgentDatabaseMatcher(env, () =>
     resolveConfiguredAgentDatabaseTargets(cfg, { env }),
   );
-  const resolveFolderOwner = createDatabaseFolderOwnerResolver(cfg);
+  const resolveFolderOwner = createDatabaseFolderOwnerResolver(cfg, env);
   return targets.flatMap((target) => {
     if (
       isRetained(target.storePath, target.agentId) ||
@@ -665,6 +665,18 @@ export function listFormerAgentDatabaseTargets(
   return listExistingAgentDatabaseTargets(cfg, explicitEnv, { includeFormerOwners: true }).filter(
     (target) => !current.has(target.sqlitePath),
   );
+}
+
+export function listUnconfirmedFormerDatabaseTargets(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+): ExistingAgentDatabaseTarget[] {
+  const resolveFolderOwner = createDatabaseFolderOwnerResolver(cfg, env);
+  return resolveAllAgentSessionStoreCandidateTargetsSync(cfg, { env }).flatMap((target) => {
+    const sqlitePath = resolveTargetSqlitePath(target, env);
+    const owner = resolveFolderOwner(target.agentId, sqlitePath);
+    return owner.confirmed ? [] : [{ agentId: owner.agentId, sqlitePath, storePath: sqlitePath }];
+  });
 }
 
 export function* iterateJsonlLinesSync(filePath: string): Generator<string> {

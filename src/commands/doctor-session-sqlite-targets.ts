@@ -96,7 +96,7 @@ export function deferFormerStoreImports(
   if (!["import", "dry-run", "validate"].includes(params.mode)) {
     return targets;
   }
-  const resolveFolderOwner = createDatabaseFolderOwnerResolver(params.cfg);
+  const resolveFolderOwner = createDatabaseFolderOwnerResolver(params.cfg, params.env);
   return targets.filter((target) => {
     if (target.storePath.endsWith(".sqlite")) {
       return true;

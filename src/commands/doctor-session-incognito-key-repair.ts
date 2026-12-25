@@ -15,6 +15,7 @@ import {
 import {
   listExistingAgentDatabaseTargets,
   listFormerAgentDatabaseTargets,
+  listUnconfirmedFormerDatabaseTargets,
   resolveTargetSqliteOptions,
   type ExistingAgentDatabaseTarget,
 } from "../infra/session-sqlite-migration-readers.js";
@@ -130,10 +131,12 @@ export async function repairReservedIncognitoSessionKeys(params: {
   for (const target of targets) {
     await inspect(target);
   }
+  let skippedFormer = false;
   if (!isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS)) {
     for (const target of listFormerAgentDatabaseTargets(params.cfg, params.env).map(withOptions)) {
       const keys = await inspect(target);
       if (journalRenames.some((rename) => keys?.has(rename.from) && keys.has(rename.to))) {
+        skippedFormer = true;
         note(
           `Did not replay saved session-key renames in ${target.target.sqlitePath}: it already holds a destination key. The file is unchanged.`,
           "Doctor warnings",
@@ -222,9 +225,27 @@ export async function repairReservedIncognitoSessionKeys(params: {
       }
     }
   }
+  const isUpdate = isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS);
+  const unsettled = listUnconfirmedFormerDatabaseTargets(params.cfg, params.env).some(
+    ({ agentId, sqlitePath }) => {
+      if (isUpdate) {
+        return true;
+      }
+      try {
+        const read = withOpenClawAgentDatabaseReadOnly(
+          (database) => collectOccupiedSessionKeys(database.db),
+          { agentId, env: params.env, path: sqlitePath },
+        );
+        return read.found && renames.some((rename) => read.value.has(rename.from));
+      } catch {
+        return true;
+      }
+    },
+  );
   if (
-    isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS) &&
-    listFormerAgentDatabaseTargets(params.cfg, params.env).length > 0
+    unsettled ||
+    skippedFormer ||
+    (isUpdate && listFormerAgentDatabaseTargets(params.cfg, params.env).length > 0)
   ) {
     return { found: pendingKeys.size, repaired: renames.length };
   }

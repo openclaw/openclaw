@@ -195,7 +195,7 @@ function resolvePhysicalStores(params: {
       return [];
     }
   });
-  const resolveFolderOwner = createDatabaseFolderOwnerResolver(params.cfg);
+  const resolveFolderOwner = createDatabaseFolderOwnerResolver(params.cfg, params.env);
   const formerStores = new Map<string, PhysicalStore>();
   for (const { target, resolved } of selectSessionStoreMaintenanceTargets(candidates, {
     ...params,

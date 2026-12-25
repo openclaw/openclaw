@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, onTestFinished } from "vitest";
+import { repairLegacySessionEntryStates } from "../../commands/doctor-session-delivery-state.js";
 import { deferFormerStoreImports } from "../../commands/doctor-session-sqlite-targets.js";
 import { listExistingAgentDatabaseTargets } from "../../infra/session-sqlite-migration-readers.js";
 import {
@@ -9,6 +10,7 @@ import {
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db-cache.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 
 function createFormerDatabase(folder = "former") {
   const stateDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-owner-")));
@@ -27,7 +29,7 @@ function createFormerDatabase(folder = "former") {
 const scribeOnly = { agents: { entries: { scribe: {} } } };
 const includeFormer = { includeFormerOwners: true };
 
-it("takes the owner of a former folder from its database", () => {
+it("takes the owner of a former folder from its database and registry", () => {
   const { env, former } = createFormerDatabase();
 
   expect(listExistingAgentDatabaseTargets(scribeOnly, env)).toEqual([]);
@@ -36,12 +38,13 @@ it("takes the owner of a former folder from its database", () => {
   ]);
 });
 
-it("reads the owner of a main folder when main is not configured", () => {
-  const { env, former } = createFormerDatabase("main");
+it("skips a main folder that belongs to another agent and lets repairs continue", async () => {
+  const { env } = createFormerDatabase("main");
 
-  expect(listExistingAgentDatabaseTargets(scribeOnly, env, includeFormer)).toEqual([
-    { agentId: "scribe", sqlitePath: former, storePath: former },
-  ]);
+  await expect(
+    repairLegacySessionEntryStates({ apply: true, cfg: scribeOnly, env }),
+  ).resolves.toBeDefined();
+  expect(listExistingAgentDatabaseTargets(scribeOnly, env, includeFormer)).toEqual([]);
 });
 
 it("skips the JSON store when the database owner is not configured", () => {
@@ -59,6 +62,35 @@ it("leaves a database whose owner is not configured", () => {
   const cfg = { agents: { entries: { research: {} } } };
 
   expect(listExistingAgentDatabaseTargets(cfg, env, includeFormer)).toEqual([]);
+});
+
+it.each([true, false])("repairs entries with the registration present: %s", async (registered) => {
+  const { env, former } = createFormerDatabase();
+  if (!registered) {
+    openOpenClawStateDatabase({ env }).db.exec("DELETE FROM agent_databases");
+    closeOpenClawStateDatabaseForTest();
+  }
+
+  await expect(
+    repairLegacySessionEntryStates({ apply: true, cfg: scribeOnly, env }),
+  ).resolves.toBeDefined();
+  expect(listExistingAgentDatabaseTargets(scribeOnly, env, includeFormer)).toEqual(
+    registered ? [{ agentId: "scribe", sqlitePath: former, storePath: former }] : [],
+  );
+});
+
+it("ignores a broken registry row when there is no former database", () => {
+  const { env, former } = createFormerDatabase("scribe");
+  openOpenClawStateDatabase({ env })
+    .db.prepare(
+      "INSERT INTO agent_databases (agent_id, path, schema_version, last_seen_at) VALUES ('old', ?, 1, 1)",
+    )
+    .run(path.join(former, "child"));
+  closeOpenClawStateDatabaseForTest();
+
+  expect(listExistingAgentDatabaseTargets(scribeOnly, env)).toEqual([
+    expect.objectContaining({ agentId: "scribe", sqlitePath: former }),
+  ]);
 });
 
 it("leaves former databases alone during an update", () => {
