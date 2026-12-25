@@ -55,18 +55,13 @@ export async function captureServingRelease(params: {
   env: NodeJS.ProcessEnv;
 }): Promise<ServingRelease> {
   const trial = params.trial;
-  const selectsPrevious = trial?.phase === "pending" || trial?.phase === "rolled-back";
-  const selectedTarget = selectsPrevious
-    ? trial.previous
-    : trial?.phase === "committed"
-      ? trial.target
-      : undefined;
-  const trialRoot = selectedTarget
-    ? await fs.realpath(path.resolve(params.prefix, selectedTarget)).catch(ignoreMissingPath)
-    : undefined;
-  const rollbackRoot = selectsPrevious ? trialRoot : undefined;
   const slot = path.join(params.prefix, "openclaw");
   const selected = readPackageReleaseSlotSync(slot);
+  const finished = trial?.phase === "committed" || trial?.phase === "rolled-back";
+  const rollbackRoot =
+    trial?.phase === "pending" || (trial?.phase === "rolled-back" && !selected)
+      ? await fs.realpath(path.resolve(params.prefix, trial.previous)).catch(ignoreMissingPath)
+      : undefined;
   if (!selected && !rollbackRoot) {
     if (trial !== null) {
       throw new Error(
@@ -98,7 +93,7 @@ export async function captureServingRelease(params: {
   if (mismatch) {
     throw new UpdatePreMutationError("installation-mismatch", mismatch);
   }
-  if (trial && trialRoot !== capture.release.path) {
+  if (trial && !finished && rollbackRoot !== capture.release.path) {
     throw new UpdatePreMutationError(
       "release-selection-mismatch",
       "The selected release disagrees with the trial. Repair the release selection before updating.",

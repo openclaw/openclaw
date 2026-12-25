@@ -62,6 +62,42 @@ const parentEnv = {
 };
 const receiptOutput = "${{ steps.receipt.outputs.parent_approval }}";
 
+it.each([
+  ["preview_plugins_clawhub", "Resolve plugin release plan", ".release-tooling"],
+  ["pack_plugins_clawhub_artifacts", "Restore exact prepared ClawHub tarball", ".release-tooling"],
+  ["approve_plugins_clawhub_release", "Recheck original packed publication absence", "."],
+])(
+  "prepares trusted verifier dependencies before original packed recovery in %s",
+  (id, consumer, root) => {
+    const job = requireJob(clawhub, id);
+    const setup = requireStep(job, "Setup original packed verifier dependencies");
+    const install = requireStep(job, "Install original packed verifier dependencies");
+    expect(setup).toMatchObject({
+      uses: `./${root === "." ? "" : `${root}/`}.github/actions/setup-pnpm-store-cache`,
+      with: { "cache-mode": "off" },
+    });
+    expect(install).toMatchObject({
+      "working-directory": root,
+      run: "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
+    });
+    expect(setup.if).toBe(install.if);
+    for (const [prepared_artifact, expected] of [
+      ["", false],
+      ["{}", false],
+      ['{"kind":"openclaw-clawhub-original-packed"}', true],
+    ] as const) {
+      expect(
+        runInNewContext(expectDefined(install.if, "recovery guard"), {
+          inputs: { prepared_artifact },
+          fromJSON: JSON.parse,
+        }),
+      ).toBe(expected);
+    }
+    expect(job.steps.indexOf(setup)).toBeLessThan(job.steps.indexOf(install));
+    expect(job.steps.indexOf(install)).toBeLessThan(job.steps.indexOf(requireStep(job, consumer)));
+  },
+);
+
 it("validates core parent authority with trusted tooling, never candidate code", () => {
   const job = requireJob(core, coreValidation);
   const root = tempDirs.make("release-trusted-approval-");

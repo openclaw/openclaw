@@ -1,6 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { stat } from "node:fs/promises";
 import { getDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
+import { createQueuedDiagnosticPhaseEmitter } from "../infra/diagnostic-events.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { capturePostgresTrace } from "../infra/diagnostic-trace-propagation.js";
 import { getPostgresPool } from "../infra/postgres-sync/pool.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
@@ -287,8 +290,12 @@ class StateReadTransport {
     expectedIdentity?: string,
     snapshotRoot?: string,
     postgresSnapshot?: string,
+    checkSnapshotRequirement?: true,
   ) {
     const { onChunk, onChunkAsync } = this;
+    const trace = getActiveDiagnosticTraceContext();
+    const emitPhase = trace ? createQueuedDiagnosticPhaseEmitter() : undefined;
+    const postgresTrace = trace && emitPhase ? capturePostgresTrace(trace) : undefined;
     let releaseAdmission: (() => void) | undefined;
     const cleanup = { retire: true };
     try {
@@ -302,6 +309,7 @@ class StateReadTransport {
         getPostgresPool();
       }
       const request: OpenClawStateReadRequest = {
+        ...(postgresTrace ? { postgresTrace } : {}),
         context: {
           databaseEngineSelection: context.databaseEngineSelection,
           environment: { ...context.environment },
@@ -315,6 +323,7 @@ class StateReadTransport {
         expectedIdentity,
         snapshotRoot,
         postgresSnapshot,
+        checkSnapshotRequirement,
         command: readCommand,
       };
       const pool = readPool(this.source.state, this.source.ownsAdmission(), this.awaitedOnly);
@@ -409,6 +418,27 @@ class StateReadTransport {
         let outcome: OpenClawStateReadOutcome;
         try {
           const reply = await task.result;
+          const postgres = reply.postgres;
+          if (postgres) {
+            delete reply.postgres;
+          }
+          if (postgres && postgresTrace) {
+            const { startedAt, durationMs, ...batch } = postgres;
+            emitPhase?.(
+              {
+                name: "state.read",
+                startedAt,
+                endedAt: startedAt + durationMs,
+                durationMs,
+                details: { interval: true, outcome: reply.ok ? "ok" : "error" },
+              },
+              {
+                ...batch,
+                traceparent: postgresTrace.traceparent,
+                ...(!reply.ok ? { failed: true as const } : {}),
+              },
+            );
+          }
           cleanup.retire =
             (retireAfterRead && !releaseInPlace) || Boolean(reply.nativeCleanupFailure);
           outcome = decodeOpenClawStateReadReply(reply);
@@ -418,10 +448,20 @@ class StateReadTransport {
         releaseAdmission?.();
         releaseAdmission = undefined;
         cleanup.retire ||= "error" in outcome;
-        if (retireAfterRead && !("error" in outcome)) {
-          await this.closeTask(task);
-          if (!cleanup.retire) {
-            await closeReadResources(pool.pool);
+        if (
+          !("error" in outcome) &&
+          (retireAfterRead || outcome.value.type === "source.snapshotRequired")
+        ) {
+          try {
+            await this.closeTask(task);
+            if (retireAfterRead && !cleanup.retire) {
+              await closeReadResources(pool.pool);
+            }
+          } catch (error) {
+            if (outcome.value.type === "source.snapshotRequired") {
+              return { error, sourceAdmitted: false };
+            }
+            throw error;
           }
         }
         return outcome;
@@ -465,6 +505,7 @@ class StateReadTransport {
       source.expectedIdentity,
       source.snapshotRoot,
       source.postgresSnapshot,
+      source.checkSnapshotRequirement,
     ).result;
   }
   startClose(): Promise<void> {

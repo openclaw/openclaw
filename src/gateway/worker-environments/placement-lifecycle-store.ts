@@ -248,7 +248,9 @@ export function createPlacementLifecycleWorkerOps(runtime: {
             input: {
               ...input,
               ...normalizeIdentity(input),
-              executionMode: normalizeWorkerPlacementExecutionMode(input.executionMode),
+              executionMode: normalizeWorkerPlacementExecutionMode(
+                input.executionMode ?? "remote-exec",
+              ),
             },
           },
           guard.assertCurrent,

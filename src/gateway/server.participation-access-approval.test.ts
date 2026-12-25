@@ -9,10 +9,12 @@ import {
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { onAgentEventForRun } from "../infra/agent-events.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
+import { waitForTestChatRun } from "./test-helpers.e2e.js";
 
 const timing = vi.hoisted(() => ({ approvalTimeoutMs: 120_000 }));
 
@@ -152,7 +154,7 @@ it("holds a participant's call outside their access for the session creator", as
           { ...target, message: `Participant turn ${runId}`, idempotencyKey: runId },
           { signal },
         );
-        return sender.request<{ status?: string }>("agent.wait", { runId }, { signal });
+        return waitForTestChatRun(sender, runId, signal);
       };
       const fileA = path.join(state.workspaceDir, "allowed-once.txt");
       const fileB = path.join(state.workspaceDir, "denied.txt");
@@ -352,9 +354,27 @@ it("holds a participant's call outside their access for the session creator", as
             ["ls", { path: state.workspaceDir }],
           ]),
       ];
-      const coalesced = participantTurn("access-coalesced");
-      const lsCard = await nextRequest(4, coalesced);
+      // Denying on the first card alone can release the pending slot before the other ls arrives.
+      const runId = "access-coalesced";
+      const duplicate = createDeferred<unknown>();
+      const unsubscribe = onAgentEventForRun(runId, ({ stream, data }) => {
+        if (stream === "tool" && data.phase === "result" && data.name === "ls") {
+          duplicate.resolve(data.result);
+        }
+      });
+      const coalesced = participantTurn(runId);
+      const [lsCard, duplicateResult] = await Promise.all([
+        nextRequest(4, coalesced),
+        awaitGateBeforeSettlement(
+          duplicate.promise,
+          coalesced,
+          "Run ended before the duplicate ls result",
+        ),
+      ]).finally(unsubscribe);
       expect(lsCard.request.toolName).toBe("ls");
+      expect(duplicateResult).toMatchObject({
+        details: { participation: { access: "pending", approvalId: lsCard.id } },
+      });
       await sender.request(
         "plugin.approval.resolve",
         { id: lsCard.id, decision: "deny" },
@@ -485,8 +505,7 @@ it("allows a participant's tool for the session from their next message", async 
           { ...target, message: `Participant turn ${runId}`, idempotencyKey: runId },
           { signal },
         );
-      const wait = (runId: string) =>
-        sender.request<{ status?: string }>("agent.wait", { runId }, { signal });
+      const wait = (runId: string) => waitForTestChatRun(sender, runId, signal);
       const participantTurn = async (runId: string) => {
         await send(runId);
         return wait(runId);
@@ -772,9 +791,9 @@ it("never grants or runs a sender-denied tool, even from a stored session grant"
           { ...target, message: `Participant turn ${runId}`, idempotencyKey: runId },
           { signal },
         );
-        await expect(
-          sender.request<{ status?: string }>("agent.wait", { runId }, { signal }),
-        ).resolves.toMatchObject({ status: "ok" });
+        await expect(waitForTestChatRun(sender, runId, signal)).resolves.toMatchObject({
+          status: "ok",
+        });
         return (
           JSON.parse(providerRequests.at(-1)!) as { input: { type?: string; output?: string }[] }
         ).input

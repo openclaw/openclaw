@@ -28,9 +28,11 @@ export type GuestWorkerLimits = {
   dailySeconds: number;
 };
 
+export const guestTicketPageSize = 64;
+
 export type GuestTicketCommand =
+  | { kind: "head" }
   | { kind: "submit"; job: GuestWorkerJob; queueSeconds: number }
-  | { kind: "sweep" }
   | { kind: "grant"; operationId: string; limits: GuestWorkerLimits }
   | { kind: "cancel"; job: GuestWorkerJob }
   | { kind: "settle"; receipt: GuestWorkerReceipt };

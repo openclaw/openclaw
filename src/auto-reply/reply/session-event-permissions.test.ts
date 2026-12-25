@@ -1011,3 +1011,41 @@ it.for([
     });
   },
 );
+
+it.for([
+  { permissionCeiling: "read-only", expected: "read-only" },
+  { permissionCeiling: undefined, expected: undefined },
+] as const)(
+  "keeps the turn settings saved with an event: $permissionCeiling",
+  async ({ permissionCeiling, expected }, { signal, onTestFinished }) => {
+    await runEventFixture("session-event-permission-ceiling", onTestFinished, async (state) => {
+      await configureEventState(state);
+      const scope = { agentId: "main", sessionKey: "agent:main:permission-ceiling" };
+      await replaceSessionEntry(scope, {
+        sessionId: "permission-ceiling",
+        updatedAt: Date.now(),
+        sessionStartedAt: Date.now(),
+      });
+      const grants: ReturnType<typeof readRunExecutionGrant>[] = [];
+      runEmbeddedAgentMock
+        .mockReset()
+        .mockImplementation(async (params: RunEmbeddedAgentParams) => {
+          await startEmbeddedTurn(params, "ceiling reply admission");
+          grants.push(readRunExecutionGrant(params));
+          return { payloads: [{ text: "Done" }], meta: { durationMs: 1 } };
+        });
+      const receipt = handoff.enqueueSessionEventForHost("Continue the work.", {
+        ...scope,
+        source: "exec",
+        abortSignal: signal,
+        expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey, {
+          permissionCeiling,
+        }),
+        deliver: false,
+      });
+      await expect(receipt.accepted).resolves.toEqual({ ok: true });
+      await receipt.settled;
+      expect(grants.map((grant) => grant?.permissionCeiling)).toEqual([expected]);
+    });
+  },
+);

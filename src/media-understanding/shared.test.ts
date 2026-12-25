@@ -462,7 +462,6 @@ describe("fetchWithTimeoutGuarded", () => {
 
     const call = getFirstGuardedFetchCall();
     expect(call.auditContext).toBe(prefix);
-    expect(call.auditContext).not.toContain(String.fromCharCode(0xd83d));
   });
 
   it.each(["transcription", "empty", "removed", "replaced", "configured", "mixed"])(

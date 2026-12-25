@@ -145,10 +145,7 @@ struct ChatReplyPhaseTests {
 
     // MARK: - Fixtures
 
-    private static let user = OpenClawChatMessage(
-        role: "user",
-        content: [.init(type: "text", text: "Check it", mimeType: nil, fileName: nil, content: nil)],
-        timestamp: 1)
+    private static let user = testChatText(role: "user", text: "Check it", at: 1)
 
     private static func text(
         _ text: String,
@@ -156,12 +153,7 @@ struct ChatReplyPhaseTests {
         phase: String? = nil,
         stop: String? = nil) -> OpenClawChatMessage
     {
-        OpenClawChatMessage(
-            role: "assistant",
-            content: [.init(type: "text", text: text, mimeType: nil, fileName: nil, content: nil)],
-            timestamp: time,
-            stopReason: stop,
-            phase: phase)
+        testChatText(role: "assistant", text: text, at: time, stopReason: stop, phase: phase)
     }
 
     private static func call(_ name: String, at time: Double) -> OpenClawChatMessage {

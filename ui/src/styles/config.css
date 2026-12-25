@@ -763,10 +763,6 @@
   gap: 0;
 }
 
-.shell--settings .content.content--memory-page {
-  scrollbar-gutter: stable;
-}
-
 .memory-page__overview > .settings-page {
   padding-bottom: 0;
 }
@@ -786,18 +782,6 @@
 
 .memory-page__nav-row {
   text-decoration: none;
-}
-
-.curated-settings__disclosure svg {
-  transition: transform 140ms ease;
-}
-
-.curated-settings__disclosure[aria-expanded="true"] svg {
-  transform: rotate(90deg);
-}
-
-.curated-settings__details {
-  padding-inline-start: var(--space-4);
 }
 
 .mcp-server-row__head {
@@ -838,13 +822,10 @@
 .mcp-server-row__name {
   grid-area: name;
   min-width: 0;
-  overflow: hidden;
   color: var(--text-strong);
   font-size: var(--control-ui-text-md);
   font-weight: var(--list-row-title-weight);
   line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .mcp-server-row--off .mcp-server-row__name {

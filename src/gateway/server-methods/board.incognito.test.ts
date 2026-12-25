@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.entry.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
@@ -90,11 +90,9 @@ it.each([
     );
     expect(created?.kind).toBe("committed");
     const harness = privateBoard(sessionKey);
-    const started = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     review.mockImplementation(async () => {
-      started.resolve();
-      await release.promise;
+      await gate.hold();
       if (outcome === "review-failure") {
         throw new Error("Synthetic reviewer failure");
       }
@@ -102,8 +100,7 @@ it.each([
     });
     if (outcome === "approval-failure") {
       vi.mocked(approvals.readExecApprovalsPolicyReadOnlyAsync).mockImplementationOnce(async () => {
-        started.resolve();
-        await release.promise;
+        await gate.hold();
         throw new Error("Synthetic policy read failure");
       });
     }
@@ -111,7 +108,7 @@ it.each([
     const putting = harness.rpc("board.widget.put", widget);
     try {
       if (outcome !== "guarded") {
-        await awaitGateBeforeSettlement(started.promise, putting, "Board put did not reach review");
+        await gate.waitForEntry(putting, "Board put did not reach review");
       }
       if (outcome === "permission" || outcome === "replacement") {
         if (outcome === "permission") {
@@ -127,7 +124,7 @@ it.each([
       if (outcome === "closed") {
         memorySessionActorOwners.closeDatabase({ agentId: "main", path: storePath });
       }
-      release.resolve();
+      gate.release();
       const response = await putting;
       const grantState =
         outcome === "grant" ? "granted" : outcome === "review-failure" ? "rejected" : "pending";
@@ -152,7 +149,7 @@ it.each([
       });
       sql.expectIdle();
     } finally {
-      release.resolve();
+      gate.release();
       await putting;
       sql.restore();
     }

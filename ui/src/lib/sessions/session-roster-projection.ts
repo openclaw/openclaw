@@ -54,9 +54,15 @@ export function createSessionRosterProjection(
     });
   };
   const prepareProjection = (requestedRows?: readonly GatewaySessionRow[]) => {
-    const sessionIds =
-      requestedRows &&
-      new Set(requestedRows.flatMap((row) => (row.sessionId?.trim() ? [row.sessionId] : [])));
+    let sessionIds: Set<string> | undefined;
+    if (requestedRows) {
+      sessionIds = new Set();
+      for (const { sessionId } of requestedRows) {
+        if (sessionId?.trim()) {
+          sessionIds.add(sessionId);
+        }
+      }
+    }
     const { state, primaryRows, observedRows } = captureHeldRows(sessionIds);
     const projectFields = (
       row: GatewaySessionRow,
@@ -69,12 +75,17 @@ export function createSessionRosterProjection(
       }
       let current = row;
       const primary = primaryRows.get(key);
-      if (primary && (!state.resultCached || rowRevision(primary) > 0)) {
+      const observed = observedRows.get(key);
+      if (
+        primary &&
+        (publishToPrimary || observed?.[0] !== primary) &&
+        (!state.resultCached || rowRevision(primary) > 0)
+      ) {
         current = publishToPrimary
           ? mergeRow(primary, current, agentId)
           : mergeRow(current, primary, agentId);
       }
-      for (const offered of observedRows.get(key) ?? []) {
+      for (const offered of observed ?? []) {
         current = mergeRow(current, offered, agentId);
       }
       return current.key === row.key ? current : inheritRow({ ...current, key: row.key }, current);

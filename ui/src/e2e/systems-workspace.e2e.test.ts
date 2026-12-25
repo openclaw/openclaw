@@ -560,6 +560,40 @@ suite.define(() => {
     );
   });
 
+  it.each([390, 1440])(
+    "shows machine information without loading sessions at %ipx",
+    async (width) => {
+      await suite.withPage(
+        { viewport: { width, height: 844 }, hasTouch: width === 390 },
+        async ({ page }) => {
+          const gateway = await installSystemsGateway(page, 0);
+          await page.goto(suite.server.baseUrl + "systems");
+          const systems = page.locator("openclaw-systems-page");
+          const card = systems.getByRole("button", { name: /Gateway machine/ });
+          await card.waitFor();
+          expect(await systems.textContent()).not.toMatch(/sessions?\b/i);
+          await card.click();
+          await systems.getByRole("region", { name: "Connection" }).waitFor();
+          expect(await systems.textContent()).not.toMatch(/sessions?\b/i);
+          if (width === 390) {
+            await page.getByRole("button", { name: "Expand sidebar", exact: true }).tap();
+            await page.getByRole("searchbox", { name: "Find a device…" }).waitFor();
+          }
+          expect(await gateway.getRequests("sessions.list")).toHaveLength(0);
+          if (width === 1440) {
+            await page.locator('[data-navigation-view="sessions"]').click();
+            await page
+              .locator('.sidebar-recent-session[data-session-key="agent:main:task-0"]')
+              .waitFor();
+            expect(await gateway.getRequests("sessions.list", { source: "sidebar" })).toHaveLength(
+              1,
+            );
+          }
+        },
+      );
+    },
+  );
+
   it("keeps search, filter and refresh reachable in the touch drawer", async () => {
     await suite.withPage(
       {
@@ -865,6 +899,7 @@ suite.define(() => {
           "environments.list": {
             environments: [
               { id: "gateway", type: "local", label: "Gateway machine", status: "available" },
+              { id: "node:offline", type: "node", label: "Offline laptop", status: "unavailable" },
               ...nodes.map((label) => ({
                 id: "node:" + nodeId(label),
                 type: "node",
@@ -916,7 +951,7 @@ suite.define(() => {
           await content.evaluate((element) => element.scrollHeight > element.clientHeight),
         ).toBe(true);
         await reachable("openclaw-systems-page .systems-card");
-        await reachable("openclaw-systems-page .systems-lower > *");
+        await reachable("openclaw-systems-page .systems-offline-list");
         expect(await content.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
         const proof = async (name: string) => {
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {

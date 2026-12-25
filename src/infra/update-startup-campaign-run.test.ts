@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred, awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import {
@@ -351,7 +352,7 @@ describe("automatic release campaigns", () => {
 
   it("does not clear a replacement campaign after sentinel settlement", async () => {
     const campaign = createApplyingCampaign();
-    const persisted = createDeferred();
+    const persisted = createTestCheckpoint();
     const release = createDeferred();
     const write = sentinelStore.writeRestartSentinelIfUnchanged;
     const spy = vi
@@ -372,11 +373,7 @@ describe("automatic release campaigns", () => {
       }),
     });
     try {
-      await awaitGateBeforeSettlement(
-        persisted.promise,
-        operation,
-        "Campaign did not persist its sentinel",
-      );
+      await persisted.waitBefore(operation, "Campaign did not persist its sentinel");
       campaign.clear();
       campaign.announce({
         target: { kind: "package", version: "3.0.0" },

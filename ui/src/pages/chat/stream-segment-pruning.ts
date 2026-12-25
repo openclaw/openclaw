@@ -1,9 +1,19 @@
-import { readAssistantStreamSegmentIdentity } from "@openclaw/gateway-client/browser";
+import {
+  readAssistantStreamSegmentIdentity,
+  readSessionMessageIdentity,
+} from "@openclaw/gateway-client/browser";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
+  advanceAccumulatedStreamText,
   streamSegmentUsesAccumulatedText,
+  trimAccumulatedStreamPrefix,
   type ChatStreamSegment,
 } from "../../lib/chat/chat-types.ts";
+import { extractText } from "../../lib/chat/message-extract.ts";
+import { resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
+import type { ChatState } from "./chat-state-contract.ts";
+import { knownStreamCausalInterval } from "./stream-causal-boundary.ts";
 import type { ToolStreamReconciliationState } from "./stream-reconciliation.ts";
 import type { ToolStreamState } from "./tool-stream-contract.ts";
 import {
@@ -27,6 +37,134 @@ function pruneAccumulatedStreamSegments(
       ? [{ ...segment, persisted: true as const }]
       : [];
   });
+}
+
+function consumeNativeNote(rows: string[], text: string) {
+  let remaining = text;
+  for (const [index, row] of rows.entries()) {
+    if (remaining === row) {
+      rows.splice(0, index + 1);
+      return true;
+    }
+    if (remaining.startsWith(row + "\n\n")) {
+      remaining = remaining.slice(row.length + 2);
+    } else if (remaining !== text) {
+      return false;
+    }
+  }
+  return false;
+}
+
+function matchesAccumulatedNotes(rows: string[], text: string) {
+  let remaining = text;
+  for (const row of rows.toReversed()) {
+    if (remaining === row) {
+      return true;
+    }
+    if (!remaining.endsWith("\n\n" + row)) {
+      return false;
+    }
+    remaining = remaining.slice(0, -row.length - 2);
+  }
+  return false;
+}
+
+export function reconcileNativeToolPreambles(
+  state: ChatState,
+  runId: string,
+  starts?: ReadonlySet<string>,
+) {
+  const segments = state.chatStreamSegments;
+  if (!segments.some((part) => part.runId === runId && part.toolCallId && !part.persisted)) {
+    return;
+  }
+  const messages = state.chatMessages.filter(
+    (message) =>
+      asOptionalRecord(message)?.role !== "user" || resolveMessageRole(message) !== "toolResult",
+  );
+  const interval = knownStreamCausalInterval(messages, runId);
+  const boundaries =
+    starts ??
+    new Set(
+      segments.flatMap((part) =>
+        part.runId === runId && part.toolCallId ? [part.toolCallId] : [],
+      ),
+    );
+  const imported = new Map<string, { notes: string[]; cumulative: string[] }>();
+  const preceding: string[] = [];
+  const current: string[] = [];
+  for (const [index, message] of messages.entries()) {
+    const identity = readSessionMessageIdentity(message);
+    if (
+      asOptionalRecord(message)?.provider !== "claude-cli" ||
+      !identity?.isImported ||
+      identity.role !== "assistant" ||
+      (identity.runId && identity.runId !== runId) ||
+      (!identity.runId && interval && index < interval.start)
+    ) {
+      if (identity?.role !== "user" || (interval && index < interval.start)) {
+        preceding.length = 0;
+      }
+      current.length = 0;
+      continue;
+    }
+    const text = extractText(message)?.trim();
+    if (text) {
+      current.push(text);
+    }
+    const [call] = extractToolMessageRefs(message);
+    if (!call) {
+      continue;
+    }
+    if (current.length) {
+      preceding.push(current.join("\n\n"));
+    }
+    if (boundaries.has(call.id)) {
+      if (current.length) {
+        imported.set(call.id, { notes: current.splice(0), cumulative: preceding.splice(0) });
+      } else {
+        preceding.length = 0;
+      }
+    }
+    current.length = 0;
+  }
+  if (!imported.size) {
+    return;
+  }
+  let previous: string | null = null;
+  let retained: typeof segments | undefined;
+  for (const [index, part] of segments.entries()) {
+    const { toolCallId, itemId, text } = part;
+    if (part.runId !== runId) {
+      continue;
+    }
+    const note = itemId ? text : trimAccumulatedStreamPrefix(text, previous);
+    if (!itemId) {
+      previous = advanceAccumulatedStreamText(previous, text);
+    }
+    const saved = toolCallId && imported.get(toolCallId);
+    if (!toolCallId || !saved) {
+      continue;
+    }
+    if (itemId) {
+      if (!consumeNativeNote(saved.notes, note.trim())) {
+        continue;
+      }
+    } else {
+      if (!matchesAccumulatedNotes(saved.cumulative, note.trim())) {
+        continue;
+      }
+      imported.delete(toolCallId);
+    }
+    if (part.persisted) {
+      continue;
+    }
+    retained ??= segments.slice();
+    retained[index] = { ...part, persisted: true };
+  }
+  if (retained) {
+    state.chatStreamSegments = retained;
+  }
 }
 
 export function prunePersistedAssistantStreamSegments(

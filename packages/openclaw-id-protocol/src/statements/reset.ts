@@ -57,8 +57,11 @@ export async function verifyRootReset(
   if (after.hostname !== before.hostname) {
     return failure("host_mismatch", "a reset keeps the hostname");
   }
-  if (after.k_srv !== before.k_srv || after.k_gw !== before.k_gw) {
-    return failure("reset_mismatch", "a reset keeps K_srv and K_gw");
+  if (after.k_srv !== before.k_srv) {
+    return failure("reset_mismatch", "a reset keeps K_srv");
+  }
+  if (after.k_gw === before.k_gw) {
+    return failure("reset_mismatch", "a reset replaces K_gw");
   }
   if (after.binding_seq !== body.binding_seq) {
     return failure("reset_mismatch", "the new binding is not the one the reset names");

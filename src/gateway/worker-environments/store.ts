@@ -575,6 +575,13 @@ async function createWorkerEnvironmentStoreOwner(options: {
       }
       return reply.ticket;
     },
+    sweepGuestTickets(beforeSequence: number | undefined, assertCurrent: () => void) {
+      return mutate(
+        "workerEnvironments.sweepGuestTickets",
+        { input: { beforeSequence } },
+        assertCurrent,
+      );
+    },
     guestTicket(
       input: Operations["workerEnvironments.guestTicket"]["input"]["input"],
       assertCurrent: () => void,

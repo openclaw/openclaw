@@ -163,6 +163,8 @@ async function runYieldedTurnOnBothRoutes(resumed: "answer" | "error") {
   const parentPrompt = "ROUTE_YIELD_PARENT";
   const childTask = "ROUTE_YIELD_CHILD";
   const childAnswer = "ROUTE_YIELD_CHILD_323";
+  const quietTask = "ROUTE_QUIET_TASK";
+  let quietSpawnResult: string | undefined;
   let cliExited = new AbortController();
   let resumedWhileCliRunning: boolean | undefined;
   const model = await startOpenAiResponsesModelServer({
@@ -185,12 +187,23 @@ async function runYieldedTurnOnBothRoutes(resumed: "answer" | "error") {
           : writeToolCall(response, "dispatch_action", { id: name, args });
       if (tools.length === 0 || isCompletionCheckRequest(body)) {
         reply("NO_REPLY");
+      } else if (input.includes(quietTask) && !input.includes(parentPrompt)) {
+        reply("Quiet task complete.");
       } else if (input.includes(childTask) && !input.includes(parentPrompt)) {
         await delay(3_000, undefined, { signal: cliExited.signal }).catch(() => undefined);
         reply(childAnswer);
       } else if (input.includes(childAnswer)) {
         resumedWhileCliRunning = !cliExited.signal.aborted;
         if (resumed === "answer") {
+          if (!input.includes(quietTask)) {
+            call("sessions_spawn", {
+              task: quietTask,
+              mode: "run",
+              expectsCompletionMessage: false,
+            });
+            return;
+          }
+          quietSpawnResult = JSON.stringify(parsed.input?.at(-1));
           reply("ROUTE_YIELD_FINAL");
         } else {
           response.writeHead(400, { "content-type": "application/json" });
@@ -228,6 +241,7 @@ async function runYieldedTurnOnBothRoutes(resumed: "answer" | "error") {
   const runTurn = async (sessionKey: string, extra: string[]) => {
     cliExited = new AbortController();
     resumedWhileCliRunning = undefined;
+    quietSpawnResult = undefined;
     const result = await instance
       .cli(["agent", "--json", ...extra, "--session-key", sessionKey, "-m", parentPrompt], {
         timeoutMs: 120_000,
@@ -235,6 +249,11 @@ async function runYieldedTurnOnBothRoutes(resumed: "answer" | "error") {
       .finally(() => cliExited.abort());
     await vi.waitFor(() => expect(resumedWhileCliRunning).toBeDefined(), { timeout: 30_000 });
     expect(resumedWhileCliRunning).toBe(true);
+    if (resumed === "answer") {
+      expect(quietSpawnResult).toContain(
+        extra.includes("--local") ? "this run ends when it answers" : "accepted",
+      );
+    }
     return result;
   };
   try {
@@ -249,7 +268,7 @@ async function runYieldedTurnOnBothRoutes(resumed: "answer" | "error") {
 }
 
 it(
-  "prints the resumed turn's answer in --json on both routes after a yield",
+  "prints the resumed answer on both routes and refuses quiet children only with --local",
   { timeout: 300_000 },
   async () => {
     const { local, gateway } = await runYieldedTurnOnBothRoutes("answer");

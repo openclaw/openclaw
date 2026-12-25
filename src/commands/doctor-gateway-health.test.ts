@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 
 vi.mock("../cli/daemon-cli/diagnostic-readiness.js", () => ({
   waitForGatewayDiagnosticReadiness: vi.fn(async () => undefined),
@@ -13,6 +14,7 @@ import { waitForGatewayDiagnosticReadiness } from "../cli/daemon-cli/diagnostic-
 import * as restartHealth from "../cli/daemon-cli/restart-health.constants.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { expectText } from "../test-utils/text-assertions.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import {
   GATEWAY_HEALTH_CREDENTIALS_REQUIRED_MESSAGE,
   GATEWAY_HEALTH_CREDENTIALS_REQUIRED_TITLE,
@@ -97,10 +99,7 @@ describe("checkGatewayHealth", () => {
     note.mockReset();
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it("keeps a starting Gateway non-failing without running diagnostics or prompting recovery", async () => {
     vi.mocked(waitForGatewayDiagnosticReadiness).mockImplementationOnce(async (opts) => {
@@ -291,6 +290,13 @@ describe("checkGatewayHealth", () => {
       "Telemetry exporters",
     );
     expect(JSON.stringify(note.mock.calls)).not.toContain("private log payload");
+  });
+
+  it("recommends where.exe on Windows when the Gateway version differs", async () => {
+    callGateway.mockResolvedValueOnce({ runtimeVersion: "2026.4.23" }).mockResolvedValue({});
+    await import("../agents/tools/in-process-gateway.js");
+    await withMockedPlatform("win32", () => check({ gateway: { mode: "remote" } }));
+    noteContains("`where.exe openclaw`", "OpenClaw version mismatch");
   });
 
   describe("latency-aware diagnostics", () => {

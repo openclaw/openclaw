@@ -113,6 +113,13 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
             clawID: previous.clawID,
             identity: identity,
             mail: nil)
+        if response.status == 410 {
+            throw try OpenClawIDRetirementError.retired(.verify(
+                response: response.body,
+                hostname: hostname,
+                discoveryOrigin: enrollment.discoveryOrigin,
+                previous: previous))
+        }
         guard (200...299).contains(response.status) else {
             throw OpenClawIDNodeEnrollmentError.discoveryRejected(response.status)
         }

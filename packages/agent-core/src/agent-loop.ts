@@ -739,7 +739,13 @@ async function prepareToolCallEntry(
       assistantMessage: batch.assistantMessage,
       pendingInput:
         inputQueue && subscribeInput
-          ? { hasPending: () => inputQueue.peek().length > 0, subscribe: subscribeInput }
+          ? {
+              hasPending: (kind) =>
+                kind === "wait" && inputQueue.hasPendingInput
+                  ? inputQueue.hasPendingInput()
+                  : inputQueue.peek().length > 0,
+              subscribe: subscribeInput,
+            }
           : undefined,
       toolCall: preparation.toolCall,
       hasUnobservedAsyncToolResults:

@@ -2,13 +2,17 @@ import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import type { GatewaySessionCreatorAccess } from "../session-access-authority.js";
-import type {
-  GuestWorkerJob,
-  GuestWorkerLimits,
-  GuestWorkerReceipt,
-  GuestWorkerTicket,
+import {
+  guestTicketPageSize,
+  type GuestTicketCommand,
+  type GuestWorkerJob,
+  type GuestWorkerLimits,
+  type GuestWorkerReceipt,
+  type GuestWorkerTicket,
 } from "./guest-ticket.js";
 import type { WorkerEnvironmentStore } from "./store.js";
+
+class GuestWorkerAccessRevokedError extends Error {}
 
 export type GuestWorkerRequest = Pick<GuestWorkerJob, "operationId" | "intentDigest"> & {
   authority: GatewaySessionCreatorAccess | undefined;
@@ -18,25 +22,22 @@ function bindJob({ operationId, intentDigest, authority }: GuestWorkerRequest) {
   if (!authority) {
     throw new Error("Guest worker requests require the authenticated session creator");
   }
-  authority.assertCurrent();
   if (!/^[a-f0-9]{64}$/.test(intentDigest)) {
     throw new Error("Invalid guest worker intent");
   }
-  const { profileId, storePath } = authority.creator;
+  const { profileId: principalId, storePath } = authority.creator;
   const { agentId, sessionKey, sessionId, lifecycleRevision } = authority.target;
-  const request: GuestWorkerJob = {
-    operationId,
-    principalId: profileId,
-    intentDigest,
-    chatDigest: sha256StableValue({
-      agentId,
-      storePath,
-      sessionKey,
-      sessionId,
-      lifecycleRevision: lifecycleRevision ?? null,
-    }).digest,
+  const chatDigest = sha256StableValue({
+    agentId,
+    storePath,
+    sessionKey,
+    sessionId,
+    lifecycleRevision: lifecycleRevision ?? null,
+  }).digest;
+  return {
+    job: { operationId, principalId, intentDigest, chatDigest },
+    assertCurrent: authority.assertCurrent,
   };
-  return { request, assertCurrent: authority.assertCurrent };
 }
 
 export type GuestWorkerRoute = {
@@ -55,6 +56,8 @@ export function createGuestWorkerQueue({
   signal,
   now,
   isPaused,
+  wake,
+  scheduleLeaseWake,
   providerCallTimeoutMs,
 }: {
   route: GuestWorkerRoute;
@@ -62,6 +65,8 @@ export function createGuestWorkerQueue({
   now: () => number;
   signal: AbortSignal;
   isPaused: () => boolean;
+  wake: () => void;
+  scheduleLeaseWake: (delayMs: number, run: () => void) => void;
   providerCallTimeoutMs?: number;
 }) {
   const limits = { ...route.limits };
@@ -79,55 +84,102 @@ export function createGuestWorkerQueue({
       throw new Error("Guest worker admission is paused");
     }
   };
-  const authorize = (job: GuestWorkerJob) => {
-    active();
-    if (!route.isCurrent(job)) {
-      throw new Error("Guest worker request is no longer authorized");
-    }
-  };
-  const bindRequest = (job: GuestWorkerRequest) => {
-    const { request, assertCurrent } = bindJob(job);
-    const check = () => {
-      assertCurrent();
-      authorize(request);
+  const admission = (job: GuestWorkerJob, assertCreatorCurrent?: () => void) => {
+    let admitted = false;
+    return () => {
+      active();
+      if (!admitted) {
+        assertCreatorCurrent?.();
+        if (!route.isCurrent(job)) {
+          throw new GuestWorkerAccessRevokedError("Guest worker request is no longer authorized");
+        }
+        admitted = true;
+      }
     };
-    return { request, check };
   };
   const launching = new Map<string, AbortController>();
   const lookups = new Map<string, { stopping: boolean; controller: AbortController }>();
-  const cancel = async (job: GuestWorkerJob, assertCurrent = active) => {
-    const [ticket] = await store.guestTicket({ kind: "cancel", job }, assertCurrent);
-    if (ticket?.stopRequested) {
-      launching.get(ticket.operationId)?.abort();
+  type RequestChange = Extract<GuestTicketCommand, { kind: "submit" | "cancel" }>;
+  async function changeRequest(command: RequestChange, admit: () => void, notify = false) {
+    const [stored] = await store.guestTicket(command, admit);
+    if (!stored) {
+      return { ticket: undefined, changed: false };
     }
-    return ticket;
-  };
-  async function launch(ticket: GuestWorkerTicket) {
-    authorize(ticket);
-    const controller = new AbortController();
-    launching.set(ticket.operationId, controller);
-    try {
-      const deadline = AbortSignal.timeout(
-        Math.min(providerCallTimeoutMs ?? 300_000, ticket.heldSeconds * 1000),
-      );
-      const launchSignal = AbortSignal.any([signal, controller.signal, deadline]);
-      await racePromiseWithAbortSignal(route.launch(ticket, launchSignal), launchSignal);
-    } finally {
-      launching.delete(ticket.operationId);
+    const { changed = false, ...ticket } = stored;
+    const inFlight =
+      command.kind === "cancel" && ticket.stopRequested
+        ? launching.get(ticket.operationId)
+        : undefined;
+    if (inFlight) {
+      inFlight.abort();
+    } else if (changed && notify) {
+      requestWake();
+    }
+    return { ticket, changed };
+  }
+  const cancel = (job: GuestWorkerJob) => changeRequest({ kind: "cancel", job }, active);
+  async function commitRequest(kind: RequestChange["kind"], request: GuestWorkerRequest) {
+    const { job, assertCurrent } = bindJob(request);
+    const command =
+      kind === "submit" ? { kind, job, queueSeconds: limits.queueSeconds } : { kind, job };
+    return (await changeRequest(command, admission(job, assertCurrent), true)).ticket;
+  }
+  let pass: Promise<void> | undefined;
+  let wakeAfterSnapshot = false;
+  function requestWake() {
+    if (pass) {
+      wakeAfterSnapshot = true;
+    } else {
+      wake();
     }
   }
-  async function inspect(ticket: GuestWorkerTicket) {
+  function observeLease(grantedAtMs: number, heldSeconds: number) {
+    const remainingMs = grantedAtMs + heldSeconds * 1_000 - now();
+    if (remainingMs > 0) {
+      scheduleLeaseWake(remainingMs, requestWake);
+    }
+    return remainingMs;
+  }
+  async function launch(
+    ticket: GuestWorkerTicket,
+    grantedAtMs: number,
+    controller: AbortController,
+  ) {
+    if (controller.signal.aborted) {
+      return;
+    }
+    const remainingMs = observeLease(grantedAtMs, ticket.heldSeconds);
+    if (remainingMs <= 0) {
+      await cancel(ticket);
+      return;
+    }
+    const deadline = AbortSignal.timeout(Math.min(providerCallTimeoutMs ?? 300_000, remainingMs));
+    const launchSignal = AbortSignal.any([signal, controller.signal, deadline]);
+    try {
+      await racePromiseWithAbortSignal(() => route.launch(ticket, launchSignal), launchSignal);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        throw error;
+      }
+    }
+  }
+  async function inspect(ticket: GuestWorkerTicket, collect: (error: unknown) => void) {
     active();
     const { operationId, grantedAtMs, heldSeconds } = ticket;
     let observed = ticket;
     if (grantedAtMs === null) {
       return false;
     }
-    if (
-      !ticket.stopRequested &&
-      (now() >= grantedAtMs + heldSeconds * 1_000 || !route.isCurrent(ticket))
-    ) {
-      const stopped = await cancel(ticket);
+    let mustStop = !ticket.stopRequested && observeLease(grantedAtMs, heldSeconds) <= 0;
+    if (!ticket.stopRequested && !mustStop) {
+      try {
+        mustStop = !route.isCurrent(ticket);
+      } catch (error) {
+        collect(error);
+      }
+    }
+    if (!ticket.stopRequested && mustStop) {
+      const { ticket: stopped } = await cancel(ticket);
       if (!stopped || stopped.outcome) {
         return false;
       }
@@ -159,8 +211,8 @@ export function createGuestWorkerQueue({
       if (receipt.operationId !== operationId) {
         throw new Error("Guest worker receipt does not match the operation");
       }
-      await store.guestTicket({ kind: "settle", receipt }, active);
-      return true;
+      const [settled] = await store.guestTicket({ kind: "settle", receipt }, active);
+      return settled?.changed === true;
     } catch (error) {
       if (controller.signal.aborted) {
         return false;
@@ -172,78 +224,161 @@ export function createGuestWorkerQueue({
       }
     }
   }
-  let pass: Promise<void> | undefined;
-  async function drain() {
+  let admitting: Promise<void> | undefined;
+  let queuedAdmission: Promise<void> | undefined;
+  function admitHead(snapshot?: GuestWorkerTicket[]): Promise<void> {
+    if (admitting) {
+      return (queuedAdmission ??= admitting.then(() => {
+        queuedAdmission = undefined;
+        return admitHead();
+      }));
+    }
     const errors: unknown[] = [];
     const launches: Promise<void>[] = [];
     const collect = (error: unknown) => {
       errors.push(error);
     };
-    try {
-      const tickets = await store.guestTicket({ kind: "sweep" }, active).finally(() => {
-        pass = undefined;
-      });
-      const waiting = tickets.filter((ticket) => ticket.grantedAtMs === null);
-      const fillSlots = async () => {
-        while (waiting.length > 0) {
-          const ticket = waiting[0]!;
-          if (!route.isCurrent(ticket)) {
-            await cancel(ticket);
-          } else {
-            const [grant] = await store.guestTicket(
-              { kind: "grant", operationId: ticket.operationId, limits },
-              () => authorize(ticket),
-            );
-            if (!grant) {
+    let more = false;
+    const reserve = async (ticket: GuestWorkerTicket, admit: () => void) => {
+      const { operationId } = ticket;
+      if (launching.has(operationId)) {
+        return "stale";
+      }
+      const controller = new AbortController();
+      launching.set(operationId, controller);
+      const finish = () => {
+        launching.delete(operationId);
+        if (controller.signal.aborted) {
+          requestWake();
+        }
+      };
+      let dispatch: Promise<void> | undefined;
+      try {
+        const [grant] = await store.guestTicket({ kind: "grant", operationId, limits }, admit);
+        if (!grant) {
+          return "stale";
+        }
+        if (!grant.outcome) {
+          if (grant.grantedAtMs === null) {
+            return "blocked";
+          }
+          dispatch = launch(grant, grant.grantedAtMs, controller);
+        }
+        return "advanced";
+      } finally {
+        if (dispatch) {
+          launches.push(dispatch.catch(collect).finally(finish));
+        } else {
+          finish();
+        }
+      }
+    };
+    const fill = async () => {
+      const waiting = snapshot ?? (await store.guestTicket({ kind: "head" }, active));
+      let cleared = true;
+      let canGrant = true;
+      let advanced = false;
+      for (const ticket of waiting) {
+        const admit = admission(ticket);
+        try {
+          if (canGrant) {
+            const result = await reserve(ticket, admit);
+            if (result === "stale") {
+              more = true;
               return;
             }
-            if (grant.grantedAtMs !== null && !grant.outcome) {
-              launches.push(launch(grant).catch(collect));
+            if (result === "advanced") {
+              advanced = true;
+              continue;
             }
+            canGrant = false;
+          } else {
+            admit();
           }
-          waiting.shift();
+        } catch (error) {
+          if (error instanceof GuestWorkerAccessRevokedError) {
+            const result = await cancel(ticket).catch(collect);
+            if (result?.ticket) {
+              advanced ||= result.changed;
+              continue;
+            }
+          } else {
+            collect(error);
+          }
+          canGrant = false;
         }
-      };
-      let admissions = fillSlots().catch(collect);
-      const check = async (ticket: GuestWorkerTicket) => {
-        if (ticket.grantedAtMs !== null && (await inspect(ticket))) {
-          admissions = admissions.then(fillSlots).catch(collect);
-        }
-      };
-      await Promise.all(tickets.map((ticket) => check(ticket).catch(collect)));
-      await admissions;
-    } finally {
+        cleared = false;
+      }
+      more = waiting.length === guestTicketPageSize && advanced && cleared;
+    };
+    admitting = fill()
+      .catch(collect)
+      .finally(() => {
+        admitting = undefined;
+      });
+    return admitting.then(async () => {
+      if (more) {
+        launches.push(admitHead().catch(collect));
+      }
       await Promise.all(launches);
-    }
+      throwCollectedErrors(errors, "Guest worker admission failed");
+    });
+  }
+
+  let beforeSequence: number | undefined;
+  async function drain() {
+    const errors: unknown[] = [];
+    const collect = (error: unknown) => {
+      errors.push(error);
+    };
+    const sweep = await store
+      .sweepGuestTickets(beforeSequence, active)
+      .then((page) => {
+        beforeSequence = page.nextBefore;
+        return page;
+      })
+      .finally(() => {
+        pass = undefined;
+        if (wakeAfterSnapshot) {
+          wakeAfterSnapshot = false;
+          wake();
+        }
+      });
+    const check = async (ticket: GuestWorkerTicket) => {
+      if (await inspect(ticket, collect)) {
+        await admitHead();
+      }
+    };
+    const inspectWaiter = async (ticket: GuestWorkerTicket) => {
+      active();
+      if (!route.isCurrent(ticket)) {
+        await cancel(ticket);
+      }
+    };
+    await Promise.all([
+      admitHead(sweep.head).catch(collect),
+      ...sweep.active.map((ticket) => check(ticket).catch(collect)),
+      ...sweep.backlog.map((ticket) => inspectWaiter(ticket).catch(collect)),
+    ]);
     throwCollectedErrors(errors, "Guest worker reconciliation failed");
   }
   return {
-    async submit(job: GuestWorkerRequest) {
-      const { request, check } = bindRequest(job);
-      const [ticket] = await store.guestTicket(
-        { kind: "submit", job: request, queueSeconds: limits.queueSeconds },
-        check,
-      );
-      check();
-      return ticket;
+    submit(request: GuestWorkerRequest) {
+      return commitRequest("submit", request);
     },
-    async status(job: GuestWorkerRequest) {
+    async status(request: GuestWorkerRequest) {
+      const { job, assertCurrent } = bindJob(request);
       active();
-      const { request, assertCurrent } = bindJob(job);
-      const ticket = await store.readGuestTicket(request);
+      const ticket = await store.readGuestTicket(job);
       assertCurrent();
       active();
-      if (ticket) {
-        authorize(ticket);
+      if (ticket && !route.isCurrent(ticket)) {
+        throw new GuestWorkerAccessRevokedError("Guest worker request is no longer authorized");
       }
       return ticket;
     },
-    async cancel(job: GuestWorkerRequest) {
-      const { request, check } = bindRequest(job);
-      check();
-      const ticket = await cancel(request, check);
-      check();
-      return ticket;
+    cancel(request: GuestWorkerRequest) {
+      return commitRequest("cancel", request);
     },
     reconcile() {
       pass ??= Promise.resolve().then(drain);

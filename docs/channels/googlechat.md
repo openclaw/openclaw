@@ -118,8 +118,6 @@ your-domain.com {
 }
 ```
 
-Requests to `your-domain.com/` are ignored or 404, while `your-domain.com/googlechat` routes to OpenClaw.
-
 ### Option C: Cloudflare Tunnel
 
 Configure the tunnel ingress rules to route only the webhook path:
@@ -129,28 +127,28 @@ Configure the tunnel ingress rules to route only the webhook path:
 
 ## How it works
 
-1. Google Chat POSTs JSON to the gateway webhook path (POST only, JSON content type required, per-IP rate limited).
-2. OpenClaw authenticates every request before dispatch:
-   - Chat app events carry `Authorization: Bearer <token>`. The token is verified before the full body is parsed.
-   - Google Workspace Add-on events carry the token in the body (`authorizationEventObject.systemIdToken`). OpenClaw reads them under a stricter pre-auth budget (16 KB, 3 s) before verification.
-3. The token is checked against `audienceType` + `audience`:
-   - `audienceType: "app-url"` → audience is your HTTPS webhook URL.
-   - `audienceType: "project-number"` → audience is the Cloud project number.
-   - Add-on tokens under `app-url` additionally require `appPrincipal` set to the app's numeric OAuth 2.0 client ID (21 digits, not an email). Otherwise verification fails with a logged warning.
-4. Messages route by space:
-   - Spaces get per-space sessions `agent:<agentId>:googlechat:group:<spaceId>`. With `replyToMode: "first"` or `"all"`, automatic replies stay in the inbound thread. The default and explicit `"off"` modes keep replies top-level, whether typing indicators are enabled or disabled.
-   - DMs collapse into the agent's main session by default. Set `session.dmScope` for per-peer DM sessions (see [Session](/concepts/session)).
-   - To send one person's DMs to a specific agent, bind their user id: `peer: { kind: "direct", id: "users/<userId>" }`, the id shown in the pairing message. Use the `users/` form; a bare numeric id does not match. A binding on the DM's own `spaces/<spaceId>` takes precedence. Sender bindings do not apply in group spaces.
-5. DM access is pairing by default. Unknown senders receive a pairing code. Approve with:
-   - `openclaw pairing approve googlechat <code>`
-6. Group spaces require @-mention by default. Mentions are detected from Chat `USER_MENTION` annotations targeting the app. Set `botUser` (e.g., `users/1234567890`) if detection needs the app's user resource name.
-7. When an exec or plugin approval starts from Google Chat and a stable `users/<id>` approver is configured, OpenClaw posts a native approval card (`cardsV2`) in the originating space or thread. Long command previews show both ends and the number of hidden characters. **Review in OpenClaw** opens the full request when `gateway.publicOrigin` is configured and the Control UI is enabled; `gateway.controlUi.basePath` is included when set. The existing Allow and Deny actions remain available. Card buttons carry opaque callback tokens. The manual `/approve <id> <decision>` prompt appears only when native delivery is unavailable.
+**Request verification.** OpenClaw checks the Google token on every request against `audienceType` and `audience`:
+
+| `audienceType`     | `audience`               |
+| ------------------ | ------------------------ |
+| `"app-url"`        | Your HTTPS webhook URL   |
+| `"project-number"` | The Cloud project number |
+
+A Google Workspace add-on with `app-url` also needs `appPrincipal`: the app's numeric OAuth 2.0 client ID (21 digits, not an email). Without it, verification fails with a logged warning.
+
+**Direct messages.** Unknown senders receive a pairing code. Approve it with `openclaw pairing approve googlechat <code>`. DMs share the agent's main session unless you set `session.dmScope` (see [Session](/concepts/session)).
+
+To send one person's DMs to a specific agent, bind `peer: { kind: "direct", id: "users/<userId>" }`, using the ID shown in the pairing message. A bare numeric ID does not match. A binding on the DM's `spaces/<spaceId>` takes precedence.
+
+**Spaces.** Each space has its own session, `agent:<agentId>:googlechat:group:<spaceId>`. The bot answers only when @-mentioned unless you change `requireMention`. Set `botUser` (for example `users/1234567890`) if mentions are not detected. Replies are top-level by default; set `replyToMode: "first"` or `"all"` to reply in the thread.
+
+**Approvals.** Exec and plugin approvals that start in Google Chat appear as a card in the same space or thread. This needs an approver in `allowFrom` or `defaultTo` with a numeric `users/<id>` value. **Review in OpenClaw** appears when `gateway.publicOrigin` is set and the Control UI is enabled. If the card cannot be sent, you get a `/approve <id> <decision>` prompt.
 
 ### Inbound durability
 
-After request authentication, OpenClaw removes the add-on authorization object from storage and durably queues Google Chat `MESSAGE` events before returning `200`. A persistence failure returns `503`, allowing Google Chat to retry instead of acknowledging an event that could be lost. A durably queued `200` carries `x-openclaw-delivery-accepted: durable`. Non-message action acks and error responses omit the marker, so reverse proxies can require it to distinguish durable acceptance from a generic `200`.
+OpenClaw saves each `MESSAGE` event before it returns `200`, so messages survive a Gateway restart. Card clicks and other events are not saved. If saving fails, the webhook returns `503` and Google Chat can retry. A crash during delivery can replay a turn.
 
-Pending or retryable messages survive a Gateway restart, remain serialized per space, and use the Google Chat message resource name to suppress duplicate queue entries while the active or retained completion record exists. Non-message actions keep their existing detached webhook path and do not receive this durable-queue guarantee. Delivery remains at least once across the queue-to-agent boundary, so a crash during handoff can replay a turn.
+The `200` for a saved message carries the header `x-openclaw-delivery-accepted: durable`, which a reverse proxy can check.
 
 ## Targets
 
@@ -198,18 +196,19 @@ Use these identifiers for delivery and allowlists:
 Notes:
 
 - Service account credentials: `serviceAccountFile` (path) or `serviceAccount` (inline JSON string, object, or env/file/exec/store SecretRef). Env vars `GOOGLE_CHAT_SERVICE_ACCOUNT` (inline JSON) and `GOOGLE_CHAT_SERVICE_ACCOUNT_FILE` (path) apply to the default account only. Multi-account setups use `channels.googlechat.accounts.<id>` with the same keys, including per-account `serviceAccount` SecretRefs.
-- Omitted account `dmPolicy` and `groupPolicy` inherit the channel root. Explicit account policies win. The root defaults to `pairing` and `allowlist` respectively. Shared settings from `accounts.default` have lower precedence than the root. Its credentials, `enabled`, and `dangerouslyAllowNameMatching` are not inherited by named accounts.
+- Accounts follow the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels). Named accounts do not inherit credentials, `enabled`, or `dangerouslyAllowNameMatching` from `accounts.default`.
 - Default webhook path is `/googlechat` when `webhookPath` is unset. `webhookUrl` can supply the path instead.
 - Group keys must be stable space ids (`spaces/<spaceId>`). Display-name keys are deprecated and logged as such.
 - `dangerouslyAllowNameMatching` re-enables mutable email principal matching for allowlists (break-glass compatibility mode). Doctor warns about email entries.
-- Google Chat reaction actions are not exposed. The plugin uses service-account authentication, while Google Chat reaction endpoints require user authentication. Remove unsupported legacy reaction settings with `openclaw doctor --fix`.
-- Native approval cards use Google Chat `cardsV2` button clicks, not reaction events. Approvers come from `allowFrom` or `defaultTo` and must be stable numeric `users/<id>` values.
-- Message actions expose `send`. Remote HTTP(S) attachments are delivered as visible links alongside their captions. Google Chat attachment upload requires user authentication, while this plugin uses service-account authentication, so local files and native uploads are not supported.
-- `typingIndicator`: `message` (default) posts a `_<Bot> is typing..._` placeholder and edits it into the first reply. If the turn ends without a visible reply, the placeholder is removed; queued turns keep it until they finish. `none` disables it. `reaction` requires user OAuth and currently falls back to `message` with a logged error under service-account auth.
-- OpenClaw downloads every supported inbound attachment through the Chat API into the media pipeline, preserving message order. `mediaMaxMb` caps each download (default 20). Google Drive files are not downloaded. The agent receives an unavailable-attachment notice asking for a direct file upload instead. Other unsupported attachment sources receive the same upload guidance. Missing files (HTTP 404) also retain the caption with an unavailable-attachment notice, so later messages in the space can proceed; transient download failures remain retryable. Unavailable or oversize attachments do not prevent later supported files from reaching the agent. Each distinct unavailable or size-limit notice appears once per message.
+- `typingIndicator`: `message` (default) posts a `_<Bot> is typing..._` placeholder and edits it into the first reply. `none` disables it. `reaction` needs user OAuth, so it falls back to `message` with a logged error.
+- `mediaMaxMb` caps each inbound attachment (default 20). Google Drive files are not downloaded; the agent is told to ask for a direct upload.
 - Bot-authored messages are ignored by default. With `allowBots: true`, accepted bot messages use shared [bot loop protection](/channels/bot-loop-protection): configure `channels.defaults.botLoopProtection`, then override with `channels.googlechat.botLoopProtection` or `channels.googlechat.groups.<space>.botLoopProtection`.
 
-Custom emoji listing is unavailable because Google Chat's `customEmojis.list` endpoint requires user authentication with the `chat.customemojis` or `chat.customemojis.readonly` scope. This plugin authenticates exclusively as a service account with the `chat.bot` scope, which cannot access that endpoint.
+The plugin signs in as a service account, so features that need Google user authentication are not available:
+
+- Reactions. Remove old reaction settings with `openclaw doctor --fix`.
+- Uploading files. Local files cannot be sent; HTTP(S) attachments are sent as links.
+- Listing custom emoji.
 
 Secrets reference details: [Secrets Management](/gateway/secrets).
 

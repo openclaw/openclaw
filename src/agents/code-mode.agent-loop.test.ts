@@ -20,7 +20,7 @@ import { toToolDefinitions } from "./agent-tool-definition-adapter.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { createOpenClawCodingToolsAsync } from "./agent-tools.js";
-import { getSession, waitForExecSession } from "./bash-process-registry.js";
+import { getFinishedSession, getSession, waitForExecSession } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { nodeCommand } from "./bash-tools.lifecycle.test-support.js";
@@ -51,6 +51,7 @@ import { createResourceLoader } from "./sessions/agent-session-loop-resource-loa
 import { AgentSession } from "./sessions/agent-session.js";
 import { AuthStorage, ModelRegistry, SessionManager, SettingsManager } from "./sessions/index.js";
 import { createReadTool } from "./sessions/tools/read.js";
+import { createBaseOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import { isToolResultError, readToolResultDetails } from "./tool-result-error.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import { memoryRecallResult } from "./tools/tool-results.js";
@@ -60,7 +61,7 @@ const storeEnv = { preparedStoreEnvironment: { env: { NODE_OPTIONS: "--no-warnin
 const storeEnvWarning =
   "Warning: secret store environment entries were not applied for host=gateway: NODE_OPTIONS.";
 
-type RecoveryProgram = string | { wait: true; runId?: string };
+type RecoveryProgram = string | { wait: true; runId?: string } | undefined;
 
 function expectRecovered(agent: Agent) {
   expect(agent.state.messages.at(-1)).toMatchObject({
@@ -440,8 +441,8 @@ describe("Code Mode agent-loop error recovery", () => {
     expect(await readFile(join(state.workspaceDir, "executions.txt"), "utf8")).toBe("run\n");
   });
 
-  it.for(["exec", "process poll"])(
-    "delivers a steer during %s and resumes the exact result",
+  it.for(["exec", "process poll", "queued exec", "queued process poll"])(
+    "delivers input during %s and keeps the exact result",
     async (waitKind, { onTestFinished }) => {
       const { state, shell, scopeKey } = await nativeExecFixture(
         "steer-held-shell",
@@ -458,17 +459,18 @@ describe("Code Mode agent-loop error recovery", () => {
       });
       const timer = setTimeout(() => fs.unwatchFile(release), 10000);
       fs.appendFileSync(${JSON.stringify(started)}, "started");`);
-      const correction = "Check this before the command finishes.";
+      const waitForCommand = waitKind === "queued exec";
+      const polling = waitKind.endsWith("process poll");
+      const correction = "Check this result.";
       let session!: AgentSession;
       const observed: Context[] = [];
       const run = runCodeModeAgent({
         hiddenTools: [shell, processTool],
         embeddedSession: true,
         execInput: {
-          code:
-            waitKind === "exec"
-              ? `return (await exec({command:${JSON.stringify(command)}})).aggregated;`
-              : `let result = await exec({command:${JSON.stringify(command)}, background:true});
+          code: !polling
+            ? `return (await exec({command:${JSON.stringify(command)}})).aggregated;`
+            : `let result = await exec({command:${JSON.stringify(command)}, background:true});
              const sessionId = result.sessionId;
              while (result.status === "running") {
                result = await process({action:"poll", sessionId, timeout:1000});
@@ -480,6 +482,9 @@ describe("Code Mode agent-loop error recovery", () => {
           "exec",
           async (context) => {
             observed.push(context);
+            if (waitForCommand) {
+              return undefined;
+            }
             await writeFile(release, "finish");
             const result = readToolResultDetails(
               context.messages.findLast((m) => m.role === "toolResult"),
@@ -499,16 +504,24 @@ describe("Code Mode agent-loop error recovery", () => {
       await vi.waitFor(async () => expect(await readFile(started, "utf8")).toBe("started"), {
         timeout: 15000,
       });
-      if (waitKind === "process poll") {
+      if (polling) {
         await vi.waitFor(() => expect(pollCalls).toHaveBeenCalled(), { timeout: 15000 });
       }
+      const accepted = createDeferred<boolean>();
       const receipt = steerActiveSessionWithOptionalDeliveryWait(session, correction, {
         waitForTranscriptCommit: true,
+        ...(waitKind.startsWith("queued")
+          ? { steeringTiming: "after-tool", onQueueAccepted: accepted.resolve }
+          : {}),
       });
+      if (waitForCommand) {
+        expect(await accepted.promise).toBe(true);
+        await writeFile(release, "finish");
+      }
       const { agent } = await run;
       await receipt;
       expect(observed[0]?.messages.slice(-2)).toMatchObject([
-        { role: "toolResult", details: { status: "waiting" } },
+        { role: "toolResult", details: { status: waitForCommand ? "completed" : "waiting" } },
         { role: "user", content: [{ type: "text", text: correction }] },
       ]);
       expect(
@@ -573,7 +586,7 @@ describe("Code Mode agent-loop error recovery", () => {
         `return (await exec({command:${JSON.stringify(command)}, background:true})).sessionId;`,
         async (context) => {
           const sessionId = String(readToolResultDetails(context.messages.at(-1))?.value);
-          const session = getSession(sessionId);
+          const session = getSession(sessionId) ?? getFinishedSession(sessionId);
           if (!session) {
             throw new Error("Expected the background shell session");
           }
@@ -582,6 +595,7 @@ describe("Code Mode agent-loop error recovery", () => {
         },
       ],
     });
+    expect(agent.state.errorMessage).toBeUndefined();
     const last = agent.state.messages.findLast((message) => message.role === "toolResult");
     expect(last?.content).toEqual([
       { type: "text", text: "bg-done\n\nProcess exited with code 7." },
@@ -938,13 +952,7 @@ describe("Code Mode agent-loop error recovery", () => {
             workspaceDir: state.workspaceDir,
             senderIsOwner: true,
             isTurnTainted: taint.isTainted,
-            toolConstructionPlan: {
-              includeBaseCodingTools: true,
-              includeShellTools: false,
-              includeChannelTools: false,
-              includeOpenClawTools: false,
-              includePluginTools: false,
-            },
+            toolConstructionPlan: createBaseOnlyToolConstructionPlan(),
           });
           const write = codingTools.find((candidate) => candidate.name === "write");
           if (!write) {

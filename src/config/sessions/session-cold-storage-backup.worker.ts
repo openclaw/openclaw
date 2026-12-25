@@ -21,6 +21,7 @@ type ColdSnapshotDatabase = Pick<
 export async function embedSessionColdArchivesInSnapshotInWorker(params: {
   database: DatabaseSync;
   sourceStorePath: string;
+  trajectoryDirectory?: string;
 }): Promise<void> {
   const db = getNodeSqliteKysely<ColdSnapshotDatabase>(params.database);
   if (
@@ -38,7 +39,11 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
   if (tableExists(params.database, "trajectory_archive_state")) {
     const { embedTrajectoryLogsInSnapshot } =
       await import("../../trajectory/runtime-log-source.worker.js");
-    await embedTrajectoryLogsInSnapshot(params.database, params.sourceStorePath);
+    await embedTrajectoryLogsInSnapshot(
+      params.database,
+      params.sourceStorePath,
+      params.trajectoryDirectory,
+    );
   }
   if (tableExists(params.database, "cache_entries")) {
     clearRetainedSessionColdFiles({ db: params.database });

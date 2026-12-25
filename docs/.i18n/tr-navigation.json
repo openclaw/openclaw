@@ -510,12 +510,6 @@
           "group": "macOS eşlikçi uygulaması",
           "pages": [
             {
-              "group": "Kurulum",
-              "pages": [
-                "tr/platforms/mac/dev-setup"
-              ]
-            },
-            {
               "group": "Çalışma zamanı",
               "pages": [
                 "tr/platforms/mac/bundled-gateway"
@@ -730,7 +724,8 @@
                 {
                   "group": "Güncelleme",
                   "pages": [
-                    "tr/cli/update/status-and-history"
+                    "tr/cli/update/repair-and-recovery",
+                    "tr/cli/update/how-updates-run"
                   ]
                 }
               ]
@@ -822,24 +817,6 @@
           ]
         },
         {
-          "group": "Codex çalışma zamanı başvurusu",
-          "pages": [
-            "tr/plugins/codex-harness-reference",
-            {
-              "group": "Codex harness başvurusu",
-              "pages": [
-                "tr/plugins/codex-harness-reference/supervision"
-              ]
-            },
-            {
-              "group": "Codex harness çalışma zamanı",
-              "pages": [
-                "tr/plugins/codex-harness-runtime/recovery"
-              ]
-            }
-          ]
-        },
-        {
           "group": "Plugin başvurusu",
           "pages": [
             "tr/plugins/plugin-inventory"
@@ -920,7 +897,6 @@
         {
           "group": "Teknik başvuru",
           "pages": [
-            "tr/agent-runtime-architecture",
             {
               "group": "Oturum yönetiminin ayrıntıları",
               "pages": [
@@ -957,18 +933,6 @@
           "pages": [
             "tr/releases/index"
           ]
-        },
-        {
-          "group": "Sürüm süreci",
-          "pages": [
-            "tr/reference/RELEASING",
-            {
-              "group": "Tam sürüm doğrulaması",
-              "pages": [
-                "tr/reference/full-release-validation/dispatch"
-              ]
-            }
-          ]
         }
       ]
     },
@@ -984,24 +948,6 @@
         {
           "group": "Test ve CI",
           "pages": [
-            {
-              "group": "CI",
-              "pages": [
-                "tr/ci/pipeline",
-                {
-                  "group": "Kapsam ve yönlendirme",
-                  "pages": [
-                    "tr/ci/scope-and-routing/selection"
-                  ]
-                },
-                {
-                  "group": "Sürüm doğrulaması",
-                  "pages": [
-                    "tr/ci/release-validation/full-release-validation"
-                  ]
-                }
-              ]
-            },
             {
               "group": "Kalite güvence araçları",
               "pages": [

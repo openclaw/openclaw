@@ -145,6 +145,7 @@ function modeCapabilities(input?: ModelInput): VideoGenerationModeCapabilities {
     supportedDurationSeconds: input?.durations ?? [],
     aspectRatios: input?.aspectRatios ?? [],
     resolutions: input?.resolutions ?? [],
+    supportsDuration: Boolean(input?.durations?.length),
     supportsAspectRatio: Boolean(input?.aspectRatios),
     supportsResolution: Boolean(input?.resolutions),
     supportsAudio: Boolean(input?.audioField),

@@ -435,12 +435,19 @@ export default definePluginEntry({
                 execution: { runtime: rt, assertAuthority: assertActiveCallAuthority },
               };
             })();
+            const callTurnBinding = asOptionalRecord(toolContext.toolBindings?.voice_call);
+            const placingCallId =
+              callTurnBinding?.kind === "call-turn"
+                ? normalizeOptionalString(callTurnBinding.callId)
+                : undefined;
             const initiateParams = {
               to: normalizeOptionalString(rawParams.to),
               message: normalizeOptionalString(rawParams.message),
               dtmfSequence: normalizeOptionalString(rawParams.dtmfSequence),
               agentId,
               requesterSessionKey,
+              placingCallId,
+              senderIsOwner: toolContext.senderIsOwner,
               brief: rawParams.brief,
             };
             const placeCall = async () => ({

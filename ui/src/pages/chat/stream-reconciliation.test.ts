@@ -292,6 +292,20 @@ it.each([true, false])(
   },
 );
 
+it("only retires completed results from earlier turns with matching run and call IDs", () => {
+  const { state, toolCallId, backgroundIdentity } = createConcurrentToolStreamState();
+  const previous = state.toolStreamById.get(backgroundIdentity)!;
+  previous.resultReceived = true;
+  const result = { role: "toolResult", toolCallId, content: "done" };
+  const next = user("next turn");
+  expect(persistedToolIds([result, { ...result, runId: "run-foreground" }, next], state)).toEqual(
+    new Set(),
+  );
+  expect(persistedToolIds([{ ...result, runId: previous.runId }, next], state)).toEqual(
+    new Set([backgroundIdentity]),
+  );
+});
+
 it("reconciles a whitespace call ID through its serialized live identity", () => {
   const toolCallId = " ";
   const runId = "run-live";

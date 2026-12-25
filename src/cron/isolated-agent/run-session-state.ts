@@ -15,7 +15,10 @@ import type { SessionCreatedActor } from "../../config/sessions/session-entry-pr
 import { mergeSessionSnapshotChanges } from "../../config/sessions/session-snapshot-merge.js";
 import { readSessionTranscriptWatermarkAsync } from "../../config/sessions/session-transcript-watermark.js";
 import type { SessionScheduledMemoryParent } from "../../config/sessions/types.js";
-import { isSessionWorkStartInvalidatedError } from "../../config/sessions/work-start-error.js";
+import {
+  isSessionWorkStartInvalidatedError,
+  formatSessionWorkStartChange,
+} from "../../config/sessions/work-start-error.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { AmbiguousSessionControllerError } from "../../sessions/session-controller.contracts.js";
 import {
@@ -139,15 +142,19 @@ export async function beginCronPreparationEffect(params: {
       }
       const currentEntry = await loadCronSessionEntryLatest(cronSession.storePath, agentSessionKey);
       signal.throwIfAborted();
-      const changed = initialSessionEntry
-        ? !currentEntry ||
-          !isDeepStrictEqual(
-            projectCronOwnershipFields(currentEntry),
-            projectCronOwnershipFields(initialSessionEntry),
-          )
-        : Boolean(currentEntry);
-      if (changed) {
-        throw new CronSessionLifecycleClaimError(agentSessionKey);
+      const change = !initialSessionEntry
+        ? currentEntry && "session created"
+        : !currentEntry
+          ? "session removed"
+          : !isDeepStrictEqual(
+              projectCronOwnershipFields(currentEntry),
+              projectCronOwnershipFields(initialSessionEntry),
+            ) && "session state changed";
+      if (change) {
+        throw new CronSessionLifecycleClaimError(
+          agentSessionKey,
+          formatSessionWorkStartChange(agentSessionKey, change),
+        );
       }
       const archivedSessionError = resolveSessionWorkStartError(agentSessionKey, currentEntry);
       if (archivedSessionError) {
@@ -362,6 +369,7 @@ export function createCronRunContinuationSession(params: {
       throw new CronSessionLifecycleClaimError(params.runSessionKey);
     }
     const source = structuredClone(params.cronSession.sessionEntry);
+    delete source.communication;
     delete source.createdVia;
     delete source.createdActor;
     delete source.createdAt;
@@ -403,7 +411,7 @@ export function createCronRunContinuationSession(params: {
           },
         },
         {
-          fallbackEntry: source,
+          fallbackEntry: params.cronSession.store[params.runSessionKey] ? undefined : source,
           replaceEntry: true,
           skipMaintenance: true,
           workerGuard: { assertCurrent: assertCommitAllowed },

@@ -326,6 +326,38 @@ export async function resolveConfiguredRealtimeTranscriptionProvider(params: {
   throw new Error("No realtime transcription provider registered");
 }
 
+export async function resolveLocalRecordingCaptionModel(config: OpenClawConfig, agentId: string) {
+  const selection = await buildTalkTranscriptionConfig(config, undefined, undefined, agentId);
+  if (selection.source === "media-understanding") {
+    return undefined;
+  }
+  const { provider } = await resolveConfiguredRealtimeTranscriptionProvider({
+    config,
+    configuredProviderId: selection.provider,
+    providerConfigs: selection.providers,
+    defaultModel: selection.model,
+  });
+  if (provider.local !== true) {
+    return undefined;
+  }
+  const { resolvePluginCapabilityProvider } =
+    await import("../../plugins/capability-provider-runtime.js");
+  const file = resolvePluginCapabilityProvider({
+    key: "mediaUnderstandingProviders",
+    providerId: provider.id,
+    cfg: config,
+  });
+  const model = file?.defaultModels?.audio ?? provider.defaultModel;
+  if (
+    !model ||
+    !file?.capabilities?.includes("audio") ||
+    !(file.transcribeAudio || file.transcribeAudioWithContext)
+  ) {
+    return undefined;
+  }
+  return { provider: file.id, model };
+}
+
 const DEFAULT_REALTIME_INSTRUCTIONS = [
   "You are OpenClaw's realtime voice interface. Keep spoken replies concise.",
   `If the user asks for code, repository state, files, current OpenClaw context, tool-backed actions, or deeper reasoning, call ${REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME} and then summarize the result naturally.`,
@@ -401,13 +433,11 @@ export function resolveTalkClientLaunchError({
   mode,
   brain,
   transport,
-  wantsGatewayControl,
   wantsCameraFrames,
 }: {
   mode: string;
   brain: string;
   transport: TalkRealtimeConfig["transport"];
-  wantsGatewayControl: boolean;
   wantsCameraFrames: boolean;
 }):
   | { code: typeof ErrorCodes.INVALID_REQUEST | typeof ErrorCodes.UNAVAILABLE; message: string }
@@ -422,12 +452,6 @@ export function resolveTalkClientLaunchError({
     return {
       code: ErrorCodes.INVALID_REQUEST,
       message: 'talk.client.create requires brain="agent-consult" or "none"',
-    };
-  }
-  if (wantsGatewayControl && wantsCameraFrames) {
-    return {
-      code: ErrorCodes.INVALID_REQUEST,
-      message: "gateway-control-v1 supports audio-only WebRTC sessions",
     };
   }
   if (transport === "managed-room") {

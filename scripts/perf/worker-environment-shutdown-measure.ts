@@ -131,17 +131,13 @@ const manager = createNodeWorkerTunnelManager({
   getEnvironment: () => record,
   listEnvironments: () => [record],
   getTransport: () => transport,
-  launchNodeWorker: async () => {
-    throw new Error("Worker launch is outside this fixture");
-  },
-  validateWorkerTurn: () => false,
   workspaceTransfer: createNodeWorkspaceTransferService({
     getOwner: () => undefined,
     temporaryRoot: path.join(stateDir, "transfers"),
   }),
 });
 await manager.start({
-  executionMode: "worker-turn",
+  executionMode: "remote-exec",
   environmentId: record.environmentId,
   ownerEpoch: record.ownerEpoch,
   deviceId: node.nodeId,

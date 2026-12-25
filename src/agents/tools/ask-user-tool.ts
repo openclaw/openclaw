@@ -325,7 +325,8 @@ function answeredResult(
     if (answers.answers.required_action?.[0] !== REQUIRED_ACTION_READY) {
       return unresolvedActionResult("declined");
     }
-    const payload = { status: "ready_to_verify" as const };
+    const desktop = questions[0]?.desktop;
+    const payload = { status: "ready_to_verify" as const, ...(desktop ? { desktop } : {}) };
     const refresh = refreshTools();
     return {
       ...textResult(

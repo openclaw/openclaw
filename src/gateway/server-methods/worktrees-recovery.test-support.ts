@@ -3,11 +3,8 @@ import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
 import { prepareLocalSandboxWorkspace } from "../../agents/sandbox/local-workspace.js";
 import { initializeGitFixture } from "../../agents/worktrees/git-fixture.test-support.js";
@@ -246,16 +243,14 @@ export async function proveWorkspaceRecoveryAuthority(signal: AbortSignal) {
             (error: unknown) => ({ error }),
           );
           try {
-            await withinTest(
-              awaitGateBeforeSettlement(
-                selectedGate.entered.promise,
-                finished.promise.then((outcome) => {
-                  if (outcome instanceof Error) {
-                    throw outcome;
-                  }
-                }),
-                "Recovery settled before source-open barrier",
-              ),
+            await waitForGate(
+              selectedGate.entered.promise,
+              finished.promise.then((outcome) => {
+                if (outcome instanceof Error) {
+                  throw outcome;
+                }
+              }),
+              "Recovery settled before source-open barrier",
               signal,
             );
             await unchanged();

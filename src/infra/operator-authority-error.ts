@@ -39,6 +39,23 @@ export function isOperatorAuthorityUnavailable(error: unknown): boolean {
   );
 }
 
+const pendingChatRecovery = resolveGlobalSingleton(
+  Symbol.for("openclaw.pendingChatRecoveryErrors"),
+  () => new WeakSet<Error>(),
+);
+
+export function markPendingChatRecovery(error: unknown): void {
+  if (error instanceof Error && isOperatorAuthorityUnavailable(error)) {
+    pendingChatRecovery.add(error);
+  }
+}
+
+export function isPendingChatRecovery(error: unknown): boolean {
+  return collectNestedErrorCandidates(error).some(
+    (candidate) => candidate instanceof Error && pendingChatRecovery.has(candidate),
+  );
+}
+
 type OperatorAuthorityFailure = {
   operatorAuthorityReason:
     | "source-invalidated"

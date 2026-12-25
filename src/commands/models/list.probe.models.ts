@@ -67,6 +67,7 @@ export function selectProbeModel(params: {
   catalog: Array<Pick<ModelCatalogEntry, "provider" | "id" | "status">>;
   config?: OpenClawConfig;
   profile?: AuthProfileCredential;
+  rejectedSetupModel?: string;
 }): { provider: string; model: string } | null {
   const { provider, candidates, catalog, profile } = params;
   const direct = candidates.get(provider);
@@ -83,13 +84,15 @@ export function selectProbeModel(params: {
         authFlow: profile.type === "oauth" ? profile.authFlow : undefined,
       }).authRequirement
     : undefined;
-  const fromCatalog = catalog
-    .filter(
-      (entry) =>
-        normalizeProviderId(entry.provider) === provider &&
-        entry.status !== "deprecated" &&
-        entry.status !== "disabled",
-    )
+  const models = catalog.filter((entry) => normalizeProviderId(entry.provider) === provider);
+  if (!models.length && params.rejectedSetupModel) {
+    const saved = parseModelRef(params.rejectedSetupModel, DEFAULT_PROVIDER);
+    if (saved?.provider === provider) {
+      models.push({ provider, id: saved.model });
+    }
+  }
+  const fromCatalog = models
+    .filter((entry) => entry.status !== "deprecated" && entry.status !== "disabled")
     .filter((entry) => {
       if (!resolveRoutes) {
         return true;

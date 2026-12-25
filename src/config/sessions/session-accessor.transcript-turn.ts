@@ -576,10 +576,14 @@ async function publishTranscriptTurnUpdate(params: {
     emitTranscriptUpdate(update);
     return;
   }
-  const sequencedMessages = appendedMessages.map((message) => ({
-    message,
-    messageSeq: readCommittedTranscriptMessageSequence(message),
-  }));
+  const sequencedMessages = appendedMessages.map((message) => {
+    const committedSeq = readCommittedTranscriptMessageSequence(message);
+    const survived = appendedMessages.length === 1 || committedSeq !== undefined;
+    return {
+      message,
+      messageSeq: survived ? (message.anchor?.displaySeq ?? committedSeq) : undefined,
+    };
+  });
   if (
     sequencedMessages.length > 1 &&
     sequencedMessages.some(({ messageSeq }) => messageSeq === undefined)
@@ -594,6 +598,7 @@ async function publishTranscriptTurnUpdate(params: {
       message: message.message,
       messageId: message.messageId,
       ...(messageSeq !== undefined ? { messageSeq } : {}),
+      ...(message.anchor ? { anchor: message.anchor } : {}),
       ...(runId ? { runId } : {}),
     });
   }

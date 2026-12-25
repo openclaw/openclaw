@@ -113,7 +113,6 @@ async function fixture(name: string, stateDir = `/synthetic/actor-entry-adapter/
     binding,
     scope,
     env,
-    owner,
     sessionKey,
     storage: actor.storage!,
     creationScope: { ...options, sessionKey, env },

@@ -4,6 +4,7 @@ import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { hasNodeErrorCode } from "../../infra/path-guards.js";
 import { SQLITE_SIDECAR_SUFFIXES } from "../../infra/sqlite-files.js";
+import { withUpdateStateCorruptionContext } from "../../infra/state-repair-message.js";
 import type { UpdateCandidateAdmissionResult } from "../../infra/update-candidate-admission.js";
 import { assertUpdateRecoveryAdmission } from "../../infra/update-run-recovery-admission.js";
 import { isFailedUpdateStep } from "../../infra/update-run-step.js";
@@ -107,11 +108,9 @@ export async function withUpdateInitializationCleanup<T>(
 export async function updateStateNeedsInitialization(env: NodeJS.ProcessEnv): Promise<boolean> {
   await assertUpdateRecoveryAdmission({ env });
   const databasePath = resolveOpenClawStateSqlitePath(env);
-  await assertOpenClawStateWriteAllowedAtPath({
-    databasePath,
-    env,
-    recoverOrphanedSidecars: false,
-  });
+  await withUpdateStateCorruptionContext(databasePath, () =>
+    assertOpenClawStateWriteAllowedAtPath({ databasePath, env, recoverOrphanedSidecars: false }),
+  );
   try {
     await fs.lstat(databasePath);
     return false;

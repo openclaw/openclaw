@@ -34,13 +34,14 @@ import type { exitVitestBySignal } from "./lib/vitest-process.mts";
 import {
   createVitestReportOwner,
   canParallelizeVitestOutput,
+  writeEmptyVitestListing,
   type VitestReportOwner,
 } from "./lib/vitest-report-owner.mts";
 import {
   resolveVitestRuntimeCliSelections,
   shouldPrepareVitestCoreWorkers,
   selectVitestWorkerPreset,
-  shouldUseRuntimeOnlyVitestWorkers,
+  canUseRuntimeVitestWorkers,
   shouldUseToolingOnlyVitestWorkers,
 } from "./lib/vitest-runtime-selection.mts";
 import {
@@ -87,6 +88,9 @@ type VitestRunSpec = BaseVitestRunSpec & {
   workerRun?: VitestWorkerRun;
   cliLaunch?: VitestCliLaunch;
   cacheAssignment?: VitestCacheAssignment;
+  fsModuleCache?: boolean;
+  recordDependencies?: boolean;
+  nonRunCommand?: boolean;
 };
 type VitestCommandOutcome = Awaited<ReturnType<typeof runPnpmSpecCommand>>;
 
@@ -245,7 +249,15 @@ async function runLoggedVitestSpec(
   }
   return {
     ...result,
-    timing: createShardTimingSample(spec, durationMs),
+    timing: createShardTimingSample(
+      {
+        ...spec,
+        nonRunCommand: hasNonRunVitestSubcommand(
+          spec.pnpmArgs.slice(spec.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1),
+        ),
+      },
+      durationMs,
+    ),
   };
 }
 
@@ -289,14 +301,27 @@ async function runVitestSpecs(
     run: async (spec, index) => {
       let result: Awaited<ReturnType<typeof runLoggedVitestSpec>>;
       try {
-        result = await withCacheSlot(spec, (assigned) =>
-          runLoggedVitestSpec(assigned, reports, (outcome) => {
+        result = await withCacheSlot(spec, (assigned) => {
+          if (termination.signal) {
+            cleanupVitestRunSpec(assigned);
+            const code = signalExitCode(termination.signal);
+            termination.exitCode = mergeVitestExitCodes(termination.exitCode, code);
+            return Promise.resolve({
+              code,
+              signal: termination.signal,
+              exitedNormally: false,
+              noOutputTimedOut: false,
+              groupJoined: true,
+              timing: null,
+            });
+          }
+          return runLoggedVitestSpec(assigned, reports, (outcome) => {
             termination.exitCode = mergeVitestExitCodes(termination.exitCode, outcome.code);
             if (!outcome.noOutputTimedOut) {
               termination.signal ??= outcome.signal;
             }
-          }),
-        );
+          });
+        });
       } catch (error) {
         stopScheduling = true;
         throw error;
@@ -353,7 +378,10 @@ export async function runTestProjects(
     return;
   }
   const baseEnv = resolveVitestProcessEnv(env);
-  const { targetArgs, forwardedArgs } = parseTestProjectsArgs(args, process.cwd());
+  const { targetArgs, forwardedArgs, nonTargetArgs, nativeCommand } = parseTestProjectsArgs(
+    args,
+    process.cwd(),
+  );
   const unmatchedExplicitTargets = findUnmatchedExplicitTestTargets(args, process.cwd());
   if (unmatchedExplicitTargets.length > 0) {
     for (const unmatched of unmatchedExplicitTargets) {
@@ -381,7 +409,11 @@ export async function runTestProjects(
           env: baseEnv,
           includeFilePath: null,
           includePatterns: null,
-          pnpmArgs: createVitestArgs({ ...plan, env: baseEnv }),
+          pnpmArgs: createVitestArgs({
+            ...plan,
+            env: baseEnv,
+            nativeCommand,
+          }),
           preflightPnpmArgs: createVitestPreflightPnpmArgs(plan.config),
           watchMode: plan.watchMode,
         }))
@@ -411,6 +443,16 @@ export async function runTestProjects(
 
   if (runSpecs.length === 0) {
     printNoChangedTestTargets(changedTargetPlan?.skippedBroadFallbackPaths ?? []);
+    const listingCode = await writeEmptyVitestListing(forwardedArgs, process.cwd());
+    if (listingCode !== null) {
+      process.exitCode = listingCode;
+      printTestSummary(
+        listingCode === 0 ? "passed" : "failed",
+        0,
+        performance.now() - suiteStartedAt,
+      );
+      return;
+    }
     printTestSummary("skipped", 0, performance.now() - suiteStartedAt);
     return;
   }
@@ -438,7 +480,10 @@ export async function runTestProjects(
     !runSpecs.some((spec) => spec.watchMode) &&
     !hasNonRunVitestSubcommand(forwardedArgs)
   ) {
-    const execution = parseVitestExecutionArgs(["run", ...forwardedArgs], parseCLI);
+    const execution = parseVitestExecutionArgs(
+      nativeCommand === "run" ? forwardedArgs : ["run", ...forwardedArgs],
+      parseCLI,
+    );
     const filters = changedTargetArgs ?? execution?.filter ?? [];
     if (
       execution &&
@@ -500,6 +545,12 @@ export async function runTestProjects(
     const admitted = runSpecs.map((spec) => {
       const cliArgs = spec.pnpmArgs.slice(spec.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1);
       const execution = parseVitestExecutionArgs(cliArgs, parseCLI);
+      spec.fsModuleCache = execution?.options.fsModuleCache;
+      spec.recordDependencies = execution?.options.experimental?.recordDependencies;
+      spec.nonRunCommand = hasNonRunVitestSubcommand(nonTargetArgs);
+      if (!execution || execution.options.fsModuleCachePath !== undefined) {
+        spec.cacheAssignment = { kind: "caller" };
+      }
       if (!execution) {
         spec.preflightPnpmArgs = null;
       }
@@ -545,7 +596,7 @@ export async function runTestProjects(
       return;
     }
     if (compiled.length) {
-      const supportsPreset = (selection: typeof shouldUseRuntimeOnlyVitestWorkers) =>
+      const supportsPreset = (selection: typeof canUseRuntimeVitestWorkers) =>
         compiled.every(
           ({ spec, cliArgs, execution }) =>
             execution &&
@@ -565,7 +616,7 @@ export async function runTestProjects(
         baseEnv,
         getVitestWorkerDescriptor(),
         selectVitestWorkerPreset(
-          supportsPreset(shouldUseRuntimeOnlyVitestWorkers),
+          supportsPreset(canUseRuntimeVitestWorkers),
           supportsPreset(shouldUseToolingOnlyVitestWorkers),
           getVitestWorkerDescriptor()?.preset,
         ),
