@@ -62,8 +62,9 @@ type Copy = {
   createdAt?: string;
   ageMs?: number;
   bytes?: number;
-  status: "protected" | "candidate" | "removed" | "pending";
+  status: "protected" | "candidate" | "removed" | "not-removed" | "pending" | "unconfirmed";
   reason: string;
+  nextStep?: string;
 };
 
 async function readStores(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
@@ -294,11 +295,25 @@ async function removeSelected(
       }
     }
     for (const copy of targets) {
-      copy.status = retired.includes(copy.directory) ? "removed" : "pending";
-      copy.reason = copy.status === "removed" ? "explicitly-selected" : "not-retired";
-    }
-    if (retired.length !== targets.length) {
-      break;
+      if (retired.includes(copy.directory)) {
+        copy.status = "removed";
+        copy.reason = "explicitly-selected";
+      } else if (await fs.lstat(copy.directory).catch(ignoreMissingPath)) {
+        copy.status = "not-removed";
+        copy.reason = "not-staged";
+        copy.nextStep = "Preview again, then retry the explicit --remove selection with --yes.";
+      } else if (
+        await fs.lstat(copy.directory + ".retiring-" + copy.schema).catch(ignoreMissingPath)
+      ) {
+        copy.status = "pending";
+        copy.reason = "retirement-interrupted";
+        copy.nextStep = "Resolve the cause and run openclaw doctor --fix.";
+      } else {
+        copy.status = "unconfirmed";
+        copy.reason = "retirement-unconfirmed";
+        copy.nextStep =
+          "After replication recovers, check the schema and run openclaw doctor --fix for any remaining marker.";
+      }
     }
   }
 }
@@ -371,7 +386,15 @@ export async function backupPostgresCleanupCommand(
         (sum, copy) => sum + (copy.status === "removed" ? (copy.bytes ?? 0) : 0),
         0,
       );
-      const report = { stateDir, dryRun: !authority, reclaimableBytes, removedBytes, copies };
+      const complete = !authority || selected.every((copy) => copy.status === "removed");
+      const report = {
+        stateDir,
+        dryRun: !authority,
+        complete,
+        reclaimableBytes,
+        removedBytes,
+        copies,
+      };
       if (options.json) {
         writeRuntimeJson(runtime, report);
       } else {
@@ -386,7 +409,10 @@ export async function backupPostgresCleanupCommand(
                 copy.ageMs === undefined ? "age unknown" : formatDurationHuman(copy.ageMs) + " ago",
                 copy.bytes === undefined ? "size unknown" : copy.bytes + " bytes",
                 copy.reason,
-              ].join("  "),
+                copy.nextStep,
+              ]
+                .filter(Boolean)
+                .join("  "),
             ),
           );
         }
@@ -402,11 +428,6 @@ export async function backupPostgresCleanupCommand(
           );
         }
       }
-      if (copies.some((copy) => copy.status === "pending")) {
-        throwExpectedCliError(
-          "Some copies could not be retired. Review the inventory and run openclaw doctor --fix to finish pending cleanup.",
-        );
-      }
       return report;
     };
     if (!options.yes) {
@@ -418,6 +439,14 @@ export async function backupPostgresCleanupCommand(
       recoverOrphanedSidecars: false,
       signal,
     });
-    return withDoctorSqliteMaintenanceLock({ env, operation: "PostgreSQL recovery cleanup", run });
+    const result = await withDoctorSqliteMaintenanceLock({
+      env,
+      operation: "PostgreSQL recovery cleanup",
+      run,
+    });
+    if (!result.complete) {
+      runtime.exit(1);
+    }
+    return result;
   });
 }

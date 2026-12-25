@@ -2769,6 +2769,20 @@ it.skipIf(!connection)(
       await expect(cleanup({ yes: true, remove: [old.id] })).rejects.toThrow("protected");
       expect(await schemaExists(client, old.schema)).toBe(true);
       await fs.unlink(pending);
+      {
+        using prune = vi
+          .spyOn(databaseBackup, "prunePostgresSchemaCaptures")
+          .mockRejectedValueOnce(new databaseBackup.PostgresRetirementDeferredError());
+        const deferred = await cleanup({ yes: true, remove: [old.id] });
+        expect(prune).toHaveBeenCalledOnce();
+        expect(deferred.copies.find((copy) => copy.captureId === old.id)).toMatchObject({
+          status: "not-removed",
+          nextStep: expect.stringContaining("--remove"),
+        });
+        expect(deferred.complete).toBe(false);
+        expect(runtime.exit).toHaveBeenCalledWith(1);
+        expect(await present(old.directory)).toBe(true);
+      }
       const result = await cleanup({ yes: true, remove: [old.id] });
       expect(
         result.copies.filter((copy) => copy.status === "removed").map((copy) => copy.captureId),

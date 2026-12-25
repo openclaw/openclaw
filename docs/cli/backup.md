@@ -53,7 +53,7 @@ openclaw backup cleanup-postgres --remove <capture-id> --yes
 
 Repeat `--remove` for each reviewed ID. Neither `--yes` alone nor an ID alone deletes anything. Removal permanently loses those rollback points. Only older verified legacy copies with a newer verified copy of the same store qualify. Live stores, known update copies, pending retirements and unverifiable copies stay protected. Resolve unfinished updates and recovery first.
 
-Preview again after cleanup. If retirement was interrupted, follow [Doctor capture recovery](/gateway/postgresql#doctor-capture-retention). Never drop schemas by name.
+Preview again after cleanup. Retry `not-removed` IDs explicitly. For `pending` or `unconfirmed` results, follow [Doctor capture recovery](/gateway/postgresql#doctor-capture-retention). Never drop schemas by name.
 
 ## Create an archive
 
