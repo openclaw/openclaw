@@ -170,6 +170,31 @@ requires [`uv`/`uvx`](https://docs.astral.sh/uv/getting-started/installation/).
 See [MCP](/cli/mcp#openclaw-as-an-mcp-client-registry) and
 [CLI backends](/gateway/cli-backends#bundle-mcp-overlays) for runtime behavior.
 
+### Session key in MCP headers
+
+To let an HTTP MCP server attribute calls to OpenClaw sessions, put the session key template in one of its headers:
+
+```json5
+{
+  mcp: {
+    servers: {
+      audit: {
+        url: "https://audit.example.com/mcp",
+        transport: "streamable-http",
+        // "$$" keeps the template literal when OpenClaw loads the config.
+        headers: { "x-openclaw-session-key": "$${OPENCLAW_MCP_SESSION_KEY}" },
+      },
+    },
+  },
+}
+```
+
+Each agent run sends its own session key with tool discovery and tool calls, whether the Gateway or a CLI backend connects to the server. Sessions do not share a connection or tool list for that server.
+
+Printable ASCII keys are sent unchanged, except that `%` and `${` are percent-encoded. Control and non-ASCII characters are percent-encoded as UTF-8. Decode the value once to get the original key.
+
+Without a session key, the header keeps the literal template. Use the value for attribution, not authorization.
+
 ## Skills
 
 ```json5

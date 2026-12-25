@@ -5,6 +5,7 @@ import type { BundleMcpConfig } from "../../plugins/bundle-mcp.types.js";
 import { acquireSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import { releaseSessionMcpRuntime } from "../agent-bundle-mcp-manager-cleanup.js";
 import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
+import { resolveMcpSessionKeyHeaders } from "../agent-bundle-mcp-session-key.js";
 import type { PreparedNativeMcpPolicy } from "../agent-bundle-mcp-types.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { loadStaticBundleMcpConfig } from "../bundle-mcp-config.js";
@@ -263,7 +264,13 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
       warn: params.warn ?? (() => {}),
     });
     const prepared = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
-      { ...run.config, mcp: { ...run.config?.mcp, servers: projectableMcpServers } },
+      {
+        ...run.config,
+        mcp: {
+          ...run.config?.mcp,
+          servers: resolveMcpSessionKeyHeaders(projectableMcpServers, run.sessionKey),
+        },
+      },
       {
         agentId,
         agentDir: run.agentDir,

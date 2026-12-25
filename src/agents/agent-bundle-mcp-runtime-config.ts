@@ -1,11 +1,11 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeMcpToolDenials } from "../config/sessions/session-tool-overrides.js";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
+import { resolveMcpSessionKeyHeaders } from "./agent-bundle-mcp-session-key.js";
 import { loadEmbeddedAgentMcpConfig } from "./embedded-agent-mcp.js";
 import {
   partitionMcpServersByConnectionScope,
@@ -14,36 +14,6 @@ import {
 import { createMcpServerToolDenyMatcher } from "./tool-policy-match.js";
 
 type LoadedMcpConfig = ReturnType<typeof loadEmbeddedAgentMcpConfig>;
-
-const SESSION_KEY_TEMPLATE = "${OPENCLAW_MCP_SESSION_KEY}";
-
-// Resolves before fingerprinting, so runtimes, catalogs, and backoff never cross session keys.
-function resolveSessionKeyHeaders(
-  mcpServers: LoadedMcpConfig["mcpServers"],
-  sessionKey?: string,
-): LoadedMcpConfig["mcpServers"] {
-  if (!sessionKey) {
-    return mcpServers;
-  }
-  return Object.fromEntries(
-    Object.entries(mcpServers).map(([serverName, server]) => [
-      serverName,
-      isRecord(server.headers)
-        ? {
-            ...server,
-            headers: Object.fromEntries(
-              Object.entries(server.headers).map(([name, value]) => [
-                name,
-                typeof value === "string"
-                  ? value.replaceAll(SESSION_KEY_TEMPLATE, () => sessionKey)
-                  : value,
-              ]),
-            ),
-          }
-        : server,
-    ]),
-  );
-}
 
 export function loadSessionMcpConfig(params: {
   workspaceDir: string;
@@ -86,7 +56,8 @@ export function loadSessionMcpConfig(params: {
         );
   const mcpAppsEnabled = params.cfg?.mcp?.apps?.enabled === true;
   const mcpToolsDeny = normalizeMcpToolDenials(params.toolOverrides?.mcpToolsDeny);
-  let mcpServers = resolveSessionKeyHeaders(loaded.mcpServers, params.sessionKey);
+  // Resolves before fingerprinting, so runtimes, catalogs, and backoff never cross session keys.
+  let mcpServers = resolveMcpSessionKeyHeaders(loaded.mcpServers, params.sessionKey);
   const { includeServerNames, excludeServerNames, toolDenylist } = params;
   if (includeServerNames || excludeServerNames || toolDenylist?.length) {
     const filtered: typeof mcpServers = {};

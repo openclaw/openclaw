@@ -724,30 +724,6 @@ For `claude-cli`, the installed Claude Code process reads and refreshes its own
 native login. Explicit OpenClaw-managed API-key and token profiles use the
 protected, per-invocation credential-forwarding path.
 
-### Session key in MCP headers
-
-To let an HTTP MCP server attribute calls to OpenClaw sessions, put `${OPENCLAW_MCP_SESSION_KEY}` in one of its headers:
-
-```json5
-{
-  mcp: {
-    servers: {
-      audit: {
-        url: "https://audit.example.com/mcp",
-        transport: "streamable-http",
-        headers: { "x-openclaw-session-key": "${OPENCLAW_MCP_SESSION_KEY}" },
-      },
-    },
-  },
-}
-```
-
-Agent runs send their own session key with every request to that server, including tool discovery. This applies both when the Gateway connects to the server and when a CLI backend does. Chat, cron, and hook sessions each send a different key.
-
-OpenClaw can share a server's tool list between sessions. A server that uses this header gets its own connection and tool list for each session key, so one session's key is never used for another.
-
-Without a session key, the header contains the placeholder text unchanged. Use the value for attribution, not for authorization.
-
 ### Separate Claude configuration
 
 Set `CLAUDE_CONFIG_DIR` in the Gateway's environment to give its local `claude-cli`

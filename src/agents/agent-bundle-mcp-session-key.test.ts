@@ -114,6 +114,26 @@ describe("session key header template", () => {
     );
   });
 
+  it("sends a non-ASCII key percent-encoded through discovery and calls", async () => {
+    const encoded = "agent:main:%E4%BC%9A%E8%AD%B0";
+    const { runtime, releaseLease } = await manager.acquire({
+      ...config(),
+      sessionId: "unicode",
+      sessionKey: "agent:main:\u4f1a\u8b70",
+    });
+    try {
+      await runtime.getCatalog();
+      await runtime.callTool("audit", toolFor(encoded), {});
+    } finally {
+      releaseLease();
+    }
+
+    expect(seen.map(({ method }) => method)).toEqual(
+      expect.arrayContaining(["initialize", "tools/list", "tools/call"]),
+    );
+    expect(new Set(seen.map(({ key }) => key))).toEqual(new Set([encoded]));
+  });
+
   it("reconnects with the new key when a session id is reused under another key", async () => {
     await runTurn("reused", "agent:main:cron:job-1");
     seen.length = 0;

@@ -257,7 +257,7 @@ describe("prepareCliBundleMcpConfig codex", () => {
     });
 
     const override =
-      'mcp_servers={ openclaw = { url = "http://127.0.0.1:23119/mcp", default_tools_approval_mode = "approve", bearer_token_env_var = "OPENCLAW_MCP_TOKEN", env_http_headers = { x-session-key = "OPENCLAW_MCP_SESSION_KEY", x-openclaw-cli-capture-key = "OPENCLAW_MCP_CLI_CAPTURE_KEY" } } }';
+      'mcp_servers={ openclaw = { url = "http://127.0.0.1:23119/mcp", default_tools_approval_mode = "approve", bearer_token_env_var = "OPENCLAW_MCP_TOKEN", http_headers = { x-session-key = "${OPENCLAW_MCP_SESSION_KEY}" }, env_http_headers = { x-openclaw-cli-capture-key = "OPENCLAW_MCP_CLI_CAPTURE_KEY" } } }';
     expect(prepared.backend.args).toEqual(["exec", "--json", "-c", override]);
     expect(prepared.backend.resumeArgs).toEqual(["exec", "resume", "{sessionId}", "-c", override]);
     expect(prepared.cleanup).toBeUndefined();

@@ -12,6 +12,7 @@ import { loadEnabledBundleMcpConfig } from "../plugins/bundle-mcp.js";
 import type { BundleMcpConfig, BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
 import { isValidAgentId, normalizeAgentId } from "../routing/session-key.js";
 import { isRecord } from "../utils.js";
+import { MCP_SESSION_KEY_ENV } from "./agent-bundle-mcp-session-key.js";
 import {
   decodeHeaderEnvPlaceholder,
   normalizeBundleMcpServerConfig,
@@ -139,7 +140,7 @@ export function normalizeCodexMcpServerConfig(
     const envHeaders: Record<string, string> = {};
     for (const [nameLocal, value] of Object.entries(httpHeaders)) {
       const decoded = decodeHeaderEnvPlaceholder(value);
-      if (!decoded) {
+      if (!decoded || decoded.envVar === MCP_SESSION_KEY_ENV) {
         staticHeaders[nameLocal] = value;
         continue;
       }
