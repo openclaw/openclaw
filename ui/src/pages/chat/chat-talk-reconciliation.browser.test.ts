@@ -537,7 +537,14 @@ it("keeps an interrupting voice caption below the reply it interrupted", async (
   ]);
 });
 
-it.each(["typed", "heartbeat", "activity", "late search", "trailing heartbeat"] as const)(
+it.each([
+  "typed",
+  "heartbeat",
+  "activity",
+  "late search",
+  "trailing heartbeat",
+  "repeated fallback",
+] as const)(
   "keeps a recorded tool at its dispatch position when a voice caption saves after %s",
   async (later) => {
     await page.viewport(390, 844);
@@ -561,14 +568,17 @@ it.each(["typed", "heartbeat", "activity", "late search", "trailing heartbeat"] 
           },
         },
       });
-    const hasLinks = later !== "late search" && later !== "trailing heartbeat";
+    const repeated = later === "repeated fallback";
+    const hasLinks = later === "typed" || later === "heartbeat" || later === "activity";
     const earlier = [
+      ...(repeated ? [{ ...modelFallback, __openclaw: meta(0, "fallback") }] : []),
       nativeMessage("user", "Fetch the news.", 1, meta(1, "first")),
       nativeMessage("assistant", "Here are the headlines.", 2, meta(2, "second")),
       ...(later === "heartbeat"
         ? [nativeMessage("assistant", "HEARTBEAT_OK", 2, { id: "quiet" })]
         : []),
       search("news", 3, 1),
+      ...(repeated ? [{ ...modelFallback, __openclaw: meta(4, "repeat") }] : []),
       ...(hasLinks ? [nativeMessage("user", "Show the links.", 4, meta(4, "links"))] : []),
       ...(later === "trailing heartbeat"
         ? [nativeMessage("assistant", "HEARTBEAT_OK", 4, { id: "quiet" })]
@@ -589,7 +599,11 @@ it.each(["typed", "heartbeat", "activity", "late search", "trailing heartbeat"] 
       itemId: "question",
       transcriptId: "voice:call:1",
     } as const;
-    onTranscript?.({ ...caption, final: false });
+    onTranscript?.({
+      ...caption,
+      transcriptId: repeated ? undefined : caption.transcriptId,
+      final: false,
+    });
     const props = createChatProps({
       transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
       paneId,
@@ -625,6 +639,8 @@ it.each(["typed", "heartbeat", "activity", "late search", "trailing heartbeat"] 
     const live = order();
     state.chatMessages = props.messages;
     onTranscript?.({ ...caption, final: true });
+    renderChatPropsInto(fixture, props);
+    await expect.poll(order).toEqual(live);
     props.messages = [
       ...props.messages,
       nativeMessage("user", "Which story?", 6, meta(6, "voice:call:1")),

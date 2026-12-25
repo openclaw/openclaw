@@ -111,7 +111,7 @@ export function projectChatTranscript(
       mediaReadAllowed: props.mediaReadAllowed,
       show: avatarPlacement === "gutter",
     }),
-    talkHistory.displayedTails,
+    talkHistory,
   );
   const { asyncQuestions, selectedSession: activeSession } = props;
   const activeRunIds = activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined;

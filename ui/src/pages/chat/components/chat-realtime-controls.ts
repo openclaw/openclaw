@@ -69,27 +69,33 @@ export function placeTalkCaptions(
       }
     }
   }
-  for (const entry of props.readRealtimeTalkConversation?.() ?? []) {
+  const captions = props.readRealtimeTalkConversation?.() ?? [];
+  for (const entry of captions) {
     if (entry.transcriptId && entry.afterMessageId !== undefined) {
       (state.talkCaptionAnchors ??= new Map()).set(entry.transcriptId, entry.afterMessageId);
     }
   }
   const savedAnchors = state.talkCaptionAnchors;
-  if (!savedAnchors?.size) {
+  if (!savedAnchors?.size && !captions.length) {
     return { messages };
   }
-  return orderedTalkHistory(messages, [...savedAnchors].flat(), () => {
+  return orderedTalkHistory(messages, savedAnchors ? [...savedAnchors].flat() : [], () => {
     // Resolve siblings against their displayed positions without mutating the call's IDs.
     const anchors = new Map(savedAnchors);
     // Gateway activity placement needs the original sequence. Moving a saved
     // caption first can make an entire source look out of order.
     const result = displayChatHistory({ messages });
+    const displayedTails = new Map<string, string>();
+    // Before the first transcript ID arrives, grouping and live captions
+    // already need the same displayed predecessors that a save will use.
+    if (!anchors.size) {
+      return { messages: result, displayedTails };
+    }
     for (const [id, anchor] of anchors) {
       if (anchor) {
         anchors.set(id, visibleTalkAnchor(messages, anchor) ?? null);
       }
     }
-    const displayedTails = new Map<string, string>();
     for (let from = 1; from < result.length; from++) {
       const id = persistedMessageEntryId(result[from]);
       if (!id) {
@@ -128,8 +134,9 @@ export function projectRealtimeTalkConversation(
     mediaReadAllowed?: boolean;
     show: boolean;
   },
-  displayedTails?: ReadonlyMap<string, string>,
+  history?: ReturnType<typeof placeTalkCaptions>,
 ) {
+  const displayedTails = history?.displayedTails;
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const presented = () => presentation().read();
   const savedIds = () => savedMessageAnchors(props.messages);
@@ -199,7 +206,11 @@ export function projectRealtimeTalkConversation(
           if (anchor) {
             anchor = visibleTalkAnchor(props.messages, anchor, displayedTails);
             if (anchor) {
-              anchor = resolveTalkRowAnchor(props.messages, anchor, messageRowKeysById);
+              anchor = resolveTalkRowAnchor(
+                history?.messages ?? props.messages,
+                anchor,
+                messageRowKeysById,
+              );
             }
           }
           if (anchor !== undefined && saved.size) {
