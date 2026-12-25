@@ -276,7 +276,7 @@ suite.define(() => {
     },
   );
 
-  it("keeps one copy of a saved draft when the browser also restores it", async () => {
+  it("keeps one copy of an untouched restored draft and both texts once it is edited", async () => {
     await suite.withPage(
       { ...phoneOptions, viewport: { width: 390, height: 844 } },
       async ({ page }) => {
@@ -293,6 +293,15 @@ suite.define(() => {
         await page.keyboard.type("Buy oat milk");
         await expect.poll(() => storedDrafts(page)).toContain("Buy oat milk");
 
+        for (let reopening = 0; reopening < 2; reopening += 1) {
+          await leaveAndReturn(page);
+          expect(await boot.inputValue()).toBe("Buy oat milk");
+          await gateway.waitForRequest("connect");
+          await gateway.resolveDeferred("connect");
+          await boot.waitFor({ state: "detached" });
+          await expect.poll(() => composer.inputValue()).toBe("Buy oat milk");
+        }
+
         await leaveAndReturn(page);
         expect(await boot.inputValue()).toBe("Buy oat milk");
         await boot.tap();
@@ -301,7 +310,7 @@ suite.define(() => {
         await gateway.waitForRequest("connect");
         await gateway.resolveDeferred("connect");
         await boot.waitFor({ state: "detached" });
-        await expect.poll(() => composer.inputValue()).toBe("Buy oat milk and eggs");
+        await expect.poll(() => composer.inputValue()).toBe("Buy oat milk\nBuy oat milk and eggs");
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
       },
     );

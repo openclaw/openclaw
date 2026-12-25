@@ -1592,13 +1592,6 @@
           event.preventDefault();
           input.toggleAttribute("data-submit-queued", input.value.trim() !== "");
         });
-        input.addEventListener(
-          "beforeinput",
-          function () {
-            input.setAttribute("data-restored-text", input.value);
-          },
-          { once: true },
-        );
         input.addEventListener("input", function () {
           input.removeAttribute("data-submit-queued");
         });
