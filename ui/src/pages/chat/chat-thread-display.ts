@@ -4,10 +4,11 @@ import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import { projectRunFailureStreaks } from "./chat-run-failure-streaks.ts";
 import { projectSessionsYieldItems } from "./chat-sessions-yield.ts";
 import { projectSubagentCompletions } from "./chat-subagent-completions.ts";
+import { resolveTalkRowAnchor } from "./chat-talk-anchors.ts";
 import type { ChatItemsFacts } from "./chat-thread-facts.ts";
 import { groupMessages } from "./chat-thread-grouping.ts";
 import {
-  buildActivityBoundary,
+  chatItemTimestamp,
   persistedMessageEntryId,
   timestampAfterVisibleItems,
 } from "./chat-thread-items.ts";
@@ -33,7 +34,7 @@ export type ChatThreadDisplayProps = {
 };
 
 export function groupChatDisplayItems(
-  props: ChatThreadDisplayProps,
+  props: ChatThreadDisplayProps & { messages: readonly unknown[] },
   sourceItems: ChatItem[],
   hidden?: ReadonlySet<string>,
   facts?: ChatItemsFacts,
@@ -78,10 +79,37 @@ export function groupChatDisplayItems(
     );
   }
   if (props.breakAfterMessageIds?.length) {
-    const anchors = new Set(props.breakAfterMessageIds);
-    projected = projected.flatMap((item) =>
-      item.kind === "message" && anchors.has(persistedMessageEntryId(item.message) ?? "")
-        ? [item, buildActivityBoundary(item)]
+    // Keep the break through activity, run and system-event grouping. Only the
+    // transcript renders the caption, after it has assigned each message a row.
+    const byId = new Map<string, ChatItem>();
+    for (const item of projected) {
+      const id =
+        item.kind === "message"
+          ? persistedMessageEntryId(item.message)
+          : "entryId" in item
+            ? item.entryId
+            : undefined;
+      if (id) {
+        byId.set(id, item);
+      }
+    }
+    const anchors = new Set(
+      props.breakAfterMessageIds.map((id) =>
+        byId.get(resolveTalkRowAnchor(props.messages, id, byId) ?? ""),
+      ),
+    );
+    projected = projected.flatMap((item): ChatItem[] =>
+      anchors.has(item)
+        ? [
+            item,
+            {
+              kind: "notice",
+              key: `caption-boundary:${item.key}`,
+              text: "",
+              timestamp: chatItemTimestamp(item) ?? 0,
+              captionBoundary: true,
+            },
+          ]
         : [item],
     );
   }

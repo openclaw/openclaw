@@ -183,6 +183,23 @@ describe("browser voice handoff history", () => {
     }
   });
 
+  it("starts audio with the system default when device discovery cannot load", async () => {
+    // mock-isolation: A failed module download leaves no discovery exports to spy on.
+    vi.doMock(import("./talk/device-discovery.ts"), () => {
+      throw new TypeError("Failed to fetch dynamically imported module");
+    });
+    try {
+      await f.state.toggleRealtimeTalk();
+      expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({
+        audio: expect.not.objectContaining({ deviceId: expect.anything() }),
+      });
+      expectDefined(transports.contexts[0], "audio transport").callbacks.onStatus?.("listening");
+      expect(f.current().realtimeTalkStatus).toBe("listening");
+    } finally {
+      vi.doUnmock("./talk/device-discovery.ts");
+    }
+  });
+
   it.each(["stop", "idle", "error"] as const)(
     "%s releases the realtime call's playback registration",
     async (release) => {

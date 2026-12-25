@@ -1,6 +1,7 @@
 import type { TalkConfigResult, TalkVoiceChangeEvent } from "@openclaw/gateway-protocol";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { loadSettings, patchSettings } from "../../../app/settings.ts";
+import { ignoreOptionalImportFailure } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError, formatUiExternalText } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
@@ -13,7 +14,6 @@ import {
   orderRealtimeTalkConversation,
   updateRealtimeTalkConversation,
 } from "./conversation.ts";
-import { discoverRealtimeTalkCameras } from "./device-discovery.ts";
 import { RealtimeTalkSession } from "./session.ts";
 import type { SplitTalkOptions } from "./split.ts";
 import { RealtimeTalkVoiceSelection } from "./voice-selection.ts";
@@ -40,9 +40,12 @@ const showCameraError = (state: ChatRealtimeState, error: unknown) => {
   });
 };
 async function refreshCameraDevices(state: ChatRealtimeState, session: RealtimeTalkSession) {
-  const result = await discoverRealtimeTalkCameras(() => false);
+  const discovery = await import("./device-discovery.ts").catch(ignoreOptionalImportFailure);
+  const devices = discovery
+    ? (await discovery.discoverRealtimeTalkCameras(() => false)).devices
+    : [];
   if (state.realtimeTalk.snapshot.realtimeTalkSession === session) {
-    state.realtimeTalk.update({ realtimeTalkCameraDevices: result.devices });
+    state.realtimeTalk.update({ realtimeTalkCameraDevices: devices });
   }
 }
 
