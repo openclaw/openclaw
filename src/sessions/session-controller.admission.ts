@@ -41,6 +41,7 @@ export type SessionTurnAdmission = {
   controllerInput?: SessionControllerInput;
   abortSignal?: AbortSignal;
   projectSessionActive?: false;
+  optionalMaintenance?: true;
   requester?: SessionControllerSourceAdapter["requester"];
   onCancelled?: (reason?: unknown) => void;
   onSettled?: () => Promise<void>;
@@ -207,6 +208,7 @@ export async function withSessionTurn<T>(
           target,
           signal: params.abortSignal,
           projectSessionActive: params.projectSessionActive,
+          optionalMaintenance: params.optionalMaintenance,
           requester: params.requester,
           onCancelled: params.onCancelled,
           onSettled: params.onSettled,

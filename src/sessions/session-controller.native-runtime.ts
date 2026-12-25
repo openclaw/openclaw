@@ -22,11 +22,11 @@ function sessionClaimedByOtherRun(sessionId: string, runId: string): boolean {
     return false;
   }
   const claim = getSessionControllerEntryForOperation(resolution.operation).mailbox?.claim;
-  const runIds =
-    claim?.operation === resolution.operation
-      ? claim.inputs.flatMap((input) => (input.protocolRunId ? [input.protocolRunId] : []))
-      : [];
-  return runIds.length > 0 && !runIds.includes(runId);
+  const inputs = claim?.operation === resolution.operation ? claim.inputs : [];
+  const runIds = inputs.flatMap((input) => (input.protocolRunId ? [input.protocolRunId] : []));
+  return runIds.length > 0
+    ? !runIds.includes(runId)
+    : inputs.some((input) => input.sourceAdapter?.optionalMaintenance === true);
 }
 
 export async function waitForCapturedSessionNativeAttemptEnd(
