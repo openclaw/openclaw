@@ -29,7 +29,8 @@ const MicrophoneMenu = lazy(() => import("./chat-composer-microphone-menu.tsx"),
 });
 
 const MICROPHONE_HOVER_DELAY_MS = 250;
-const STOP_TO_TALK_GUARD_MS = 1_800;
+const STOP_TO_TALK_GUARD_MS = 1_000;
+const STOP_TO_TALK_ARM_MS = 30_000;
 const microphoneHoverStyle = {
   "--chat-microphone-reveal-delay": `${MICROPHONE_HOVER_DELAY_MS}ms`,
 };
@@ -403,16 +404,24 @@ export function renderChatPrimaryActionsSolid(
     !props.preparingAttachments &&
     !props.draft &&
     !props.hasAttachments;
-  const [talkGuardUntil, setTalkGuardUntil] = createSignal(0);
-  const talkGuardExpiry = createTimeout(() => setTalkGuardUntil(0), STOP_TO_TALK_GUARD_MS);
+  const [talkGuardArmed, setTalkGuardArmed] = createSignal(false);
+  createTimeout(
+    () => setTalkGuardArmed(false),
+    () => (talkGuardArmed() && showIdleTalk() ? STOP_TO_TALK_GUARD_MS : undefined),
+  );
+  const talkGuardArmExpiry = createTimeout(() => {
+    if (!showIdleTalk()) {
+      setTalkGuardArmed(false);
+    }
+  }, STOP_TO_TALK_ARM_MS);
   const armStopToTalkGuard = (event: MouseEvent) => {
     if (event.detail === 0) {
       return;
     }
-    setTalkGuardUntil(Date.now() + STOP_TO_TALK_GUARD_MS);
-    talkGuardExpiry.schedule();
+    setTalkGuardArmed(true);
+    talkGuardArmExpiry.schedule();
   };
-  const talkGuarded = () => talkGuardUntil() > Date.now();
+  const talkGuarded = () => talkGuardArmed();
   const microphonePicker = (
     <Show when={!props.mobileComposer && microphonePickerWithTalk(props)}>
       {(picker) => <MicrophonePicker {...picker()} />}
