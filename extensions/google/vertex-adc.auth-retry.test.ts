@@ -184,11 +184,15 @@ describe("google vertex ADC google-auth-library failure recovery", () => {
   });
 
   it("does not replace a newer identity when an old client fails late", async () => {
+    const [tempDir] = tempDirs;
+    if (tempDir === undefined) {
+      throw new Error("Missing Vertex ADC test directory");
+    }
     const old = Promise.withResolvers<string>();
     getAccessTokenMock.mockReturnValueOnce(old.promise).mockResolvedValue("new-token");
     const stale = expect(resolveGoogleVertexAuthorizedUserHeaders()).rejects.toThrow();
     await vi.advanceTimersByTimeAsync(0);
-    vi.stubEnv("HOME", path.join(tempDirs[0], "other"));
+    vi.stubEnv("HOME", path.join(tempDir, "other"));
     await resolveGoogleVertexAuthorizedUserHeaders();
     old.reject(new Error("stale client"));
     await vi.advanceTimersByTimeAsync(250);
