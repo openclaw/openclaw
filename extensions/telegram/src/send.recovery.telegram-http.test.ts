@@ -1275,7 +1275,9 @@ describe("Telegram send recovery conformance over HTTP", () => {
       ]);
       expectMethods(...methods);
       expect(requests[2]?.fields.text).toBe(
-        entry === "reply" ? "⚠️ note.ogg: Delivery failed. Try sending this file again." : undefined,
+        entry === "reply"
+          ? "⚠️ note.ogg: Delivery failed. Try sending this file again."
+          : undefined,
       );
     },
   );

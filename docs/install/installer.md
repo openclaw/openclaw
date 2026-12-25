@@ -745,7 +745,7 @@ The complete native Windows launcher → PowerShell → downloaded Node handoff 
 | `-DryRun`                   | Print actions only                                         |
 | `-NodeOnly`                 | Install only a private Node runtime; leave PATH unchanged  |
 | `-NodePrefix <path>`        | Required absolute private directory for `-NodeOnly`        |
-| `-Help`                     | Show usage                                                |
+| `-Help`                     | Show usage                                                 |
 
   </Accordion>
 
