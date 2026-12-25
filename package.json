@@ -2582,7 +2582,7 @@
     "@shikijs/core": "4.6.0",
     "@shikijs/engine-javascript": "4.6.0",
     "@shikijs/engine-oniguruma": "4.6.0",
-    "@sindresorhus/slugify": "3.0.1",
+    "@sindresorhus/slugify": "4.0.1",
     "@types/express": "5.0.6",
     "@types/hosted-git-info": "3.0.5",
     "@types/jsdom": "30.0.0",
