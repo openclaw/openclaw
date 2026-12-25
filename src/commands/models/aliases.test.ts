@@ -155,6 +155,15 @@ it("rejects blank removal before opening a config write", async () => {
   expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
 });
 
+it("rejects unmatched out-of-syntax removal before opening a config write", async () => {
+  configureModels({ "openai/fixture": { alias: "team/fast" } });
+  await expect(modelsAliasesRemoveCommand("team/missing", runtime)).rejects.toThrow(
+    "Alias must use letters, numbers, dots, underscores, colons, or dashes.",
+  );
+  expect(mocks.readConfigFileSnapshot).toHaveBeenCalledOnce();
+  expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+});
+
 it("removes every case-colliding user alias even when it shadows a built-in", async () => {
   configureModels({
     "openai/gpt-5.4-mini": { alias: "Gpt-Mini" },
