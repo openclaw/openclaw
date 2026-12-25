@@ -404,7 +404,9 @@ export function createTelegramDraftStream(params: {
   const clearStopKeyboard = async (messageId: number) => {
     liveTelegramStopButtons.delete(stopButtonKey(messageId));
     try {
-      await params.api.editMessageReplyMarkup(chatId, messageId);
+      await params.api.editMessageReplyMarkup(chatId, messageId, {
+        reply_markup: { inline_keyboard: [] },
+      });
     } catch (err) {
       if (!isTelegramMessageNotModifiedError(err) && !isTelegramMessageAlreadyDeletedError(err)) {
         params.warn?.(`telegram stop button removal failed: ${formatErrorMessage(err)}`);

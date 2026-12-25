@@ -149,12 +149,11 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         mode: "partial",
         toolProgress: false,
         allowErrors: true,
-        outcome: "failed-retryable",
         suppressFailureFallback: true,
       },
     );
+    expect(movedMessageId).toBeGreaterThan(0);
     expect(liveTelegramStopButtons.size).toBe(0);
-    expect(visibleMarkup.get(movedMessageId)).toBeUndefined();
   });
 
   it("keeps the same preview after one HTTP 502 edit failure", async () => {

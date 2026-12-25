@@ -446,6 +446,7 @@ describe("createTelegramDraftStream", () => {
     const stopMarkup = {
       inline_keyboard: [[{ text: "⏹ Stop", callback_data: "tgstop" }]],
     };
+    const stopRemoved = [[123, 17, { reply_markup: { inline_keyboard: [] } }]];
 
     it("travels with live updates and leaves with the final text", async () => {
       const api = createMockDraftApi();
@@ -480,7 +481,7 @@ describe("createTelegramDraftStream", () => {
       await stream.stop();
       await stream.removeStopButton();
       expect(api.editMessageText).not.toHaveBeenCalled();
-      expect(api.editMessageReplyMarkup.mock.calls).toEqual([[123, 17]]);
+      expect(api.editMessageReplyMarkup.mock.calls).toEqual(stopRemoved);
     });
 
     it("leaves a message that is kept while the next one starts", async () => {
@@ -488,7 +489,7 @@ describe("createTelegramDraftStream", () => {
       const stream = createDraftStream(api, { stopButtonAccountId: "default" });
       await updateAndFlush(stream, "First part");
       stream.forceNewMessage();
-      await vi.waitFor(() => expect(api.editMessageReplyMarkup.mock.calls).toEqual([[123, 17]]));
+      await vi.waitFor(() => expect(api.editMessageReplyMarkup.mock.calls).toEqual(stopRemoved));
     });
 
     it.each(["kept while the next one starts", "left by a failed run"])(
@@ -512,7 +513,7 @@ describe("createTelegramDraftStream", () => {
 
         edit.resolve(true);
         await flushed;
-        await vi.waitFor(() => expect(api.editMessageReplyMarkup.mock.calls).toEqual([[123, 17]]));
+        await vi.waitFor(() => expect(api.editMessageReplyMarkup.mock.calls).toEqual(stopRemoved));
         expect(liveTelegramStopButtons.has("default:123:17")).toBe(false);
       },
     );
@@ -550,7 +551,7 @@ describe("createTelegramDraftStream", () => {
       await stream.discard();
       await stream.removeStopButton();
       expect(liveTelegramStopButtons.has("default:123:17")).toBe(false);
-      expect(api.editMessageReplyMarkup.mock.calls).toEqual([[123, 17]]);
+      expect(api.editMessageReplyMarkup.mock.calls).toEqual(stopRemoved);
     });
 
     it("stays live until a moved message is replaced, then ends when the draft is deleted", async () => {
