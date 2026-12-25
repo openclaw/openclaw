@@ -38,49 +38,60 @@ function readResetTailEntries(
 ): unknown[] {
   let start = projection.state.activeEventCount;
   let entries: SessionTreeEntry[] = [];
+  const readPosition = (id: string) =>
+    readActiveTranscriptEntryIdentityInSnapshot(projection, id)?.activePosition;
   const extendTo = (position: number) => {
     entries = [...readActiveResetPlanningEntries(projection, position, start), ...entries];
     return position;
   };
-  const latestBoundary = () =>
-    entries.findLast((entry) => entry.type === "reset" || entry.type === "compaction");
-  const earliestReference = () => {
-    const boundary = latestBoundary();
+  const withPlacedResults = (window: SessionTreeEntry[]) => {
     const ids = new Set(
-      entries.flatMap((entry) => {
+      window.flatMap((entry) => {
         const placed = collectSessionContextEntryFact(entry).placementResultIds;
         return placed && !("invalid" in placed) ? placed : [];
       }),
     );
-    if (
-      boundary?.firstKeptEntryId &&
-      !(boundary.type === "reset" && resetKeepsCurrentSessionOnly(reason))
-    ) {
-      ids.add(boundary.firstKeptEntryId);
-    }
-    for (const entry of entries) {
+    for (const entry of window) {
       ids.delete(entry.id);
     }
-    const positions = Array.from(
-      ids,
-      (id) => readActiveTranscriptEntryIdentityInSnapshot(projection, id)?.activePosition ?? start,
-    );
-    return Math.min(start, ...positions);
+    const results = Array.from(ids, (id) => {
+      const position = readPosition(id);
+      return position === undefined
+        ? []
+        : readActiveResetPlanningEntries(projection, position, position + 1);
+    });
+    return [...results.flat(), ...window];
   };
   for (let size = RESET_TAIL_PAGE_SIZE; start > 0; size *= 2) {
     start = extendTo(Math.max(0, start - size));
-    for (let next = earliestReference(); next < start; next = earliestReference()) {
-      start = extendTo(next);
-    }
+    const boundaryIndex = entries.findLastIndex(
+      (entry) => entry.type === "reset" || entry.type === "compaction",
+    );
+    const current = withPlacedResults(entries.slice(boundaryIndex + 1));
     if (
-      latestBoundary() ||
-      projectResetTailEntries(entries, reason).filter(replayableTranscriptRole).length >=
-        REPLAY_TAIL_MAX_MESSAGES
+      projectResetTailEntries(current, reason).filter(replayableTranscriptRole).length >=
+      REPLAY_TAIL_MAX_MESSAGES
     ) {
-      break;
+      return current;
+    }
+    const boundary = entries[boundaryIndex];
+    if (boundary?.type === "reset" || boundary?.type === "compaction") {
+      const keptId =
+        boundary.type === "reset" && resetKeepsCurrentSessionOnly(reason)
+          ? undefined
+          : boundary.firstKeptEntryId;
+      const keptPosition = keptId ? readPosition(keptId) : undefined;
+      if (keptPosition !== undefined && keptPosition < start) {
+        start = extendTo(keptPosition);
+      }
+      const boundaryAt = entries.indexOf(boundary);
+      const keptIndex = entries.findIndex((entry) => entry.id === keptId);
+      return withPlacedResults(
+        entries.slice(keptIndex >= 0 && keptIndex < boundaryAt ? keptIndex : boundaryAt),
+      );
     }
   }
-  return entries;
+  return withPlacedResults(entries);
 }
 
 function readIndexedResetPlan(

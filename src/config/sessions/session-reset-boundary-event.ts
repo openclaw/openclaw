@@ -9,7 +9,10 @@ import {
 } from "../../../packages/agent-core/src/harness/session/session.js";
 import type { SessionTreeEntry } from "../../../packages/agent-core/src/harness/types.js";
 import { selectRecentUserAssistantReplayRecords } from "./transcript-replay.js";
-import { selectSessionTranscriptLeafControlledPath } from "./transcript-tree.js";
+import {
+  scanSessionTranscriptTree,
+  selectSessionTranscriptTreePathNodes,
+} from "./transcript-tree.js";
 
 type SessionResetBoundaryReason = "new" | "reset" | "idle" | "daily" | "cron-stale";
 
@@ -93,12 +96,15 @@ export function buildSessionResetBoundaryEvent(
   } & SessionResetBoundaryRequest,
 ): SessionResetBoundaryEvent {
   const entries = params.events.filter((event) => isRecord(event) && event.type !== "session");
-  const activeEntries = selectSessionTranscriptLeafControlledPath(entries) ?? entries;
+  const tree = scanSessionTranscriptTree(entries);
+  const activePath = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
+  const activeEntries =
+    activePath.length > 0 || tree.hasLeafControl ? activePath.map((node) => node.entry) : entries;
   const ids = new Set(params.events.map(recordId));
   return createSessionResetBoundaryEvent({
     ...params,
     activeEntries,
-    parentId: recordId(activeEntries.at(-1)) ?? null,
+    parentId: tree.nodes.length > 0 ? tree.appendParentId : (recordId(entries.at(-1)) ?? null),
     hasEntry: (id) => ids.has(id),
   });
 }

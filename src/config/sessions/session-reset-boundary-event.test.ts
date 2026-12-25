@@ -65,6 +65,27 @@ describe("reset boundary planning", () => {
     }
   });
 
+  it("does not count messages beside the active branch", () => {
+    const active = Array.from({ length: 6 }, (_, index) =>
+      message(
+        `m${index}`,
+        index === 0 ? null : `m${index - 1}`,
+        index % 2 === 0 ? "user" : "assistant",
+        "text",
+        index,
+      ),
+    );
+    const events = [
+      ...active,
+      { ...message("side-user", "m5", "user", "aside", 6), appendMode: "side" },
+      { ...message("side-assistant", "side-user", "assistant", "aside", 7), appendMode: "side" },
+    ];
+
+    expect(
+      buildSessionResetBoundaryEvent({ events, context: "preserve-tail", reason: "daily" }),
+    ).toMatchObject({ parentId: "side-assistant", firstKeptEntryId: "m0" });
+  });
+
   it("cuts prior conversation context for explicit reset boundaries", () => {
     const reason = "reset";
     const user = message("prior-user", null, "user", "discarded", 1);
