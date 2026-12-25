@@ -6,6 +6,7 @@ import { isComputerObservationAction } from "../../agents/tools/computer-tool-sh
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AgentRunDelegatedAuthority } from "../../infra/agent-run-authority.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
 import {
   parseComputerUseCapabilityDescriptor,
   type ComputerUseCapabilityDescriptor,
@@ -70,6 +71,8 @@ export function createGatewayComputerService(options: {
   hostDesktopService?: HostDesktopService;
 }) {
   let current: HostRuntime | undefined;
+  const admissions = new Map<string, Promise<void>>();
+  const reload = Symbol("provider reload");
   let stopped = false;
   let paused = false;
   let provisioning:
@@ -301,11 +304,15 @@ export function createGatewayComputerService(options: {
       if (
         process.platform !== "darwin" ||
         !target.startsWith("interactive:") ||
-        !provider ||
         provisioning ||
-        stopped ||
-        paused
+        stopped
       ) {
+        return;
+      }
+      if (paused) {
+        return "retry" as const;
+      }
+      if (!provider) {
         return;
       }
       const controller = new AbortController();
@@ -325,6 +332,16 @@ export function createGatewayComputerService(options: {
           signal: lifetime,
           assertCurrent,
         });
+      } catch (error) {
+        if (
+          lifetime.reason === reload &&
+          !stopped &&
+          !signal.aborted &&
+          configuredDesktopTarget() === target
+        ) {
+          return "retry" as const;
+        }
+        throw error;
       } finally {
         provisioning = undefined;
       }
@@ -354,7 +371,7 @@ export function createGatewayComputerService(options: {
       const affected = provider !== undefined && changedPluginIds.has(provider.pluginId);
       if (affected) {
         paused = true;
-        provisioning?.controller.abort();
+        provisioning?.controller.abort(reload);
       }
       return {
         drain: async () => {
@@ -526,11 +543,7 @@ export function createGatewayComputerService(options: {
       }
       clearTimeout(runtime.idleTimer);
       let dispatched = false;
-      const result = (async () => {
-        if (runtime.consentCurrent) {
-          await checkRuntimeConsent(runtime);
-          assertCurrent();
-        }
+      const dispatch = async () => {
         if (isTakeControl) {
           if (!options.hostDesktopService) {
             throw new Error("Gateway host desktop takeover is unavailable");
@@ -549,7 +562,20 @@ export function createGatewayComputerService(options: {
           timeoutMs: request.timeoutMs,
           assertCurrent,
         });
-      })();
+      };
+      const result = runtime.consentCurrent
+        ? enqueueKeyedTask({
+            tails: admissions,
+            key: execution.physicalId,
+            signal: request.signal,
+            task: async () => {
+              assertCurrent();
+              await checkRuntimeConsent(runtime);
+              assertCurrent();
+              return { response: dispatch() };
+            },
+          }).then(({ response }) => response)
+        : dispatch();
       execution.requests.set(request.idempotencyKey, { input: signature, result });
       try {
         return await result;

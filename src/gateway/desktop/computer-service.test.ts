@@ -1,11 +1,22 @@
+import { EventEmitter } from "node:events";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPairedComputerUseAvailabilityForSurface } from "../../agents/computer-use-node-capabilities.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../../test-utils/gateway-scheduler-clock.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { computerHandlers } from "../server-methods/computer.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
+import {
+  createDispatchTestHarness,
+  createOperatorWsClient,
+  requestFrame,
+} from "../server/ws-connection/authenticated-request-dispatch.test-support.js";
 import * as consent from "./computer-consent.js";
 import { startComputerHostProcess, type ComputerHostProcess } from "./computer-process.js";
 import { ComputerHostFinalizationError } from "./computer-protocol.js";
@@ -14,6 +25,7 @@ import { createGatewayComputerService, type GatewayComputerService } from "./com
 import { computerCapabilities, observeSettlement, whileHeld } from "./computer.test-support.js";
 import type { HostDesktopService } from "./host-source.js";
 import * as mac from "./mac-gateway-desktop.js";
+import { scheduleMacGatewayMaintenance } from "./mac-gateway-maintenance.js";
 import type { DesktopComputerLease } from "./managed-linux.js";
 
 vi.mock("./computer-process.js", () => ({ startComputerHostProcess: vi.fn() }));
@@ -385,6 +397,196 @@ describe("Gateway computer service", () => {
     f.config.plugins = { entries: { [plugin.id]: { enabled: true } } };
     f.config.desktop = { computer: logicalId };
   }
+
+  it.each(["ordered", "inverted"])(
+    "dispatches overlapping approved clicks in admission order: %s",
+    async (mode) => {
+      selectInteractive();
+      const read = vi.fn(async () => true);
+      using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+      const harness = createDispatchTestHarness({
+        extraHandlers: computerHandlers,
+        buildRequestContext: () => ({
+          gatewayComputerService: f.service,
+          getRuntimeConfig: () => f.config,
+          isConnectionActive: () => true,
+        }),
+      });
+      const client = createOperatorWsClient({
+        socket: new EventEmitter(),
+        scopes: ["operator.read", "operator.write"],
+      });
+      const send = async (id: string, x?: number) => {
+        const { command, params, generation, idempotencyKey } = f.click(id);
+        await harness.dispatcher.dispatch(
+          x === undefined
+            ? requestFrame(id, "computer.status")
+            : requestFrame(id, "computer.invoke", {
+                command,
+                params: { ...params, x },
+                generation,
+                idempotencyKey,
+              }),
+          client,
+        );
+        expect(await harness.awaitResponseFrame(id)).toMatchObject({ ok: true });
+      };
+      await send("status");
+      expect(capture).toHaveBeenCalledOnce();
+      using admitted = vi.spyOn(f.service, "invoke");
+      using child = vi.spyOn(f.children[0]!, "invoke");
+      const first = createDeferredCore<boolean>();
+      const second = createDeferredCore<boolean>();
+      read.mockClear().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      const one = send("one", 1);
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      const two = send("two", 2);
+      await vi.waitFor(() => expect(admitted).toHaveBeenCalledTimes(2));
+      if (mode === "inverted") {
+        second.resolve(true);
+      } else {
+        first.resolve(true);
+      }
+      await nextTurn();
+      first.resolve(true);
+      second.resolve(true);
+      await Promise.all([one, two]);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(child.mock.calls.map(([request]) => request.params.x)).toEqual([1, 2]);
+    },
+  );
+
+  it("cancels queued input without bypassing consent or blocking the worker after handoff", async () => {
+    selectInteractive();
+    const read = vi.fn(async () => true);
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+    await f.service.status();
+    expect(capture).toHaveBeenCalledOnce();
+    const gate = createDeferredCore<boolean>();
+    const response = createDeferredCore<unknown>();
+    using child = vi.spyOn(f.children[0]!, "invoke").mockReturnValueOnce(response.promise);
+    read.mockClear().mockReturnValueOnce(gate.promise);
+    const first = f.service.invoke(f.click("first"));
+    let last: Promise<unknown> | undefined;
+    try {
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      const controller = new AbortController();
+      const cancelled = f.service.invoke({ ...f.click("cancel"), signal: controller.signal });
+      const observed = observeSettlement(cancelled);
+      last = f.invoke();
+      await nextTurn();
+      controller.abort();
+      await nextTurn();
+      expect(observed.settled).toHaveBeenCalledOnce();
+      await expect(cancelled).rejects.toThrow();
+      expect(read).toHaveBeenCalledOnce();
+      expect(child).not.toHaveBeenCalled();
+      gate.resolve(true);
+      await nextTurn();
+      expect(child.mock.calls.map(([request]) => request.command)).toEqual([
+        "computer.act",
+        "screen.snapshot",
+      ]);
+      await expect(last).resolves.toEqual(screenshot);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      gate.resolve(true);
+      response.resolve({ ok: true });
+      await Promise.all([first, last]);
+    }
+  });
+
+  it("refuses queued input when approval ends after the preceding check", async () => {
+    selectInteractive();
+    const read = vi.fn(async () => true);
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+    await f.service.status();
+    expect(capture).toHaveBeenCalledOnce();
+    const gate = createDeferredCore<boolean>();
+    read.mockClear().mockReturnValueOnce(gate.promise).mockResolvedValueOnce(false);
+    using child = vi.spyOn(f.children[0]!, "invoke");
+    const first = f.invoke();
+    const second = f.service.invoke(f.click("revoked"));
+    const results = Promise.allSettled([first, second]);
+    await nextTurn();
+    gate.resolve(true);
+    expect(await results).toMatchObject([
+      { status: "fulfilled" },
+      {
+        status: "rejected",
+        reason: expect.objectContaining({ message: expect.stringContaining("confirm access") }),
+      },
+    ]);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(child.mock.calls.map(([request]) => request.command)).toEqual(["screen.snapshot"]);
+    expect(f.children[0]!.close).toHaveBeenCalledOnce();
+  });
+
+  it.each(["interrupted", "paused", "unrelated", "off", "revoked", "disabled"])(
+    "finishes scheduled Mac provisioning after plugin reload: %s",
+    async (mode) => {
+      selectInteractive();
+      const platform = mockProcessPlatform("darwin");
+      using capture = vi
+        .spyOn(consent, "captureComputerConsent")
+        .mockResolvedValue(async () => true);
+      const clock = createGatewaySchedulerClock();
+      const scheduler = createTestGatewayScheduler(clock.clock);
+      const warn = vi.fn();
+      const installDone = vi.fn();
+      const interrupted = !["paused", "unrelated"].includes(mode);
+      using install = vi
+        .spyOn(mac, "provisionMacGatewayDesktop")
+        .mockImplementation(async ({ signal }) => {
+          if (interrupted && install.mock.calls.length === 1) {
+            const reload = f.service.preparePluginReload({
+              changedPluginIds: new Set(["cua-computer"]),
+            });
+            await reload.drain();
+            for (const entry of f.registry.nodeHostCommands) {
+              entry.command = { ...entry.command };
+            }
+            reload.resume();
+            expect(signal.aborted).toBe(true);
+            signal.throwIfAborted();
+          }
+          installDone();
+        });
+      scheduleMacGatewayMaintenance({
+        service: f.service,
+        scheduler,
+        delayMs: 10,
+        isClosing: () => false,
+        isBusy: () => false,
+        log: { warn },
+      });
+      try {
+        const reload = f.service.preparePluginReload({
+          changedPluginIds: new Set([mode === "paused" ? "cua-computer" : "other"]),
+        });
+        await reload.drain();
+        await clock.advanceBy(10);
+        reload.resume();
+        expect(scheduler.nextWakeAtMs).toBe(mode === "unrelated" ? null : 30_010);
+        if (mode === "disabled") {
+          f.config.plugins = { enabled: false };
+        } else if (mode === "off") {
+          f.config.desktop!.computer = "off";
+        } else if (mode === "revoked") {
+          capture.mockResolvedValue(async () => false);
+        }
+        await clock.advanceBy(30_000);
+        const disabled = mode === "off" || mode === "disabled";
+        expect(installDone).toHaveBeenCalledTimes(disabled || mode === "revoked" ? 0 : 1);
+        expect(capture).toHaveBeenCalledTimes(interrupted && !disabled ? 2 : 1);
+        expect(warn).toHaveBeenCalledTimes(mode === "revoked" ? 1 : 0);
+        expect(scheduler.nextWakeAtMs).toBeNull();
+      } finally {
+        platform.mockRestore();
+        await scheduler.stop();
+      }
+    },
+  );
 
   it.each([
     "close",
