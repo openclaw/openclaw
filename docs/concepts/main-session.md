@@ -69,8 +69,9 @@ isolate DMs. See
   full history stays saved.
 - `/new` and `/reset` clear the active context and end public sharing. The end of the
   conversation is saved to the daily notes, and earlier history stays searchable.
-- When an agent's sessions use more than `session.maintenance.maxDiskBytes` (default
-  `10gb`), the oldest history moves to a compressed archive. See
+- When an agent's sessions exceed `session.maintenance.maxDiskBytes` (default
+  `10gb`), disk cleanup can permanently delete old history and eligible archived
+  sessions. See
   [Session maintenance](/reference/session-management-compaction/maintenance).
 
 ## When you want isolation instead

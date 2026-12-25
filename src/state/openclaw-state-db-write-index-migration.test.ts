@@ -99,7 +99,7 @@ it.each(["runtime", "doctor"] as const)(
          claw_package_refs template_package_refs claw_cron_refs template_cron_refs
          claw_mcp_server_refs template_mcp_server_refs agent_provenance worker_environments
          operator_approvals session_repository_workspaces worker_workspace_pending_results worker_session_placements
-         sqlite_stat1 sqlite_stat4`.split(/\s+/),
+         meeting_transcript_sessions sqlite_stat1 sqlite_stat4`.split(/\s+/),
         () => {
           if (owner === "doctor") {
             expect(repairState(options).warnings).toEqual([]);

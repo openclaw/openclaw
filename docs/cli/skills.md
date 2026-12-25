@@ -67,6 +67,11 @@ reported instead of showing local skills.
 
 By default, skills are installed into the agent's workspace `skills/` directory.
 
+Pass `--json` before or after `install` for `ok`, `slug`, `targetDir`, and `version`
+(ClawHub) or `source` (Git or local). Failures return `{ ok: false, error }` and exit 1.
+JSON mode writes audit notices to stderr, skips interactive prompts, keeps blocked
+verdicts terminal, and follows the non-interactive install-policy warning rules.
+
 | Source                            | What it installs                                                                                   |
 | --------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `@owner/<slug>`                   | A ClawHub skill.                                                                                   |
@@ -112,6 +117,13 @@ policy to return `allow`.
 openclaw skills update @owner/<slug>
 openclaw skills update --all --global
 ```
+
+Pass `--json` before or after `update` to get `{ ok, results }` without prompts.
+When `--all` finds no tracked skills, `results` is empty. A single untracked skill
+produces a failed entry, a local-change refusal includes `code: "force_required"`
+with a `--force` recovery `hint`, and an interrupted batch reports
+`{ ok: false, interrupted: true, results }` while keeping the signal exit code.
+Command-level errors return `{ ok: false, error }`.
 
 It stops when installed files have local changes. `--force` replaces the skill
 and discards those changes, and `--all --force` does so for every skill. Skills

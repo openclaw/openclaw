@@ -66,7 +66,9 @@ current task status instead of starting a second generation.
 
 Videos are saved in OpenClaw-managed media storage. The default cap is 16MB;
 `agents.defaults.mediaMaxMb` raises it. If a file is too large to save but the provider also
-returned a hosted URL, OpenClaw delivers that URL.
+returned a hosted URL, OpenClaw delivers that URL. In web chat, you get an
+**Open video** link if the provider's link opens without a sign-in and doesn't contain a key.
+Provider links can expire, so download any video you want to keep.
 
 ### Task lifecycle
 

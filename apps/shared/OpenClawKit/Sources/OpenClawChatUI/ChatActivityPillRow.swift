@@ -39,17 +39,40 @@ struct ChatActivityPillRow<ProgressMenu: View>: View {
     @State private var fadesTrailing = false
 
     var body: some View {
+        let isRestoredDraft = self.status?.id == OpenClawChatStatus.restoredDraftID
+        let hasActivities = self.viewModel.replyTarget != nil || !self.pills.isEmpty
+        VStack(alignment: .leading, spacing: ChatActivityPillMetrics.spacing) {
+            if !isRestoredDraft || hasActivities {
+                self.scrollingPills(status: isRestoredDraft ? nil : self.status)
+            }
+            if isRestoredDraft, let status = self.status {
+                ChatStatusStripFace(status: status, hasActivityRow: hasActivities)
+                    .frame(width: self.column.columnWidth)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .clipped()
+            }
+        }
+        .fixedSize(horizontal: false, vertical: isRestoredDraft && hasActivities)
+        // The open effort bar floats over this band; the pills step aside until it closes.
+        .opacity(self.panels?.panel == .effort ? 0 : 1)
+        .allowsHitTesting(self.panels?.panel != .effort)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Chat activity"))
+        .accessibilityIdentifier("chat-activity-pills")
+    }
+
+    private func scrollingPills(status: OpenClawChatStatus?) -> some View {
         let animation: Animation? = self.reduceMotion ? nil : .smooth(duration: 0.2)
-        let hasNeighbors = !self.pills.isEmpty || self.status != nil
+        let hasNeighbors = !self.pills.isEmpty || status != nil
         let replyWidth = max(0, self.column.columnWidth - (hasNeighbors ? ChatActivityPillMetrics.fade : 0))
-        ScrollView(.horizontal, showsIndicators: false) {
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: ChatActivityPillMetrics.spacing) {
                 if let target = self.viewModel.replyTarget {
                     ChatReplyPill(target: target, onCancel: self.viewModel.clearReplyTarget)
                         .frame(maxWidth: replyWidth)
                         .transition(.move(edge: .leading).combined(with: .opacity))
                 }
-                if let status = self.status {
+                if let status {
                     ChatStatusStripFace(status: status)
                         .frame(maxWidth: self.column.columnWidth)
                         .transition(.opacity)
@@ -94,7 +117,7 @@ struct ChatActivityPillRow<ProgressMenu: View>: View {
                     }
                 }
             }
-            .animation(animation, value: self.status?.id)
+            .animation(animation, value: status?.id)
             .animation(animation, value: self.pills)
             .animation(animation, value: self.viewModel.replyTarget?.selectionID)
         }
@@ -120,12 +143,6 @@ struct ChatActivityPillRow<ProgressMenu: View>: View {
                     .frame(width: self.fadesTrailing ? ChatActivityPillMetrics.fade : 0)
             }
         }
-        // The open effort bar floats over this band; the pills step aside until it closes.
-        .opacity(self.panels?.panel == .effort ? 0 : 1)
-        .allowsHitTesting(self.panels?.panel != .effort)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("Chat activity"))
-        .accessibilityIdentifier("chat-activity-pills")
     }
 }
 

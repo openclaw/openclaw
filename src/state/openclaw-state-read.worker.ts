@@ -10,7 +10,11 @@ import {
 import { withStateDatabaseColdAdmission } from "../infra/gateway-state-owner.js";
 import { bunSqliteNativeCleanupPending } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { withSqliteReaderOwner } from "../infra/sqlite-reader-lifecycle.js";
+import {
+  currentSqliteOperationTiming,
+  type PostgresOperationTrace,
+  withSqliteReaderOwner,
+} from "../infra/sqlite-reader-lifecycle.js";
 import { readSourceJournalMode } from "../infra/sqlite-readonly-location.js";
 import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
 import { runWithSqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
@@ -52,6 +56,21 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
 ): Promise<OpenClawStateReadReply> {
   // SAFETY: Only the typed state-read pool sends requests on this private worker port.
   const input = message as OpenClawStateReadRequest;
+  const postgres: PostgresOperationTrace | undefined = input.postgresTrace
+    ? { trace: input.postgresTrace, batch: { statements: [], dropped: 0 } }
+    : undefined;
+  const startedAt = postgres ? performance.now() : 0;
+  const stampReply = (reply: OpenClawStateReadReply): OpenClawStateReadReply =>
+    postgres?.used
+      ? {
+          ...reply,
+          postgres: {
+            ...postgres.batch,
+            startedAt: performance.timeOrigin + startedAt,
+            durationMs: performance.now() - startedAt,
+          },
+        }
+      : reply;
   let sourceAdmitted: true | undefined;
   let nativeCleanupFailure: OpenClawStateReadReply["nativeCleanupFailure"];
   try {
@@ -348,7 +367,15 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     const execute = () =>
       withSqliteReaderOwner(
         { operation: input.command.type, ownerKind: "worker" },
-        () => runWithSqliteWorkerStateContext(input.context, executeRead),
+        () => {
+          if (postgres) {
+            const timing = currentSqliteOperationTiming();
+            if (timing) {
+              timing.transactions.postgres = postgres;
+            }
+          }
+          return runWithSqliteWorkerStateContext(input.context, executeRead);
+        },
         undefined,
         log,
       );
@@ -366,16 +393,16 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     ) {
       nativeCleanupFailure ??= { error: undefined };
     }
-    return nativeCleanupFailure ? { ...reply, nativeCleanupFailure } : reply;
+    return stampReply(nativeCleanupFailure ? { ...reply, nativeCleanupFailure } : reply);
   } catch (value) {
     const error = toStringifiedError(value);
-    return {
+    return stampReply({
       ok: false,
       sourceAdmitted,
       message: error.message,
       error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
       ...(nativeCleanupFailure ? { nativeCleanupFailure } : {}),
-    };
+    });
   }
 };
 

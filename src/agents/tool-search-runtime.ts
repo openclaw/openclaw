@@ -689,8 +689,9 @@ export class ToolSearchRuntime {
     const runExecution = async () => {
       this.pluginRuntimeRefresh.assertCurrent();
       const execute = () =>
-        runWithToolResultDelivery(delivery === "value" ? "value" : "direct", () =>
-          executeTool(invocation),
+        runWithToolResultDelivery(
+          delivery === "value" || options.mcpNamespaceGuest ? "value" : "direct",
+          () => executeTool(invocation),
         );
       if (entry.tool.resultContentSource !== "network") {
         return await execute();

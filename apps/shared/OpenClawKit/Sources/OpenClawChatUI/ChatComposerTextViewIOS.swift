@@ -20,6 +20,7 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
     var minHeight: CGFloat
     var maxHeight: CGFloat
     var onFocusChange: (UITextView?) -> Void
+    var panels: ChatComposerPanelController?
     var onHistoryUp: (Bool) -> Bool
     var onHistoryDown: () -> Bool
     /// Nil leaves paste entirely to UIKit.
@@ -45,6 +46,7 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         let previous = context.coordinator.parent
         let restyle = !self.mentionPicks.isEmpty && (previous.colorScheme != self.colorScheme ||
             previous.dynamicTypeSize != self.dynamicTypeSize)
+        self.panels?.editor = textView
         context.coordinator.parent = self
         context.coordinator.scheduleInteractionUpdate(textView)
 
