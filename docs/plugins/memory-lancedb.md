@@ -65,7 +65,9 @@ When `memory-lancedb` owns the memory slot, Doctor, `openclaw memory status`, an
 the Control UI Memory overview report it as the memory provider. It answers the
 Gateway methods `memory.status`, `memory.search` with `version: 2`, and
 `memory.get`. Operators and owner-private sessions can read that agent's memories.
-Other sessions receive no stored hits.
+Other sessions receive no stored hits. The plugin's own tools and
+automatic recall follow the same rule; see
+[Who can read stored memories](#who-can-read-stored-memories).
 
 The Control UI Memories tab cannot search or open LanceDB memories. Use
 `memory_recall`, `openclaw ltm`, or the Gateway methods instead.
@@ -80,6 +82,55 @@ Status does not test the embedding service.
 
 If embedding credentials are unavailable, inspect the Gateway log, resolve the
 secret-provider failure, run `openclaw secrets reload`, and retry memory search.
+
+## Who can read stored memories
+
+Stored memories belong to the agent's owner. `memory_recall`, `memory_forget`,
+and automatic recall use them only in sessions the Gateway gives an
+owner-private memory audience for that agent: the owner's direct chats, the
+sessions spawned from them, and scheduled runs linked to one of them. The owner
+is whoever `commands.ownerAllowFrom` lists, plus Control UI and local WebChat
+clients with `operator.admin`. A channel's `allowFrom` lets someone talk to the
+agent but does not make them the owner; pairing records the first approved
+sender as the owner, and `openclaw doctor` warns when no owner is configured.
+
+Every other session is refused: group chats and channels (including the owner's
+own messages there), direct chats with anyone else, and sessions with no chat,
+such as unlinked scheduled jobs, hook runs, Gateway `tools.invoke` calls, and
+`openclaw agent --session-key` runs on a key that names no chat.
+The tools return the Gateway's refusal, which names the reason and the next
+step, and automatic recall skips the turn before its prompt reaches the
+embedding provider. Each turn's access is fixed when its tools are prepared,
+from the audience the Gateway gave the session.
+
+`ownerOnly` does not limit saving. `memory_store` works wherever the turn's tool
+policy allows it, and automatic capture also needs `autoCapture`. Neither saves
+from incognito sessions. Operators can still list and search the store with
+`openclaw ltm`.
+
+To let every session recall and forget the agent's memories, as before, turn off
+`ownerOnly`:
+
+```json5
+{
+  plugins: {
+    entries: {
+      "memory-lancedb": {
+        config: {
+          ownerOnly: false,
+        },
+      },
+    },
+  },
+}
+```
+
+Replies in a group are visible to everyone in it, so this shares whatever the
+agent recalls there with the whole group.
+
+Changing `ownerOnly` reloads the plugin without a Gateway restart. Turns that
+start after the reload use the new setting; a turn already running keeps the
+one it started with.
 
 ## Embedding config
 

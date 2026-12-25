@@ -87,6 +87,8 @@ const SENTENCES = {
     "OpenClaw did not start this request. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.",
   "workspace-not-owned":
     "OpenClaw did not start this request. Only the person who started this conversation or an administrator can restore its workspace. Ask an administrator to restore this workspace, or start a new conversation.",
+  "owner-private-memory":
+    "OpenClaw did not start this request. Stored memories belong to the agent's owner, and this session is not one of the owner's private sessions with this agent. Ask the owner to do it in a direct chat with the agent.",
   "creator-read-shared-audience":
     "OpenClaw did not start this request. Other people can read this conversation, and your other sessions may be private to you. Ask again in a Draft session, which only you can read.",
 } satisfies Record<OperatorRefusalCause, string>;
