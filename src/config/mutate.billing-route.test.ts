@@ -228,6 +228,25 @@ it("warns when re-saving a disabled key-first key moves the plan model to it", a
   expect(billingWarnings()).toEqual(keyFirstRouteWarnings);
 });
 
+it("warns when one agent's new key moves only that agent off an unlisted sign-in", async () => {
+  const model = "plan/model-a";
+  const agents = { ownership: "explicit", entries: { main: { model }, work: { model } } } as const;
+  writeConfig({ plugins: { allow: [] }, agents });
+  await seedPlanAndKey();
+  const { profileId, billingRouteWarnings } = await saveModelProviderApiKey({
+    provider: "plan",
+    apiKey: "synthetic-work-key",
+    agentId: "work",
+    agentDir: path.join(stateDir, "agents", "work", "agent"),
+    keepSharedKey: true,
+  });
+  expect(billingRouteWarnings).toHaveLength(2);
+  for (const warning of billingRouteWarnings!) {
+    expect(warning).toContain("(agent work)");
+    expect(warning).toContain(`via metered API-key profile ${profileId}`);
+  }
+});
+
 it("skips the credential comparison when no configured model had a billing route", async () => {
   writeConfig({
     plugins: { allow: [] },

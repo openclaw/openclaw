@@ -13,6 +13,7 @@ import {
   type AuthCredentialReasonCode,
 } from "./credential-state.js";
 import { resolveExplicitAuthOrderSelection } from "./explicit-order.js";
+import { isAgentKeyProfileId } from "./identity.js";
 import { isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { dedupeProfileIds } from "./profile-list.js";
 import { isSetupCredentialAccessible } from "./setup-access.js";
@@ -189,8 +190,11 @@ function resolveAuthProfileCandidateOrder(
     Object.entries(profiles)
       .filter(([, profile]) => matchesStoredProvider(profile.provider))
       .map(([profileId]) => profileId);
-  const explicitProfiles = compatibleProfileIds(cfg?.auth?.profiles ?? {});
   const storeProfiles = compatibleProfileIds(store.profiles);
+  const explicitProfiles = [
+    ...compatibleProfileIds(cfg?.auth?.profiles ?? {}),
+    ...storeProfiles.filter(isAgentKeyProfileId),
+  ];
   const baseOrder =
     explicitOrder ?? (explicitProfiles.length > 0 ? explicitProfiles : storeProfiles);
   const repairedFallbackToStoreProfiles =
