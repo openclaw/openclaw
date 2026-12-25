@@ -56,10 +56,6 @@ export function resolveMemoryRankingFlags(
   return profile === "lexical-priority" ? LEXICAL_PRIORITY_RANKING_FLAGS : CURRENT_RANKING_FLAGS;
 }
 
-export function normalizeMemoryRankingProfile(value: unknown): MemoryRankingProfile {
-  return value === "lexical-priority" ? "lexical-priority" : DEFAULT_MEMORY_RANKING_PROFILE;
-}
-
 /**
  * Whether stored vector scores for keyword candidates outside the primary
  * vector window should be completed into the fusion result set. The

@@ -3,7 +3,6 @@ import {
   CURRENT_RANKING_FLAGS,
   DEFAULT_MEMORY_RANKING_PROFILE,
   createRankingFlagsForTest,
-  normalizeMemoryRankingProfile,
   resolveMemoryRankingFlags,
 } from "./ranking-profile.js";
 
@@ -25,12 +24,6 @@ describe("ranking profile resolver", () => {
       gateVectorScoreCompletion: true,
       rawKeywordScaling: true,
     });
-  });
-
-  it("normalizes unknown values to current (runtime never sees invalid config)", () => {
-    expect(normalizeMemoryRankingProfile("bogus")).toBe("current");
-    expect(normalizeMemoryRankingProfile(undefined)).toBe("current");
-    expect(normalizeMemoryRankingProfile("lexical-priority")).toBe("lexical-priority");
   });
 
   it("constructs an internal flags carrier with individual flags for mechanism tests", () => {

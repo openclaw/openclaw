@@ -25,13 +25,30 @@ describe("memory status rankingProfile contract", () => {
   });
 
   it("reports the configured per-agent profile from resolved settings", async () => {
-    const manager = await getPersistentManager(createCfg({ provider: "none" }));
+    const cfg = createCfg({ provider: "none" });
+    cfg.agents = {
+      ...cfg.agents,
+      entries: {
+        ...cfg.agents?.entries,
+        main: {
+          ...cfg.agents?.entries?.main,
+          memory: {
+            ...cfg.agents?.entries?.main?.memory,
+            search: {
+              ...cfg.agents?.entries?.main?.memory?.search,
+              query: {
+                ...cfg.agents?.entries?.main?.memory?.search?.query,
+                rankingProfile: "lexical-priority",
+              },
+            },
+          },
+        },
+      },
+    };
+    // Resolve through the real per-agent config path rather than mutating
+    // manager internals, so schema shape + precedence stay exercised.
+    const manager = await getPersistentManager(cfg);
     await manager.sync({ reason: "test" });
-    // Simulate the resolver output for a per-agent override without widening
-    // the fixture's public config surface.
-    (
-      manager as unknown as { settings: { query: { rankingProfile: string } } }
-    ).settings.query.rankingProfile = "lexical-priority";
     const status = manager.status();
     expect(status.custom?.rankingProfile).toMatchObject({
       configured: "lexical-priority",
