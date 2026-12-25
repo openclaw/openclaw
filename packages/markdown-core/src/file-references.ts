@@ -14,7 +14,6 @@ const NAMED_PATH =
   /^(?:[\p{L}\p{M}\p{N}_.@-]+\/)+[\p{L}\p{M}\p{N}_.@-]+\.[\p{L}\p{M}\p{N}_-]+(?:#[\p{L}\p{M}\p{N}_.-]+)?$/u;
 const EXPLICIT_PATH =
   /^(?:\{baseDir\}|\.\.?)\/(?:[\p{L}\p{M}\p{N}_.@-]+\/)*[\p{L}\p{M}\p{N}_.@-]+(?:#[\p{L}\p{M}\p{N}_.-]+)?$/u;
-const PROSE_PATH_END = /[./][\w@#-]+$/u;
 const OUTPUT_OR_DEFAULT_PREFIX =
   /\b(?:(?:generate|write|save|create)\s+(?:the |an? )?(?:file|output)\s+(?:at|to|as)(?:\s+the requested path,?\s+or)?|(?:config(?:uration)?\s+)?default\s*:)\s*(?:\.\/[\p{L}\p{M}\p{N}_.@/-]+(?:\s+\/\s+|,?\s+or\s+))*$/iu;
 const OTHER_ROOT_QUALIFIER =
@@ -96,7 +95,7 @@ export function findMarkdownFileReferences(source: string): MarkdownFileReferenc
           sourceLine++;
         }
         const target = word.replace(/^[(“"']+|[.,;:!)”"']+$/gu, "");
-        if (!PROSE_PATH_END.test(target)) {
+        if (/\P{ASCII}/u.test(target)) {
           continue;
         }
         addPath(
