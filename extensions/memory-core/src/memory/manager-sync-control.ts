@@ -11,6 +11,13 @@ export class MemoryBackgroundRebuildInterruptedError extends Error {
   }
 }
 
+export class MemoryManagerClosingError extends Error {
+  constructor() {
+    super("Memory index manager is closing");
+    this.name = "MemoryManagerClosingError";
+  }
+}
+
 export function hasTargetedSessionSyncParams(params: MemorySyncParams | undefined): boolean {
   return Boolean(
     params?.sessions?.some((session) => session.sessionId.trim().length > 0) ||

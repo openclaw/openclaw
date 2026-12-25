@@ -39,7 +39,10 @@ import {
   type MemoryIndexMeta,
   type MemoryIndexProviderIdentity,
 } from "./manager-reindex-state.js";
-import { MemoryBackgroundRebuildInterruptedError } from "./manager-sync-control.js";
+import {
+  MemoryBackgroundRebuildInterruptedError,
+  MemoryManagerClosingError,
+} from "./manager-sync-control.js";
 import { MemorySyncOutcomeLedger } from "./manager-sync-outcome.js";
 import type { MemoryCoreRuntimeHost } from "./runtime-host.js";
 import { buildMemorySourceFilter, type MemorySourceFilter } from "./source-filter.js";
@@ -118,6 +121,7 @@ type MemoryFullReindexRetryBackoff = {
 };
 
 const VECTOR_LOAD_TIMEOUT_MS = 30_000;
+const AWAITED_SYNC_CLOSE_GRACE_MS = 3_000;
 const FULL_REINDEX_RETRY_INITIAL_DELAY_MS = 30_000;
 const FULL_REINDEX_RETRY_MAX_DELAY_MS = 30 * 60_000;
 const log = createSubsystemLogger("memory");
@@ -223,21 +227,40 @@ export abstract class MemoryManagerSyncBase {
   protected sessionAgentBusy = false;
   protected sessionBackgroundIndexing = false;
   protected syncIsBackground = false;
-  protected backgroundEmbeddingController?: AbortController;
+  private syncIsAwaited = true;
+  private syncController = new AbortController();
+  private syncCloseTimer?: NodeJS.Timeout;
 
   protected setSyncBackground(background = false): void {
     this.syncIsBackground = background;
-    this.backgroundEmbeddingController = background ? new AbortController() : undefined;
+    this.syncIsAwaited = !background;
+    if (!this.closing) {
+      this.syncController = new AbortController();
+    }
+  }
+
+  protected get syncSignal(): AbortSignal {
+    return this.cliSignal
+      ? AbortSignal.any([this.cliSignal, this.syncController.signal])
+      : this.syncController.signal;
   }
 
   protected beginClosing(): void {
     this.closing = true;
-    this.backgroundEmbeddingController?.abort(new Error("Memory index manager is closing"));
+    const stopSync = () => this.syncController.abort(new MemoryManagerClosingError());
+    if (!this.syncIsAwaited) {
+      stopSync();
+    }
+    this.syncCloseTimer ??= setTimeout(stopSync, AWAITED_SYNC_CLOSE_GRACE_MS);
+  }
+
+  protected endSyncCloseGrace(): void {
+    clearTimeout(this.syncCloseTimer);
   }
 
   protected joinIndexSync(sync: Promise<void>, background = false): Promise<void> {
     if (!background) {
-      this.backgroundEmbeddingController = undefined;
+      this.syncIsAwaited = true;
     }
     return sync;
   }
@@ -245,10 +268,12 @@ export abstract class MemoryManagerSyncBase {
 
   protected shouldYieldSessionIndexing(): boolean {
     this.cliSignal?.throwIfAborted();
+    if (this.syncIsAwaited) {
+      this.syncController.signal.throwIfAborted();
+    }
     const interrupted =
       this.syncIsBackground &&
-      (this.closed ||
-        (this.closing ? this.backgroundEmbeddingController !== undefined : this.sessionAgentBusy));
+      (this.closed || (this.closing ? !this.syncIsAwaited : this.sessionAgentBusy));
     if (interrupted && this.database !== this.publishedDatabase) {
       if (!this.database.supportsReindexSuspension) {
         throw new MemoryBackgroundRebuildInterruptedError();

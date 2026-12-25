@@ -45,6 +45,7 @@ import {
   type MemoryIndexIdentityState,
 } from "./manager-reindex-state.js";
 import type { MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
+import { MemoryManagerClosingError } from "./manager-sync-control.js";
 
 const EMBEDDING_PROBE_CACHE_TTL_MS = 30_000;
 const log = createSubsystemLogger("memory");
@@ -209,6 +210,9 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       try {
         await this.syncAdmitted({ reason: "embedding-bootstrap-recovery", force: true });
       } catch (err) {
+        if (err instanceof MemoryManagerClosingError) {
+          throw err;
+        }
         const message = redactSensitiveText(formatErrorMessage(err), { mode: "tools" });
         log.warn(`memory sync failed (embedding-bootstrap-recovery): ${message}`);
         activeFailure = this.markEmbeddingBootstrapFailure(err, { retainProvider: true });

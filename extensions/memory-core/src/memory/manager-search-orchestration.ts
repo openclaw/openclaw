@@ -37,6 +37,7 @@ import {
 import type { MemoryKeywordWorkerResult } from "./manager-search-types.js";
 import { prepareExactPathMatcher } from "./manager-search.js";
 import type { MemorySourceFileStateRow } from "./manager-source-state.js";
+import { MemoryManagerClosingError } from "./manager-sync-control.js";
 import { applyRetrievalRanking, prepareActiveProjectKeys } from "./project-ranking.js";
 import { applyTemporalDecayToHybridResults } from "./temporal-decay.js";
 
@@ -47,6 +48,7 @@ type MemoryIndexSearchOptions = NonNullable<Parameters<MemorySearchManager["sear
 function shouldPropagateSearchSyncError(error: unknown): boolean {
   return (
     (error instanceof WorkerTaskError && error.code === "overloaded") ||
+    error instanceof MemoryManagerClosingError ||
     readErrorName(error) === "DatabaseSearchCapabilityUnavailableError"
   );
 }
