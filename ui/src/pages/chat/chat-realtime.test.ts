@@ -17,6 +17,7 @@ import {
   type ChatRealtimeState,
 } from "./chat-realtime.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./talk/capture.ts";
+import { endedTalkPlacements } from "./talk/conversation-state.ts";
 import type { RealtimeTalkCameraDevice } from "./talk/input.ts";
 import { RealtimeTalkSession } from "./talk/session.ts";
 import type { RealtimeTalkCallbacks } from "./talk/shared.ts";
@@ -244,18 +245,29 @@ it.each([false, true])(
   },
 );
 
-it("keeps close-time transcript IDs only while retaining the conversation", async () => {
-  await start();
-  const { callbacks } = inspectSession();
-  callbacks.onTranscript?.({ role: "assistant", text: "Answer", final: true, itemId: "answer" });
-  stopSpy.mockImplementationOnce(async () => {
-    callbacks.onTranscriptOrder?.([{ itemId: "answer", order: 1, transcriptId: "voice:call:1" }]);
-  });
-  stopChatRealtimeTalk(state, { preserveConversation: true });
-  callbacks.onTranscriptOrder?.([{ itemId: "answer", order: 2, transcriptId: "stale" }]);
-  expect(read().realtimeTalkSession).toBeNull();
-  expect(entries().map(({ transcriptId }) => transcriptId)).toEqual(["voice:call:1"]);
-});
+it.each(["retained", "end", "navigation"])(
+  "scopes close-time transcript IDs to %s",
+  async (mode) => {
+    const { callbacks } = await start();
+    callbacks.onTranscript?.({ role: "assistant", text: "Answer", final: true, itemId: "answer" });
+    stopSpy.mockImplementationOnce(async () => {
+      callbacks.onTranscriptOrder?.([{ itemId: "answer", order: 1, transcriptId: "voice:call:1" }]);
+    });
+    if (mode === "end") {
+      await state.toggleRealtimeTalk();
+    } else {
+      stopChatRealtimeTalk(state, { preserveConversation: mode === "retained" });
+    }
+    callbacks.onTranscriptOrder?.([{ itemId: "answer", order: 2, transcriptId: "stale" }]);
+    expect(read().realtimeTalkSession).toBeNull();
+    expect(entries().map(({ transcriptId }) => transcriptId)).toEqual(
+      mode === "retained" ? ["voice:call:1"] : [],
+    );
+    expect(endedTalkPlacements(entries())).toEqual(
+      mode === "end" ? new Map([["voice:call:1", null]]) : undefined,
+    );
+  },
+);
 
 it.each([false, true])("launches with persisted devices (blocked storage: %s)", async (blocked) => {
   if (blocked) {

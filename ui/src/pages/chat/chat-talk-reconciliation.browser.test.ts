@@ -1054,6 +1054,7 @@ it.each([
   "late search",
   "trailing heartbeat",
   "repeated fallback",
+  "End Talk",
 ] as const)(
   "keeps a recorded tool at its dispatch position when a voice caption saves after %s",
   async (later) => {
@@ -1112,7 +1113,7 @@ it.each([
     onTranscript?.({
       ...caption,
       transcriptId: repeated ? undefined : caption.transcriptId,
-      final: false,
+      final: later === "End Talk",
     });
     const props = createChatProps({
       transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
@@ -1148,15 +1149,23 @@ it.each([
     await expect.poll(() => order().length).toBe(expected.length + 1);
     const live = order();
     state.chatMessages = props.messages;
-    onTranscript?.({ ...caption, final: true });
-    renderChatPropsInto(fixture, props);
-    await expect.poll(order).toEqual(live);
+    if (later === "End Talk") {
+      await state.toggleRealtimeTalk();
+      props.realtimeTalkActive = state.realtimeTalk.snapshot.realtimeTalkActive;
+      renderChatPropsInto(fixture, props);
+      await expect.poll(order).toEqual([...expected.slice(0, -1), "Summarize it."]);
+    } else {
+      onTranscript?.({ ...caption, final: true });
+      renderChatPropsInto(fixture, props);
+      await expect.poll(order).toEqual(live);
+    }
     props.messages = [
       ...props.messages,
       nativeMessage("user", "Which story?", 6, meta(6, "voice:call:1")),
     ];
     renderChatPropsInto(fixture, props);
     await expect.poll(() => fixture!.querySelector(".agent-chat__voice-turn")).toBeNull();
+    await expect.poll(() => order().length).toBe(live.length);
     expect(live.slice(-2)).toEqual([
       "Which story?",
       later === "activity" ? "Search" : "Summarize it.",

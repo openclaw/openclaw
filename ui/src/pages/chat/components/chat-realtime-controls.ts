@@ -8,7 +8,10 @@ import { resolveTalkRowAnchor, savedMessageAnchors } from "../chat-talk-anchors.
 import { displayChatHistory } from "../chat-thread-facts.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { isTalkConsultRun, transcriptRunId } from "../chat-thread-run-identity.ts";
-import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
+import {
+  endedTalkPlacements,
+  type RealtimeTalkConversationEntry,
+} from "../talk/conversation-state.ts";
 import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
@@ -69,20 +72,23 @@ export function placeTalkCaptions(
   props: Pick<ChatThreadProps, "messages" | "readRealtimeTalkConversation">,
   state: ChatThreadState,
 ) {
-  const { messages, readRealtimeTalkConversation } = props;
-  // Keep placements only while the saved row or the live caption is present.
-  if (state.talkCaptionAnchors?.size) {
+  const { messages } = props;
+  const captions = props.readRealtimeTalkConversation?.() ?? [];
+  const ended = endedTalkPlacements(captions);
+  if (state.talkCaptionAnchors?.size || ended) {
     const saved = savedMessageAnchors(messages);
-    for (const id of state.talkCaptionAnchors.keys()) {
+    for (const id of state.talkCaptionAnchors?.keys() ?? []) {
       if (!saved.has(id)) {
-        state.talkCaptionAnchors.delete(id);
+        state.talkCaptionAnchors?.delete(id);
+      }
+    }
+    for (const [id, anchor] of ended ?? []) {
+      if (saved.has(id)) {
+        (state.talkCaptionAnchors ??= new Map()).set(id, anchor);
       }
     }
   }
-  const captions = readRealtimeTalkConversation?.();
-  // End Talk clears the call owner. Keep only row IDs for this session so
-  // the next history update does not undo a placement the user already saw.
-  for (const entry of captions ?? []) {
+  for (const entry of captions) {
     if (entry.transcriptId && !entry.findConsultReply && entry.afterMessageId !== undefined) {
       // IDs can arrive after first paint, even in reverse. Keep the map in
       // caption order so saved siblings inherit their visible positions.
