@@ -23,7 +23,7 @@ import {
   resolveScheduledRequester,
   type ScheduledRequesterRef,
 } from "../../../cron/execution-context.js";
-import { resolveJobOwnerSource } from "../../../cron/job-owner-source.js";
+import { isJobOwnerSource } from "../../../cron/job-owner-source.js";
 import { resolveCronSessionTargetSessionKey } from "../../../cron/session-target.js";
 import { rowToCronJob } from "../../../cron/store/row-codec.js";
 import { resolveCronRunToolsAllow } from "../../../cron/tools-allow.js";
@@ -137,10 +137,7 @@ function checkRequesterOwnerReadOnly(
       if (!operatorScopeSatisfied("operator.admin", scopes)) {
         return { owner: false, check: "checked" };
       }
-      if (
-        openclawIdPrincipal ||
-        resolveJobOwnerSource(snapshot, ownerProfileId, cfg) !== "verified"
-      ) {
+      if (openclawIdPrincipal || !isJobOwnerSource(snapshot, ownerProfileId, cfg)) {
         return { owner: false, check: "unverified" };
       }
       const current = checkRequesterOwnerReadOnly(

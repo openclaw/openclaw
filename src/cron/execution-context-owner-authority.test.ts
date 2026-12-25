@@ -205,7 +205,7 @@ type Run = Omit<Awaited<ReturnType<typeof admitRun>>, "senderIsOwner"> & {
   senderIsOwner?: boolean;
 };
 
-async function embeddedTools(run: Run) {
+async function embeddedTools(run: Run, readWebContent = false) {
   return await createOpenClawCodingToolsInternalAsync({
     config: CFG,
     agentId: "main",
@@ -216,6 +216,7 @@ async function embeddedTools(run: Run) {
     jobId: "job-1",
     operationalRunInstance: run.admitted.operationalRunInstance,
     pluginExecutionAuthority: readAdmittedRunOperatorAuthority(run.admitted),
+    isTurnTainted: () => readWebContent,
     ...(run.senderIsOwner !== undefined ? { senderIsOwner: run.senderIsOwner } : {}),
     toolConstructionPlan: {
       includeBaseCodingTools: false,
@@ -317,6 +318,21 @@ describe("scheduled owner authority", () => {
     },
   );
 
+  it.each([
+    ["the owner keeps every tool", undefined, "operator.admin", ["gateway", "nodes", "portal"]],
+    ["someone else's job keeps none", "another-admin", "operator.admin", []],
+    ["a demoted admin keeps none", undefined, "operator.write", []],
+  ] as const)("after reading web content, %s", async (_name, otherProfileId, scope, kept) => {
+    seedScheduledSessions();
+    const run = await admitRun(savedSignInJob(otherProfileId ?? memberProfileId), [scope]);
+    const names = await callableOwnerOnly(await embeddedTools(run, true));
+    expect(names.filter((name) => ["gateway", "nodes", "portal"].includes(name))).toEqual(kept);
+    if (kept.length > 0) {
+      expect(names).toEqual(await callableOwnerOnly(await embeddedTools(run)));
+    }
+    run.settle();
+  });
+
   it("keeps the owner's extra tools from sub-agents of a scheduled run", async () => {
     seedScheduledSessions();
     const run = await admitRun(savedSignInJob(memberProfileId), ["operator.admin"]);
@@ -339,7 +355,6 @@ describe("scheduled owner authority", () => {
     expect(run.senderIsOwner).toBeUndefined();
     const embedded = await callableOwnerOnly(await embeddedTools(run));
     expect(await codexOwnerOnly(run)).toEqual(embedded);
-    expect(await callableOwnerOnly(await cliTools(run))).toEqual(embedded);
     for (const name of ["computer", "nodes", "portal", "screen", "terminal"]) {
       expect(embedded).not.toContain(name);
     }

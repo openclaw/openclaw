@@ -106,15 +106,6 @@ export class CodexNativeToolLifecycleProjector {
     }
   }
 
-  recordNativeNetworkResult(item: CodexThreadItem): void {
-    const toolCallOrdinal = this.nativeToolOutcomeOrdinals.get(item.id);
-    this.context.onToolOutcome?.({
-      toolName: itemName(item) ?? item.type,
-      ...(toolCallOrdinal !== undefined ? { toolCallOrdinal } : {}),
-      resultContentSource: "network",
-    });
-  }
-
   clearTerminalPresentationForNativeItem(item: CodexThreadItem | undefined): void {
     if (
       !item ||

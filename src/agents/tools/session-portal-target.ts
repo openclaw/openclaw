@@ -48,7 +48,7 @@ export function prepareSessionPortalToolAccess(input: {
       ? prepareSessionPortalToolTarget(input)
       : undefined;
   const operatorAuthority = input.pluginExecutionAuthority;
-  const scheduledOwner = readScheduledToolTargets(input)?.jobOwnerSource === "verified";
+  const scheduledOwner = readScheduledToolTargets(input)?.verifiedJobOwner === true;
   const hasIndependentAuthority = (name: string) =>
     (operatorAuthority?.participationCeiling &&
       participationAllowsTool(operatorAuthority.participationCeiling, name)) ||
@@ -60,7 +60,7 @@ export function prepareSessionPortalToolAccess(input: {
       ...resolveGatewayOwnerOnlyToolDenylist(
         input.senderIsOwner,
         operatorAuthority,
-        input.isTurnTainted?.(),
+        !retainScheduledOwnerTools && input.isTurnTainted?.(),
         retainScheduledOwnerTools,
       ),
       ...resolveOperatorScopedToolDenylist(input.senderIsOwner, operatorAuthority),
@@ -78,7 +78,7 @@ export function prepareSessionPortalToolAccess(input: {
                   toolName,
                   input.senderIsOwner,
                   operatorAuthority,
-                  input.isTurnTainted?.(),
+                  !scheduledOwner && input.isTurnTainted?.(),
                   scheduledOwner,
                 )
       : undefined,

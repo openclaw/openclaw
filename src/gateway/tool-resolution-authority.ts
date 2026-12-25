@@ -1,5 +1,4 @@
 import {
-  readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
@@ -168,24 +167,14 @@ function resolveGatewayScheduledToolAccess(
       scope === undefined &&
       readPersonalCronGrant(params.admittedRunContext?.operationalRunInstance.runId)),
   );
-  const scheduledOptions = readScheduledToolOptions(params.admittedRunContext, params.toolsAllow);
-  const scheduledTargets =
-    surface === "loopback" ? scheduledOptions.scheduledToolTargets : undefined;
   return {
     toolOptions: {
-      ...scheduledOptions,
+      ...readScheduledToolOptions(params.admittedRunContext, params.toolsAllow),
       ...(selfJobId ? { cronSelfRemoveOnlyJobId: selfJobId } : {}),
     },
     ownerOnlyDeny: (senderIsOwner, sessionPortal) => [
       ...resolveGatewayOwnerOnlyToolDenylist(
         surface === "http" ? senderIsOwner === true : senderIsOwner,
-        scheduledTargets &&
-          scheduledTargets.jobOwnerSource !== "unverified" &&
-          senderIsOwner === undefined
-          ? readAdmittedRunOperatorAuthority(params.admittedRunContext)
-          : undefined,
-        false,
-        scheduledTargets?.jobOwnerSource === "verified",
       ).filter(
         (name) =>
           name !== "sessions" &&

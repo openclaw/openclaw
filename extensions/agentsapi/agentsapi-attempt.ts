@@ -419,8 +419,7 @@ export async function runAgentsApiAttempt(
       onReconcile: (turn, items) =>
         projection!.reconcile(turn, items, { presentation: !finalizingProjection }),
       onUsageError: (error) => logFailure("Agents API token accounting unavailable", error),
-      onTranscriptOrderingGap: (historyUnread) =>
-        projection!.reportTranscriptOrderingGap(historyUnread),
+      onTranscriptOrderingGap: () => projection!.reportTranscriptOrderingGap(),
       onReconcileHistory: (entries) =>
         recordAgentsApiNativeHistory(runParams, remoteSessionId!, entries, assertProjectionCurrent),
       executeFunction: async (call) => {
