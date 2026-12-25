@@ -556,6 +556,7 @@ async function prepareMutableFileBindingsForSegments(params: {
   }
   const ordinaryCommands: BindingCommand[] = [];
   const segments = segmentsForInspection(params.segments);
+  let unboundWindowsShell = false;
   if (segments.some((segment) => segment.shellBinding === "changed-path")) {
     return UNBOUND_LOOKUP;
   }
@@ -612,6 +613,14 @@ async function prepareMutableFileBindingsForSegments(params: {
     const resolvedExecutable =
       segment.resolution?.execution.resolvedRealPath ?? segment.resolution?.execution.resolvedPath;
     if (
+      process.platform === "win32" &&
+      step &&
+      !shell &&
+      /^(?:bash|sh)\.exe$/i.test(path.win32.basename(resolvedExecutable ?? ""))
+    ) {
+      unboundWindowsShell = true;
+    }
+    if (
       executable &&
       step?.blockedCommand !== "lookup" &&
       !looksLikeExplicitPathToken(executable) &&
@@ -666,6 +675,9 @@ async function prepareMutableFileBindingsForSegments(params: {
   });
   if (!executables.ok) {
     return executables;
+  }
+  if (unboundWindowsShell) {
+    return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE, requiresReview: true };
   }
   return {
     ok: true,

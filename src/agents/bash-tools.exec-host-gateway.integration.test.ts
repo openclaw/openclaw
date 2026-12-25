@@ -169,6 +169,82 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   });
 
+  it.each(["bash.exe", "sh.exe"])(
+    "refuses a Windows %s launcher hidden by path normalization before consent",
+    async (name) => {
+      const cwd = fs.realpathSync(root);
+      const requested = path.join(cwd, "requested");
+      fs.mkdirSync(requested);
+      const shell = path.join(cwd, "bin", name);
+      fs.writeFileSync(shell, "", { mode: 0o755 });
+      for (const dir of [cwd, requested]) {
+        fs.writeFileSync(path.join(dir, "job.sh"), "# inert");
+      }
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "full", ask: "always", askFallback: "deny" },
+        agents: {},
+      });
+      const tool = createExecTool({
+        agentId: "main",
+        host: "gateway",
+        security: "full",
+        ask: "always",
+        cwd,
+        safeBins: [],
+        messageProvider: "webchat",
+      });
+      await withMockedPlatform("win32", async () => {
+        vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
+        for (const command of [
+          `${shell}/. ./job.sh blue`,
+          `pwsh -NoProfile -WorkingDirectory ${requested} -Command '${shell}/. ./job.sh blue'`,
+        ]) {
+          const result = await tool.execute("normalized-shell", { command });
+          expect(result.details).toMatchObject({ status: "failed", code: "SYSTEM_RUN_DENIED" });
+          expect(callGatewayTool).not.toHaveBeenCalled();
+          expect(spawn).not.toHaveBeenCalled();
+        }
+      });
+    },
+  );
+
+  it.each(["cmd.exe", "pwsh.exe"])(
+    "keeps opaque program review required when %s resolves to Windows Bash",
+    async (name) => {
+      const cwd = fs.realpathSync(root);
+      const shell = path.join(cwd, "bin", "bash.exe");
+      const alias = path.join(cwd, "bin", name);
+      fs.writeFileSync(shell, "", { mode: 0o755 });
+      fs.symlinkSync(shell, alias);
+      fs.writeFileSync(path.join(cwd, "job.mjs"), "");
+      fs.writeFileSync(path.join(cwd, "other.mjs"), "");
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
+        agents: { main: { allowlist: [{ pattern: "*" }] } },
+      });
+      const tool = createExecTool({
+        agentId: "main",
+        host: "gateway",
+        security: "allowlist",
+        ask: "on-miss",
+        cwd,
+        safeBins: [],
+        messageProvider: "webchat",
+      });
+      await withMockedPlatform("win32", async () => {
+        vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
+        const result = await tool.execute("opaque-shell", {
+          command: `${alias} -c 'node ./job.mjs' ./other.mjs`,
+        });
+        expect(result.details).toMatchObject({ status: "failed", code: "SYSTEM_RUN_DENIED" });
+        expect(callGatewayTool).not.toHaveBeenCalled();
+        expect(spawn).not.toHaveBeenCalled();
+      });
+    },
+  );
+
   it("rejects an ambiguous Windows PowerShell script before requesting approval", async () => {
     const shell = path.join(binDir, "pwsh.exe");
     const script = path.join(root, "approved.ps1");
