@@ -17,6 +17,7 @@ import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type {
   ChatPendingInputAction,
   ChatPendingInputView,
+  PendingInputHistory,
   PendingInputRequest,
 } from "./chat-pending-inputs.types.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
@@ -309,7 +310,7 @@ export async function requestPendingInputPage(
   state: ChatState,
   before: number | undefined,
   kind: PendingInputRequest["kind"] | "after-steer",
-  observedPage?: ChatPendingInputsPage,
+  history?: PendingInputHistory,
 ): Promise<void> {
   const view = getChatPendingInputs(state);
   const client = state.client;
@@ -342,7 +343,7 @@ export async function requestPendingInputPage(
   const current = () => ownsPendingInputRequest(state, view, request);
   try {
     const { fetchPendingInputPage } = await loadPendingInputRuntime();
-    await fetchPendingInputPage(state, view, request, current, observedPage);
+    await fetchPendingInputPage(state, view, request, current, history);
   } catch (error) {
     if (current()) {
       view.error = formatUiError(error);

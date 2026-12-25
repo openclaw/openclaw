@@ -1465,18 +1465,37 @@ describe("shared chat history transient recovery", () => {
     },
   );
 
-  it.each(["failed", "stale", "superseded"] as const)(
-    "keeps a confirmed cancellation through the refresh it starts (%s)",
-    async (outcome) => {
+  it.each([
+    ["row", "failed"],
+    ["row", "stale"],
+    ["row", "superseded"],
+    ["queued row", "failed"],
+    ["receipt", "failed"],
+    ["receipt", "stale"],
+    ["receipt", "superseded"],
+    ["off page", "failed"],
+    ["off page", "stale"],
+  ] as const)(
+    "keeps a confirmed cancellation through the refresh it starts (%s, %s)",
+    async (evidence, outcome) => {
       const { state, history, finish, socket, reply, reads } = await activeHistory();
       const { first, later } = queuedPair();
-      const pending = { ...first, queued: undefined };
-      const cancelled = { ...pending, state: "cancelled" as const };
-      const initial = { items: [pending, later], total: 22, queuedCount: 1, nextBefore: 21 };
+      const chip = evidence !== "row";
+      const receipt = evidence === "receipt" || evidence === "off page";
+      const pending = { ...first, runId: "first-run", queued: chip ? first.queued : undefined };
+      const cancelled = { ...pending, queued: undefined, state: "cancelled" as const };
+      const initial = {
+        items: [pending, later],
+        total: 22,
+        queuedCount: chip ? 2 : 1,
+        nextBefore: 21,
+      };
       applyChatPendingInputs(state, initial);
       const loading = loadChatHistory(state, { deferBranches: true });
       await vi.advanceTimersByTimeAsync(31_000);
       const [firstRead, retry] = history();
+      const queried = chip ? ["first-run", "later"] : ["later"];
+      expect(retry.params.inputRunIds).toEqual(queried);
       reply(firstRead.id, []);
       finish();
       await vi.advanceTimersByTimeAsync(29_125);
@@ -1486,20 +1505,37 @@ describe("shared chat history transient recovery", () => {
         gatewaySuccessFrame(retry.id, {
           sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
           messages: [],
-          pendingInputs: { items: [cancelled], total: 1, queuedCount: 0 },
+          pendingInputs:
+            evidence === "receipt"
+              ? undefined
+              : evidence === "off page"
+                ? { items: [later], total: 22, queuedCount: 1, nextBefore: 21 }
+                : { items: [cancelled], total: 1, queuedCount: 0 },
+          inputReceipts: receipt
+            ? [{ runId: "first-run", state: "pending", cancelled: true }]
+            : undefined,
         }),
       );
       await vi.advanceTimersByTimeAsync(0);
       await vi.dynamicImportSettled();
       const refresh = history()[2];
-      expect(refresh.params).toMatchObject({ limit: 20, inputRunIds: ["later"] });
-      const replacement = { ...initial, items: [later], total: 21 };
+      expect(refresh.params).toMatchObject({ limit: 20, inputRunIds: queried });
+      const settled = { ...initial, items: [cancelled, later], queuedCount: 1 };
+      const view = getChatPendingInputs(state)!;
+      expect(view.page).toEqual(settled);
+      expect(view.queuedInputs.map((item) => item.id)).toEqual(["later"]);
+      expect(view.queuedCount).toBe(1);
+      const replacement = { ...initial, items: [later], total: 21, queuedCount: 1 };
       if (outcome === "superseded") {
         applyChatPendingInputs(state, replacement);
       }
       socket.emitMessage(
         outcome === "stale"
-          ? gatewaySuccessFrame(refresh.id, { sessionId: "s", pendingInputs: initial })
+          ? gatewaySuccessFrame(refresh.id, {
+              sessionId: "s",
+              pendingInputs: initial,
+              inputReceipts: queried.map((runId) => ({ runId, state: "pending", queued: true })),
+            })
           : {
               type: "res",
               id: refresh.id,
@@ -1508,11 +1544,9 @@ describe("shared chat history transient recovery", () => {
             },
       );
       await vi.advanceTimersByTimeAsync(0);
-      const view = getChatPendingInputs(state)!;
+      expect(getChatPendingInputs(state)).toBe(view);
       expect(view.error).toBe(outcome === "failed" ? "Refresh failed" : undefined);
-      expect(view.page).toEqual(
-        outcome === "superseded" ? replacement : { ...initial, items: [cancelled, later] },
-      );
+      expect(view.page).toEqual(outcome === "superseded" ? replacement : settled);
       expect(view.queuedInputs.map((item) => item.id)).toEqual(["later"]);
       expect(view.queuedCount).toBe(1);
       expect(state.chatMessages.at(-1)).toMatchObject({ content: "Live" });

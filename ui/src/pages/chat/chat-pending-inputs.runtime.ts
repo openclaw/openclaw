@@ -29,6 +29,7 @@ import {
 import type {
   ChatPendingInputAction,
   ChatPendingInputView,
+  PendingInputHistory,
   PendingInputRequest,
 } from "./chat-pending-inputs.types.ts";
 import {
@@ -138,7 +139,9 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
     view,
     request,
     issued,
+    current: sameSelection,
   }: {
+    current: () => boolean;
     view: ChatPendingInputView | undefined;
     request: PendingInputRequest | undefined;
     issued: (chip?: ChatPendingInputView["queuedInputs"][number]) => boolean;
@@ -203,7 +206,12 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
             (receipt) => receipt.state === "pending" && pending("runId", receipt.runId),
           ))
       ) {
-        void requestPendingInputPage(state, view.before, "refresh", current ? page : undefined);
+        void requestPendingInputPage(
+          state,
+          view.before,
+          "refresh",
+          current ? { page, receipts: confirmed, sameSelection: sameSelection() } : undefined,
+        );
       }
       if (accepted?.length || confirmed?.length) {
         reconcilePendingInputPage(
@@ -355,12 +363,33 @@ function settlePendingPage(
   };
 }
 
+function settleSelectedCancellations(
+  view: ChatPendingInputView,
+  { cancelledRows, cancelledRuns }: ObservedPendingInputs,
+) {
+  if (!cancelledRows && !cancelledRuns) {
+    return;
+  }
+  const { pending } = settlePendingPage({ cancelledRows, cancelledRuns }, view.page, undefined);
+  if (pending && pending.items.some((item, index) => item !== view.page.items[index])) {
+    view.page = pending;
+  }
+  const kept = view.queuedInputs.filter(
+    (item) => !cancelledRows?.has(item.id) && !(item.runId && cancelledRuns?.has(item.runId)),
+  );
+  const removed = view.queuedInputs.length - kept.length;
+  if (removed) {
+    view.queuedInputs = kept;
+    view.queuedCount = Math.max(kept.length, view.queuedCount - removed);
+  }
+}
+
 export async function fetchPendingInputPage(
   state: ChatState,
   view: ChatPendingInputView,
   request: PendingInputRequest,
   current: () => boolean,
-  observedPage?: ChatPendingInputsPage,
+  history?: PendingInputHistory,
 ): Promise<void> {
   if (view.ownOnly) {
     const result = await request.client.request<{ pendingInputs: ChatPendingInputsPage }>(
@@ -389,13 +418,21 @@ export async function fetchPendingInputPage(
       observed.settledQueue = queued;
     }
   };
-  if (observedPage) {
-    request.observeHistory(observedPage, {}, view.queuedInputs);
+  if (history) {
+    request.observeHistory(
+      history.page ?? { items: [], total: 0 },
+      { receipts: history.receipts, merge: true },
+      view.queuedInputs,
+    );
   }
   while (current()) {
+    const inputRunIds = readChatInputRunIds(state);
+    if (history?.sameSelection && request.kind === "refresh") {
+      settleSelectedCancellations(view, observed);
+      publishPendingInputs(state, view);
+    }
     const selected = view.page;
     const queuedAtRequest = view.queuedInputs;
-    const inputRunIds = readChatInputRunIds(state);
     const response = request.client.request<{
       sessionId?: string;
       pendingInputs?: ChatPendingInputsPage;
@@ -413,12 +450,16 @@ export async function fetchPendingInputPage(
       result = await response;
     } catch (error) {
       const { cancelledRows } = observed;
-      if (cancelledRows && request.kind === "refresh" && current() && view.page === selected) {
-        const items = selected.items.map((item) =>
-          !item.queued && item.state === "queued" ? (cancelledRows.get(item.id) ?? item) : item,
-        );
-        if (items.some((item, index) => item !== selected.items[index])) {
-          view.page = { ...selected, items };
+      if (request.kind === "refresh" && current() && view.page === selected) {
+        if (history && view.queuedInputs === queuedAtRequest) {
+          settleSelectedCancellations(view, observed);
+        } else if (cancelledRows) {
+          const items = selected.items.map((item) =>
+            !item.queued && item.state === "queued" ? (cancelledRows.get(item.id) ?? item) : item,
+          );
+          if (items.some((item, index) => item !== selected.items[index])) {
+            view.page = { ...selected, items };
+          }
         }
       }
       throw error;

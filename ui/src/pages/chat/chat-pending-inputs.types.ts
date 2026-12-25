@@ -8,6 +8,12 @@ export type ChatPendingInputAction =
   | { kind: "steer"; runId: string }
   | { kind: "dismiss" | "copy"; inputId: string };
 
+export type PendingInputHistory = {
+  page?: ChatPendingInputsPage;
+  receipts?: ChatInputReceipts;
+  sameSelection: boolean;
+};
+
 export type PendingInputRequest = {
   before?: number;
   kind: "navigation" | "refresh" | "discovery";
