@@ -1014,7 +1014,7 @@ describe("channel notification destination", () => {
     });
   });
 
-  it("delivers scheduled-task-finished to opted-in chat apps while skipping its replyOrigin DM", async () => {
+  it("delivers scheduled-task-finished to opted-in chat apps while matching confirmed DM threads", async () => {
     link("alice", SLACK, TELEGRAM);
     enable("alice", [
       [
@@ -1046,7 +1046,7 @@ describe("channel notification destination", () => {
       requiredScopes: ["operator.read"],
       urgency: "normal",
       canReceive: () => true,
-      replyOrigin: { channel: "telegram", accountId: "default", to: "user:42" },
+      replyOrigins: [{ channel: "telegram", accountId: "default", to: "user:42" }],
     };
 
     await deliver(intent);
@@ -1056,8 +1056,39 @@ describe("channel notification destination", () => {
     );
 
     mocks.send.mockClear();
+    await deliver({
+      ...intent,
+      replyOrigins: [
+        { channel: "telegram", accountId: "default", to: "user:42", threadId: "topic-7" },
+      ],
+    });
+    expect(
+      mocks.send.mock.calls
+        .map(([call]) => call.channel)
+        .toSorted((left, right) => left.localeCompare(right)),
+    ).toEqual(["slack", "telegram"]);
+
+    mocks.send.mockClear();
+    mocks.resolveDirectTarget.mockImplementation(({ senderId }: { senderId: string }) =>
+      senderId === "42"
+        ? { kind: "direct", to: "user:42", threadId: "topic-7" }
+        : { kind: "direct", to: `user:${senderId}` },
+    );
+    await deliver({
+      ...intent,
+      replyOrigins: [
+        { channel: "telegram", accountId: "default", to: "user:42", threadId: "topic-7" },
+      ],
+    });
+    expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["slack"]);
+
+    mocks.send.mockClear();
+    mocks.resolveDirectTarget.mockImplementation(({ senderId }: { senderId: string }) => ({
+      kind: "direct",
+      to: `user:${senderId}`,
+    }));
     enable("alice", [[SLACK, { enabled: true }]]);
-    await deliver({ ...intent, replyOrigin: undefined });
+    await deliver({ ...intent, replyOrigins: undefined });
     expect(mocks.send).not.toHaveBeenCalled();
   });
 });

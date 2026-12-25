@@ -1,4 +1,5 @@
 import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
+import type { AgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.types.js";
 import type { ExecutionIdentityAdmissionFacts } from "../../audit/execution-identity-admission.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { SessionEventTarget } from "../../auto-reply/reply/session-event-contract.js";
@@ -60,6 +61,10 @@ type CronEventContext = {
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   failureNotificationDetail?: CronFailureNotificationDetail;
+  completionNotification?: {
+    summary?: string;
+    replyDisposition?: AgentRunTerminalReplySnapshot["disposition"];
+  };
 };
 
 export function cronFailureNotificationEventContext(

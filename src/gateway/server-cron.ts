@@ -54,6 +54,7 @@ import {
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { assertCronOwnerSignIn } from "./cron-operator-source.js";
 import { createCronStreamWatchers, resolveStreamStopReason } from "./cron-stream-watchers.js";
+import { normalizeCronCompletionText } from "./notification-intent.js";
 import {
   createScheduledGatewayRunner,
   fenceScheduledGatewayContextResolver,
@@ -87,17 +88,93 @@ import {
 import { toCronBroadcastEvent, toPluginCronChangedEvent } from "./server-cron-plugin-job.js";
 import { createGatewayCronPublisher } from "./server-cron-publication.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
-import type { CronNotificationFacts, GatewayRequestContext } from "./server-methods/types.js";
+import type {
+  CronNotificationFacts,
+  GatewayRequestContext,
+  NotificationReplyOrigin,
+} from "./server-methods/types.js";
 import {
   createSessionAutomationSource,
   registerSessionAutomationSource,
   unregisterSessionAutomationSource,
 } from "./session-automation-index.js";
 
+function normalizeNotificationThreadId(value: string | number | undefined): string | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : undefined;
+  }
+  return normalizeOptionalString(value);
+}
+
+function toNotificationReplyOrigin(target: {
+  channel?: string;
+  accountId?: string;
+  to?: string | null;
+  threadId?: string | number;
+}): NotificationReplyOrigin | undefined {
+  const channel = normalizeOptionalString(target.channel);
+  if (!channel) {
+    return undefined;
+  }
+  const accountId = normalizeOptionalString(target.accountId);
+  const to = normalizeOptionalString(target.to ?? undefined);
+  const threadId = normalizeNotificationThreadId(target.threadId);
+  return {
+    channel,
+    ...(accountId ? { accountId } : {}),
+    ...(to ? { to } : {}),
+    ...(threadId ? { threadId } : {}),
+  };
+}
+
+function confirmedCronReplyOrigins(evt: CronEvent): NotificationReplyOrigin[] {
+  const destinations: NotificationReplyOrigin[] = [];
+  const seen = new Set<string>();
+  const add = (origin: NotificationReplyOrigin | undefined) => {
+    if (!origin) {
+      return;
+    }
+    const key = JSON.stringify([
+      origin.channel,
+      origin.accountId ?? "",
+      origin.to ?? "",
+      origin.threadId ?? "",
+    ]);
+    if (seen.has(key)) {
+      return;
+    }
+    seen.add(key);
+    destinations.push(origin);
+  };
+  for (const receipt of evt.delivery?.receipts ?? []) {
+    add(toNotificationReplyOrigin(receipt));
+  }
+  for (const sent of evt.delivery?.messageToolSentTo ?? []) {
+    add(toNotificationReplyOrigin(sent));
+  }
+  if (
+    destinations.length === 0 &&
+    (evt.delivered === true ||
+      evt.deliveryStatus === "delivered" ||
+      evt.delivery?.delivered === true) &&
+    evt.delivery?.resolved?.ok
+  ) {
+    add(toNotificationReplyOrigin(evt.delivery.resolved));
+  }
+  return destinations;
+}
+
 function buildCronNotificationFacts(
   evt: CronEvent,
   job: CronJob | undefined,
-  eventContext?: { runNotStarted?: boolean; quietTrigger?: boolean },
+  eventContext?: {
+    runNotStarted?: boolean;
+    quietTrigger?: boolean;
+    completionNotification?: {
+      summary?: string;
+      replyDisposition?: "visible" | "silent" | "empty";
+    };
+  },
 ): CronNotificationFacts | undefined {
   if (evt.action !== "finished" || evt.status !== "ok") {
     return undefined;
@@ -105,23 +182,25 @@ function buildCronNotificationFacts(
   if (eventContext?.runNotStarted || eventContext?.quietTrigger) {
     return { runNotStarted: true };
   }
-  const rawSummary =
-    job?.payload.kind === "command"
-      ? redactCronCommandSummaryForExternalDelivery(evt.summary)
-      : evt.summary;
-  const summary = normalizeOptionalString(rawSummary);
-  const resolved = evt.delivery?.resolved?.ok ? evt.delivery.resolved : undefined;
-  const replyOrigin = resolved?.channel
+  const completion = eventContext?.completionNotification;
+  if (completion?.replyDisposition === "silent") {
+    return { suppressed: true };
+  }
+  const rawSummary = completion ? completion.summary : evt.summary;
+  const isCommand = job?.payload.kind === "command";
+  const summary = isCommand ? undefined : normalizeOptionalString(rawSummary);
+  const hasOutput =
+    isCommand &&
+    completion?.replyDisposition !== "empty" &&
+    normalizeCronCompletionText(rawSummary) !== undefined
+      ? true
+      : undefined;
+  const replyOrigins = confirmedCronReplyOrigins(evt);
+  return summary || hasOutput || replyOrigins.length > 0
     ? {
-        channel: resolved.channel,
-        ...(resolved.accountId ? { accountId: resolved.accountId } : {}),
-        ...(resolved.to ? { to: resolved.to } : {}),
-      }
-    : undefined;
-  return summary || replyOrigin
-    ? {
+        ...(hasOutput ? { hasOutput } : {}),
         ...(summary ? { summary } : {}),
-        ...(replyOrigin ? { replyOrigin } : {}),
+        ...(replyOrigins.length > 0 ? { replyOrigins } : {}),
       }
     : undefined;
 }

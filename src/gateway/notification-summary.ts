@@ -1,8 +1,13 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import {
+  holdsRetainedCronRun,
+  retainedCronRunBaseKey,
+} from "../config/sessions/cron-run-retention.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
+  redactNotificationSummaryInput,
   sanitizeNotificationDetail,
   type NotificationSummarySource,
 } from "./notification-intent.js";
@@ -69,10 +74,35 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
   }
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
   const scope = { agentId, sessionKey: source.sessionKey, storePath };
-  const entry = loadSessionEntryReadOnly(scope);
+  let summarySessionKey = source.sessionKey;
+  let entry = loadSessionEntryReadOnly(scope);
+  if (!entry && source.kind === "scheduled-task-finished" && source.jobId && source.sessionId) {
+    const baseSessionKey = retainedCronRunBaseKey(source.sessionKey, agentId, {
+      jobId: source.jobId,
+      sessionId: source.sessionId,
+    });
+    if (baseSessionKey) {
+      const baseEntry = loadSessionEntryReadOnly({ ...scope, sessionKey: baseSessionKey });
+      if (holdsRetainedCronRun(baseEntry, { jobId: source.jobId, sessionId: source.sessionId })) {
+        entry = baseEntry;
+        summarySessionKey = baseSessionKey;
+      }
+    }
+  }
   if (!entry) {
     return undefined;
   }
+  const redactedScheduledReply =
+    source.kind === "scheduled-task-finished"
+      ? redactNotificationSummaryInput(source.reply, cfg.logging)
+      : undefined;
+  if (source.kind === "scheduled-task-finished" && !redactedScheduledReply) {
+    return undefined;
+  }
+  const redactedAutomation =
+    source.kind === "scheduled-task-finished" && source.jobName
+      ? redactNotificationSummaryInput(source.jobName, cfg.logging)
+      : undefined;
   const authority = createActivitySummaryAuthority({
     agentId,
     getEntry: () => entry,
@@ -104,14 +134,17 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
       operatorAuthority: admission.operatorAuthority,
       purpose: "notification-summary",
       sessionId: entry.sessionId,
-      sessionKey: source.sessionKey,
+      sessionKey: summarySessionKey,
       config: cfg,
       systemPrompt: `${NOTIFICATION_SUMMARY_SYSTEM_PROMPT}\n${TASKS[source.kind]}`,
       prompt: JSON.stringify(
         source.kind === "agent-finished"
           ? { request: request?.slice(-REQUEST_MAX_LENGTH), reply: source.reply }
           : source.kind === "scheduled-task-finished"
-            ? { ...(source.jobName ? { automation: source.jobName } : {}), reply: source.reply }
+            ? {
+                ...(redactedAutomation ? { automation: redactedAutomation } : {}),
+                reply: redactedScheduledReply,
+              }
             : { question: source.question },
       ),
       timeoutMs,

@@ -95,6 +95,17 @@ function routeMatches(route: ChannelRoute | undefined, identity: UserChannelIden
   return !route.accountId || route.accountId === identity.accountId;
 }
 
+function normalizeThreadId(value: string | number | undefined): string | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : undefined;
+  }
+  return normalizeOptionalString(value);
+}
+
+function replyOriginsForIntent(intent: NotificationIntent) {
+  return [...(intent.replyOrigins ?? []), ...(intent.replyOrigin ? [intent.replyOrigin] : [])];
+}
+
 function sessionOrigin(
   intent: NotificationIntent,
   snapshot: NotificationAuthoritySnapshot,
@@ -306,12 +317,16 @@ export function createChannelNotificationDestination(params: {
             if (routeMatches(origin, candidate.identity)) {
               continue;
             }
-            const replied = intent.replyOrigin;
+            const repliedOrigins = replyOriginsForIntent(intent);
             if (
-              replied &&
-              routeMatches(replied, candidate.identity) &&
-              (!replied.to ||
-                forwardTargetMatches(replied.to, candidate.target, candidate.identity))
+              repliedOrigins.some(
+                (replied) =>
+                  routeMatches(replied, candidate.identity) &&
+                  (!replied.to ||
+                    forwardTargetMatches(replied.to, candidate.target, candidate.identity)) &&
+                  normalizeThreadId(replied.threadId) ===
+                    normalizeThreadId(candidate.target.threadId),
+              )
             ) {
               continue;
             }

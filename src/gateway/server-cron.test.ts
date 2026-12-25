@@ -2411,7 +2411,7 @@ describe("buildGatewayCronService", () => {
     }
   });
 
-  it("forwards cronNotification summary, replyOrigin, and runNotStarted on finished broadcasts", async () => {
+  it("forwards confirmed cronNotification facts without restart bookkeeping or raw command stdout", async () => {
     const broadcasts: Array<{ event: string; payload: unknown; opts: unknown }> = [];
     const cfg = createCronConfig("server-cron-notification-facts");
     await withCronService(
@@ -2431,12 +2431,75 @@ describe("buildGatewayCronService", () => {
               channel: "telegram",
               accountId: "default",
               to: "42",
+              threadId: 77,
+              source: "explicit",
+              ok: true,
+            },
+            receipts: [
+              {
+                channel: "telegram",
+                accountId: "default",
+                to: "42",
+                threadId: 77,
+                messageId: "msg-1",
+              },
+            ],
+          },
+        });
+        await state.cron.run(deliveredJob.id, "force");
+
+        const unconfirmedResolved = await addAgentTurnJob(state, "unconfirmed-route", "briefing", {
+          agentId: "main",
+          delivery: { mode: "none" },
+        });
+        mocks.runAgent.mockResolvedValueOnce({
+          status: "ok",
+          summary: "Internal-only digest.",
+          delivered: false,
+          delivery: {
+            resolved: {
+              channel: "telegram",
+              accountId: "default",
+              to: "42",
               source: "explicit",
               ok: true,
             },
           },
         });
-        await state.cron.run(deliveredJob.id, "force");
+        await state.cron.run(unconfirmedResolved.id, "force");
+
+        const commandJob = await addCommandJob(
+          state,
+          "secret-command",
+          'console.log("API_KEY=sk-proj-secretcommandoutput1234567890")',
+          {
+            agentId: "main",
+            delivery: { mode: "none" },
+          },
+        );
+        await state.cron.run(commandJob.id, "force");
+
+        const heartbeatCommandJob = await addCommandJob(
+          state,
+          "heartbeat-command",
+          'console.log("HEARTBEAT_OK")',
+          {
+            agentId: "main",
+            delivery: { mode: "none" },
+          },
+        );
+        await state.cron.run(heartbeatCommandJob.id, "force");
+
+        const silentCommandJob = await addCommandJob(
+          state,
+          "silent-command",
+          'console.log("NO_REPLY")',
+          {
+            agentId: "main",
+            delivery: { mode: "none" },
+          },
+        );
+        await state.cron.run(silentCommandJob.id, "force");
 
         const scratchSkipped = await addAgentTurnJob(state, "empty-scratch", "check", {
           agentId: "main",
@@ -2466,16 +2529,102 @@ describe("buildGatewayCronService", () => {
         entry.payload !== null &&
         (entry.payload as { action?: string }).action === "finished",
     );
-    expect(finished).toHaveLength(2);
+    expect(finished).toHaveLength(6);
     expect(finished[0]?.payload).not.toHaveProperty("summary");
     expect(finished[0]?.opts).toMatchObject({
       cronNotification: {
         summary: "Daily briefing ready.",
-        replyOrigin: { channel: "telegram", accountId: "default", to: "42" },
+        replyOrigins: [{ channel: "telegram", accountId: "default", to: "42", threadId: "77" }],
       },
     });
     expect(finished[1]?.opts).toMatchObject({
+      cronNotification: {
+        summary: "Internal-only digest.",
+      },
+    });
+    expect(
+      (finished[1]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("replyOrigins");
+    expect(finished[2]?.opts).toMatchObject({
+      cronNotification: { hasOutput: true },
+    });
+    expect(
+      (finished[2]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("summary");
+    expect((finished[3]?.opts as { cronNotification?: unknown })?.cronNotification).toBeUndefined();
+    expect(finished[4]?.opts).toMatchObject({
+      cronNotification: { suppressed: true },
+    });
+    expect(finished[5]?.opts).toMatchObject({
       cronNotification: { runNotStarted: true },
     });
+  });
+
+  it("keeps restart-resume history bookkeeping out of cronNotification eligibility", async () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-08-13T18:15:00.000Z");
+    vi.setSystemTime(now);
+    const broadcasts: Array<{ event: string; payload: unknown; opts: unknown }> = [];
+    const cfg = createCronConfig("server-cron-quiet-restart-resume");
+    const firstClock = createGatewaySchedulerClock(now);
+    const first = loadCronService(cfg, {
+      scheduler: createTestGatewayScheduler(firstClock.clock),
+    });
+    let jobId = "";
+    try {
+      await first.cron.start();
+      const job = await addAgentTurnJob(first, "quiet-resumed", "check", {
+        agentId: "main",
+        delivery: { mode: "none" },
+        schedule: { kind: "every", everyMs: 60_000, anchorMs: now },
+      });
+      jobId = job.id;
+      vi.setSystemTime(now + 60_000);
+      firstClock.setTime(Date.now());
+      mocks.runAgent.mockResolvedValueOnce({
+        status: "error",
+        error: "agent run aborted for restart | OPENCLAW_RESTART_ABORT",
+        interruptedByRestart: true,
+        sessionId: "sess-resume",
+        delivered: false,
+        deliveryAttempted: false,
+      });
+      await onCronTimer(getCronState(first));
+    } finally {
+      await first.cron.stopAndDrain?.();
+    }
+
+    const resumedClock = createGatewaySchedulerClock(Date.now());
+    const resumed = loadCronService(cfg, {
+      scheduler: createTestGatewayScheduler(resumedClock.clock),
+      broadcast: (event, payload, opts) => {
+        broadcasts.push({ event, payload, opts });
+      },
+    });
+    try {
+      mocks.runAgent.mockResolvedValueOnce({
+        status: "ok",
+        sessionId: "sess-resume",
+        delivered: false,
+        deliveryAttempted: false,
+        replyDisposition: "empty",
+      });
+      await resumed.cron.start();
+      await onCronTimer(getCronState(resumed));
+    } finally {
+      await resumed.cron.stopAndDrain?.();
+      vi.useRealTimers();
+    }
+
+    expect(finishedEvent(jobId)?.summary).toBe("Resumed after restart.");
+    const finished = broadcasts.filter(
+      (entry) =>
+        entry.event === "cron" &&
+        typeof entry.payload === "object" &&
+        entry.payload !== null &&
+        (entry.payload as { action?: string }).action === "finished",
+    );
+    expect(finished).toHaveLength(1);
+    expect((finished[0]?.opts as { cronNotification?: unknown })?.cronNotification).toBeUndefined();
   });
 });

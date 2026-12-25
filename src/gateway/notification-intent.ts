@@ -9,11 +9,17 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/push.js";
 import { stripHeartbeatToken } from "../auto-reply/heartbeat.js";
 import { isSilentReplyText } from "../auto-reply/tokens.js";
+import {
+  holdsRetainedCronRun,
+  retainedCronRunBaseKey,
+} from "../config/sessions/cron-run-retention.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
-import { redactToolPayloadText } from "../logging/redact.js";
+import { redactToolPayloadText, redactToolPayloadTextWithConfig } from "../logging/redact.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
@@ -21,7 +27,10 @@ import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import { ADMIN_SCOPE, READ_SCOPE } from "./operator-scopes.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
-import type { NotificationRunFacts } from "./server-methods/shared-types.js";
+import type {
+  NotificationReplyOrigin,
+  NotificationRunFacts,
+} from "./server-methods/shared-types.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import type { prepareProjectedSessionSharing } from "./session-sharing-read.js";
 import type { SessionSharingTarget } from "./session-sharing-target.types.js";
@@ -65,6 +74,7 @@ export type NotificationIntent = {
   urgency: "normal" | "high";
   canReceive: (access: NotificationRecipientAccess) => boolean;
   replyOrigin?: NotificationRunFacts["replyOrigin"];
+  replyOrigins?: readonly NotificationReplyOrigin[];
   iosCompletion?: NotificationRunFacts["iosCompletion"];
   detail?: string;
   summarySource?: NotificationSummarySource;
@@ -78,6 +88,8 @@ export type NotificationSummarySource =
       kind: "scheduled-task-finished";
       sessionKey: string;
       agentId?: string;
+      jobId?: string;
+      sessionId?: string;
       jobName?: string;
       reply: string;
     };
@@ -85,6 +97,29 @@ export type NotificationSummarySource =
 const NOTIFICATION_DETAIL_MAX_LENGTH = 240;
 const NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH = 4_000;
 const QUESTION_DETAIL_MAX_LENGTH = 160;
+const SUMMARY_SECRET_ASSIGNMENT_RE =
+  /\b((?:access|refresh)[_-]?token|api[_-]?key|token|password|passwd|secret)\s*([:=])\s*([^\s;&,"'`]+)/giu;
+
+export function redactNotificationSummaryInput(
+  value: string | undefined,
+  loggingConfig?: OpenClawConfig["logging"],
+): string | undefined {
+  const text = normalizeOptionalString(value);
+  if (!text) {
+    return undefined;
+  }
+  const commandRedacted = redactCronCommandSummaryForExternalDelivery(text) ?? text;
+  const payloadRedacted = redactToolPayloadTextWithConfig(commandRedacted, loggingConfig).replace(
+    SUMMARY_SECRET_ASSIGNMENT_RE,
+    (_match, key: string, separator: string) => `${key}${separator}***`,
+  );
+  const cleaned = payloadRedacted
+    .split(/\r?\n/u)
+    .map((line) => sanitizeExecApprovalDisplayText(line.trim()))
+    .filter(Boolean)
+    .join("\n");
+  return cleaned || undefined;
+}
 
 export function sanitizeNotificationDetail(
   value: string | undefined,
@@ -122,7 +157,7 @@ function readChatMessageText(message: unknown): string | undefined {
     : text || undefined;
 }
 
-function normalizeCronCompletionText(value: unknown): string | undefined {
+export function normalizeCronCompletionText(value: unknown): string | undefined {
   const text = normalizeOptionalString(value);
   if (!text) {
     return undefined;
@@ -176,6 +211,7 @@ function buildCronAutomationIntentBase(params: {
   }
   const body = "Check Automations in OpenClaw.";
   return {
+    jobId,
     agentId,
     jobTag,
     jobName,
@@ -222,6 +258,76 @@ function sessionEventVisibility(params: {
       return false;
     }
     return !(isNamedOperatorRoleEnforcementEnabled(cfg) && sessionKeys.length === 0);
+  };
+}
+
+function cronRunCompletionVisibility(params: {
+  event: string;
+  payload?: unknown;
+  jobAgentId?: string;
+  jobSessionKeys: readonly string[];
+  runSessionKey?: string;
+  runAgentId?: string;
+  jobId?: string;
+  runSessionId?: string;
+  retainedBaseSessionKey?: string;
+}): NotificationIntent["canReceive"] {
+  const {
+    event,
+    payload,
+    jobAgentId,
+    jobSessionKeys,
+    runSessionKey,
+    runAgentId,
+    jobId,
+    runSessionId,
+    retainedBaseSessionKey,
+  } = params;
+  const owningSessionKeys = runSessionKey
+    ? jobSessionKeys.filter((key) => key !== runSessionKey)
+    : jobSessionKeys;
+  return ({ cfg, client, sessionAccess }) => {
+    if (owningSessionKeys.length === 0 && !runSessionKey) {
+      return !isNamedOperatorRoleEnforcementEnabled(cfg);
+    }
+    const prepared = sessionAccess();
+    if (
+      owningSessionKeys.length > 0 &&
+      !canReceiveSessionEvent({
+        cfg,
+        client,
+        prepared,
+        sessionKeys: owningSessionKeys,
+        ...(jobAgentId ? { agentId: jobAgentId } : {}),
+        event,
+        payload,
+      })
+    ) {
+      return false;
+    }
+    if (runSessionKey) {
+      let effectiveRunKey = runSessionKey;
+      if (!prepared.target(runSessionKey) && retainedBaseSessionKey && jobId && runSessionId) {
+        const base = prepared.target(retainedBaseSessionKey);
+        if (holdsRetainedCronRun(base?.entry, { jobId, sessionId: runSessionId })) {
+          effectiveRunKey = retainedBaseSessionKey;
+        }
+      }
+      if (
+        !canReceiveSessionEvent({
+          cfg,
+          client,
+          prepared,
+          sessionKeys: [effectiveRunKey],
+          ...(runAgentId ? { agentId: runAgentId } : {}),
+          event,
+          payload,
+        })
+      ) {
+        return false;
+      }
+    }
+    return true;
   };
 }
 
@@ -337,6 +443,7 @@ export function resolveEventNotificationIntent(
   if (event === "cron" && value.action === "finished" && value.status === "ok") {
     if (
       opts?.cronNotification?.runNotStarted === true ||
+      opts?.cronNotification?.suppressed === true ||
       value.triggerFired === false ||
       value.completionStatus === "failed" ||
       value.completionStatus === "unknown" ||
@@ -356,6 +463,7 @@ export function resolveEventNotificationIntent(
     const hasDeliveredOutput =
       value.delivered === true ||
       value.deliveryStatus === "delivered" ||
+      opts?.cronNotification?.hasOutput === true ||
       completionText !== undefined;
     if (!hasDeliveredOutput) {
       return null;
@@ -369,11 +477,32 @@ export function resolveEventNotificationIntent(
       sessionKeys,
     });
     const runTag = normalizeWebPushDisplayLabel(meta.runId);
-    const summarySessionKey = sessionKeys[0] ?? normalizeOptionalString(value.sessionKey);
-    const summaryReply =
+    const runSessionKey = normalizeOptionalString(value.sessionKey);
+    const runSessionId = normalizeOptionalString(value.sessionId);
+    const runAgentId =
+      (runSessionKey ? parseAgentSessionKey(runSessionKey)?.agentId : undefined) ?? meta.agentId;
+    const retainedBaseSessionKey =
+      runSessionKey && meta.jobId && runSessionId && runAgentId
+        ? retainedCronRunBaseKey(runSessionKey, runAgentId, {
+            jobId: meta.jobId,
+            sessionId: runSessionId,
+          })
+        : undefined;
+    const preparedSessionKeys = [
+      ...new Set(
+        [...sessionKeys, runSessionKey, retainedBaseSessionKey].filter((key): key is string =>
+          Boolean(key),
+        ),
+      ),
+    ];
+    const summarySessionKey = runSessionKey ?? sessionKeys[0];
+    const summaryAgentId = runSessionKey ? runAgentId : meta.agentId;
+    const truncatedCompletion =
       completionText && completionText.length > NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH
         ? completionText.slice(-NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH)
         : completionText;
+    const summaryReply = redactNotificationSummaryInput(truncatedCompletion);
+    const replyOrigins = opts?.cronNotification?.replyOrigins;
     return {
       category: "scheduled-task-finished",
       tag: runTag
@@ -381,21 +510,33 @@ export function resolveEventNotificationIntent(
         : `openclaw-cron-finished-${meta.jobTag}`,
       urgency: "normal",
       ...meta.base,
-      ...(opts?.cronNotification?.replyOrigin
-        ? { replyOrigin: opts.cronNotification.replyOrigin }
-        : {}),
+      sessionKeys: preparedSessionKeys,
+      canReceive: cronRunCompletionVisibility({
+        event,
+        payload,
+        jobAgentId: meta.agentId,
+        jobSessionKeys: sessionKeys,
+        runSessionKey,
+        runAgentId,
+        jobId: meta.jobId,
+        runSessionId,
+        retainedBaseSessionKey,
+      }),
+      ...(replyOrigins?.length ? { replyOrigins } : {}),
       ...(summarySessionKey && summaryReply
         ? {
             summarySource: {
               kind: "scheduled-task-finished",
               sessionKey: summarySessionKey,
-              ...(meta.agentId ? { agentId: meta.agentId } : {}),
+              ...(summaryAgentId ? { agentId: summaryAgentId } : {}),
+              ...(meta.jobId ? { jobId: meta.jobId } : {}),
+              ...(runSessionId ? { sessionId: runSessionId } : {}),
               ...(meta.jobName ? { jobName: meta.jobName } : {}),
               reply: summaryReply,
             },
           }
         : resultSummary
-          ? { detail: sanitizeNotificationDetail(resultSummary) }
+          ? { detail: sanitizeNotificationDetail(redactNotificationSummaryInput(resultSummary)) }
           : {}),
     };
   }

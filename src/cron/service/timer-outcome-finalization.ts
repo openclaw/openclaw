@@ -391,6 +391,15 @@ export async function finalizeCompletedCronRunOutcomes(
               admissionDeferredReason: outcome.admissionDeferredReason,
             };
           }
+          if (outcome.status === "ok" && !quietTrigger) {
+            eventContext = {
+              ...eventContext,
+              completionNotification: {
+                ...(outcome.summary !== undefined ? { summary: outcome.summary } : {}),
+                ...(outcome.replyDisposition ? { replyDisposition: outcome.replyDisposition } : {}),
+              },
+            };
+          }
           state.durableNextRunAtMsByJobId.set(plan.job.id, plan.job.state.nextRunAtMs);
           emit(
             state,
