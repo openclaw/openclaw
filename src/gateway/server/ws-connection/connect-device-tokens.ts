@@ -238,7 +238,7 @@ export function createGatewayConnectDeviceTokenPreparation(
     const keepsPersonalDeviceToken = Boolean(
       !personal &&
       !tokenless &&
-      state.sessionUsesSharedGatewayAuth &&
+      state.authMethod === "token" &&
       isPersonalCredentialUi(state) &&
       previousIdentity &&
       previousToken?.person &&
