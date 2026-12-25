@@ -618,7 +618,9 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           params.runAbortController.signal,
           toolAbortController.signal,
         ]);
-        attempt.permissionMode = mode ?? undefined;
+        attempt.permissionMode = attempt.admittedRunContext?.executionGrant?.scheduledOwnerReadOnly
+          ? "read-only"
+          : (mode ?? undefined);
         attempt.execOverrides = { ...baseExecOverrides };
         const permission = await prepareRunSessionPermissionPolicy({
           root: params.setup.sessionPermissionRoot,

@@ -1,6 +1,7 @@
 import { isSameSessionPermissionSelection } from "../../../config/sessions/permission-selection.js";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
+import { readRunExecutionGrant } from "../../admitted-run-context.js";
 import { resolveSessionPermissionExecMode } from "../../session-permission-exec-mode.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -37,11 +38,13 @@ export function withAuthorizedPermissionChange<T>(
 }
 
 export function createEmbeddedRunPermissionChanges(
-  params: Pick<RunEmbeddedAgentParams, "execOverrides" | "permissionMode">,
+  params: Pick<RunEmbeddedAgentParams, "execOverrides" | "permissionMode"> &
+    Parameters<typeof readRunExecutionGrant>[0],
 ) {
   const owner = {};
   const authority: PermissionChangeAuthority = {};
   permissionChangeAuthorities.set(owner, authority);
+  const scheduledOwnerReadOnly = readRunExecutionGrant(params)?.scheduledOwnerReadOnly;
   const baseExecOverrides = Object.freeze({ ...params.execOverrides });
   let revision = 0;
   let fullAccessConsentSessionId: string | undefined;
@@ -57,6 +60,9 @@ export function createEmbeddedRunPermissionChanges(
     }
   };
   const updatePermissionMode = (mode: PermissionMode, consentSessionId?: string) => {
+    if (scheduledOwnerReadOnly) {
+      mode = "read-only";
+    }
     fullAccessConsentSessionId = consentSessionId;
     params.permissionMode = mode ?? undefined;
     params.execOverrides ??= {};

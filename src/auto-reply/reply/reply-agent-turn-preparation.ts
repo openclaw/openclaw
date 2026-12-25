@@ -240,8 +240,9 @@ export async function prepareReplyAgentTurn<TConfigured>(
       });
       assertAdmissionCurrent();
       // Use the normal session mode for this turn, not a sender tool filter or a saved preference.
-      const ownerReadOnly = run.scheduledAutomation?.readOwnerReadOnly;
-      if (ownerReadOnly && (await ownerReadOnly())) {
+      const automation = run.scheduledAutomation;
+      if (automation?.readOwnerReadOnly && (await automation.readOwnerReadOnly())) {
+        run.scheduledAutomation = { ...automation, ownerReadOnly: true };
         run.permissionMode = "read-only";
       }
       run = { ...run, config };

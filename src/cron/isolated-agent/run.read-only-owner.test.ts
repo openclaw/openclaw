@@ -204,6 +204,7 @@ it.each([
     if (target === "session:daily") {
       expect(grant?.permissionMode).toBe(expected);
       expect(grant?.permissionCeiling).toBeUndefined();
+      expect(grant?.scheduledOwnerReadOnly).toBe(mode === "read-only" ? true : undefined);
       expect(seen?.sessionKey).toBe(namedKey);
       const saved = await readSessionEntryReadOnlyInWorker({ agentId, sessionKey: namedKey });
       expect(saved?.permissionMode).toBe("workspace");
