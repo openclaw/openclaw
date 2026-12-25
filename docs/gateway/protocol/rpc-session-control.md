@@ -289,10 +289,13 @@ These do not stop an interactive child chat. Stop that chat itself.
 - **Delete:** `archivedOnly: true` requires an archived session. A missing session
   succeeds with `deleted: false`. A failed `expectedSessionId`,
   `expectedLifecycleRevision`, or `expectedSessionUpdatedAt` check returns
-  `INVALID_REQUEST` with `session-changed`.
+  `INVALID_REQUEST` with `session-changed`. For a long session, the reply comes
+  once the session is gone. OpenClaw removes the rest of its history in the
+  background, and its session ID can't be used again until that finishes.
 - **Purge:** administrators can add `purge: true` with an exact
   `expectedSessionId` and without `deleteTranscript`. It returns `purged` or
-  `already-absent`.
+  `already-absent` once the history is removed. If removal is interrupted, it
+  returns `UNAVAILABLE`. Send the same purge again to finish.
 
 <Warning>
 Purge removes the session, its transcript, and its search rows, and makes no backup
