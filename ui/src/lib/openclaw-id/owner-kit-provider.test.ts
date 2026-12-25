@@ -76,11 +76,9 @@ it("refuses when the browser blocks the worker", async () => {
   withoutNative();
   vi.stubGlobal(
     "Worker",
-    class {
-      constructor() {
-        throw new Error("Blocked");
-      }
-    },
+    vi.fn(function BlockedWorker() {
+      throw new Error("Blocked");
+    }),
   );
   expect(await openOwnerKitProvider(new AbortController().signal)).toEqual({ problem: "module" });
 });
