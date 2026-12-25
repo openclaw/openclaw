@@ -872,7 +872,7 @@ export class VoiceCallWebhookServer {
         callId,
         sessionKey: call.sessionKey,
         from: call.from,
-        senderIsOwner: readCallOwnerCeiling(call),
+        senderIsOwner: readCallOwnerCeiling(call) === false ? false : undefined,
         agentId: resolveCallAgentId(call),
         sessionCreation: readCallSessionCreation(call),
         toolPolicyCeilingSessionKey: readCallToolPolicyCeilingSessionKey(call),
