@@ -16,78 +16,74 @@ export function createBtwPresenter(deps: {
   tui: Pick<TUI, "requestRender">;
   openOverlay: TUI["showOverlay"];
   closeOverlay: (handle: OverlayHandle) => void;
-  copy?: (text: string) => Promise<boolean>;
-  timeoutMs?: number;
 }) {
-  const runIds = createTuiRunIdTracker();
-  const tracking = { isRunId: runIds.has, clearRunIds: runIds.clear };
-  if (!deps.screenReader) {
-    return {
-      showResult: (params: BtwResult) => void deps.chatLog.showBtw(params),
-      clear: () => deps.chatLog.dismissBtw(),
-      ...tracking,
-      noteRunId: runIds.note,
-      forgetRunId: runIds.forget,
-    };
-  }
-  let handle: OverlayHandle | null = null;
-  let waiting: ReturnType<typeof setTimeout> | null = null;
-  const liveRunIds = new Set<string>();
+  const runs = createTuiRunIdTracker<"waiting" | "answered">();
+  let handle: OverlayHandle | undefined;
+  let waiting: ReturnType<typeof setTimeout> | undefined;
+
   const stopWaiting = () => {
-    clearTimeout(waiting ?? undefined);
-    waiting = null;
+    clearTimeout(waiting);
+    waiting = undefined;
   };
   const clear = () => {
-    if (handle) {
+    if (!deps.screenReader) {
+      deps.chatLog.dismissBtw();
+    } else if (handle) {
       deps.closeOverlay(handle);
-      handle = null;
+      handle = undefined;
       deps.tui.requestRender();
     }
   };
-  const showResult = ({ runId, ...params }: BtwResult) => {
-    stopWaiting();
-    clear();
-    if (runId) {
-      liveRunIds.delete(runId);
-    }
-    const overlay = new BtwOverlay(params, {
-      close: clear,
-      copy:
-        deps.copy ??
-        (async (text) => (await import("../infra/clipboard.js")).copyToClipboard(text)),
-      requestRender: () => deps.tui.requestRender(),
-    });
-    handle = deps.openOverlay(overlay, { width: "100%" });
-  };
-  const noteRunId = (runId: string) => {
-    runIds.note(runId);
-    liveRunIds.add(runId);
-    if (waiting) {
-      return;
-    }
-    deps.chatLog.addSystem("Asking side question");
-    waiting = setTimeout(() => {
-      waiting = null;
-      deps.chatLog.addSystem("Still waiting for a side answer.");
-      deps.tui.requestRender();
-    }, deps.timeoutMs ?? BTW_ANSWER_TIMEOUT_MS);
-    waiting.unref?.();
-  };
-  const forgetRunId = (runId: string, outcome?: "empty") => {
-    runIds.forget(runId);
-    if (liveRunIds.delete(runId) && outcome === "empty") {
-      deps.chatLog.addSystem("btw ended without an answer.");
-    }
-    queueMicrotask(() => {
-      if (liveRunIds.size === 0) {
-        stopWaiting();
+  return {
+    clear,
+    isRunId: runs.has,
+    noteRunId(runId: string) {
+      runs.note(runId, "waiting");
+      if (deps.screenReader && !waiting) {
+        deps.chatLog.addSystem("Asking side question");
+        waiting = setTimeout(() => {
+          waiting = undefined;
+          deps.chatLog.addSystem("Still waiting for a side answer.");
+          deps.tui.requestRender();
+        }, BTW_ANSWER_TIMEOUT_MS);
+        waiting.unref();
       }
-    });
+    },
+    forgetRunId(runId: string, outcome?: "empty") {
+      if (deps.screenReader && outcome === "empty" && runs.get(runId) === "waiting") {
+        deps.chatLog.addSystem("btw ended without an answer.");
+      }
+      runs.forget(runId);
+      if (waiting) {
+        // The sender may replace a provisional ID with its accepted ID in the same turn.
+        queueMicrotask(() => {
+          if (!runs.hasValue("waiting")) {
+            stopWaiting();
+          }
+        });
+      }
+    },
+    clearRunIds() {
+      runs.clear();
+      stopWaiting();
+    },
+    showResult({ runId, ...params }: BtwResult) {
+      if (!deps.screenReader) {
+        deps.chatLog.showBtw(params);
+        return;
+      }
+      stopWaiting();
+      if (runId && runs.has(runId)) {
+        runs.note(runId, "answered");
+      }
+      clear();
+      handle = deps.openOverlay(
+        new BtwOverlay(params, {
+          close: clear,
+          copy: async (text) => (await import("../infra/clipboard.js")).copyToClipboard(text),
+          requestRender: () => deps.tui.requestRender(),
+        }),
+      );
+    },
   };
-  const clearRunIds = () => {
-    runIds.clear();
-    liveRunIds.clear();
-    stopWaiting();
-  };
-  return { showResult, clear, noteRunId, forgetRunId, isRunId: runIds.has, clearRunIds };
 }

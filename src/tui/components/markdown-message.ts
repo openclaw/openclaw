@@ -7,8 +7,6 @@ import { MessageImages, type TuiImageRenderer } from "./message-images.js";
 
 const PLAIN_LABELS = { user: "You:", assistant: "Assistant:" } as const;
 
-export type PlainMessageOptions = { streaming: boolean };
-
 class StreamingText extends Text {
   hold = false;
 
@@ -21,67 +19,50 @@ class StreamingText extends Text {
 export class MarkdownMessageComponent extends Container {
   private body: HyperlinkMarkdown | StreamingText;
   private images: MessageImages;
-  private raw = "";
-  private streaming = false;
 
   constructor(
     readonly role: "user" | "assistant",
     text: string,
     imageRenderer?: TuiImageRenderer,
-    private readonly plain?: PlainMessageOptions,
+    plain?: { streaming: boolean },
   ) {
     super();
     if (plain) {
-      this.streaming = plain.streaming;
       this.body = new StreamingText("", 0, 0);
-      this.addChild(this.body);
-      this.images = new MessageImages(imageRenderer);
-      this.addChild(this.images);
+      this.body.hold = plain.streaming;
       this.setText(text);
-      return;
+    } else {
+      const user = role === "user";
+      this.body = new HyperlinkMarkdown(
+        text,
+        0,
+        user ? 1 : 0,
+        markdownTheme,
+        user
+          ? { bgColor: (line) => theme.userBg(line), color: (line) => theme.userText(line) }
+          : { color: (line) => theme.assistantText(line) },
+        user ? { preserveOrderedListMarkers: true, preserveBackslashEscapes: true } : undefined,
+      );
+      this.addChild(new Spacer(1));
     }
-    const user = role === "user";
-    this.body = new HyperlinkMarkdown(
-      text,
-      0,
-      user ? 1 : 0,
-      markdownTheme,
-      user
-        ? { bgColor: (line) => theme.userBg(line), color: (line) => theme.userText(line) }
-        : { color: (line) => theme.assistantText(line) },
-      user ? { preserveOrderedListMarkers: true, preserveBackslashEscapes: true } : undefined,
-    );
-    this.addChild(new Spacer(1));
     this.addChild(this.body);
     this.images = new MessageImages(imageRenderer);
     this.addChild(this.images);
   }
 
   setText(text: string) {
-    if (!this.plain) {
+    if (this.body instanceof StreamingText) {
+      const plain = sanitizeTerminalControlsAndBinary(text);
+      this.body.setText(plain.trim() ? `${PLAIN_LABELS[this.role]} ${plain}` : "");
+    } else {
       this.body.setText(text);
-      return;
     }
-    this.raw = sanitizeTerminalControlsAndBinary(text);
-    this.renderPlain();
   }
 
   finish() {
-    if (!this.plain) {
-      return;
+    if (this.body instanceof StreamingText) {
+      this.body.hold = false;
     }
-    this.streaming = false;
-    this.renderPlain();
-  }
-
-  private renderPlain() {
-    const body = this.body;
-    if (!(body instanceof StreamingText)) {
-      return;
-    }
-    body.hold = this.streaming;
-    const text = this.raw;
-    body.setText(text.trim() ? `${PLAIN_LABELS[this.role]} ${text}` : "");
   }
 
   setImages(images: readonly TuiImageSource[]) {

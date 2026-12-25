@@ -1,4 +1,4 @@
-import { rememberBoundedKey } from "../infra/dedupe.js";
+import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
 import { TuiStreamAssembler } from "./tui-stream-assembler.js";
 import { getPendingSubmitAcceptedRunId, hasPendingSubmit } from "./tui-submit-state.js";
@@ -11,14 +11,19 @@ const HISTORY_RELOAD_OWNED = 1 << 1;
 const HISTORY_RELOAD_DISPLAYED = 1 << 2;
 const HISTORY_RELOAD_GAP_RECOVERY = 1 << 3;
 
-export function createTuiRunIdTracker() {
-  const runIds = new Set<string>();
+export function createTuiRunIdTracker<T = void>() {
+  const runIds = new Map<string, T | undefined>();
   return {
-    note: (runId: string) => {
+    note: (runId: string, value?: T) => {
       if (runId) {
-        rememberBoundedKey(runIds, runId, MAX_TRACKED_RUNS);
+        runIds.set(runId, value);
+        if (runIds.size > MAX_TRACKED_RUNS) {
+          pruneMapToMaxSize(runIds, MAX_TRACKED_RUNS);
+        }
       }
     },
+    get: (runId: string) => runIds.get(runId),
+    hasValue: (value: T) => Array.from(runIds.values()).includes(value),
     forget: (runId: string) => void runIds.delete(runId),
     has: (runId: string) => runIds.has(runId),
     clear: () => runIds.clear(),

@@ -20,21 +20,16 @@ const list = (lines: string[]) => {
 const strip = (lines: string[]) => lines.map((line) => line.split(CURSOR_MARKER).join(""));
 
 describe("SelectionCursor", () => {
-  it("parks the cursor on the selected row only and blanks the arrow cue", () => {
-    const { wrapper } = list([`search: ${CURSOR_MARKER}`, "  one", "→ two", "  three"]);
-    wrapper.focused = true;
-    expect(wrapper.render(40)).toEqual(["search: ", "  one", `  ${CURSOR_MARKER}two`, "  three"]);
-  });
-
   it("changes only the cursor, not the row text, when the selection moves", () => {
-    const { inner, wrapper } = list(["→ one", "  two"]);
+    const { inner, wrapper } = list([`search: ${CURSOR_MARKER}`, "→ one", "  two"]);
     wrapper.focused = true;
     const first = wrapper.render(40);
-    inner.lines = ["  one", "→ two"];
+    expect(first).toEqual(["search: ", `  ${CURSOR_MARKER}one`, "  two"]);
+    expect(inner.focused).toBe(true);
+    inner.lines = [`search: ${CURSOR_MARKER}`, "  one", "→ two"];
     const second = wrapper.render(40);
     expect(strip(second)).toEqual(strip(first));
-    expect(first[0]).toContain(CURSOR_MARKER);
-    expect(second[1]).toContain(CURSOR_MARKER);
+    expect(second[2]).toContain(CURSOR_MARKER);
   });
 
   it("keeps label text that looks like an arrow, a counter or a divider", () => {
@@ -50,12 +45,6 @@ describe("SelectionCursor", () => {
     ]);
   });
 
-  it("splits aligned rows at their shared column, not at a double space in a label", () => {
-    const { wrapper } = list(["→ hi  there   now", "  other       2d"]);
-    wrapper.focused = true;
-    expect(strip(wrapper.render(40))).toEqual(["  hi  there, now", "  other, 2d"]);
-  });
-
   it("shows the session picker without its divider or position counter", () => {
     const sessions = Array.from({ length: 12 }, (_, index) => ({ key: `agent:main:s${index}` }));
     const picker = new FilterableSelectList(9, filterableSelectListTheme);
@@ -67,22 +56,27 @@ describe("SelectionCursor", () => {
     expect(rows.slice(1)).toEqual(Array.from({ length: 9 }, (_, index) => `  s${index}`));
   });
 
-  it("turns column padding into a comma so a row reads as one phrase", () => {
-    const { wrapper } = list([
-      "→ main                        just now · hi, this is a test",
-      "  other   2d",
-    ]);
+  it.each([
+    {
+      input: ["→ hi  there   now", "  other       2d"],
+      expected: ["  hi  there, now", "  other, 2d"],
+    },
+    {
+      input: ["→ main                        just now · hi, this is a test", "  other   2d"],
+      expected: ["  main, just now · hi, this is a test", "  other, 2d"],
+    },
+    {
+      input: ["→ my-default          default", "  other"],
+      expected: ["  my-default, default", "  other"],
+    },
+    {
+      input: ["→ opencode-go/glm-5.3-air          GLM 5.3"],
+      expected: ["  opencode-go/glm-5.3-air, GLM 5.3"],
+    },
+  ])("speaks both columns without rewriting the label: $input", ({ input, expected }) => {
+    const { wrapper } = list(input);
     wrapper.focused = true;
-    expect(strip(wrapper.render(80))).toEqual([
-      "  main, just now · hi, this is a test",
-      "  other, 2d",
-    ]);
-  });
-
-  it("keeps a description whose text ends the label", () => {
-    const { wrapper } = list(["→ my-default          default", "  other"]);
-    wrapper.focused = true;
-    expect(strip(wrapper.render(80))).toEqual(["  my-default, default", "  other"]);
+    expect(strip(wrapper.render(80))).toEqual(expected);
   });
 
   it("leaves prompt text with double spaces and a bare 3/4 line alone", () => {
@@ -94,12 +88,6 @@ describe("SelectionCursor", () => {
       "  yes",
       "  no",
     ]);
-  });
-
-  it("keeps a description that is not a restatement of the label", () => {
-    const { wrapper } = list(["→ opencode-go/glm-5.3-air          GLM 5.3"]);
-    wrapper.focused = true;
-    expect(strip(wrapper.render(80))).toEqual(["  opencode-go/glm-5.3-air, GLM 5.3"]);
   });
 
   it("keeps a session title arrow and parks the cursor on the selected session", () => {
@@ -116,12 +104,6 @@ describe("SelectionCursor", () => {
     const selected = rows.findIndex((row) => row.includes(CURSOR_MARKER));
     expect(strip(rows).map((row) => row.trimEnd())).toContain("  → Deploy (deploy)");
     expect(strip([rows[selected] ?? ""])[0]?.trimEnd()).toBe("  main");
-  });
-
-  it("forwards focus to the wrapped component", () => {
-    const { inner, wrapper } = list(["→ a"]);
-    wrapper.focused = true;
-    expect(inner.focused).toBe(true);
   });
 
   it("tracks focus itself when the wrapped list has no focused field", () => {

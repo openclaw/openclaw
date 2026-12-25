@@ -1,157 +1,102 @@
-import type { OverlayHandle } from "@earendil-works/pi-tui";
-import { describe, expect, it, vi } from "vitest";
-import { createOverlayHandle } from "./tui-overlay-handle.test-support.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createBtwPresenter } from "./tui-btw-overlay.js";
+import { createTuiCommandHandlersHarness } from "./tui-command-handlers-test-support.js";
+import { createOverlayHandle } from "./tui-overlay-handle.test-support.js";
 
-const setup = () => {
-  const handles: OverlayHandle[] = [];
-  const openOverlay = vi.fn(() => {
-    const handle = createOverlayHandle();
-    handles.push(handle);
-    return handle;
-  });
+function setup(screenReader = true) {
+  const openOverlay = vi.fn(createOverlayHandle);
   const closeOverlay = vi.fn();
   const chatLog = { showBtw: vi.fn(), dismissBtw: vi.fn(), addSystem: vi.fn() };
   const presenter = createBtwPresenter({
-    screenReader: true,
+    screenReader,
     chatLog,
     tui: { requestRender: vi.fn() },
     openOverlay,
     closeOverlay,
   });
-  return { presenter, openOverlay, closeOverlay, handles, chatLog };
-};
+  return { presenter, openOverlay, closeOverlay, chatLog };
+}
 
-describe("createBtwPresenter", () => {
-  it("opens one overlay per result and closes the previous one", () => {
-    const { presenter, openOverlay, closeOverlay, handles } = setup();
-    presenter.showResult({ question: "a", text: "one" });
-    presenter.showResult({ question: "b", text: "two" });
+const answer = { question: "q", text: "answer" };
+
+describe("side question presentation", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("replaces the previous overlay and dismisses the last one only once", () => {
+    const { presenter, openOverlay, closeOverlay } = setup();
+    presenter.clear();
+    presenter.showResult(answer);
+    presenter.showResult({ ...answer, text: "second" });
+    presenter.clear();
+    presenter.clear();
     expect(openOverlay).toHaveBeenCalledTimes(2);
-    expect(closeOverlay).toHaveBeenCalledExactlyOnceWith(handles[0]);
+    expect(closeOverlay.mock.calls).toEqual(openOverlay.mock.results.map(({ value }) => [value]));
   });
 
-  it("clear closes the open overlay and is a no-op when none is open", () => {
-    const { presenter, closeOverlay } = setup();
+  it("keeps the inline card and silent sends outside screen reader mode", () => {
+    const { presenter, openOverlay, chatLog } = setup(false);
+    presenter.noteRunId("r");
+    presenter.showResult({ ...answer, runId: "r" });
+    presenter.forgetRunId("r", "empty");
     presenter.clear();
-    expect(closeOverlay).not.toHaveBeenCalled();
-    presenter.showResult({ question: "a", text: "one" });
-    presenter.clear();
-    presenter.clear();
-    expect(closeOverlay).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the inline card outside screen reader mode", () => {
-    const chatLog = { showBtw: vi.fn(), dismissBtw: vi.fn(), addSystem: vi.fn() };
-    const openOverlay = vi.fn();
-    const presenter = createBtwPresenter({
-      screenReader: false,
-      chatLog,
-      tui: { requestRender: vi.fn() },
-      openOverlay,
-      closeOverlay: vi.fn(),
-    });
-    presenter.showResult({ question: "a", text: "one" });
-    presenter.clear();
-    expect(chatLog.showBtw).toHaveBeenCalledWith({ question: "a", text: "one" });
-    expect(chatLog.dismissBtw).toHaveBeenCalledTimes(1);
+    expect(chatLog.showBtw).toHaveBeenCalledExactlyOnceWith(answer);
+    expect(chatLog.dismissBtw).toHaveBeenCalledOnce();
+    expect(chatLog.addSystem).not.toHaveBeenCalled();
     expect(openOverlay).not.toHaveBeenCalled();
   });
 
-  describe("feedback while waiting", () => {
-    it("announces the send once, stays quiet when the answer arrives, and ends silently after", async () => {
-      const { presenter, chatLog } = setup();
-      presenter.noteRunId("r1");
-      presenter.noteRunId("r2");
-      expect(chatLog.addSystem).toHaveBeenCalledExactlyOnceWith("Asking side question");
-      presenter.showResult({ question: "a", text: "one" });
-      presenter.forgetRunId("r1");
-      presenter.forgetRunId("r2");
-      await Promise.resolve();
-      expect(chatLog.addSystem).toHaveBeenCalledTimes(1);
-    });
-
-    it("announces a run that finishes without an answer, once", async () => {
-      const { presenter, chatLog } = setup();
-      presenter.noteRunId("r1");
-      presenter.forgetRunId("r1", "empty");
-      presenter.forgetRunId("r1", "empty");
-      await Promise.resolve();
-      expect(chatLog.addSystem.mock.calls.map(([text]) => text)).toEqual([
-        "Asking side question",
-        "btw ended without an answer.",
-      ]);
-    });
-
-    it("stays silent when the message-free final follows a delivered answer", async () => {
-      const { presenter, chatLog } = setup();
-      presenter.noteRunId("r1");
-      presenter.showResult({ question: "a", text: "one", runId: "r1" });
-      presenter.forgetRunId("r1", "empty");
-      await Promise.resolve();
-      expect(chatLog.addSystem).toHaveBeenCalledExactlyOnceWith("Asking side question");
-    });
-
-    it("keeps waiting through a provisional-to-accepted id swap, then stops once the last run ends", async () => {
-      vi.useFakeTimers();
-      try {
-        const { presenter, chatLog } = setup();
-        presenter.noteRunId("provisional");
-        presenter.forgetRunId("provisional");
-        presenter.noteRunId("accepted");
-        await Promise.resolve();
-        vi.advanceTimersByTime(60_000);
-        expect(chatLog.addSystem).toHaveBeenCalledTimes(2);
-        expect(chatLog.addSystem).toHaveBeenLastCalledWith(
-          "Still waiting for a side answer.",
-        );
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it("does not add a second failure line when the run already ended with its own error", async () => {
-      vi.useFakeTimers();
-      try {
-        const { presenter, chatLog } = setup();
-        presenter.noteRunId("r1");
-        presenter.forgetRunId("r1");
-        await Promise.resolve();
-        vi.advanceTimersByTime(120_000);
-        expect(chatLog.addSystem).toHaveBeenCalledExactlyOnceWith("Asking side question");
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it("drops all waiting state on a session switch so nothing announces into the new session", () => {
-      vi.useFakeTimers();
-      try {
-        const { presenter, chatLog } = setup();
-        presenter.noteRunId("r1");
-        presenter.clearRunIds();
-        vi.advanceTimersByTime(120_000);
-        expect(chatLog.addSystem).toHaveBeenCalledExactlyOnceWith("Asking side question");
-        presenter.noteRunId("r2");
-        expect(chatLog.addSystem).toHaveBeenLastCalledWith("Asking side question");
-        expect(chatLog.addSystem).toHaveBeenCalledTimes(2);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it("reports a wait rather than declaring a slow side question failed", () => {
-      vi.useFakeTimers();
-      try {
-        const { presenter, chatLog } = setup();
-        presenter.noteRunId("r1");
-        vi.advanceTimersByTime(60_000);
-        expect(chatLog.addSystem).toHaveBeenLastCalledWith(
-          "Still waiting for a side answer.",
-        );
-      } finally {
-        vi.useRealTimers();
-      }
-    });
+  it("announces an empty final only for a side question that has not delivered an answer", () => {
+    const { presenter, chatLog } = setup();
+    presenter.noteRunId("answered");
+    presenter.noteRunId("empty");
+    presenter.showResult({ ...answer, runId: "answered" });
+    presenter.forgetRunId("answered", "empty");
+    presenter.forgetRunId("empty", "empty");
+    presenter.forgetRunId("empty", "empty");
+    expect(chatLog.addSystem.mock.calls).toEqual([
+      ["Asking side question"],
+      ["btw ended without an answer."],
+    ]);
   });
+
+  it("keeps one wait announcement across a gateway-assigned ID", async () => {
+    vi.useFakeTimers();
+    const { presenter, chatLog } = setup();
+    const h = createTuiCommandHandlersHarness({
+      sendChat: vi.fn().mockResolvedValue({ runId: "accepted", status: "in_flight" }),
+    });
+    h.noteLocalBtwRunId.mockImplementation(presenter.noteRunId);
+    h.forgetLocalBtwRunId.mockImplementation(presenter.forgetRunId);
+    await h.handleCommand("/btw status?");
+    vi.advanceTimersByTime(60_000);
+    expect(chatLog.addSystem.mock.calls).toEqual([
+      ["Asking side question"],
+      ["Still waiting for a side answer."],
+    ]);
+  });
+
+  it.each(["answer", "error", "session switch"] as const)(
+    "cancels the wait after %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const { presenter, chatLog } = setup();
+      presenter.noteRunId("earlier");
+      presenter.showResult({ ...answer, runId: "earlier" });
+      chatLog.addSystem.mockClear();
+      presenter.noteRunId("r");
+      if (outcome === "answer") {
+        presenter.showResult({ ...answer, runId: "r" });
+      } else if (outcome === "error") {
+        presenter.forgetRunId("r");
+      } else {
+        presenter.clearRunIds();
+        expect(presenter.isRunId("r")).toBe(false);
+      }
+      await Promise.resolve();
+      vi.advanceTimersByTime(120_000);
+      expect(chatLog.addSystem).toHaveBeenCalledExactlyOnceWith("Asking side question");
+    },
+  );
 });

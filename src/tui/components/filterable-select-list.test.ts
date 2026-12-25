@@ -112,91 +112,39 @@ describe("FilterableSelectList", () => {
       label: `session-${String(i).padStart(2, "0")}`,
     }));
     const rows = (list: FilterableSelectList) =>
-      list
-        .render(80)
-        .map((row) =>
-          stripAnsi(row)
-            .replace(/[*]/gu, "")
-            .replace(/^[[]?[→ ]+[\]]?/u, "")
-            .trim(),
-        )
-        .filter((row) => row.startsWith("session-"));
-    const down = (list: FilterableSelectList, count: number) =>
-      Array.from({ length: count }, () => list.handleInput("\u001b[B"));
+      list.render(80).slice(1).join("\n").match(/session-\d{2}/gu) ?? [];
 
-    const createStableList = () => {
+    it.each([false, true])("keeps the right window and selection (stable=%s)", (stable) => {
+      const list = createList(many, 5);
+      list.stableWindow = stable;
+      const windowAt = (start: number) =>
+        Array.from({ length: 5 }, (_, i) => `session-${String(start + i).padStart(2, "0")}`);
+      expect(rows(list)).toEqual(windowAt(0));
+      for (let i = 1; i <= 6; i++) {
+        list.handleInput("\x1b[B");
+        expect(rows(list)).toEqual(windowAt(Math.max(0, i - (stable ? 4 : 2))));
+      }
+      expect(select(list)?.value).toBe("s-6");
+      list.handleInput("\x1b[A");
+      expect(rows(list)).toEqual(windowAt(stable ? 2 : 3));
+    });
+
+    it("wraps, refilters and ignores empty selections in a stable window", () => {
       const list = createList(many, 5);
       list.stableWindow = true;
-      return list;
-    };
-
-    it("keeps the centered window outside screen reader mode", () => {
-      const list = createList(many, 5);
-      expect(rows(list)).toEqual([
-        "session-00",
-        "session-01",
-        "session-02",
-        "session-03",
-        "session-04",
-      ]);
-      down(list, 3);
-      expect(rows(list)).toEqual([
-        "session-01",
-        "session-02",
-        "session-03",
-        "session-04",
-        "session-05",
-      ]);
-    });
-
-    it("keeps visible rows still while the selection moves inside the window", () => {
-      const list = createStableList();
-      const first = rows(list);
-      down(list, 4);
-      expect(rows(list)).toEqual(first);
-    });
-
-    it("scrolls by one row only when the selection leaves the window", () => {
-      const list = createStableList();
-      rows(list);
-      down(list, 5);
-      expect(rows(list)).toEqual([
-        "session-01",
-        "session-02",
-        "session-03",
-        "session-04",
-        "session-05",
-      ]);
-    });
-
-    it("wraps from the first row to the last and back, as pi-tui's list does", () => {
-      const list = createList(many, 5);
-      rows(list);
-      list.handleInput("\u001b[A");
+      list.handleInput("\x1b[A");
       expect(select(list)?.value).toBe("s-19");
-      list.handleInput("\u001b[B");
+      list.handleInput("\x1b[B");
       expect(select(list)?.value).toBe("s-0");
-    });
-
-    it("ignores navigation when the filter matches nothing", () => {
-      const list = createList(many, 5);
-      typeText(list, "zzzzzzzzzz");
-      list.handleInput("\u001b[B");
-      list.handleInput("\u001b[A");
+      typeText(list, "session-15");
+      expect(select(list)?.value).toBe("s-15");
+      typeText(list, "missing");
+      list.handleInput("\x1b[B");
       const onSelect = vi.fn();
       list.onSelect = onSelect;
       list.handleInput("\r");
       expect(onSelect).not.toHaveBeenCalled();
-      expect(() => list.render(80)).not.toThrow();
-    });
-
-    it("selects the highlighted entry after scrolling and after filtering", () => {
-      const list = createList(many, 5);
-      rows(list);
-      down(list, 7);
-      expect(select(list)?.value).toBe("s-7");
-      typeText(list, "session-15");
-      expect(select(list)?.value).toBe("s-15");
+      expect(rows(list)).toEqual([]);
     });
   });
 });

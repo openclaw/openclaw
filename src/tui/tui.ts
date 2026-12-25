@@ -51,14 +51,7 @@ import { ComposerLayout } from "./components/composer-layout.js";
 import { CustomEditor } from "./components/custom-editor.js";
 import { QueuedMessages } from "./components/queued-messages.js";
 import { editorTheme, tuiTheme as theme } from "./theme/theme.js";
-import {
-  createA11yStatusReporter,
-  formatElapsed,
-  noForcedRender,
-  TUI_BELL,
-  type TuiA11y,
-  withTuiA11y,
-} from "./tui-a11y.js";
+import { createA11yStatusReporter, formatElapsed, withTuiA11y } from "./tui-a11y.js";
 import {
   createTuiProgramStatusReporter,
   formatTuiActivityStatusLabel,
@@ -556,8 +549,8 @@ async function runTuiUnlocked(
     }
   };
   const config = opts.config ?? getRuntimeConfigSnapshot() ?? (await loadFallbackConfig());
-  return await withTuiA11y({ flag: opts.screenReader, config }, (a11y) =>
-    runConfiguredTui(opts, previousConsoleSubsystemFilter, config, isLocalMode, a11y),
+  return await withTuiA11y({ flag: opts.screenReader, config }, (screenReader) =>
+    runConfiguredTui(opts, previousConsoleSubsystemFilter, config, isLocalMode, screenReader),
   );
 }
 
@@ -566,7 +559,7 @@ async function runConfiguredTui(
   previousConsoleSubsystemFilter: string[] | null,
   config: OpenClawConfig,
   isLocalMode: boolean,
-  a11y: TuiA11y,
+  screenReader: boolean,
 ): Promise<TuiResult> {
   const cliInvocation = resolveCurrentOpenClawCliInvocation([]);
   const resolveUsableCwd = () => tryProcessCwd() ?? cliInvocation.cwd;
@@ -755,7 +748,7 @@ async function runConfiguredTui(
           requestRender: () => tui.requestRender(),
         }
       : undefined,
-    a11y.screenReader,
+    screenReader,
   );
   const connectionNotices: string[] = [];
   const addConnectionNotice = (text: string) => {
@@ -770,7 +763,7 @@ async function runConfiguredTui(
       chatLog.addSystem(notice, { coalesceConsecutive: true });
     }
   };
-  const newEditor = () => new CustomEditor(tui, editorTheme, a11y.screenReader);
+  const newEditor = () => new CustomEditor(tui, editorTheme, screenReader);
   let editor = newEditor();
   const sessionEditors = new Map<string, CustomEditor>();
   const pendingImagesByEditor = new WeakMap<CustomEditor, TuiPendingImageAttachment[]>();
@@ -1215,7 +1208,7 @@ async function runConfiguredTui(
     statusLoader = undefined;
   };
 
-  const a11yBell = a11y.screenReader ? () => tui.terminal.write(TUI_BELL) : undefined;
+  const a11yBell = screenReader ? () => tui.terminal.write("\x07") : undefined;
   const a11yStatus = a11yBell
     ? createA11yStatusReporter({ addLine: (t) => chatLog.addSystem(t), bell: a11yBell })
     : undefined;
@@ -1246,7 +1239,7 @@ async function runConfiguredTui(
       runOutcome,
     });
     a11yStatus?.update(state.activityStatus);
-    if (!a11y.screenReader && isTuiBusyActivityStatus(state.activityStatus)) {
+    if (!screenReader && isTuiBusyActivityStatus(state.activityStatus)) {
       if (lastActivityStatus !== state.activityStatus) {
         statusStartedAt = Date.now();
       }
@@ -1411,7 +1404,7 @@ async function runConfiguredTui(
   const questions = createTuiQuestionController({
     ...promptContext,
     onPendingChange: (text) => questionStatus.setText(theme.accent(text)),
-    screenReader: a11y.screenReader,
+    screenReader,
   });
   const reportQuestionRefreshError = () => {
     if (exitRequested) {
@@ -1428,7 +1421,7 @@ async function runConfiguredTui(
     });
   const pluginApprovals = createTuiPluginApprovalController(promptContext);
   const btw = createBtwPresenter({
-    screenReader: a11y.screenReader,
+    screenReader,
     chatLog,
     tui,
     openOverlay,
@@ -1556,7 +1549,7 @@ async function runConfiguredTui(
   } = createEventHandlers({
     chatLog,
     btw,
-    tui: a11y.screenReader ? noForcedRender(tui) : tui,
+    tui: screenReader ? { requestRender: () => tui.requestRender() } : tui,
     state,
     localMode: isLocalMode,
     setActivityStatus,
@@ -2117,7 +2110,7 @@ async function runConfiguredTui(
     clearMessageQueue: () => busyQueue.clear(),
     pauseMessageQueue: (scope) => busyQueue.pause(scope),
     setActivityStatus,
-    screenReader: a11y.screenReader,
+    screenReader,
     onEmojiShortcodesChanged: applyAutocompleteProvider,
     noteLocalRunId: localRunIds.note,
     noteLocalBtwRunId: btw.noteRunId,

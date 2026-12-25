@@ -21,7 +21,7 @@ describe("ui.tui.screenReader config", () => {
 
   it.each([
     { value: "true" },
-    { value: 1 },
+    { value: { screenReader: "true" } },
     { value: { screenReader: true, extra: true } },
     { value: { typo: true } },
   ])("rejects invalid ui.tui payload %j", ({ value }) => {

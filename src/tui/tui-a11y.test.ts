@@ -1,30 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { tuiTheme } from "./theme/theme.js";
-import { createA11yStatusReporter, resolveTuiA11y, withTuiA11y } from "./tui-a11y.js";
+import { createA11yStatusReporter, withTuiA11y } from "./tui-a11y.js";
 
 const configOn = { ui: { tui: { screenReader: true } } } satisfies OpenClawConfig;
 const configOff = { ui: { tui: { screenReader: false } } } satisfies OpenClawConfig;
-
-describe("resolveTuiA11y", () => {
-  it("defaults to off", () => {
-    expect(resolveTuiA11y({})).toEqual({ screenReader: false });
-    expect(resolveTuiA11y({ config: {} })).toEqual({ screenReader: false });
-  });
-
-  it("enables from the flag even when config is off", () => {
-    expect(resolveTuiA11y({ flag: true, config: configOff })).toEqual({ screenReader: true });
-  });
-
-  it("enables from config alone", () => {
-    expect(resolveTuiA11y({ config: configOn })).toEqual({ screenReader: true });
-    expect(resolveTuiA11y({ flag: false, config: configOn })).toEqual({ screenReader: true });
-  });
-
-  it("stays off when the flag is false and config is off", () => {
-    expect(resolveTuiA11y({ flag: false, config: configOff })).toEqual({ screenReader: false });
-  });
-});
 
 describe("createA11yStatusReporter", () => {
   const setup = () => {
@@ -81,12 +61,26 @@ describe("withTuiA11y", () => {
     const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
     try {
       chalk.level = 3;
-      expect(withTuiA11y({ flag: false }, () => tuiTheme.bold("x"))).not.toBe("x");
-      expect(write).not.toHaveBeenCalled();
-      expect(chalk.bold("x")).not.toBe("x");
-      expect(withTuiA11y({ flag: true }, () => tuiTheme.bold("x"))).toBe("x");
-      expect(tuiTheme.bold("x")).not.toBe("x");
-      expect(write).toHaveBeenCalledExactlyOnceWith("Screen reader mode on\n");
+      for (const [params, expected] of [
+        [{}, false],
+        [{ flag: false, config: configOff }, false],
+        [{ flag: true, config: configOff }, true],
+        [{ flag: false, config: configOn }, true],
+      ] as const) {
+        write.mockClear();
+        const styled = withTuiA11y(params, (screenReader) => {
+          expect(screenReader).toBe(expected);
+          return tuiTheme.bold("x");
+        });
+        if (expected) {
+          expect(styled).toBe("x");
+          expect(write).toHaveBeenCalledExactlyOnceWith("Screen reader mode on\n");
+        } else {
+          expect(styled).not.toBe("x");
+          expect(write).not.toHaveBeenCalled();
+        }
+        expect(tuiTheme.bold("x")).not.toBe("x");
+      }
     } finally {
       write.mockRestore();
       chalk.level = saved;
