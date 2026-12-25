@@ -975,6 +975,26 @@ it
       const capture = () =>
         captureDoctorServer(seeded, undefined, quoted ? url.toString() : connection);
       const old = await capture();
+      if (quoted) {
+        const { config, namespace, state, storeId } = seeded;
+        const restored = await preparePostgresRestore({
+          directory: old.directory,
+          anchorPath: state.path("quoted-restored.sqlite"),
+          config: {
+            ...config,
+            database: { ...config.database, postgres: { connection: url.toString() } },
+          },
+          profile: "exact",
+          expectedSource: { storeId, namespace },
+          assertCurrent() {},
+        });
+        namespaces.add(restored.namespace);
+        expect(restored.namespace).not.toBe(old.schema);
+        expect(restored.namespace).not.toBe(namespace);
+        expect(
+          (await client.query(`SELECT title FROM "${restored.namespace}".workboard_cards`)).rows,
+        ).toEqual([{ title: "Captured" }]);
+      }
       await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
       const reporting = `reporting_${randomUUID().replaceAll("-", "")}`;
       namespaces.add(reporting);
@@ -1874,7 +1894,16 @@ it.skipIf(!connection)(
       const original = await recoveryFiles();
       const extra = path.join(staged, ".DS_Store");
       await fs.writeFile(extra, "unrelated");
+      const readMarker = async () =>
+        (
+          await seeded.client.query<{ note: string }>(
+            "SELECT obj_description(to_regnamespace($1), 'pg_namespace') AS note",
+            [old.schema],
+          )
+        ).rows[0]!.note;
+      const marker = await readMarker();
       const saved = await captureDoctorServer(seeded);
+      expect(await readMarker()).toBe(marker);
       expect(await schemaExists(seeded.client, old.schema)).toBe(true);
       expect(await recoveryFiles()).toEqual(original);
       expect(await fs.readFile(extra, "utf8")).toBe("unrelated");

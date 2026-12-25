@@ -174,6 +174,10 @@ export async function clonePostgresSchema(params: {
   }
 }
 
+export async function preparePostgresCaptureCatalog(client: Client) {
+  await client.query("SET quote_all_identifiers = off");
+}
+
 export async function capturePostgresSchema(params: {
   client: Client;
   descriptor: PortDescriptor;
@@ -183,7 +187,7 @@ export async function capturePostgresSchema(params: {
   assertCurrent: () => void;
 }): Promise<PostgresExportEnvelope> {
   const { client, descriptor, anchor } = params;
-  await client.query("SET quote_all_identifiers = off");
+  await preparePostgresCaptureCatalog(client);
   let schema: string | undefined;
   const marker = params.prune
     ? JSON.stringify({
@@ -334,7 +338,7 @@ export async function verifyPostgresCaptureOnConnection(
 ) {
   signal?.throwIfAborted();
   const { schema, source, verification } = manifest;
-  await db.query("SET quote_all_identifiers = off");
+  await preparePostgresCaptureCatalog(db);
   if (!schema) {
     throw new Error("Expected a PostgreSQL server capture.");
   }
@@ -360,6 +364,18 @@ export async function verifyPostgresCaptureOnConnection(
   );
   if (!isDeepStrictEqual(actual, verification)) {
     throw new Error("PostgreSQL capture data differs from its manifest.");
+  }
+}
+
+const retirementFiles = ["manifest.json", "anchor.sqlite"];
+
+async function assertRetirementEntries(directory: string, requireComplete: boolean) {
+  const entries = await fs.readdir(directory, { withFileTypes: true });
+  if (
+    (requireComplete && entries.length !== retirementFiles.length) ||
+    entries.some((entry) => !entry.isFile() || !retirementFiles.includes(entry.name))
+  ) {
+    throw new Error("Unexpected entries in staged PostgreSQL recovery capture");
   }
 }
 
@@ -522,7 +538,7 @@ export async function pruneOrphanedPostgresCaptures(
 ) {
   const manualOnly = params.manualOnly ?? (singleConnection ? "capacity" : undefined);
   if (!manualOnly) {
-    await client.query("SET quote_all_identifiers = off");
+    await preparePostgresCaptureCatalog(client);
   }
   const assertCurrent = async () => {
     await params.assertCurrent();
@@ -652,13 +668,14 @@ export async function pruneOrphanedPostgresCaptures(
             throw new Error(`Unexpected PostgreSQL retirement path: ${retired}`);
           }
           if (capture.retiring !== true) {
+            await assertRetirementEntries(retired, true);
             const manifest = await matchedCaptureManifest(
               retired,
               directory,
               schema,
               params.storeId,
             );
-            if (!manifest || (await fs.readdir(retired)).includes(".pending")) {
+            if (!manifest) {
               throw new Error("Staged PostgreSQL recovery files do not match the marked capture");
             }
             captureFingerprint = await fingerprintPostgresDatabase({ client, anchor });
@@ -675,11 +692,12 @@ export async function pruneOrphanedPostgresCaptures(
                 retirementGeneration: captureFingerprint,
               },
             });
-            await commit(automatic, () =>
-              client.query(
+            await commit(automatic, async () => {
+              await assertRetirementEntries(retired, true);
+              await client.query(
                 `COMMENT ON SCHEMA "${schema}" IS ${client.escapeLiteral(retirementNote)}`,
-              ),
-            );
+              );
+            });
           }
         }
         await commit(automatic, async () => {
@@ -712,12 +730,8 @@ export async function pruneOrphanedPostgresCaptures(
             }
           });
           if (params.selected || pending) {
-            const files = ["manifest.json", "anchor.sqlite"];
-            const entries = await fs.readdir(retired, { withFileTypes: true });
-            if (entries.some((entry) => !entry.isFile() || !files.includes(entry.name))) {
-              throw new Error("Unexpected entries in staged PostgreSQL recovery capture");
-            }
-            for (const file of files) {
+            await assertRetirementEntries(retired, false);
+            for (const file of retirementFiles) {
               await assertCurrent();
               await fs.unlink(path.join(retired, file)).catch(ignoreMissingPath);
             }

@@ -56,6 +56,7 @@ import {
   capturePostgresSchema,
   clonePostgresSchema,
   exportPostgresBackup,
+  preparePostgresCaptureCatalog,
   restorePostgresBackup,
   discardPostgresNamespace,
 } from "./database-backup-core.worker.js";
@@ -266,6 +267,9 @@ export async function preparePostgresRestoreInWorker(params: {
     params.expectedSource,
   );
   return await withDatabasePortConnection(params.config, async (client) => {
+    if (manifest.schema) {
+      await preparePostgresCaptureCatalog(client);
+    }
     const { loadDatabasePortDescriptor } =
       await import("../infra/database-engine/port-provider-descriptor.js");
     const descriptor = await loadDatabasePortDescriptor(manifest.source.owner, params.config, {
