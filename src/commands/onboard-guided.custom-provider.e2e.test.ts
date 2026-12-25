@@ -9,6 +9,7 @@ import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { loadAuthProfileStoreWithoutExternalProfiles } from "../agents/auth-profiles/store-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { captureFullEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 
 const cleanupTasks: Array<() => Promise<void>> = [];
 const model = "fixture-model";
@@ -126,6 +127,7 @@ async function runCustomSetup(scenario: Scenario) {
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     });
+    await cleanupSessionStateForTest({ stateDir: root });
     await fs.rm(root, { recursive: true, force: true });
   });
   const baseUrl = `${origin}${scenario.protocol === "anthropic" ? "" : "/v1"}`;

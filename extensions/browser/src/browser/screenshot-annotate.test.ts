@@ -56,3 +56,15 @@ it.each([
 ] as const)("scales annotations by %s/%s", (scaleX, scaleY, box) => {
   expect(scaleAnnotations(sample, scaleX, scaleY)).toEqual([{ ...sample[0], box }]);
 });
+
+it.each([
+  ["e12", 12],
+  ["f0e12", 12],
+  ["f3e7", 7],
+])("numbers annotation %s by its element", (ref, number) => {
+  const plan = planAnnotations({
+    inputs: [{ ref, role: "button", doc: { x: 0, y: 0, width: 5, height: 5 } }],
+    space: "fullpage",
+  });
+  expect(plan.annotations[0]).toMatchObject({ ref, number });
+});

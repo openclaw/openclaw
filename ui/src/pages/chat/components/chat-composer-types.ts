@@ -111,6 +111,7 @@ type ReplyAuthorProps = Parameters<typeof createReplyPreviewResolver>[1];
 
 export type ChatComposerProps = ChatAttachmentControlsProps & {
   paneId: string;
+  ownsRouteComposer?: () => boolean;
   getTranscriptElement?: () => HTMLElement | null;
   getScrollToLatestElement?: () => HTMLButtonElement | null;
   onComposerShellRef?: (element: HTMLElement) => void | (() => void);
@@ -181,6 +182,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   sendShortcut?: ChatSendShortcut;
   canSteerNow?: boolean;
   followUpMode?: ControlUiFollowUpMode;
+  steersPastQuestion?: boolean;
   pendingAttachmentReads?: number;
   attachmentReadRevision?: number;
   getPendingAttachmentReads?: () => number;

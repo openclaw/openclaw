@@ -1,7 +1,7 @@
-import { afterEach, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { afterEach } from "vitest";
 import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
-import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { closeStateDatabaseInDirForTest } from "../../test-utils/database-cleanup.js";
+import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
 import {
   createChannelIngressMonitor,
   type CreateChannelIngressMonitorOptions,
@@ -66,13 +66,8 @@ export function createMonitor(
 }
 
 export function useIngressMonitorQueueFixture() {
-  afterEach(() => {
-    resetGatewayWorkAdmission();
-    closeOpenClawStateDatabaseForTest();
-    vi.restoreAllMocks();
-  });
-
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempDirs = useStateDatabaseTempDirs();
+  afterEach(resetGatewayWorkAdmission);
 
   return async function withQueue<T>(
     run: (queue: ChannelIngressQueue<StoredEvent>) => Promise<T>,
@@ -83,7 +78,7 @@ export function useIngressMonitorQueueFixture() {
         createChannelIngressQueue<StoredEvent>({ channelId: "test", accountId: "a", stateDir }),
       );
     } finally {
-      closeOpenClawStateDatabaseForTest();
+      await closeStateDatabaseInDirForTest(stateDir);
     }
   };
 }
