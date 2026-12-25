@@ -172,7 +172,7 @@ export function createSharedWorkspaceOriginalPathCheck(migration: SharedWorkspac
       .normalize("NFC");
   const parts = (value: string) =>
     path.relative(migration.rootDir, value).split(path.sep).filter(Boolean);
-  const plainName = (name: string) => /^[ -~]+$/u.test(name);
+  const plainName = (name: string) => /^[A-Za-z0-9._-]+$/u.test(name);
   const excluded = [
     migration.workspaceDir,
     path.join(migration.rootDir, LEGACY_WORKSPACE_STATE_CURRENT_FILENAME),
@@ -219,7 +219,7 @@ export function createSharedWorkspaceOriginalPathCheck(migration: SharedWorkspac
           }
           const asciiCase =
             firstName !== secondName &&
-            plainName(firstName + secondName) &&
+            /^[ -~]+$/u.test(firstName + secondName) &&
             firstName.toLowerCase() === secondName.toLowerCase();
           return (
             !asciiCase ||
