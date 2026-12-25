@@ -76,10 +76,16 @@ it.each([
     },
   };
   await persist(runtime, common, "Report received", true);
-  const messages = SessionManager.open(common).buildSessionContext().messages;
+  const session = SessionManager.open(common);
+  const messages = session
+    .getEntries()
+    .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
   expect(messages).toHaveLength(runtime === "CLI" ? 1 : 2);
   expect(messages.at(-1)).toMatchObject(assistantMessage("Report received"));
   expect(messages.every((message) => Reflect.get(message, "display") === false)).toBe(true);
+  expect(session.buildSessionContext().messages).toHaveLength(
+    messages.length - (privateCompletion ? 1 : 0),
+  );
 });
 
 it.each([

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { commandResult } from "../agents/github-identity.test-support.js";
 import {
   inspectGitHubOAuthRecord,
@@ -30,6 +30,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -153,7 +154,7 @@ function holdTokenExchange<T>(mock: typeof mocks.pollDeviceToken) {
 const DEVICE_CODE = "d".repeat(40);
 const SETUP_FAILED = { status: "failed", reason: "setup_failed" };
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = createTempDirTracker();
 
 let currentConfig: OpenClawConfig;
 let stateDir: string;
@@ -268,8 +269,12 @@ beforeEach(() => {
 afterEach(async () => {
   await Promise.allSettled(lifecycleInstances.map(async (lifecycle) => await lifecycle.stop()));
   vi.restoreAllMocks();
-  closeOpenClawStateDatabaseForTest();
-  vi.unstubAllEnvs();
+  try {
+    await closeStateDatabaseForTest();
+    tempDirs.cleanup();
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it("offers only receipt observation after native configuration is authoritatively absent", async () => {

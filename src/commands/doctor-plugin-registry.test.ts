@@ -10,9 +10,9 @@ import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-
 import { resolveInstalledPluginIndexStorePath } from "../plugins/installed-plugin-index-store.js";
 import { markRetainedManagedNpmInstall } from "../plugins/managed-npm-retention.js";
 import { isTrustedOfficialPluginInstallRecord } from "../plugins/official-external-install-records.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
 import * as stateDbReadOnly from "../state/openclaw-state-db-readonly.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import {
   checkPluginRegistryRepairPending,
   detectPluginRegistryHealthIssues,
@@ -42,16 +42,14 @@ vi.mock("../../packages/terminal-core/src/note.js", () => ({
   note: vi.fn(),
 }));
 
-const tempDirs: string[] = [];
+const tempDirs = useStateDatabaseTempDirs();
 
 afterEach(() => {
-  vi.restoreAllMocks();
   vi.mocked(note).mockReset();
-  cleanupTrackedTempDirs(tempDirs);
 });
 
 function makeTempDir() {
-  return makeTrackedTempDir("openclaw-doctor-plugin-registry", tempDirs);
+  return tempDirs.make("openclaw-doctor-plugin-registry-");
 }
 
 function managedFixture(options: Parameters<typeof createManagedNpmPlugin>[0]) {

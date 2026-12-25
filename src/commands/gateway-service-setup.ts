@@ -14,6 +14,7 @@ export async function prepareGatewayServiceInstall(params: {
   config: OpenClawConfig;
   port: number;
   warn: DaemonInstallWarnFn;
+  stdout?: NodeJS.WritableStream;
 }) {
   const { runtimePinUpdate, ...runtime } = params.selection;
   const { durableCliReplacement, ...plan } = await buildGatewayInstallPlan({
@@ -45,7 +46,7 @@ export async function prepareGatewayServiceInstall(params: {
         install: (beforeMutation, beforeRecovery) =>
           params.service.install({
             env: process.env,
-            stdout: process.stdout,
+            stdout: params.stdout ?? process.stdout,
             ...plan,
             runtimePinUpdate,
             beforeMutation,

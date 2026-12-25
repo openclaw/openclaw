@@ -223,6 +223,22 @@ struct ChatSwarmProgressTests {
         #expect(group?.phases.single?.dots.single?.label == "Research worker")
     }
 
+    @Test(arguments: [
+        ("research", ["Ticket prices", "Opening hours"], "research"),
+        ("swarm:agent:main:parent:0BDABDC3", ["Ticket prices"], "Ticket prices"),
+        ("swarm:agent:main:parent:0BDABDC3", ["Ticket prices", "Opening hours"], "Parallel tasks"),
+        ("swarm:agent:main:parent:0BDABDC3", [""], "Swarm"),
+    ])
+    func `group label never shows a generated ID`(groupID: String, workers: [String], expected: String) {
+        let sessions = workers.enumerated().map { index, name in
+            var row = self.session(key: "agent:main:subagent:\(index)", status: "running", groupID: groupID)
+            row.displayName = name
+            return row
+        }
+        let groups = buildOpenClawChatSwarmGroups(sessions: sessions) { $0 == "agent:main:parent" }
+        #expect(groups.map(\.label) == [expected])
+    }
+
     @Test(arguments: [4, 256, 257, 1024])
     func `projection caps historical dots while retaining active workers`(count: Int) {
         let groupID = "swarm:agent:main:parent:large"

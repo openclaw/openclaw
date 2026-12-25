@@ -39,6 +39,7 @@ enum DashboardNativeCommand: String {
 struct DashboardNativeNavigation: Equatable {
     let path: String
     var search: String?
+    var fragment: String?
     let fallbackURL: URL
 }
 

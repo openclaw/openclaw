@@ -276,6 +276,9 @@ export async function dispatchSqliteWorkerJob(
     if (!slot.postgresPoolSent && (request.type === "open" || selection)) {
       request.postgresPool = createPostgresPoolEndpoints(selection);
     }
+    if (job.observation.postgresTrace && (slot.postgresPoolSent || request.postgresPool)) {
+      request.postgresTrace = job.observation.postgresTrace;
+    }
     assertStateAccess?.();
     job.custody.accept();
     job.detach();
@@ -371,6 +374,7 @@ export function receiveSqliteWorkerReply(
     job.observation.recordTransactions?.(reply.transactionCount);
   }
   if (job.observation.timing && reply.timing) {
+    job.observation.postgresStatements ??= reply.postgresStatements;
     Object.assign(job.observation.timing, reply.timing, { replyReceived: readProcessTimeMs() });
     job.observation.lockHolderOperation ??= reply.lockHolderOperation;
   }
@@ -689,6 +693,9 @@ export function settleSqliteWorkerJob(
     job.transfer = undefined;
     job.detach();
     if (failure !== undefined) {
+      if (job.observation.postgresStatements) {
+        job.observation.postgresStatements.failed = true;
+      }
       job.reject(failure);
     } else {
       job.resolve(value);

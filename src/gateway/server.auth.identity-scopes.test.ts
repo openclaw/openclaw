@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import {
   createPluginRegistryFixture,
   registerVirtualTestPlugin,
@@ -16,6 +17,7 @@ import {
   type UsersSelfResult,
 } from "../../packages/gateway-protocol/src/schema/users.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { getRuntimeConfig } from "../config/config.js";
 import type { GatewayAuthConfig, GatewayOperatorRolesConfig } from "../config/types.gateway.js";
 import { loadCronJobsStore, resolveCronJobsStorePathAsync } from "../cron/store.js";
 import {
@@ -55,6 +57,7 @@ import { gitHubPublicApi } from "./github-public-api.js";
 import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
 import { resolveIdentityOperatorScopes } from "./operator-identity-scopes.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import { restoreGatewayOperatorSource } from "./operator-run-recovery.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
 import type { GatewayServer } from "./server-public.js";
@@ -1115,6 +1118,67 @@ test("saves an automation from a browser paired with a one-time link over Tailsc
     });
   });
 });
+
+test.each([
+  { method: "trusted-proxy", approved: READ_WRITE, asked: READ_WRITE, keepsAdmin: false },
+  { method: "tailscale", approved: READ_WRITE, asked: READ_WRITE, keepsAdmin: false },
+  { method: "trusted-proxy", approved: UPGRADE_SCOPES, asked: READ_WRITE, keepsAdmin: false },
+  { method: "trusted-proxy", approved: UPGRADE_SCOPES, asked: UPGRADE_SCOPES, keepsAdmin: true },
+])(
+  "limits a saved $method sign-in after its admin grant is removed (device $approved, asked $asked)",
+  async ({ method, approved, asked, keepsAdmin }) => {
+    const email = "saved-admin@example.test";
+    const identityScopes = { [email]: ["operator.admin" as const] };
+    if (method === "tailscale") {
+      testTailscaleWhois.value = { login: email, name: "Saved Admin" };
+      await configureTailscale({ identityScopes });
+    } else {
+      await configureGatewayAuth(proxyAuth(identityScopes));
+    }
+    await withIdentityServer(async ({ connect, tailscale }) => {
+      const identityPath = deviceIdentityPath("saved-admin");
+      const signIn = (scopes: string[], prePairDevice: boolean) => {
+        const options = { scopes, prePairDevice, deviceIdentityPath: identityPath };
+        return method === "tailscale"
+          ? tailscale(email, options)
+          : connect(options, { ...TRUSTED_PROXY_HEADERS, "x-forwarded-user": email });
+      };
+      expect((await signIn(approved, true)).connected.ok).toBe(true);
+      const { ws, connected } = await signIn(asked, false);
+      expect(responseAuth(connected)?.scopes).toContain("operator.admin");
+      const added = await rpcReq<{ id: string }>(ws, "cron.add", {
+        name: "Garden check",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "Check the garden." },
+        delivery: { mode: "none" },
+      });
+      expect(added, JSON.stringify(added.error)).toMatchObject({ ok: true });
+      const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
+      const snapshot = expectDefined(
+        jobs.find((job) => job.id === added.payload?.id)?.operatorSource?.source.snapshot,
+        "saved browser sign-in",
+      );
+      const config = structuredClone(getRuntimeConfig());
+      const isOwner = async () => {
+        const restored = await restoreGatewayOperatorSource({
+          snapshot,
+          context: { getRuntimeConfig: () => config },
+          assertCurrent() {},
+        });
+        try {
+          return restored.authority.grant.owner;
+        } finally {
+          restored.release();
+        }
+      };
+      expect(await isOwner()).toBe(true);
+      config.gateway!.auth!.identityScopes = { [email]: READ_WRITE };
+      expect(await isOwner()).toBe(keepsAdmin);
+    });
+  },
+);
 
 test("keeps Serve backgrounds scoped to the verified profile", async () => {
   const login = "background@example.com";

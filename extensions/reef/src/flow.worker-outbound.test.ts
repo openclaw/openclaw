@@ -278,6 +278,7 @@ describe("Reef worker outbound composition", () => {
       Array.from({ length: 130 }, () => ({ type: "read", payload: {}, ts })),
     );
     const readAll = vi.spyOn(audit, "entries");
+    await expect(flow.reviewMessage(digest)).resolves.toBe("private coordination");
     await expect(resend()).rejects.toMatchObject({ approvalDigest: digest });
     await expect(flow.decideReview(digest, true)).resolves.toMatchObject({ id });
     expect(fetcher).toHaveBeenCalledOnce();
@@ -297,6 +298,7 @@ describe("Reef worker outbound composition", () => {
   it("expires a held proposal even when the audit still contains the message", async () => {
     const { digest } = await requestReview();
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + REEF_ENVELOPE_MAX_AGE_SECONDS * 1000);
+    await expect(flow.reviewMessage(digest)).resolves.toBeUndefined();
     await expect(flow.decideReview(digest, true)).rejects.toThrow("new review");
     expect(fetcher).not.toHaveBeenCalled();
   });
@@ -383,10 +385,35 @@ describe("Reef worker outbound composition", () => {
     expect(await trusted.readOutboundDelivery("alice", id)).toBeUndefined();
   });
 
+  it("keeps a lost send response distinct from a refusal without approving twice", async () => {
+    const { digest } = await requestReview();
+    fetcher.mockRejectedValueOnce(new Error("Connection lost"));
+    await expect(flow.decideReview(digest, true)).rejects.toThrow("confirm the send");
+    expect((await stores.reviews.observeDecision(digest)).value).toEqual({
+      approved: true,
+      sendFailure: "unconfirmed",
+    });
+    expect(await makeFlow().decideReview(digest, true)).toBeUndefined();
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
   it("stops retrying a reviewed turn when the relay refuses the message", async () => {
     const { id, digest } = await requestReview();
-    fetcher.mockResolvedValueOnce(Response.json({ error: "not_friends" }, { status: 403 }));
-    await expect(flow.decideReview(digest, true)).rejects.toThrow("Reef rejected");
+    const relay = Promise.withResolvers<Response>();
+    const dispatched = Promise.withResolvers<void>();
+    fetcher.mockImplementationOnce(() => {
+      dispatched.resolve();
+      return relay.promise;
+    });
+    const sendResult = expect(flow.decideReview(digest, true)).rejects.toThrow("Reef rejected");
+    await dispatched.promise;
+    const savedChat = flow.reviewDecision(digest);
+    relay.resolve(Response.json({ error: "not_friends" }, { status: 403 }));
+    await sendResult;
+    expect((await savedChat).value).toEqual({
+      approved: true,
+      sendFailure: "rejected",
+    });
     await expect(send(id)).rejects.toSatisfy(isPermanentReefOutboundRejection);
     const changed = makeFlow();
     changed.options.config = { ...cfg, guard: { ...cfg.guard!, policyVersion: "v2" } };

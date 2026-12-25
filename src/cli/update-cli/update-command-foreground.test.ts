@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as gatewayLock from "../../infra/gateway-lock.js";
 import * as openClawRoot from "../../infra/openclaw-root.js";
 import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
@@ -76,6 +77,48 @@ function foregroundRun(env = { ...process.env }, runId?: string) {
     env,
     completionOwner: "gateway-restart" as const,
   };
+}
+
+function mockForegroundCandidate(
+  root: string,
+  config: OpenClawConfig,
+  gatewayRestartCompletion: boolean,
+) {
+  vi.stubEnv("OPENCLAW_STATE_DIR", root);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+  const run = foregroundRun();
+  const { env } = run;
+  const caller = schemaContext("caller");
+  mocks.captureSchemaContext.mockResolvedValue({ ...caller, env, readEnv: env });
+  mocks.captureManagedPreflight.mockResolvedValue(undefined);
+  mocks.maybeStopService.mockResolvedValue({
+    stopped: false,
+    inspected: true,
+    runtimeInspected: true,
+    running: false,
+    serviceUpdateVerdict: { kind: "absent" },
+  });
+  vi.spyOn(managedContext, "readUpdateCandidateSource").mockResolvedValue({
+    config,
+    hash: "unchanged",
+    source: updateConfigSource({
+      ...caller.configSnapshot,
+      path: path.join(root, "openclaw.json"),
+      hash: "unchanged",
+    }),
+  });
+  mocks.checkCandidate.mockResolvedValue({
+    status: "ok",
+    candidateSchemaVersions: { state: 15, agent: 19 },
+    gatewayRestartCompletion,
+    steps: [],
+  });
+  const events: string[] = [];
+  handoff.park.mockImplementation(async ({ run: parkedRun }) => {
+    events.push("park");
+    parkedRun.gatewayRestartRequired = true;
+  });
+  return { run, events };
 }
 
 beforeEach(async () => {
@@ -309,37 +352,12 @@ it.each<{
   "parks foreground activation after candidate admission (capable=$capable, migrating=$migrating, omittedTimeout=$omittedTimeout, local=$local)",
   async ({ capable, migrating, omittedTimeout, local }) => {
     const root = dirs.make("foreground-candidate-");
-    vi.stubEnv("OPENCLAW_STATE_DIR", root);
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
-    const env = { ...process.env };
+    const { run, events } = mockForegroundCandidate(root, {}, capable);
     const params = executionParams("package");
     params.root = root;
-    params.opts.run = foregroundRun(env);
+    params.opts.run = run;
     params.timeoutMs = omittedTimeout ? undefined : 30_000;
     params.opts.timeout = omittedTimeout ? undefined : "30";
-    const caller = schemaContext("caller");
-    mocks.captureSchemaContext.mockResolvedValue({
-      ...caller,
-      env,
-      readEnv: env,
-    });
-    mocks.captureManagedPreflight.mockResolvedValue(undefined);
-    mocks.maybeStopService.mockResolvedValue({
-      stopped: false,
-      inspected: true,
-      runtimeInspected: true,
-      running: false,
-      serviceUpdateVerdict: { kind: "absent" },
-    });
-    vi.spyOn(managedContext, "readUpdateCandidateSource").mockResolvedValue({
-      config: {},
-      hash: "unchanged",
-      source: updateConfigSource({
-        ...caller.configSnapshot,
-        path: path.join(root, "openclaw.json"),
-        hash: "unchanged",
-      }),
-    });
     vi.spyOn(candidateState, "readUpdateStateSchemaVersions").mockResolvedValue([
       { path: path.join(root, "state", "openclaw.sqlite"), userVersion: migrating ? 14 : 15 },
       ...(local
@@ -354,17 +372,6 @@ it.each<{
           ]
         : []),
     ]);
-    mocks.checkCandidate.mockResolvedValue({
-      status: "ok",
-      candidateSchemaVersions: { state: 15, agent: 19 },
-      gatewayRestartCompletion: capable,
-      steps: [],
-    });
-    const events: string[] = [];
-    handoff.park.mockImplementation(async ({ run }) => {
-      events.push("park");
-      run.gatewayRestartRequired = true;
-    });
     mocks.runPackageUpdate.mockImplementation(async ({ validateCandidate, beforeActivate }) => {
       await validateCandidate(root);
       await beforeActivate();
@@ -401,54 +408,26 @@ it.each<{
 
 it("parks a foreground Gateway that holds PostgreSQL ownership instead of refusing before validation", async () => {
   const root = dirs.make("foreground-postgres-");
-  vi.stubEnv("OPENCLAW_STATE_DIR", root);
-  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
-  const env = { ...process.env };
-  const params = executionParams("package");
-  params.root = root;
-  params.opts.run = foregroundRun(env);
-  const caller = schemaContext("caller");
-  mocks.captureSchemaContext.mockResolvedValue({ ...caller, env, readEnv: env });
-  mocks.captureManagedPreflight.mockResolvedValue(undefined);
-  mocks.maybeStopService.mockResolvedValue({
-    stopped: false,
-    inspected: true,
-    runtimeInspected: true,
-    running: false,
-    serviceUpdateVerdict: { kind: "absent" },
-  });
-  vi.spyOn(managedContext, "readUpdateCandidateSource").mockResolvedValue({
-    config: {
+  const { run, events } = mockForegroundCandidate(
+    root,
+    {
       database: {
         engine: "postgres",
         postgres: { connection: "postgresql://synthetic.invalid/foreground" },
       },
     },
-    hash: "unchanged",
-    source: updateConfigSource({
-      ...caller.configSnapshot,
-      path: path.join(root, "openclaw.json"),
-      hash: "unchanged",
-    }),
-  });
+    true,
+  );
+  const params = executionParams("package");
+  params.root = root;
+  params.opts.run = run;
   vi.spyOn(candidateState, "readUpdateStateSchemaVersions").mockResolvedValue([
     { path: path.join(root, "state", "openclaw.sqlite"), userVersion: 15 },
   ]);
-  mocks.checkCandidate.mockResolvedValue({
-    status: "ok",
-    candidateSchemaVersions: { state: 15, agent: 19 },
-    gatewayRestartCompletion: true,
-    steps: [],
-  });
-  const events: string[] = [];
   const acquire = gatewayLock.acquireGatewayLock;
   vi.spyOn(gatewayLock, "acquireGatewayLock").mockImplementation(async (options) =>
     options?.role === "sqlite-maintenance" && !events.includes("park") ? null : acquire(options),
   );
-  handoff.park.mockImplementation(async ({ run }) => {
-    events.push("park");
-    run.gatewayRestartRequired = true;
-  });
   mocks.runPackageUpdate.mockImplementation(async ({ validateCandidate, beforeActivate }) => {
     await validateCandidate(root);
     events.push("validated");

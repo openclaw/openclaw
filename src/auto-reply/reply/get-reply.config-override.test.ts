@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { resolveModelRefFromString } from "../../agents/model-selection-shared.js";
@@ -16,6 +15,7 @@ import { registerPluginCommandInRegistry } from "../../plugins/command-registrat
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { hasExecutableCommand } from "../command-detection.js";
 import { withFastReplyConfig } from "./get-reply-fast-path.test-support.js";
 import {
@@ -57,7 +57,7 @@ const { resolveModelRefFromString: modelResolver } =
   await import("../../agents/model-selection.js");
 const resolveModel = vi.mocked(modelResolver);
 const defaultImplementation = defaultModel.getMockImplementation();
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "get-reply-session-");
 const defaultSessionKey = "agent:main:telegram:123";
 const primary = { provider: "openai", model: "gpt-5.5" };
 const fallback = { provider: "anthropic", model: "claude-fallback" };
@@ -97,7 +97,7 @@ async function seedSession(
     body,
   }: { sessionKey?: string; snapshot?: boolean; body?: string } = {},
 ) {
-  const storePath = path.join(tempDirs.make("get-reply-session-"), "sessions.json");
+  const storePath = path.join(tempDirs.make(), "sessions.json");
   await replaceSessionEntry({ sessionKey, storePath }, entry);
   const sessionEntryHandle = createReplySessionEntryHandle({ sessionEntry: entry, sessionKey });
   const fixture = sessionState({
@@ -267,7 +267,7 @@ describe("getReplyFromConfig configOverride", () => {
     );
   });
   it("recognizes normalized commands from the published workspace and registry without freezing paths", async () => {
-    const root = tempDirs.make("published-workspace-command-");
+    const root = tempDirs.make();
     vi.stubEnv("OPENCLAW_STATE_DIR", root);
     const workspaceDir = path.join(root, "workspace");
     const skillDir = path.join(workspaceDir, "skills", "launchskill");

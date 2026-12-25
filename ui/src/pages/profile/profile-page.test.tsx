@@ -344,6 +344,61 @@ it("fetches a protected hero avatar with the current Control UI credential", asy
   expect(revokeObjectURL).toHaveBeenCalledWith("blob:hero-avatar");
 });
 
+it.each([true, false])(
+  "reports a display name save during a preference refresh (refusal=%s)",
+  async (refusal) => {
+    let save = createDeferred<{ profile: UserProfile }>();
+    const profile = { ...modelAccountProfile, displayName: "Garden" };
+    const request = mockRpc({
+      "users.self": () => ({ profile }),
+      "users.prefs.get": () => ({ status: "ok", entries: {} }),
+      "users.setDisplayName": () => save.promise,
+      "users.listModelAccounts": () => ({ profileId: profile.id, accounts: [], links: [] }),
+    });
+    const harness = createConnectedContext(request as GatewayBrowserClient["request"], {
+      id: profile.id,
+      name: "Garden",
+    });
+    const page = mountProfilePage(harness.context);
+    await waitForFast(() => expect(profileName(page)?.disabled).toBe(false));
+    const input = profileName(page)!;
+    input.value = "Orchard";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+    const submit = page.querySelector<HTMLButtonElement>(".identity-name-control button")!;
+    submit.click();
+    submit.click();
+    await waitForFast(() => expect(rpcCalls(request, "users.setDisplayName")).toHaveLength(1));
+    harness.emitEvent({
+      type: "event",
+      event: "users.prefs.changed",
+      payload: { profileId: profile.id, keys: ["notifications.web.v1"] },
+    });
+    if (refusal) {
+      save.reject(new Error("Name unavailable"));
+    } else {
+      profile.displayName = "Orchard";
+      save.resolve({ profile });
+    }
+    await waitForFast(() => expect(rpcCalls(request, "users.self").length).toBeGreaterThan(1));
+    await waitForFast(() => expect(profileName(page)?.disabled).toBe(false));
+    expect(profileName(page)?.value).toBe("Orchard");
+    expect(rpcCalls(request, "users.setDisplayName")).toHaveLength(1);
+    if (refusal) {
+      expect(page.textContent).toContain("Name unavailable");
+      save = createDeferred<{ profile: UserProfile }>();
+      page.querySelector<HTMLButtonElement>(".identity-name-control button")!.click();
+      await waitForFast(() => expect(rpcCalls(request, "users.setDisplayName")).toHaveLength(2));
+      profile.displayName = "Orchard";
+      save.resolve({ profile });
+      await waitForFast(() => expect(profileName(page)?.disabled).toBe(false));
+      expect(page.textContent).not.toContain("Name unavailable");
+    } else {
+      expect(page.textContent).not.toContain("Name unavailable");
+    }
+  },
+);
+
 it("keeps identity refresh single-flight and allows retry after settlement", async () => {
   const profile = modelAccountProfile;
   const firstIdentity = createDeferred<never>();

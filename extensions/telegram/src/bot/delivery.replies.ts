@@ -334,6 +334,7 @@ function createReplyDeliverer(
           const hasCaption = typeof requestParams.caption === "string";
           await deliverAcceptedMedia({
             sender: mediaSender,
+            documentSender: params.reply.spokenText === undefined ? documentSender : undefined,
             mediaUrl,
             requestParams,
             plainCaption: hasCaption ? plainCaption : undefined,
