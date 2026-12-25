@@ -8,11 +8,15 @@ import {
 import { adoptBootComposer } from "./chat-pane-boot-composer.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 
-it.each(["Ask @Alex", "Fix"])("keeps a saved mention when %s is added during startup", (typed) => {
+it.each([
+  { restored: "", text: "Ask @Alex", expected: "@Alex\nAsk @Alex" },
+  { restored: "", text: "Fix", expected: "@Alex\nFix" },
+  { restored: "@Alex", text: "@Alex and @Alex", expected: "@Alex and @Alex" },
+])("keeps a saved mention when startup makes the draft $expected", (row) => {
   const textarea = document.createElement("textarea");
   textarea.id = "openclaw-boot-composer";
-  textarea.setAttribute("data-restored-text", "");
-  textarea.value = typed;
+  textarea.setAttribute("data-restored-text", row.restored);
+  textarea.value = row.text;
   document.documentElement.setAttribute("data-openclaw-boot-chat", "");
   document.body.append(textarea);
   adoptBootTextarea(true);
@@ -32,6 +36,6 @@ it.each(["Ask @Alex", "Fix"])("keeps a saved mention when %s is added during sta
     awaitDomCommit: () => Promise.resolve(true),
   });
 
-  expect(state.chatMessage).toBe(`@Alex\n${typed}`);
+  expect(state.chatMessage).toBe(row.expected);
   expect(state.chatMentions).toEqual(mentions);
 });

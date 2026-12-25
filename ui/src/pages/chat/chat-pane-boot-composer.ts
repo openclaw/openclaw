@@ -18,10 +18,9 @@ export function adoptBootComposer(
   }
   const composer = getChatComposerState(pane.presentationId);
   const saved = state.chatMessage.trim() ? state.chatMessage : "";
-  const appended = saved && boot.restoredText !== saved;
-  const draft = appended ? `${saved}\n${boot.text}` : boot.text;
+  const draft = saved && boot.restoredText !== saved ? `${saved}\n${boot.text}` : boot.text;
   if (boot.text) {
-    state.handleChatDraftChange(draft, appended ? state.chatMentions : undefined);
+    state.handleChatDraftChange(draft, draft.startsWith(saved) ? state.chatMentions : undefined);
     if (boot.submit && !saved) {
       queueComposerSubmit(composer, draft);
     }
