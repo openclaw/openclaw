@@ -10,6 +10,27 @@ const suite = createControlUiE2eSuite({ name: "Automatic composer height" });
 const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
 suite.define(() => {
+  it("keeps Send reachable at phone zoom", async () => {
+    await suite.withPage(
+      { viewport: { width: 160, height: 320 }, hasTouch: true, isMobile: true },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          historyMessages: [{ role: "assistant", content: "Welcome" }],
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        const editor = page.locator(".chat-footer .agent-chat__composer-combobox > textarea");
+        await editor.tap({ timeout: 8000 });
+        await page.keyboard.type("Ready");
+        const send = page.getByRole("button", { name: "Send message", exact: true });
+        await expect
+          .poll(() => send.evaluate((el) => el.getBoundingClientRect().right <= innerWidth))
+          .toBe(true);
+        await send.tap({ timeout: 5000 });
+        await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(1);
+      },
+    );
+  });
+
   it.each([
     { route: "chat", width: 1440, height: 900 },
     { route: "chat", width: 1280, height: 900 },
