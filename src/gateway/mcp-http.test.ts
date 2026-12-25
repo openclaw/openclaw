@@ -485,6 +485,60 @@ describe("MCP terminal process result delivery", () => {
   });
 });
 
+const DEEP_RESEARCH_ACTION_SCHEMA = {
+  type: "string",
+  enum: ["start", "status", "result", "resume", "cancel", "capabilities"],
+};
+const DEEP_RESEARCH_JOB_ID_SCHEMA = { type: "string", minLength: 1, maxLength: 64 };
+
+function deepResearchParameters(): Record<string, unknown> {
+  return {
+    anyOf: [
+      {
+        type: "object",
+        additionalProperties: false,
+        required: ["action", "idempotencyKey", "request"],
+        properties: {
+          action: { type: "string", const: "start" },
+          idempotencyKey: { type: "string", minLength: 1, maxLength: 128 },
+          request: {
+            type: "object",
+            required: ["question"],
+            properties: {
+              question: { type: "string", minLength: 1, maxLength: 8000 },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      {
+        type: "object",
+        additionalProperties: false,
+        required: ["action", "jobId"],
+        properties: {
+          action: {
+            anyOf: [
+              { type: "string", const: "status" },
+              { type: "string", const: "result" },
+              { type: "string", const: "resume" },
+              { type: "string", const: "cancel" },
+            ],
+          },
+          jobId: DEEP_RESEARCH_JOB_ID_SCHEMA,
+        },
+      },
+      {
+        type: "object",
+        additionalProperties: false,
+        required: ["action"],
+        properties: {
+          action: { type: "string", const: "capabilities" },
+        },
+      },
+    ],
+  };
+}
+
 describe("buildMcpToolSchema", () => {
   it("preserves own prototype-named union properties without requiring inherited names", () => {
     const properties = Object.fromEntries(
@@ -570,6 +624,15 @@ describe("buildMcpToolSchema", () => {
             "list",
           ),
           action({ type: "string", const: "fork", description: "Fork a thread" }, "fork"),
+          action(
+            {
+              anyOf: [
+                { type: "string", const: "pin" },
+                { type: "string", const: "unpin" },
+              ],
+            },
+            "pin",
+          ),
           action({ type: "string", const: "rename" }, "rename"),
           action({ type: "string", enum: ["archive", "unarchive"] }, "archive"),
         ],
@@ -580,7 +643,7 @@ describe("buildMcpToolSchema", () => {
         {
           action: {
             type: "string",
-            enum: ["list", "fork", "rename", "archive", "unarchive"],
+            enum: ["list", "fork", "pin", "unpin", "rename", "archive", "unarchive"],
             description: "List threads",
           },
           constrained: { type: "string", const: "list", pattern: "^list$" },
@@ -591,6 +654,212 @@ describe("buildMcpToolSchema", () => {
     );
     expect(logWarnMock.mock.calls.map(([message]) => message)).toEqual([
       'mcp-loopback: conflicting schema definitions for "literal_union.constrained", keeping the first variant',
+    ]);
+  });
+
+  it("pools compatible anyOf literal branches with deduplication, constraints, and annotations", () => {
+    const tool = makeMockTool({
+      name: "literal_anyof_pool",
+      parameters: {
+        anyOf: [
+          objectSchema({
+            mode: {
+              anyOf: [
+                { type: "string", const: "auto", minLength: 2 },
+                { type: "string", enum: ["manual", "auto"], minLength: 2 },
+              ],
+              description: "Execution mode",
+            },
+          }),
+          objectSchema({
+            mode: { type: "string", const: "hybrid", minLength: 2 },
+          }),
+        ],
+      },
+    });
+
+    expect(buildMockMcpToolSchema([tool])[0]?.inputSchema).toEqual({
+      type: "object",
+      properties: {
+        mode: {
+          type: "string",
+          enum: ["auto", "manual", "hybrid"],
+          minLength: 2,
+          description: "Execution mode",
+        },
+      },
+      required: [],
+    });
+    expect(logWarnMock).not.toHaveBeenCalled();
+  });
+
+  it("pools Deep Research action literals so every action and field survives", () => {
+    const tool = makeMockTool({
+      name: "deep_research",
+      parameters: deepResearchParameters(),
+    });
+    const inputSchema = buildMockMcpToolSchema([tool])[0]?.inputSchema;
+
+    expect(inputSchema).toMatchObject({
+      properties: {
+        action: DEEP_RESEARCH_ACTION_SCHEMA,
+        jobId: DEEP_RESEARCH_JOB_ID_SCHEMA,
+        idempotencyKey: { type: "string", minLength: 1, maxLength: 128 },
+        request: { type: "object", required: ["question"] },
+      },
+      required: ["action"],
+    });
+    expect(logWarnMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      label: "branches with different constraints",
+      toolName: "unsafe_anyof_branch_constraints",
+      existing: {
+        anyOf: [
+          { type: "string", const: "a", minLength: 1 },
+          { type: "string", const: "b", minLength: 2 },
+        ],
+      },
+      incoming: { type: "string", const: "c", minLength: 1 },
+    },
+    {
+      label: "branches with different primitive types",
+      toolName: "unsafe_anyof_mixed_types",
+      existing: {
+        anyOf: [
+          { type: "string", const: "a" },
+          { type: "number", const: 1 },
+        ],
+      },
+      incoming: { type: "string", const: "c" },
+    },
+    {
+      label: "non-literal branches",
+      toolName: "unsafe_anyof_non_literal_branch",
+      existing: {
+        anyOf: [{ type: "string", const: "a" }, { type: "string" }],
+      },
+      incoming: { type: "string", const: "c" },
+    },
+    {
+      label: "an empty anyOf",
+      toolName: "unsafe_anyof_empty",
+      existing: { anyOf: [] },
+      incoming: { type: "string", const: "c" },
+    },
+    {
+      label: "outer validation keywords on anyOf",
+      toolName: "unsafe_anyof_outer_validation",
+      existing: {
+        anyOf: [
+          { type: "string", const: "a" },
+          { type: "string", const: "b" },
+        ],
+        minLength: 2,
+      },
+      incoming: { type: "string", const: "c", minLength: 2 },
+    },
+    {
+      label: "branches with distinct additionalProperties scopes",
+      toolName: "unsafe_anyof_additional_properties",
+      existing: {
+        anyOf: [{ const: { mode: "a" }, additionalProperties: false }, { const: { mode: "b" } }],
+      },
+      incoming: { const: { mode: "c" }, additionalProperties: false },
+    },
+    {
+      label: "nested union branches inside anyOf",
+      toolName: "unsafe_anyof_nested_branch_union",
+      existing: {
+        anyOf: [
+          {
+            anyOf: [
+              { type: "string", const: "a" },
+              { type: "string", const: "b" },
+            ],
+          },
+          { type: "string", const: "c" },
+        ],
+      },
+      incoming: { type: "string", const: "d" },
+    },
+    {
+      label: "disjoint oneOf literals",
+      toolName: "unsafe_oneof_disjoint_literals",
+      existing: {
+        oneOf: [
+          { type: "string", const: "a" },
+          { type: "string", const: "b" },
+        ],
+      },
+      incoming: { type: "string", const: "c" },
+    },
+    {
+      label: "overlapping oneOf literals",
+      toolName: "unsafe_oneof_overlapping_literals",
+      existing: {
+        oneOf: [
+          { type: "string", enum: ["a", "b"] },
+          { type: "string", const: "b" },
+        ],
+      },
+      incoming: { type: "string", const: "c" },
+    },
+  ])("keeps $label unchanged instead of converting to enum", ({ toolName, existing, incoming }) => {
+    const existingSchema = structuredClone(existing);
+    const tool = makeMockTool({
+      name: toolName,
+      parameters: {
+        anyOf: [
+          objectSchema({ action: structuredClone(existing) }),
+          objectSchema({ action: incoming }),
+        ],
+      },
+    });
+
+    expect(buildMockMcpToolSchema([tool])[0]?.inputSchema).toEqual({
+      type: "object",
+      properties: { action: existingSchema },
+      required: [],
+    });
+    expect(logWarnMock.mock.calls.map(([message]) => message)).toEqual([
+      `mcp-loopback: conflicting schema definitions for "${toolName}.action", keeping the first variant`,
+    ]);
+  });
+
+  it("keeps an unsafe first anyOf input verbatim when only the incoming union is collapsible", () => {
+    const existing = {
+      anyOf: [
+        { type: "string", const: "a", pattern: "^a$" },
+        { type: "string", const: "b", pattern: "^b$" },
+      ],
+    };
+    const tool = makeMockTool({
+      name: "unsafe_anyof_first_input",
+      parameters: {
+        anyOf: [
+          objectSchema({ action: structuredClone(existing) }),
+          objectSchema({
+            action: {
+              anyOf: [
+                { type: "string", const: "c", pattern: "^c$" },
+                { type: "string", const: "d", pattern: "^d$" },
+              ],
+            },
+          }),
+        ],
+      },
+    });
+
+    expect(buildMockMcpToolSchema([tool])[0]?.inputSchema).toEqual({
+      type: "object",
+      properties: { action: existing },
+      required: [],
+    });
+    expect(logWarnMock.mock.calls.map(([message]) => message)).toEqual([
+      'mcp-loopback: conflicting schema definitions for "unsafe_anyof_first_input.action", keeping the first variant',
     ]);
   });
 });
@@ -678,6 +947,36 @@ describe("mcp loopback server", () => {
       'mcp-loopback: conflicting schema definitions for "lark_doc_read.action", keeping the first variant',
       'mcp-loopback: conflicting schema definitions for "lark_doc_read.callId", keeping the first variant',
     ]);
+  });
+
+  it("exposes all six Deep Research actions over loopback tools/list without schema conflict warnings", async () => {
+    mockScopedTools([
+      makeMockTool({
+        name: "deep_research",
+        description: "Deep research",
+        parameters: deepResearchParameters(),
+      }),
+    ]);
+    const { runtime } = await startLoopbackServerForTest();
+    const payload = await readOkMcpPayload(
+      await sendLoopbackToolsList({
+        token: runtime.ownerToken,
+        headers: MAIN_SESSION_HEADER,
+      }),
+    );
+    const deepResearch = payload.result?.tools?.find((tool) => tool.name === "deep_research");
+
+    expect(deepResearch?.inputSchema).toMatchObject({
+      properties: {
+        action: DEEP_RESEARCH_ACTION_SCHEMA,
+        jobId: DEEP_RESEARCH_JOB_ID_SCHEMA,
+      },
+    });
+    expect(
+      logWarnMock.mock.calls
+        .map(([message]) => message)
+        .filter((message) => message.includes("conflicting schema definitions")),
+    ).toEqual([]);
   });
 
   it("advertises Claude inline result size metadata only for sessions_history over tools/list", async () => {
