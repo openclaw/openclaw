@@ -59,6 +59,15 @@ describe("plivo speech provider", () => {
     });
   });
 
+  it("uses the token from the environment when the host passes the auth id as the key", async () => {
+    vi.stubEnv("PLIVO_AUTH_ID", AUTH_ID);
+    vi.stubEnv("PLIVO_AUTH_TOKEN", AUTH_TOKEN);
+    await provider.synthesize({ ...request, providerConfig: { apiKey: AUTH_ID } });
+    expect(new Headers(lastCall().init.headers).get("authorization")).toBe(
+      `Basic ${Buffer.from(`${AUTH_ID}:${AUTH_TOKEN}`).toString("base64")}`,
+    );
+  });
+
   it("requests 8 kHz mu-law for telephony", async () => {
     const result = await synthesizeTelephony(request);
     expect(lastCall().body.output_format).toEqual({
