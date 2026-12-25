@@ -111,7 +111,7 @@ function expectSummary(calls: Call[], expected: string) {
 }
 
 it.each([
-  ["sent", "Sent message", "Sent 2 messages", "Broadcast message", "Broadcast message"],
+  ["sent", "Sent message", "Sent 2 messages", "Sent 2 messages", "Sent 4 messages"],
   [
     "failed",
     "Couldn’t send message",
@@ -193,14 +193,37 @@ it("adds every outcome across sends and broadcasts", () => {
   expectSummary([broadcast("sent", "sent"), sends.sent], "Sent 3 messages");
 });
 
-it("keeps the counts of a broadcast whose saved receipt was shortened", () => {
-  const outcomes = Array.from({ length: 200 }, (): TargetOutcome => "sent");
-  const calls = [broadcast(...outcomes, "failed", "queued")];
-  expect(saved(calls[0]!, "call-0")).toEqual({
-    broadcastTargets: { sent: 200, failed: 1, queued: 1 },
+it("counts confirmed replies and polls with the other sends", () => {
+  const confirmed = (action: string): Call => ({
+    ...channel({ ok: true, messageId: "message-1" }),
+    args: { action },
   });
-  expectSummary(calls, "200 sent · 1 failed · 1 queued");
+  expectSummary([confirmed("reply"), sends.sent], "Sent 2 messages");
+  expectSummary([confirmed("poll"), confirmed("reply"), sends.blocked], "2 sent · 1 failed");
 });
+
+it.each([false, true])(
+  "keeps the counts of a broadcast whose saved receipt was shortened (dispatched: %s)",
+  (dispatched) => {
+    const outcomes = Array.from({ length: 200 }, (): TargetOutcome => "sent");
+    const call = broadcast(...outcomes, "failed", "queued");
+    const receipt = { broadcastTargets: { sent: 200, failed: 1, queued: 1 } };
+    const tool = { name: "message" };
+    const calls: Call[] = [
+      dispatched
+        ? {
+            name: "dispatch_action",
+            args: { id: "message", args: call.args },
+            details: { tool, result: { details: call.details } },
+          }
+        : call,
+    ];
+    expect(saved(calls[0]!, "call-0")).toEqual(
+      dispatched ? { tool, result: { details: receipt } } : receipt,
+    );
+    expectSummary(calls, "200 sent · 1 failed · 1 queued");
+  },
+);
 
 it.each([
   [
@@ -209,6 +232,7 @@ it.each([
   ],
   [{ messageDelivery: { status: "failed" } }, "Broadcast failed"],
   [{ status: "blocked" }, "Broadcast failed"],
+  [{ messageDelivery: { status: "settled", partialDelivery: false } }, "Broadcast message"],
   [
     {
       messageDelivery: { status: "settled", partialDelivery: true },

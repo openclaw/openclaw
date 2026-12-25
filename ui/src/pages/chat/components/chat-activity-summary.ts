@@ -18,6 +18,7 @@ import {
   type DeliveryTally,
   describeDeliveries,
   isDeliveryTool,
+  readMessageDelivery,
   readSendState,
 } from "./chat-tool-delivery.ts";
 import { catalogToolOperation, isSubagentListInput } from "./chat-tool-operation-copy.ts";
@@ -97,40 +98,29 @@ type Deliveries = {
   tally: DeliveryTally;
   notices: Set<string>;
   tools: Set<string>;
-  broadcastOnly: boolean;
+  action?: ActivityTitle;
 };
 
 function messageTitle(
-  { tally, notices, tools, broadcastOnly }: Deliveries,
+  { tally, notices, tools, action }: Deliveries,
   work: GroupWork,
   result?: ActivityTitle,
 ): ActivityTitle {
   const [first] = tools;
-  const tool = tools.size === 1 ? first : undefined;
-  const { sent } = countDeliveries(tally);
+  const total = countDeliveries(tally);
   const label = describeDeliveries(
     tally,
     tools.has("message") ? undefined : groupLabel("couldNotSend"),
     notices,
   );
-  if (label) {
-    const issue = title(label, tool);
-    return (
-      describeActivityIssue(work, issue) ??
-      (result && !sent ? { label: result.label, issue: label } : issue)
-    );
+  const delivery = title(label, tools.size === 1 ? first : undefined);
+  if (!notices.size && tally.sent === total) {
+    return describeActivityIssue(work) ?? result ?? (total === 1 ? action : undefined) ?? delivery;
   }
+  const sent = tally.sent || tally.timeout || tally.replyUnavailable;
   return (
-    describeActivityIssue(work) ??
-    result ??
-    title(
-      broadcastOnly
-        ? t("chat.toolCards.operationLabels.message.broadcast.done")
-        : sent === 1
-          ? t("chat.toolCards.sessionSend.sent")
-          : groupLabel("sentMessages", { count: String(sent) }),
-      tool,
-    )
+    describeActivityIssue(work, delivery) ??
+    (result && !sent ? { label: result.label, issue: label } : delivery)
   );
 }
 
@@ -163,12 +153,7 @@ export function summarizeOperations(
   if (!operations.length) {
     return describeActivityIssue(work);
   }
-  const deliveries: Deliveries = {
-    tally: {},
-    notices: new Set(),
-    tools: new Set(),
-    broadcastOnly: true,
-  };
+  const deliveries: Deliveries = { tally: {}, notices: new Set(), tools: new Set() };
   const { tally } = deliveries;
   const checks = new Set<string>();
   let result: ActivityTitle | undefined;
@@ -190,25 +175,27 @@ export function summarizeOperations(
       const state = readSendState(card, name, outcome);
       tally[state] = (tally[state] ?? 0) + 1;
       deliveries.tools.add(name);
-      deliveries.broadcastOnly = false;
       continue;
     }
-    const message = name === "message" ? catalogToolOperation(card, outcome) : undefined;
-    if (message?.messageDelivery) {
-      const { state, targets } = message.messageDelivery;
-      const broadcast = Boolean(targets) || args?.action === "broadcast";
-      if (targets) {
-        for (const [target, count] of Object.entries(targets) as [keyof typeof targets, number][]) {
-          tally[target] = (tally[target] ?? 0) + count;
-        }
-      } else if (broadcast && state === "sent") {
-        result ??= title(message.label, name);
-        continue;
-      } else if (broadcast) {
-        deliveries.notices.add(message.label);
-      } else if (state && state !== "dryRun") {
+    const { state, targets } =
+      (name === "message" && readMessageDelivery(card, args, outcome)) || {};
+    if (targets) {
+      for (const [target, count] of Object.entries(targets) as [keyof typeof targets, number][]) {
+        tally[target] = (tally[target] ?? 0) + count;
+      }
+      deliveries.tools.add(name);
+      continue;
+    }
+    if (state && state !== "dryRun") {
+      const action = operationTitle(op);
+      if (args?.action !== "broadcast") {
         tally[state] = (tally[state] ?? 0) + 1;
-        deliveries.broadcastOnly = false;
+        deliveries.action = action;
+      } else if (state !== "sent") {
+        deliveries.notices.add(action!.label);
+      } else {
+        result ??= action;
+        continue;
       }
       deliveries.tools.add(name);
       continue;

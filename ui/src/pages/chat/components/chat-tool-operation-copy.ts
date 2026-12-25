@@ -245,7 +245,6 @@ export function catalogToolOperation(
       showOutcome?: true;
       publication?: "published" | "unchanged" | ReturnType<typeof knowledgePublicationQualifier>;
       role?: Operation[typeof operationRole];
-      messageDelivery?: ReturnType<typeof readMessageDelivery>;
     })
   | undefined {
   const call = unwrapToolCallForDisplay(card);
@@ -328,11 +327,12 @@ export function catalogToolOperation(
     };
   }
   if (name === "message") {
-    const messageDelivery = readMessageDelivery(card, args, outcome);
-    if (messageDelivery) {
-      const { state, targets } = messageDelivery;
-      const broadcast = Boolean(targets) || args?.action === "broadcast";
-      const counts = targets && describeDeliveries(targets);
+    const { state, targets } = readMessageDelivery(card, args, outcome) ?? {};
+    if (targets) {
+      return { label: describeDeliveries(targets), delivery: true, hasTarget: true };
+    }
+    const broadcast = args?.action === "broadcast";
+    if (state && (state !== "sent" || broadcast || args?.action === "send")) {
       if (state === "dryRun") {
         const action = broadcast ? "broadcast" : "send";
         return {
@@ -341,12 +341,11 @@ export function catalogToolOperation(
           }),
         };
       }
-      if (state === "sent" || counts === "") {
+      if (state === "sent") {
         return {
           label: broadcast
             ? t("chat.toolCards.operationLabels.message.broadcast.done")
             : t("chat.toolCards.sessionSend.sent"),
-          messageDelivery,
           delivery: true,
         };
       }
@@ -354,7 +353,6 @@ export function catalogToolOperation(
         return {
           label: t("chat.toolCards.waitingForReview"),
           reviewId: normalizeOptionalString(deliveryReceipt(card).reviewId),
-          messageDelivery,
           delivery: true,
           hasTarget: true,
         };
@@ -366,8 +364,7 @@ export function catalogToolOperation(
             ? "broadcastPartial"
             : state;
       return {
-        label: counts ?? t(`chat.toolCards.conversationDelivery.${key}`),
-        messageDelivery,
+        label: t(`chat.toolCards.conversationDelivery.${key}`),
         delivery: true,
         hasTarget: true,
       };

@@ -138,20 +138,18 @@ export function readMessageDelivery(
   if (result.status === "review_pending" && result.delivered === false) {
     return { state: "held" };
   }
+  const confirmed =
+    action &&
+    outcome !== "failed" &&
+    (fact?.status === "settled" ||
+      (action !== "broadcast" && (evidence === "sent" || evidence === "identified")));
+  if (confirmed) {
+    return { state: "sent" };
+  }
   if (action !== "send" && action !== "broadcast") {
     return undefined;
   }
-  if (fact?.status === "dryRun" || result.dryRun === true) {
-    return { state: "dryRun" };
-  }
-  return {
-    state:
-      outcome !== "failed" &&
-      (fact?.status === "settled" ||
-        (action === "send" && (evidence === "sent" || evidence === "identified")))
-        ? "sent"
-        : "unknown",
-  };
+  return { state: fact?.status === "dryRun" || result.dryRun === true ? "dryRun" : "unknown" };
 }
 
 export function readSendState(
@@ -182,8 +180,7 @@ export function readSendState(
 }
 
 export function countDeliveries(tally: DeliveryTally) {
-  const sent = (tally.sent ?? 0) + (tally.timeout ?? 0) + (tally.replyUnavailable ?? 0);
-  return { sent, total: Object.values(tally).reduce((sum, count) => sum + count, 0) };
+  return Object.values(tally).reduce((sum, count) => sum + count, 0);
 }
 
 export function describeDeliveries(
@@ -193,7 +190,8 @@ export function describeDeliveries(
 ) {
   const group = (key: string, count?: number) =>
     t("chat.toolCards.group." + key, { count: String(count) });
-  const { sent, total } = countDeliveries(tally);
+  const sent = (tally.sent ?? 0) + (tally.timeout ?? 0) + (tally.replyUnavailable ?? 0);
+  const total = countDeliveries(tally);
   const multiple = total > 1;
   const issues = [...notices];
   if (tally.failed) {
@@ -223,8 +221,12 @@ export function describeDeliveries(
   if (tally.replyUnavailable) {
     issues.push(group("replyUnavailable"));
   }
-  if (sent && issues.length) {
-    issues.unshift(multiple ? group("sentCount", sent) : t("chat.toolCards.sessionSend.sent"));
+  if (sent) {
+    issues.unshift(
+      multiple
+        ? group(issues.length ? "sentCount" : "sentMessages", sent)
+        : t("chat.toolCards.sessionSend.sent"),
+    );
   }
   return issues.join(" · ");
 }
