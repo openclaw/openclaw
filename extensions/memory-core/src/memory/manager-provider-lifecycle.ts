@@ -304,10 +304,11 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       return false;
     }
     try {
-      await this.probeEmbeddingProvider(provider, this.providerRuntime);
+      await this.probeEmbeddingProvider(provider, this.providerRuntime, this.cliSignal);
       this.cacheProbeResult({ ok: true });
       return true;
     } catch (err) {
+      this.cliSignal?.throwIfAborted();
       this.markEmbeddingBootstrapFailure(err, {
         retainProvider: true,
         provider: provider.id,

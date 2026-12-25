@@ -246,7 +246,7 @@ export abstract class MemoryManagerSyncBase {
     let timer: NodeJS.Timeout | undefined;
     const startGrace = () => {
       timer = setTimeout(
-        () => this.stopController.abort(new Error("Memory index manager is closing")),
+        () => this.stopController.abort(new Error("Gateway is stopping; retry after it restarts")),
         GATEWAY_STOP_SYNC_GRACE_MS,
       );
     };

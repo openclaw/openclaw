@@ -242,6 +242,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           { reason: "cli-search" },
           { allowEmbeddingBootstrapFallback: true },
         ).catch((error: unknown) => {
+          this.cliSignal?.throwIfAborted();
           if (shouldPropagateSearchSyncError(error)) {
             throw error;
           }

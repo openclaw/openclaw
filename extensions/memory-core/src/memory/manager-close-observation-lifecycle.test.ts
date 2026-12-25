@@ -14,7 +14,10 @@ import { runInMemoryTestBackgroundContext } from "./background-context.test-supp
 import type { MemoryFileWatcher } from "./file-watcher.js";
 import { getMemoryManagerLifecycle } from "./lifecycle.js";
 import type { MemoryIndexDatabase } from "./manager-database-context.js";
-import { acquireMemoryIndexReadGeneration } from "./manager-index-generation-lease.js";
+import {
+  acquireMemoryIndexReadGeneration,
+  withMemoryIndexGeneration,
+} from "./manager-index-generation-lease.js";
 import { MemoryIndexManager } from "./manager.js";
 
 vi.mock("./local-file-watcher.js", async (original) => {
@@ -41,6 +44,10 @@ vi.mock("openclaw/plugin-sdk/file-access-runtime", async (original) => ({
   ...(await original<typeof import("openclaw/plugin-sdk/file-access-runtime")>()),
   watch: observer.watch,
 }));
+vi.mock("./manager-index-generation-lease.js", async (original) => {
+  const lease = await original<typeof import("./manager-index-generation-lease.js")>();
+  return { ...lease, withMemoryIndexGeneration: vi.fn(lease.withMemoryIndexGeneration) };
+});
 vi.mock("./embeddings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./embeddings.js")>()),
   resolveEmbeddingProviderIndexIdentity: () => ({
@@ -73,6 +80,7 @@ type CloseFields = {
   sessionUnsubscribe: (() => void) | null;
   awaitManagerIdle: () => Promise<void>;
 };
+const stoppedMessage = "Gateway is stopping; retry after it restarts";
 const observerFailure = new Error("observer retirement failed");
 
 describe("MemoryIndexManager observation close lifecycle", () => {
@@ -141,7 +149,7 @@ describe("MemoryIndexManager observation close lifecycle", () => {
       await beforeWorkerClose(fields);
       await closeWorker();
     });
-    return { manager, fields, entry, release, worker };
+    return { cfg, agentId, manager, fields, entry, release, worker };
   }
 
   it.each([false, true])(
@@ -239,11 +247,24 @@ describe("MemoryIndexManager observation close lifecycle", () => {
     },
   );
 
-  it.each(["sync", "joined sync", "search", "batch sync"] as const)(
+  it.each(["sync", "joined sync", "search", "CLI search", "batch sync"] as const)(
     "stops an index build that a %s waits for after the Gateway stop grace",
     async (caller) => {
-      const { manager, fields, entry, release } = await open(() => {});
-      entry.close.mockResolvedValue(undefined);
+      const opened = await open(() => {});
+      opened.entry.close.mockResolvedValue(undefined);
+      let { manager, fields, release } = opened;
+      const note = path.join(state.workspaceDir, "memory", "note.md");
+      if (caller === "CLI search") {
+        await manager.sync({ reason: "initial", force: true });
+        await manager.close();
+        await fs.writeFile(note, "Changed alpha memory.");
+        manager = (await MemoryIndexManager.get({ ...opened, purpose: "cli" }))!;
+        managers.push(manager);
+        fields = manager as unknown as CloseFields;
+        release = vi.spyOn(fields.publishedDatabase, "release");
+      }
+      embedding.embed.mockClear();
+      embedding.embedBatch.mockClear();
       const gateway = new AbortController();
       getMemoryManagerLifecycle().gatewaySignal = gateway.signal;
       const entered = createDeferred<AbortSignal>();
@@ -261,7 +282,7 @@ describe("MemoryIndexManager observation close lifecycle", () => {
         await entered.promise;
       }
       calls.push(
-        caller === "search"
+        caller === "search" || caller === "CLI search"
           ? manager.search("alpha")
           : manager.sync({ reason: "explicit-sync", force: true }),
       );
@@ -280,44 +301,48 @@ describe("MemoryIndexManager observation close lifecycle", () => {
         expect(signal.aborted).toBe(true);
         vi.useRealTimers();
         await closing;
-        const reason = expect.objectContaining({ message: "Memory index manager is closing" });
+        const reason = expect.objectContaining({ message: stoppedMessage });
         expect(await outcomes).toEqual(calls.map(() => ({ status: "rejected", reason })));
         expect(embedding.embedBatch).toHaveBeenCalledOnce();
+        expect(embedding.embed).not.toHaveBeenCalled();
         expect(release).toHaveBeenCalledOnce();
       } finally {
         vi.useRealTimers();
         finish.resolve();
         await outcomes;
+        await fs.writeFile(note, "Alpha memory.");
       }
     },
   );
 
-  it("keeps the previous index when a Gateway stop finds a rebuild waiting to publish", async () => {
+  it("keeps the previous index when a Gateway stop finds a rebuild behind a reader", async () => {
     const { manager, fields, entry } = await open(() => {});
     entry.close.mockResolvedValue(undefined);
     await manager.sync({ reason: "initial", force: true });
     const dbPath = (await manager.statusAsync()).dbPath!;
     const note = path.join(state.workspaceDir, "memory", "note.md");
-    getMemoryManagerLifecycle().gatewaySignal = AbortSignal.abort();
-    const embedded = createDeferred<void>();
-    embedding.embedBatch.mockImplementation(async (inputs) => {
-      embedded.resolve();
-      return inputs.map(() => [1, 0]);
-    });
+    const gateway = new AbortController();
+    getMemoryManagerLifecycle().gatewaySignal = gateway.signal;
+    vi.mocked(withMemoryIndexGeneration).mockClear();
     await fs.writeFile(note, "Replacement memory.");
     const releaseReader = await acquireMemoryIndexReadGeneration(dbPath);
     const outcome = Promise.allSettled([manager.sync({ reason: "explicit-sync", force: true })]);
     try {
-      await embedded.promise;
+      await vi.waitFor(() =>
+        expect(vi.mocked(withMemoryIndexGeneration).mock.calls.flat()).toContainEqual(
+          expect.objectContaining({ kind: "write" }),
+        ),
+      );
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const closing = manager.close();
-      await vi.advanceTimersByTimeAsync(3_000);
-      vi.useRealTimers();
+      gateway.abort();
+      await vi.advanceTimersByTimeAsync(2_999);
       expect(fields.closed).toBe(false);
-      await releaseReader();
+      await vi.advanceTimersByTimeAsync(1);
+      vi.useRealTimers();
       await closing;
       expect(await outcome).toMatchObject([
-        { status: "rejected", reason: { message: "Memory index manager is closing" } },
+        { status: "rejected", reason: { message: stoppedMessage } },
       ]);
       using db = new DatabaseSync(dbPath, { readOnly: true });
       expect(db.prepare("SELECT text FROM memory_index_chunks").all()).toEqual([
