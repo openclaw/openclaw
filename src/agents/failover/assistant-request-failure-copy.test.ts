@@ -427,6 +427,7 @@ describe("renderAssistantRequestFailureCopy", () => {
 
   it.each([
     [400, "Invalid request."],
+    [400, "Bad Request"],
     [400, "Bad Request!"],
     [422, "Invalid request."],
     [422, "Unprocessable Entity."],
@@ -465,7 +466,7 @@ describe("renderAssistantRequestFailureCopy", () => {
     }
     const detached = JSON.stringify({ error: { message: effortHeadline } });
     for (const text of copies(makeAssistant({ errorMessage, errorBody: detached }))) {
-      expect(text).toContain(label.slice(0, -1));
+      expect(text).toContain(label.replace(/[.!]$/u, ""));
       expect(text).not.toContain("supportsReasoningEffort");
     }
     const errorBody = JSON.stringify({ error: conflict });
@@ -845,7 +846,10 @@ describe("renderAssistantRequestFailureCopy", () => {
     ["500 Internal Server Error", false],
     ["429 Too Many Requests", false],
     ["400 Bad Request", true],
+    ["400 Bad Request!", true],
     ["422 Unprocessable Entity", true],
+    ["422 Unprocessable Entity.", true],
+    ["422 Unprocessable Content!", true],
     ["", true],
   ] as const)(
     "checks the response status before using a detached validation remedy (%s)",
@@ -854,17 +858,52 @@ describe("renderAssistantRequestFailureCopy", () => {
         [cacheHeadline, "/new"],
         [outputHeadline, "reply length"],
       ] as const) {
-        const assistant = makeAssistant({
-          errorMessage,
-          errorBody: JSON.stringify({ error: { type: "invalid_request_error", message } }),
-        });
-        for (const text of copies(assistant)) {
-          expect(text).toBeTruthy();
-          expect(text?.includes(remedy)).toBe(validation);
+        // With no HTTP status, the type is the only validation signal.
+        for (const type of errorMessage
+          ? ["invalid_request_error", undefined]
+          : ["invalid_request_error"]) {
+          const error = { type, message };
+          const assistant = makeAssistant({ errorMessage, errorBody: JSON.stringify({ error }) });
+          for (const text of copies(assistant)) {
+            expect(text).toBeTruthy();
+            expect(text?.includes(remedy)).toBe(validation);
+          }
         }
       }
     },
   );
+
+  it.each([
+    "400 Bad Request!",
+    "OpenAI API error (422): Unprocessable Content.",
+    "400 Param Incorrect:",
+  ])("keeps the final field and status ahead of reply-limit advice after %s", (errorMessage) => {
+    const attempt = (status: number, param: string) => ({
+      status,
+      details: { error: { param, message: outputHeadline } },
+    });
+    const limit = attempt(422, "max_tokens");
+    const unavailable = attempt(503, "max_tokens");
+    for (const [last, advise] of [
+      [limit, true],
+      [attempt(422, "service_tier"), false],
+      [attempt(429, "max_tokens"), false],
+      [unavailable, false],
+    ] as const) {
+      const errorBody = JSON.stringify({ attempts: [advise ? unavailable : limit, last] });
+      const assistant = makeAssistant({ errorMessage, errorBody });
+      const saved = structuredClone(assistant);
+      const thrown = Object.assign(new Error(errorMessage), { errorBody });
+      for (const text of [
+        formatUserFacingAssistantErrorText(assistant),
+        renderRecordedAssistantFailureCopy(saved),
+        renderRecordedAssistantFailureCopy(saved, { includeRawFormatDetails: false }),
+        resolveReplyFailoverFacts(thrown, errorMessage).requestFailureText,
+      ]) {
+        expect(text?.includes("Lower its reply limit") ?? false).toBe(advise);
+      }
+    }
+  });
 
   it.each([
     [outputHeadline, "Lower its reply limit"],

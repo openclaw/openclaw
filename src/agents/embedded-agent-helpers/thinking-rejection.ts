@@ -126,15 +126,17 @@ export function isThinkingParentField(param: string): boolean {
 export const MAX_PROVIDER_ERROR_DEPTH = 4;
 // Only the conventional status text can stand in for a missing diagnostic.
 // Broader request labels may introduce inline JSON or a recorded conflict.
-const VALIDATION_HEADER_RE =
-  /^(?:bad request|unprocessable (?:entity|content)|param(?:eter)?\s+incorrect[.!]?)\s*:?$/iu;
-
-function isValidationLabel(value: string) {
+function validationLabel(value: string) {
   const label = value
     .trimEnd()
-    .replace(/[.!]:?$/u, "")
-    .replace(/:$/u, "");
-  return VALIDATION_HEADER_RE.test(label) || /^(?:bad|invalid) request(?: error)?$/iu.test(label);
+    .replace(/[.!]\s*:?$|:$/u, "")
+    .trimEnd();
+  if (
+    /^(?:bad request|unprocessable (?:entity|content)|param(?:eter)?\s+incorrect)$/iu.test(label)
+  ) {
+    return "header";
+  }
+  return /^(?:bad|invalid) request(?: error)?$/iu.test(label) ? "generic" : undefined;
 }
 
 // Providers can prefix ordinary validation text with a bracketed identifier.
@@ -202,8 +204,7 @@ export function readValidationContent(
   }
   // Only peel a header from a complete error. A rejected value can also
   // follow the header and leave a real offer after its closing delimiter.
-  const payload =
-    start > 0 && isValidationLabel(value.slice(0, start)) ? value.slice(start) : value;
+  const payload = start > 0 && validationLabel(value.slice(0, start)) ? value.slice(start) : value;
   if (
     purpose === "detail" ||
     !value.includes('"') ||
@@ -277,10 +278,21 @@ export function selectProviderRejection(
   body = "",
 ): ProviderRejection {
   const raw = stripRetryTiming(failure.message?.trim() ?? "");
+  let detachedProse = false;
   function classifySelected(
     rejection: ApiRejection["rejection"],
     message = rejection?.message ?? raw,
   ): SelectedProviderRejection {
+    const thinking = classifyThinkingRejection(
+      message,
+      rejection,
+      rejectionLabels(failure, rejection),
+    );
+    // An untyped body can explain a reply limit. Its wording alone cannot
+    // justify changing the user's reasoning settings behind a generic headline.
+    if (detachedProse && thinking) {
+      return { kind: "selected", message: failure.message ?? "" };
+    }
     return {
       kind: "selected",
       // Both Responses error formats add a code to the public explanation.
@@ -291,7 +303,7 @@ export function selectProviderRejection(
       param: rejection?.param,
       type: rejection?.type,
       explanation: rejection && message,
-      thinking: classifyThinkingRejection(message, rejection, rejectionLabels(failure, rejection)),
+      thinking,
     };
   }
 
@@ -343,8 +355,8 @@ export function selectProviderRejection(
         return specific;
       }
     }
-    const unrelated =
-      !inline && (!status || (headline !== "" && !VALIDATION_HEADER_RE.test(headline)));
+    const label = !inline && status && validationLabel(headline);
+    const unrelated = !inline && (!status || (headline !== "" && label !== "header"));
     if (!detail || (unrelated && findNonValidationStatus(failure, detail) !== undefined)) {
       return {
         kind: "incomplete",
@@ -363,11 +375,12 @@ export function selectProviderRejection(
     if (unrelated) {
       // A generic label can recover a terminal conflict from saved history.
       // A separate body still cannot supply settings advice here.
-      if (status && isValidationLabel(headline) && isItemConflict(detail.code, detail.message)) {
+      if (label && isItemConflict(detail.code, detail.message)) {
         return { kind: "item-conflict" };
       }
       break;
     }
+    detachedProse = !inline && !detail.param && !detail.type && !detail.code;
     selected = {
       ...detail,
       param: specific?.param ?? detail.param,
