@@ -369,6 +369,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
   const final = params.options?.willContinue !== true;
   if (!final) {
     if (!suppressResponse && asOptionalRecord(params.result)?.status === "working") {
+      session.speech.noteResponseExpected();
       session.bridge.sendUserMessage(FORCED_CONSULT_CHECKING_PROMPT);
     }
     broadcastToolResultToOwner(session, {

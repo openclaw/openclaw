@@ -37,6 +37,7 @@ export class SteeredReplyFollower implements SteeredReplies {
   private readonly epoch: number;
   private readonly callIds: string[] = [];
   private unanswered: string[] = [];
+  private joinedMidReply: string[] = [];
   private readonly closingSpokenByCaller: boolean;
   private readonly unsubscribe: () => void;
   private itemId: string | undefined;
@@ -47,6 +48,7 @@ export class SteeredReplyFollower implements SteeredReplies {
   private lastReply: string | undefined;
   private waitingTexts: string[] | undefined;
   private waitingLaterEntries = 0;
+  private preambleOpen = false;
   private ended = false;
 
   constructor(
@@ -70,8 +72,10 @@ export class SteeredReplyFollower implements SteeredReplies {
   }
 
   add(callId: string): void {
+    this.speakCompleted();
     this.callIds.push(callId);
-    this.unanswered.push(callId);
+    const isMidReply = this.preambleOpen || this.openText().trim() !== "";
+    (isMidReply ? this.joinedMidReply : this.unanswered).push(callId);
   }
 
   holds(callId: string): boolean {
@@ -94,8 +98,12 @@ export class SteeredReplyFollower implements SteeredReplies {
       this.observeText(data);
     } else if (stream === "item" && data.kind === "preamble") {
       if (data.phase === "end" && typeof data.progressText === "string") {
+        const joined = this.preambleOpen ? this.joinedMidReply.splice(0) : [];
         this.flush();
         this.speak(data.progressText);
+        this.unanswered.push(...joined);
+      } else {
+        this.preambleOpen = true;
       }
     } else if ((stream === "tool" || stream === "item") && data.phase === "start") {
       this.flush();
@@ -106,9 +114,13 @@ export class SteeredReplyFollower implements SteeredReplies {
     if (typeof data.completedText === "string") {
       this.speakCompleted();
       const isNew = this.seenText !== undefined && !this.startedBeforeSteer;
-      this.completedText = isNew ? data.completedText : undefined;
       this.startedBeforeSteer = false;
       this.segmentStart = this.seenText?.length ?? 0;
+      if (isNew) {
+        this.completedText = data.completedText;
+      } else {
+        this.admitJoined();
+      }
       return;
     }
     const delta = typeof data.delta === "string" ? data.delta : "";
@@ -134,18 +146,31 @@ export class SteeredReplyFollower implements SteeredReplies {
     }
   }
 
+  private openText(): string {
+    return this.seenText?.slice(this.segmentStart) ?? "";
+  }
+
   private flush(): void {
     this.speakCompleted();
-    const text = this.startedBeforeSteer ? "" : (this.seenText?.slice(this.segmentStart) ?? "");
+    const text = this.startedBeforeSteer ? "" : this.openText();
     this.startedBeforeSteer = false;
+    this.preambleOpen = false;
     this.segmentStart = this.seenText?.length ?? 0;
     this.speak(text);
+    this.admitJoined();
   }
 
   private speakCompleted(): void {
     const text = this.completedText;
-    this.completedText = undefined;
-    this.speak(text ?? "");
+    if (text !== undefined) {
+      this.completedText = undefined;
+      this.speak(text);
+      this.admitJoined();
+    }
+  }
+
+  private admitJoined(): void {
+    this.unanswered.push(...this.joinedMidReply.splice(0));
   }
 
   private speak(rawText: string): void {
@@ -156,6 +181,7 @@ export class SteeredReplyFollower implements SteeredReplies {
     }
     this.lastReply = text;
     const callIds = this.unanswered;
+    const recipient = this.stillOpen(callIds).at(-1);
     this.unanswered = [];
     const isLater = callIds.length === 0;
     if (isLater && !this.ended && this.waitingLaterEntries >= MAX_WAITING_LATER_ENTRIES) {
@@ -182,28 +208,32 @@ export class SteeredReplyFollower implements SteeredReplies {
         if (isLater) {
           this.waitingLaterEntries -= 1;
         }
-        return this.deliver(texts, callIds);
+        return this.deliver(texts, callIds, recipient);
       },
     });
   }
 
-  private deliver(texts: string[], callIds: string[]): Array<void | Promise<void>> {
+  private deliver(
+    texts: string[],
+    callIds: string[],
+    recipient: string | undefined,
+  ): Array<void | Promise<void>> {
     const open = this.stillOpen(callIds);
-    const newest = open.pop();
-    const isWithdrawn = callIds.length > 0 && !newest;
-    const text = (isWithdrawn ? texts.slice(1) : texts).join("\n\n");
-    if (!text) {
-      return [];
+    if (recipient && open.includes(recipient)) {
+      this.session.speech.noteResponseExpected();
+      return open.map((callId) =>
+        callId === recipient
+          ? this.settle(callId, { result: texts.join("\n\n") })
+          : this.settle(callId, buildAlreadyDeliveredToolResult(), true),
+      );
     }
-    this.session.speech.noteResponseExpected();
-    const superseded = open.map((callId) =>
-      this.settle(callId, buildAlreadyDeliveredToolResult(), true),
-    );
-    if (newest) {
-      return [...superseded, this.settle(newest, { result: text })];
+    this.unanswered.unshift(...open);
+    const text = (callIds.length > 0 ? texts.slice(1) : texts).join("\n\n");
+    if (text) {
+      this.session.speech.noteResponseExpected();
+      this.session.bridge.sendUserMessage(buildLaterReplySpeechPrompt(text));
     }
-    this.session.bridge.sendUserMessage(buildLaterReplySpeechPrompt(text));
-    return superseded;
+    return [];
   }
 
   private finish(job: Awaited<ReturnType<typeof waitForAgentJob>>): void {

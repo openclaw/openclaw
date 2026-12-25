@@ -365,6 +365,7 @@ export function createTalkRealtimeRelaySession(
       if (event.type === "response.created") {
         const turnId = outputOwnership.resolve(false);
         if (turnId) {
+          speech.noteResponseExpected();
           emit({ type: "responseStarted", turnId });
         }
         return;

@@ -304,6 +304,8 @@ export function acknowledgeTalkRealtimeRelayMark(params: {
   getRelaySession(params.relaySessionId, params.connId).bridge.acknowledgeMark(params.markName);
 }
 
+const QUEUED_TOOL_RESULT_WAIT_MS = 10_000;
+
 type RelayToolResult = {
   callId: string;
   result: unknown;
@@ -323,16 +325,34 @@ export function submitTalkRealtimeRelayToolResult(
     return submitRelayToolResult(session, params);
   }
   if (!followers.some((follower) => follower.holds(params.callId))) {
-    session.speech.enqueue({
-      owner: session,
-      run: () => {
-        if (params.options?.suppressResponse !== true) {
-          session.speech.noteResponseExpected();
-        }
-        return [submitRelayToolResult(session, params)];
-      },
-    });
+    return submitQueuedToolResult(session, params);
   }
+}
+
+/** Settles with the submission, or once it has waited longer than clients keep the request open. */
+function submitQueuedToolResult(session: RelaySession, params: RelayToolResult): Promise<void> {
+  const settled = createDeferredCore();
+  let isWaiting = true;
+  const timer = setTimeout(() => {
+    isWaiting = false;
+    settled.resolve();
+  }, QUEUED_TOOL_RESULT_WAIT_MS);
+  timer.unref?.();
+  session.speech.enqueue({
+    owner: session,
+    run: () => {
+      if (params.options?.suppressResponse !== true) {
+        session.speech.noteResponseExpected();
+      }
+      if (!isWaiting) {
+        return [submitRelayToolResult(session, params)];
+      }
+      clearTimeout(timer);
+      settled.resolve((async () => await submitRelayToolResult(session, params))());
+      return [];
+    },
+  });
+  return settled.promise;
 }
 
 /** Speaks the answer to a consult that was steered into an active run from that run's output. */
