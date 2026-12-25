@@ -21,9 +21,10 @@ internal class HistoryOpenRetries {
   private var remaining = OPEN_HISTORY_MAX_RETRIES
 
   suspend fun <T> read(
-    isCurrent: () -> Boolean,
-    request: suspend () -> T,
+    first: suspend () -> T,
+    again: suspend () -> T,
   ): T {
+    var request = first
     while (true) {
       try {
         return request()
@@ -31,7 +32,7 @@ internal class HistoryOpenRetries {
         if (remaining == 0 || !isRetryableRefusal(err)) throw err
         remaining -= 1
         delay((err.gatewayError.retryAfterMs ?: DEFAULT_REFUSAL_RETRY_DELAY_MS).coerceIn(100, 2_000).toLong())
-        if (!isCurrent()) throw err
+        request = again
       }
     }
   }

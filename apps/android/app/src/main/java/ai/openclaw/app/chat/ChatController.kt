@@ -4958,10 +4958,8 @@ class ChatController internal constructor(
                     }
                   val historyJson =
                     requestInputHistory(historyParams, inputRunIds) { params ->
-                      if (transcriptOwner == null) {
-                        val read: suspend () -> String = { requestGatewayBound(requestCacheScope?.gatewayId, "chat.history", params) }
-                        if (openRetries == null) read() else openRetries.read({ synchronized(gatewayScopeApplyLock) { isCurrent() } }, read)
-                      } else {
+                      val read: suspend () -> String = { requestGatewayBound(requestCacheScope?.gatewayId, "chat.history", params) }
+                      val readAsOwner: suspend () -> String = {
                         val lease = captureRequestLease(requestCacheScope) ?: throw GatewayRequestNotEnqueued("not connected")
                         lease.request("chat.history", params) { enqueue ->
                           synchronized(gatewayScopeApplyLock) {
@@ -4969,6 +4967,11 @@ class ChatController internal constructor(
                             enqueue()
                           }
                         }
+                      }
+                      when {
+                        transcriptOwner != null -> readAsOwner()
+                        openRetries != null -> openRetries.read(read, readAsOwner)
+                        else -> read()
                       }
                     }
                   return parseHistory(historyJson, sessionKey, if (directional) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !directional }, directional = directional)

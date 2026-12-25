@@ -274,6 +274,54 @@ class ChatFullMessageCancellationTest {
     }
 
   @Test
+  fun reassignedAgentRetiresOpeningRetryBeforePhysicalEnqueue() = checkRetiredLoadSendsNothing(retire = ::reassignDefaultAgent) { it.controller.onDefaultAgentChanged("other") }
+
+  @Test
+  fun anotherChatRetiresOpeningRetryBeforePhysicalEnqueue() = checkRetiredLoadSendsNothing(retire = { it.controller.switchSession(FULL_MESSAGE_SECOND_CHAT, ownerAgentId = "main") })
+
+  private fun reassignDefaultAgent(fixture: ReaderFixture) {
+    fixture.defaultAgent.set("other")
+    fixture.defaultAgentRevision.incrementAndGet()
+  }
+
+  private fun checkRetiredLoadSendsNothing(
+    retire: (ReaderFixture) -> Unit,
+    announce: (ReaderFixture) -> Unit = {},
+  ) = runBlocking {
+    withReader(defaultSession = true) { fixture ->
+      val controller = fixture.controller
+      val reads = fixture.gateway.historyAgentReads
+      val sent = reads.value.size + 1
+      val gate = RequestGate("chat.history")
+      fixture.gateway.historyRetryableRefusals.set(1)
+      controller.refresh()
+      try {
+        withTimeout(FULL_MESSAGE_READY_TIMEOUT_MS) { reads.first { it.size == sent } }
+        fixture.dispatchGate.set(gate)
+        withTimeout(FULL_MESSAGE_READY_TIMEOUT_MS) { gate.entered.await() }
+        retire(fixture)
+        gate.release.complete(Unit)
+        withTimeout(FULL_MESSAGE_READY_TIMEOUT_MS) {
+          gate.finished.await()
+          controller.historyLoading.first { !it }
+        }
+        assertEquals(null, controller.errorText.value)
+        assertEquals(ChatHistoryAccess.Loaded, controller.historyAccess.value)
+        announce(fixture)
+        fixture.awaitReady(controller.sessionKey.value)
+        val laterReads = reads.value.drop(sent)
+        assertTrue("The new owner must load its history: $laterReads", laterReads.isNotEmpty())
+        assertFalse("The retired load must send no frame: $laterReads", ("main" to "main") in laterReads)
+        assertEquals(null, controller.errorText.value)
+        assertEquals(ChatHistoryAccess.Loaded, controller.historyAccess.value)
+      } finally {
+        fixture.dispatchGate.compareAndSet(gate, null)
+        gate.release.complete(Unit)
+      }
+    }
+  }
+
+  @Test
   fun transcriptRecoveryRetainsCapturedAgentOnThePhysicalSocket() =
     runBlocking {
       withReader(defaultSession = true) { fixture ->
@@ -413,6 +461,7 @@ class ChatFullMessageCancellationTest {
             }
             hello.value?.methods?.contains(method)
           },
+          gatewayAdvertisesCapability = { it == "session-scoped-model-catalog" },
           currentGatewayCatalogRevision = {
             // Model cancellation while the owner check holds its monitor, after execute's
             // initial cancellation check. The catalog value itself remains the real hello fact.

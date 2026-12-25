@@ -589,6 +589,34 @@ class ChatControllerReconnectRestoreTest {
     }
 
   @Test
+  fun openingRetryWithoutAConnectionEndsTheLoad() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respond("chat.history") { throw retryableHistoryRefusal() }
+      val controller =
+        backgroundScope.createChatController(
+          captureRequestLease = { gatewayScope ->
+            if (gateway.callCount("chat.history") > 0) {
+              null
+            } else {
+              GatewaySession.RequestLease(checkNotNull(gatewayScope).gatewayId) { method, params, _, withEnqueue ->
+                withEnqueue {}
+                gateway.request(method, params)
+              }
+            }
+          },
+          requestGateway = gateway::request,
+        )
+      controller.load("main")
+      advanceTimeBy(1_000)
+      runCurrent()
+
+      assertEquals(1, gateway.callCount("chat.history"))
+      assertFalse(controller.historyLoading.value)
+      assertEquals("not connected", controller.errorText.value)
+    }
+
+  @Test
   fun leavingRefusedChatStopsRepeatingItsHistoryRequest() =
     runTest {
       val gateway = ScriptedGateway(json)
