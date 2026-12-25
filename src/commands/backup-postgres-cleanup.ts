@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { createConfigIO, resolveStateDir } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -150,7 +150,15 @@ async function inventory(
       if (!(await reserveControl())) {
         throwExpectedCliError("PostgreSQL recovery verification requires a second connection.");
       }
-      const groups = Map.groupBy(marked, (entry) => entry.directoryPrefix);
+      const groups = new Map<string, typeof marked>();
+      for (const entry of marked) {
+        const group = groups.get(entry.directoryPrefix);
+        if (group) {
+          group.push(entry);
+        } else {
+          groups.set(entry.directoryPrefix, [entry]);
+        }
+      }
       for (const store of stores) {
         const entries = groups.get(store.directoryPrefix);
         if (!entries) {
@@ -398,10 +406,10 @@ export async function backupPostgresCleanupCommand(
       if (options.json) {
         writeRuntimeJson(runtime, report);
       } else {
-        runtime.log(terminalText("PostgreSQL recovery copies: " + stateDir));
+        runtime.log(sanitizeTerminalText("PostgreSQL recovery copies: " + stateDir));
         for (const copy of copies) {
           runtime.log(
-            terminalText(
+            sanitizeTerminalText(
               [
                 copy.status,
                 copy.captureId,
