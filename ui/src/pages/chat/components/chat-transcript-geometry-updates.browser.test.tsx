@@ -2,7 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { action } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ApplicationContext } from "../../../app/context.ts";
-import { flush } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { projectChatFields } from "../chat-field-projection.ts";
 import { createMountedPanes } from "../chat-pane-mounted.test-support.ts";
 import "../../../styles.css";
@@ -419,8 +419,9 @@ it("settles a correction held by a stationary touch when the finger lifts", asyn
   viewport.dispatchEvent(
     new TouchEvent("touchend", { touches: [], changedTouches: [touch], bubbles: true }),
   );
-  await settleLayout();
-  expect(session["renderer"].columnElement?.style.marginTop).toBe("");
+  await waitForSolid(() => {
+    expect(session["renderer"].columnElement?.style.marginTop).toBe("");
+  });
   expect(viewport.scrollTop).toBe(645);
   expect(Math.abs(reader.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1);
 });
@@ -565,6 +566,86 @@ it.each([120, 360, 1200])(
     }
   },
 );
+
+it("keeps a revealed message visible when row measurements arrive after the jump", async () => {
+  const { host, viewport, session, virtualizer } = await mountPane(false, 40);
+  const measureElement = virtualizer.options.measureElement;
+  virtualizer.setOptions({
+    ...virtualizer.options,
+    measureElement: (element, _entry, instance) => {
+      const index = instance.indexFromElement(element);
+      return (
+        instance.itemSizeCache.get(instance.options.getItemKey(index)) ??
+        instance.options.estimateSize(index)
+      );
+    },
+  });
+  try {
+    expect(session.revealMessage("geometry-row-80")).toBe(true);
+    await expect
+      .poll(() => host.querySelector('[data-entry-id="geometry-row-80"].chat-bubble--reply-target'))
+      .not.toBeNull();
+    const original = requireElement(host, '[data-entry-id="geometry-row-80"]');
+    const rows = [...virtualizer.elementsCache.values()].filter(
+      (row) => row.isConnected && row.dataset.preparedRow !== "true",
+    );
+    const targetIndex = Number(original.closest(".chat-virtual-row")?.getAttribute("data-index"));
+    const preceding = expectDefined(
+      rows.find((row) => Number(row.dataset.index) < targetIndex),
+      "preceding transcript row",
+    );
+    const precedingHeight = preceding.getBoundingClientRect().height;
+    preceding.style.setProperty("--geometry-row-height", `${precedingHeight + 80}px`);
+    expect(preceding.getBoundingClientRect().height).toBeGreaterThan(precedingHeight);
+    virtualizer.setOptions({ ...virtualizer.options, measureElement });
+    for (const row of rows) {
+      virtualizer.resizeItem(Number(row.dataset.index), row.getBoundingClientRect().height);
+    }
+    await settleLayout();
+    expect(requireElement(host, '[data-entry-id="geometry-row-80"]')).toBe(original);
+    expect(original.classList.contains("chat-bubble--reply-target")).toBe(true);
+    const target = original.getBoundingClientRect();
+    const clip = viewport.getBoundingClientRect();
+    expect(Math.min(target.bottom, clip.bottom) - Math.max(target.top, clip.top)).toBeGreaterThan(
+      0,
+    );
+  } finally {
+    virtualizer.setOptions({ ...virtualizer.options, measureElement });
+  }
+});
+
+it("keeps a top-clamped reply still when a preceding row grows", async () => {
+  const { host, viewport, session } = await mountPane(false, 80);
+  const original = requireElement(host, '[data-entry-id="geometry-row-1"]');
+  const preceding = requireElement(host, '.chat-virtual-row[data-index="0"]');
+  const landedTop = original.getBoundingClientRect().top;
+  expect(landedTop - viewport.getBoundingClientRect().top).toBeLessThan(
+    viewport.clientTop + (viewport.clientHeight - original.getBoundingClientRect().height) / 2,
+  );
+  const queued: Array<() => void> = [];
+  const queue = vi.spyOn(session.renderer, "queueAfterCommit").mockImplementation((effect) => {
+    queued.push(effect);
+  });
+  try {
+    expect(session.revealMessage("geometry-row-1")).toBe(true);
+    for (const effect of queued.splice(0)) {
+      effect();
+    }
+    expect(original.classList.contains("chat-bubble--reply-target")).toBe(true);
+    expect(viewport.scrollTop).toBe(0);
+    preceding.style.setProperty(
+      "--geometry-row-height",
+      `${preceding.getBoundingClientRect().height + 80}px`,
+    );
+    for (const effect of queued.splice(0)) {
+      effect();
+    }
+  } finally {
+    queue.mockRestore();
+  }
+  await settleLayout();
+  expect(original.getBoundingClientRect().top).toBeCloseTo(landedTop, 1);
+});
 
 it("parks retained rows at zero size and restores their resized geometry and nested scroll", async () => {
   const prose = "A retained paragraph wraps to the current conversation width. ".repeat(20);
@@ -796,6 +877,29 @@ it.each([
   } finally {
     cancelAnimationFrame(frame);
   }
+});
+
+it("fills the viewport before paint when incoming rows are shorter than estimated", async () => {
+  const { viewport } = await mountPane(false, 27);
+  const centers = [];
+  for (const delta of [1800, 270, -270]) {
+    scrollReader(viewport, viewport.scrollTop + delta);
+    await new Promise(requestAnimationFrame);
+    const bounds = viewport.getBoundingClientRect();
+    const rows = [...viewport.querySelectorAll(".chat-virtual-row")]
+      .filter((row) => getComputedStyle(row).opacity !== "0")
+      .map((row) => ({ row, bounds: row.getBoundingClientRect() }));
+    for (const fraction of [0.1, 0.5, 0.9]) {
+      const line = bounds.top + bounds.height * fraction;
+      const match = rows.find(({ bounds: box }) => box.top <= line && line < box.bottom);
+      expect(match, `row at ${fraction} after scrolling ${delta}px`).toBeDefined();
+      if (fraction === 0.5) {
+        centers.push(match?.row.getAttribute("data-index"));
+      }
+    }
+  }
+  expect(centers[1]).not.toBe(centers[0]);
+  expect(centers[2]).toBe(centers[0]);
 });
 
 it("keeps a pending native jump when outgoing rows resize before paint", async () => {

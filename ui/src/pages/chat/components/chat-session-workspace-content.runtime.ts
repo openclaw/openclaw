@@ -11,6 +11,7 @@ import type { ArtifactDownloadResult, SessionWorkspaceGetResult } from "../../..
 import { hasOperatorAdminAccess } from "../../../app/operator-access.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { selectAssetPreview } from "../../../lib/asset-preview.ts";
 import { readBlobAsDataUrl } from "../../../lib/blob-data-url.ts";
 import { base64ToBytes } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -64,6 +65,7 @@ type WorkspaceFileOptions = {
   draftContext?: SessionWorkspaceHost["sessionWorkspaceDraftContext"];
   gatewayUrl: string;
   relativeTo?: FileSidebarContent;
+  searchBareName?: boolean;
 };
 
 export async function loadSessionWorkspaceFileContent(
@@ -78,6 +80,7 @@ export async function loadSessionWorkspaceFileContent(
     options.agentId,
     options.requestPath,
     options.messageEntryId,
+    options.searchBareName === true,
   );
   const document = options.relativeTo;
   if (
@@ -159,10 +162,11 @@ function createSessionWorkspaceFileContent(
       root: result.root,
       download,
     };
-    if (file.mimeType === "application/pdf") {
+    const isAudio = file.mimeType?.startsWith("audio/");
+    if (isAudio || selectAssetPreview({ title: name, mimeType: file.mimeType }, "workspace")) {
       return {
         kind: "attachment",
-        attachmentKind: "document",
+        attachmentKind: isAudio ? "audio" : "document",
         title: name,
         mimeType: file.mimeType,
         sizeBytes: file.size,
@@ -443,7 +447,8 @@ async function readSessionFileReference(
   sessionKey: string,
   agentId: string | undefined,
   path: string,
-  messageEntryId?: string,
+  messageEntryId: string | undefined,
+  searchBareName: boolean,
 ): Promise<{ result: SessionWorkspaceGetResult; actionPath: string } | null> {
   const options = { agentId, ...(messageEntryId ? { messageEntryId } : {}) };
   const read = async (actionPath: string) => {
@@ -493,6 +498,7 @@ async function readSessionFileReference(
   } catch (error) {
     const details = error instanceof GatewayRequestError ? error.details : null;
     if (
+      !searchBareName ||
       !details ||
       typeof details !== "object" ||
       !("type" in details) ||
@@ -503,7 +509,7 @@ async function readSessionFileReference(
     }
     const listing = await state.sessions.listFiles(sessionKey, { agentId, path: "", search: path });
     const browser = listing?.browser;
-    if (!listing?.root || !browser || browser.truncated) {
+    if (!browser || browser.truncated) {
       throw error;
     }
     const matches = browser.entries.filter((entry) => entry.kind === "file" && entry.name === path);

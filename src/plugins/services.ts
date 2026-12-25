@@ -6,6 +6,10 @@ import { waitForDiagnosticEventsDrained } from "../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { readOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import {
+  captureGatewayRootWorkAdmissionContinuationScope,
+  isInsideGatewayShutdownCleanupChain,
+} from "../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createPluginRuntimeCapabilityLease } from "./capability-lease.js";
@@ -45,7 +49,7 @@ import { createPluginServiceScheduler } from "./service-scheduler.js";
 import { encodeStartupTraceSegment } from "./startup-trace-segment.js";
 import type { OpenClawPluginServiceContextV3 } from "./types.js";
 
-export type { PluginServicesHandle } from "./service-lifecycle.types.js";
+export type { PluginServiceStop, PluginServicesHandle } from "./service-lifecycle.types.js";
 
 const log = createSubsystemLogger("plugins");
 export const PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS = 5_000;
@@ -392,7 +396,8 @@ async function startPreparedPluginServices({
       reloadTail = reloading.catch(() => {});
       return reloading;
     },
-    stop: (options) => {
+    stop: (request) => {
+      const options = request && "strict" in request ? request : undefined;
       owner.closed ||= options?.pluginIds === undefined;
       for (const registration of owner.registrations) {
         if (!options?.pluginIds || options.pluginIds.has(registration.pluginId)) {
@@ -411,14 +416,27 @@ async function startPreparedPluginServices({
         strict && options?.deadlineAtMs !== undefined
           ? performance.now() + Math.max(0, options.deadlineAtMs - Date.now())
           : undefined;
-      return Promise.resolve().then(async () => {
-        const failures: unknown[] = [];
-        await stopServices(selected.toReversed(), strict, failures, deadline);
-        if (strict && failures.length > 0) {
-          throw new AggregateError(failures, "plugin service replacement cleanup failed");
+      const stopEntries = (entries: OwnedPluginService[]) =>
+        Promise.resolve().then(async () => {
+          const failures: unknown[] = [];
+          await stopServices(entries.toReversed(), strict, failures, deadline);
+          if (strict && failures.length > 0) {
+            throw new AggregateError(failures, "plugin service replacement cleanup failed");
+          }
+          return failures.length > 0 ? { errors: failures } : undefined;
+        });
+      if (request && "deferDiagnosticsExporters" in request && !oneShotStopTimeouts) {
+        const exporters = selected.filter((entry) => entry.diagnosticsExporter);
+        if (exporters.length) {
+          const producers = stopEntries(selected.filter((entry) => !entry.diagnosticsExporter));
+          request.deferDiagnosticsExporters(async () => {
+            await Promise.allSettled([producers]);
+            return stopEntries(exporters);
+          });
+          return producers;
         }
-        return failures.length > 0 ? { errors: failures } : undefined;
-      });
+      }
+      return stopEntries(selected);
     },
   };
   serviceOwners.set(handle, owner);
@@ -437,13 +455,20 @@ async function startPreparedPluginServices({
     const runInServiceContext =
       instance?.lifecycle.runInBackgroundContext ??
       (<T>(run: () => T) => readOnlyWorkerScope.exit(run));
-    const runServiceCleanup = <T>(run: () => T): T =>
-      pluginInvocationContext.exit(() => {
-        const cleanup = () => withPluginRetentionOwner({ serviceId: id }, run);
+    const runServiceCleanup = <T>(run: () => T): T => {
+      const shutdownCleanup = isInsideGatewayShutdownCleanupChain()
+        ? captureGatewayRootWorkAdmissionContinuationScope()
+        : null;
+      return pluginInvocationContext.exit(() => {
+        const cleanup = () =>
+          withPluginRetentionOwner({ serviceId: id }, () =>
+            shutdownCleanup ? shutdownCleanup.runSync(run) : run(),
+          );
         return instance
           ? instance.runCleanup(() => runInServiceContext(cleanup))
           : runPluginCleanup(service, cleanup);
       });
+    };
     const traceName = `sidecars.plugin-services.${encodeStartupTraceSegment(entry.pluginId)}.${encodeStartupTraceSegment(entry.id)}`;
     const lease = createPluginRuntimeCapabilityLease("plugin service");
     const gatewayEvents = createPluginServiceGatewayEvents({

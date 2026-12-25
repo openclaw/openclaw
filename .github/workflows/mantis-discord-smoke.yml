@@ -24,7 +24,7 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   OPENCLAW_BUILD_PRIVATE_QA: "1"
   OPENCLAW_ENABLE_PRIVATE_QA_CLI: "1"
 
@@ -75,7 +75,7 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref }}
           fetch-depth: 0
-          filter: blob:none
+          filter: tree:0
           sparse-checkout: "!/*"
           sparse-checkout-cone-mode: false
 

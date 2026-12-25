@@ -292,6 +292,7 @@ export function attachGatewayHarness(options: {
   deferSocketSend?: boolean;
   socket?: WebSocket;
   refreshHealthSnapshot?: GatewayRequestContext["refreshHealthSnapshot"];
+  requestContext?: Partial<GatewayRequestContext>;
   publishPresence?: () => void;
   requestOrigin?: string;
   requestHost?: string;
@@ -446,6 +447,7 @@ export function attachGatewayHarness(options: {
         refreshConnectedUserProfile,
         broadcast: vi.fn(),
         publishPresence: options.publishPresence ?? vi.fn(),
+        ...options.requestContext,
       }) as never,
     nodeLifecycleDispatch: new GatewayNodeLifecycleDispatchTracker(),
     refreshHealthSnapshot:
@@ -476,6 +478,8 @@ export function attachGatewayHarness(options: {
   };
   return {
     frames,
+    connectionWork,
+    close: closeSocket,
     whenAttached: attachment.promise,
     runWhenIdle: () => connectionWork.runWhenIdle(() => {}),
     advanceHandshakePhase,

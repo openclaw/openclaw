@@ -90,7 +90,7 @@ export async function resolveSessionStoreLookup(
 }
 
 export function resolveBoundAcpDispatchRuntimeOwner(params: {
-  ctx: FinalizedMsgContext;
+  ctx: Pick<FinalizedMsgContext, "AgentId" | "SessionKey">;
   cfg: OpenClawConfig;
   sessionKey?: string;
 }): string {

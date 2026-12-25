@@ -1,5 +1,5 @@
 import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
-import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -26,6 +26,8 @@ import {
 import { assertRequiredCompletionCustody } from "./subagent-completion-batch-authority.js";
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
 import {
+  cancelLateExecCompletion,
+  pendingLateExecRunId,
   clearDeliveryState,
   hasConsumedRequesterInput,
   normalizeSubagentRunState,
@@ -39,6 +41,7 @@ import {
   SubagentRegistryMutationRejectedError,
 } from "./subagent-registry-persistence.js";
 import { getLatestSubagentRunByChildSessionKeyFromRuns } from "./subagent-registry-queries.js";
+import { getHeldSubagentReply } from "./subagent-registry-run-pause.js";
 import { SubagentWaitManager } from "./subagent-registry-run-wait.js";
 import type {
   RequesterSettleWakeState,
@@ -175,20 +178,22 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
         !matchesSubagentChildSessionOwner(current, next.childSessionKey, next.childAgentId) ||
         current.runId === next.runId ||
         compareSubagentRunGeneration(current, next) >= 0 ||
-        !current.killReconciliation
+        (!current.killReconciliation && !pendingLateExecRunId(current))
       ) {
         continue;
       }
-      postimages.set(current.runId, {
-        ...current,
-        killReconciliation: {
+      const previous = { ...current };
+      if (current.killReconciliation) {
+        previous.killReconciliation = {
           ...current.killReconciliation,
           supersededAt: Math.min(
             current.killReconciliation.supersededAt ?? next.createdAt,
             next.createdAt,
           ),
-        },
-      });
+        };
+      }
+      cancelLateExecCompletion(previous, current);
+      postimages.set(current.runId, previous);
     }
     return postimages;
   }
@@ -423,7 +428,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       ? await captureOperatorToolGatewayContinuationContext(undefined, { retainRequester: true })
       : undefined;
     const newTaskSource = preserveCompletedRun
-      ? (captureQueuedOperatorRecoverySource(authority?.operatorAuthority) ?? {
+      ? (captureOrdinaryOperatorRecoverySource(authority?.operatorAuthority) ?? {
           kind: "unavailable" as const,
           reason: "no-source" as const,
         })
@@ -446,6 +451,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
         }
       | undefined;
     let publishedNext: SubagentRunRecord | undefined;
+    let siblingRenamed = false;
     try {
       if (refreshCompletionAuthority) {
         assertRequiredCompletionCustody(selected, authority);
@@ -493,10 +499,15 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           const siblings = [
             ...this.options.getRunsForChildSession(source.childSessionKey, source.childAgentId),
           ];
-          if (
-            siblings.some((row) => !runIds.has(row.runId)) ||
-            (source.requesterSettleWake?.batchRunIds ?? []).some((id) => !runIds.has(id))
-          ) {
+          const batchChanged = (source.requesterSettleWake?.batchRunIds ?? []).some(
+            (id) => !runIds.has(id),
+          );
+          const childChanged = siblings.some((row) => !runIds.has(row.runId));
+          if (batchChanged && !childChanged && replaceParams.preserveRequesterSettleWake) {
+            siblingRenamed = true;
+            return { value: undefined };
+          }
+          if (batchChanged || childChanged) {
             throw new SubagentRegistryMutationRejectedError("Replacement subagent cohort changed");
           }
           const now = Date.now();
@@ -551,6 +562,8 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           const next: SubagentRunRecord = normalizeSubagentRunState({
             ...source,
             runId: nextRunId,
+            watchdogStopped: undefined,
+            lateExecCompletion: undefined,
             taskRunId: preserveCompletedRun ? nextRunId : (source.taskRunId ?? source.runId),
             requesterOperatorSource: preserveCompletedRun
               ? newTaskSource
@@ -593,6 +606,12 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             completion: {
               required: source.expectsCompletionMessage === true,
               reviewedFinal: replaceParams.reviewedFinal || undefined,
+              ...(!preserveFrozenResultFallback && getHeldSubagentReply(source)
+                ? {
+                    resultText: source.completion?.resultText,
+                    capturedAt: source.completion?.capturedAt,
+                  }
+                : {}),
               fallbackResultText: preserveFrozenResultFallback
                 ? source.completion?.resultText
                 : undefined,
@@ -634,7 +653,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           postimages.set(nextRunId, next);
           if (preserveCompletedRun) {
             postimages.set(previousRunId, {
-              ...source,
+              ...(postimages.get(previousRunId) ?? source),
               execution: { ...source.execution, suppressSessionEffects: true },
             });
           } else if (previousRunId !== nextRunId) {
@@ -726,6 +745,9 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       if (!custodyTransferred) {
         authority?.release();
       }
+    }
+    if (siblingRenamed) {
+      return this.replaceSubagentRunAfterSteer(replaceParams);
     }
     if (!replacement) {
       return false;

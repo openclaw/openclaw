@@ -1,9 +1,12 @@
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import {
   controlUiSessionUrl,
   installMockGateway,
   type MockGatewayWindow,
 } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI boot composer" });
@@ -25,6 +28,21 @@ function bootGateway(page: Parameters<typeof installMockGateway>[0], heldMethods
     heldMethods,
     awaitInitialRoster: false,
   });
+}
+
+const storedDrafts = (page: Page) =>
+  page.evaluate(() =>
+    JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]),
+  );
+
+async function leaveAndReturn(page: Page) {
+  await page.goto(`${suite.server.baseUrl}favicon.svg`);
+  await page.goBack({ waitUntil: "domcontentloaded" });
+}
+
+async function connect(gateway: Awaited<ReturnType<typeof installMockGateway>>) {
+  await gateway.waitForRequest("connect");
+  await gateway.resolveDeferred("connect");
 }
 
 suite.define(() => {
@@ -262,6 +280,139 @@ suite.define(() => {
       });
     },
   );
+
+  it("keeps one copy of an untouched restored draft and both texts once it is edited", async () => {
+    await suite.withPage(
+      { ...phoneOptions, viewport: { width: 390, height: 844 } },
+      async ({ page }) => {
+        const gateway = await bootGateway(page, ["connect"]);
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey), {
+          waitUntil: "domcontentloaded",
+        });
+        await connect(gateway);
+        const boot = page.locator("#openclaw-boot-composer");
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        await composer.tap();
+        await boot.waitFor({ state: "detached" });
+        await page.keyboard.type("Buy oat milk");
+        await expect.poll(() => storedDrafts(page)).toContain("Buy oat milk");
+
+        for (let reopening = 0; reopening < 2; reopening += 1) {
+          await leaveAndReturn(page);
+          expect(await boot.inputValue()).toBe("Buy oat milk");
+          await connect(gateway);
+          await boot.waitFor({ state: "detached" });
+          await expect.poll(() => composer.inputValue()).toBe("Buy oat milk");
+        }
+
+        await leaveAndReturn(page);
+        expect(await boot.inputValue()).toBe("Buy oat milk");
+        await boot.tap();
+        await page.keyboard.press("End");
+        await page.keyboard.type(" and eggs");
+        await connect(gateway);
+        await boot.waitFor({ state: "detached" });
+        await expect.poll(() => composer.inputValue()).toBe("Buy oat milk\nBuy oat milk and eggs");
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      },
+    );
+  });
+
+  it("keeps both texts when an older history entry restores a different draft", async () => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      await bootGateway(page, []);
+      const chatUrl = controlUiSessionUrl(suite.server.baseUrl, sessionKey);
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      await page.goto(chatUrl);
+      await composer.fill("Buy oat milk and eggs");
+      await expect.poll(() => storedDrafts(page)).toContain("Buy oat milk and eggs");
+      await page.goto(`${suite.server.baseUrl}favicon.svg`);
+      await page.goto(chatUrl);
+      await expect.poll(() => composer.inputValue()).toBe("Buy oat milk and eggs");
+      await composer.fill("Buy oat milk");
+      await expect.poll(() => storedDrafts(page)).not.toContain("Buy oat milk and eggs");
+
+      await page.goBack();
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await expect.poll(() => composer.inputValue()).toBe("Buy oat milk\nBuy oat milk and eggs");
+    });
+  });
+
+  it("keeps each split pane's draft in its own chat when the browser restores the page", async () => {
+    await suite.withPage({ viewport: { width: 1600, height: 900 } }, async ({ page }) => {
+      const rows = ["alpha", "beta"].map((name, index) =>
+        createControlUiSessionRow(`agent:main:${name}`, name, index + 1),
+      );
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: splitColumns(rows, 1),
+      });
+      const gateway = await installMockGateway(page, {
+        sessionKey: rows[1]!.key,
+        sessions: rows,
+        heldMethods: ["connect"],
+        awaitInitialRoster: false,
+      });
+      await page.goto(`${suite.server.baseUrl}chat/main/beta`, { waitUntil: "domcontentloaded" });
+      await connect(gateway);
+      const composers = page.locator(
+        'openclaw-chat-pane[aria-hidden="false"] .agent-chat__composer-combobox textarea',
+      );
+      await expect.poll(() => composers.count()).toBe(2);
+      await composers.nth(0).fill("For alpha");
+      await composers.nth(1).fill("For beta");
+      await expect
+        .poll(() => storedDrafts(page))
+        .toMatch(/For alpha.*For beta|For beta.*For alpha/u);
+
+      await leaveAndReturn(page);
+      expect(await page.locator("#openclaw-boot-composer").inputValue()).toBe("For beta");
+      await connect(gateway);
+      await expect.poll(() => composers.count()).toBe(2);
+      await page.locator("#openclaw-boot-composer").waitFor({ state: "detached" });
+      await expect
+        .poll(() =>
+          composers.evaluateAll((nodes) =>
+            nodes.map((node) => (node as HTMLTextAreaElement).value),
+          ),
+        )
+        .toEqual(["For alpha", "For beta"]);
+    });
+  });
+
+  it("leaves another chat's draft behind when the browser restores the chat opened after it", async () => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const rows = ["alpha", "beta"].map((name, index) =>
+        createControlUiSessionRow(`agent:main:${name}`, name, index + 1),
+      );
+      const gateway = await installMockGateway(page, {
+        sessionKey: rows[0]!.key,
+        sessions: rows,
+        heldMethods: ["connect"],
+        awaitInitialRoster: false,
+      });
+      await page.goto(`${suite.server.baseUrl}chat/main/alpha`, { waitUntil: "domcontentloaded" });
+      await connect(gateway);
+      const composer = page.locator(
+        'openclaw-chat-pane[aria-hidden="false"] .agent-chat__composer-combobox textarea',
+      );
+      await composer.fill("For alpha");
+      await expect.poll(() => storedDrafts(page)).toContain("For alpha");
+      await page.locator('a[href$="/chat/main/beta"]').first().click();
+      await page.waitForURL("**/chat/main/beta");
+      await expect.poll(() => composer.inputValue()).toBe("");
+      await composer.fill("For beta");
+      await expect.poll(() => storedDrafts(page)).toContain("For beta");
+
+      await leaveAndReturn(page);
+      expect(await page.locator("#openclaw-boot-composer").inputValue()).toBe("For beta");
+      await connect(gateway);
+      await composer.waitFor({ state: "visible" });
+      await page.locator("#openclaw-boot-composer").waitFor({ state: "detached" });
+      await expect.poll(() => composer.inputValue()).toBe("For beta");
+      await page.locator('a[href$="/chat/main/alpha"]').first().click();
+      await expect.poll(() => composer.inputValue()).toBe("For alpha");
+    });
+  });
 
   it("drops an empty early composer when the route cannot open", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {

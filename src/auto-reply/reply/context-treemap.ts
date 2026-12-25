@@ -1,5 +1,4 @@
-import crypto from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { estimateTokensFromChars } from "@openclaw/normalization-core/cjk-chars";
@@ -419,10 +418,10 @@ export async function renderContextTreemapPng(params: {
     rgb(51, 65, 85),
     1,
   );
-  const outPath = path.join(
-    resolvePreferredOpenClawTmpDir(),
-    `openclaw-context-map-${crypto.randomUUID()}.png`,
+  const outDir = await mkdtemp(
+    path.join(resolvePreferredOpenClawTmpDir(), "openclaw-context-map-"),
   );
+  const outPath = path.join(outDir, "context-map.png");
   await writeFile(outPath, encodePngRgba(canvas.data, WIDTH, HEIGHT));
   const caption = [
     "Context treemap",

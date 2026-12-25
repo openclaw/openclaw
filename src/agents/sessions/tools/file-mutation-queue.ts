@@ -5,6 +5,7 @@ import { resolveIdentityPathViaExistingAncestor } from "../../../infra/path-exis
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { enqueueKeyedTask } from "../../../plugin-sdk/keyed-async-queue.js";
 import { resolveGlobalMap, resolveGlobalSingleton } from "../../../shared/global-singleton.js";
+import { assertNotOpenClawIdKey } from "../../openclaw-id-key-path.js";
 import { ToolInputError } from "../../tool-input-error.js";
 
 type FileMutationTail = Promise<void> & { runningSince: () => number | undefined };
@@ -25,8 +26,13 @@ export async function resolveFileMutationQueueKey(
   resolveQueueKey?: (absolutePath: string, signal?: AbortSignal) => string | Promise<string>,
   signal?: AbortSignal,
 ): Promise<string> {
-  return await (resolveQueueKey?.(filePath, signal) ??
-    resolveIdentityPathViaExistingAncestor(filePath));
+  assertNotOpenClawIdKey(filePath);
+  if (resolveQueueKey) {
+    return await resolveQueueKey(filePath, signal);
+  }
+  const identity = await resolveIdentityPathViaExistingAncestor(filePath);
+  assertNotOpenClawIdKey(identity);
+  return identity;
 }
 
 export async function withFileMutationQueueKeyResolution<T>(

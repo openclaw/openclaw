@@ -10,7 +10,7 @@
         },
         {
           "group": "الخطوات الأولى",
-          "pages": ["ar/start/getting-started", "ar/start/wizard"]
+          "pages": ["ar/start/getting-started", "ar/start/onboarding"]
         }
       ]
     }

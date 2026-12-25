@@ -295,7 +295,7 @@ async function readWindowsTaskCommand(
     const taskName = resolveTaskName(env);
     const registered =
       target.kind === "scheduled-task" && options?.requireLoaded
-        ? probeScheduledTaskState(taskName, remainingTimeout())
+        ? probeScheduledTaskState(taskName, remainingTimeout(), deadline)
         : undefined;
     if (registered?.status === "unknown") {
       throw new ScheduledTaskInspectionError(registered);
@@ -536,6 +536,15 @@ async function readWindowsTaskCommand(
     if (!requireEffective) {
       return null;
     }
+    if (
+      options?.allowMissingDefinition &&
+      target.kind === "scheduled-task" &&
+      hasErrnoCode(error, "ENOENT") &&
+      (await hasOrphanedGatewayStartupEntry(env, deadline))
+    ) {
+      assertInspectionDeadline();
+      return null;
+    }
     const remaining = deadline === undefined ? undefined : deadline - performance.now();
     if (
       target.kind === "scheduled-task" &&
@@ -637,29 +646,81 @@ export async function findExistingGatewayStartupEntry(
   if (await fs.lstat(companion).catch(ignoreMissingPath)) {
     return companion;
   }
-  const entry = await readRegularFile({ filePath: file }).catch(() => null);
-  if (!entry) {
-    return undefined;
-  }
-  const contents = entry.buffer;
+  return (await matchesGatewayStartupEntry(env, file, scriptPath).catch(() => false))
+    ? file
+    : undefined;
+}
+
+async function matchesGatewayStartupEntry(
+  env: GatewayServiceEnv,
+  file: string,
+  scriptPath: string,
+): Promise<boolean> {
+  const { buffer: contents } = await readRegularFile({ filePath: file });
   const text = decodeWindowsLauncherScript({ buffer: contents });
-  const comment = text.split("\r\n", 2)[1] ?? "";
+  const hidden = file.endsWith(".vbs");
+  const comment = text.split("\r\n", 2)[hidden ? 0 : 1] ?? "";
   const unversioned = comment.replace(
     /( \(|, )v\d+\.\d+\.\d+(?:-[\w.-]+)?\)$/u,
     (_suffix, prefix: string) => (prefix === ", " ? ")" : ""),
   );
-  if (unversioned !== `rem ${resolveGatewayServiceDescription({ env })}`) {
-    return undefined;
+  const prefix = hidden ? "' " : "rem ";
+  if (unversioned !== `${prefix}${resolveGatewayServiceDescription({ env })}`) {
+    return false;
+  }
+  const description = comment.slice(prefix.length);
+  if (hidden) {
+    return [true, false].some((taskSupervisor) =>
+      contents.equals(
+        encodeWindowsLauncherScript({
+          format: "vbs",
+          content: buildHiddenLauncherScript({ description, scriptPath, taskSupervisor }),
+        }),
+      ),
+    );
   }
   const historical = `@echo off\r\n${comment}\r\nstart "" /min cmd.exe /d /c ${quoteCmdScriptArg(scriptPath)}\r\n`;
   if (contents.equals(Buffer.from(historical))) {
-    return file;
+    return true;
   }
-  const current = buildStartupLauncherScript({ description: comment.slice(4), scriptPath });
-  return text === current &&
+  const current = buildStartupLauncherScript({ description, scriptPath });
+  return (
+    text === current &&
     contents.equals(encodeWindowsLauncherScript({ format: "cmd", content: current }))
-    ? file
-    : undefined;
+  );
+}
+
+export async function managedGatewayStartupEntries(env: GatewayServiceEnv, scriptPath: string) {
+  const entries: string[] = [];
+  for (const file of resolveStartupEntryPaths(env)) {
+    if (!(await fs.lstat(file).catch(ignoreMissingPath))) {
+      continue;
+    }
+    if (!(await matchesGatewayStartupEntry(env, file, scriptPath))) {
+      return undefined;
+    }
+    entries.push(file);
+  }
+  return entries;
+}
+
+export async function hasOrphanedGatewayStartupEntry(
+  env: GatewayServiceEnv,
+  deadline?: number,
+): Promise<boolean> {
+  const scriptPath = resolveTaskScriptPath(env);
+  if (await fs.lstat(scriptPath).catch(ignoreMissingPath)) {
+    return false;
+  }
+  const entries = await managedGatewayStartupEntries(env, scriptPath);
+  return (
+    Boolean(entries?.length) &&
+    probeScheduledTaskState(
+      resolveTaskName(env),
+      deadline === undefined ? undefined : deadline - performance.now(),
+      deadline,
+    ).status === "missing"
+  );
 }
 
 function quoteVbsString(value: string): string {

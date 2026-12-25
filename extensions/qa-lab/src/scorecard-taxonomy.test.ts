@@ -189,8 +189,8 @@ describe("regional channel declarations", () => {
     const regional = taxonomy.surfaces.find((surface) => surface.id === "regional-channels")!;
     expect(regional.categories.map((category) => [category.id, category.features.length])).toEqual([
       ["channel-setup-and-operations", 6],
-      ["access-and-identity", 10],
-      ["conversation-routing-and-delivery", 10],
+      ["access-and-identity", 11],
+      ["conversation-routing-and-delivery", 11],
       ["media-and-rich-content", 6],
     ]);
     expect(regional.categories[0]!.features.flatMap((feature) => feature.coverageIds)).toEqual([
@@ -204,7 +204,9 @@ describe("regional channel declarations", () => {
     const claims = regional.categories.flatMap((category) =>
       category.features.flatMap((feature) => feature.coverageIds),
     );
-    expect(new Set(claims).size).toBe(32);
+    expect(new Set(claims).size).toBe(34);
+    expect(claims).toContain("regional-channels.zaloclawbot-owner-binding");
+    expect(claims).toContain("regional-channels.zaloclawbot-owner-delivery");
     for (const id of [
       "regional-channels.access-and-identity",
       "regional-channels.conversation-routing-and-delivery",

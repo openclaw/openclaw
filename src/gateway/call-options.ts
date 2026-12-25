@@ -26,6 +26,10 @@ export type CallGatewayBaseOptions = Pick<GatewayClientOptions, "caps" | "onEven
     assertConnectionCurrent?: () => void;
     prepareDispatchCurrent?: () => Promise<void>;
     assertDispatchCurrent?: () => void;
+    /** Internal target constraint; supported only by in-process Gateway dispatch. */
+    expectedSessionMutationTarget?: import("./session-sharing-authorization.js").ExpectedSessionMutationTarget;
+    /** Synchronous bookkeeping after the final guard, when dispatch may begin. */
+    onDispatch?: () => void;
     onAccepted?: GatewayClientRequestOptions["onAccepted"];
     onSignalAbort?: (request: GatewayRequestFunction) => Promise<void> | void;
     onResponse?: (

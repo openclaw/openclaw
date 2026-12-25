@@ -40,8 +40,8 @@ export function createLazyCodexAppServerBindingStore(
     prepareNativeSubagentGuard: (identity, owner) =>
       prepareCodexNativeSubagentBindingGuard(state, identity, owner),
     readMany: (identities) => readCurrentCodexAppServerBindings(state.asyncReads, identities),
-    readNativeSubagentAssignments: (identity, owner) =>
-      readCurrentNativePendingAssignments(state.asyncReads, identity, owner),
+    readNativeSubagentAssignments: (...args) =>
+      readCurrentNativePendingAssignments(state.asyncReads, ...args),
     readNativeSubagentSubmissions: (identity, owner) =>
       readCurrentCodexNativeSubagentSubmissions(state.asyncReads, identity, owner),
     hasOtherThreadOwner: async (threadId, currentIdentity) =>

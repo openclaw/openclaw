@@ -12,8 +12,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { readDatabase } from "./observations.mjs";
 
-const refusal =
-  "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.";
 const scopes = [
   "operator.read",
   "operator.sessions.read",
@@ -572,11 +570,9 @@ async function prove(p, packageRoot) {
     assert.equal(loaded.id, fixture.jobId);
     const { requests: beforeRequests, effects: beforeEffects } = readJson(p.service);
     assert.equal(beforeEffects, fixture.effects);
-    const denied = await force(client, fixture.jobId);
-    assert.equal(denied.state.lastRunStatus, "error");
-    assert.equal(denied.state.lastError, refusal);
-    assert.equal(readJson(p.service).effects, beforeEffects);
-    assert.equal(readJson(p.service).requests, beforeRequests);
+    const upgraded = await force(client, fixture.jobId);
+    assert.equal(upgraded.state.lastRunStatus, "ok", upgraded.state.lastError);
+    assert(readJson(p.service).effects > beforeEffects, "Upgraded occurrence did not run");
     const { chromium } = createRequire("/app/package.json")("playwright-core");
     browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
@@ -619,11 +615,8 @@ async function prove(p, packageRoot) {
     await page.goto(`http://127.0.0.1:18792/automations?job=${encodeURIComponent(fixture.jobId)}`);
     const toggle = page.locator('[data-test-id="cron-toggle-enabled"] input');
     await toggle.waitFor();
-    const details = page.locator('[data-test-id="cron-failure-details-toggle"]');
-    await details.click();
-    assert.equal(await page.locator(".cron-error-details__text").textContent(), refusal);
     await page.screenshot({
-      path: path.join(p.artifacts, "cron-requester-denied.png"),
+      path: path.join(p.artifacts, "cron-requester-upgraded.png"),
       fullPage: true,
     });
     async function setEnabled(enabled) {
@@ -708,7 +701,7 @@ async function prove(p, packageRoot) {
       grantedScopes: client.granted,
       uiGrants: ui.grants,
       authenticatedUiEnable: true,
-      denied: denied.state,
+      upgraded: upgraded.state,
       allowed: allowed.state,
       nextOccurrence: again.state,
       effectsBefore: beforeEffects,

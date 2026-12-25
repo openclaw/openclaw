@@ -19,6 +19,8 @@ import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../../agents/media-generation-activity.js";
+import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { isPreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-policy.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
@@ -26,6 +28,7 @@ import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-l
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
 import { hasCliSessionReuseMetadata } from "../../config/sessions/cli-session-binding.js";
 import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import {
   createUserTurnTranscriptRecorder,
@@ -39,6 +42,7 @@ import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
+import { pickLastCronTextErrorPayload } from "./helpers.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -71,7 +75,12 @@ const cronEmbeddedRuntimeLoader = createLazyImportLoader<CronEmbeddedRuntime>(
 export function createCronPromptExecutor(
   params: Omit<
     CronRunExecutionParams,
-    "commandBody" | "isAborted" | "agentVerboseDefault" | "runStartedAt" | "onPromptCompleted"
+    | "commandBody"
+    | "workspaceNotice"
+    | "isAborted"
+    | "agentVerboseDefault"
+    | "runStartedAt"
+    | "onPromptCompleted"
   > & {
     resolvedVerboseLevel: VerboseLevel;
     onPromptCompleted: (run: CronCompletedPromptRun) => void;
@@ -128,6 +137,7 @@ export function createCronPromptExecutor(
     | {
         promptText: string;
         recorder: UserTurnTranscriptRecorder;
+        canReadmitRuntime: boolean;
       }
     | undefined;
   let attemptMediaTaskIds: ReadonlySet<string> = new Set();
@@ -144,32 +154,41 @@ export function createCronPromptExecutor(
     })
       ? params.liveSelection
       : undefined;
-  return async (promptText: string, runStartedAt: number): Promise<CronCompletedPromptRun> => {
+  return async (
+    promptText: string,
+    runStartedAt: number,
+    workspaceNotice?: string,
+  ): Promise<CronCompletedPromptRun> => {
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
     let canReusePreparedSession = preparedSessionAvailable;
     preparedSessionAvailable = false;
     params.lifecycle.beginAttempt();
-    const sessionTarget = {
+    const currentSessionTarget = () => ({
       agentId: params.agentId,
       sessionId: params.cronSession.sessionEntry.sessionId,
       sessionKey: params.runSessionKey,
       storePath: params.cronSession.storePath,
-    };
-    const userTurnTranscriptRecorder =
+    });
+    const userTurn =
       pendingUserTurn?.promptText === promptText
-        ? pendingUserTurn.recorder
-        : createUserTurnTranscriptRecorder({
-            input: { text: promptText, provenance: params.inputProvenance },
-            target: {
-              ...sessionTarget,
-              sessionEntry: params.cronSession.sessionEntry,
-              cwd: params.workspaceDir,
-              config: params.cfgWithAgentDefaults,
-            },
-            beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
-            errorContext: "cron user turn transcript",
-          });
-    pendingUserTurn = { promptText, recorder: userTurnTranscriptRecorder };
+        ? pendingUserTurn
+        : {
+            promptText,
+            canReadmitRuntime: true,
+            recorder: createUserTurnTranscriptRecorder({
+              input: { text: promptText, provenance: params.inputProvenance },
+              target: () => ({
+                ...currentSessionTarget(),
+                sessionEntry: params.cronSession.sessionEntry,
+                cwd: params.workspaceDir,
+                config: params.cfgWithAgentDefaults,
+              }),
+              beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
+              errorContext: "cron user turn transcript",
+            }),
+          };
+    pendingUserTurn = userTurn;
+    const userTurnTranscriptRecorder = userTurn.recorder;
     const scheduledExecution = await params.occurrence.mint({
       cfg: params.cfgWithAgentDefaults,
       agentId: params.agentId,
@@ -183,6 +202,11 @@ export function createCronPromptExecutor(
       storeAdmission: params.preRunSessionPersisted ? params.cronSession : undefined,
       scheduledExecution,
       operatorAuthority: params.operatorAuthority,
+      // A read-only ceiling inherited from the scheduling conversation applies to this run.
+      executionGrant:
+        params.cronSession.sessionEntry.permissionMode === "read-only"
+          ? { permissionMode: "read-only" }
+          : undefined,
       admissionSource: params.admissionSource,
       ...(params.occurrence.childParent?.binding
         ? { assertSourceCurrent: params.occurrence.childParent.assertCurrent }
@@ -227,7 +251,7 @@ export function createCronPromptExecutor(
         params.cronSession.sessionEntry,
         params.agentId,
       ) ?? params.liveSelection;
-    const fallbackResult = await runEmbeddedAgentEntry({
+    const entryParams: Parameters<typeof runEmbeddedAgentEntry>[0] = {
       preparedRunAdmission: cronAdmission.preparedRunAdmission,
       modelResolve,
       selection: {
@@ -338,7 +362,7 @@ export function createCronPromptExecutor(
             cwd: params.cwd,
             sessionId: params.cronSession.sessionEntry.sessionId,
             sessionKey: params.runSessionKey,
-            sessionTarget,
+            sessionTarget: currentSessionTarget(),
             agentId: params.agentId,
             trigger,
             jobId: params.job.id,
@@ -347,6 +371,9 @@ export function createCronPromptExecutor(
             messageActionTurnCapability: cronAdmission.messageActionTurnCapability,
             config: params.cfgWithAgentDefaults,
             prompt: promptText,
+            runtimeContextFragments: workspaceNotice
+              ? [{ kind: "runtime-instruction" as const, text: workspaceNotice }]
+              : undefined,
             inputProvenance: params.inputProvenance,
             finalizePromptForResolvedTools,
             model: modelOverride,
@@ -368,19 +395,23 @@ export function createCronPromptExecutor(
             requireExplicitMessageTarget: sourceDelivery.messageTool.requireExplicitTarget,
             messageToolFinalByDefault: sourceDelivery.messageTool.finalByDefault,
             scheduledToolPolicy,
-            onExecutionStarted: (info?: { lifecycleGeneration?: string }) =>
-              params.onExecutionStarted?.({
+            onExecutionStarted: (info?: { lifecycleGeneration?: string }) => {
+              userTurn.canReadmitRuntime = false;
+              return params.onExecutionStarted?.({
                 ...info,
                 ...(runOptions.isFallbackRetry ? { isFallback: true } : {}),
                 provider: providerOverride,
                 model: modelOverride,
-              }),
-            onExecutionPhase: (info) =>
-              params.onExecutionPhase?.({
+              });
+            },
+            onExecutionPhase: (info) => {
+              runOptions.observeMeteredPhase?.(info.phase);
+              return params.onExecutionPhase?.({
                 ...info,
                 provider: providerOverride,
                 model: modelOverride,
-              }),
+              });
+            },
             bootstrapContextMode,
             bootstrapContextRunKind: "cron",
             bootstrapPromptWarningSignaturesSeen,
@@ -391,6 +422,7 @@ export function createCronPromptExecutor(
             fastModeAutoProgressState,
             isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
             modelRoutingProvenance: runOptions.modelRoutingProvenance,
+            modelWorkState: runOptions.modelWorkState,
             contextEngineLogicalTurnLease: runOptions.contextEngineLogicalTurnLease,
             onContextEngineTurnCandidate: runOptions.onContextEngineTurnCandidate,
             userTurnTranscriptRecorder,
@@ -532,6 +564,7 @@ export function createCronPromptExecutor(
           provider: providerOverride,
           agentHarnessRuntimeOverride: sessionRuntimeOverride,
           modelThinkingCapability: plan.modelThinkingCapability,
+          requestedThinkLevel: plan.requestedThinkLevel,
           requestedRouteResolution: "resolved",
           modelFallbacksOverride: runOptions.modelFallbacksOverride,
           resolvedModelSelection: runOptions.resolvedModelSelection,
@@ -560,6 +593,7 @@ export function createCronPromptExecutor(
           disableMessageTool: !sourceDelivery.messageTool.enabled,
           forceMessageTool: sourceDelivery.messageTool.force,
           allowTransientCooldownProbe: runOptions.allowTransientCooldownProbe,
+          releaseUnstartedProbe: runOptions.releaseUnstartedProbe,
           assistantErrorTranscript: runOptions.assistantErrorTranscript,
           abortSignal: params.abortSignal,
           onLaneWait: params.onLaneWait,
@@ -572,23 +606,40 @@ export function createCronPromptExecutor(
         );
         return result;
       },
-    })
+    };
+    const runEntry = () => runEmbeddedAgentEntry(entryParams);
+    const fallbackResult = await runEntry()
+      .catch((error: unknown) => {
+        if (
+          !isPreparedModelRuntimePublicationSupersededError(error) ||
+          !userTurn.canReadmitRuntime ||
+          params.abortSignal?.aborted ||
+          currentAttemptCommittedMedia()
+        ) {
+          throw error;
+        }
+        userTurn.canReadmitRuntime = false;
+        return runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+          runOutsidePluginRuntimeGenerationScope(runEntry),
+        );
+      })
       .catch((error: unknown) => {
         params.lifecycle.capture("error", error);
         throw error;
       })
-      .finally(() => {
-        cronRunExecSource.dispose();
-      });
+      .finally(() => cronRunExecSource.dispose());
+    const executionFailed = Boolean(
+      fallbackResult.result.meta.error || fallbackResult.outcome === "exhausted",
+    );
+    const selectedError = executionFailed
+      ? pickLastCronTextErrorPayload(fallbackResult.result.payloads ?? [])?.text?.trim()
+      : undefined;
     const terminal = resolveDeferredLifecycleTerminal(
       fallbackResult.result,
       params.lifecycle.getDeferredError(),
+      selectedError,
     );
-    const executionError =
-      terminal.error ??
-      (fallbackResult.result.meta.error || fallbackResult.outcome === "exhausted"
-        ? "Agent run failed"
-        : undefined);
+    const executionError = terminal.error ?? (executionFailed ? "Agent run failed" : undefined);
     if (executionError) {
       params.lifecycle.capture("error", executionError, terminal.metadata);
     } else {

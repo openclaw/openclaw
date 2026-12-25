@@ -14,16 +14,15 @@ import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
-import { createPluginEnabledGatewayTestEnv } from "./test-helpers.env.js";
+import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 it("starts goals in new, completed-turn, and interrupted sessions without losing history", async ({
   signal,
 }) => {
-  const state = await createOpenClawTestState({
-    label: "chat-send-goal-first-turn",
-    env: createPluginEnabledGatewayTestEnv(),
-  });
+  const state = await createOpenClawTestState(
+    kernelGatewayTestStateOptions("chat-send-goal-first-turn"),
+  );
   const providerStarted = createDeferred();
   const requests: string[] = [];
   const endpoint = createServer((request, response) => {
@@ -66,6 +65,11 @@ it("starts goals in new, completed-turn, and interrupted sessions without losing
           workspace: state.workspaceDir,
           skipBootstrap: true,
           model: { primary: model.modelRef, fallbacks: [] },
+          models: {
+            [model.modelRef]: {
+              params: { transport: "sse", openaiWsWarmup: false },
+            },
+          },
         },
       },
       models: {
@@ -74,6 +78,7 @@ it("starts goals in new, completed-turn, and interrupted sessions without losing
         providers: { [model.providerId]: { ...model.config, agentRuntime: { id: "openclaw" } } },
       },
       hooks: { enabled: false },
+      plugins: { enabled: false },
     } satisfies OpenClawConfig;
     await state.writeConfig(cfg);
     const { client, server } = await startGatewayWithClient({
@@ -100,7 +105,7 @@ it("starts goals in new, completed-turn, and interrupted sessions without losing
         intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
       });
       expect(accepted.status).toBe("started");
-      await client.request(
+      const completion = await client.request<{ status: string }>(
         "agent.wait",
         { runId: accepted.runId, timeoutMs: 20_000 },
         { timeoutMs: 25_000 },
@@ -113,7 +118,7 @@ it("starts goals in new, completed-turn, and interrupted sessions without losing
       if (typeof goal?.id === "string") {
         goals.push({ sessionKey, goalId: goal.id });
       }
-      return { status: session.status, goal: goal?.status, note: goal?.lastStatusNote };
+      return { turnStatus: completion.status, goal: goal?.status, note: goal?.lastStatusNote };
     };
     try {
       await server.startupSettled;
@@ -135,7 +140,7 @@ it("starts goals in new, completed-turn, and interrupted sessions without losing
       const stopped = await settleChat(interruptedKey);
       expect(stopped.entry?.abortedLastRun).toBe(true);
       await expect(startGoal(interruptedKey)).resolves.toMatchObject({
-        status: "done",
+        turnStatus: "ok",
         goal: "active",
       });
       expect((await loadSessionEntryAsync(interruptedKey)).entry?.sessionId).toBe(
@@ -148,7 +153,7 @@ it("starts goals in new, completed-turn, and interrupted sessions without losing
       await sendChatAndWait(client, afterTurn, "Say ok.");
       await settleChat(afterTurn);
       const expected = await startGoal(afterTurn);
-      expect(expected).toMatchObject({ status: "done", goal: "active" });
+      expect(expected).toMatchObject({ turnStatus: "ok", goal: "active" });
 
       await expect(startGoal(`agent:main:goal-first-turn-${randomUUID()}`)).resolves.toEqual(
         expected,

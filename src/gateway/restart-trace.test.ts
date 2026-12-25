@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
 import { controllerTarget } from "../sessions/controller-core.test-support.js";
@@ -200,6 +201,23 @@ describe("gateway shutdown diagnostics", () => {
     );
   });
 
+  it("traces maintenance settlement when draining starts before the restart trace", async () => {
+    vi.stubEnv("OPENCLAW_GATEWAY_RESTART_TRACE", "1");
+    const coldStorage = wait(
+      "restart.close.periodic-maintenance.session-cold-storage",
+      undefined,
+      true,
+    );
+    clock = 10;
+    startGatewayRestartTrace("restart.signal.received");
+    clock = 50;
+    coldStorage.resolve();
+    await coldStorage.settled;
+    expect(logInfo).toHaveBeenCalledWith(
+      "restart trace: restart.close.periodic-maintenance.session-cold-storage 50.0ms total=40.0ms",
+    );
+  });
+
   it("reports captured effects at ten seconds while restart markers are pending", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const resolveGatewayContext = () => undefined;
@@ -210,20 +228,18 @@ describe("gateway shutdown diagnostics", () => {
       inspectAwaitedOperation: () => "reply-database-release",
       isSettling: () => true,
     });
-    const markers = createDeferredCore();
-    const writing = createDeferredCore();
+    const writingGate = createEnteredGate();
     const prepared = runWithProcessCleanupBudget({ deadline: 60_000, warn: vi.fn() }, () =>
       prepareGatewayRunShutdown({
         resolveGatewayContext,
         warnings: [],
         persistRunningSessionsForRestart: () => {
-          writing.resolve();
-          return markers.promise;
+          return writingGate.hold();
         },
       }),
     );
     try {
-      await writing.promise;
+      await writingGate.entered;
       await advance();
       expect(logInfo.mock.calls.some(([line]) => line.includes("pending details"))).toBe(false);
       await advance();
@@ -232,7 +248,7 @@ describe("gateway shutdown diagnostics", () => {
       );
     } finally {
       effect.release();
-      markers.resolve();
+      writingGate.release();
       await (
         await prepared
       ).released;

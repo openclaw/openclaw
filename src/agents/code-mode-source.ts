@@ -1,5 +1,6 @@
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { parseCodeModeScriptSyntax } from "./code-mode-script-syntax.js";
+import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { visibleWidth } from "../../packages/terminal-core/src/ansi.js";
+import { CODE_MODE_LINE_BREAK, parseCodeModeScriptSyntax } from "./code-mode-script-syntax.js";
 import { ToolInputError } from "./tool-input-error.js";
 
 const JAVASCRIPT_EXPORT =
@@ -189,6 +190,17 @@ export const CODE_MODE_MODULE_ACCESS_ERROR =
   "catalog.search(query) when the bounded quick index omits it. " +
   "Do not retry the same source with require() or an import.";
 
+const CODE_MODE_SYNTAX_ERROR_PREFIX = "SyntaxError at openclaw-code-mode:user.js:";
+
+export function describeStrayExecKeys(error: string, strayKeys: readonly string[]): string {
+  if (strayKeys.length === 0 || !error.startsWith(CODE_MODE_SYNTAX_ERROR_PREFIX)) {
+    return "";
+  }
+  const keys = strayKeys.slice(0, 3).map((key) => JSON.stringify(truncateUtf16Safe(key, 24)));
+  const more = strayKeys.length > 3 ? ` and ${strayKeys.length - 3} more` : "";
+  return `\nThis call also has argument keys outside the exec schema (${keys.join(", ")}${more}). If they hold the rest of the program, an unescaped quote ended the code string early; escape quotes inside code and resend the complete program.`;
+}
+
 export function prepareSource(code: string): string {
   const parsed = parseCodeModeScriptSyntax(code);
   if (isShellLikeCodeModeSource(code, parsed.ok)) {
@@ -196,8 +208,20 @@ export function prepareSource(code: string): string {
   }
   if (!parsed.ok) {
     const message = truncateUtf16Safe(parsed.message, 240);
+    const text = code.split(CODE_MODE_LINE_BREAK)[parsed.line - 1] ?? "";
+    const before = sliceUtf16Safe(text, Math.max(0, parsed.column - 30), parsed.column);
+    const after = sliceUtf16Safe(text, parsed.column, parsed.column + 30);
+    const lead = `${before.length < parsed.column ? "…" : ""}${before}`;
+    const excerpt = `${lead}${after}${parsed.column + after.length < text.length ? "…" : ""}`;
+    const caret = `${lead
+      .split("\t")
+      .map((segment) => " ".repeat(visibleWidth(segment)))
+      .join("\t")}^`;
+    const location = `${CODE_MODE_SYNTAX_ERROR_PREFIX}${parsed.line}:${parsed.column + 1}`;
     throw new ToolInputError(
-      `SyntaxError at openclaw-code-mode:user.js:${parsed.line}:${parsed.column + 1}: ${message}. No tools were dispatched; correct the JavaScript source and submit it again.`,
+      parsed.endsEarly
+        ? `${location}: the program ends unexpectedly after line ${parsed.line}, mid-statement:\n${excerpt}\n${caret}\nAn unescaped quote may have ended the code string early. No tools were dispatched; resend the complete program.`
+        : `${location}: ${message}.\n${excerpt}\n${caret}\nNo tools were dispatched; correct the JavaScript source and submit it again.`,
     );
   }
   if (

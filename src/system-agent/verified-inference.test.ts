@@ -280,18 +280,9 @@ function opaqueHarnessAuth(route: ConfiguredRoute, backendId = "codex") {
   };
 }
 
-async function opaqueHarnessBinding(
-  baseConfig: OpenClawConfig,
-  options: { configuredAuto?: boolean; backendId?: string } = {},
-) {
+async function opaqueHarnessBinding(baseConfig: OpenClawConfig) {
   const route = await requireRoute(baseConfig, "embedded");
-  const configuredRoute = options.configuredAuto
-    ? ({ ...route, agentHarnessRuntimeOverride: "auto" } satisfies ConfiguredRoute)
-    : route;
-  const binding = await createBinding(
-    configuredRoute,
-    opaqueHarnessAuth(configuredRoute, options.backendId),
-  );
+  const binding = await createBinding(route, opaqueHarnessAuth(route));
   return { binding };
 }
 

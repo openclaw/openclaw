@@ -1,30 +1,37 @@
+import { channel } from "node:diagnostics_channel";
 import {
   buildAcpDatabaseSessionKey,
   readPublishedAcpSessionRows,
 } from "../acp/runtime/session-meta-keys.js";
 import { rowToAcpSessionMeta } from "../acp/runtime/session-meta-readonly.js";
 import { reconcileSessionWorktreeAvailability } from "../agents/worktrees/session-lifecycle.js";
+import { hasSameSessionRowFactsOwner } from "../config/sessions/session-row-facts-owner.js";
 import { normalizeStoreSessionKey } from "../config/sessions/store-entry.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type { OpenClawStateReadResult } from "../state/openclaw-state-read.types.js";
 import type { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
+  hasPendingSessionRowMetadata,
   identity,
   type RetainedSessionRowDatabaseFacts,
   type Row,
 } from "./session-row-projection-record.js";
+
+const projectionWork = channel("openclaw.session.projection");
 
 export function prepareSessionRowSharedFacts({
   rows,
   facts,
   env,
   shared,
+  reusePreparedArchiveAcp,
 }: {
   rows: readonly Row[];
   facts: ReadonlyMap<string, RetainedSessionRowDatabaseFacts>;
   env: NodeJS.ProcessEnv;
   shared: ReturnType<typeof captureOpenClawStateReadWorkerContext>;
+  reusePreparedArchiveAcp?: boolean;
 }) {
   const databasePath = resolveOpenClawStateSqlitePath(env);
   const sharedRows = rows.flatMap((row) => {
@@ -42,8 +49,23 @@ export function prepareSessionRowSharedFacts({
           entry: prepared.entry,
         },
       ]);
+      const retained = row.retainedDatabaseFacts;
       if (published) {
         prepared.acpMeta = published[0] ? rowToAcpSessionMeta(published[0]) : null;
+      } else if (
+        retained?.acpMeta !== undefined &&
+        hasSameSessionRowFactsOwner(retained.entry, prepared.entry)
+      ) {
+        prepared.acpMeta = retained.acpMeta;
+      } else if (
+        reusePreparedArchiveAcp &&
+        !retained &&
+        row.storedEntry?.archivedAt !== undefined &&
+        row.preparedAcpMeta !== undefined &&
+        !hasPendingSessionRowMetadata(row) &&
+        hasSameSessionRowFactsOwner(row.storedEntry, prepared.entry)
+      ) {
+        prepared.acpMeta = row.preparedAcpMeta;
       }
     }
     if (!prepared.entry?.worktree) {
@@ -60,6 +82,9 @@ export function prepareSessionRowSharedFacts({
   });
   if (!sharedRows.length) {
     return undefined;
+  }
+  if (projectionWork.hasSubscribers) {
+    projectionWork.publish({ sharedRows: sharedRows.length });
   }
   return {
     assertCurrent: () => shared.admission.assertCurrent(),

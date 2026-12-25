@@ -3,11 +3,8 @@ import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
 import { prepareLocalSandboxWorkspace } from "../../agents/sandbox/local-workspace.js";
 import { initializeGitFixture } from "../../agents/worktrees/git-fixture.test-support.js";
@@ -166,7 +163,14 @@ export async function proveWorkspaceRecoveryAuthority(signal: AbortSignal) {
           await fs.writeFile(source, "retained recovery authority proof\n");
           await fs.truncate(source, 64 * 1024 * 1024 + 1);
           await fs.writeFile(editedSource, sourceEdit);
-          await expect(prepared.checkpoint()).rejects.toThrow("result is too large");
+          await prepared.checkpoint();
+          expect(await readLocalWorkspaceProjection(worktree.id)).toMatchObject({
+            pending_ref: null,
+            pending_target: null,
+          });
+          expect(await fs.readFile(path.join(worktree.path, "source.txt"), "utf8")).toBe(
+            sourceEdit,
+          );
         } finally {
           prepared[Symbol.dispose]();
         }
@@ -239,16 +243,14 @@ export async function proveWorkspaceRecoveryAuthority(signal: AbortSignal) {
             (error: unknown) => ({ error }),
           );
           try {
-            await withinTest(
-              awaitGateBeforeSettlement(
-                selectedGate.entered.promise,
-                finished.promise.then((outcome) => {
-                  if (outcome instanceof Error) {
-                    throw outcome;
-                  }
-                }),
-                "Recovery settled before source-open barrier",
-              ),
+            await waitForGate(
+              selectedGate.entered.promise,
+              finished.promise.then((outcome) => {
+                if (outcome instanceof Error) {
+                  throw outcome;
+                }
+              }),
+              "Recovery settled before source-open barrier",
               signal,
             );
             await unchanged();

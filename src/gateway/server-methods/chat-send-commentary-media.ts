@@ -14,6 +14,7 @@ import {
   runWithOwnedSessionTranscriptWrite,
   SessionTranscriptWriterClaimReboundError,
 } from "../../config/sessions/transcript-write-context.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
@@ -48,6 +49,7 @@ import {
 import type { GatewayRequestContext } from "./types.js";
 
 type AssistantCommentaryMediaCustodyParams = {
+  workerPermissions?: Pick<SessionEntry, "permissionMode">;
   requesterContext?: WebchatReplyMediaRequesterContext;
   session: Pick<
     PreparedChatSendSession,
@@ -184,6 +186,7 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
       previous
         .then(async () => {
           const mediaScope = await captureWebchatReplyMediaScope({
+            workerPermissions: params.workerPermissions,
             requesterContext: params.requesterContext,
             cfg: session.cfg,
             sessionKey: scope.sessionKey,

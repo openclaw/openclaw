@@ -5,6 +5,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { sleep } from "../utils/sleep.js";
 import { getHostExecMemoryBudget } from "./child-memory.js";
 import { EXEC_CGROUP_CONTROLLERS } from "./linux-exec-cgroup-controllers.js";
+import { readSmallKernelFile } from "./small-kernel-file.js";
 
 declare const WORKER_DEPLOY_BUILD: boolean;
 
@@ -89,7 +90,7 @@ function joinAgentExecCgroup(directory: string): void {
 let execCgroupCleanup = Promise.resolve();
 const sessionLeaf = /^session-[a-f0-9]{32}$/u;
 const sessionWatchers = new Map<string, fs.FSWatcher>();
-const watcherEvents = new Set<string>();
+let watcherEvents = new Map<string, fs.FSWatcher>();
 let watcherBatch: NodeJS.Immediate | undefined;
 let sweepAfter = "";
 let cleanupLifetime:
@@ -131,33 +132,58 @@ function watchSessionCgroup(directory: string): void {
     return;
   }
   const watcher = fs.watch(path.join(directory, "cgroup.events"), { persistent: false }, () => {
-    watcherEvents.add(directory);
+    if (sessionWatchers.get(directory) !== watcher) {
+      return;
+    }
+    watcherEvents.set(directory, watcher);
     watcherBatch ??= setImmediate(() => {
       watcherBatch = undefined;
-      const directories = [...watcherEvents];
-      watcherEvents.clear();
-      void enqueueCgroupCleanup(directories, "watcher");
+      const batch = watcherEvents;
+      watcherEvents = new Map();
+      if (batch.size > 0) {
+        void enqueueCgroupCleanup({ source: "watcher", watchers: batch });
+      }
     });
   });
   sessionWatchers.set(directory, watcher);
   watcher.on("error", (error) => {
-    unwatchSessionCgroup(directory);
+    if (sessionWatchers.get(directory) === watcher) {
+      unwatchSessionCgroup(directory);
+    }
     if (!hasErrnoCode(error, "ENOENT")) {
       process.emitWarning(`Agent exec cgroup watcher failed: ${String(error)}`);
     }
   });
 }
 
-function enqueueCgroupCleanup(
-  directories: string[],
-  source: "completion" | "watcher" | "sweep",
-): Promise<void> {
+type CgroupCleanupBatch =
+  | { source: "completion" | "sweep"; directories: string[] }
+  | { source: "watcher"; watchers: ReadonlyMap<string, fs.FSWatcher> };
+
+function enqueueCgroupCleanup(batch: CgroupCleanupBatch): Promise<void> {
   execCgroupCleanup = execCgroupCleanup.then(async () => {
+    const { source } = batch;
+    const directories = source === "watcher" ? batch.watchers.keys() : batch.directories;
+    const isCurrent = (directory: string) =>
+      source !== "watcher" || batch.watchers.get(directory) === sessionWatchers.get(directory);
+    let attempted = false;
     const counts = { reclaimed: 0, removed: 0, skippedPopulated: 0, errors: 0 };
+    const buffer = Buffer.allocUnsafe(4096);
+    const read = async (directory: string, file: string) =>
+      (await readSmallKernelFile(path.join(directory, file), buffer)).toString("utf8");
+    const isIdle = async (directory: string) =>
+      /^populated 0$/mu.test(await read(directory, "cgroup.events")) &&
+      !(await read(directory, "cgroup.procs")).trim();
     for (const directory of directories) {
       if (cleanupLifetime?.signal.aborted) {
         break;
       }
+      // An earlier cleanup can retire the watcher while this event waits. A new
+      // command may already be preparing a different leaf at the same path.
+      if (!isCurrent(directory)) {
+        continue;
+      }
+      attempted = true;
       try {
         try {
           watchSessionCgroup(directory);
@@ -167,21 +193,26 @@ function enqueueCgroupCleanup(
             process.emitWarning(`Agent exec cgroup watcher unavailable: ${String(error)}`);
           }
         }
-        const events = await fs.promises.readFile(path.join(directory, "cgroup.events"), "utf8");
-        if (
-          !/^populated 0$/mu.test(events) ||
-          (await fs.promises.readFile(path.join(directory, "cgroup.procs"), "utf8")).trim()
-        ) {
-          counts.skippedPopulated++;
-          continue;
-        }
+        let idle = false;
         const deadline = performance.now() + 250;
         let reclaimed = false;
-        do {
-          const current = (
-            await fs.promises.readFile(path.join(directory, "memory.current"), "utf8")
-          ).trim();
-          if (Number(current) <= 1024 ** 2) {
+        while (!cleanupLifetime?.signal.aborted) {
+          const current =
+            performance.now() < deadline
+              ? (await read(directory, "memory.current")).trim()
+              : undefined;
+          if (cleanupLifetime?.signal.aborted) {
+            break;
+          }
+          idle = await isIdle(directory);
+          if (
+            !idle ||
+            current === undefined ||
+            Number(current) <= 1024 ** 2 ||
+            !isCurrent(directory) ||
+            cleanupLifetime?.signal.aborted ||
+            performance.now() >= deadline
+          ) {
             break;
           }
           try {
@@ -201,12 +232,19 @@ function enqueueCgroupCleanup(
             }
           }
           await sleep(50);
-        } while (!cleanupLifetime?.signal.aborted && performance.now() < deadline);
+        }
         if (reclaimed) {
           counts.reclaimed++;
         }
         if (cleanupLifetime?.signal.aborted) {
           break;
+        }
+        if (!isCurrent(directory)) {
+          continue;
+        }
+        if (!idle) {
+          counts.skippedPopulated++;
+          continue;
         }
         await fs.promises.rmdir(directory);
         counts.removed++;
@@ -223,6 +261,9 @@ function enqueueCgroupCleanup(
         }
       }
     }
+    if (source === "watcher" && !attempted) {
+      return;
+    }
     cleanupLifetime?.log.info(
       `agent exec cgroup cleanup: source=${source} reclaimed=${counts.reclaimed} removed=${counts.removed} skippedPopulated=${counts.skippedPopulated} errors=${counts.errors} watching=${sessionWatchers.size}`,
     );
@@ -234,7 +275,7 @@ export function reclaimAgentExecCgroup(directory: string | undefined): Promise<v
   if (process.platform !== "linux" || !directory || !sessionLeaf.test(path.basename(directory))) {
     return Promise.resolve();
   }
-  return enqueueCgroupCleanup([directory], "completion");
+  return enqueueCgroupCleanup({ source: "completion", directories: [directory] });
 }
 
 export async function sweepAgentExecCgroups(): Promise<void> {
@@ -259,10 +300,10 @@ export async function sweepAgentExecCgroups(): Promise<void> {
     );
     const selected = names.slice(start, start + 256);
     sweepAfter = start + selected.length < names.length ? selected.at(-1)! : "";
-    await enqueueCgroupCleanup(
-      selected.map((name) => path.join(aggregate, name)),
-      "sweep",
-    );
+    await enqueueCgroupCleanup({
+      source: "sweep",
+      directories: selected.map((name) => path.join(aggregate, name)),
+    });
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT")) {
       process.emitWarning(`Agent exec cgroup sweep failed: ${String(error)}`);
@@ -377,11 +418,10 @@ function resolveAgentExecCgroupPolicy(): ExecCgroupPolicy | null {
     const directory = path.join(root, "agent-exec");
     fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
     fs.accessSync(path.join(directory, "cgroup.procs"), fs.constants.W_OK);
-    const ioPolicy = fs.readFileSync(path.join(directory, "io.max"), "utf8").trim();
+    // Startup publishes cpu.weight=10 last; io.max stays empty without a state block device.
     const cpuWeight = fs.readFileSync(path.join(directory, "cpu.weight"), "utf8").trim();
     if (
       EXEC_CGROUP_CONTROLLERS.every((controller) => enabled.has(controller)) &&
-      ioPolicy &&
       cpuWeight === "10"
     ) {
       const delegated = new Set(

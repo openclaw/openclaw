@@ -1,7 +1,7 @@
 import type { FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "./contract.js";
 import { t } from "./i18n/index.js";
-import { button, el } from "./page-dom.js";
+import { attachMenu, button, el } from "./page-dom.js";
 import {
   accessText,
   andList,
@@ -236,7 +236,6 @@ function changeMenu(
     "knowledge-button knowledge-small",
   );
   trigger.setAttribute("aria-label", t("knowledge.stores.changeFor", { agent: names(agentId) }));
-  trigger.setAttribute("aria-haspopup", "menu");
   const entry = storeOf(snapshot, agentId),
     agent = snapshot.agents.find((a) => a.id === agentId)!;
   const options: [StoreChange["kind"], string, string, boolean][] = [];
@@ -279,8 +278,6 @@ function changeMenu(
     return wrap;
   }
   const menu = el("div", undefined, "knowledge-menu knowledge-surface");
-  menu.setAttribute("role", "menu");
-  menu.popover = "auto";
   for (const [mode, text, note, disabled] of options) {
     const item = button(
       "",
@@ -295,33 +292,7 @@ function changeMenu(
     item.append(el("span", text), el("small", note));
     menu.append(item);
   }
-  trigger.addEventListener("click", () => {
-    menu.togglePopover();
-    if (!menu.matches(":popover-open")) {
-      return;
-    }
-    const box = trigger.getBoundingClientRect(),
-      width = Math.min(300, window.innerWidth - 16);
-    menu.style.width = `${width}px`;
-    menu.style.left = `${Math.max(8, Math.min(box.right - width, window.innerWidth - width - 8))}px`;
-    const below = box.bottom + 4,
-      height = menu.offsetHeight;
-    menu.style.top = `${below + height > window.innerHeight - 8 ? Math.max(8, box.top - height - 4) : below}px`;
-    menu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
-  });
-  menu.addEventListener("keydown", (event) => {
-    const items = [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")],
-      at = items.findIndex((item) => item === document.activeElement);
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      items[(at + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
-    }
-  });
-  menu.addEventListener("toggle", (event) => {
-    if (event.newState === "closed" && menu.contains(document.activeElement)) {
-      trigger.focus();
-    }
-  });
+  attachMenu(trigger, menu);
   wrap.append(trigger, menu);
   return wrap;
 }

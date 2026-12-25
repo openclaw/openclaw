@@ -10,6 +10,7 @@ import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
 import { coerceSecretRef } from "../../config/types.secrets.js";
 import { listSecretStoreEntries, readSecretStoreValue } from "../../secrets/store/secret-store.js";
 import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
+import { restoreAndClearMocks } from "../../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as setupShared from "../../wizard/setup.shared.js";
 import { registerConfigureCommand } from "./register.configure.js";
@@ -61,10 +62,7 @@ vi.mock("../../commands/channel-setup/discovery.js", async (importOriginal) => (
   resolveChannelSetupEntries: mocks.discover,
 }));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.clearAllMocks();
-});
+afterEach(restoreAndClearMocks);
 
 it("registered configure continues with canonical config after the committed-path channel callback", () =>
   withOpenClawTestState(

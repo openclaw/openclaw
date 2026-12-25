@@ -11,6 +11,7 @@ import { ExpectedCliError } from "./expected-cli-error.js";
 
 const mocks = vi.hoisted(() => ({
   foreignOwner: false,
+  release: vi.fn<() => Promise<void>>(),
   callGateway: vi.fn(),
   buildWorkspaceHookStatus: vi.fn(),
   getRuntimeConfig: vi.fn(),
@@ -23,7 +24,7 @@ vi.mock("../infra/gateway-lock.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/gateway-lock.js")>()),
   readActiveGatewayLockIdentity: async () =>
     mocks.foreignOwner ? { pid: 12345, port: 18789, ownerId: "synthetic-owner" } : null,
-  acquireGatewayLock: async () => ({ assertCurrent() {}, release: async () => {} }),
+  acquireGatewayLock: async () => ({ assertCurrent() {}, release: mocks.release }),
 }));
 // mock-isolation: Keep physical database custody outside the hook command fixture.
 vi.mock("../infra/gateway-state-owner.js", async (importOriginal) => ({
@@ -431,6 +432,43 @@ describe("hooks CLI metadata config keys", () => {
 
     expect(mocks.buildWorkspaceHookStatus).not.toHaveBeenCalled();
     expect(mocks.requestExitAfterOneShotOutput).not.toHaveBeenCalled();
+  });
+
+  it.for([
+    ["--json", "enable", "metadata-key"],
+    ["disable", "display-name", "--json"],
+  ])("reports the committed hook setting for %j", async (args) => {
+    await runHooks(...args);
+    const enabled = args.includes("enable");
+    const nextConfig = structuredClone(sourceConfig);
+    Object.assign(nextConfig.hooks.internal.entries["metadata-key"], { enabled });
+    expect(mocks.replaceConfigFile).toHaveBeenCalledWith({ nextConfig, baseHash: "config-hash" });
+    expect(JSON.parse(capture.runtimeLogs.join("\n"))).toEqual({
+      name: "display-name",
+      hookKey: "metadata-key",
+      enabled,
+    });
+    expect(mocks.requestExitAfterOneShotOutput).toHaveBeenCalledWith(capture.defaultRuntime, 0);
+  });
+
+  it.for([
+    ["--json", "enable", "missing-hook"],
+    ["disable", "missing-hook", "--json"],
+  ])("routes JSON failures to the root renderer for %j", async (args) => {
+    await expect(runHooks(...args)).rejects.toMatchObject({
+      machineOutput: expect.stringContaining("missing-hook"),
+    });
+    expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+    expect(capture.runtimeLogs).toEqual([]);
+  });
+
+  it("withholds success when lock release fails after the config write", async () => {
+    mocks.release.mockRejectedValueOnce(new Error("release failed"));
+    await expect(runHooks("enable", "display-name", "--json")).rejects.toMatchObject({
+      machineOutput: "release failed",
+    });
+    expect(mocks.replaceConfigFile).toHaveBeenCalledOnce();
+    expect(capture.runtimeLogs).toEqual([]);
   });
 
   it("uses --agent for enable hook discovery", async () => {

@@ -8,7 +8,8 @@ import { streamedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
-const { postJsonRequestMock, fetchWithTimeoutMock } = getProviderHttpMocks();
+const { postJsonRequestMock, fetchWithTimeoutMock, pollProviderOperationJsonMock } =
+  getProviderHttpMocks();
 const model = "seedance-1-0-pro-250528";
 const videoUrl = "https://example.com/byteplus.mp4";
 const imageUrl = "https://example.com/first-frame.png";
@@ -80,13 +81,13 @@ it("cancels the unread response body when a generated-video MIME type is rejecte
   expect(canceled).toHaveBeenCalledOnce();
 });
 
-it("rejects generated video downloads that exceed the configured media cap", async () => {
+it("returns the hosted video above the configured media cap", async () => {
   await expect(
     completeVideo(
       { cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } } },
       videoResponse("too-large"),
     ),
-  ).rejects.toThrow(`${downloadLabel} exceeds 1 bytes`);
+  ).resolves.toMatchObject({ videos: [{ url: videoUrl }] });
 });
 
 it("shares one monotonic deadline across download headers and body", async () => {
@@ -186,6 +187,22 @@ it.each([
 ] as const)("rejects invalid task responses: %s", async (message, task) => {
   fetchWithTimeoutMock.mockResolvedValueOnce(taskResponse({ ...task, model: undefined }));
   await expect(generateVideo()).rejects.toThrow(message);
+});
+
+it.each([
+  ["non-object", [], "failed: malformed JSON response"],
+  ["missing ID", {}, "response missing task id"],
+  ["numeric ID", { id: 42 }, "response missing task id"],
+  ["blank ID", { id: " " }, "response missing task id"],
+] as const)("rejects a submit response with %s before polling", async (_name, payload, error) => {
+  const release = vi.fn(async () => {});
+  postJsonRequestMock.mockResolvedValueOnce({ response: streamedJsonResponse(payload), release });
+
+  await expect(generateVideo()).rejects.toMatchObject({
+    message: `BytePlus video generation ${error}`,
+  });
+  expect(release).toHaveBeenCalledOnce();
+  expect(pollProviderOperationJsonMock).not.toHaveBeenCalled();
 });
 
 it.each([

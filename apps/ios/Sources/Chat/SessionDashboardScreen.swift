@@ -1,3 +1,4 @@
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 
@@ -6,6 +7,7 @@ struct SessionDashboardScreen: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
     @State private var showsDesktop = false
+    @State private var sharedFile: ChatDownloadedFile?
     @State private var failedAccessBoundaryIdentity: Int?
     let sessionKey: String
     let agentId: String?
@@ -67,6 +69,13 @@ struct SessionDashboardScreen: View {
                     onMainFrameNavigationOutsideScope: {
                         self.dismiss()
                     },
+                    onDownload: { file in
+                        if let file {
+                            self.sharedFile = file
+                        } else {
+                            self.appModel.toasts.post(.failure(String(localized: "Unable to Download File")))
+                        }
+                    },
                     accessCookie: accessCookieAdmission.cookie,
                     accessAdmissionIsCurrent: authorization?.isCurrent,
                     accessResponseCheck: authorization?.checkResponse,
@@ -79,7 +88,11 @@ struct SessionDashboardScreen: View {
         }
         .navigationTitle("Dashboard")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: self.$sharedFile) { file in
+            OpenClawChatFileShareSheet(fileURL: file.url, onCompletion: { _ = file })
+        }
         .toolbar {
+            OpenClawSheetCloseItem(identifier: "SessionDashboard.Close") { self.dismiss() }
             if self.appModel.isDesktopObserveAvailable {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -90,14 +103,6 @@ struct SessionDashboardScreen: View {
                     }
                     .accessibilityLabel("Open Desktop")
                     .accessibilityIdentifier("SessionDashboard.Desktop")
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    self.dismiss()
-                } label: {
-                    Text("Done")
-                        .font(OpenClawType.subheadSemiBold)
                 }
             }
         }

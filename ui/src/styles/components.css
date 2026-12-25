@@ -348,7 +348,6 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 }
 
 .session-glyph--bare .session-glyph__ring {
-  --spinner-art: initial;
   inset: 4px;
 }
 
@@ -375,9 +374,7 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 
 .session-glyph__trace-run {
   stroke: var(--accent);
-  stroke-linecap: round;
-  stroke-dasharray: var(--spinner-trace-dash);
-  animation: session-run-trace 2s steps(60, end) infinite;
+  animation: run-breathe 4.8s ease-in-out infinite;
 }
 
 .session-glyph__badge {
@@ -635,6 +632,7 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 .btn--sm {
   padding: 6px 10px;
   font-size: 12px;
+  word-spacing: 1px;
 }
 
 .btn--xs {
@@ -736,11 +734,13 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
   right: var(--app-toast-right);
 
   @supports (right: anchor(--openclaw-chat-details left, 0px)) {
-    right: clamp(
-      var(--app-toast-right),
-      calc(anchor(--openclaw-chat-details left, 0px) + 8px),
-      calc(100% - var(--app-toast-width) - var(--shell-nav-width, 0px) - 8px)
-    );
+    &:where(:has(> .app-toast--progress[data-depth="0"])) {
+      right: clamp(
+        var(--app-toast-right),
+        calc(anchor(--openclaw-chat-details left, 0px) + 8px),
+        calc(100% - var(--app-toast-width) - var(--shell-nav-width, 0px) - 8px)
+      );
+    }
   }
 }
 
@@ -829,12 +829,12 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
     scale 140ms ease;
 }
 
-openclaw-toast-host .app-toast > .app-toast__dismiss {
-  position: relative;
-  inset: auto;
-  flex: none;
-  margin-block: -8px -12px;
-  margin-inline-end: -8px;
+openclaw-toast-host .app-toast:has(> .app-toast__dismiss) {
+  padding-right: var(--settings-touch-control-height, 22px);
+
+  .shell--embed-settings & {
+    padding-right: var(--settings-control-height);
+  }
 }
 
 .app-toast__dismiss::after {
@@ -1403,6 +1403,7 @@ openclaw-tooltip:last-child > .refresh-button,
   line-height: 1.5;
   position: relative;
   user-select: text;
+  overflow-wrap: break-word;
 }
 
 .callout--dismissible,
@@ -1865,7 +1866,6 @@ openclaw-tooltip:last-child > .refresh-button,
   font: inherit;
 }
 
-
 .code-block-wrapper {
   position: relative;
   width: 100%;
@@ -2243,16 +2243,6 @@ openclaw-tooltip:last-child > .refresh-button,
 .data-table {
   --data-table-row-bg: var(--card);
   --data-table-hover-bg: color-mix(in srgb, var(--text) var(--surface-hover-amount), var(--card));
-  --data-table-selected-bg: color-mix(
-    in srgb,
-    var(--text) var(--surface-selected-amount),
-    var(--card)
-  );
-  --data-table-selected-hover-bg: color-mix(
-    in srgb,
-    var(--text) var(--surface-selected-hover-amount),
-    var(--card)
-  );
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
@@ -2274,14 +2264,6 @@ openclaw-tooltip:last-child > .refresh-button,
   user-select: none;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-}
-
-.data-table th[data-sortable] {
-  transition: color var(--duration-fast) ease;
-}
-
-.data-table th[data-sortable]:hover {
-  color: var(--text);
 }
 
 .channels-item__detail,
@@ -2444,6 +2426,10 @@ openclaw-tooltip:last-child > .refresh-button,
   color: var(--danger);
 }
 
+.confirm-dialog:has(> .oc-dialog__body > .checkbox) {
+  grid-template-rows: auto minmax(4rem, 1fr) auto;
+}
+
 .confirm-dialog .oc-dialog__description {
   white-space: pre-line;
 }
@@ -2496,7 +2482,6 @@ openclaw-tooltip:last-child > .refresh-button,
   font-size: 12px;
   font-weight: 600;
 }
-
 
 .exec-approval-skip {
   margin-top: 12px;
@@ -3012,16 +2997,6 @@ openclaw-tooltip:last-child > .refresh-button,
   opacity: 1;
 }
 
-.cmd-palette__empty {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-  padding: 8px 18px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
 @media (max-width: 768px) {
   .exec-approval-card {
     padding: 16px;
@@ -3334,6 +3309,7 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 .session-run-spinner {
+  --spinner-art: var(--spinner-mask-small);
   display: inline-block;
   width: 12px;
   height: 12px;
@@ -3344,15 +3320,26 @@ openclaw-tooltip:last-child > .refresh-button,
 
 .session-run-spinner,
 .session-glyph__ring {
+  animation: run-breathe 4.8s ease-in-out infinite;
+}
+
+:where(
+    .agent-chat__goal-icon,
+    .chat-details-goal__pending,
+    .gateway-status__icon,
+    .login-gate__progress,
+    .sidebar-session-pagination__button,
+    .skill-file-hovercard__status
+  )
+  > .session-run-spinner {
+  --spinner-art: var(--spinner-mask);
   animation: btn-spinner-spin 1.6s linear infinite;
 }
 
 .session-glyph__ring--queued,
-.session-glyph__trace--queued .session-glyph__trace-run {
-  animation-play-state: paused;
-}
-
-.session-run-indicator--offscreen {
+:where(.session-glyph__trace--queued) .session-glyph__trace-run {
+  color: var(--muted);
+  stroke: var(--muted);
   animation: none;
 }
 
@@ -3383,16 +3370,15 @@ openclaw-tooltip:last-child > .refresh-button,
   }
 
   .settings-status__dot,
-  .activity-pulse__running,
   .activity-feed__presence-dot {
     forced-color-adjust: none;
     background: CanvasText !important;
   }
 }
 
-@keyframes session-run-trace {
-  to {
-    stroke-dashoffset: -100;
+@keyframes run-breathe {
+  50% {
+    opacity: 0.4;
   }
 }
 
@@ -3620,24 +3606,18 @@ openclaw-tooltip:last-child > .refresh-button,
 
 @keyframes chatWorkingClawSnip {
   0%,
-  6%,
-  42%,
+  16.6667%,
+  66.6667%,
   100% {
     transform: rotate(-10deg);
   }
 
-  10% {
+  33.3333% {
     transform: rotate(-26deg);
   }
 
-  16%,
-  32% {
+  50% {
     transform: rotate(4deg);
-  }
-
-  22%,
-  26% {
-    transform: rotate(-24deg);
   }
 }
 

@@ -1503,7 +1503,7 @@ class GatewaySessionInvokeTest {
   @Test
   fun bootstrapHandoff_cannotRetireAfterNewSetupOrDisconnectDuringRoleWrite() =
     runBlocking {
-      for (replacement in listOf(true, false)) {
+      for ((retireOnRole, replacement) in listOf("operator" to true, "operator" to false, "node" to false)) {
         val prefs = testPrefs(RuntimeEnvironment.getApplication())
         val store = InMemoryDeviceAuthStore()
         val connected = CompletableDeferred<Unit>()
@@ -1529,7 +1529,7 @@ class GatewaySessionInvokeTest {
         val oldHandoff = prefs.prepareGatewayBootstrapHandoff(gatewayId, "setup", false)
         val harness = createNodeHarness(connected, disconnected, deviceAuthStore = store) { InvokeResult.ok(null) }
         store.saveResult = { role, _ ->
-          if (role == "operator") {
+          if (role == retireOnRole) {
             if (replacement) {
               prefs.saveGatewayCredentials(gatewayId, bootstrapToken = "new-setup")
               connectNodeSession(
@@ -1558,6 +1558,12 @@ class GatewaySessionInvokeTest {
             awaitConnectedOrThrow(connected, disconnected, server)
           }
           harness.session.disconnectAndJoin()
+          if (!replacement) {
+            val deviceId = testDeviceIdentityStore(RuntimeEnvironment.getApplication()).loadOrCreate().deviceId
+            assertEquals("new-node", store.loadToken(gatewayId, deviceId, "node"))
+            assertEquals("new-operator", store.loadToken(gatewayId, deviceId, "operator"))
+            assertFalse(connected.isCompleted)
+          }
           assertFalse(oldHandoff.completed)
           assertEquals(if (replacement) "new-setup" else "setup", prefs.loadGatewayCredentials(gatewayId).bootstrapToken)
         } finally {

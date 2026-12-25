@@ -25,6 +25,10 @@ import { createQaGatewayChildLogCollector } from "./gateway-child-process.js";
 import { createQaGatewayCliError, redactQaGatewayDebugText } from "./gateway-log-redaction.js";
 import { reserveQaGatewayPort } from "./gateway-port-reservation.js";
 import { createQaGatewayProcessBoundaryController } from "./gateway-process-boundary.js";
+import {
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
+  QA_GOOGLE_ULTRA_STATE_DIR,
+} from "./google-ultra-admission.js";
 import { splitQaModelRef, type QaProviderMode } from "./model-selection.js";
 import {
   normalizeQaProviderModeEnv,
@@ -40,6 +44,7 @@ import {
   stageQaLiveApiKeyProfiles,
   stageQaLiveAnthropicSetupToken,
 } from "./providers/live-frontier/auth.js";
+import { writeQaAuthProfiles } from "./providers/shared/auth-store.js";
 import {
   applyQaMockAuthProfileConfig,
   buildQaMockProfileId,
@@ -55,6 +60,7 @@ export type QaGatewayChildStateMutationContext = {
   runtimeEnv: NodeJS.ProcessEnv;
   stateDir: string;
   tempRoot: string;
+  runCli?: (args: readonly string[]) => Promise<string>;
 };
 
 export type QaGatewayChildListeningContext = {
@@ -91,16 +97,24 @@ export type QaGatewayChildParams = {
   allowUnhealthyStartup?: boolean;
   forwardHostHome?: boolean;
   mockAuthAgentIds?: readonly string[];
+  fixtureAuthProfiles?: Parameters<typeof writeQaAuthProfiles>[0]["profiles"];
   onListening?: (context: QaGatewayChildListeningContext) => Promise<void> | void;
   mutateConfig?: (cfg: OpenClawConfig) => OpenClawConfig;
   runtimeEnvPatch?: NodeJS.ProcessEnv;
   rpcPassword?: string;
+  onProcessSpawn?: (process: { kind: "gateway" | "cli"; pid: number }) => void;
+  onGatewayEvent?: Parameters<
+    typeof import("./gateway-rpc-client.js").startQaGatewayRpcClient
+  >[0]["onEvent"];
+  prepareState?: (context: QaGatewayChildStateMutationContext) => Promise<void>;
   runtimePreloads?: readonly string[];
 };
 
 const OPENCLAW_QA_CODEX_API_KEY_HANDOFF = "OPENCLAW_QA_CODEX_API_KEY_HANDOFF";
 
 const QA_GATEWAY_CHILD_BLOCKED_ENV_VARS: readonly string[] = [
+  QA_GOOGLE_ULTRA_STATE_DIR,
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
   ...SUPERVISOR_HINT_ENV_VARS,
   "VITEST",
   "VITEST_POOL_ID",
@@ -308,6 +322,13 @@ export async function prepareQaGatewayChild(
           providers: mockAuthProviders,
         });
       }
+    }
+    if (params.fixtureAuthProfiles) {
+      await writeQaAuthProfiles({
+        agentId: undefined,
+        profiles: params.fixtureAuthProfiles,
+        stateDir,
+      });
     }
     return params.mutateConfig ? params.mutateConfig(cfg) : cfg;
   };
@@ -587,6 +608,22 @@ export async function prepareQaGatewayChild(
           }),
         );
       }
+      const preparedRuntimeEnv = env;
+      await params.prepareState?.({
+        configPath,
+        runtimeEnv: preparedRuntimeEnv,
+        stateDir,
+        tempRoot,
+        runCli: (args) =>
+          runQaGatewayCliCommand({
+            lifetime,
+            executablePath: nodeExecPath,
+            argsPrefix: cliArgsPrefix,
+            args,
+            cwd: gatewayCwd,
+            env: preparedRuntimeEnv,
+          }),
+      });
       lifetime.assertOpen();
       return { cfg, env, gatewayPort, baseUrl, wsUrl };
     },

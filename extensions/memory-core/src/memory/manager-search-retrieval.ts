@@ -38,7 +38,10 @@ const SNIPPET_MAX_CHARS = 700;
 const EXACT_PATH_CANDIDATE_LIMIT = 200;
 const log = createSubsystemLogger("memory");
 
-export type MemoryRetrievalResult = MemorySearchResult & { sourceMtime?: number };
+export type MemoryRetrievalResult = MemorySearchResult & {
+  sourceMtime?: number;
+  displaySnippet?: string;
+};
 type VectorSearchHit = MemoryRetrievalResult & { id: string };
 
 export type KeywordSearchHit = MemoryRetrievalResult & {
@@ -338,13 +341,16 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     if (result.path.error) {
       log.warn(`memory search: path keyword query failed: ${result.path.error}`);
     }
-    const bodyResults = result.body.rows;
-    const pathResults = result.path.rows;
+    const bodyResults = result.body.rows.map((entry) => Object.assign(entry, { pathScore: 0 }));
     const merged = this.mergeKeywordSearchHits(
-      [bodyResults.map((entry) => Object.assign(entry, { pathScore: 0 })), pathResults],
+      [bodyResults.slice(0, limit), result.path.rows],
       exactPathQuery,
     );
-    const results = this.limitKeywordSearchHits(merged, limit);
+    const selected = this.limitKeywordSearchHits(merged, limit);
+    const results = this.mergeKeywordSearchHits(
+      [selected, bodyResults.slice(limit)],
+      exactPathQuery,
+    ).toSorted(compareKeywordSearchHits);
     return result.recallData ? this.applyRecallMetadata(results, result.recallData) : results;
   }
 
@@ -402,6 +408,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
           (resultHasBody === existingHasBody && result.snippet.length > existing.snippet.length)
         ) {
           existing.snippet = result.snippet;
+          existing.displaySnippet = result.displaySnippet;
         }
       }
     }

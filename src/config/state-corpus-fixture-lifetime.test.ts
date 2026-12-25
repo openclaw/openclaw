@@ -12,6 +12,7 @@ import * as agentDatabases from "../state/openclaw-agent-db.js";
 import { registerOpenClawStateDatabaseAsyncResource } from "../state/openclaw-state-db-cache.js";
 import * as stateDatabase from "../state/openclaw-state-db.js";
 import { captureEnv as captureRestorableEnv } from "../test-utils/env.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { createConfigIO } from "./io.js";
 import { createStateStartupCorpusFixture } from "./state-startup-corpus.test-support.js";
 
@@ -57,10 +58,7 @@ function rejectAfterClose<Args extends unknown[]>(
   };
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it("joins an aborted Doctor phase and database cleanup before removing inputs or restoring env", async () => {
   const originalEnv = captureEnv();

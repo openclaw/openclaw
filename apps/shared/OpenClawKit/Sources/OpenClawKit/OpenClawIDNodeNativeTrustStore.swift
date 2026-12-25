@@ -1,8 +1,6 @@
 import Foundation
 import OpenClawNativeState
 
-/// Restart inputs, NOT dialing authority. Refresh Discovery and verify membership against current
-/// high-water state before dialing. Stored evidence never constructs an OpenClawIDNodeTrustTarget.
 public struct OpenClawIDNodeSavedEnrollment: Sendable {
     public let enrollmentID: UUID
     public let discoveryOrigin: URL
@@ -12,8 +10,6 @@ public struct OpenClawIDNodeSavedEnrollment: Sendable {
     public let evidence: Data
 }
 
-/// Durable adapter using the native SQLite owner. A per-attempt adapter captures its app lifecycle
-/// guard; multiple adapters still merge/check the CURRENT row in one SQLite transaction.
 public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
     private let databaseURL: URL
     private let enrollmentID: UUID
@@ -21,8 +17,6 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
     private var connection: OpenClawNativeStateSQLite?
     private var closed = false
 
-    /// The guard must throw when the app replaces/revokes this enrollment attempt. W is never passed
-    /// here: enrollmentID selects its separate device-only Keychain item, on iOS as well as macOS.
     public init(
         databaseURL: URL = URL.applicationSupportDirectory
             .appendingPathComponent("OpenClaw/node-enrollment.sqlite"),
@@ -75,9 +69,6 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
         return record
     }
 
-    /// Starts this enrollment's restart inputs from another enrollment of the same claw, for a new
-    /// key (an owner device turning its node back on). Grants nothing: the route re-verifies the key
-    /// in the claw's snapshot before it dials.
     public func adopt(from source: UUID, hostname: String, peerKey: String) throws {
         let database = try database()
         try database.withImmediateTransaction {
@@ -116,7 +107,6 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
             try self.checkAuthority()
             guard let replacement = try request.replacement(for: Self.load(
                 hostname: request.hostname, database: database)) else { return }
-            // Retired restart inputs cannot be adopted by another enrollment after the new pin wins.
             for table in ["openclaw_id_node_enrollments", "openclaw_id_node_targets"] {
                 let delete = try database.prepare("DELETE FROM \(table) WHERE hostname = ?")
                 try delete.bindText(request.hostname, at: 1)
@@ -135,32 +125,56 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
             try OpenClawIDNodeTrust.validateCommit(target.state, replacing: current)
             let merged = try OpenClawIDNodeTrust.mergeObservation(target.state, with: current)
             try Self.write(hostname: target.hostname, state: merged, database: database)
-            guard let evidence = String(bytes: target.evidence, encoding: .utf8) else {
-                throw OpenClawIDNodeEnrollmentError.malformed
-            }
-            let query = try database.prepare("""
-            INSERT INTO openclaw_id_node_enrollments
-              (enrollment_id, discovery_origin, relay_url, server_key, peer_key, evidence_json, hostname)
-              VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (hostname, enrollment_id) DO UPDATE SET discovery_origin = excluded.discovery_origin,
-              relay_url = excluded.relay_url, server_key = excluded.server_key,
-              peer_key = excluded.peer_key, evidence_json = excluded.evidence_json
-            """)
-            for (offset, value) in [
-                self.enrollmentID.uuidString,
-                target.discoveryOrigin.absoluteString,
-                target.relayURL.absoluteString,
-                target.serverKey,
-                target.peerKey,
-                evidence,
-                target.hostname,
-            ].enumerated() {
-                try query.bindText(value, at: Int32(offset + 1))
-            }
-            _ = try query.step()
-            // No await inside the transaction. Failed storage or revoked attempt rolls it all back.
+            try self.saveEvidence(
+                .init(
+                    enrollmentID: self.enrollmentID,
+                    discoveryOrigin: target.discoveryOrigin,
+                    relayURL: target.relayURL,
+                    serverKey: target.serverKey,
+                    peerKey: target.peerKey,
+                    evidence: target.evidence),
+                hostname: target.hostname,
+                database: database)
             try self.checkAuthority()
         }
+    }
+
+    func saveV2Evidence(_ target: OpenClawIDNodeSavedEnrollment, hostname: String) throws {
+        let database = try database()
+        try database.withImmediateTransaction {
+            try self.saveEvidence(target, hostname: hostname, database: database)
+            try self.checkAuthority()
+        }
+    }
+
+    private func saveEvidence(
+        _ target: OpenClawIDNodeSavedEnrollment,
+        hostname: String,
+        database: OpenClawNativeStateSQLite) throws
+    {
+        guard let evidence = String(bytes: target.evidence, encoding: .utf8) else {
+            throw OpenClawIDNodeEnrollmentError.malformed
+        }
+        let query = try database.prepare("""
+        INSERT INTO openclaw_id_node_enrollments
+          (enrollment_id, discovery_origin, relay_url, server_key, peer_key, evidence_json, hostname)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (hostname, enrollment_id) DO UPDATE SET discovery_origin = excluded.discovery_origin,
+          relay_url = excluded.relay_url, server_key = excluded.server_key,
+          peer_key = excluded.peer_key, evidence_json = excluded.evidence_json
+        """)
+        for (offset, value) in [
+            self.enrollmentID.uuidString,
+            target.discoveryOrigin.absoluteString,
+            target.relayURL.absoluteString,
+            target.serverKey,
+            target.peerKey,
+            evidence,
+            hostname,
+        ].enumerated() {
+            try query.bindText(value, at: Int32(offset + 1))
+        }
+        _ = try query.step()
     }
 
     private func checkAuthority() throws {
@@ -207,7 +221,6 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
         state: OpenClawIDNodeTrustState,
         database: OpenClawNativeStateSQLite) throws
     {
-        // Keep saved restart inputs on refused refreshes; they grant no authority to dial.
         let query = try database.prepare("""
         INSERT INTO openclaw_id_node_targets
           (hostname, claw_id, root_fingerprint, binding_sequence, snapshot_sequence, snapshot_issued_at,
@@ -225,7 +238,6 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
         try query.bindInt64(state.snapshotSequence, at: 5)
         try query.bindInt64(state.snapshotIssuedAt, at: 6)
         try query.bindInt64(state.snapshotBindingSequence, at: 7)
-        // An unbound parameter is NULL: a state without a key (never written by this version).
         if let key = state.snapshotGatewayKey { try query.bindText(key, at: 8) }
         if let key = state.bindingGatewayKey { try query.bindText(key, at: 9) }
         _ = try query.step()

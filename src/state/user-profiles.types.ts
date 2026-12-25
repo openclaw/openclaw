@@ -134,6 +134,8 @@ export type UserProfileEmailBinding = {
 export type UserProfileAccessFacts = Readonly<{
   profileId: string;
   hasOpenClawIdIdentity?: boolean;
+  /** Has a sign-in other than OpenClaw ID; excludes email and channel links, which are read separately. */
+  hasOtherIdentity?: boolean;
   openclawIdAccountIds?: readonly string[];
   emails: readonly string[];
   githubAccountIds?: readonly number[];
@@ -205,11 +207,14 @@ export type ProfileDisplayRow = Pick<
 > & {
   has_avatar: SqlBool;
   hasOpenClawIdIdentity?: boolean;
+  /** Has a sign-in other than OpenClaw ID; excludes email and channel links, which are read separately. */
+  hasOtherIdentity?: boolean;
   invitePlaceholder?: boolean;
   openclawIdAccountIds?: readonly string[];
   githubAccountIds?: readonly number[];
   enterpriseGitHubAccounts?: ReadonlyArray<Readonly<{ host: string; accountId: number }>>;
   githubLogin?: string | null;
+  githubLogins?: readonly string[];
   githubIdentity?: UserProfileListItem["githubIdentity"];
   gatewayOwnerCreatedAt?: number;
 };

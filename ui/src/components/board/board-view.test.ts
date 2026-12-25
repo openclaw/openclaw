@@ -677,14 +677,18 @@ describe("openclaw-board-view", () => {
   });
 
   it("does not downgrade snapshots that advertise the shared sandbox contract", async () => {
+    const frameLoadFailed = vi.fn(async () => undefined);
     const view = await mount({
       snapshot: widgetSnapshot({ viewTicket: "ticket" }),
+      callbacks: callbacks({ frameLoadFailed }),
     });
 
     expect(view.querySelector("iframe")).toBeNull();
     const error = testId(view, "board-widget-error");
     expect(error?.querySelector("strong")?.textContent).toBe("Couldn’t load this widget.");
     expectText(error, "Couldn’t open the sandbox to display this content.");
+    error?.querySelector<HTMLButtonElement>("button")?.click();
+    expect(frameLoadFailed).toHaveBeenCalledWith("alpha");
   });
 
   it("keeps cell focus order stable and exposes menu labels", async () => {
@@ -732,17 +736,24 @@ describe("openclaw-board-view", () => {
     await vi.waitFor(() => expectText(view.querySelector(".board-announcer"), "Moved Beta chart"));
   });
 
-  it("previews a native report in both tabs and restores it on refusal", async () => {
-    const save = deferred();
-    const applyOps = vi.fn(() => save.promise);
+  function reportSnapshot(overrides: Parameters<typeof boardWidget>[0]) {
     const initial = snapshot();
     const report = boardWidget({
       contentKind: "plugin",
       pluginKind: "session:report",
+      ...overrides,
+    });
+    initial.widgets[0] = report;
+    return { initial, report };
+  }
+
+  it("previews a native report in both tabs and restores it on refusal", async () => {
+    const save = deferred();
+    const applyOps = vi.fn(() => save.promise);
+    const { initial, report } = reportSnapshot({
       instanceId: "report-instance",
       props: { blocks: [{ type: "text", text: "Schedule ready" }] },
     });
-    initial.widgets[0] = report;
     const view = await mount({ snapshot: initial, callbacks: callbacks({ applyOps }) });
     const [cell, sibling] = cellsOf(view);
     await openBoardMenu(cell!);
@@ -786,13 +797,7 @@ describe("openclaw-board-view", () => {
     async (replyFirst) => {
       const save = deferred();
       const applyOps = vi.fn(() => save.promise);
-      const initial = snapshot();
-      const report = boardWidget({
-        contentKind: "plugin",
-        pluginKind: "session:report",
-        instanceId: "original-report",
-      });
-      initial.widgets[0] = report;
+      const { initial, report } = reportSnapshot({ instanceId: "original-report" });
       const view = await mount({ snapshot: initial, callbacks: callbacks({ applyOps }) });
       await openBoardMenu(cellsOf(view)[0]!);
       view.querySelector<HTMLButtonElement>('[data-value="move:ops"]')!.click();
@@ -820,6 +825,30 @@ describe("openclaw-board-view", () => {
     },
   );
 
+  it.each([
+    ["example:board", "xl", 12, 8, "auto"],
+    ["example:board", "lg", 8, 6, "fixed"],
+    ["session:report", "xl", 12, 8, "fixed"],
+  ])(
+    "saves %s resized to %s from the menu",
+    async (pluginKind, preset, sizeW, sizeH, heightMode) => {
+      const applyOps = vi.fn(async () => undefined);
+      const view = await mount({
+        snapshot: snapshot({
+          widgets: [boardWidget({ contentKind: "plugin", pluginKind, presentation: "full-bleed" })],
+        }),
+        callbacks: callbacks({ applyOps }),
+      });
+      const [cell] = cellsOf(view);
+      await openBoardMenu(cell!);
+      cell!.querySelector<HTMLButtonElement>(`[data-value="resize:${preset}"]`)!.click();
+      await settleCells(view);
+      expect(applyOps).toHaveBeenLastCalledWith([
+        { kind: "widget_resize", name: "alpha", sizeW, sizeH, heightMode },
+      ]);
+    },
+  );
+
   it("keeps the acknowledged report move through unrelated geometry edits on the held snapshot", async () => {
     const move = deferred();
     const resize = deferred();
@@ -829,13 +858,7 @@ describe("openclaw-board-view", () => {
       .mockReturnValueOnce(move.promise)
       .mockReturnValueOnce(resize.promise)
       .mockReturnValueOnce(nudge.promise);
-    const initial = snapshot();
-    const report = boardWidget({
-      contentKind: "plugin",
-      pluginKind: "session:report",
-      instanceId: "report-instance",
-    });
-    initial.widgets[0] = report;
+    const { initial, report } = reportSnapshot({ instanceId: "report-instance" });
     initial.widgets.push(boardWidget({ name: "third", position: 2 }));
     const view = await mount({ snapshot: initial, callbacks: callbacks({ applyOps }) });
     const [cell, sibling] = cellsOf(view);

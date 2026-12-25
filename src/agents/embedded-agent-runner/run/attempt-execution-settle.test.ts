@@ -42,6 +42,7 @@ import {
 import { createToolTurnHandoff } from "../../agent-tools.abort.js";
 import { addSession, deleteSession, markExited } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
 import { isRecordedModelFallbackStop } from "../../model-fallback-stop.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -168,9 +169,9 @@ function expectViews(
   expect(f.activeSession.messages).toEqual(expected);
   expect(result.messagesSnapshot).toEqual(expected);
 }
-function expectAppended(before: unknown[], after: unknown[], added = 1) {
+function expectAppended(before: unknown[], after: unknown[]) {
   expect(after.slice(0, before.length)).toEqual(before);
-  expect(after).toHaveLength(before.length + added);
+  expect(after).toHaveLength(before.length + 1);
 }
 function expectNoteEntry(manager: SessionManager) {
   const entry = manager.getLeafEntry();
@@ -787,8 +788,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
         await waitForSessionTranscriptProjection(replacement);
         const replacementBefore = await loadTranscriptEvents(replacement);
         const replacementMessages = replacementManager.buildSessionContext().messages;
-        const committed = createDeferredCore();
-        const release = createDeferredCore();
+        const committedGate = createEnteredGate();
         const cancellation = new Error("image note owner cancelled before commit");
         let noteInFlight = false;
         let interceptedNotes = 0;
@@ -814,7 +814,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
                   operation({
                     execute: async (command, options) => {
                       const selected =
-                        command.type === "database.domain.execute" &&
+                        command.type === "database.domain.publish" &&
                         isRecord(command.input) &&
                         isRecord(command.input.command) &&
                         command.input.command.type === "session.transcript.appendMessage";
@@ -832,8 +832,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
                           );
                         }
                         if (transition === "retarget after commit") {
-                          committed.resolve();
-                          await release.promise;
+                          await committedGate.hold();
                         }
                         return result;
                       } finally {
@@ -854,7 +853,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
         try {
           if (transition === "retarget after commit") {
             await Promise.race([
-              committed.promise,
+              committedGate.entered,
               outcome.then(() => {
                 throw new Error("Attempt settled before the real image note commit boundary");
               }),
@@ -863,7 +862,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
             expect(mocks.completeResult).not.toHaveBeenCalled();
             manager.setSessionTarget(replacement);
             activeSession.agent.state.messages = [...replacementMessages];
-            release.resolve();
+            committedGate.release();
           }
           const error = await outcome;
           expect(interceptedNotes).toBe(1);
@@ -914,7 +913,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
             }
           }
         } finally {
-          release.resolve();
+          committedGate.release();
           try {
             await outcome;
           } finally {

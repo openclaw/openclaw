@@ -17,7 +17,7 @@ import { cliBackendLog } from "./log.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const MAX_LIVE_SESSIONS = 16;
-const MIN_FREE_MEMORY_BYTES = 1024 ** 3;
+const DEFAULT_MIN_FREE_MEMORY_MIB = 1024;
 
 type CliLiveSessionOwner = {
   backendId: string;
@@ -63,10 +63,6 @@ function buildCliLiveSessionKey(context: PreparedCliRunContext): string {
     sessionId: context.params.sessionId,
     sessionKey: context.params.sessionKey,
   });
-}
-
-export function hasCliLiveSession(owner: CliLiveSessionOwner): boolean {
-  return getCliLiveSessionGeneration(owner) !== undefined;
 }
 
 export function getCliLiveSessionGeneration(owner: CliLiveSessionOwner): string | undefined {
@@ -180,11 +176,18 @@ export async function ensureCliLiveSessionMemory(
   if (liveSessions.has(buildCliLiveSessionKey(context))) {
     return;
   }
+  const minFreeMiB =
+    context.params.config?.agents?.defaults?.cliLiveSessionMinFreeMiB ??
+    DEFAULT_MIN_FREE_MEMORY_MIB;
+  if (minFreeMiB === 0) {
+    return;
+  }
+  const minFreeBytes = minFreeMiB * 1024 ** 2;
   for (const record of Array.from(liveSessions.values())) {
     if (!record.handle.isIdle()) {
       continue;
     }
-    if (readHostFreeMemoryBytes() >= MIN_FREE_MEMORY_BYTES) {
+    if (readHostFreeMemoryBytes() >= minFreeBytes) {
       return;
     }
     cliBackendLog.warn(
@@ -192,7 +195,7 @@ export async function ensureCliLiveSessionMemory(
     );
     await racePromiseWithAbortSignal(closeRecord(record, "idle"), signal);
   }
-  if (readHostFreeMemoryBytes() < MIN_FREE_MEMORY_BYTES) {
+  if (readHostFreeMemoryBytes() < minFreeBytes) {
     throw createCapacityError(
       context,
       "Host memory is too low for another CLI live session.",

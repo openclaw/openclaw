@@ -144,7 +144,7 @@ function CronPageBody(props: { routeSearch?: string; host: HTMLElement }) {
       if (route.create) {
         page.actions.onOpenCreate();
       } else if (
-        (!search || route.activity) &&
+        (!search || route.activity || search === "?paused") &&
         (page.cron().cronEditingJob || page.cron().cronCreateOpen)
       ) {
         page.actions.onClosePanel();

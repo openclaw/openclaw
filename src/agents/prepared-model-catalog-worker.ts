@@ -1,3 +1,4 @@
+import { captureDefaultedModelInputs } from "../config/model-provider-rows.js";
 import {
   getConfigResolutionFacts,
   serializeConfigResolutionFacts,
@@ -32,7 +33,6 @@ import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-
 import { listManifestSyntheticAuthProviderRefs } from "../plugins/synthetic-auth.runtime.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { getOrCreateWeakOwnerMap } from "../shared/weak-owner-map.js";
-import { getActiveSkillEnvKeysCore } from "../skills/runtime/env-overrides.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { beginAuthProfileCredentialBatch } from "../state/user-model-account-authority.js";
 import { captureTemplateInstallSchemaVersionFacts } from "../templates/provenance-runtime-read.js";
@@ -46,6 +46,7 @@ import {
   GATEWAY_CATALOG_WORKERS,
 } from "./prepared-model-catalog-worker.pool.js";
 import type {
+  PreparedModelCatalogHostRequest,
   PreparedModelCatalogWorkerInput,
   PreparedModelCatalogWorkerTask,
   PreparedModelWorkerCommand,
@@ -264,11 +265,6 @@ export function createPreparedModelCatalogWorkerInput(params: {
 }): PreparedModelCatalogWorkerInput {
   const source = params.agentFacts.input;
   const env = { ...params.agentFacts.env };
-  if (source.allowGatewaySubagentBinding === true && source.env === undefined) {
-    for (const key of getActiveSkillEnvKeysCore()) {
-      delete env[key];
-    }
-  }
   const input: PreparedModelCatalogWorkerInput["input"] = {
     ...(source.agentId ? { agentId: source.agentId } : {}),
     agentDir: source.agentDir,
@@ -317,6 +313,7 @@ export function createPreparedModelCatalogWorkerInput(params: {
     ),
     input,
     sourceConfigForSecrets,
+    defaultedModelInputs: captureDefaultedModelInputs(source.config.models?.providers),
     configResolutionFacts,
     sourceConfigResolutionFacts,
     authStore: cloneAuthProfileStore(params.agentFacts.authStore),
@@ -518,6 +515,7 @@ export function createPreparedModelCatalogWorker(
         pool ??
         new CatalogWorkerTaskPool(workerInput.input.env, (result) => receiveResult(result));
       const contexts = getOrCreateWeakOwnerMap(acknowledgedContexts, requestPool);
+      const publishSourceAdmission = requestPool.publishSourceAdmission;
       pending = requestPool.run(
         () => {
           assertCurrent();
@@ -590,7 +588,20 @@ export function createPreparedModelCatalogWorker(
             }
             progress = next;
           },
-          onRequest: async () => {
+          onRequest: async (payload, { signal }) => {
+            // SAFETY: The catalog worker is the sole producer on this private task channel.
+            const hostRequest = payload as PreparedModelCatalogHostRequest;
+            if (hostRequest?.kind === "source-admission") {
+              signal.throwIfAborted();
+              assertCurrent();
+              let accepted = false;
+              try {
+                accepted = (await publishSourceAdmission?.(hostRequest.publication)) ?? false;
+              } catch (error) {
+                process.emitWarning(`Plugin source receipt was not recorded: ${String(error)}`);
+              }
+              return { input: accepted };
+            }
             watchdog.stop();
             return {
               input: !stoppedError && params.isCurrent(),

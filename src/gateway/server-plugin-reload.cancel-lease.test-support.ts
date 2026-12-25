@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { expect, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import {
   withPluginLifecycleLease,
@@ -15,8 +16,7 @@ export async function verifyCancelledDrainRollbackLease(
 ) {
   const env = { OPENCLAW_STATE_DIR: stateDir };
   const cancellation = new AbortController();
-  const rollbackStarted = createDeferredCore();
-  const finishRollback = createDeferredCore();
+  const rollbackGate = createEnteredGate();
   let reloadLease: PluginLifecycleLeaseContext | undefined;
   const fixture = await createRecoveryFixture({
     env,
@@ -30,8 +30,7 @@ export async function verifyCancelledDrainRollbackLease(
     prepareConfigEffects: () => ({
       retire: () => {},
       rollback: async () => {
-        rollbackStarted.resolve();
-        await finishRollback.promise;
+        await rollbackGate.hold();
       },
     }),
   });
@@ -55,7 +54,7 @@ export async function verifyCancelledDrainRollbackLease(
     await Promise.race([drainEntered.promise, reloading.promise]);
     expect(fixture.owner.getReloadStatus()?.reason).toBeTruthy();
     cancellation.abort(new Error("operator cancelled reload"));
-    await rollbackStarted.promise;
+    await rollbackGate.entered;
     assert(reloadLease);
     const cancelledLease = reloadLease;
     expect(() => cancelledLease.assertOwned()).toThrow();
@@ -66,7 +65,7 @@ export async function verifyCancelledDrainRollbackLease(
     ).rejects.toMatchObject({ outcome: { kind: "held" } });
     expect(fixture.candidates).toHaveLength(0);
     expect(fixture.firstStop).not.toHaveBeenCalled();
-    finishRollback.resolve();
+    rollbackGate.release();
     expect(await reloading.promise).toBeInstanceOf(Error);
     expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
     expect(fixture.owner.getReloadStatus()).toBeUndefined();
@@ -82,7 +81,7 @@ export async function verifyCancelledDrainRollbackLease(
       }),
     ).resolves.toBe("reacquired");
   } finally {
-    finishRollback.resolve();
+    rollbackGate.release();
     releaseWork();
     await reloading.promise;
     observation.mockRestore();

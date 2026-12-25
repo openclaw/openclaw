@@ -118,6 +118,7 @@ type MemoryFullReindexRetryBackoff = {
 };
 
 const VECTOR_LOAD_TIMEOUT_MS = 30_000;
+const GATEWAY_STOP_SYNC_GRACE_MS = 3_000;
 const FULL_REINDEX_RETRY_INITIAL_DELAY_MS = 30_000;
 const FULL_REINDEX_RETRY_MAX_DELAY_MS = 30 * 60_000;
 const log = createSubsystemLogger("memory");
@@ -128,6 +129,14 @@ const reindexDatabase = new AsyncLocalStorage<{
 }>();
 
 export abstract class MemoryManagerSyncBase {
+  private readonly stopController = new AbortController();
+  protected readonly cliSignal?: AbortSignal;
+
+  constructor(cliSignal?: AbortSignal) {
+    const stopSignal = this.stopController.signal;
+    this.cliSignal = cliSignal ? AbortSignal.any([cliSignal, stopSignal]) : stopSignal;
+  }
+
   protected abstract publishedDatabase: MemoryIndexDatabase;
   protected closed = false;
   protected syncProviderGeneration: MemorySyncProviderGeneration | null = null;
@@ -233,6 +242,25 @@ export abstract class MemoryManagerSyncBase {
     this.backgroundEmbeddingController?.abort(new Error("Memory index manager is closing"));
   }
 
+  protected stopSyncWithGateway(gatewaySignal?: AbortSignal): () => void {
+    let timer: NodeJS.Timeout | undefined;
+    const startGrace = () => {
+      timer = setTimeout(
+        () => this.stopController.abort(new Error("Gateway is stopping; retry after it restarts")),
+        GATEWAY_STOP_SYNC_GRACE_MS,
+      );
+    };
+    if (gatewaySignal?.aborted) {
+      startGrace();
+    } else {
+      gatewaySignal?.addEventListener("abort", startGrace, { once: true });
+    }
+    return () => {
+      gatewaySignal?.removeEventListener("abort", startGrace);
+      clearTimeout(timer);
+    };
+  }
+
   protected joinIndexSync(sync: Promise<void>, background = false): Promise<void> {
     if (!background) {
       this.backgroundEmbeddingController = undefined;
@@ -242,6 +270,7 @@ export abstract class MemoryManagerSyncBase {
   protected abstract readonly reindexProgress: MemoryReindexProgress | undefined;
 
   protected shouldYieldSessionIndexing(): boolean {
+    this.cliSignal?.throwIfAborted();
     const interrupted =
       this.syncIsBackground &&
       (this.closed ||
@@ -443,6 +472,7 @@ export abstract class MemoryManagerSyncBase {
     targetArchiveFiles?: string[];
     progress?: MemorySyncProgressState;
   }): Promise<void> {
+    this.cliSignal?.throwIfAborted();
     const deferIndex = this.shouldDeferSourceWideBatch();
     const reindexProgress = this.reindexProgress;
     const memoryPlan = params.shouldSyncMemory
@@ -456,6 +486,7 @@ export abstract class MemoryManagerSyncBase {
     if (params.shouldSyncMemory && !deferIndex && reindexProgress) {
       reindexProgress.memoryComplete = true;
     }
+    this.cliSignal?.throwIfAborted();
     if (params.shouldSyncSessions) {
       await this.syncArchiveFiles({
         needsFullReindex: params.needsFullSessionReindex ?? params.needsFullReindex,
@@ -472,6 +503,7 @@ export abstract class MemoryManagerSyncBase {
         memoryPlan.indexItems = remaining;
       }
     }
+    this.cliSignal?.throwIfAborted();
     if (reindexProgress?.yielded) {
       reindexProgress.memoryPlan = this.dirty ? undefined : memoryPlan;
       return;
@@ -514,7 +546,7 @@ export abstract class MemoryManagerSyncBase {
 
   protected resolveCurrentIndexIdentityState(params: {
     meta?: MemoryIndexMeta | null;
-    provider?: { id: string; model: string } | null;
+    provider?: { id: string; model: string; dimensions?: number } | null;
     providerKeyKnown?: boolean;
     vectorReady?: boolean;
     hasIndexedChunks?: boolean;
@@ -532,11 +564,7 @@ export abstract class MemoryManagerSyncBase {
             model:
               (configuredIndexIdentity?.provider.model ?? this.settings.model.trim()) || undefined,
           };
-    const provider = hasProviderOverride
-      ? params.provider!
-      : this.provider
-        ? { id: this.provider.id, model: this.provider.model }
-        : configuredProvider;
+    const provider = hasProviderOverride ? params.provider! : (this.provider ?? configuredProvider);
     const vectorReady = params.vectorReady ?? this.vector.available === true;
     const initializedProviderIdentities =
       provider &&
@@ -570,6 +598,10 @@ export abstract class MemoryManagerSyncBase {
           ? undefined
           : (this.providerKey ?? undefined),
       providerAliases: providerIdentities.slice(1),
+      providerRebuildFrom: initializedProviderIdentities.length
+        ? this.providerRuntime?.indexRebuildFrom
+        : undefined,
+      documentPrefix: this.settings.inputFormat?.document,
       providerKeyKnown: configuredKey !== undefined || params.providerKeyKnown,
       configuredSources: resolveConfiguredSourcesForMeta(this.sources),
       configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),

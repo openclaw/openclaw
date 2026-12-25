@@ -1,4 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { describe, expect, it, vi } from "vitest";
 import { createRuntimeEnv, setupFeishuBroadcastTestHarness } from "./bot.broadcast.test-support.js";
 import { feishuDedupeState } from "./dedup-state.js";
@@ -262,7 +263,18 @@ describe("broadcast dispatch", () => {
       await adoptionGate.promise;
     });
 
-    const handling = dispatchBroadcast("adoption-order", { turnAdoptionLifecycle: transport });
+    const selected = { sender: "Alice", body: "earlier" };
+    const fresh = { sender: "Bob", body: "fresh correction" };
+    const chatId = createBroadcastEvent({
+      messageId: "adoption-order",
+      text: "hello @bot",
+      botMentioned: true,
+    }).message.chat_id;
+    const chatHistories = new Map<string, HistoryEntry[]>([[chatId, [selected]]]);
+    const handling = dispatchBroadcast("adoption-order", {
+      turnAdoptionLifecycle: transport,
+      chatHistories,
+    });
 
     await adoptionStarted.promise;
     expect(transport.onAdopted).toHaveBeenCalledTimes(1);
@@ -271,6 +283,7 @@ describe("broadcast dispatch", () => {
     expect(susanClaim.commit).toHaveBeenCalledTimes(1);
     expect(mainClaim.commit).toHaveBeenCalledTimes(1);
 
+    chatHistories.get(chatId)!.push(fresh);
     adoptionGate.resolve();
     await handling;
 
@@ -279,6 +292,7 @@ describe("broadcast dispatch", () => {
       vi.mocked(broadcastClaim.commit).mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
     );
     expect(broadcastClaim.release).not.toHaveBeenCalled();
+    expect(chatHistories.get(chatId)).toEqual([fresh]);
   });
 
   it.each(["adopted", "queue-cap-old", "queue-cap-new", "drop-failed"] as const)(

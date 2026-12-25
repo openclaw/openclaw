@@ -237,8 +237,6 @@ export async function observeReleaseNpmState(input: {
                 published,
               }));
         }
-        // Existing plugin versions take the readback path; this workflow does
-        // not repair selectors with its OIDC identity. Surface that owner action.
         const pluginSelectorRepair = !core && route && route !== "npm-readback";
         const gate: ReleasePublishGate = {
           id,
@@ -325,7 +323,6 @@ export function observeReleaseGitHubState(input: {
   const execute = input.runGh ?? createPublishPreflightGh();
   let readCommand = "";
   const runGh: PublishPreflightGh = (args) => {
-    // Replay the exact read, including any --jq filter, so remediation stays cheap.
     readCommand = ["gh", ...args]
       .map((arg) => (/^[-\w]+$/u.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`))
       .join(" ");
@@ -432,7 +429,6 @@ export function observeReleaseGitHubState(input: {
         continue;
       }
       const parent = workflow === "openclaw-release-publish.yml";
-      // Detached ClawHub parents share this workflow, not its core/npm queue.
       if (
         parent &&
         typeof run.head_branch === "string" &&

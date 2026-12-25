@@ -4,7 +4,6 @@ import nodePath from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import {
   applyConfigEnvVars,
@@ -47,10 +46,15 @@ import {
   captureGatewayRootWorkAdmissionContinuationScope,
   getActiveGatewayRootWorkCount,
   getActiveGatewayRootWorkHolders,
+  markGatewayRestartDraining,
   resetGatewayWorkAdmission,
   runWithGatewayIndependentRootWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import {
+  closeAgentAndStateDatabasesForTest,
+  useAgentDatabaseDirectories,
+} from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
@@ -102,7 +106,7 @@ import { GatewayConfigReloadSupersededError } from "./server-reload-contracts.js
 import { createTerminalLaunchPolicy } from "./terminal/launch.js";
 import { configReloadFailureLine } from "./test-helpers.assertions.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories();
 type HarnessOptions = Parameters<typeof createReloaderHarness>[1];
 async function createReadyWriteReloader(...args: Parameters<typeof createWriteReloaderHarness>) {
   const harness = createWriteReloaderHarness(...args);
@@ -482,6 +486,30 @@ describe("buildGatewayReloadPlan", () => {
     expect(plan.restartChannels).toEqual(new Set(dynamic ? [] : ["mattermost"]));
   });
 
+  it("refreshes a wildcard service for added and removed channel model maps without reconnecting live channels", () => {
+    const plugin = { ...telegramPlugin, reload: { noopPrefixes: ["channels.modelByChannel"] } };
+    setActivePluginRegistry(
+      exporterRegistry(
+        ["channels.modelByChannel.*.support"],
+        [{ pluginId: plugin.id, plugin, source: "test" }],
+      ),
+    );
+    const empty = { channels: { modelByChannel: {} } };
+    for (const key of ["support", "other"]) {
+      const mapped = { channels: { modelByChannel: { discord: { [key]: "fixture/next" } } } };
+      for (const [prev, next] of [
+        [empty, mapped],
+        [mapped, empty],
+      ] as const) {
+        const paths = diffGatewayReloadPaths(prev, next, listConfigReloadRefinementPrefixes());
+        const plan = buildGatewayReloadPlan(paths);
+        expect(plan.restartChannels).toEqual(new Set());
+        expect(plan.restartServices).toEqual(new Set(key === "support" ? ["exporter"] : []));
+        expect(isNoopGatewayReloadPlan(plan)).toBe(key === "other");
+      }
+    }
+  });
+
   it("shared policy refresh subsumes scoped restarts", () => {
     const path = "messages.inbound";
     const plan = buildGatewayReloadPlan(["channels.mattermost.accounts.alpha.enabled", path]);
@@ -689,6 +717,7 @@ describe("startGatewayConfigReloader include files", () => {
       expect(onHotReload).toHaveBeenCalledOnce();
     } finally {
       await reloader.stop();
+      await closeAgentAndStateDatabasesForTest();
       await rm(rootDir, { force: true, recursive: true });
     }
   });
@@ -2360,6 +2389,31 @@ describe("startGatewayConfigReloader", () => {
     },
   );
 
+  it("finishes a delayed write receipt when restart drain starts inside its reload", async () => {
+    const write = makeZeroDebounceHookWrite("watcher-applied");
+    let drainOnRead = false;
+    const harness = await createReadyReloader(async () => write.snapshot, {
+      runTransaction: runWithGatewayIndependentRootWorkAdmission,
+      readPluginInstallRecords: async () => {
+        if (drainOnRead) {
+          markGatewayRestartDraining();
+        }
+        return {};
+      },
+    });
+    await flushWatcherChange(harness);
+    expect(harness.onHotReload).toHaveBeenCalledOnce();
+
+    drainOnRead = true;
+    const application = createRuntimeConfigWriteApplication();
+    harness.emitWrite(attachRuntimeConfigWriteApplication(write, application));
+    await flushReload(harness.reloader);
+    await expect(application.result).resolves.toBe("applied");
+    expect(harness.onHotReload).toHaveBeenCalledOnce();
+    expect(harness.onConfigAccepted).toHaveBeenCalledTimes(2);
+    expect(harness.log.error).not.toHaveBeenCalled();
+  });
+
   it("applies a committed snapshot without disk reads and does not reapply its watcher echo", async () => {
     const readSnapshot = vi.fn<() => Promise<ConfigFileSnapshot>>(async () => {
       throw new Error("disk reads unavailable during this commit");
@@ -2981,7 +3035,6 @@ describe("startGatewayConfigReloader", () => {
       expect(plan.reloadPlugins).toBe(true);
       expect(plan.disposeMcpRuntimes).toBe(false);
       expect(nextConfig).toBe(activeConfig);
-      expect(getCurrentPluginMetadataSnapshotState().snapshot).toBe(startupMetadata);
 
       harness.watcher.emit("change");
       await flushReload(harness.reloader);

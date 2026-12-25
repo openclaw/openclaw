@@ -122,7 +122,6 @@ function GatewayAccessSection(props: SecurityViewProps) {
       <SettingsNavRow
         setting="securityPage.devices"
         title={t("tabs.devices")}
-        description={t("quickSettings.security.devicesDescription")}
         onClick={() => props.onOpenDevices?.()}
       />
     </SettingsSection>
@@ -178,7 +177,6 @@ function AgentCapabilitiesSection(props: SecurityViewProps) {
       <SettingsNavRow
         setting="securityPage.approvals"
         title={t("tabs.approvals")}
-        description={t("quickSettings.security.approvalsDescription")}
         onClick={() => props.onOpenApprovals?.()}
       />
     </SettingsSection>

@@ -113,7 +113,7 @@ const DEFAULT_MODELS_REPLACE_PATHS = [
   "agents.defaults.utilityModel.fallbacks",
 ];
 
-const PROBE_FAILURE_PRIORITY: readonly ModelsProbeResult["status"][] = [
+const PROBE_STATUS_PRIORITY: readonly ModelsProbeResult["status"][] = [
   "auth",
   "billing",
   "rate_limit",
@@ -121,6 +121,7 @@ const PROBE_FAILURE_PRIORITY: readonly ModelsProbeResult["status"][] = [
   "format",
   "no_model",
   "unknown",
+  "skipped",
 ];
 
 export function mergeProbeResults(cardId: string, results: ModelsProbeResult[]): ModelsProbeResult {
@@ -129,7 +130,7 @@ export function mergeProbeResults(cardId: string, results: ModelsProbeResult[]):
   }
   const status = results.some((result) => result.status === "ok")
     ? "ok"
-    : (PROBE_FAILURE_PRIORITY.find((candidate) =>
+    : (PROBE_STATUS_PRIORITY.find((candidate) =>
         results.some((result) => result.status === candidate),
       ) ?? "unknown");
   const error = results.find((result) => result.status === status)?.error;
@@ -358,6 +359,7 @@ export async function runModelProviderApiKeyMutation(
     agentId: string;
     provider: string;
     apiKey: string;
+    profileId?: string;
     success: string;
   },
 ): Promise<{ ok: false } | { ok: true; warning: string | null; rejected: boolean }> {
@@ -370,12 +372,12 @@ export async function runModelProviderApiKeyMutation(
         if (client !== params.client) {
           throw new Error(t("modelProviders.requestFailed"));
         }
-        const target = { provider: params.provider, agentId: params.agentId };
+        const { provider, agentId, profileId, apiKey } = params;
         const receipt = await client.request<{
           warning?: string;
           billingRouteWarnings?: string[];
           profileId?: string;
-        }>("models.authSetApiKey", { ...target, apiKey: params.apiKey });
+        }>("models.authSetApiKey", { provider, agentId, profileId, apiKey });
         invalidateModelAuthStatusRequests(client);
         return receipt;
       },

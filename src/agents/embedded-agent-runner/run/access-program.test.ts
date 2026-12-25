@@ -212,7 +212,7 @@ it.each([
   const check = await prepareEmbeddedAccessProgramGuard(attempt, extraParams);
   expect(extraParams.accessPrograms.cyber).toBe(expected);
   expect(readAccessProgramFallback(extraParams)).toEqual({ previous: selected, program: expected });
-  expect(check).toBeTypeOf("function");
+  expect(check).toBeTypeOf(expected === "standard" ? "undefined" : "function");
   expect(() => check?.()).not.toThrow();
 });
 
@@ -408,14 +408,14 @@ it("enforces restricted-role grants for defaults without overriding explicit Sta
     };
     const configured = { accessPrograms: { cyber: "daybreak_blue" } };
     await expect(prepareEmbeddedAccessProgramGuard(attempt, configured)).rejects.toThrow(
-      "operator role cannot use this Access level",
+      "Your role doesn’t allow Daybreak Blue",
     );
     await expect(
       prepareEmbeddedAccessProgramGuard({ ...attempt, cyberAccessProgram: "standard" }, configured),
-    ).resolves.toBeTypeOf("function");
+    ).resolves.toBeUndefined();
     await expect(
       prepareEmbeddedAccessProgramGuard(attempt, { accessPrograms: {} }),
-    ).resolves.toBeTypeOf("function");
+    ).resolves.toBeUndefined();
   } finally {
     admission.close();
   }

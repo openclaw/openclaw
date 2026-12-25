@@ -9,10 +9,10 @@ import {
   createBrowserClient,
   createBrowserPanelTestMetrics,
   createInspectedNode,
+  setupBrowserPanelTestCleanup,
   stubScreenshotMedia,
   TestBrowserPanelHost,
 } from "../browser-panel-controller-test-support.ts";
-import type { BrowserPanel } from "../browser-panel-owner.ts";
 import "../browser-panel.ts";
 
 export const nativeTab = (
@@ -76,7 +76,7 @@ export function fakeNativeBrowser(tabs: Bridge.NativeBrowserTab[] = [], legacy =
 }
 
 export function setupNativeBrowserPanelTests() {
-  const controllers: BrowserPanel[] = [];
+  setupBrowserPanelTestCleanup();
   const cleanups: (() => void)[] = [];
   let hit: Element | null;
   let clock: ReturnType<typeof createFrameClock>;
@@ -110,7 +110,6 @@ export function setupNativeBrowserPanelTests() {
     hit = host.stage;
     const controller = host.createPanel();
     cleanups.push(controller.native.presentation.mountStage(host.stage));
-    controllers.push(controller);
     const stopNative = controller.native.mount();
     if (stopNative) {
       cleanups.push(stopNative);
@@ -133,11 +132,7 @@ export function setupNativeBrowserPanelTests() {
 
   afterEach(() => {
     cleanups.splice(0).forEach((cleanup) => cleanup());
-    controllers.splice(0).forEach((controller) => controller.suspendView());
     document.body.replaceChildren();
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
     Reflect.deleteProperty(document, "elementFromPoint");
   });
 

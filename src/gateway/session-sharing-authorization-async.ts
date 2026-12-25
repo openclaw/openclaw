@@ -17,11 +17,15 @@ import {
   composeSessionSourceAssertion,
   releaseSessionSourceAuthorities,
 } from "../config/sessions/session-source-authority.js";
+import { isConfiguredSessionStoreAgentId } from "../config/sessions/targets-configured-agents.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
-import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
+import {
+  waitForAgentDatabaseWriteAdmission,
+  waitForAgentInputAdmission,
+} from "../state/agent-database-preparation-context.js";
 import {
   isUserProfileCatalogReady,
   prepareUserProfileCatalog,
@@ -52,6 +56,7 @@ import {
   prepareSessionParticipantSystemTurnAuthority,
 } from "./session-delegated-operator-source.js";
 import {
+  isBrowserSessionStop,
   isDirectSessionReadMethod,
   isSessionTargetMethod,
   sessionMethodDatabaseAdmission,
@@ -161,8 +166,6 @@ export async function prepareSessionPrincipalRunAuthority(
     participationCeiling?: import("../agents/participation-ceiling.js").ParticipationCeiling;
   }
 > {
-  params.assertCurrent?.();
-  const getConfig = params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig;
   let admitted = params.restored;
   let identity: PreparedUserProfileIdentity | undefined;
   let sharing: ReturnType<typeof resolveSessionMutationAuthorization>["authorization"];
@@ -174,6 +177,8 @@ export async function prepareSessionPrincipalRunAuthority(
   };
   try {
     const assertCurrent = () => params.assertCurrent?.();
+    assertCurrent();
+    const getConfig = params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig;
     const recap = params.operation === "activity-summary";
     if (!admitted && !recap && params.profileId !== GATEWAY_OWNER_PROFILE_ID) {
       identity = await prepareUserProfileIdentity(params.profileId);
@@ -181,6 +186,7 @@ export async function prepareSessionPrincipalRunAuthority(
       admitted = await restoreSessionOperatorSource({
         context: params.context,
         profileId: params.profileId,
+        identity,
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         storePath: params.storePath,
@@ -313,11 +319,14 @@ export async function prepareSessionPrincipalRunAuthority(
   }
 }
 
-export async function resolveSessionMutationAuthorizationAsync(
-  request: Parameters<typeof resolveSessionMutationAuthorization>[0] & {
-    assertInvocationCurrent?: () => void;
-  },
-): Promise<ReturnType<typeof resolveSessionMutationAuthorization>> {
+export async function resolveSessionMutationAuthorizationAsync({
+  preparationSignal,
+  ...request
+}: Parameters<typeof resolveSessionMutationAuthorization>[0] & {
+  assertInvocationCurrent?: () => void;
+  preparationSignal?: AbortSignal;
+}): Promise<ReturnType<typeof resolveSessionMutationAuthorization>> {
+  preparationSignal?.throwIfAborted();
   request.assertInvocationCurrent?.();
   const requestPreparation = prepareSessionMutationAuthorizationRequest(request);
   if (!requestPreparation.ok) {
@@ -459,8 +468,11 @@ export async function resolveSessionMutationAuthorizationAsync(
     chatParams?.intent === undefined &&
     chatMessage?.ok === true &&
     isAbortRequestText(chatMessage.message);
+  const chatStartup =
+    params.method === "chat.send" && !stopCommand ? params.context.agentDatabaseStartup : undefined;
   using phases = observeDiagnosticsTimelinePhases("sessionAuthority.profiles");
   const preparedProfiles = await prepareSessionSharingProfiles(params.client);
+  preparationSignal?.throwIfAborted();
   phases.mark("sessionAuthority.targets");
   const reads: Array<{ release: () => void }> = [];
   const creationReleases: Array<() => void> = [];
@@ -520,24 +532,29 @@ export async function resolveSessionMutationAuthorizationAsync(
         release();
         return { error: input.error };
       }
-      if (params.method === "chat.send" && !stopCommand) {
-        await waitForAgentInputAdmission(input.agentId, {
-          cfg,
-          sessionKey: target.sessionKey,
-          owner: params.context.agentDatabaseStartup,
+      if (chatStartup?.hasPendingAgents) {
+        await waitForAgentDatabaseWriteAdmission(input.agentId, {
+          owner: chatStartup,
+          signal: preparationSignal,
         });
+        preparationSignal?.throwIfAborted();
         request.assertInvocationCurrent?.();
       }
+      preparationSignal?.throwIfAborted();
       const retained = await prepareSessionMutationFacts({
         cfg,
         sessionKey: target.sessionKey,
         agentId: input.agentId,
         allowMissing: true,
+        reuseAdmittedStore:
+          isBrowserSessionStop(params.method, params.requestParams, params.client) &&
+          isConfiguredSessionStoreAgentId(cfg, input.agentId),
         followLifecycle: params.method === "chat.send",
         followTranscript: params.method === "chat.send",
         sessionAccessOnly,
       });
       reads.push(retained);
+      preparationSignal?.throwIfAborted();
       const initialFacts = retained.readCurrent(cfg);
       if (
         params.method === "chat.send" &&
@@ -633,6 +650,7 @@ export async function resolveSessionMutationAuthorizationAsync(
       });
     }
     phases.mark("sessionAuthority.policy");
+    preparationSignal?.throwIfAborted();
     params.assertInvocationCurrent?.();
     const result = resolveSessionMutationAuthorization({
       ...params,
@@ -649,6 +667,18 @@ export async function resolveSessionMutationAuthorizationAsync(
     }
     if (authorization.release) {
       creationReleases.push(authorization.release);
+    }
+    const admitted = authorization.admittedTarget;
+    if (chatMessage?.ok && chatStartup?.hasPendingAgents && admitted) {
+      await waitForAgentInputAdmission(admitted.agentId, {
+        cfg,
+        sessionKey: admitted.sessionKey,
+        owner: chatStartup,
+        signal: preparationSignal,
+        rejectWhileAccessUnavailable: true,
+      });
+      preparationSignal?.throwIfAborted();
+      params.assertInvocationCurrent?.();
     }
     const prepareWorkerGrant = authorization.prepareWorkerGrant;
     if (prepareWorkerGrant) {
@@ -667,6 +697,11 @@ export async function resolveSessionMutationAuthorizationAsync(
         }
       };
     }
+    const findStorageTarget = (sessionKey: string, agentId?: string) =>
+      preparedTargets.find(
+        ({ storageTarget }) =>
+          storageTarget.canonicalKey === sessionKey && storageTarget.agentId === agentId,
+      );
     return {
       ...result,
       authorization: {
@@ -676,6 +711,14 @@ export async function resolveSessionMutationAuthorizationAsync(
           for (const prepared of preparedTargets) {
             prepared.followRegistration?.(change);
           }
+        },
+        readTargetSharing: ({ sessionKey, agentId }) => {
+          const selected = findStorageTarget(sessionKey, agentId);
+          if (!selected) {
+            throw sessionMutationTargetChanged(params.method, sessionKey);
+          }
+          authorization.assertTargetCurrent(selected);
+          return selected.read();
         },
         retain,
         retainForRun: () => ({
@@ -754,11 +797,7 @@ export async function resolveSessionMutationAuthorizationAsync(
               },
             };
           };
-          const selected = preparedTargets.find(
-            (target) =>
-              target.storageTarget.canonicalKey === created.sessionKey &&
-              target.storageTarget.agentId === created.agentId,
-          );
+          const selected = findStorageTarget(created.sessionKey, created.agentId);
           if (selected) {
             selected.prepareRead = retained.prepareRead;
             selected.read = read;

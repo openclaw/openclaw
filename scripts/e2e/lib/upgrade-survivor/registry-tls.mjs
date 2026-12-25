@@ -1,4 +1,3 @@
-// Network fixture for the updater's public-npm channel lookup. Only use in disposable machines.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { lookup } from "node:dns/promises";
@@ -8,6 +7,24 @@ import http from "node:http";
 import https from "node:https";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+// The Docker entrypoint verifies the read-only registry before the survivor starts.
+// Its server predates the TLS host override, so serve the pinned companion directly.
+export function releaseAiRegistryArgs(registryDir, version) {
+  if (!registryDir) {
+    return [];
+  }
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(registryDir, "prepublish-plugin-registry.json"), "utf8"),
+  );
+  const ai = manifest.packages.find((entry) => entry.name === "@openclaw/ai");
+  if (!ai) {
+    return [];
+  }
+  assert.equal(ai.version, version, "release survivor AI companion version mismatch");
+  assert.equal(path.basename(ai.tarball), ai.tarball);
+  return [ai.name, ai.version, path.join(registryDir, ai.tarball)];
+}
 
 export async function prepareRegistryTls(root) {
   fs.mkdirSync(root, { mode: 0o700 });

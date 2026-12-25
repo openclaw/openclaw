@@ -42,6 +42,7 @@ function keywordHit(id: string, textScore: number, details: Partial<KeywordHit> 
 }
 
 const vectorOnly = { vectorWeight: 1, textWeight: 0 };
+const halfWeights = { vectorWeight: 0.5, textWeight: 0.5 };
 const equallyWeighted = { vectorWeight: 1, textWeight: 1 };
 const expectPaths = (results: { path: string }[], ...names: string[]) =>
   expect(results.map((entry) => entry.path)).toEqual(names.map((name) => `memory/${name}.md`));
@@ -49,15 +50,38 @@ const exactKeyword = (id: string, textScore: number, name: string, pathScore = 0
   keywordHit(id, textScore, { path: `memory/${name}.md`, exactPathSpecificity: 2, pathScore });
 const exactVector = (id: string, vectorScore: number, name: string) =>
   vectorHit(id, vectorScore, { path: `memory/${name}.md`, exactPathSpecificity: 2 });
+const datedPath = (date: string, snippet: string) => ({
+  path: `memory/${date}.md`,
+  snippet,
+  exactPathSpecificity: 1 as const,
+});
 const select = (
   merged: Awaited<ReturnType<typeof merge>>,
   keyword: KeywordHit[],
-  vectorCandidates: VectorHit[],
+  vectorCandidates: Parameters<typeof selectHybridSearchResults>[0]["vectorCandidates"],
   maxResults = 2,
   minScore = 0.35,
 ) => selectHybridSearchResults({ merged, keyword, vectorCandidates, maxResults, minScore });
 
 describe("memory hybrid helpers", () => {
+  it("keeps an equal-score MMR ordering when a displayed excerpt resembles another hit", async () => {
+    const keyword = [
+      keywordHit("a", 1, { snippet: "inventory" }),
+      keywordHit("b", 1, { snippet: "recovery code" }),
+      keywordHit("c", 1, { snippet: "orange" }),
+    ];
+    const options = { keyword, mmr: { enabled: true, lambda: 0.7 } };
+    const before = await merge(options);
+    keyword[1]!.displaySnippet = "recovery code inventory";
+    const after = await merge(options);
+    expectPaths(after, "a", "b", "c");
+    expect(after.map(({ score }) => score)).toEqual(before.map(({ score }) => score));
+    expect(after[1]).toMatchObject({
+      displaySnippet: "recovery code inventory",
+      snippet: "recovery code",
+    });
+  });
+
   it("sorts private ranking tiers without copying them or mutating inputs", async () => {
     const keyword = [0, 1, 2, 3].flatMap((specificity) =>
       ["z", "a"].map((name) =>
@@ -170,8 +194,6 @@ describe("memory hybrid helpers", () => {
 
   it("puts keyword scores on the vector scale before weighting them", async () => {
     const merged = await merge({
-      vectorWeight: 0.7,
-      textWeight: 0.3,
       vector: [
         vectorHit("closer-meaning", 0.55),
         vectorHit("weak-keyword-a", 0.5),
@@ -239,25 +261,15 @@ describe("memory hybrid helpers", () => {
     const merged = await merge({
       nowMs: Date.UTC(2026, 6, 11),
       temporalDecay: { enabled: true, halfLifeDays: 30 },
-      vector: [
-        vectorHit("stale", 1, {
-          path: "memory/2020-01-01.md",
-          snippet: "stale content-backed body",
-          exactPathSpecificity: 1,
-        }),
-      ],
+      vector: [vectorHit("stale", 1, datedPath("2020-01-01", "stale content-backed body"))],
       keyword: [
         keywordHit("stale", 0, {
-          path: "memory/2020-01-01.md",
-          snippet: "unrelated stale body",
+          ...datedPath("2020-01-01", "unrelated stale body"),
           pathScore: 1,
-          exactPathSpecificity: 1,
         }),
         keywordHit("fresh", 0, {
-          path: "memory/2026-07-10.md",
-          snippet: "unrelated fresh body",
+          ...datedPath("2026-07-10", "unrelated fresh body"),
           pathScore: 0.01,
-          exactPathSpecificity: 1,
         }),
       ],
     });
@@ -278,21 +290,15 @@ describe("memory hybrid helpers", () => {
   });
 
   it("keeps the full content-backed exact group ahead of path-only hits through MMR", async () => {
+    const bodyHit = (id: string, score: number, path: string) =>
+      keywordHit(id, score, { path, snippet: "body-backed result", exactPathSpecificity: 2 });
     const merged = await merge({
       vectorWeight: 0,
       textWeight: 1,
       mmr: { enabled: true, lambda: 0.5 },
       keyword: [
-        keywordHit("body", 0.1, {
-          path: "memory/z/foo.md",
-          snippet: "body-backed result",
-          exactPathSpecificity: 2,
-        }),
-        keywordHit("body-secondary", 0.05, {
-          path: "memory/y/foo.md",
-          snippet: "body-backed result",
-          exactPathSpecificity: 2,
-        }),
+        bodyHit("body", 0.1, "memory/z/foo.md"),
+        bodyHit("body-secondary", 0.05, "memory/y/foo.md"),
         keywordHit("path", 0, {
           path: "memory/a/foo.md",
           snippet: "path-only result",
@@ -307,8 +313,7 @@ describe("memory hybrid helpers", () => {
 
   it("uses specificity across exact tiers and combined relevance within one tier", async () => {
     const merged = await merge({
-      vectorWeight: 0.5,
-      textWeight: 0.5,
+      ...halfWeights,
       vector: [
         vectorHit("full", 0),
         vectorHit("basename-weak", 0.2, { path: "memory/a/foo.md", snippet: "basename weak" }),
@@ -351,11 +356,7 @@ describe("memory hybrid helpers", () => {
       vector: [vectorHit("semantic", 1, { snippet: "semantic neighbor" })],
       keyword: [
         keywordHit("semantic", 1, { snippet: "semantic neighbor" }),
-        keywordHit("exact-path", 0.01, {
-          path: "memory/2020-01-01.md",
-          snippet: "dated exact path",
-          exactPathSpecificity: 1,
-        }),
+        keywordHit("exact-path", 0.01, datedPath("2020-01-01", "dated exact path")),
       ],
     });
 
@@ -366,8 +367,7 @@ describe("memory hybrid helpers", () => {
 
   it("mergeHybridResults prefers keyword snippet when ids overlap", async () => {
     const merged = await merge({
-      vectorWeight: 0.5,
-      textWeight: 0.5,
+      ...halfWeights,
       vector: [vectorHit("a", 0.2, { snippet: "vec-a" })],
       keyword: [keywordHit("a", 1, { snippet: "kw-a" })],
     });
@@ -413,13 +413,7 @@ describe("memory hybrid helpers", () => {
       expect(merged.every((entry) => !("lexicalRank" in entry) && !("rankingScore" in entry))).toBe(
         true,
       );
-      const selected = selectHybridSearchResults({
-        merged,
-        keyword,
-        vectorCandidates: vectorScore === null ? [] : keyword,
-        maxResults: 2,
-        minScore: 0.35,
-      });
+      const selected = select(merged, keyword, vectorScore === null ? [] : keyword);
       expect(selected).toEqual(
         vectorScore !== null && vectorScore < 0
           ? []

@@ -4,6 +4,8 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeSortedUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { compareOpenClawVersions } from "../config/version.js";
 import type { NodePairingPendingRequest, PairedDeviceNode } from "../infra/device-pairing-node.js";
 import { projectNodePairing } from "../infra/device-pairing-node.records.js";
 import type { DevicePairingNodeSnapshot } from "../infra/device-pairing-read.types.js";
@@ -16,9 +18,14 @@ import {
 } from "../infra/node-pairing-surface.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import type { NodeListNode } from "../shared/node-list-types.js";
+import { sshNodeId } from "../shared/ssh-nodes.js";
+import { VERSION } from "../version.js";
+import { resolveSshNodeCommands } from "./node-command-policy.js";
 import {
+  canRequestNodeUpdate,
   collectNodeCatalogRuntimeState,
   readNodeCatalogRevision,
+  readNodeUpdateStatus,
 } from "./node-registry-private.js";
 import type { NodeRegistry, NodeSession } from "./node-registry.js";
 
@@ -188,6 +195,14 @@ export async function readKnownNodeCatalog(
       const workerSlots = runtime.workerSlotsByNodeId.get(nodeId);
       const workerBundle = runtime.workerBundleByNodeId.get(nodeId);
       const issues = runtime.issuesByNodeId.get(nodeId);
+      const updateStatus = readNodeUpdateStatus(registry, nodeId);
+      const versionOrder =
+        compareOpenClawVersions(live?.coreVersion ?? live?.version, VERSION) ?? 0;
+      const updateOffered =
+        live &&
+        canRequestNodeUpdate(registry, live) &&
+        (versionOrder < 0 ||
+          (versionOrder === 0 && issues?.some((issue) => issue.code === "update-required")));
       const lastSeen = resolveEffectiveLastSeen(live, devicePairing, nodePairing);
       const lastConnectedAtMs = maxDefinedTimestamp(
         nodePairing?.lastConnectedAtMs,
@@ -259,6 +274,8 @@ export async function readKnownNodeCatalog(
         ...(live && workerSlots ? { workerSlots } : {}),
         ...(live && workerBundle ? { workerBundle } : {}),
         ...(issues?.length ? { issues } : {}),
+        ...(updateOffered ? { updateSupported: true as const } : {}),
+        ...(updateStatus ? { updateStatus } : {}),
         nodePluginTools: live?.nodePluginTools,
         pathEnv: live?.pathEnv,
         permissions: live?.permissions ?? nodePairing?.permissions,
@@ -292,4 +309,27 @@ export async function readKnownNodeCatalog(
     prepared.views.set(view, result);
   }
   return result;
+}
+
+export function withSshNodes(
+  nodes: readonly NodeListNode[],
+  config: OpenClawConfig,
+  ssh = config.gateway?.nodes?.ssh,
+) {
+  if (!ssh) {
+    return nodes;
+  }
+  const commands = resolveSshNodeCommands(config);
+  return [
+    ...nodes,
+    ...Object.keys(ssh).map((name): NodeListNode => ({
+      nodeId: sshNodeId(name),
+      displayName: name,
+      platform: "ssh",
+      caps: ["ssh"],
+      commands,
+      connected: false,
+      sessionHost: false,
+    })),
+  ];
 }

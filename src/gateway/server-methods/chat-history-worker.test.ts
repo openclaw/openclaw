@@ -2,14 +2,14 @@ import { StatementSync } from "node:sqlite";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { appendTranscriptMessage } from "../../config/sessions/session-accessor.js";
 import * as projectionReads from "../../config/sessions/session-accessor.sqlite-projection-read.js";
-import * as projectionWriter from "../../config/sessions/session-transcript-projection-writer.js";
 import { searchSessionTranscripts } from "../../config/sessions/session-transcript-search.js";
-import { historyLane } from "../../config/sessions/session-transcript-worker-resources.js";
+import { transcriptSearchLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { SerializedJsonArray, serializeGatewayFrame } from "../serialized-json.js";
@@ -103,40 +103,39 @@ it("serves committed history while transcript searches wait on a stuck writer", 
     const request = async () => historyPayload(await rpc("chat.history")).messages;
     const committed = await request();
     expect(committed).toMatchObject([{ content: "Committed needle" }]);
-    const writerEntered = createDeferred();
-    const releaseWriter = createDeferred();
-    const writer = runOpenClawAgentWorkerWrite({ agentId: "main" }, async () => {
-      writerEntered.resolve();
-      await releaseWriter.promise;
-    });
-    const searchesEntered = createDeferred();
-    const count = historyLane.pool.getSnapshot().maxWorkers;
-    let entered = 0;
-    const readStatus = projectionWriter.readSessionTranscriptIndexStatus;
-    using _ = vi
-      .spyOn(projectionWriter, "readSessionTranscriptIndexStatus")
-      .mockImplementation((...args) => {
-        if (++entered === count) {
-          searchesEntered.resolve();
-        }
-        return readStatus(...args);
-      });
+    const writerGate = createEnteredGate();
+    const writer = runOpenClawAgentWorkerWrite({ agentId: "main" }, writerGate.wait);
     const searches: ReturnType<typeof searchSessionTranscripts>[] = [];
     let history: ReturnType<typeof request> | undefined;
     try {
-      await withinTest(writerEntered.promise, test.signal);
-      for (let index = 0; index < count; index++) {
-        const search = searchSessionTranscripts({ ...scope, query: "needle" });
-        void search.catch(() => {});
-        searches.push(search);
-      }
-      await withinTest(searchesEntered.promise, test.signal);
+      await withinTest(writerGate.entered, test.signal);
+      const readers = Array.from(
+        { length: transcriptSearchLane.pool.getSnapshot().maxWorkers },
+        () => {
+          const entered = createTestCheckpoint();
+          const search = searchSessionTranscripts(
+            { ...scope, query: "needle" },
+            undefined,
+            async (keys) => {
+              entered.resolve();
+              await writer;
+              return keys.map((key) => key === scope.sessionKey);
+            },
+          );
+          searches.push(search);
+          return entered.waitBefore(search, "Search finished before filtering");
+        },
+      );
+      await withinTest(Promise.all(readers), test.signal);
       history = request();
       expect(await withinTest(history, test.signal)).toEqual(committed);
     } finally {
-      releaseWriter.resolve();
+      writerGate.release();
       await writer;
       await Promise.allSettled([...searches, ...(history ? [history] : [])]);
+    }
+    for (const search of searches) {
+      expect((await search).hits).toMatchObject([{ messageId: "committed-message" }]);
     }
   });
 });

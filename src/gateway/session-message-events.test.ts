@@ -20,6 +20,7 @@ import { emitAgentEvent } from "../infra/agent-events.js";
 import { claimAgentRunContext, clearAgentRunContext } from "../infra/agent-run-registry.js";
 import * as secureRandom from "../infra/secure-random.js";
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { persistUserTurnTranscript } from "../sessions/user-turn-transcript.test-support.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setAvatar } from "../state/user-profile-writes.worker.js";
@@ -617,6 +618,62 @@ describe("session.message websocket events", () => {
     connectSessionClient,
     waitForSessionMessageEvent,
   });
+
+  test.each(["before", "after"])(
+    "publishes steering once when saving the model prompt %s confirmation",
+    async (timing) => {
+      const sessionKey = "agent:main:main";
+      const storePath = await createMainSessionStore();
+      using ws = await openTestSocket();
+      await connectOk(ws, { scopes: ["operator.read"] });
+      await subscribeMessages(ws, sessionKey);
+      const recorder = createUserTurnTranscriptRecorder({
+        target: {
+          agentId: "main",
+          sessionId: "sess-main",
+          sessionKey,
+          storePath,
+          sessionEntry: undefined,
+        },
+        input: { text: "Check the draft", idempotencyKey: "draft:user" },
+      });
+      const append = waitForSessionMessageEvent(ws, sessionKey);
+      await recorder.persistApproved();
+      const initial = await append;
+      using updates = collectEventPayloads(ws, "session.message", { sessionKey });
+      const capture = async () => {
+        const projected = await recorder.captureModelPromptProjection?.(
+          "Check the draft with context",
+          () => {},
+        );
+        expect(projected).toMatchObject({
+          __openclaw: { modelPromptProjection: { text: "Check the draft with context" } },
+        });
+      };
+      if (timing === "before") {
+        await capture();
+      }
+      const confirmed = waitForSessionMessageEvent(ws, sessionKey);
+      await recorder.confirmSteerTargetRunIdForPersistence?.("active-run");
+      expect(messageMetadata(eventMessage(await confirmed))).toMatchObject({
+        id: messageMetadata(eventMessage(initial)).id,
+        steerTargetRunId: "active-run",
+      });
+      if (timing === "after") {
+        await capture();
+      }
+      const reply = onceMessage(
+        ws,
+        matchingEvent("session.message", { sessionKey, messageSeq: 2 }),
+      );
+      const answer = await appendAssistant(storePath, sessionKey, "Checked the draft.");
+      await reply;
+      expect(updates.messages).toMatchObject([
+        { messageId: messageMetadata(eventMessage(initial)).id, messageSeq: 1 },
+        { messageId: answer.messageId, messageSeq: 2 },
+      ]);
+    },
+  );
 
   test("projects same-clock avatar revisions across socket, history, and message reads", async () => {
     const profileState = await createOpenClawTestState({

@@ -1,4 +1,3 @@
-// Keep CLI main guards and lazy-import probes on physical prepared modules.
 export const toolingMtsEntrypoints = {
   updateGatewayBuild: {
     currentModuleUrl: import.meta.url,

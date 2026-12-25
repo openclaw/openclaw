@@ -194,20 +194,49 @@ describe("check-cli-bootstrap-imports", () => {
     expect(diagnostic.mock.calls.flat().join("\n")).toContain("static graph imports cold path");
   });
 
-  it("rejects redeclared worker bindings without changing the Acorn prototype", () => {
+  it("keeps whole-file worker bindings and exports without changing the Acorn prototype", () => {
     const root = makeTempRoot();
-    fixtureFiles(root).write(
-      "dist/worker/worker.mjs",
-      "const bootstrap_binding_0 = 0; let bootstrap_binding_0;",
-    );
-    const errors = workerErrors({
-      rootDir: root,
-      workerDeployEntrypoints: ["dist/worker/worker.mjs"],
-    });
-    expect(errors).toEqual([
+    const check = (source: string) => {
+      fixtureFiles(root).write("dist/worker/worker.mjs", source);
+      return workerErrors({
+        rootDir: root,
+        workerDeployEntrypoints: ["dist/worker/worker.mjs"],
+      });
+    };
+    expect(check("export { later }; const later = 1;")).toEqual([]);
+    expect(check("void 0; export { missing };")).toEqual([
+      expect.stringContaining("Export 'missing' is not defined"),
+    ]);
+    expect(check("const bootstrap_binding_0 = 0; let bootstrap_binding_0;")).toEqual([
       expect.stringContaining("Identifier 'bootstrap_binding_0' has already been declared"),
     ]);
     expect(snapshotAcornParserPrototype()).toEqual(acornPrototypeBeforeCheck);
+  });
+
+  it("scans worker statements without requesting per-token callbacks", () => {
+    const root = workerFixture({
+      "worker.mjs": `${"void (1 + 2);\n".repeat(32)}import("node:fs");`,
+    });
+    const next = Object.getOwnPropertyDescriptor(Parser.prototype, "next");
+    if (typeof next?.value !== "function") {
+      throw new Error("Acorn token advancement is unavailable");
+    }
+    let tokenCallbacks = 0;
+    Object.defineProperty(Parser.prototype, "next", {
+      ...next,
+      value(this: Parser, ...args: unknown[]) {
+        if (this.options.onToken) {
+          tokenCallbacks++;
+        }
+        return Reflect.apply(next.value, this, args);
+      },
+    });
+    try {
+      expectWorkerErrors(root);
+    } finally {
+      Object.defineProperty(Parser.prototype, "next", next);
+    }
+    expect(tokenCallbacks).toBe(0);
   });
 
   it("accepts no worker artifact directory when the target has no worker contract", () => {
@@ -294,7 +323,6 @@ async function withGatewayBuild(
   const root = fs.realpathSync(
     makeTempRoot({
       "package.json": '{"name":"locator-fixture","type":"module"}',
-      // Deliberately no source-text markers: module identity owns this locator.
       "src/cli/gateway-cli/run-command.ts": "export function register() { return 42; }",
       "entry.ts": entry,
     }),
@@ -318,7 +346,6 @@ async function withGatewayBuild(
   }
 }
 
-// Real emission protects filename, minification and source-map behavior together.
 describe("gateway run chunk metadata", () => {
   it("binds emitted bytes with sourcemaps", async () => {
     await withGatewayBuild(

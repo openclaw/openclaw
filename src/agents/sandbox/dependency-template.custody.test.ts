@@ -1,9 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { createEnteredGate } from "../entered-gate.test-support.js";
+import { createEnteredGate, waitForGate } from "../entered-gate.test-support.js";
 import { writeFakeContainerExecutable } from "./container-engine.scope.test-support.js";
 import { retireSandboxDependencyTemplate } from "./dependency-template.js";
 import { readRegistry, updateRegistry } from "./registry.js";
@@ -65,10 +64,7 @@ process.stdout.write(args.includes("{{json .State}}")
       });
     const operation = run(lease, true);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(gate.entered, operation, "builder physical preparation"),
-        signal,
-      );
+      await waitForGate(gate.entered, operation, "builder physical preparation", signal);
       lease.release();
     } finally {
       gate.release();

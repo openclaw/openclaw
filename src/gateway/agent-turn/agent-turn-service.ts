@@ -49,6 +49,7 @@ export function createAgentTurnService(
   assertGatewayLifetimeCurrent?: () => void,
 ) {
   const startTurn = async ({
+    admissionSignal,
     controllerInput,
     privateCompletion,
     replyExpectation,
@@ -136,6 +137,7 @@ export function createAgentTurnService(
     ]);
     const routing = await prepareAgentRequestRouting({
       ...preflight,
+      admissionSignal,
       context,
       respond,
       reserveDedupe: (sessionKey, agentId) => {
@@ -145,6 +147,14 @@ export function createAgentTurnService(
       },
       bindDedupeSessionTarget: dedupeLifecycle.bindSessionTarget,
       clearDedupe: dedupeLifecycle.clearUnaccepted,
+      authorizeSession: (loaded) =>
+        authorizeAgentTurnSession({
+          cfg: loaded.cfg,
+          principal,
+          sessionKey: loaded.canonicalKey,
+          agentId: loaded.agentId,
+          entry: loaded.entry,
+        }),
       assertCurrent: assertRequestCurrent,
     }).catch((error: unknown) => {
       dedupeLifecycle.clearUnaccepted();

@@ -317,7 +317,7 @@
   font-weight: 500;
 }
 
-:is(openclaw-sessions-page, openclaw-projects-page, openclaw-worktrees-page)
+:is(openclaw-sessions-page, openclaw-projects-page, openclaw-worktrees-page, openclaw-systems-page)
   .content-header.hub-page-header--stacked.sessions-hub-header {
   max-width: 888px;
   padding-block-start: 24px;
@@ -357,7 +357,12 @@
 }
 
 @media (max-width: 640px) {
-  :is(openclaw-sessions-page, openclaw-projects-page, openclaw-worktrees-page)
+  :is(
+      openclaw-sessions-page,
+      openclaw-projects-page,
+      openclaw-worktrees-page,
+      openclaw-systems-page
+    )
     .content-header.hub-page-header--stacked.sessions-hub-header {
     padding: 8px 16px 0;
   }

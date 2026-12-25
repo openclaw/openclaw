@@ -7,6 +7,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { WorktreeGcProgress } from "../../agents/worktrees/gc-progress.js";
 import { initializeGitFixture } from "../../agents/worktrees/git-fixture.test-support.js";
+import * as registryRead from "../../agents/worktrees/registry-read.js";
 import { managedWorktrees, WorktreeSnapshotError } from "../../agents/worktrees/service.js";
 import type {
   ManagedWorktreeGcResult,
@@ -147,9 +148,10 @@ it("reports a recorded removal only to its current owner and preserves uncertain
     guard?.onRemovalRecorded?.();
     return true;
   });
-  vi.spyOn(managedWorktrees, "listRegistryRecords").mockRejectedValue(
-    new Error("status read failed"),
-  );
+  const list = vi.spyOn(managedWorktrees, "listRegistryRecords");
+  const read = vi
+    .spyOn(registryRead, "readRegistryWorktree")
+    .mockRejectedValue(new Error("status read failed"));
   const invoke = requests(admin);
   const failure = async (ifLossless = false) => {
     const reply = await invoke("remove", { id: record.id, expectedOwnerId: "owner", ifLossless });
@@ -164,6 +166,8 @@ it("reports a recorded removal only to its current owner and preserves uncertain
   expect(await failure(true)).toBe(
     "Worktree removal was recorded. Cleanup status could not be read. Error: status read failed\nIf you need recovery, check the worktree list on this Gateway for a retained snapshot.",
   );
+  expect(read).toHaveBeenCalledExactlyOnceWith(expect.anything(), record.id);
+  expect(list).not.toHaveBeenCalled();
 
   checkOwner.mockImplementation(() => {
     throw new Error("owner changed");
@@ -269,6 +273,15 @@ it("returns queued, running and completed GC receipts", async () => {
       failedCount: 0,
     });
     expect(Value.Check(WorktreesGcResultSchema, receipt)).toBe(true);
+    expect(await invoke("gc", { retryDeferred: true })).toEqual([
+      false,
+      undefined,
+      expect.objectContaining({
+        code: "UNAVAILABLE",
+        message: expect.stringContaining(receipt.jobId),
+        details: { mutationAccepted: false },
+      }),
+    ]);
 
     running = clock.advanceBy(0);
     const pending = await invoke("gc", { jobId: receipt.jobId });
@@ -303,15 +316,34 @@ it("maps snapshot failures onto a structured removed=false result", async () => 
 it.each([
   ["create", { repoRoot: "" }],
   ["remove", { id: record.id, force: true, ifLossless: true }],
-])("refuses invalid %s parameters before admitting a mutation", async (method, params) => {
-  const response = await requests()(method, params);
+  [
+    "remove",
+    { id: record.id, ownerCleanup: { terminalBefore: 1 } },
+    "ownerCleanup requires ifLossless: true",
+  ],
+  [
+    "remove",
+    { id: record.id, ifLossless: true, ownerCleanup: { terminalBefore: Date.now() } },
+    "ownerCleanup.terminalBefore must be at least 24 hours in the past",
+  ],
+  ["remove", { id: record.id, ifLossless: true, ownerCleanup: { terminalBefore: -1 } }],
+  [
+    "remove",
+    { id: record.id, ifLossless: true, ownerCleanup: { terminalBefore: 1 }, retryPreserved: true },
+  ],
+])(
+  "refuses invalid %s parameters before admitting a mutation",
+  async (method, params, message?: string) => {
+    const response = await requests()(method, params);
 
-  expect(response?.[0]).toBe(false);
-  expect(response?.[2]).toMatchObject({
-    code: "INVALID_REQUEST",
-    details: { mutationAccepted: false },
-  });
-});
+    expect(response?.[0]).toBe(false);
+    expect(response?.[2]).toMatchObject({
+      code: "INVALID_REQUEST",
+      details: { mutationAccepted: false },
+      ...(message ? { message } : {}),
+    });
+  },
+);
 
 it(
   "fences recovery relocation through real paired requester and workspace authority",

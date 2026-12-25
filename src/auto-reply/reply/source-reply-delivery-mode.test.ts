@@ -32,6 +32,28 @@ it.each([
   ["direct default", {}, visible],
   ["group default", { ctx: { ChatType: "group" } }, visible],
   [
+    "internal plugin event suppresses automatic delivery for this turn only",
+    {
+      ctx: {
+        ...webchat,
+        InputProvenance: {
+          kind: "internal_system",
+          sourceTool: "plugin",
+          internalPluginId: "fixture",
+        },
+      },
+    },
+    {
+      ...visible,
+      suppressAutomaticSourceDelivery: true,
+      suppressDelivery: true,
+      suppressHookUserDelivery: true,
+      suppressHookReplyLifecycle: true,
+      suppressTyping: true,
+      deliverySuppressionReason: "internal plugin event",
+    },
+  ],
+  [
     "progress refresh is silent without changing the session",
     {
       ctx: {

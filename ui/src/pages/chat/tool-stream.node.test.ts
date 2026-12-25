@@ -6,9 +6,10 @@ import { extractToolCardsCached, resolveToolCardOutcome } from "../../lib/chat/t
 import { readInlineToolExpansion } from "./chat-activity-segments.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { activeChatRunStartupStatus, chatStartupStatusLabel } from "./chat-run-startup.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
-import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
+import { buildToolStreamIdentity, persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
 import { reconcileWaitingApprovalsFromSnapshot } from "./tool-stream-snapshot.ts";
 import { resetToolStream, resetToolStreamRun } from "./tool-stream-state.ts";
 import {
@@ -24,11 +25,8 @@ const startupLabel = (host: ReturnType<typeof createHost>) =>
   chatStartupStatusLabel(activeChatRunStartupStatus(host.chatRunStartup), null);
 const reviewIds = (details: unknown) => readToolApprovalReviews(details).map((review) => review.id);
 const messageItem = (key: string, message: unknown) => ({ kind: "message" as const, key, message });
-const steer = (id: string, text: string) => ({
-  role: "user",
-  content: text,
-  __openclaw: { idempotencyKey: `${id}:user`, steerTargetRunId: "run-1" },
-});
+const steer = (id: string, text: string) =>
+  untimedMessage("user", text, { idempotencyKey: `${id}:user`, steerTargetRunId: "run-1" });
 
 function emitEvent(host: ReturnType<typeof createHost>, ...event: Parameters<typeof agentEvent>) {
   handleAgentEvent(host, agentEvent(...event));
@@ -102,9 +100,16 @@ it.each(["live", "history"] as const)(
   "anchors only first-observed live tools and commentary (%s)",
   (source) => {
     useToolStreamFakeTimers();
+    const waiting = steer("waiting", "Waiting");
     const host = createHost({
       chatRunId: "run-1",
-      chatMessages: [steer("steer", "Steer")],
+      chatMessages: [
+        steer("steer", "Steer"),
+        {
+          ...waiting,
+          __openclaw: { ...waiting["__openclaw"], kind: "pending-send", state: "sending" },
+        },
+      ],
     });
     const tool = agentEvent("run-1", 1, "tool", {
       phase: "start",
@@ -518,8 +523,8 @@ describe("app-tool-stream approval lifecycle", () => {
   it("clears only parked runs whose approvals leave the queue snapshot", () => {
     const host = createHost({
       waitingApprovalStatuses: new Map([
-        ["approval-1", { approvalId: "approval-1", toolCallId: "tool-1", runId: "run-1" }],
-        ["approval-2", { approvalId: "approval-2", toolCallId: "tool-2", runId: "run-2" }],
+        ["approval-1", { runId: "run-1", observedInSnapshot: true }],
+        ["approval-2", { runId: "run-2", observedInSnapshot: true }],
       ]),
     });
 
@@ -527,6 +532,24 @@ describe("app-tool-stream approval lifecycle", () => {
       reconcileWaitingApprovalsFromSnapshot(host, [{ ...approval("run-2"), id: "approval-2" }]),
     ).toBe(true);
     expect([...host.waitingApprovalStatuses!.keys()]).toEqual(["approval-2"]);
+  });
+
+  it("does not let a stale empty snapshot erase a newer live waiting event", () => {
+    const host = createHost({ waitingApprovalStatuses: new Map() });
+    learnRun(host, "run-1");
+    emitEvent(host, "run-1", 2, "lifecycle", {
+      phase: "waiting-approval",
+      approvalId: "approval-1",
+      toolCallId: "tool-1",
+    });
+
+    expect(reconcileWaitingApprovalsFromSnapshot(host, [])).toBe(false);
+    expect(host.waitingApprovalStatuses?.has("approval-1")).toBe(true);
+
+    expect(reconcileWaitingApprovalsFromSnapshot(host, [approval("run-1")])).toBe(true);
+    expect(host.waitingApprovalStatuses?.get("approval-1")?.observedInSnapshot).toBe(true);
+    expect(reconcileWaitingApprovalsFromSnapshot(host, [])).toBe(true);
+    expect(host.waitingApprovalStatuses?.has("approval-1")).toBe(false);
   });
 
   it("clears hydrated state when the lifecycle resolution arrives", () => {
@@ -589,6 +612,37 @@ describe("app-tool-stream throttled projections", () => {
       { type: "toolcall", name: "read", arguments: { path: "notes.txt" } },
       { type: "toolresult", name: "read", text: "still reading" },
     ]);
+  });
+
+  it("keeps a completed error through older progress replay after Send", () => {
+    useToolStreamFakeTimers();
+    const host = createHost();
+    const emit = toolEvents(host, "previous", { name: "exec", toolCallId: "report" });
+    emit(3, { phase: "result", result: "Missing template", isError: true });
+    emitEvent(host, "previous", 4, "tool", { phase: "start", toolCallId: "unfinished" });
+    resetToolStream(host, { preserveResults: true });
+    emit(2, { phase: "update", partialResult: "Checking" });
+    vi.advanceTimersByTime(80);
+    expect(host.chatToolMessages).toMatchObject([
+      { toolCallId: "report", content: [{}, { text: "Missing template", isError: true }] },
+    ]);
+  });
+
+  it("does not retire a retained result for a runless follow-up with the same call ID", () => {
+    const host = createHost();
+    const toolCallId = "report";
+    const emit = toolEvents(host, "previous", { name: "exec", toolCallId });
+    emit(3, { phase: "result", result: "Missing template", isError: true });
+    const prompt = { role: "user", content: "Check" };
+    const result = { role: "toolResult", toolCallId, content: "done" };
+    const previous = buildToolStreamIdentity("previous", toolCallId);
+    expect(persistedCurrentToolStreamIds([prompt, result], host)).toEqual(new Set([previous]));
+    resetToolStream(host, { preserveResults: true });
+    host.chatRunId = "next";
+    expect(persistedCurrentToolStreamIds([prompt, result], host)).toEqual(new Set());
+    expect(persistedCurrentToolStreamIds([{ ...result, runId: "previous" }, prompt], host)).toEqual(
+      new Set([previous]),
+    );
   });
 
   it("does not let an older replay replace newer live tool progress", () => {

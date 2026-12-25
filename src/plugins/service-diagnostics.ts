@@ -1,7 +1,9 @@
 import { getGatewayProcessInstanceId } from "../gateway/process-instance.js";
+import { collectAgentCleanupMetrics } from "../infra/agent-cleanup-metrics.js";
+import { collectAgentRunRegistryMetrics } from "../infra/agent-run-registry-state.js";
 import {
   emitTrustedDiagnosticEventWithPrivateData,
-  onTrustedInternalDiagnosticEvent,
+  registerDiagnosticExporterListener,
 } from "../infra/diagnostic-events.js";
 import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-listener-provenance.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
@@ -45,6 +47,16 @@ export function createPluginServiceDiagnostics(
   const isOtelExporter = entry.id === "diagnostics-otel";
   return {
     ...(!isOtelExporter && {
+      collectAgentCleanupMetrics: () => {
+        lease.assertActive("agent cleanup metrics");
+        const { read, stop } = collectAgentCleanupMetrics();
+        return { read, stop: lease.retain(stop) };
+      },
+      collectAgentRunRegistryMetrics: () => {
+        lease.assertActive("agent run registry metrics");
+        const { read, stop } = collectAgentRunRegistryMetrics();
+        return { read, stop: lease.retain(stop) };
+      },
       readTurnObjectCensus: () => {
         lease.assertActive("turn object census");
         return readTurnObjectCensus();
@@ -88,7 +100,7 @@ export function createPluginServiceDiagnostics(
       const trustedListener = isOtelExporter
         ? markTrustedOtelDiagnosticListener(listener)
         : listener;
-      return lease.retain(onTrustedInternalDiagnosticEvent(trustedListener, filter, options));
+      return lease.retain(registerDiagnosticExporterListener(trustedListener, filter, options));
     },
     registerTracePropagationBridge: (bridge) => {
       lease.assertActive("diagnostic trace propagation bridge");

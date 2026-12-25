@@ -35,6 +35,7 @@ const prompt =
 async function openComposer(page: Page) {
   const gateway = await installMockGateway(page, {
     deferredMethods: ["chat.send"],
+    operatorScopes: ["operator.admin", "operator.read", "operator.write"],
     methodResponses: {
       "chat.startup": {
         messages: [],
@@ -65,6 +66,70 @@ suite.define(() => {
       );
     }
   };
+
+  it("inserts an allowed SSH machine without sending or binding the session", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const { gateway, composer } = await openComposer(page);
+      await gateway.deferNext("environments.list");
+      await composer.fill("/devices ");
+      expect((await gateway.waitForRequest("environments.list")).params).toMatchObject({
+        agentId: "main",
+      });
+      await composer.press("Enter");
+      expect(await composer.inputValue()).toBe("/devices ");
+      await gateway.resolveDeferred("environments.list", {
+        environments: ["Cedar Lab", "Pine"].map((label) => ({
+          type: "node",
+          id: "node:ssh:" + encodeURIComponent(label),
+          label,
+          status: "available",
+          capabilities: ["ssh", ...(label === "Cedar Lab" ? ["system.run"] : [])],
+        })),
+      });
+      const choices = page.getByRole("listbox", { name: "Command arguments" });
+      await choices.getByRole("option", { name: "Cedar Lab" }).waitFor();
+      expect(await choices.getByRole("option").count()).toBe(1);
+      await composer.selectText();
+      await composer.dispatchEvent("select");
+      await composer.press("Enter");
+      await expect.poll(() => composer.inputValue()).toBe("SSH machine “Cedar Lab” ");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await composer.pressSequentially("check disk space");
+      await composer.press("Enter");
+      expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+        message: "SSH machine “Cedar Lab” check disk space",
+      });
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+    });
+  });
+
+  it.each([
+    "Please explain /goal prompt",
+    "Please explain\n/goal prompt",
+    "Please explain\t/goal prompt",
+  ])("sends %j as one ordinary message without extracting a command", async (draft) => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const { gateway, composer } = await openComposer(page);
+      await composer.fill(draft);
+      await screenshot(
+        page,
+        `inline-slash-${draft.includes("\n") ? "newline" : draft.includes("\t") ? "tab" : "prose"}-draft.png`,
+        composer,
+      );
+      await composer.press("Enter");
+      const sent = await gateway.waitForRequest("chat.send");
+      await screenshot(
+        page,
+        `inline-slash-${draft.includes("\n") ? "newline" : draft.includes("\t") ? "tab" : "prose"}-submitted.png`,
+        composer,
+      );
+      expect(sent.params).toMatchObject({ message: draft });
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      expect(await gateway.getRequests("sessions.goal.update")).toHaveLength(0);
+      expect(await page.locator(".agent-chat__goal-mode").count()).toBe(0);
+      await composer.fill("");
+    });
+  });
 
   it("completes a leading command typed in front of pasted prose", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {

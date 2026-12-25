@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { SQLInputValue } from "node:sqlite";
 import { setTimeout as delay, setImmediate as yieldImmediate } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
@@ -14,6 +15,9 @@ import {
   planSessionMessageCut,
 } from "../config/sessions/session-message-cut-plan.js";
 import { createSessionTranscriptHeader } from "../config/sessions/transcript-header.js";
+import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
+import { requireNodeSqlite } from "./node-sqlite.js";
+import { liveForkHeadersQuery } from "./session-cost-usage-fork-recount.worker.js";
 import { selectBilledTranscriptEvents } from "./session-cost-usage-inherited.js";
 import { partitionUsageCostRollup } from "./session-cost-usage-partitions.js";
 import type { UsageCostRollupEntry } from "./session-cost-usage-rollup-codec.js";
@@ -329,6 +333,25 @@ it("ignores unknown usage across incremental refreshes", async () => {
   expect(new Set(captureSqliteDatabaseDescriptorCustodyLocations())).toEqual(descriptors);
 });
 
+it("seeks the sequence-zero header during both full and resumed fork recounts", () => {
+  const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
+  try {
+    db.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+    const headers = liveForkHeadersQuery(db);
+    for (const query of [headers, headers.where("window.session_id", "in", ["a", "b"])]) {
+      const { sql, parameters } = query.compile();
+      const plan = db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...(parameters as readonly SQLInputValue[]));
+      expect(plan.map((row) => row.detail)).toContainEqual(
+        expect.stringMatching(/SEARCH header .*\(session_id=\? AND seq=\?\)/),
+      );
+    }
+  } finally {
+    db.close();
+  }
+});
+
 it("selects a branch after reading all short pages and preserves sparse sequence numbers", async () => {
   const result = await scan([
     makeRow(1, "root", null, 1),
@@ -628,6 +651,24 @@ it.each([
       a("new", "reset", 4),
     ],
   ],
+  [
+    "rewrite copies of inherited history stay inherited, copies of copies included",
+    [
+      { type: "session", inheritedThrough: ["a1"] },
+      u("u1", null, 0),
+      a("a1", "u1", 1),
+      u("child", "a1", 2),
+      a("own", "child", 3),
+      ...["", "-c1"].flatMap((from, round) => {
+        const to = `-c${round + 1}`;
+        return [
+          { ...a(`a1${to}`, "u1", 4), supersedesEntryId: `a1${from}` },
+          { ...u(`child${to}`, `a1${to}`, 4), supersedesEntryId: `child${from}` },
+          { ...a(`own${to}`, `child${to}`, 4), supersedesEntryId: `own${from}` },
+        ];
+      }),
+    ],
+  ],
 ] satisfies Array<[string, Record<string, unknown>[]]>)(
   "matches resident navigation: %s",
   async (_name, events) => {
@@ -709,4 +750,147 @@ it("times an appended reply against a flat transcript's cursor", async () => {
   expect(Object.keys(exact.rollup.buckets)).toEqual([String(replyTime)]);
   expect(latencySamples(exact)).toEqual([2_000]);
   expect(exact.rollup.lastUserTimestamp).toBe(timestamp);
+});
+
+it("replays a rewrite at an unchanged maxSeq and computes exact counts when stats reuse a checkpoint", async () => {
+  const initialRows = [
+    { seq: 0, event: stamp(makeRow(0, "a0", null, 10).event, 0) },
+    { seq: 1, event: stamp(makeRow(1, "a1", "a0", 20).event, 1) },
+  ];
+  const baseline = await scan(initialRows, undefined, "gen-1");
+  expect(baseline.checkpoint.kind).toBe("sqlite");
+  if (baseline.checkpoint.kind !== "sqlite") {
+    throw new Error("expected sqlite checkpoint");
+  }
+  const rewrittenRows = [
+    { seq: 0, event: stamp(makeRow(0, "a0", null, 10).event, 0) },
+    { seq: 1, event: stamp(makeRow(1, "a1", "a0", 90).event, 1) },
+  ];
+  const scope = { agentId: "main", storePath: "/tmp/store.json", sessionId: "s-rewrite-same-seq" };
+  const filePath = `sqlite:${scope.agentId}:${scope.storePath}:${scope.sessionId}`;
+  const rewrittenFile = {
+    kind: "sqlite" as const,
+    filePath,
+    sourcePath: filePath,
+    size: baseline.checkpoint.size,
+    mtimeMs: baseline.checkpoint.mtimeMs,
+    eventCount: baseline.checkpoint.eventCount,
+    maxSeq: baseline.checkpoint.maxSeq,
+    generation: "gen-2",
+    rewriteUpdatedAtMs: 2_000,
+  };
+  const { sameUsageCostSqliteRewrite } =
+    await import("./session-cost-usage-refresh-inputs.worker.js");
+  expect(sameUsageCostSqliteRewrite(baseline.checkpoint, rewrittenFile)).toBe(false);
+  expect(
+    sameUsageCostSqliteRewrite(baseline.checkpoint, {
+      ...rewrittenFile,
+      generation: "gen-1",
+      rewriteUpdatedAtMs: baseline.checkpoint.rewriteUpdatedAtMs,
+    }),
+  ).toBe(true);
+  const replayed = await scanUsageCostRollupInWorker({
+    file: rewrittenFile,
+    previous: baseline,
+    pricingFingerprint: "test",
+    resolveCosts: async (pairs) => pairs.map(() => undefined),
+    sqliteRollup: { kind: "quarters" },
+    readGeneration: async () => "gen-2",
+    readRows: async (_marker, afterSeq, throughSeq, consume) => {
+      let last = afterSeq;
+      for (const row of rewrittenRows) {
+        if (row.seq > afterSeq && row.seq <= throughSeq) {
+          const json = JSON.stringify(row.event);
+          consume(row.seq, row.event, undefined, undefined, Buffer.byteLength(json));
+          last = row.seq;
+        }
+      }
+      return last;
+    },
+  });
+  const fromScratch = await scan(rewrittenRows, undefined, "gen-2");
+  expect(billedTokens(replayed)).toBe(100);
+  expect(billedTokens(replayed)).toBe(billedTokens(fromScratch));
+  expect(replayed.checkpoint.kind).toBe("sqlite");
+  if (replayed.checkpoint.kind === "sqlite") {
+    const expectedSize =
+      rewrittenRows.reduce((sum, r) => sum + Buffer.byteLength(JSON.stringify(r.event)), 0) +
+      (rewrittenRows.length - 1);
+    expect(replayed.checkpoint.eventCount).toBe(2);
+    expect(replayed.checkpoint.size).toBe(expectedSize);
+  }
+});
+
+it("defers an over-budget row in createUsageCostTranscriptReader before decoding while preserving pacing", async () => {
+  const { withOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
+  const { openOpenClawAgentDatabase, runOpenClawAgentWriteTransaction } =
+    await import("../state/openclaw-agent-db.js");
+  const { UsageReplayBudgetDeferredError } = await import("./session-cost-usage-worker-refresh.js");
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "replay-budget-reader";
+    const sessionId = "s-replay-budget";
+    const opened = openOpenClawAgentDatabase({ agentId, env: state.env });
+    const row0Json = JSON.stringify(stamp(makeRow(0, "a0", null, 10).event, 0));
+    // Invalid JSON proves the over-budget row is deferred before JSON.parse/decode runs.
+    const row1Json = `{not-valid-json-${"x".repeat(2048)}`;
+    const row0Bytes = Buffer.byteLength(row0Json, "utf8");
+    const row1Bytes = Buffer.byteLength(row1Json, "utf8");
+    runOpenClawAgentWriteTransaction(
+      (owner) => {
+        const now = Date.now();
+        owner.db
+          .prepare(
+            "INSERT INTO session_nodes (session_key, current_session_id, updated_at, entry_json, entry_valid) VALUES (?, ?, ?, ?, 1)",
+          )
+          .run(
+            `agent:${agentId}:main`,
+            sessionId,
+            now,
+            JSON.stringify({ sessionId, updatedAt: now }),
+          );
+        owner.db
+          .prepare(
+            "INSERT INTO session_windows (session_key, session_id, created_at, updated_at, transcript_updated_at) VALUES (?, ?, ?, ?, ?)",
+          )
+          .run(`agent:${agentId}:main`, sessionId, now, now, now);
+        const ins = owner.db.prepare(
+          "INSERT INTO transcript_events (session_id, seq, created_at, event_json, event_utf8_bytes) VALUES (?, ?, ?, ?, ?)",
+        );
+        ins.run(sessionId, 0, now, row0Json, row0Bytes);
+        ins.run(sessionId, 1, now, row1Json, row1Bytes);
+      },
+      { agentId, path: opened.path },
+    );
+    const signal = new AbortController().signal;
+    const sleep = vi.mocked(delay);
+    const immediate = vi.mocked(yieldImmediate);
+    sleep.mockClear();
+    immediate.mockClear();
+    const reader = createUsageCostTranscriptReader({
+      target: () => ({ agentId, path: opened.path }),
+      readStore: async (_a, _s, read) => read(),
+      readFacts: () => ({ cold: false }),
+      control: {
+        signal,
+        throwIfCancelled: () => signal.throwIfAborted(),
+        runNativeSection: async (run) => run(),
+      },
+      env: state.env,
+      cooperativePacing: true,
+    });
+    const consumed: number[] = [];
+    await expect(
+      reader.readRows(
+        { agentId, storePath: opened.path, sessionId },
+        -1,
+        1,
+        (seq) => {
+          consumed.push(seq);
+        },
+        row0Bytes + 10,
+      ),
+    ).rejects.toThrow(UsageReplayBudgetDeferredError);
+    expect(consumed).toEqual([0]);
+    expect(sleep.mock.calls.length + immediate.mock.calls.length).toBeGreaterThan(0);
+  });
 });

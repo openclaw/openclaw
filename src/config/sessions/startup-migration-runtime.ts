@@ -27,6 +27,7 @@ import { assertSessionStoreMigrationComplete } from "./startup-migration.js";
 import {
   isConfiguredAgentDatabaseTarget,
   resolveAllAgentSessionStoreTargetsSync,
+  type SessionStoreTarget,
   resolveConfiguredAgentDatabaseCandidatePaths,
 } from "./targets.js";
 
@@ -49,8 +50,10 @@ export async function runSessionStartupMigration(params: {
   params.assertCurrent?.();
   const discovery = gatewayDiscoveryReadOptions(params.cfg, { env, snapshot });
   const registeredDatabaseRows = discovery.registeredDatabases ?? [];
+  const legacyOnly: SessionStoreTarget[] = [];
   const targets = resolveAllAgentSessionStoreTargetsSync(params.cfg, {
     ...discovery,
+    onLegacyOnlyTarget: (target) => legacyOnly.push(target),
     agentIds: params.agentIds,
     excludeTarget: (target) => {
       if (discovery.excludeTarget(target)) {
@@ -66,7 +69,7 @@ export async function runSessionStartupMigration(params: {
     assertSessionStoreMigrationComplete({
       cfg: params.cfg,
       env,
-      targets,
+      targets: [...targets, ...legacyOnly],
       registeredDatabases: registeredDatabaseRows,
     }),
   );
@@ -149,15 +152,9 @@ export async function runSessionStartupMigration(params: {
           `session: SQLite startup maintenance failed for ${target.agentId}; continuing: ${String(error)}`,
         );
       }
-      let embeddedAcpSessionKey: string | undefined;
       const repaired = await repairLegacyStartupSessionEntries(
         { agentId: options.agentId, env, storePath: databasePath },
         () => params.assertCurrent?.(),
-        (entry, sessionKey) => {
-          if (embeddedAcpSessionKey === undefined && entry?.acp != null) {
-            embeddedAcpSessionKey = sessionKey;
-          }
-        },
         params.log.warn,
       );
       repairedSessions += repaired.repaired;
@@ -186,7 +183,7 @@ export async function runSessionStartupMigration(params: {
           discovery.excludeTarget,
         );
       }
-      assertEmbeddedAcpMetadataMigratedForStartup(options, embeddedAcpSessionKey);
+      assertEmbeddedAcpMetadataMigratedForStartup(options, repaired.embeddedAcpSessionKey);
       const handoffDatabase = params.handoffDatabase;
       if (handoffDatabase) {
         params.assertCurrent?.();

@@ -442,9 +442,9 @@ async function expectOverload(result: Promise<string>) {
 }
 
 async function expectCapacity(result: Promise<string>) {
-  const { capacityAvailable } = await expectOverload(result);
+  const { capacityAvailable, recheckCapacity } = await expectOverload(result);
   assert(capacityAvailable, "Expected an overload readiness signal");
-  return { capacityAvailable };
+  return { capacityAvailable, recheckCapacity };
 }
 
 it.each([false, true])("publishes before successor dispatch (retry=%s)", async (retry) => {
@@ -586,6 +586,54 @@ it("requests a checkpoint when failed bootstrap leaves a healthy host-waiting si
   }
 });
 
+it("keeps advisory exchanges from starting or renewing the discovery deadline", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const { pool, workers } = createPool();
+  let completed = false;
+  const result = pool.run("catalog discovery", {
+    onRequest: async (value): Promise<WorkerTaskResponse> => {
+      if (value === "advisory") {
+        return { input: value };
+      }
+      return { input: value, timeoutMs: 1_000 };
+    },
+  });
+  const outcome = Promise.allSettled([result]).then((results) => {
+    completed = true;
+    return results;
+  });
+  const worker = workers[0]!;
+  worker.ready();
+  const taskId = worker.inputs[0]!.taskId;
+  const exchange = async (id: number, value: "advisory" | "discovery") => {
+    worker.emit("message", { status: "request", taskId, id, value });
+    await vi.advanceTimersByTimeAsync(0);
+    worker.emit("message", { status: "consumed", taskId, id });
+  };
+  try {
+    await exchange(1, "advisory");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(completed).toBe(false);
+
+    await exchange(2, "discovery");
+    await vi.advanceTimersByTimeAsync(900);
+    await exchange(3, "advisory");
+    await vi.advanceTimersByTimeAsync(99);
+    expect(completed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(completed).toBe(true);
+    expect(await outcome).toEqual([
+      { status: "rejected", reason: expect.objectContaining({ code: "timeout" }) },
+    ]);
+  } finally {
+    try {
+      await pool.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+});
+
 it("retains rejected owned-task admission until each owner releases its task", async () => {
   const { pool, workers } = createPool();
   const failed = pool.runTask("failed boot", { inputBytes: 16 });
@@ -677,6 +725,15 @@ it.each([true, false])("waits for both capacities (local first=%s)", async (loca
   second.workers[0]!.reply();
   await Promise.all([localWork, sharedWork, overload.capacityAvailable]);
   expect(ready).toBe(true);
+
+  const competing = other.pool.run("competing", { inputBytes: DEFAULT_WORKER_PENDING_BYTES });
+  const next = overload.recheckCapacity?.();
+  expect(next?.message).toContain("shared compute pending bytes");
+  expect(next?.capacityAvailable).toBeDefined();
+  expect(next?.capacityAvailable).not.toBe(overload.capacityAvailable);
+  other.workers[0]!.reply();
+  await Promise.all([competing, next?.capacityAvailable]);
+  expect(overload.recheckCapacity?.()).toBeUndefined();
   const retry = local.pool.run("retry", { inputBytes: 16 });
   local.workers[0]!.reply();
   await expect(retry).resolves.toBe("retry");
@@ -690,6 +747,7 @@ it("wakes an overloaded caller on close and rejects its retry as unavailable", a
   const overload = await expectCapacity(pool.run("retry", {}));
   await pool.close();
   await overload.capacityAvailable;
+  expect(overload.recheckCapacity?.()).toBeUndefined();
   expect(await heldOutcome).toMatchObject([{ status: "rejected" }]);
   await expect(pool.run("retry", {})).rejects.toMatchObject(unavailable);
 });

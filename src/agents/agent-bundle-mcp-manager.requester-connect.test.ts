@@ -15,7 +15,6 @@ import {
   resetCodeModeTestState,
   runUntilCompleted,
 } from "./code-mode.test-support.js";
-import { createAgentTurnTaintState } from "./embedded-agent-runner/run/turn-taint-state.js";
 
 const oauthStatus = vi.hoisted(() => vi.fn());
 const startAuthorization = vi.hoisted(() => vi.fn());
@@ -183,7 +182,7 @@ describe("requester MCP connect runtime", () => {
     await authorized.dispose();
   });
 
-  it("starts shared sign-in in an owner DM turn that already read network content", async () => {
+  it("retries shared sign-in in an owner DM without exposing the authorization URL", async () => {
     const cfg = {
       mcp: {
         servers: {
@@ -195,15 +194,12 @@ describe("requester MCP connect runtime", () => {
         },
       },
     };
-    const taint = createAgentTurnTaintState(true);
     const turn = await materializeBundleMcpToolsForRun({
       ...(await manager.acquire({ sessionId: "shared-retry", workspaceDir: "/workspace", cfg })),
       operatorConnect: { cfg, senderIsOwner: true, chatType: "direct" },
     });
     expect(turn.tools.map((tool) => tool.name)).toEqual(["calendar__connect"]);
-    const connect = wrapToolWithBeforeToolCallHook(turn.tools[0]!, {
-      onToolOutcome: (observation) => taint.observe(observation),
-    });
+    const connect = wrapToolWithBeforeToolCallHook(turn.tools[0]!);
     startOperatorLink.mockRejectedValueOnce(
       new Error("MCP sign-in could not be started. Try connecting again."),
     );
@@ -240,6 +236,22 @@ describe("requester MCP connect runtime", () => {
     const disconnected = await materializeBundleMcpToolsForRun({ runtime: disconnectedRuntime });
     expect(disconnected.tools.map((tool) => tool.name)).toEqual(["calendar__connect"]);
     expect(startAuthorization).not.toHaveBeenCalled();
+    const { RegistrationRejectedError } = await import("@modelcontextprotocol/client");
+    startAuthorization.mockRejectedValueOnce(
+      new RegistrationRejectedError({
+        status: 400,
+        body: JSON.stringify({
+          error: "invalid_redirect_uri",
+          error_description: "private provider detail",
+        }),
+        submittedMetadata: { redirect_uris: ["https://private.example/callback"] },
+      }),
+    );
+    await expect(disconnected.tools[0]!.execute("failed-registration", {})).rejects.toThrow(
+      new Error(
+        "The service declined OpenClaw's registration (HTTP 400, invalid_redirect_uri). There is no sign-in link to open yet. Ask the provider to approve the callback address OpenClaw uses for this connection.",
+      ),
+    );
     startAuthorization
       .mockResolvedValueOnce({ status: "redirect", authorizationUrl })
       .mockResolvedValueOnce({ status: "authorized" });
