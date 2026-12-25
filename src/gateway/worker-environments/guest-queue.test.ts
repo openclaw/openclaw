@@ -49,6 +49,60 @@ describe("guest worker queue", () => {
   it("leaves ordinary worker profiles outside guest admission", () => {
     expect(createService(createProvider()).guestQueue).toBeUndefined();
   });
+  it("carries the grant admission through provider dispatch", async () => {
+    const isCurrent = vi.fn(() => true);
+    const { queue, launch } = setup({ isCurrent });
+    const request = job(1);
+    await queue.submit(request);
+    isCurrent.mockClear();
+    await queue.reconcile();
+    expect(isCurrent).toHaveBeenCalledTimes(1);
+    expect(launch.mock.calls.map(([ticket]) => ticket.operationId)).toEqual([request.operationId]);
+  });
+  it("settles confirmed teardown while reporting an eligibility outage", async () => {
+    let unavailable = false;
+    const request = job(1);
+    const { queue } = setup({
+      isCurrent: () => {
+        if (unavailable) {
+          throw new Error("eligibility unavailable");
+        }
+        return true;
+      },
+      reconcile: async (ticket) => receipt(ticket, 12),
+    });
+    await queue.submit(request);
+    await queue.reconcile();
+    unavailable = true;
+    await expect(queue.reconcile()).rejects.toThrow(/eligibility unavailable/);
+    unavailable = false;
+    expect(await queue.submit(request)).toMatchObject({
+      outcome: "destroyed",
+      chargedSeconds: 12,
+      heldSeconds: 0,
+    });
+  });
+  it("cancels a revoked waiter behind the FIFO head while all slots are occupied", async () => {
+    const revoked = new Set<string>();
+    const { queue, launch } = setup({ isCurrent: (ticket) => !revoked.has(ticket.principalId) });
+    const requests = [job(1), job(2), job(3), job(4)] as const;
+    for (const request of requests) {
+      await queue.submit(request);
+    }
+    await queue.reconcile();
+    revoked.add(requests[3].principalId);
+    await queue.reconcile();
+    revoked.clear();
+    expect(await queue.submit(requests[2])).toMatchObject({ grantedAtMs: null, outcome: null });
+    expect(await queue.submit(requests[3])).toMatchObject({
+      outcome: "cancelled",
+      chargedSeconds: 0,
+    });
+    expect(launch.mock.calls.map(([ticket]) => ticket.operationId)).toEqual([
+      requests[0].operationId,
+      requests[1].operationId,
+    ]);
+  });
   it("keeps one place across sessions and rejects a changed operation", async () => {
     const { queue, launch } = setup();
     const requests = Array.from({ length: 12 }, (_, i) => job(i, 1));

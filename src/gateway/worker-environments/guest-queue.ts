@@ -10,6 +10,8 @@ import type {
 } from "./guest-ticket.js";
 import type { WorkerEnvironmentStore } from "./store.js";
 
+class GuestWorkerAccessRevokedError extends Error {}
+
 export type GuestWorkerRequest = Omit<GuestWorkerJob, "chatDigest"> & { chat: ChatRef };
 
 function bindJob({
@@ -71,23 +73,28 @@ export function createGuestWorkerQueue({
       throw new Error("Guest worker admission is paused");
     }
   };
-  const authorize = (job: GuestWorkerJob) => {
-    active();
-    if (!route.isCurrent(job)) {
-      throw new Error("Guest worker request is no longer authorized");
-    }
+  const admission = (job: GuestWorkerJob) => {
+    let admitted = false;
+    return () => {
+      active();
+      if (!admitted) {
+        if (!route.isCurrent(job)) {
+          throw new GuestWorkerAccessRevokedError("Guest worker request is no longer authorized");
+        }
+        admitted = true;
+      }
+    };
   };
   const launching = new Map<string, AbortController>();
   const lookups = new Map<string, { stopping: boolean; controller: AbortController }>();
-  const cancel = async (job: GuestWorkerJob) => {
-    const [ticket] = await store.guestTicket({ kind: "cancel", job }, active);
+  const cancel = async (job: GuestWorkerJob, admit = active) => {
+    const [ticket] = await store.guestTicket({ kind: "cancel", job }, admit);
     if (ticket?.stopRequested) {
       launching.get(ticket.operationId)?.abort();
     }
     return ticket;
   };
   async function launch(ticket: GuestWorkerTicket) {
-    authorize(ticket);
     const controller = new AbortController();
     launching.set(ticket.operationId, controller);
     try {
@@ -95,22 +102,27 @@ export function createGuestWorkerQueue({
         Math.min(providerCallTimeoutMs ?? 300_000, ticket.heldSeconds * 1000),
       );
       const launchSignal = AbortSignal.any([signal, controller.signal, deadline]);
-      await racePromiseWithAbortSignal(route.launch(ticket, launchSignal), launchSignal);
+      await racePromiseWithAbortSignal(() => route.launch(ticket, launchSignal), launchSignal);
     } finally {
       launching.delete(ticket.operationId);
     }
   }
-  async function inspect(ticket: GuestWorkerTicket) {
+  async function inspect(ticket: GuestWorkerTicket, collect: (error: unknown) => void) {
     active();
     const { operationId, grantedAtMs, heldSeconds } = ticket;
     let observed = ticket;
     if (grantedAtMs === null) {
       return false;
     }
-    if (
-      !ticket.stopRequested &&
-      (now() >= grantedAtMs + heldSeconds * 1_000 || !route.isCurrent(ticket))
-    ) {
+    let mustStop = now() >= grantedAtMs + heldSeconds * 1_000;
+    if (!ticket.stopRequested && !mustStop) {
+      try {
+        mustStop = !route.isCurrent(ticket);
+      } catch (error) {
+        collect(error);
+      }
+    }
+    if (!ticket.stopRequested && mustStop) {
       const stopped = await cancel(ticket);
       if (!stopped || stopped.outcome) {
         return false;
@@ -167,30 +179,43 @@ export function createGuestWorkerQueue({
       const tickets = await store.guestTicket({ kind: "sweep" }, active).finally(() => {
         pass = undefined;
       });
-      const waiting = tickets.filter((ticket) => ticket.grantedAtMs === null);
+      let waiting = tickets.filter((ticket) => ticket.grantedAtMs === null);
       const fillSlots = async () => {
-        while (waiting.length > 0) {
-          const ticket = waiting[0]!;
-          if (!route.isCurrent(ticket)) {
-            await cancel(ticket);
-          } else {
-            const [grant] = await store.guestTicket(
-              { kind: "grant", operationId: ticket.operationId, limits },
-              () => authorize(ticket),
-            );
-            if (!grant) {
-              return;
+        const remaining: GuestWorkerTicket[] = [];
+        let canGrant = true;
+        for (const ticket of waiting) {
+          const admit = admission(ticket);
+          try {
+            if (canGrant) {
+              const [grant] = await store.guestTicket(
+                { kind: "grant", operationId: ticket.operationId, limits },
+                admit,
+              );
+              if (grant) {
+                if (grant.grantedAtMs !== null && !grant.outcome) {
+                  launches.push(launch(grant).catch(collect));
+                }
+                continue;
+              }
+              canGrant = false;
+            } else {
+              admit();
             }
-            if (grant.grantedAtMs !== null && !grant.outcome) {
-              launches.push(launch(grant).catch(collect));
+          } catch (error) {
+            if (error instanceof GuestWorkerAccessRevokedError) {
+              await cancel(ticket).catch(collect);
+              continue;
             }
+            collect(error);
+            canGrant = false;
           }
-          waiting.shift();
+          remaining.push(ticket);
         }
+        waiting = remaining;
       };
       let admissions = fillSlots().catch(collect);
       const check = async (ticket: GuestWorkerTicket) => {
-        if (ticket.grantedAtMs !== null && (await inspect(ticket))) {
+        if (ticket.grantedAtMs !== null && (await inspect(ticket, collect))) {
           admissions = admissions.then(fillSlots).catch(collect);
         }
       };
@@ -206,14 +231,13 @@ export function createGuestWorkerQueue({
       const request = bindJob(job);
       const [ticket] = await store.guestTicket(
         { kind: "submit", job: request, queueSeconds: limits.queueSeconds },
-        () => authorize(request),
+        admission(request),
       );
       return ticket;
     },
     async cancel(job: GuestWorkerRequest) {
       const request = bindJob(job);
-      authorize(request);
-      return cancel(request);
+      return cancel(request, admission(request));
     },
     reconcile() {
       pass ??= Promise.resolve().then(drain);
