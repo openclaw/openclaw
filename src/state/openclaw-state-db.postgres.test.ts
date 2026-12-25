@@ -329,6 +329,17 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       expect((await store.sweepGuestTickets(undefined, admit)).active).toMatchObject([
         { operationId: job.operationId, heldSeconds: 30, outcome: null },
       ]);
+      const stop = { kind: "cancel", job } as const;
+      const [requested] = await store.guestTicket(stop, admit);
+      expect(requested).toMatchObject({
+        changed: true,
+        stopRequested: true,
+        heldSeconds: 30,
+        outcome: null,
+      });
+      const [replayed] = await store.guestTicket(stop, admit);
+      expect(replayed).not.toHaveProperty("changed");
+      expect(replayed).toMatchObject({ stopRequested: true, heldSeconds: 30, outcome: null });
       const receipt = {
         operationId: job.operationId,
         receiptId: "done",

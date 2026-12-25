@@ -53,6 +53,10 @@ function ticket(row: Row): GuestWorkerTicket {
   };
 }
 
+function changedTicket(row: Row) {
+  return Object.assign(ticket(row), { changed: true as const });
+}
+
 function ticketQuery(db: EngineConnection) {
   if (isPostgresSqlConnection(db)) {
     ensureStatePostgresFragment(db, table);
@@ -106,6 +110,7 @@ export function sweepGuestTickets(db: EngineConnection, now: number, beforeSeque
       live.where("granted_at_ms", "is not", null).selectAll(),
     ).rows.map(ticket),
     head: head.map(ticket),
+    fullHead: boundary !== undefined,
     backlog: backlog.map(ticket),
     nextBefore: backlog.at(pageSize - 1)?.sequence,
   };
@@ -115,7 +120,7 @@ export function applyGuestTicketCommand(
   db: EngineConnection,
   now: number,
   command: GuestTicketCommand,
-): Array<GuestWorkerTicket & { inserted?: true }> {
+): Array<GuestWorkerTicket & { changed?: true }> {
   const query = ticketQuery(db);
   const live = query.selectFrom(table).where("settled_at_ms", "is", null);
   const active = live.where("granted_at_ms", "is not", null);
@@ -125,11 +130,11 @@ export function applyGuestTicketCommand(
       db,
       query.selectFrom(table).selectAll().where("operation_id", "=", id),
     );
-  const update = (id: string, patch: Partial<Row>) =>
+  const update = (id: string, patch: Partial<Row>, project = ticket) =>
     executeSqliteQuerySync(
       db,
       query.updateTable(table).set(patch).where("operation_id", "=", id).returningAll(),
-    ).rows.map(ticket);
+    ).rows.map(project);
 
   if (command.kind === "submit") {
     expireWaiting(db, query, now);
@@ -145,12 +150,13 @@ export function applyGuestTicketCommand(
       ) {
         throw new Error("Guest worker operation already belongs to another request");
       }
-      if (command.kind === "cancel" && !previous.outcome) {
+      if (command.kind === "cancel" && !previous.outcome && !previous.stop_requested) {
         return update(
           job.operationId,
           previous.granted_at_ms === null
             ? { outcome: "cancelled", settled_at_ms: now }
             : { stop_requested: 1 },
+          changedTicket,
         );
       }
       return [ticket(previous)];
@@ -189,7 +195,7 @@ export function applyGuestTicketCommand(
           receipt_id: null,
         })
         .returningAll(),
-    ).rows.map((row) => Object.assign(ticket(row), { inserted: true as const }));
+    ).rows.map(changedTicket);
   }
   if (command.kind === "grant") {
     const { limits, operationId } = command;

@@ -205,6 +205,257 @@ describe("guest worker queue", () => {
     }
     expect(launch).toHaveBeenCalledTimes(1);
   });
+  it("refreshes a fully cleared FIFO prefix even when the reverse cursor returns no rows", async () => {
+    const running = job(0);
+    const waiters = Array.from({ length: 128 }, (_, i) => job(i + 1));
+    const revoked = new Set<string>();
+    let released = false;
+    const { service, queue, launch } = setup({
+      limits: { slots: 1, queueSeconds: 10, leaseSeconds: 120, dailySeconds: 240 },
+      isCurrent: (ticket) => !revoked.has(ticket.operationId),
+      reconcile: async (ticket) =>
+        released && ticket.operationId === running.operationId ? receipt(ticket, 4) : undefined,
+    });
+    await queue.submit(running);
+    await queue.reconcile();
+    for (const waiter of waiters) {
+      await queue.submit(waiter);
+    }
+    await queue.reconcile();
+    for (const waiter of waiters.slice(0, 64)) {
+      revoked.add(waiter.operationId);
+    }
+    released = true;
+    const sweep = vi.spyOn(testState.store, "sweepGuestTickets");
+    const passes = vi.spyOn(queue, "reconcile");
+    service.start();
+    for (const [index, pass] of passes.mock.results.entries()) {
+      expect(index).toBeLessThan(4);
+      await pass.value;
+    }
+    const firstPage = await sweep.mock.results[0]!.value;
+    expect(firstPage.head).toHaveLength(64);
+    expect(firstPage.backlog).toHaveLength(0);
+    expect(launch.mock.calls.map(([ticket]) => ticket.operationId)).toEqual([
+      running.operationId,
+      waiters[64]!.operationId,
+    ]);
+    expect(await queue.submit(waiters[65]!)).toMatchObject({ grantedAtMs: null, outcome: null });
+  });
+  it("admits the next FIFO page after the first page exhausts its daily allowance", async () => {
+    const limits = { slots: 64, queueSeconds: 10, leaseSeconds: 10, dailySeconds: 10 };
+    const { queue, service, launch } = setup({
+      limits,
+      reconcile: async (ticket) => receipt(ticket, 10),
+    });
+    const used = Array.from({ length: 64 }, (_, i) => job(i));
+    for (const request of used) {
+      await queue.submit(request);
+    }
+    await queue.reconcile();
+    await queue.reconcile();
+    expect(launch).toHaveBeenCalledTimes(64);
+    launch.mockClear();
+    const denied = used.map((_, i) => job(i + 64, i));
+    const eligible = job(128);
+    for (const request of [...denied, eligible]) {
+      await queue.submit(request);
+    }
+    const passes = vi.spyOn(queue, "reconcile");
+    service.start();
+    for (const [index, pass] of passes.mock.results.entries()) {
+      expect(index).toBeLessThan(3);
+      await pass.value;
+    }
+    expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([eligible.operationId]);
+    expect(await queue.submit(denied[63]!)).toMatchObject({
+      outcome: "denied",
+      heldSeconds: 0,
+      chargedSeconds: 0,
+    });
+  });
+  it("wakes teardown after explicit cancellation without freeing a slot before its receipt", async () => {
+    const first = job(1),
+      waiter = job(2);
+    const confirm = createDeferred();
+    const stop = vi.fn(async (ticket: GuestWorkerTicket) => {
+      if (!ticket.stopRequested) {
+        return undefined;
+      }
+      await confirm.promise;
+      return receipt(ticket, 9);
+    });
+    const { service, queue, launch } = setup({
+      limits: { slots: 1, queueSeconds: 10, leaseSeconds: 120, dailySeconds: 240 },
+      reconcile: stop,
+    });
+    await queue.submit(first);
+    await queue.submit(waiter);
+    const passes = vi.spyOn(queue, "reconcile");
+    service.start();
+    await passes.mock.results[0]!.value;
+    expect(launch).toHaveBeenCalledTimes(1);
+    try {
+      expect(await queue.cancel(first)).toMatchObject({ stopRequested: true, heldSeconds: 120 });
+      await vi.waitFor(() =>
+        expect(stop.mock.calls.some(([ticket]) => ticket.stopRequested)).toBe(true),
+      );
+      const afterStop = passes.mock.calls.length;
+      await queue.cancel(first);
+      expect(passes).toHaveBeenCalledTimes(afterStop);
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(await queue.submit(waiter)).toMatchObject({ grantedAtMs: null, chargedSeconds: 0 });
+    } finally {
+      confirm.resolve();
+    }
+    for (const [index, pass] of passes.mock.results.entries()) {
+      expect(index).toBeLessThan(4);
+      await pass.value;
+    }
+    expect(launch.mock.calls.map(([ticket]) => ticket.operationId)).toEqual([
+      first.operationId,
+      waiter.operationId,
+    ]);
+    expect(await queue.submit(first)).toMatchObject({
+      outcome: "destroyed",
+      chargedSeconds: 9,
+      heldSeconds: 0,
+    });
+  });
+  it.each(["launch", "lookup"] as const)(
+    "propagates committed cancellation during a pending %s without accepting a late reply",
+    async (pending) => {
+      const first = job(1),
+        waiter = job(2);
+      const entered = createDeferred(),
+        late = createDeferred();
+      const oldSignals: AbortSignal[] = [];
+      const stopping = vi.fn();
+      const { service, queue, launch } = setup({
+        limits: { slots: 1, queueSeconds: 10, leaseSeconds: 120, dailySeconds: 240 },
+        launch: async (ticket, signal) => {
+          if (pending === "launch" && ticket.operationId === first.operationId) {
+            oldSignals.push(signal);
+            entered.resolve();
+            await late.promise;
+          }
+        },
+        reconcile: async (ticket, signal) => {
+          if (ticket.stopRequested) {
+            stopping(ticket.operationId);
+            return receipt(ticket, 7);
+          }
+          if (pending === "lookup" && ticket.operationId === first.operationId) {
+            oldSignals.push(signal);
+            entered.resolve();
+            await late.promise;
+            return receipt(ticket, 100);
+          }
+          return undefined;
+        },
+      });
+      const passes = vi.spyOn(queue, "reconcile");
+      await queue.submit(first);
+      service.start();
+      try {
+        if (pending === "lookup") {
+          await passes.mock.results[0]!.value;
+        }
+        await queue.submit(waiter);
+        await entered.promise;
+        await queue.cancel(first);
+        await vi.waitFor(() =>
+          expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([
+            first.operationId,
+            waiter.operationId,
+          ]),
+        );
+        expect(stopping.mock.calls).toEqual([[first.operationId]]);
+        expect(oldSignals.every((s) => s.aborted)).toBe(true);
+      } finally {
+        late.resolve();
+      }
+      await Promise.allSettled(passes.mock.results.map((r) => r.value));
+      expect(await queue.submit(first)).toMatchObject({
+        outcome: "destroyed",
+        heldSeconds: 0,
+        chargedSeconds: 7,
+      });
+    },
+  );
+  it("wakes once for a real waiting cancellation and hands freed capacity to its successor", async () => {
+    const [first, waiting, next] = [job(1), job(2), job(3)] as const;
+    let released = false;
+    const { service, queue, launch } = setup({
+      limits: { slots: 1, queueSeconds: 10, leaseSeconds: 120, dailySeconds: 240 },
+      reconcile: async (ticket) =>
+        released && ticket.operationId === first.operationId ? receipt(ticket, 5) : undefined,
+    });
+    for (const request of [first, waiting, next]) {
+      await queue.submit(request);
+    }
+    const passes = vi.spyOn(queue, "reconcile");
+    service.start();
+    await passes.mock.results[0]!.value;
+    released = true;
+    expect(await queue.cancel(waiting)).toMatchObject({ outcome: "cancelled", chargedSeconds: 0 });
+    for (const [index, pass] of passes.mock.results.entries()) {
+      expect(index).toBeLessThan(3);
+      await pass.value;
+    }
+    const count = passes.mock.calls.length;
+    expect(await queue.cancel(waiting)).toMatchObject({ outcome: "cancelled", chargedSeconds: 0 });
+    expect(await queue.cancel(job(4))).toBeUndefined();
+    expect(passes).toHaveBeenCalledTimes(count);
+    expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([
+      first.operationId,
+      next.operationId,
+    ]);
+  });
+  it("does not dispatch a cancelled grant whose durable reply is still in transit", async () => {
+    const first = job(1),
+      waiter = job(2);
+    const committed = createDeferred(),
+      deliver = createDeferred();
+    const write = testState.store.guestTicket.bind(testState.store);
+    vi.spyOn(testState.store, "guestTicket").mockImplementation(async (input, admit) => {
+      const result = await write(input, admit);
+      if (
+        input.kind === "grant" &&
+        input.operationId === first.operationId &&
+        result[0]?.grantedAtMs != null
+      ) {
+        committed.resolve();
+        await deliver.promise;
+      }
+      return result;
+    });
+    const { service, queue, launch } = setup({
+      limits: { slots: 1, queueSeconds: 10, leaseSeconds: 120, dailySeconds: 240 },
+      reconcile: async (ticket) =>
+        ticket.stopRequested ? { ...receipt(ticket, 0), outcome: "never-created" } : undefined,
+    });
+    await queue.submit(first);
+    await queue.submit(waiter);
+    const passes = vi.spyOn(queue, "reconcile");
+    service.start();
+    try {
+      await committed.promise;
+      expect(await queue.cancel(first)).toMatchObject({ stopRequested: true, heldSeconds: 120 });
+    } finally {
+      deliver.resolve();
+    }
+    for (const [index, pass] of passes.mock.results.entries()) {
+      expect(index).toBeLessThan(5);
+      await pass.value;
+    }
+    expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([waiter.operationId]);
+    expect(await queue.submit(first)).toMatchObject({
+      outcome: "never-created",
+      chargedSeconds: 0,
+      heldSeconds: 0,
+    });
+  });
   it("leaves ordinary worker profiles outside guest admission", () => {
     expect(createService(createProvider()).guestQueue).toBeUndefined();
   });
