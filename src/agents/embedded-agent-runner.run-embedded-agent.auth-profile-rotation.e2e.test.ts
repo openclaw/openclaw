@@ -148,6 +148,10 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   try {
+    const { closeOpenClawAgentDatabasesAsync } = await vi.importActual<
+      typeof import("../state/openclaw-agent-db-lifecycle.js")
+    >("../state/openclaw-agent-db-lifecycle.js");
+    await closeOpenClawAgentDatabasesAsync();
     await fs.rm(agentDir, { recursive: true, force: true });
     await fs.rm(workspaceDir, { recursive: true, force: true });
   } finally {

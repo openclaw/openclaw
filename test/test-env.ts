@@ -25,6 +25,12 @@ type InstallTestEnvOptions =
   | { mode?: "live-aware"; loadProfileEnv?: boolean }
   | { mode: "hermetic" };
 
+type TestEnvCleanupOptions = { preserveHome?: boolean };
+type TestEnvHandle = {
+  cleanup: (options?: TestEnvCleanupOptions) => void;
+  tempHome: string;
+};
+
 const ISOLATED_TEST_CREDENTIAL_ENV_KEYS = [
   "TELEGRAM_BOT_TOKEN",
   "DISCORD_BOT_TOKEN",
@@ -488,10 +494,7 @@ function stageLiveTestState(params: {
   restoreClaudeConfigFromBackupIfNeeded(params.tempHome);
 }
 
-export function installTestEnv(options?: InstallTestEnvOptions): {
-  cleanup: () => void;
-  tempHome: string;
-} {
+export function installTestEnv(options?: InstallTestEnvOptions): TestEnvHandle {
   const {
     hermetic,
     live,
@@ -559,9 +562,11 @@ export function installTestEnv(options?: InstallTestEnvOptions): {
 
     return {
       tempHome,
-      cleanup: () => {
+      cleanup: (cleanupOptions) => {
         restore.restore();
-        removeHome();
+        if (!cleanupOptions?.preserveHome) {
+          removeHome();
+        }
       },
     };
   } catch (error) {
@@ -572,9 +577,6 @@ export function installTestEnv(options?: InstallTestEnvOptions): {
   }
 }
 
-export function withIsolatedTestHome(options?: InstallTestEnvOptions): {
-  cleanup: () => void;
-  tempHome: string;
-} {
+export function withIsolatedTestHome(options?: InstallTestEnvOptions): TestEnvHandle {
   return installTestEnv(options);
 }

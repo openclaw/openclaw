@@ -71,6 +71,19 @@ it("does not reuse a legacy database in a recycled PID namespace", () => {
   expect(fs.readFileSync(legacyPath)).toEqual(legacyBytes);
 });
 
+it("restores the caller while retaining a failed test home", () => {
+  const callerHome = homeScope();
+  const testEnv = installOwnedEnv();
+  const marker = path.join(testEnv.tempHome, "retained-marker");
+  fs.writeFileSync(marker, "failed fixture");
+  closeOpenClawStateDatabaseByPath(testEnv.databasePath);
+
+  testEnv.cleanup({ preserveHome: true });
+
+  expect(homeScope()).toEqual(callerHome);
+  expect(fs.readFileSync(marker, "utf8")).toBe("failed fixture");
+});
+
 it("owns distinct nested and subsequent generations and restores the caller's state", () => {
   const callerState = path.join(sandbox, "caller-state");
   fs.mkdirSync(callerState);

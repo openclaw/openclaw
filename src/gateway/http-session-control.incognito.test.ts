@@ -17,6 +17,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { useUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
@@ -113,7 +114,20 @@ vi.mock("../agents/agent-tools.before-tool-call.js", async (original) => ({
   },
 }));
 
-const tempDirs = useAutoCleanupTempDirTracker(afterAll);
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterAll(async () => {
+    try {
+      await closeHttpServer(server);
+      await lastHandled;
+      memorySessionActorOwners.closeDatabase(location);
+      await closeOpenClawAgentDatabasesAsync();
+      await closeOpenClawStateDatabaseAsync();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    cleanup();
+  }),
+);
 const prepareProfiles = useUserProfileCatalogForTest();
 const defaultConfig = runtime.cfg;
 const authority = { assertCurrent() {}, authorize() {} };
@@ -165,13 +179,6 @@ beforeEach(() => {
 afterEach(() => {
   runtime.cfg = defaultConfig;
   vi.restoreAllMocks();
-});
-afterAll(async () => {
-  await closeHttpServer(server);
-  await lastHandled;
-  memorySessionActorOwners.closeDatabase(location);
-  await closeOpenClawAgentDatabasesAsync();
-  vi.unstubAllEnvs();
 });
 async function seed() {
   const id = `http-${++sequence}`;

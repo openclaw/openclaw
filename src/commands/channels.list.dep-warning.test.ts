@@ -8,6 +8,7 @@ import {
   resetPluginLoaderTestStateForTest,
 } from "../plugins/loader.test-fixtures.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { channelsListCommand } from "./channels/list.js";
 
 vi.mock("../plugins/bundled-dir.js", async (importOriginal) => {
@@ -25,7 +26,10 @@ afterEach(() => {
   resetPluginRuntimeStateForTest();
 });
 
-afterAll(cleanupPluginLoaderFixturesForTest);
+afterAll(async () => {
+  await closeOpenClawStateDatabaseAsync();
+  cleanupPluginLoaderFixturesForTest();
+});
 
 // Mirrors Matrix (#190243): the legacy sync auth probe goes through a deprecated
 // SDK path and emits DEP_PLUGIN_SDK; the async probe does not.

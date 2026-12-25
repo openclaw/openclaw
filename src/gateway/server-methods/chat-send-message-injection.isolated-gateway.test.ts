@@ -36,6 +36,7 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox-source.js";
 import { reserveSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { getGatewayLifecycleRuntime } from "../server-lifecycle-runtime-context.js";
 import {
   dispatchInboundMessageMock,
@@ -168,12 +169,15 @@ async function seedActiveTurn(params: { sessionKey?: string; sourceTurnId?: stri
 
 afterAll(async () => {
   clearLiveOperation();
-  if (sessionStoreDir) {
-    // Defer removal until Gateway teardown; Windows may still hold SQLite handles.
-    await fs.rm(sessionStoreDir, { recursive: true, force: true }).catch(() => undefined);
-    sessionStoreDir = undefined;
+  try {
+    if (sessionStoreDir) {
+      await closeOpenClawAgentDatabasesAsync(sessionStoreDir);
+      await fs.rm(sessionStoreDir, { recursive: true, force: true }).catch(() => undefined);
+      sessionStoreDir = undefined;
+    }
+  } finally {
+    testState.sessionStorePath = undefined;
   }
-  testState.sessionStorePath = undefined;
 });
 
 describe("ordinary steering isolated-gateway proof", () => {
