@@ -192,6 +192,23 @@ it("labels a recent private consumption as delivery=consumed_privately", async (
   expect(await promptFor()).toContain("delivery=consumed_privately;");
 });
 
+it("labels a private consumption consumed_privately while its requester wake remains", async () => {
+  seedResult({
+    runId: "retained-wake",
+    completionTarget: "parent",
+    delivery: { status: "delivered", consumedPrivately: true },
+    requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
+  });
+  expectText(
+    await promptFor(),
+    [
+      "## Child results awaiting delivery",
+      "delivery=consumed_privately; requester_continuation=pending;",
+    ],
+    ["delivery=delivered;"],
+  );
+});
+
 it.each([
   { status: "failed", cleaned: true, wake: false, outstanding: false },
   { status: "failed", cleaned: false, wake: false, outstanding: true },

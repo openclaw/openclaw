@@ -102,6 +102,7 @@ export function registerLifecycleDeliveryReceiptCases({
       status: "delivered",
       requesterDelivery: entry.delivery?.requesterDelivery,
     });
+    expect(resolveSubagentDeliveryStatus(readLifecycleRun(entry))).toBe("consumed_privately");
     expect(await readVisibleChildResults(entry)).toEqual(visibleResultsBefore);
   });
 

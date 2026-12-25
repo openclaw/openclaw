@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import type { SessionTranscriptRuntimeTarget } from "../../../config/sessions/session-accessor.js";
@@ -13,6 +14,7 @@ import {
   buildAnnounceIdFromChildRun,
   buildAnnounceIdempotencyKey,
 } from "../../announce-idempotency.js";
+import { normalizeMessageToolIdempotencyKeyPart } from "../../tools/message-tool-idempotency.js";
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
 import type { SubagentRunOutcome } from "../subagent-run-outcome.types.js";
 import { resolveSubagentChildSessionOwner } from "./subagent-child-session-owner.js";
@@ -111,6 +113,60 @@ export const recordAnnounceDeliveryResult = (
   }
 };
 
+const readRequesterDeliveryMirrors = async (
+  params: SubagentLifecycleOptions,
+  entry: SubagentRunRecord,
+): Promise<Record<string, unknown>[]> => {
+  try {
+    const history = await withPluginRuntimeGatewayContextResolver(
+      getGatewayContextResolver(entry),
+      () =>
+        params.callGateway<{
+          messages?: unknown[];
+        }>({
+          method: "chat.history",
+          params: {
+            sessionKey: entry.requesterSessionKey,
+            agentId: entry.requesterAgentId,
+            limit: 25,
+            maxChars: DELIVERY_MIRROR_HISTORY_MAX_CHARS,
+          },
+          timeoutMs: 5_000,
+        }),
+    );
+    return (history.messages ?? [])
+      .filter(isRecord)
+      .filter(
+        (record) =>
+          record.role === "assistant" &&
+          record.provider === "openclaw" &&
+          (record.model === "delivery-mirror" || record.model === "automation-result"),
+      );
+  } catch {
+    return [];
+  }
+};
+
+/** A restart drops the turn's delivery result, but its sends stay mirrored under its run ID. */
+export const hasMirroredRequesterFinal = async (
+  params: SubagentLifecycleOptions,
+  entry: SubagentRunRecord,
+): Promise<boolean> => {
+  const receipt = entry.delivery?.requesterDelivery;
+  const runId =
+    receipt?.state === "consumed" ? normalizeMessageToolIdempotencyKeyPart(receipt.runId) : null;
+  if (!runId) {
+    return false;
+  }
+  return (await readRequesterDeliveryMirrors(params, entry)).some(
+    (record) =>
+      typeof record.idempotencyKey === "string" &&
+      record.idempotencyKey.startsWith(`${runId}:message-tool:`) &&
+      // Only an interim send is marked false.
+      (!isRecord(record.openclawDeliveryMirror) || record.openclawDeliveryMirror.final !== false),
+  );
+};
+
 export const hasPriorRequesterDeliveryMirror = async (
   params: SubagentLifecycleOptions,
   entry: SubagentRunRecord,
@@ -139,50 +195,16 @@ export const hasPriorRequesterDeliveryMirror = async (
       value.startsWith(`${expectedIdempotencyKey}:message-tool:internal-source-reply:`) ||
       value.startsWith(`${entry.runId}:message-tool:`) ||
       value.startsWith(`${entry.runId}:internal-source-reply:`));
-  try {
-    const history = await withPluginRuntimeGatewayContextResolver(
-      getGatewayContextResolver(entry),
-      () =>
-        params.callGateway<{
-          messages?: unknown[];
-        }>({
-          method: "chat.history",
-          params: {
-            sessionKey: entry.requesterSessionKey,
-            agentId: entry.requesterAgentId,
-            limit: 25,
-            maxChars: DELIVERY_MIRROR_HISTORY_MAX_CHARS,
-          },
-          timeoutMs: 5_000,
-        }),
-    );
-    const mirror = history.messages?.find((message) => {
-      if (!message || typeof message !== "object") {
-        return undefined;
-      }
-      const record = message as Record<string, unknown>;
-      const timestamp = record.timestamp;
-      if (
-        typeof timestamp !== "number" ||
-        !Number.isFinite(timestamp) ||
-        timestamp < mirrorNotBefore ||
-        timestamp > mirrorNotAfter ||
-        !isExpectedMirrorIdempotencyKey(record.idempotencyKey)
-      ) {
-        return undefined;
-      }
-      const text = extractTextFromChatContent(record.content, { joinWith: "" });
-      return (
-        record.role === "assistant" &&
-        record.provider === "openclaw" &&
-        (record.model === "delivery-mirror" || record.model === "automation-result") &&
-        text === expectedText
-      );
-    });
-    return mirror ? (mirror as { timestamp: number }).timestamp : undefined;
-  } catch {
-    return undefined;
-  }
+  const mirror = (await readRequesterDeliveryMirrors(params, entry)).find(
+    ({ timestamp, idempotencyKey, content }) =>
+      typeof timestamp === "number" &&
+      Number.isFinite(timestamp) &&
+      timestamp >= mirrorNotBefore &&
+      timestamp <= mirrorNotAfter &&
+      isExpectedMirrorIdempotencyKey(idempotencyKey) &&
+      extractTextFromChatContent(content, { joinWith: "" }) === expectedText,
+  );
+  return typeof mirror?.timestamp === "number" ? mirror.timestamp : undefined;
 };
 
 export const captureSubagentRunResult = async (
