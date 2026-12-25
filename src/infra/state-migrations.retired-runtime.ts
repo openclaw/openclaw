@@ -168,7 +168,7 @@ export async function migrateRetiredRuntimeState(
         { env },
       );
     },
-    "Use /focus in each archived conversation to reconnect its target session.",
+    "There is no command to reconnect these conversations. The archive preserves the original file, including any conversation and target-session details.",
   );
   const defaultStateDir = path.join(resolveRequiredHomeDir(env, os.homedir), ".openclaw");
   if (path.resolve(params.stateDir) === path.resolve(defaultStateDir)) {
