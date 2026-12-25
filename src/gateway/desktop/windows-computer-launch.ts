@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../../config/gateway-env-selection.js";
 import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
 import { getWindowsPowerShellExePath } from "../../infra/windows-install-roots.js";
 import { buildEncodedPowerShellArgs } from "../../infra/windows-powershell-spawn.js";
@@ -196,6 +197,20 @@ $source = $sink = $pipe
 } finally { $pipe.Dispose() }
 `;
 
+export function computerWorkerProfileEnv(env: NodeJS.ProcessEnv) {
+  return Object.fromEntries(
+    [
+      "OPENCLAW_HOME",
+      "OPENCLAW_STATE_DIR",
+      "OPENCLAW_CONFIG_PATH",
+      "OPENCLAW_PROFILE",
+      "OPENCLAW_INCLUDE_ROOTS",
+    ]
+      .filter((key) => GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key) && env[key])
+      .map((key) => [key, env[key]]),
+  );
+}
+
 export function prepareWindowsComputerLaunch({
   argv,
   env,
@@ -208,11 +223,7 @@ export function prepareWindowsComputerLaunch({
   if (!exe || argv.some((arg) => /["\r\n\0]/u.test(arg) || arg.endsWith("\\"))) {
     throw new Error("Invalid Windows computer worker path");
   }
-  const profile = Object.fromEntries(
-    ["OPENCLAW_HOME", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH", "OPENCLAW_PROFILE"]
-      .filter((key) => env[key])
-      .map((key) => [key, env[key]]),
-  );
+  const profile = computerWorkerProfileEnv(env);
   const launch = Buffer.from(
     JSON.stringify({ exe, args: args.map((arg) => `"${arg}"`).join(" "), profile }),
   ).toString("base64");

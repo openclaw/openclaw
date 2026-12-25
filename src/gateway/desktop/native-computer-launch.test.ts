@@ -1,7 +1,14 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  normalizeConfigIoDeps,
+  resolveConfigIncludesForRead,
+} from "../../config/io.read-helpers.js";
 import * as roots from "../../infra/windows-install-roots.js";
 import { buildEncodedPowerShellArgs } from "../../infra/windows-powershell-spawn.js";
 import * as commands from "../../process/exec.js";
+import { withTempDir } from "../../test-utils/temp-dir.js";
 import {
   openNativeReadinessWindow,
   prepareNativeComputerLaunch,
@@ -20,6 +27,11 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
+
+function windowsLaunchData(script: string): { profile: NodeJS.ProcessEnv } {
+  const data = /FromBase64String\('([^']+)'\)/u.exec(script)?.[1];
+  return JSON.parse(Buffer.from(data ?? "", "base64").toString());
+}
 
 describe.runIf(process.platform === "linux")("native computer seat", () => {
   function fixture() {
@@ -156,21 +168,50 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
     }
   });
 
-  it("does not treat a live Wayland socket and capable portals as a desktop grant", async () => {
-    const { seat, replies } = fixture();
+  it.each(["linux", "win32"])(
+    "keeps approved external config includes for %s workers",
+    async (platform) => {
+      await withTempDir("desktop-include-", async (root) => {
+        const shared = path.join(root, "shared");
+        const config = path.join(root, "profile", "openclaw.json");
+        await fs.mkdir(shared);
+        await fs.mkdir(path.dirname(config));
+        const parsed = { $include: "../shared/gateway.json" };
+        const expected = { gateway: { mode: "local" } };
+        await fs.writeFile(path.join(shared, "gateway.json"), JSON.stringify(expected));
+        const resolve = (env: NodeJS.ProcessEnv) =>
+          resolveConfigIncludesForRead(parsed, config, normalizeConfigIoDeps({ env }));
+        const env = { OPENCLAW_CONFIG_PATH: config, OPENCLAW_INCLUDE_ROOTS: shared };
+        expect(resolve(env)).toEqual(expected);
+        expect(() => resolve({})).toThrow("Include path escapes config directory");
+        const input = { ...launch, env };
+        if (platform === "linux") {
+          fixture();
+          expect(resolve((await prepareNativeComputerLaunch(input)).env)).toEqual(expected);
+        } else {
+          vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+          const { argv } = prepareWindowsComputerLaunch(input);
+          const script = Buffer.from(argv.at(-1) ?? "", "base64").toString("utf16le");
+          expect(resolve(windowsLaunchData(script).profile)).toEqual(expected);
+        }
+      });
+    },
+  );
+
+  it.each([
+    { WAYLAND_DISPLAY: "wayland-1" },
+    { AvailableSourceTypes: "u 2" },
+    { AvailableDeviceTypes: "u 2" },
+    {},
+  ])("offers Xorg or skip without probing Wayland %o", async (change) => {
+    const { seat, replies, query } = fixture();
     seat.Type = "wayland";
-    replies.WAYLAND_DISPLAY = "wayland-1";
-    await expect(prepareNativeComputerLaunch(launch)).rejects.toThrow("socket");
-    replies.WAYLAND_DISPLAY = "wayland-2";
-    replies.AvailableSourceTypes = "u 2";
-    await expect(prepareNativeComputerLaunch(launch)).rejects.toThrow("ScreenCast");
-    replies.AvailableSourceTypes = "u 3";
-    replies.AvailableDeviceTypes = "u 2";
-    await expect(prepareNativeComputerLaunch(launch)).rejects.toThrow("RemoteDesktop");
-    replies.AvailableDeviceTypes = "u 7";
-    await expect(prepareNativeComputerLaunch(launch)).rejects.toThrow(
-      "cannot verify a screen and input grant",
-    );
+    Object.assign(replies, change);
+    await expect(prepareNativeComputerLaunch(launch)).rejects.toThrow(/Wayland.*Xorg.*skip/u);
+    expect(query.mock.calls.map(([command]) => command)).toEqual([
+      "/usr/bin/loginctl",
+      "/usr/bin/loginctl",
+    ]);
   });
 
   it("rejects a seat switch during preparation", async () => {
@@ -203,8 +244,7 @@ it("keeps Windows worker paths and profile selection as data, not shell text or 
   expect(completion).toBeGreaterThan(script.indexOf("$worker.Dispose()"));
   expect(script.slice(0, completion)).toContain("$worker.ExitCode -ne 0");
   expect(script).toContain("[Desktop]::Relay($pipe, $sink)");
-  const data = /FromBase64String\('([^']+)'\)/u.exec(script)?.[1];
-  expect(JSON.parse(Buffer.from(data ?? "", "base64").toString())).toEqual({
+  expect(windowsLaunchData(script)).toEqual({
     exe: "C:\\Program Files\\node.exe",
     args: '"C:\\it\'s $(a) worker.js"',
     profile: { OPENCLAW_PROFILE: "fixture" },

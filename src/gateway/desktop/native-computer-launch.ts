@@ -3,6 +3,7 @@ import { runExec } from "../../process/exec.js";
 import type { NativeComputerLaunch, PreparedComputerLaunch } from "./computer-launch.js";
 import {
   assertWindowsComputerSession,
+  computerWorkerProfileEnv,
   prepareWindowsComputerLaunch,
 } from "./windows-computer-launch.js";
 
@@ -125,20 +126,13 @@ async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
   }
   const desktop: NodeJS.ProcessEnv = {
     ...resolveDiagnosticProcessEnv(env),
+    ...computerWorkerProfileEnv(env),
     GDK_BACKEND: "x11",
     ...bus,
     XDG_SESSION_ID: id,
     XDG_SESSION_TYPE: session.Type,
   };
-  for (const key of [
-    "OPENCLAW_HOME",
-    "OPENCLAW_STATE_DIR",
-    "OPENCLAW_CONFIG_PATH",
-    "OPENCLAW_PROFILE",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_CACHE_HOME",
-  ]) {
+  for (const key of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]) {
     if (env[key]) {
       desktop[key] = env[key];
     }
@@ -189,37 +183,8 @@ async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
       }
     }
   } else if (session.Type === "wayland") {
-    const display = await managerValue("WAYLAND_DISPLAY");
-    if (
-      !display ||
-      !/^wayland-[0-9]+$/u.test(display) ||
-      !(await socket(`${runtime}/${display}`))
-    ) {
-      unavailable(
-        "No local Wayland socket for the Gateway user. Sign in again or choose an Xorg session and retry.",
-      );
-    }
-    const portal = async (name: string, property: string, required: number) => {
-      const value = await query(
-        "busctl",
-        "--user",
-        "get-property",
-        "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop",
-        `org.freedesktop.portal.${name}`,
-        property,
-      );
-      const flags = Number(/^u (\d+)$/u.exec(value ?? "")?.[1]);
-      if ((flags & required) !== required) {
-        unavailable(
-          `The Wayland ${name} portal cannot provide desktop sharing with keyboard and pointer control. Use a desktop with both portals or sign in with Xorg and retry.`,
-        );
-      }
-    };
-    await portal("ScreenCast", "AvailableSourceTypes", 1);
-    await portal("RemoteDesktop", "AvailableDeviceTypes", 3);
     unavailable(
-      "Wayland portals are present, but the bundled driver cannot verify a screen and input grant for this login through the desktop check. Sign out, choose an Xorg session on the Gateway computer and retry, or skip desktop control.",
+      "Wayland is not supported for desktop control. Sign in to an Xorg session on the Gateway computer if available, or skip desktop control and finish setup.",
     );
   } else {
     unavailable(login);
