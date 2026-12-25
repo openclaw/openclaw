@@ -46,28 +46,38 @@ vi.mock("./runtime-visible-channels.js", () => ({
     mocks.scopedRegistryChannelIds.has(channel) ? { id: channel } : undefined,
 }));
 
-function createRepairHint(channelId: string) {
-  return {
-    pluginId: channelId,
-    channelId,
-    label: channelId === "whatsapp" ? "WhatsApp" : "Feishu",
-    installSpec: `@openclaw/${channelId}`,
-    installCommand: `openclaw plugins install @openclaw/${channelId}`,
-    doctorFixCommand: "openclaw doctor --fix",
-    repairHint: `Install the official external plugin with: openclaw plugins install @openclaw/${channelId}, or run: openclaw doctor --fix.`,
-  };
-}
-
 vi.mock("../../plugins/official-external-plugin-repair-hints.js", () => ({
   resolveMissingOfficialExternalChannelPluginRepairHint: ({ channelId }: { channelId: string }) =>
-    mocks.missingOfficialExternalChannels.has(channelId) ? createRepairHint(channelId) : null,
+    mocks.missingOfficialExternalChannels.has(channelId)
+      ? {
+          pluginId: channelId,
+          channelId,
+          label: channelId === "whatsapp" ? "WhatsApp" : "Feishu",
+          installSpec: `@openclaw/${channelId}`,
+          installCommand: `openclaw plugins install @openclaw/${channelId}`,
+          doctorFixCommand: "openclaw doctor --fix",
+          repairHint: `Install the official external plugin with: openclaw plugins install @openclaw/${channelId}, or run: openclaw doctor --fix.`,
+        }
+      : null,
   resolveMissingOfficialExternalChannelPluginRepairHints: ({
     channelIds,
   }: {
     channelIds: string[];
   }) =>
     channelIds.flatMap((channelId) =>
-      mocks.missingOfficialExternalChannels.has(channelId) ? [createRepairHint(channelId)] : [],
+      mocks.missingOfficialExternalChannels.has(channelId)
+        ? [
+            {
+              pluginId: channelId,
+              channelId,
+              label: channelId === "whatsapp" ? "WhatsApp" : "Feishu",
+              installSpec: `@openclaw/${channelId}`,
+              installCommand: `openclaw plugins install @openclaw/${channelId}`,
+              doctorFixCommand: "openclaw doctor --fix",
+              repairHint: `Install the official external plugin with: openclaw plugins install @openclaw/${channelId}, or run: openclaw doctor --fix.`,
+            },
+          ]
+        : [],
     ),
 }));
 
