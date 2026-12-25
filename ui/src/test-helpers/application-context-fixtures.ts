@@ -27,6 +27,8 @@ const unavailableMentionsCapability = {
 
 const emptySidebarAttentionStore = {
   entries: [],
+  seen: null,
+  markSeen: () => undefined,
   reefReviews: undefined,
   hasFailedAutomation: false,
   refreshOpenClawId: () => undefined,

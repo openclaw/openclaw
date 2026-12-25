@@ -59,6 +59,7 @@ import {
   retainedDismissals,
 } from "./sidebar-attention-update.ts";
 import { SidebarGatewayHealth } from "./sidebar-gateway-health.ts";
+import { SidebarInboxSeen, type InboxSeenRecord } from "./sidebar-inbox-seen.ts";
 
 registerSidebarAttentionEnglish();
 
@@ -116,6 +117,7 @@ function isSidebarCronJob(job: unknown): job is SidebarCronJob {
 
 export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
+  readonly #seen: SidebarInboxSeen;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
   readonly #automationOffers = new Map<string, { name: string; review: CronJobReview }>();
@@ -155,6 +157,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.mentions = createMentionsCapability(sources.gateway, {
       connectionBootstrap: sources.connectionBootstrap,
     });
+    this.#seen = new SidebarInboxSeen(sources.gateway, onChange);
     this.loadedClient = null;
     this.#stopSubscriptions = [
       sources.gateway.subscribe(() => this.#synchronizeGateway()),
@@ -248,6 +251,14 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
             entry.dismissal.kind === "outbox" && this.#reviewedOutbox.has(entry.dismissal.signature)
           )),
     );
+  }
+
+  get seen(): InboxSeenRecord | null {
+    return this.#seen.record;
+  }
+
+  markSeen(entries: readonly SidebarInboxEntry[]): void {
+    this.#seen.markSeen(entries);
   }
 
   get reefReviews() {
@@ -968,5 +979,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       stop();
     }
     this.mentions.dispose();
+    this.#seen.dispose();
   }
 }

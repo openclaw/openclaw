@@ -1,6 +1,7 @@
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import type { SidebarAttentionDismissal } from "../components/sidebar-attention-dismissals.ts";
 import type { SidebarInboxEntry } from "../components/sidebar-attention-entries.ts";
+import type { InboxSeenRecord } from "../components/sidebar-inbox-seen.ts";
 import type { AgentCapability } from "../lib/agents/index.ts";
 import type { ChannelCapability, createChannelCapability } from "../lib/channels/index.ts";
 import type { AgentSelectionCapability } from "./agent-selection.ts";
@@ -22,6 +23,8 @@ export type SidebarAttentionStoreSources = {
 
 export type SidebarAttentionStoreOwner = {
   readonly entries: readonly SidebarInboxEntry[];
+  readonly seen: InboxSeenRecord | null;
+  markSeen(entries: readonly SidebarInboxEntry[]): void;
   readonly reefReviews: ChannelCapability["state"]["reefReviews"];
   readonly hasFailedAutomation: boolean;
   readonly mentions: MentionsCapability;
@@ -47,6 +50,12 @@ export function createSidebarAttentionStore(sources: SidebarAttentionStoreSource
   return {
     get entries() {
       return owner?.entries ?? [];
+    },
+    get seen() {
+      return owner?.seen ?? null;
+    },
+    markSeen(entries: readonly SidebarInboxEntry[]) {
+      owner?.markSeen(entries);
     },
     get reefReviews() {
       return owner?.reefReviews;
