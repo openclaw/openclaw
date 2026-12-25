@@ -27,6 +27,7 @@ import type {
 } from "./session-transcript-hydration.types.js";
 import { readSessionTranscriptMaintenance } from "./session-transcript-maintenance-read.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
+import { TranscriptReportNavigation } from "./session-transcript-report-policy.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import { createTranscriptPayloadUpdater, prepareTranscriptPayload } from "./transcript-payload.js";
 
@@ -218,6 +219,167 @@ it("replays matching custom bodies and skips unrelated entries on the selected b
     expect(read(customType)).toEqual([first, compressed]);
     update({ ...payload, event_zstd: Buffer.from([1, 2, 3]), seq: 2 });
     expect(replay).toThrow();
+  }));
+
+function interveningMessages(parentId: string) {
+  return Array.from({ length: 300 }, (_, index) =>
+    messageEvent(
+      `turn-${index}`,
+      index === 0 ? parentId : `turn-${index - 1}`,
+      makeUserMessage(`unrelated turn ${index}`, index + 1),
+    ),
+  );
+}
+
+it.each(["padded id", "malformed report"] as const)(
+  "preserves exact Code Mode ancestry and validation for a message with a %s",
+  (variant) =>
+    withSessionState("maintenance-code-mode-message", async ({ scope }) => {
+      const write = {
+        type: "custom",
+        id: "write",
+        parentId: null,
+        customType,
+        data: storeWrite("original"),
+      };
+      const messages = interveningMessages(write.id);
+      const final = messages.at(-1)!;
+      const tip = messageEvent("tip", final.id, makeUserMessage("latest", 400));
+      const previous = messageEvent(
+        variant === "padded id" ? ` ${final.id} ` : final.id,
+        final.parentId,
+        makeUserMessage(variant === "padded id" ? "turn" : "compressible ".repeat(1024), 300),
+      );
+      await replaceTranscriptEvents(scope, [
+        { type: "session", id: scope.sessionId, version: 3 },
+        write,
+        ...messages.slice(0, -1),
+        previous,
+        tip,
+      ]);
+      const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+      const read = () =>
+        readSessionTranscriptMaintenance(database, scope, {
+          operation: "code-mode-store",
+          leafEntryId: tip.id,
+        }).store;
+      if (variant === "padded id") {
+        expect(read()?.writes.size).toBe(0);
+        return;
+      }
+      expect(read()?.writes.get("key")?.value).toBe("original");
+      const payload = prepareTranscriptPayload(database.db, JSON.stringify(previous));
+      assert(payload.event_zstd && payload.navigation_json);
+      const metadata: unknown = JSON.parse(payload.navigation_json);
+      assert(isRecord(metadata) && isRecord(metadata.report) && isRecord(metadata.report.entry));
+      delete metadata.report.entry.id;
+      createTranscriptPayloadUpdater(
+        database.db,
+        scope.sessionId,
+      )({
+        ...payload,
+        navigation_json: JSON.stringify(metadata),
+        seq: messages.length + 1,
+      });
+      expect(read).toThrow("Invalid compressed transcript report facts");
+    }),
+);
+
+it("replays a linear Code Mode history without walking the entire branch again", () =>
+  withSessionState("maintenance-code-mode-linear", async ({ scope }) => {
+    const first = {
+      type: "custom",
+      id: "first",
+      parentId: null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      customType,
+      data: storeWrite("before"),
+    };
+    const messages = interveningMessages(first.id);
+    const last = {
+      ...first,
+      id: "last",
+      parentId: messages.at(-1)!.id,
+      message: { role: "user" },
+      data: storeWrite("after ".repeat(1024)),
+    };
+    const other = { ...last, id: "other", parentId: last.id, customType: "other" };
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      first,
+      ...messages,
+      last,
+      other,
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const read = (leafEntryId: string) =>
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "code-mode-store",
+        leafEntryId,
+      }).store;
+    const update = createTranscriptPayloadUpdater(database.db, scope.sessionId);
+    const corrupted = Buffer.from([1, 2, 3]);
+    const unrelated = prepareTranscriptPayload(
+      database.db,
+      JSON.stringify(other).replace('"customType":', `"customType":"${customType}","customType":`),
+    );
+    assert(unrelated.event_zstd);
+    update({ ...unrelated, event_zstd: corrupted, seq: messages.length + 3 });
+    const walk = vi.spyOn(TranscriptReportNavigation.prototype, "customBranchSequences");
+    const reads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(database.db),
+      ["reports"],
+      (sql) => (sql.includes("report_and_navigation_json") ? "reports" : null),
+    );
+    try {
+      expect(read(other.id)).toEqual({
+        writes: new Map([["key", { value: last.data.set.key, networkContent: true }]]),
+        incremental: false,
+      });
+      expect(reads.rowCounts.reports).toBe(messages.length + 4);
+      expect(walk).not.toHaveBeenCalled();
+      expect(read(last.parentId)?.writes.get("key")?.value).toBe("before");
+      expect(read("missing")).toBeUndefined();
+
+      // The missing legacy hint cannot exclude this write. Its body must still decode.
+      const payload = prepareTranscriptPayload(database.db, JSON.stringify(last));
+      assert(payload.event_zstd && payload.navigation_json);
+      const legacy: unknown = JSON.parse(payload.navigation_json);
+      assert(isRecord(legacy) && isRecord(legacy.navigation));
+      delete legacy.navigation.customType;
+      const selected = {
+        ...payload,
+        navigation_json: JSON.stringify(legacy),
+        seq: messages.length + 2,
+      };
+      update(selected);
+      expect(read(other.id)?.writes.get("key")?.value).toBe(last.data.set.key);
+      walk.mockClear();
+      // A detached tip must not replay writes from its former ancestry.
+      const tipSeq = messages.length + 3;
+      update({
+        ...prepareTranscriptPayload(database.db, JSON.stringify({ ...other, parentId: null })),
+        seq: tipSeq,
+      });
+      reads.rowCounts.reports = 0;
+      expect(read(other.id)?.writes.size).toBe(0);
+      expect(walk).toHaveBeenCalledTimes(1);
+      expect(reads.rowCounts.reports).toBe(messages.length + 4);
+      // A late fork still needs the earlier write.
+      const fork = { ...other, parentId: messages[10]!.id };
+      update({ ...prepareTranscriptPayload(database.db, JSON.stringify(fork)), seq: tipSeq });
+      expect(read(other.id)?.writes.get("key")?.value).toBe("before");
+      // Adjacent parent links alone do not prove uniqueness. The last ID wins.
+      const duplicate = { ...other, id: last.id };
+      update({ ...prepareTranscriptPayload(database.db, JSON.stringify(duplicate)), seq: tipSeq });
+      expect(read(duplicate.id)?.writes.size).toBe(0);
+      update({ ...unrelated, event_zstd: corrupted, seq: tipSeq });
+      update({ ...selected, event_zstd: corrupted });
+      expect(() => read(other.id)).toThrow("Corrupt transcript body");
+    } finally {
+      walk.mockRestore();
+      reads.restore();
+    }
   }));
 
 it("streams consecutive Code Mode bodies and folds each before decoding the next", () =>
