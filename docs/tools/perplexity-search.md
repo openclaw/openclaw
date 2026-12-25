@@ -137,6 +137,8 @@ Total content budget (max 1000000).
 Per-page token limit.
 </ParamField>
 
+On the native Search API, use either `freshness` or a date range (`date_after`, `date_before`), not both. Combining them returns `conflicting_time_filters` before any request is sent.
+
 Sonar accepts only `query`, `count`, and `freshness`. It ignores `count`, because it returns one answer. The other parameters return an error.
 
 Results are cached for 15 minutes by default (`cacheTtlMinutes`).
