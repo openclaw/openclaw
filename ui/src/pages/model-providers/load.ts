@@ -1,3 +1,4 @@
+import type { RouteLoaderOptions } from "@openclaw/uirouter";
 import type { UsageSummary } from "../../../../src/infra/provider-usage.types.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
@@ -5,6 +6,7 @@ import type {
   ModelCatalogProviderOutcome,
   ModelCatalogResult,
 } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
@@ -13,6 +15,7 @@ import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { loadModelAuthStatus } from "../../lib/model-auth.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
+import type { ModelProvidersRouteData } from "./route.ts";
 
 registerSettingsEnglish();
 
@@ -41,6 +44,73 @@ export const EMPTY_MODEL_PROVIDERS_DATA: ModelProvidersData = {
   updatedAt: null,
   error: null,
 };
+
+export async function loadProviderSelection(
+  agents: ApplicationContext["agents"],
+  selection: ApplicationContext["agentSelection"],
+  options: RouteLoaderOptions,
+  source: Pick<
+    ModelProvidersRouteData,
+    "gateway" | "gatewaySnapshot" | "selectionIntentRevision" | "agentId" | "firstRun"
+  >,
+): Promise<ModelProvidersRouteData> {
+  const { gateway, gatewaySnapshot, selectionIntentRevision, firstRun } = source;
+  let agentId = source.agentId;
+  const search = new URLSearchParams(options.location.search);
+  const connect = search.get("connect") === "1";
+  const provider = search.get("provider")?.trim() ?? "";
+  const pluginId = connect ? search.get("plugin")?.trim() || undefined : undefined;
+  const connectProfile = connect ? search.get("connectProfile") : null;
+  const owner = () => ({
+    gateway,
+    gatewaySnapshot,
+    selectionIntentRevision,
+    connect:
+      connect &&
+      (connectProfile === null || (agentId !== null && search.get("connectAgent") === agentId)),
+    connectProfile: connectProfile ?? undefined,
+    firstRun,
+    provider,
+    ...(pluginId ? { pluginId } : {}),
+    agentId,
+  });
+  const client = gatewaySnapshot.phase === "connected" ? gatewaySnapshot.client : null;
+  const isCurrent = () => {
+    const current = gateway.snapshot;
+    return (
+      options.shouldRun() &&
+      current.phase === "connected" &&
+      current.client === gatewaySnapshot.client &&
+      current.hello === gatewaySnapshot.hello &&
+      selection.intentRevision === selectionIntentRevision &&
+      selection.state.selectedId === agentId
+    );
+  };
+  if (client && isCurrent()) {
+    if (!agentId) {
+      await agents.ensureList();
+      agentId = selection.state.selectedId;
+    }
+    if (agentId && isCurrent()) {
+      const controller = new AbortController();
+      const read = startModelProvidersData(client, {
+        agentId,
+        signal: AbortSignal.any([options.signal, controller.signal]),
+      });
+      return {
+        ...owner(),
+        data: { ...EMPTY_MODEL_PROVIDERS_DATA, ...(await read.auth) },
+        catalog: { promise: read.catalog, controller },
+        client,
+      };
+    }
+  }
+  return {
+    ...owner(),
+    data: EMPTY_MODEL_PROVIDERS_DATA,
+    client: null,
+  };
+}
 
 function errorMessage(error: unknown): string {
   if (isMissingOperatorReadScopeError(error)) {

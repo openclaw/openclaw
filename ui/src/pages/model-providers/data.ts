@@ -33,7 +33,6 @@ import {
 import { createAgentConfigEntryLookup } from "../../lib/config/config-state-model.ts";
 import {
   canonicalModelAuthProviderId,
-  hasMissingApiKey,
   isMonitoredAuthProvider,
   listEffectiveModelAuthProviders,
 } from "../../lib/model-auth.ts";
@@ -163,6 +162,15 @@ function ensureDraft(drafts: CardDraft[], id: string, displayName: string): Card
   };
   drafts.push(draft);
   return draft;
+}
+
+export function hasMissingApiKey(profiles: readonly ModelAuthStatusProfile[]): boolean {
+  return profiles.some(
+    (profile) =>
+      profile.type === "api_key" &&
+      profile.status === "missing" &&
+      profile.reasonCode !== "setup_inactive",
+  );
 }
 
 function addProviderId(ids: string[], provider: string): void {

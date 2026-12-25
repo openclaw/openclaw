@@ -107,8 +107,12 @@ it("keeps a lone group member's own name", () => {
 });
 
 it("keeps shared profiles with their sign-in owner and keys with their regional provider", () => {
+  const capabilities = ["minimax", "minimax-cn"].map((id) =>
+    capability(id, { quickApiKeySetup: true, apiKeySupported: true }),
+  );
   const status: ModelAuthStatusResult = {
     ts: 1,
+    providerCapabilities: capabilities,
     providers: [
       {
         provider: "minimax-cn",
@@ -120,9 +124,10 @@ it("keeps shared profiles with their sign-in owner and keys with their regional 
       },
     ],
   };
+  const groups = build(capabilities);
   const accounts = (owner: string) =>
     providerAccounts(
-      build([capability(owner, { quickApiKeySetup: true, apiKeySupported: true })])[0]!,
+      groups.find((group) => group.id === owner)!,
       status,
     );
   const shared = accounts("minimax");

@@ -207,9 +207,21 @@ export function connectAction(
   return undefined;
 }
 
-export function providerAccounts(group: LoginProvider, authStatus?: ModelAuthStatusResult | null) {
+export function providerAccounts(
+  group: LoginProvider,
+  authStatus?: ModelAuthStatusResult | null,
+  recoveryProvider?: string,
+) {
   if (!authStatus) {
     return [];
+  }
+  if (
+    recoveryProvider &&
+    group.authProviders.some((owner) => canonicalModelAuthProviderId(owner) === recoveryProvider)
+  ) {
+    return buildModelProviderCards({ authStatus, models: null, providerUsage: null }).filter(
+      (card) => card.id === recoveryProvider,
+    );
   }
   const owners = new Set(group.authProviders.map(normalizeProviderId));
   const providers: ModelAuthStatusResult["providers"] = [];

@@ -29,70 +29,19 @@ async function loadModelProvidersRouteData(
   >,
   options: RouteLoaderOptions,
 ): Promise<ModelProvidersRouteData> {
-  const search = new URLSearchParams(options.location.search);
-  const connect = search.get("connect") === "1";
-  const provider = search.get("provider")?.trim() ?? "";
-  const pluginId = connect ? search.get("plugin")?.trim() || undefined : undefined;
   const firstRun = modelProvidersFirstRun(options.location.search);
-  // Both Settings and first-run consume local setup. Warm its module alongside the independent
-  // credential read; the page’s lazy boundary owns load failures and never holds remote actions.
-  void import("../model-setup/model-setup-page.tsx").catch(() => undefined);
   const gateway = context.gateway;
-  const gatewaySnapshot = gateway.snapshot;
   const selection = firstRun ? context.agentSelection : context.settingsAgentSelection;
-  const selectionIntentRevision = selection.intentRevision;
-  const connectProfile = connect ? search.get("connectProfile") : null;
-  let agentId = selection.state.selectedId;
-  const owner = () => ({
+  const source = {
     gateway,
-    gatewaySnapshot,
-    selectionIntentRevision,
-    connect:
-      connect &&
-      (connectProfile === null || (agentId !== null && search.get("connectAgent") === agentId)),
-    connectProfile: connectProfile ?? undefined,
+    gatewaySnapshot: gateway.snapshot,
+    selectionIntentRevision: selection.intentRevision,
+    agentId: selection.state.selectedId,
     firstRun,
-    provider,
-    ...(pluginId ? { pluginId } : {}),
-    agentId,
-  });
-  const { EMPTY_MODEL_PROVIDERS_DATA, startModelProvidersData } = await import("./load.ts");
-  const client = gatewaySnapshot.phase === "connected" ? gatewaySnapshot.client : null;
-  const isCurrent = () => {
-    const current = gateway.snapshot;
-    return (
-      options.shouldRun() &&
-      current.phase === "connected" &&
-      current.client === gatewaySnapshot.client &&
-      current.hello === gatewaySnapshot.hello &&
-      selection.intentRevision === selectionIntentRevision &&
-      selection.state.selectedId === agentId
-    );
   };
-  if (client && isCurrent()) {
-    if (!agentId) {
-      await context.agents.ensureList();
-      agentId = selection.state.selectedId;
-    }
-    if (agentId && isCurrent()) {
-      const controller = new AbortController();
-      const read = startModelProvidersData(client, {
-        agentId,
-        signal: AbortSignal.any([options.signal, controller.signal]),
-      });
-      return {
-        ...owner(),
-        data: { ...EMPTY_MODEL_PROVIDERS_DATA, ...(await read.auth) },
-        catalog: { promise: read.catalog, controller },
-        client,
-      };
-    }
-  }
-  return {
-    ...owner(),
-    data: EMPTY_MODEL_PROVIDERS_DATA,
-    client: null,
-  };
+  void import("../model-setup/model-setup-page.tsx").catch(() => undefined);
+  const { loadProviderSelection } = await import("./load.ts");
+  return loadProviderSelection(context.agents, selection, options, source);
 }
 
 export const page = defineSolidPage<

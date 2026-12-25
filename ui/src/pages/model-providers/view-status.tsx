@@ -4,14 +4,10 @@ import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { providerUsageAttention } from "../../components/solid/provider-usage.tsx";
 import { DocsLink, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
-import {
-  hasMissingApiKey,
-  hasRoutineOAuthExpiry,
-  isOAuthRefreshPending,
-} from "../../lib/model-auth.ts";
+import { hasRoutineOAuthExpiry, isOAuthRefreshPending } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
-import type { ModelProviderAuthKind, ModelProviderCard } from "./data.ts";
+import { hasMissingApiKey, type ModelProviderAuthKind, type ModelProviderCard } from "./data.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 

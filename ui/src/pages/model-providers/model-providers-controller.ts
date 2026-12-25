@@ -714,6 +714,7 @@ export function createModelProviders(
       loginMessage: state.messages.connection ?? login.loginMessage,
       discovery: {
         agentLabel,
+        supported: isGatewayMethodAdvertised(gatewaySnapshot, "openclaw.setup.detect") === true,
         credentialChoices:
           data.authStatus?.providerCapabilities?.flatMap(
             (provider) =>

@@ -366,12 +366,14 @@ export function createModelProviderLogin(options: {
     const canSelect = () => currentPicker === picker && Boolean(authStatus) && picker.isCurrent();
     const groups = authStatus ? loginProviders(picker.providers, authStatus, picker) : [];
     const provider = groups.find((group) => group.id === providerSelection());
+    const missing = selection().missing;
     const accounts =
-      provider && picker.signInAs === undefined ? providerAccounts(provider, authStatus) : [];
+      provider && picker.signInAs === undefined
+        ? providerAccounts(provider, authStatus, missing?.provider)
+        : [];
     const docsUrl =
       provider?.choices.find((choice) => choice.docsUrl)?.docsUrl ??
       "https://docs.openclaw.ai/concepts/model-providers";
-    const missing = selection().missing;
     const recovery =
       missing && accounts.some((card) => card.id === missing.provider) ? missing : null;
     const matches = filterLoginProviders(groups, query());

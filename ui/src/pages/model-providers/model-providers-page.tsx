@@ -84,10 +84,15 @@ export function ModelProvidersContent(props: {
         <Errored fallback={() => <p role="alert">{t("modelProviders.catalog.localLoadError")}</p>}>
           <Loading
             fallback={
-              <div aria-busy="true">
-                <h3>{t("modelProviders.catalog.local")}</h3>
-                <SettingsLoadingSkeleton rows={2} />
-              </div>
+              <Show
+                when={discoveryData().supported}
+                fallback={<p role="note">{t("modelSetup.access.gatewayTooOld")}</p>}
+              >
+                <div aria-busy="true">
+                  <h3>{t("modelProviders.catalog.local")}</h3>
+                  <SettingsLoadingSkeleton rows={2} />
+                </div>
+              </Show>
             }
           >
             <ModelSetup
