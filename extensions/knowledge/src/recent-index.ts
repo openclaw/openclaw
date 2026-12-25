@@ -4,7 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { tableExists } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { annotationEvidence, annotationProblems } from "./annotations.js";
 import { EvidenceInspector } from "./evidence-files.js";
-import { EXTERNAL_OBSERVATION, type GitBatch } from "./git-history.js";
+import { EXTERNAL_OBSERVATION } from "./git-history.js";
 import { EXCLUDED_PAGE_TYPES, renderRecentIndex } from "./memory-index.js";
 import { MAX_MERGE_HOPS, referenceIds } from "./merge.js";
 import type { LoadedRecord, Scope } from "./model.js";
@@ -23,13 +23,10 @@ const MAX_CLAIMS = 12;
 const MAX_CHECKED_RECORDS = 160;
 const MAX_LOADED_RECORDS = 400;
 const MAX_EVIDENCE_BYTES = 16 * 1024 * 1024;
-const MAX_JOB_BYTES = 1024 * 1024;
 const MAX_JOBS = 200;
-const ONTOLOGY_FILE = /^private\/(?:ontology\.yaml$|ontologies\/)/;
 
 class ScanRequired extends Error {}
 
-type HistoryRow = { sequence: number; id: string; at: string };
 type Entry = { record: LoadedRecord; label: LoadedRecord };
 
 function loadOntology(files: PublicationFiles, scope: string) {
@@ -62,7 +59,6 @@ function loadOntology(files: PublicationFiles, scope: string) {
 class RecentRecords {
   private readonly loaded = new Map<string, LoadedRecord | undefined>();
   private readonly present = new Map<string, LoadedRecord | undefined>();
-  private readonly rejected = new Set<string>();
   private readonly sizes = new Map<string, number>();
   private readonly evidence: EvidenceInspector;
   private readonly scopedRoot: string;
@@ -71,7 +67,6 @@ class RecentRecords {
   private readonly published;
   private ontology?: ReturnType<typeof resolveOntology>;
   private evidenceBytes = 0;
-  private changedOutside = false;
   constructor(
     db: DatabaseSync,
     private readonly files: PublicationFiles,
@@ -96,42 +91,6 @@ class RecentRecords {
     this.published = db.prepare(
       "SELECT path,raw FROM history WHERE scope=? AND id=? AND sequence<=? AND at<=? ORDER BY sequence DESC LIMIT 1",
     );
-  }
-  noteOutsideChanges(db: DatabaseSync, newestAt: string) {
-    const scope = scopeKey(this.scope),
-      seen = new Set<string>();
-    const jobs = db
-      .prepare(
-        `SELECT CASE WHEN octet_length(batch)<=? THEN batch END AS batch
-         FROM git_jobs WHERE scope=? ORDER BY sequence DESC LIMIT ?`,
-      )
-      .iterate(MAX_JOB_BYTES, scope, MAX_JOBS);
-    let checked = 0;
-    for (const { batch } of jobs) {
-      const job: GitBatch | null = JSON.parse(String(batch));
-      if ((job?.at ?? newestAt) < this.indexedAt) {
-        return;
-      }
-      if (
-        !job ||
-        ++checked === MAX_JOBS ||
-        job.changes.some((change) => ONTOLOGY_FILE.test(change.path))
-      ) {
-        throw new ScanRequired();
-      }
-      const outside = job.actor === EXTERNAL_OBSERVATION;
-      this.changedOutside ||= outside;
-      for (const change of job.changes) {
-        if (outside && !seen.has(change.path) && change.path.endsWith(".md") && change.raw) {
-          const file = change.path.slice(scope.length + 1);
-          const id = this.parse(file, change.raw)?.id;
-          if (id && this.observed.get(scope, id)?.path !== file) {
-            this.rejected.add(id);
-          }
-        }
-        seen.add(change.path);
-      }
-    }
   }
   get full() {
     return this.loaded.size >= MAX_CHECKED_RECORDS;
@@ -188,7 +147,7 @@ class RecentRecords {
       throw new ScanRequired();
     }
     const scope = scopeKey(this.scope);
-    const row = this.rejected.has(id) ? undefined : this.observed.get(scope, id);
+    const row = this.observed.get(scope, id);
     const record =
       row && this.isUnchanged(`${scope}/${String(row.path)}`, String(row.raw))
         ? this.parse(String(row.path), String(row.raw))
@@ -218,7 +177,8 @@ class RecentRecords {
     if (row.proven || record.lifecycle === "merged") {
       return record;
     }
-    if (this.changedOutside && usable(record)) {
+    const { valid_from: validFrom } = record.metadata;
+    if (validFrom && Date.parse(validFrom) > Date.parse(this.indexedAt) && usable(record)) {
       throw new ScanRequired();
     }
     return undefined;
@@ -282,6 +242,36 @@ const listable = (record: LoadedRecord) =>
   (record.kind === "claim" ||
     (record.kind === "page" && Boolean(record.type) && !EXCLUDED_PAGE_TYPES.has(record.type)));
 
+// Only a scan can judge how an outside edit or a new ontology affects other records.
+// The next search stores that verdict in its tables.
+function hasUnsearchedChanges(db: DatabaseSync, scope: string, indexedAt: string): boolean {
+  const jobs = db
+    .prepare(
+      `SELECT json_extract(batch,'$.at') AS at, json_extract(batch,'$.actor')=? OR EXISTS (
+         SELECT 1 FROM json_each(batch,'$.changes') c
+         WHERE json_extract(c.value,'$.path')=? OR json_extract(c.value,'$.path') GLOB ?
+       ) AS needs_scan
+       FROM git_jobs WHERE scope=? ORDER BY sequence DESC LIMIT ?`,
+    )
+    .iterate(
+      EXTERNAL_OBSERVATION,
+      `${scope}/ontology.yaml`,
+      `${scope}/ontologies/*`,
+      scope,
+      MAX_JOBS,
+    );
+  let checked = 0;
+  for (const { at, needs_scan: needsScan } of jobs) {
+    if (String(at) < indexedAt) {
+      return false;
+    }
+    if (needsScan || ++checked === MAX_JOBS) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function readRecentIndex(
   db: DatabaseSync,
   files: PublicationFiles,
@@ -296,10 +286,17 @@ export function readRecentIndex(
     throw new ScanRequired();
   }
   const indexedAt = String(state.indexed_at);
-  // SAFETY: the history columns are declared NOT NULL with these types.
+  if (hasUnsearchedChanges(db, key, indexedAt)) {
+    throw new ScanRequired();
+  }
   const newest = db
     .prepare("SELECT sequence,id,at FROM history WHERE scope=? ORDER BY sequence DESC LIMIT ?")
-    .all(key, HISTORY_ROWS) as HistoryRow[];
+    .all(key, HISTORY_ROWS)
+    .map(({ sequence, id, at: savedAt }) => ({
+      sequence: Number(sequence),
+      id: String(id),
+      at: String(savedAt),
+    }));
   const rows = newest.slice(newest.findLastIndex((row) => row.at > at) + 1);
   if (!rows.length) {
     throw new ScanRequired();
@@ -307,7 +304,6 @@ export function readRecentIndex(
   const pages = new Map<string, LoadedRecord>(),
     claims = new Map<string, LoadedRecord>();
   const records = new RecentRecords(db, files, scope, binding, indexedAt, rows[0]!.sequence, at);
-  records.noteOutsideChanges(db, newest[0]!.at);
   const add = (id: string) => {
     const found = pages.has(id) || claims.has(id) ? undefined : records.entry(id);
     const [list, max] = found?.record.kind === "claim" ? [claims, MAX_CLAIMS] : [pages, MAX_PAGES];

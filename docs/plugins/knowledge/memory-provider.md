@@ -79,9 +79,10 @@ vault holds. No setting controls it.
   change made outside Knowledge, such as a copied file or an edited ontology, shows
   up after the next Knowledge search, lookup, or save. Search and lookup always
   check the whole vault.
-- Before the first Knowledge search, with `writesEnabled: false`, and while an
-  interrupted edit waits, Knowledge reads the whole vault instead. The index then
-  also shows the most connected pages, totals, and unlisted pages by type.
+- Before the first Knowledge search, after an outside change until the next search,
+  with `writesEnabled: false`, and while an interrupted edit waits, Knowledge
+  reads the whole vault instead. The index then also shows the most connected
+  pages, totals, and unlisted pages by type.
 - A title that reads like an instruction or contains markup is shown as its
   record ID.
 - It refreshes after a new session or compaction. Records saved during a session

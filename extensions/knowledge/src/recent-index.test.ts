@@ -175,10 +175,13 @@ it("lists a page copied outside Knowledge only until the next scan, while lookup
   expect(before).toContain(RECENT);
   expect(before).toContain("project: Harbour plan");
   expect((await f.service.lookup({ query: "Harbour plan" }, f.tool)).outcome).toBe("missing");
-  for (const refresh of [async () => {}, () => search(f)]) {
+  for (const [refresh, form] of [
+    [async () => {}, FULL],
+    [() => search(f), RECENT],
+  ] as const) {
     await refresh();
     const index = await newChat(f);
-    expect(index).toContain(RECENT);
+    expect(index).toContain(form);
     expect(index).toContain("Healthy page");
     expect(index).not.toContain("project: Harbour plan");
     expect(index).not.toContain("The harbour opens in May.");
@@ -203,10 +206,66 @@ it("drops a page once a scan met its copy in the file of another saved page", as
   await writeFile(path.join(f.root, "private", reused.path), page.raw!);
   expect((await f.service.lookup({ query: "Harbour plan" }, f.tool)).outcome).toBe("missing");
   const index = await newChat(f);
-  expect(index).toContain(RECENT);
+  expect(index).toContain(FULL);
   expect(index).toContain("Healthy page");
   expect(index).not.toContain("Harbour plan");
   expect(index).not.toContain("Replaced page");
+});
+
+it("drops a large page once a scan met its copy", async () => {
+  const f = await memoryFixture(tempDirs);
+  const healthy = await f.save("Healthy page");
+  const notes = path.join(f.root, "private", "notes");
+  const large = record({ id: randomUUID(), title: "Large page", type: "note" }).concat(
+    "Synthetic line.\n".repeat(80_000),
+  );
+  await writeFile(path.join(notes, "large.md"), large);
+  await search(f);
+  expect(await newChat(f)).toContain("Large page");
+  await writeFile(path.join(notes, "large-copy.md"), large);
+  await f.current(healthy.id);
+  const index = await newChat(f);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("Large page");
+});
+
+it("drops a claim once a scan met another kind of record in place of its page", async () => {
+  const f = await memoryFixture(tempDirs);
+  const healthy = await f.save("Healthy page");
+  const saved = await f.service.save_page(
+    { requestId: randomUUID(), type: "project", title: "Ferry service", body: "Timetable work" },
+    f.tool,
+  );
+  await claim(f, "The ferry leaves at nine.", "Ferry service");
+  const other = await claim(f, "The pier closes in winter.");
+  await search(f);
+  expect(await newChat(f)).toContain("The ferry leaves at nine.");
+  const page = await f.current(saved.id, { view: "raw" });
+  await writeFile(
+    path.join(f.root, "private", page.path),
+    other.raw!.replaceAll(other.id, page.id),
+  );
+  await f.current(healthy.id);
+  const index = await newChat(f);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("The ferry leaves at nine.");
+});
+
+it("lists a claim that became valid after the last search", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Healthy page");
+  const saved = await claim(f, "The harbour opens in May.");
+  const validFrom = Date.now() + 2_000;
+  await writeFile(
+    path.join(f.root, "private", saved.path),
+    saved.raw!.replace(
+      /^("?)revision\1:/mu,
+      `$1valid_from$1: "${new Date(validFrom).toISOString()}"\n$&`,
+    ),
+  );
+  await search(f);
+  await setTimeout(Math.max(0, validFrom - Date.now()) + 5);
+  expect(await newChat(f)).toContain("The harbour opens in May.");
 });
 
 it("leaves out a claim whose source page is gone", async () => {
@@ -274,7 +333,7 @@ it("lists a page whose type an outside ontology edit removed only until the next
   }
 });
 
-it("lists a page added outside Knowledge after the next scan, without scanning again", async () => {
+it("lists a page added outside Knowledge after the next scan, without a scan after the next search", async () => {
   const f = await memoryFixture(tempDirs);
   const healthy = await f.save("Healthy page");
   await search(f);
@@ -283,6 +342,10 @@ it("lists a page added outside Knowledge after the next scan, without scanning a
     record({ id: randomUUID(), title: "Outside page", type: "note" }),
   );
   await f.current(healthy.id);
+  const scanned = await newChat(f);
+  expect(scanned).toContain(FULL);
+  expect(scanned).toContain("Outside page");
+  await search(f);
   const index = await newChat(f);
   expect(index).toContain(RECENT);
   expect(index).toContain("Outside page");
