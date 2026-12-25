@@ -19,7 +19,7 @@ type BootRecordChange = {
 let tabUsesToken: boolean | undefined;
 
 export function selectBootRecordSignIn(authMethod: string | undefined): void {
-  tabUsesToken = authMethod === "token";
+  tabUsesToken = authMethod === undefined ? undefined : authMethod === "token";
 }
 
 function bootRecordKey(scope: string | undefined, authMethod?: string): string {
@@ -351,14 +351,16 @@ if (
       token ? -TOKEN_SIGN_IN_SUFFIX.length : undefined,
     );
     const previous = parseBootRecord(event.oldValue, scope);
-    const unsplitTokenRecord =
-      previous?.authMethod === "token" &&
-      !getSafeLocalStorage()?.getItem(bootRecordKey(scope, "token"));
+    const ownEarlierRecordEnded =
+      event.newValue === null
+        ? !previous || previous.authMethod === "token"
+        : previous?.authMethod === "token" &&
+          !getSafeLocalStorage()?.getItem(bootRecordKey(scope, "token"));
     if (
       token !== undefined &&
       tabUsesToken !== undefined &&
       token !== tabUsesToken &&
-      !(tabUsesToken && unsplitTokenRecord)
+      !(tabUsesToken && ownEarlierRecordEnded)
     ) {
       return;
     }

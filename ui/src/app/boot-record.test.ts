@@ -12,6 +12,7 @@ import {
   persistBootRecord,
   readBootRecord,
   resolveBootRecordAuth,
+  selectBootRecordSignIn,
   subscribeBootRecordChanges,
   type BootRecord,
 } from "./boot-record.ts";
@@ -84,6 +85,7 @@ describe("Control UI boot record", () => {
     connection?.gateway.stop();
     connection = undefined;
     clearBootRecords();
+    selectBootRecordSignIn(undefined);
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -377,6 +379,7 @@ describe("Control UI boot record", () => {
 
   it.each([
     { name: "forgotten", stops: true },
+    { name: "forgotten after this tab saved its own", saved: true, stops: true },
     { name: "replaced by another account", next: "account-b", stops: true },
     { name: "replaced after this tab saved its own", next: "account-b", saved: true, stops: false },
   ])(
