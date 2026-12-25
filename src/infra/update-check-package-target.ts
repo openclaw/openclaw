@@ -71,8 +71,6 @@ type DirectNpmCommandOptions = {
   signal?: AbortSignal;
 };
 
-const NPM_PREFIX_PROBE_TIMEOUT_MS = 5_000;
-
 async function resolveLauncherNpmCli(
   node: string,
   npmCommand: string,
@@ -85,7 +83,7 @@ async function resolveLauncherNpmCli(
       ...(options.cwd ? { cwd: options.cwd } : {}),
       ...(options.env ? { env: options.env } : {}),
       baseEnv: options.baseEnv,
-      timeoutMs: Math.max(1, Math.min(options.timeoutMs, NPM_PREFIX_PROBE_TIMEOUT_MS)),
+      timeoutMs: Math.max(1, options.timeoutMs),
       ...(options.signal ? { signal: options.signal } : {}),
       maxOutputBytes: 64 * 1024,
       killProcessTree: true,
@@ -127,6 +125,27 @@ function resolveLauncherNode(node: string, npmCommand: string): string {
   return fs.existsSync(sibling) ? sibling : node;
 }
 
+function resolveGeneratedShimCli(npmCommand: string): string | undefined {
+  const cliDir = path.join(path.dirname(npmCommand), "node_modules", "npm", "bin");
+  const adjacent = path.join(cliDir, "npm-cli.js");
+  if (fs.existsSync(adjacent)) {
+    return adjacent;
+  }
+  try {
+    const content = fs.readFileSync(npmCommand, "utf8");
+    const target =
+      /%dp0%\\([^"\r\n]+\.js)\b/iu.exec(content)?.[1] ??
+      /%~dp0\\([^"\r\n]+\.js)\b/iu.exec(content)?.[1];
+    if (!target) {
+      return undefined;
+    }
+    const cli = path.join(path.dirname(npmCommand), target);
+    return fs.existsSync(cli) ? cli : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function resolveDirectNpmCommand(
   node: string,
   npmCommand: string,
@@ -139,16 +158,23 @@ async function resolveDirectNpmCommand(
   if (basename === "npm-cli.js") {
     return fs.existsSync(npmCommand) ? [node, npmCommand] : undefined;
   }
-  if (basename !== "npm.cmd" || !isStockNpmLauncher(npmCommand)) {
+  if (basename !== "npm.cmd") {
     return undefined;
   }
   const launcherNode = resolveLauncherNode(node, npmCommand);
-  const cli = await resolveLauncherNpmCli(launcherNode, npmCommand, options);
+  const cli = isStockNpmLauncher(npmCommand)
+    ? await resolveLauncherNpmCli(launcherNode, npmCommand, options)
+    : resolveGeneratedShimCli(npmCommand);
   return cli ? [launcherNode, cli] : undefined;
 }
 
 export function createNpmMetadataCommandRunner(
-  params: { npm?: NodeNpm; node?: string; env?: NodeJS.ProcessEnv } = {},
+  params: {
+    npm?: NodeNpm;
+    node?: string;
+    env?: NodeJS.ProcessEnv;
+    requireBundledNpm?: boolean;
+  } = {},
 ): NpmMetadataCommandRunner | undefined {
   const node = params.node ?? process.execPath;
   const baseEnv = withNodeRuntimePath(params.env ?? process.env, params.npm?.node ?? node);
@@ -161,7 +187,10 @@ export function createNpmMetadataCommandRunner(
   } else if (process.versions.bun) {
     try {
       bundled = resolveNpmCommand([]);
-    } catch {
+    } catch (error) {
+      if (params.requireBundledNpm) {
+        throw error;
+      }
       return undefined;
     }
   } else {

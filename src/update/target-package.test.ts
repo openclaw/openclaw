@@ -58,6 +58,31 @@ it("reads release metadata with the selected npm and Node", async () => {
   expect(options.baseEnv.PATH.split(path.delimiter)[0]).toBe(path.dirname(npm.node));
 });
 
+it.skipIf(Boolean(process.versions.bun))(
+  "keeps the bundled npm prerequisite error for managed target resolution on Bun",
+  async () => {
+    npmView.mockClear();
+    const npmCommand = await import("../infra/npm-command.js");
+    vi.spyOn(npmCommand, "resolveNpmCommand").mockImplementation(() => {
+      throw new Error("Bundled npm CLI is missing: /opt/openclaw/node_modules/npm/bin/npm-cli.js");
+    });
+    const bun = Object.getOwnPropertyDescriptor(process.versions, "bun");
+    Object.defineProperty(process.versions, "bun", { value: "1.0.0", configurable: true });
+    try {
+      await expect(resolveTarget({ kind: "package", channel: "stable" })).rejects.toThrow(
+        "Bundled npm CLI is missing",
+      );
+      expect(npmView).not.toHaveBeenCalled();
+    } finally {
+      if (bun) {
+        Object.defineProperty(process.versions, "bun", bun);
+      } else {
+        Reflect.deleteProperty(process.versions, "bun");
+      }
+    }
+  },
+);
+
 // Bun always reads through npm, so the direct registry fallback only exists under Node.
 it.skipIf(process.versions.bun)(
   "reads the public registry directly when npm is not installed",

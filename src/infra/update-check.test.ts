@@ -657,12 +657,12 @@ it.skipIf(nodeRunnerFixtureUnsupported)(
 );
 
 it.skipIf(nodeRunnerFixtureUnsupported)(
-  "keeps a generated Windows npm.cmd shim on its own selected CLI",
+  "keeps a generated Windows npm.cmd shim on its own selected CLI in an ampersand path",
   async () => {
     await withTestDir({ prefix: "openclaw-update-check-npm-shim-" }, async (root) => {
       const nodeDir = path.join(root, "node");
       const node = path.join(nodeDir, "node.exe");
-      const shimDir = path.join(root, "prefix A");
+      const shimDir = path.join(root, "R&D", "prefix A");
       const npmCmd = path.join(shimDir, "npm.cmd");
       const shimCli = path.join(shimDir, "node_modules", "npm", "bin", "npm-cli.js");
       const prefixScript = path.join(shimDir, "node_modules", "npm", "bin", "npm-prefix.js");
@@ -700,7 +700,64 @@ it.skipIf(nodeRunnerFixtureUnsupported)(
       assert(runner);
       await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
       expect(probeCalls).toEqual([]);
-      expect(viewCalls).toEqual([[npmCmd, "view", "openclaw@latest"]]);
+      expect(viewCalls).toEqual([[node, shimCli, "view", "openclaw@latest"]]);
+    });
+  },
+);
+
+it.skipIf(nodeRunnerFixtureUnsupported)(
+  "keeps a slow stock prefix probe within the caller's deadline",
+  async () => {
+    await withTestDir({ prefix: "openclaw-update-check-npm-slow-probe-" }, async (root) => {
+      const npmDir = path.join(root, "stock npm");
+      const launcherNode = path.join(npmDir, "node.exe");
+      const npmCmd = path.join(npmDir, "npm.cmd");
+      const prefixScript = path.join(npmDir, "node_modules", "npm", "bin", "npm-prefix.js");
+      const prefix = path.join(root, "global prefix");
+      const prefixCli = path.join(prefix, "node_modules", "npm", "bin", "npm-cli.js");
+      await fs.mkdir(path.dirname(prefixScript), { recursive: true });
+      await fs.mkdir(path.dirname(prefixCli), { recursive: true });
+      await fs.writeFile(launcherNode, "");
+      await fs.writeFile(npmCmd, STOCK_NPM_CMD);
+      await fs.writeFile(prefixScript, "");
+      await fs.writeFile(prefixCli, "");
+      const probeOptions: Array<Record<string, unknown>> = [];
+      const viewCalls: Array<{ argv: string[]; timeoutMs?: number }> = [];
+      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+        if (argv[1] === prefixScript) {
+          probeOptions.push(typeof options === "object" && options ? { ...options } : {});
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 6000);
+          });
+          return { stdout: `${prefix}\n`, stderr: "", code: 0 } as never;
+        }
+        viewCalls.push({
+          argv,
+          timeoutMs: typeof options === "object" && options ? options.timeoutMs : undefined,
+        });
+        return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+      });
+      const runner = createNpmMetadataCommandRunner({
+        node: launcherNode,
+        env: { PATH: path.join(root, "empty"), PATHEXT: ".CMD" },
+      });
+      assert(runner);
+      vi.useFakeTimers();
+      try {
+        const pending = runner(["npm", "view", "openclaw@latest"], { timeoutMs: 10_000 });
+        await vi.advanceTimersByTimeAsync(6000);
+        await pending;
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(probeOptions[0]?.timeoutMs).toBe(10_000);
+      expect(viewCalls).toEqual([
+        {
+          argv: [launcherNode, prefixCli, "view", "openclaw@latest"],
+          timeoutMs: 4000,
+        },
+      ]);
     });
   },
 );
