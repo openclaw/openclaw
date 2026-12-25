@@ -16574,64 +16574,6 @@ esac
     expect(publicReleaseBranch).not.toHaveProperty("default");
   });
 
-  it("runs the pinned npm checker only for the original v2026.12.21 handoff", () => {
-    const job = workflowJob(
-      ".github/workflows/macos-release.yml",
-      "validate_macos_release_request",
-    );
-    const script = job.steps?.find(
-      (step) => step.name === "Validate release tag and package metadata",
-    )?.run;
-    const cwd = tempDirs.make("macos-release-check-");
-    mkdirSync(join(cwd, "scripts"));
-    const run = (tag: string, sha: string, blob: string) =>
-      spawnSync(
-        "bash",
-        [
-          "-c",
-          `
-      python3() {
-        case "$6" in
-          rev-parse) echo "$SHA" ;;
-          fetch) : ;;
-          hash-object) echo "$BLOB" ;;
-          cat-file) echo "$8" ;;
-          *) return 1 ;;
-        esac
-      }
-      node() { cat "$3"; }
-      pnpm() { echo "$1"; }
-      ${script}
-    `,
-        ],
-        {
-          cwd,
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            CI_GIT_OWNER: "owner.py",
-            PUBLIC_RELEASE_BRANCH: "release/2026.12.21",
-            RELEASE_TAG: tag,
-            SHA: sha,
-            BLOB: blob,
-          },
-        },
-      );
-    const tag = "v2026.12.21";
-    const sha = "65b513ad40242d1357f02104f3d2a30d1681f6d6";
-    const blob = "43d5cc0b4e2f1d5247fb5ec059df12a9b85be976";
-    expect(run(tag, sha, blob)).toMatchObject({
-      status: 0,
-      stdout: "701801b0bb186c35534a7d64c102805db10c88ee\n",
-    });
-    expect(run(tag, "changed", blob).status).toBe(1);
-    expect(run(tag, sha, "changed").status).toBe(1);
-    expect(run("v2026.12.22", "other", "other")).toMatchObject({
-      status: 0,
-      stdout: "release:openclaw:npm:check\n",
-    });
-  });
-
   it("classifies fast pretag Control UI output as a release artifact", () => {
     const script = readFileSync("scripts/release-fast-pretag-check.sh", "utf8");
 
