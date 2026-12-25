@@ -9,6 +9,7 @@ import type { RealtimeTalkTranscript, RealtimeTalkTranscriptOrder } from "./shar
 
 type RealtimeTalkTranscriptUpdate = RealtimeTalkTranscript & {
   nowMs?: number;
+  pendingCall?: symbol;
   afterMessageId?: string | null;
 };
 
@@ -62,7 +63,9 @@ function applyRealtimeTalkTranscript(
   if (update.final ? text.trim() === "" : text === "") {
     if (update.final && update.itemId !== undefined && update.textMode === "snapshot") {
       const id = `item-${update.itemId}`;
-      const entries = state.entries.filter((entry) => entry.id !== id || !entry.isStreaming);
+      const entries = state.entries.filter(
+        (entry) => entry.id !== id || (!entry.isStreaming && !entry.pendingCall),
+      );
       if (entries.length !== state.entries.length) {
         return { ...state, entries };
       }
@@ -80,6 +83,7 @@ function applyRealtimeTalkTranscript(
         update.final || update.textMode === "snapshot" ? text : (previous?.text ?? "") + text,
       ),
       isStreaming: !update.final,
+      pendingCall: update.final ? undefined : update.pendingCall,
       afterMessageId: previous?.afterMessageId,
     };
     return orderRealtimeTalkConversation({
