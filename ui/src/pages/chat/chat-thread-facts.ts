@@ -41,7 +41,11 @@ export function isChatHistoryEntryVisible(message: unknown): boolean {
 
 export function displayChatHistory(props: {
   messages: unknown[];
+  messagesInDisplayOrder?: boolean;
   persistCommentary?: boolean;
 }): unknown[] {
+  if (props.messagesInDisplayOrder) {
+    return props.messages;
+  }
   return composeTranscriptDisplay(props.messages.filter(isChatHistoryEntryVisible));
 }

@@ -783,7 +783,9 @@ describe("voice reconciliation", () => {
     expect(order()).toEqual(["Flight plan", "Checking now", "Flight update"]);
     search.close();
     view.draw();
-    expect(order()).toEqual(["Flight plan", "Sounds good", "Checking now", "Flight update"]);
+    await waitForSolid(() =>
+      expect(order()).toEqual(["Flight plan", "Sounds good", "Checking now", "Flight update"]),
+    );
   });
 
   it("uses one raw-history scan, preserving pending captions and refreshing replaced history", async () => {

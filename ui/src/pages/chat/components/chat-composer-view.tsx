@@ -158,7 +158,9 @@ export function renderChatComposerView(
   );
   const canSwitchCamera = createMemo(
     () =>
-      (props.realtimeTalkCameraDevices?.length ?? 0) >= 2 && Boolean(props.onSwitchRealtimeCamera),
+      ((props.realtimeTalkCameraDevices?.length ?? 0) >= 2 ||
+        props.realtimeTalkCameraError === "discovery") &&
+      Boolean(props.onSwitchRealtimeCamera),
   );
   const slashMenuAnnouncementId = () => paneDomId(props.paneId, "slash-active-announcement");
   const disabledBanner = (

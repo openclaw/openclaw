@@ -74,6 +74,21 @@ it("switches multiple cameras and mirrors a user-facing preview", () => {
   expect(single.container.querySelector(`button[aria-label="${switchLabel()}"]`)).toBeNull();
 });
 
+it("keeps Switch camera actionable only for discovery failures with no known devices", () => {
+  const onSwitchRealtimeCamera = vi.fn();
+  const { container, props } = talk({
+    realtimeTalkVideoStream: cameraStream("user"),
+    realtimeTalkCameraDevices: [],
+    realtimeTalkCameraError: "discovery",
+    onSwitchRealtimeCamera,
+  });
+  button(container, switchLabel()).click();
+  expect(onSwitchRealtimeCamera).toHaveBeenCalledOnce();
+  props.realtimeTalkCameraError = true;
+  renderComposerInto(container, props);
+  expect(container.querySelector(`button[aria-label="${switchLabel()}"]`)).toBeNull();
+});
+
 it("does not mirror an environment-facing preview", () => {
   const { container } = renderComposer({ realtimeTalkVideoStream: cameraStream("environment") });
   expect(container.querySelector("video")?.classList).not.toContain(previewClass);
