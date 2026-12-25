@@ -56,6 +56,7 @@ import {
 import { insertOperatorApprovalInDatabase as insertOperatorApprovalNative } from "./operator-approval-store.kernel.worker.js";
 import { createExecApprovalPresentation } from "./operator-approval-store.test-support.js";
 import { resolveOperatorApprovalInDatabase as resolveOperatorApprovalNative } from "./operator-approval-store.transitions.worker.js";
+import stableRows from "./standing-approval-upgrade.fixture.json" with { type: "json" };
 
 type StandingGrantDatabase = Pick<
   OpenClawStateKyselyDatabase,
@@ -839,6 +840,117 @@ describe("cron standing grant consumption", () => {
         .outcome,
     ).toBe("consumed");
   });
+});
+
+describe("standing approvals saved by the latest stable release", () => {
+  type StoredKind = keyof typeof stableRows;
+  const kinds = ["admin", "limited", "loginOnly", "transferred"] as const;
+
+  function writeStoredJob(
+    databaseOptions: OpenClawStateDatabaseOptions,
+    kind: StoredKind,
+    job: object,
+  ) {
+    openOpenClawStateDatabase(databaseOptions)
+      .db.prepare("UPDATE cron_jobs SET job_json = ?, grant_definition_revision = ?")
+      .run(JSON.stringify(job), stableRows[kind].definition);
+  }
+
+  async function seedStableApproval(kind: StoredKind) {
+    const databaseOptions = createDatabaseOptions();
+    const { job, config } = stableRows[kind];
+    const revision = seedCronJob(databaseOptions, cronJob(job as Partial<CronStoredJob>));
+    await mintGrant({ databaseOptions, jobConfigRevision: revision });
+    writeStoredJob(databaseOptions, kind, job);
+    openOpenClawStateDatabase(databaseOptions)
+      .db.prepare("UPDATE operator_approval_standing_grants SET job_config_revision = ?")
+      .run(config);
+    return { databaseOptions, revision };
+  }
+
+  function saveEdit(databaseOptions: OpenClawStateDatabaseOptions, patch: Partial<CronStoredJob>) {
+    const { db } = openOpenClawStateDatabase(databaseOptions);
+    const job = loadedCronStoreFromRows(loadCronRows(db, CRON_STORE_KEY)).store.jobs[0]!;
+    return seedCronJob(databaseOptions, { ...job, updatedAtMs: job.updatedAtMs + 1_000, ...patch });
+  }
+
+  it.each(kinds)("keeps an approval after the saved login retires: %s", async (kind) => {
+    const { databaseOptions, revision } = await seedStableApproval(kind);
+    expect((await consume({ databaseOptions, revision })).outcome).toBe("consumed");
+    const paused = saveEdit(databaseOptions, { enabled: false });
+    expect((await consume({ databaseOptions, revision: paused })).outcome).toBe(
+      "job-revision-changed",
+    );
+    expect(saveEdit(databaseOptions, { enabled: true })).toBe(revision);
+    expect(await consume({ databaseOptions, revision })).toMatchObject({
+      outcome: "consumed",
+      grant: { useCount: 2, jobConfigRevision: revision },
+    });
+  });
+
+  it("keeps the old approval when another command is approved before the first save", async () => {
+    const { databaseOptions, revision } = await seedStableApproval("limited");
+    const operationBinding = buildCronExecOperationBinding({
+      command: "echo second",
+      cwd: "/work",
+      env: undefined,
+    });
+    await mintGrant({
+      databaseOptions,
+      jobConfigRevision: revision,
+      approvalId: "approval-2",
+      operationBinding,
+    });
+    for (const params of [{ operationBinding }, {}]) {
+      expect((await consume({ databaseOptions, revision, ...params })).outcome).toBe("consumed");
+    }
+    saveEdit(databaseOptions, { enabled: false });
+    saveEdit(databaseOptions, { enabled: true });
+    for (const params of [{ operationBinding }, {}]) {
+      expect((await consume({ databaseOptions, revision, ...params })).outcome).toBe("consumed");
+    }
+  });
+
+  it.each([
+    ["command", { payload: { kind: "agentTurn", message: "run something else" } }],
+    ["tools", { payload: { kind: "agentTurn", message: "run the backup", toolsAllow: ["exec"] } }],
+    ["owner", { ownerProfileId: "bob" }],
+  ] satisfies Array<[string, Partial<CronStoredJob>]>)(
+    "refuses the old approval after a changed %s",
+    async (_change, patch) => {
+      const stored = await seedStableApproval("admin");
+      writeStoredJob(stored.databaseOptions, "admin", { ...stableRows.admin.job, ...patch });
+      const edited = await seedStableApproval("admin");
+      saveEdit(edited.databaseOptions, patch);
+      for (const { databaseOptions } of [stored, edited]) {
+        const { db } = openOpenClawStateDatabase(databaseOptions);
+        const job = loadedCronStoreFromRows(loadCronRows(db, CRON_STORE_KEY)).store.jobs[0]!;
+        const revision = resolveCronJobConfigRevision(job);
+        expect((await consume({ databaseOptions, revision })).outcome).toBe("job-revision-changed");
+      }
+    },
+  );
+
+  it("refuses the old approval after it is revoked", async () => {
+    const { databaseOptions, revision } = await seedStableApproval("limited");
+    const [grant] = await listCronStandingGrants({ databaseOptions });
+    await revokeCronStandingGrant({ grantId: grant!.grantId, revokedBy: "owner", databaseOptions });
+    expect((await consume({ databaseOptions, revision })).outcome).toBe("revoked");
+  });
+
+  it.each(["rollbackAdmin", "rollbackLimited"] as const)(
+    "saves revisions the stable release still accepts: %s",
+    (kind) => {
+      const databaseOptions = createDatabaseOptions();
+      const { job, config, definition } = stableRows[kind];
+      expect(seedCronJob(databaseOptions, cronJob(job as Partial<CronStoredJob>))).toBe(config);
+      expect(
+        openOpenClawStateDatabase(databaseOptions)
+          .db.prepare("SELECT grant_definition_revision FROM cron_jobs")
+          .get(),
+      ).toEqual({ grant_definition_revision: definition });
+    },
+  );
 });
 
 describe("standing grant operator surfaces", () => {

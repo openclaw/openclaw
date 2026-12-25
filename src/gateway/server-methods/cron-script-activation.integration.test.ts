@@ -144,6 +144,11 @@ it("runs a script with its owner’s rights across another administrator’s cha
         return job;
       };
       const toggle = (enabled: boolean) => rpc(manager, "cron.update", { id, patch: { enabled } });
+      const switchOnAndOff = async (client: Parameters<typeof rpc>[0]) => {
+        for (const enabled of [true, false]) {
+          await rpc(client, "cron.update", { id, patch: { enabled } });
+        }
+      };
       const run = async () => {
         await toggle(true);
         await expect(cron.run(id, "force")).resolves.toMatchObject({ ran: true });
@@ -162,6 +167,8 @@ it("runs a script with its owner’s rights across another administrator’s cha
       const edited = { kind: "script", script: `${payload.script} // edited` };
       await rpc(ui(editor, "operator.write"), "cron.update", { id, patch: { payload: edited } });
       expect((await read()).scopeLimit).toEqual(["operator.write"]);
+      await switchOnAndOff(cloner);
+      expect((await read()).scopeLimit).toEqual(["operator.write"]);
       expect(await run()).toBe(false);
       await rpc(manager, "cron.update", {
         id,
@@ -173,6 +180,8 @@ it("runs a script with its owner’s rights across another administrator’s cha
       });
       expect(await run()).toBe(false);
       await rpc(cloner, "cron.update", { id, patch: { description: "Saved with full rights" } });
+      expect((await read()).scopeLimit).toBeUndefined();
+      await switchOnAndOff(ui(editor, "operator.write"));
       expect((await read()).scopeLimit).toBeUndefined();
       expect(await run()).not.toBe(false);
       const newOwner = manager.authenticatedUserProfile.profileId;
