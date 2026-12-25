@@ -142,6 +142,7 @@ export async function prepareSessionsSendCommunication(params: {
   }));
   let closed = false;
   let dirty = false;
+  let sourceIsPublic = false;
   const changedBindings = new Map<CommunicationEndpoint, string>();
   let currentTarget = params.target;
   let creatingTarget = false;
@@ -220,6 +221,9 @@ export async function prepareSessionsSendCommunication(params: {
       (facts?.kind === "entry" || facts?.kind === "replacement") &&
       facts.communicationBinding !== undefined
     ) {
+      if (change.sessionKey === params.source.sessionKey) {
+        sourceIsPublic = facts.publicShare === true;
+      }
       for (const endpoint of selected) {
         if (communicationEntryBinding(endpoint.entry) !== facts.communicationBinding) {
           const previous = changedBindings.get(endpoint);
@@ -578,7 +582,6 @@ export async function prepareSessionsSendCommunication(params: {
           ...entry,
           sessionId: expected.sessionId,
           previousSessionId: expected.previousSessionId,
-          publicShare: expected.publicShare,
         }) !== communicationEntryBinding(expected) ||
         (expected.sessionId !== entry.sessionId &&
           (transition.previous?.sessionId !== expected.sessionId ||
@@ -631,7 +634,7 @@ export async function prepareSessionsSendCommunication(params: {
           access.allowed &&
           sourceReadersMayReadTarget({
             config: currentPolicyConfig(),
-            source: source[0]?.entry,
+            source: (await read(source[0]!)).entry,
             sourceChannel: inputProvenance.sourceChannel,
             sourceRunId: run?.runId,
             target: readTarget.entry,
@@ -725,7 +728,8 @@ export async function prepareSessionsSendCommunication(params: {
                   : { lifecycleRevision: endpoint.entry.lifecycleRevision }),
               },
               sandboxed,
-              mayReadTarget: () => mayReadTarget && !dirty && changedBindings.size === 0,
+              mayReadTarget: () =>
+                mayReadTarget && !sourceIsPublic && !dirty && changedBindings.size === 0,
               message: dispatchMessage,
             },
           },

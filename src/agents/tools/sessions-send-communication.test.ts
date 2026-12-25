@@ -484,6 +484,7 @@ describe("sessions_send communication boundary", () => {
     channel?: string;
     startedBySession?: boolean;
     source?: Partial<SessionEntry>;
+    storedSource?: Partial<SessionEntry>;
     target?: Partial<SessionEntry>;
   }>([
     { sender: "a session of the same agent", agentId: "main", mayRead: true },
@@ -501,6 +502,7 @@ describe("sessions_send communication boundary", () => {
     { sender: "a chat, with invited-only roles", others: "invited", mayRead: false },
     { sender: "a chat, with roles limited to own chats", others: "none", mayRead: false },
     { sender: "a chat with a public link", source: { publicShare }, mayRead: false },
+    { sender: "a chat that just got a public link", storedSource: { publicShare }, mayRead: false },
     { sender: "a turn or job that answers in Telegram", channel: "telegram", mayRead: false },
     { sender: "a job without a channel", channel: undefined, mayRead: false },
     { sender: "a visible child", source: { completionOwnerSessionKey }, mayRead: false },
@@ -529,6 +531,10 @@ describe("sessions_send communication boundary", () => {
     };
     const source = endpoint("source", row.source, agentId);
     const input = operation(source, child ? childOf(source) : endpoint("target", row.target));
+    state.rows.set(source.sessionKey, {
+      ...source,
+      entry: { ...source.entry!, ...row.storedSource },
+    });
     const { runId } = state.caller.operationalRunInstance;
     const claim = claimAgentRunContext(
       runId,
@@ -579,22 +585,36 @@ describe("sessions_send communication boundary", () => {
     side: "source" | "target";
     entry: Partial<SessionEntry>;
     mayRead: boolean;
+    maySend: boolean;
   }>([
     {
       change: "it becomes a Draft",
       side: "target",
       entry: { visibility: "draft" },
       mayRead: false,
+      maySend: false,
     },
     {
       change: "the sender's chat gets a public link",
       side: "source",
       entry: { publicShare },
       mayRead: false,
+      maySend: true,
     },
-    { change: "only its activity changes", side: "target", entry: { updatedAt: 9 }, mayRead: true },
+    {
+      change: "only its activity changes",
+      side: "target",
+      entry: { lastInteractionAt: 9 },
+      mayRead: true,
+      maySend: true,
+    },
   ])("updates who may read a target after the send when $change", async (row) => {
     const input = operation();
+    const storePath = path.join(tempDirs.make(), "sessions.sqlite");
+    for (const side of [input.source, input.target]) {
+      side.storePath = storePath;
+      await upsertSessionEntryCore(side, side.entry!);
+    }
     const inputProvenance = {
       kind: "inter_session" as const,
       sourceChannel: "webchat",
@@ -610,21 +630,17 @@ describe("sessions_send communication boundary", () => {
     using gate = await openGate({ ...input, inputProvenance });
     await gate.callGateway(agentRequest(input, { idempotencyKey: "peer", inputProvenance }));
     expect(mayReadTarget?.()).toBe(true);
-    const { sessionKey, entry } = input[row.side];
-    const changedEntry = { ...entry!, ...row.entry };
-    sessionChanges.emit({
-      agentId: "main",
-      sessionKey,
-      facts: {
-        kind: "entry",
-        sessionId: changedEntry.sessionId,
-        previousSessionId: changedEntry.sessionId,
-        category: null,
-        clearMembers: false,
-        communicationBinding: communicationEntryBinding(changedEntry),
-      },
-    });
+    const side = input[row.side];
+    await upsertSessionEntryCore(side, row.entry);
     expect(mayReadTarget?.()).toBe(row.mayRead);
+    await replaceSessionEntry(side, { ...loadSessionEntry(side)!, lastInteractionAt: 10 });
+    expect(mayReadTarget?.()).toBe(row.mayRead);
+    const checkSend = expect(() => gate.assertCurrent());
+    if (row.maySend) {
+      checkSend.not.toThrow();
+    } else {
+      checkSend.toThrow("changed before admission");
+    }
   });
 
   it.each([
@@ -780,8 +796,7 @@ describe("sessions_send communication boundary", () => {
     await denied(input, "changed before delivery");
   });
   it("keeps owner-committed compaction lineage changes admissible", async () => {
-    const shared = { publicShare: { ...publicShare, sessionId: "target" } };
-    const input = operation(undefined, endpoint("target", shared));
+    const input = operation();
     input.target.storePath = path.join(tempDirs.make(), "sessions.sqlite");
     await upsertSessionEntryCore(input.target, input.target.entry!);
     using gate = await openGate(input);

@@ -106,7 +106,6 @@ export function communicationEntryBinding(entry: SessionEntry | undefined): stri
     entry?.sandbox,
     entry?.sandboxMode,
     entry?.visibility,
-    entry?.publicShare,
     entry?.parentSessionKey,
     entry?.parentSessionId,
     entry?.spawnedBy,
