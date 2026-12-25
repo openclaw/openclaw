@@ -346,7 +346,7 @@ export function planRemember(
     const dependencies = resolved?.dependencies?.length
       ? resolved.dependencies.toSorted()
       : undefined;
-    const required = resolved ? [...missingClaimFields(resolved, {}, true)].sort() : undefined;
+    const required = resolved ? [...missingClaimFields(resolved, {}, true)].toSorted() : undefined;
     const key = JSON.stringify([
         item.kind,
         text,
