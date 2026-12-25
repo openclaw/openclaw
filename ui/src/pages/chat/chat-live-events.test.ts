@@ -16,13 +16,19 @@ vi.mock("./chat-live-events.runtime.ts", async (importOriginal) => {
   return importOriginal();
 });
 
-async function harness(activeRunId?: string) {
+async function harness(activeRunId?: string, globalAgentId?: string) {
   const { makeChatHost } = await import("./chat-host.test-support.ts");
   const { handlePageGatewayEvent } = await import("./chat-state-events.ts");
   const { sessionListResult } = await import("../../test-helpers/chat-model.ts");
-  const sessionKey = "agent:main:main";
+  const sessionKey = globalAgentId ? "global" : "agent:main:main";
   const host = makeChatHost({
     sessionKey,
+    ...(globalAgentId
+      ? {
+          assistantAgentId: globalAgentId,
+          agentsList: { defaultId: "main", mainKey: "main", scope: "global" as const },
+        }
+      : {}),
     connectionEpoch: 1,
     requestHandlers: { "chat.history": { messages: [], sessionId: "selected-session" } },
     sessionsResult: activeRunId
@@ -56,9 +62,10 @@ async function harness(activeRunId?: string) {
       () => false,
       row ? { applied: true, row } : { applied: false },
     );
-  const chat = (runId: string, phase: string, text: string) =>
+  const chat = (runId: string, phase: string, text: string, agentId?: string) =>
     send("chat", {
       sessionKey: state.sessionKey,
+      ...(agentId ? { agentId } : {}),
       runId,
       state: phase,
       message: { role: "assistant", content: [{ type: "text", text }] },
@@ -248,6 +255,59 @@ it("preserves live ordering across one shared import and retires superseded pane
     await loadChatHistory(pane.state);
     expect(pane.state.chatMessages).toEqual([]);
   }
+});
+
+it("refreshes history only for a forward gap in the selected run", async () => {
+  pendingImport.release();
+  const runId = "streaming";
+  const pane = await harness(runId);
+  const { sessionKey } = pane.state;
+  pane.chat(runId, "delta", "First");
+  await vi.waitFor(() => expect(pane.state.chatRunId).toBe(runId));
+  const request = vi
+    .spyOn(pane.state.client!, "request")
+    .mockResolvedValue(activeHistory(sessionKey, runId, "Question", "First and second"));
+  const gap = {
+    sessionKey,
+    runId,
+    stream: "error",
+    ts: 1,
+    data: { reason: "seq gap", expected: 3, received: 4 },
+  };
+  pane.send("agent", { ...gap, sessionKey: "agent:main:other" });
+  pane.send("agent", { ...gap, runId: "other" });
+  pane.send("agent", { ...gap, data: { ...gap.data, received: 2 } });
+  const reads = () => request.mock.calls.filter(([method]) => method === "chat.history");
+  expect(reads()).toHaveLength(0);
+  pane.send("agent", gap);
+  await vi.waitFor(() => expect(pane.state.chatStream).toBe("First and second"));
+  expect(reads()).toHaveLength(1);
+});
+
+it("refreshes history for a forward gap in a selected non-default agent global chat", async () => {
+  pendingImport.release();
+  const runId = "streaming-global";
+  const pane = await harness(undefined, "work");
+  pane.chat(runId, "delta", "First", "work");
+  await vi.waitFor(() => expect(pane.state.chatRunId).toBe(runId));
+  const request = vi
+    .spyOn(pane.state.client!, "request")
+    .mockResolvedValue(activeHistory("global", runId, "Question", "First and second"));
+  const gap = {
+    sessionKey: "global",
+    runId,
+    stream: "error",
+    ts: 1,
+    data: { reason: "seq gap", expected: 3, received: 4 },
+  };
+  const reads = () => request.mock.calls.filter(([method]) => method === "chat.history");
+  pane.send("agent", { ...gap, agentId: "main" });
+  pane.send("agent", gap);
+  await vi.dynamicImportSettled();
+  expect(reads()).toHaveLength(0);
+  pane.send("agent", { ...gap, agentId: "work" });
+  await vi.waitFor(() => expect(pane.state.chatStream).toBe("First and second"));
+  expect(reads()).toHaveLength(1);
 });
 
 it.each(["selected", "replacement"] as const)(
