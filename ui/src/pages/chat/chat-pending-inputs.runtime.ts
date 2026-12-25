@@ -33,6 +33,7 @@ import {
 import type {
   ChatPendingInputAction,
   ChatPendingInputView,
+  CommitOwnInputs,
   PendingInputHistory,
   PendingInputRequest,
 } from "./chat-pending-inputs.types.ts";
@@ -620,7 +621,7 @@ export async function restoreOwnCancelledInputs(
   sessionKey: string,
   sessionId: ChatState["currentSessionId"],
   agentId: string | undefined,
-  onRestored?: () => void,
+  commit?: CommitOwnInputs,
   queued?: ChatPendingInputView["queuedInputs"],
 ): Promise<void> {
   const current = () =>
@@ -639,25 +640,31 @@ export async function restoreOwnCancelledInputs(
     if (
       !current() ||
       (sessionId && result.sessionId && result.sessionId !== sessionId) ||
-      (onRestored && result.pendingInputs.items.length === 0)
+      (commit && result.pendingInputs.items.length === 0)
     ) {
       return;
     }
-    if (queued) {
-      if (sessionId && sessionId === result.sessionId) {
-        settleOwnRevocations(state, queued, result.pendingInputs);
+    const apply = () => {
+      if (queued) {
+        if (sessionId && sessionId === result.sessionId) {
+          settleOwnRevocations(state, queued, result.pendingInputs);
+        }
+        return;
       }
-      return;
-    }
-    if (!sessionId && result.sessionId) {
-      state.currentSessionId = result.sessionId;
-    }
-    clearChatPendingInputs(state);
-    applyChatPendingInputs(state, { ...result.pendingInputs, queuedCount: 0 });
-    const view = getChatPendingInputs(state);
-    if (view) {
-      view.ownOnly = true;
-      onRestored?.();
+      if (!sessionId && result.sessionId) {
+        state.currentSessionId = result.sessionId;
+      }
+      clearChatPendingInputs(state);
+      applyChatPendingInputs(state, { ...result.pendingInputs, queuedCount: 0 });
+      const view = getChatPendingInputs(state);
+      if (view) {
+        view.ownOnly = true;
+      }
+    };
+    if (commit) {
+      commit(apply);
+    } else {
+      apply();
     }
   } catch {}
 }

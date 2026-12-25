@@ -2972,6 +2972,9 @@ describe("shared chat history transient recovery", () => {
     "latest supplied",
     "latest stale",
     "latest consumed",
+    "latest during lookup",
+    "latest during stale",
+    "latest during newer page",
     "refresh before own",
     "refresh after own",
     "page consumed before own",
@@ -3238,8 +3241,15 @@ describe("shared chat history transient recovery", () => {
     if (kind === "retained first") {
       await deliverRetained();
     }
-    const consuming =
-      kind === "latest consumed" ? loadChatHistory(state, { deferBranches: true }) : undefined;
+    const consuming = kind === "latest consumed";
+    const during = kind.startsWith("latest during");
+    const superseded = kind === "latest during newer page";
+    const pendingRetry =
+      consuming || during ? loadChatHistory(state, { deferBranches: true }) : undefined;
+    const replacement = { ...stopped, id: "replacement", runId: "replacement" };
+    if (superseded) {
+      applyChatPendingInputs(state, { ...page, items: [first, later, stopped, replacement] });
+    }
     const cancelled = {
       ...first,
       queued: undefined,
@@ -3260,10 +3270,10 @@ describe("shared chat history transient recovery", () => {
     if (latest) {
       expect(view.ownCancellationRuns).toBeUndefined();
       expect(view.page.items.find((row) => row.id === first.id)?.endCause).toBe("revoked");
-      const refreshRead = consuming ?? loadChatHistory(state, { deferBranches: true });
+      const refreshRead = pendingRetry ?? loadChatHistory(state, { deferBranches: true });
       const current = history().at(-1)!;
       expect(current.params.inputRunIds).toEqual(
-        consuming ? [first.runId, later.runId] : [later.runId],
+        pendingRetry ? [first.runId, later.runId] : [later.runId],
       );
       const extra = { ...stopped, id: "extra", runId: "extra" };
       socket.emitMessage(
@@ -3271,8 +3281,16 @@ describe("shared chat history transient recovery", () => {
           sessionId: "s",
           sessionInfo: info,
           messages: [],
-          pendingInputs:
-            kind === "latest supplied"
+          pendingInputs: during
+            ? {
+                ...page,
+                items:
+                  kind === "latest during stale"
+                    ? [first, later, stopped, extra, newer]
+                    : [later, stopped, extra, newer],
+                queuedCount: kind === "latest during stale" ? 3 : 2,
+              }
+            : kind === "latest supplied"
               ? { ...page, items: [later, stopped, extra], queuedCount: 1 }
               : kind === "latest stale"
                 ? page
@@ -3281,7 +3299,15 @@ describe("shared chat history transient recovery", () => {
             { runId: later.runId, state: "pending", queued: true },
             ...(consuming
               ? [{ runId: first.runId, state: "consumed", consumedByEventId: "accepted" }]
-              : []),
+              : during
+                ? [
+                    {
+                      runId: first.runId,
+                      state: "pending",
+                      ...(kind === "latest during stale" ? { queued: true } : { cancelled: true }),
+                    },
+                  ]
+                : []),
           ],
         }),
       );
@@ -3289,7 +3315,10 @@ describe("shared chat history transient recovery", () => {
       await vi.dynamicImportSettled();
       expect(getChatHistoryLoadState(state).phase).toBe("committed");
       expect(view.page.items).toContainEqual(stopped);
-      if (kind === "latest supplied") {
+      if (superseded) {
+        expect(view.page.items).toContainEqual(replacement);
+        expect(view.page.items).not.toContainEqual(extra);
+      } else if (kind === "latest supplied" || during) {
         expect(view.page.items).toContainEqual(extra);
       }
     }
@@ -3339,7 +3368,7 @@ describe("shared chat history transient recovery", () => {
     }
     expect(view.before).toBe(selected ? 21 : undefined);
     const expected =
-      kind === "new queue" || kind === "newer page"
+      kind === "new queue" || kind === "newer page" || (during && !superseded)
         ? ["later", "new"]
         : latest || matched || receiptFirst || consumedPage
           ? ["later"]

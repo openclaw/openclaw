@@ -8,6 +8,8 @@ export type ChatPendingInputAction =
   | { kind: "steer"; runId: string }
   | { kind: "dismiss" | "copy"; inputId: string };
 
+export type CommitOwnInputs = (apply: () => void) => void;
+
 export type PendingInputHistory = {
   page?: ChatPendingInputsPage;
   receipts?: ChatInputReceipts;

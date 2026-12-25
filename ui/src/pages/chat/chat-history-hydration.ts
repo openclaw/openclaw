@@ -67,6 +67,7 @@ import {
   readChatInputRunIds,
   reconcilePendingInputPage,
 } from "./chat-pending-inputs.ts";
+import type { CommitOwnInputs } from "./chat-pending-inputs.types.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
 import { observeReconnectHistoryIdentity } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost, ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
@@ -181,7 +182,7 @@ function replacesPersistedReply(messages: unknown[], live: unknown) {
 function restoreMissingOwnInputs(
   state: ChatHistoryHost,
   ownsFailure: () => boolean,
-  onRestored: () => void,
+  commit: CommitOwnInputs,
   invited: boolean,
 ) {
   const view = getChatPendingInputs(state);
@@ -200,7 +201,7 @@ function restoreMissingOwnInputs(
   }
   const requests = chatHistoryRequests(state);
   if (requests.ownInputLookup?.current()) {
-    return requests.ownInputLookup.resume(ownsFailure, onRestored);
+    return requests.ownInputLookup.resume(ownsFailure, commit);
   }
   const sessionId = state.currentSessionId;
   const revision = view?.revision;
@@ -210,7 +211,7 @@ function restoreMissingOwnInputs(
     state.chatRunId
       ? state.chatRunId === runId && (state.chatRunLifecycleGeneration ?? 0) === generation
       : (state.chatRunLifecycleGeneration ?? 0) === generation + (runId ? 1 : 0);
-  const owner = { isCurrent: ownsFailure, restored: onRestored };
+  const owner = { isCurrent: ownsFailure, commit };
   const current = (): boolean =>
     requests.ownInputLookup?.current === current &&
     owner.isCurrent() &&
@@ -218,18 +219,21 @@ function restoreMissingOwnInputs(
     state.currentSessionId === sessionId &&
     getChatPendingInputs(state) === view &&
     (queued !== undefined || view?.revision === revision);
-  const lookup = loadOwnCancelledInputs(state, current, () => owner.restored(), queued).finally(
-    () => {
-      if (requests.ownInputLookup?.current === current) {
-        delete requests.ownInputLookup;
-      }
-    },
-  );
+  const lookup = loadOwnCancelledInputs(
+    state,
+    current,
+    (apply) => owner.commit(apply),
+    queued,
+  ).finally(() => {
+    if (requests.ownInputLookup?.current === current) {
+      delete requests.ownInputLookup;
+    }
+  });
   requests.ownInputLookup = {
     current,
-    resume(isCurrent, restored) {
+    resume(isCurrent, nextCommit) {
       owner.isCurrent = isCurrent;
-      owner.restored = restored;
+      owner.commit = nextCommit;
       return lookup;
     },
   };
@@ -325,10 +329,18 @@ export async function hydrateChatHistory(
       (!client.offlineRecoveryRetired && client.recoveryScope === recoveryScope)) &&
     acceptsHistoryResult(state, ownership);
   const isCurrent = () => !read.signal.aborted && ownsTarget();
-  const restored = () => {
-    inputSnapshot = captureInputs(state);
+  const commitOwnInputs: CommitOwnInputs = (apply) => {
+    const current = inputSnapshot.current();
+    const issued = current && inputSnapshot.issued();
+    apply();
+    if (current || getChatPendingInputs(state)?.ownOnly) {
+      inputSnapshot = captureInputs(state);
+      if (issued) {
+        inputSnapshot.issue();
+      }
+    }
   };
-  const resumedLookup = pendingOwn?.resume(ownsTarget, restored);
+  const resumedLookup = pendingOwn?.resume(ownsTarget, commitOwnInputs);
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const atRead = getChatSessionProjection(
     state,
@@ -959,7 +971,7 @@ export async function hydrateChatHistory(
     const role = getAcceptedChatHistorySession(state)?.sharingRole;
     const invited = role === "member" || role === "viewer";
     const restore = (owns: () => boolean) =>
-      restoreMissingOwnInputs(state, owns, restored, invited);
+      restoreMissingOwnInputs(state, owns, commitOwnInputs, invited);
     if (timedOutTurn && retainedHistory) {
       if (!ownsResult()) {
         return;

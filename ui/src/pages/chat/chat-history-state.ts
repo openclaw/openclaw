@@ -15,6 +15,7 @@ import type {
   ObservedChatHistoryResult,
 } from "./chat-history-snapshot.ts";
 import { clearChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
+import type { CommitOwnInputs } from "./chat-pending-inputs.types.ts";
 import { retirePullRequestRefreshes } from "./chat-pull-request-refresh.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
@@ -120,7 +121,7 @@ type ChatHistoryPaneRequests = {
   historyRead?: AbortController;
   ownInputLookup?: {
     current: () => boolean;
-    resume: (isCurrent: () => boolean, restored: () => void) => Promise<void>;
+    resume: (isCurrent: () => boolean, commit: CommitOwnInputs) => Promise<void>;
   };
   retireOlderPages?: () => void;
   syncRetries: Map<

@@ -17,6 +17,7 @@ import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type {
   ChatPendingInputAction,
   ChatPendingInputView,
+  CommitOwnInputs,
   PendingInputHistory,
   PendingInputRequest,
 } from "./chat-pending-inputs.types.ts";
@@ -452,7 +453,7 @@ export function mayRestoreOwnCancelledInputs(state: ChatState): boolean {
 export async function loadOwnCancelledInputs(
   state: ChatState,
   ownsRequest = () => true,
-  onRestored?: () => void,
+  commit?: CommitOwnInputs,
   queued?: ChatPendingInputView["queuedInputs"],
 ): Promise<void> {
   if (!state.client || !state.connected) {
@@ -474,7 +475,7 @@ export async function loadOwnCancelledInputs(
       sessionKey,
       currentSessionId,
       agentId,
-      onRestored,
+      commit,
       queued,
     );
   } catch {
