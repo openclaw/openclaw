@@ -2,7 +2,6 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   appendTranscriptEvent,
@@ -15,6 +14,7 @@ import {
   SessionTranscriptProjectionUnavailableError,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "../../config/sessions/session-accessor.sqlite-active-context.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionTranscriptDatabasePath } from "../../config/sessions/session-accessor.transcript-target.js";
@@ -25,6 +25,7 @@ import {
 import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
+import { useAgentDatabaseDirectories } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -58,15 +59,7 @@ vi.mock("node:crypto", async (importOriginal) => {
   };
 });
 
-const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
-  afterEach(async () => {
-    for (const dir of tempDirs.dirs) {
-      await closeOpenClawAgentDatabasesAsync(dir);
-      closeOpenClawAgentDatabasesForTest(dir);
-    }
-    cleanup();
-  }),
-);
+const tempDirs = useAgentDatabaseDirectories();
 
 async function createSessionScope(sessionId: string, filename = "sessions.json") {
   const dir = tempDirs.make("openclaw-session-manager-");
@@ -895,6 +888,33 @@ it.each(["worker", "actor"] as const)(
     expect(stored.getEntry(result.entryId)).toMatchObject({ message: reply, parentId: root });
   },
 );
+
+it("adopts a staged user message under its stored ID when the branch projection rebuilds", async () => {
+  const { manager, root, scope } = await prepareBoundedBranch();
+  const staged = await stageSessionPendingInput(scope, {
+    runId: "staged-steer",
+    message: { ...makeUserMessage("one more thing", 3), idempotencyKey: "staged-steer:user" },
+    assertCurrent() {},
+  });
+  if (!staged) {
+    throw new Error("Expected a staged input");
+  }
+  try {
+    const result = await staged.run(() =>
+      manager.appendMessageWithTranscriptAnchorAsync(staged.message),
+    );
+    expect(result.appended).toBe(true);
+    expect(manager.getBranch().map((entry) => entry.id)).toEqual([root, result.entryId]);
+    const stored = await SessionManager.openAsync(scope);
+    expect(stored.getEntry(result.entryId)).toMatchObject({
+      message: { content: "one more thing" },
+      parentId: root,
+    });
+  } finally {
+    staged.release();
+    await staged.settled?.();
+  }
+});
 
 it("preserves a newer published branch while recovering a committed message", async () => {
   const { manager, scope } = await prepareBoundedBranch();

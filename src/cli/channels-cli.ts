@@ -3,7 +3,7 @@ import { theme } from "../../packages/terminal-core/src/theme.js";
 import type { ChannelSetupFieldMetadata } from "../channels/plugins/setup-contract.js";
 import { parseAccountSelector } from "../commands/channels/account-selector.js";
 import { danger } from "../globals.js";
-import { getCommandArgsWithRootOptions } from "../infra/cli-root-options.js";
+import { FLAG_TERMINATOR, getCommandArgsWithRootOptions } from "../infra/cli-root-options.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime } from "../runtime.js";
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
@@ -39,7 +39,7 @@ async function resolveChannelsAddChannelFromArgv(argv: string[]): Promise<string
   let explicitChannel: string | undefined;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
-    if (!arg || arg === "--") {
+    if (!arg || arg === FLAG_TERMINATOR) {
       break;
     }
     if (arg === "--channel") {
@@ -64,7 +64,10 @@ async function resolveChannelsAddChannelFromArgv(argv: string[]): Promise<string
   let channelFlagArities: Map<string, ChannelSetupFlagArity> | undefined;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
-    if (!arg || arg === "--") {
+    if (arg === FLAG_TERMINATOR) {
+      return args[index + 1];
+    }
+    if (!arg) {
       break;
     }
     if (CHANNEL_ADD_SHARED_VALUE_OPTIONS.has(arg)) {

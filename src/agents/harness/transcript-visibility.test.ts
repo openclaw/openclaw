@@ -72,3 +72,47 @@ it("hides steered refresh input using its own provenance", () => {
   } as AgentMessage;
   expect(project(input)).toMatchObject({ display: false });
 });
+
+it("keeps only the final reply of a private completion turn out of later context", () => {
+  const text = { type: "text", text: "1. Ask first. 2. Drop it." } as const;
+  const reply = makeAgentAssistantMessage({ content: [text] });
+  const call = makeAgentAssistantMessage({
+    content: [text, { type: "toolCall", id: "call-1", name: "message", arguments: {} }],
+    stopReason: "toolUse",
+  });
+  const error = makeAgentAssistantMessage({ content: [text], stopReason: "error" });
+  const intermediate = [
+    makeAgentAssistantMessage({
+      content: [
+        { ...text, textSignature: JSON.stringify({ v: 1, id: "note-1", phase: "commentary" }) },
+      ],
+    }),
+    makeAgentAssistantMessage({
+      content: [{ type: "thinking", thinking: "Compare both results." }],
+    }),
+    { ...reply, endTurn: false },
+    { ...reply, openclawAsyncDelivery: { itemId: "async-1" } },
+    { ...reply, openclawStreamFallback: { source: "segment", itemId: "segment-1" } },
+  ] as AgentMessage[];
+  const projectPrivate = (message: AgentMessage) =>
+    projectAgentHarnessTranscriptMessageForDisplay({
+      hidden: true,
+      privateCompletion: true,
+      message,
+    });
+
+  expect(projectPrivate(reply)).toEqual({
+    ...reply,
+    display: false,
+    excludeFromContext: true,
+  });
+  expect(projectPrivate(call)).toEqual({ ...call, display: false });
+  expect(projectPrivate(error)).toEqual({ ...error, display: false });
+  for (const message of intermediate) {
+    expect(projectPrivate(message)).toEqual({ ...message, display: false });
+  }
+  expect(projectAgentHarnessTranscriptMessageForDisplay({ hidden: true, message: reply })).toEqual({
+    ...reply,
+    display: false,
+  });
+});

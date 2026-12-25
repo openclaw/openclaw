@@ -21,6 +21,7 @@ import {
   createPrometheusMetricStore,
   type PrometheusMetricStore,
 } from "./prometheus-metric-store.js";
+import { recordAuditHealth } from "./service-audit.js";
 import { createControlUiInteractionRecorder } from "./service-control-ui-interactions.js";
 import {
   createGatewayWsMetricsRecorder,
@@ -32,6 +33,16 @@ import { recordOperationTimingEvent, reserveMainGcHistograms } from "./service-o
 import { recordSessionRetention } from "./service-retention.js";
 import { recordSessionDiagnosticEvent } from "./service-sessions.js";
 import { createWorkerRequestMetricsRecorder } from "./service-worker.js";
+
+const UTILITY_PURPOSES = new Set([
+  "session-activity-summary",
+  "session-observer",
+  "conversation-label",
+  "composer-prediction",
+  "progress-narration",
+  "transcript-summary",
+  "notification-summary",
+]);
 
 const BYTE_BUCKETS = [
   1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864, 268435456, 1073741824,
@@ -131,6 +142,7 @@ function recordDiagnosticEvent(
         observation_unit: evt.observationUnit === "turn" ? "turn" : "request",
         outcome: evt.type === "model.call.error" ? "error" : "completed",
         provider: normalizeDiagnosticValue(evt.provider),
+        ...(evt.purpose && UTILITY_PURPOSES.has(evt.purpose) ? { purpose: evt.purpose } : {}),
         transport: normalizeDiagnosticValue(evt.transport),
       };
       store.histogram(
@@ -696,7 +708,16 @@ export function createDiagnosticsPrometheusExporter() {
             exclude: ["log.record", "worker.request", "gateway.ws.event"],
             includePromptStats: false,
           },
-          { includePrivateData: false },
+          {
+            includePrivateData: false,
+            onAuditHealth: enabled
+              ? (event, metadata) => {
+                  if (isInternalDiagnosticEventMetadata(metadata)) {
+                    recordAuditHealth(store, event);
+                  }
+                }
+              : undefined,
+          },
         ),
       ];
       internalDiagnostics = ctx.internalDiagnostics;

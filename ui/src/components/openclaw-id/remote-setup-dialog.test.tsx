@@ -17,6 +17,7 @@ import { createSolidApplicationContextProvider } from "../../test-helpers/solid-
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import * as confirm from "../confirm-dialog.ts";
+import * as deviceSignIn from "./device-sign-in-dialog.tsx";
 import { OpenClawIdNotifications } from "./notifications.tsx";
 import { remoteSetupAction } from "./remote-setup-banner.tsx";
 import { showRemoteSetupDialog } from "./remote-setup-dialog.tsx";
@@ -106,8 +107,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-function mountUpgrade(state: "available" | "unavailable") {
-  const request = vi.fn(async () => upgrade(state));
+function mountUpgrade(
+  state: "available" | "unavailable",
+  status: OpenClawIdStatusResult = upgrade(state),
+) {
+  const request = vi.fn(async (method?: string) =>
+    method === "openclawId.formerPeople"
+      ? { ownerDevices: [], members: [], nodes: [], pendingInvites: 0 }
+      : status,
+  );
   const h = createGatewayHarness(createTestGatewayClient(request));
   const context = createContext(h.gateway, createSessions("main", []));
   const view = mountSolid(() => <OpenClawIdNotifications />, {
@@ -256,6 +264,10 @@ function open(
     updatePeople: (value: setup.FormerPeople) => {
       people = value;
       h.emitEvent("openclawId.people.changed", {});
+    },
+    returnWith: (value: setup.FormerPeople) => {
+      people = value;
+      window.dispatchEvent(new Event("focus"));
     },
     pendingDevice: (value: unknown) => {
       pending = value;
@@ -1084,6 +1096,114 @@ it("starts with an unchecked new kit after canceling a rejected confirmation", a
   );
 });
 
+it("makes an unmatched OpenClaw ID the owner only after the admin confirms it", async () => {
+  const remote: OpenClawIdStatusResult = {
+    ...first,
+    channel: null,
+    owner: false,
+    accountSignIn: "device",
+    remoteAccessSetup: "personal_admin",
+  };
+  const signedIn = (sub: string, emailVerified: boolean) => ({
+    signedIn: {
+      sub,
+      idToken: "held",
+      email: "pat@example.test",
+      emailVerified,
+      name: null,
+      exp: Date.now() / 1000 + 360,
+    },
+  });
+  vi.spyOn(deviceSignIn, "showDeviceSignInDialog")
+    .mockResolvedValueOnce(signedIn("other", false))
+    .mockResolvedValueOnce(signedIn("owner", true));
+  mockPrepared(Date.now() + 60_000);
+  const prepare = vi.mocked(setup.prepareRemoteSetup);
+  const refused = { details: { code: "account_unconfirmed" } };
+  prepare.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused);
+  const ask = vi
+    .spyOn(confirm, "showConfirmDialog")
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  const { request } = open(remote, remote);
+  await click("Continue");
+  for (const attempt of [1, 2]) {
+    await click("Sign in with OpenClaw ID");
+    await click("Check name");
+    await click("Continue");
+    await waitForSolid(() => expect(ask).toHaveBeenCalledTimes(attempt));
+  }
+  expect(ask.mock.calls[0]?.[0].message).toMatch(/isn’t verified.*account ID other/);
+  expect(ask.mock.calls[1]?.[0].message).toMatch(/pat@example.test\..*account ID owner/);
+  await shows("Save your recovery kit");
+  expect(prepare.mock.calls.map((call) => call[4]?.())).toHaveLength(3);
+  expect(prepare.mock.lastCall?.[4]?.()).toEqual({ idToken: "held", ownerAccountId: "owner" });
+  const respond = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) =>
+    params.action === "setup_commit"
+      ? { published: true, clawId: "next", profileLink: "link_approval_required" }
+      : method === "openclawId.status"
+        ? { ...remote, protocol: active.protocol, link: active.link }
+        : respond(method, params),
+  );
+  await click("Download as text file");
+  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  flush();
+  await click("Continue");
+  await shows("Confirm");
+  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  flush();
+  document.querySelector<HTMLButtonElement>("button.primary")?.click();
+  await shows("Your devices will appear as the shared owner here");
+  expect(document.body.textContent).not.toContain("Create invite link");
+});
+
+it.each([
+  ["profile_linked", "Your profile already uses a different OpenClaw ID. Sign in with that one."],
+  ["linked_elsewhere", "This OpenClaw ID belongs to someone else on this Gateway."],
+  ["upgrade_account_mismatch", "This OpenClaw ID doesn’t own this claw."],
+  ["upgrade_profile_conflict", "Upgrade on the computer that runs this claw instead."],
+])("asks for the right account on %s without suggesting an unlink", async (code, message) => {
+  const request = await readyToSwitch(upgrade("available"));
+  request.mockRejectedValueOnce({ code: "INVALID_REQUEST", details: { code } });
+  await click("Switch remote access");
+  await shows(message);
+  expect(document.body.textContent).not.toContain("Unlink");
+});
+
+it("says a profile changed when the Gateway refuses to save setup", async () => {
+  const request = await readyToSwitch(upgrade("available"));
+  request.mockRejectedValueOnce({
+    code: "INVALID_REQUEST",
+    details: { code: "profile_links_changed" },
+    message: "Private server diagnostic",
+  });
+  await click("Switch remote access");
+  await shows("A profile on this Gateway changed during setup, so nothing was saved.");
+});
+
+it("keeps the saved kit when a profile changes after setup is saved", async () => {
+  const request = await readyToSwitch(pendingSetup);
+  request.mockRejectedValueOnce({
+    code: "INVALID_REQUEST",
+    details: { code: "profile_links_changed" },
+  });
+  await click("Switch remote access");
+  await shows("Your kit is saved. Sign in again to finish setting up this address.");
+  expect(document.body.textContent).not.toContain("nothing was saved");
+});
+
+it.each([
+  ["first setup", first],
+  ["a saved setup", pendingSetup],
+])("explains why %s can't start before sign-in", async (_name, current) => {
+  open({ ...current, setupProblem: "Transport missing" });
+  await shows("Transport missing");
+  expect(account.signInWithOpenClawId).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toContain("Continue");
+});
+
 it("names a Discovery without v2 when it refuses the setup confirmation", async () => {
   const request = await readyToSwitch(upgrade("available"));
   request.mockRejectedValueOnce(discoveryUnavailable);
@@ -1116,7 +1236,7 @@ it("leaves unassigned members out of Select all until reconnect", async () => {
   status.upgrade!.members![1]!.role = null;
   open(status);
   await shows("Sam · Unassigned");
-  await shows("choose a role in Reconnect people");
+  await shows("choose a role when you invite them");
   const [all, assigned, unassigned] =
     document.querySelectorAll<HTMLInputElement>("input[type=checkbox]");
   expect(unassigned?.disabled).toBe(true);
@@ -1194,6 +1314,135 @@ it.each([
     }),
   );
 });
+it("sends a remote admin to the claw's address instead of offering approvals", async () => {
+  const remote = {
+    ...active,
+    channel: null,
+    owner: false,
+    accountSignIn: "device",
+    remoteAccessSetup: "personal_admin",
+  } as const;
+  const people: setup.FormerPeople = {
+    ownerDevices: [{ label: "Phone", state: "waiting" }],
+    members: [{ label: "Sam", role: "reader", accountId: "sam", state: "not_invited" }],
+    nodes: [{ name: "Studio", state: "waiting" }],
+    pendingInvites: 0,
+  };
+  const { request, returnWith } = open(remote, remote, people);
+  await shows("To approve people, the claw’s owner connects with their recovery kit.");
+  const link = [...document.querySelectorAll("a")].find(
+    (item) => item.textContent === "Open your address",
+  );
+  expect(link?.href).toBe(`https://${hostname}/`);
+  await shows("Not invited");
+  for (const text of ["Invite again", "Pair again", "Morning digest", "Dismiss list"]) {
+    expect(document.body.textContent).not.toContain(text);
+  }
+  const methods = request.mock.calls.map(([method]) => method);
+  expect(methods).not.toContain("openclawId.membership");
+  expect(methods).not.toContain("openclawId.enrollment.pending");
+  expect(document.body.textContent).not.toContain("Reconnected");
+  returnWith({ ...people, ownerDevices: [{ label: "Phone", state: "reconnected" }] });
+  await shows("Reconnected");
+});
+
+it.each([
+  ["people", "the browser that ran the upgrade", true],
+  ["people", "another admin's browser", false],
+  ["switching", "the browser that ran the upgrade", true],
+  ["switching", "another admin's browser", false],
+] as const)("reopens %s by itself only in %s", async (stage, _browser, own) => {
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  if (own) {
+    sessionStorage.setItem(`openclaw.remoteUpgrade.${hostname}`, "1");
+  }
+  const status = {
+    ...(stage === "people" ? active : upgrade("switching")),
+    channel: null,
+    owner: false,
+    remoteAccessSetup: "personal_admin",
+  } as const;
+  const show = vi.fn<typeof showRemoteSetupDialog>().mockResolvedValue(false);
+  vi.spyOn(chunks, "retryControlUiImport").mockResolvedValue({ showRemoteSetupDialog: show });
+  const { h } = mountUpgrade("available", status);
+  await waitForSolid(() => expect(remoteSetupAction(h.gateway)).toBeTruthy());
+  if (own) {
+    await waitForSolid(() => expect(show).toHaveBeenCalledOnce());
+  } else {
+    expect(show).not.toHaveBeenCalled();
+    await remoteSetupAction(h.gateway)!.open();
+    expect(show).toHaveBeenCalledOnce();
+  }
+});
+
+it("still reopens the reconnect list after its first read fails", async () => {
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  sessionStorage.setItem(`openclaw.remoteUpgrade.${hostname}`, "1");
+  const status = { ...active, channel: null, owner: false, remoteAccessSetup: "personal_admin" };
+  const show = vi.fn<typeof showRemoteSetupDialog>().mockResolvedValue(false);
+  vi.spyOn(chunks, "retryControlUiImport").mockResolvedValue({ showRemoteSetupDialog: show });
+  const { h, request } = mountUpgrade("available", status as OpenClawIdStatusResult);
+  const respond = request.getMockImplementation()!;
+  const failed = vi.fn();
+  request.mockImplementation(async (method) => {
+    if (method === "openclawId.formerPeople" && !failed.mock.calls.length) {
+      failed();
+      throw new Error("Disconnected");
+    }
+    return respond(method);
+  });
+  await waitForSolid(() => expect(failed).toHaveBeenCalledOnce());
+  expect(show).not.toHaveBeenCalled();
+  h.update({ phase: "reconnecting" });
+  flush();
+  h.update({ phase: "connected" });
+  await waitForSolid(() => expect(show).toHaveBeenCalledOnce());
+});
+
+it("doesn't claim another admin's upgrade by watching it", async () => {
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  const { h } = mountUpgrade("available", {
+    ...upgrade("switching"),
+    channel: null,
+    owner: false,
+    accountSignIn: "device",
+    remoteAccessSetup: "personal_admin",
+  });
+  await waitForSolid(() => expect(remoteSetupAction(h.gateway)).toBeTruthy());
+  const opened = remoteSetupAction(h.gateway)!.open();
+  await shows("Switching remote access…");
+  expect(sessionStorage.getItem(`openclaw.remoteUpgrade.${hostname}`)).toBeNull();
+  await click("Close");
+  await opened;
+});
+
+it("cancels an interrupted remote upgrade with the new sign-in", async () => {
+  const remote = {
+    ...upgrade("preparing"),
+    channel: null,
+    owner: false,
+    accountSignIn: "device",
+    remoteAccessSetup: "personal_admin",
+  } as const;
+  vi.spyOn(deviceSignIn, "showDeviceSignInDialog").mockResolvedValue({
+    signedIn: {
+      sub: "owner",
+      idToken: "held",
+      email: null,
+      name: null,
+      exp: Date.now() / 1000 + 360,
+    },
+  });
+  const { request } = open(remote, remote);
+  await click("Sign in to cancel");
+  await waitForSolid(() =>
+    expect(request).toHaveBeenCalledWith("openclawId.authority", {
+      action: "setup_cancel",
+      idToken: "held",
+    }),
+  );
+});
+
 it("refreshes the reconnect list live and leaves the snapshot intact for later", async () => {
   const copy = vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(true);
   const { request, result, updatePeople } = open(active, active, {

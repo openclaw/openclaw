@@ -71,7 +71,7 @@ export type UsageLike = UsageTokenFields & {
 export type NormalizedUsage = UsageTokenFields & {
   cost?: Pick<Usage["cost"], "total" | "totalOrigin"> &
     Partial<Pick<Usage["cost"], "input" | "output" | "cacheRead" | "cacheWrite">>;
-  costStatus?: "complete" | "unavailable";
+  costStatus?: Usage["cost"]["status"];
 };
 
 export type OpenAiChatCompletionsUsage = ReturnType<typeof toOpenAiChatCompletionsUsage>;
@@ -276,7 +276,8 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       raw.output_tokens_details?.thinking_tokens,
   );
   const total = normalizeTokenCount(raw.total ?? raw.totalTokens ?? raw.total_tokens);
-  const costTotal = asFiniteNumber(raw.cost?.total);
+  const costStatus = raw.cost?.status;
+  const costTotal = costStatus === "unavailable" ? undefined : asFiniteNumber(raw.cost?.total);
   const cost: NormalizedUsage["cost"] =
     costTotal !== undefined && costTotal >= 0
       ? {
@@ -331,6 +332,7 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       ? { cacheTelemetry: { state: raw.cacheTelemetry.state } }
       : {}),
     ...(cost ? { cost } : {}),
+    ...(costStatus === "partial" || costStatus === "unavailable" ? { costStatus } : {}),
     ...(contextUsage ? { contextUsage } : {}),
     ...(raw.usageReport?.state === "available"
       ? { usageReport: { state: "available" } as const }

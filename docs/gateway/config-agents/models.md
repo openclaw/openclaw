@@ -100,6 +100,13 @@ These tasks send content to the utility model's provider: up to the first 1,000 
 - During setup, a `utilityModel` alone can run the setup assistant, but you still need a main model to chat.
 - If setup says the primary model was never set explicitly, run `openclaw doctor --fix` or choose one.
 
+If a slow utility model needs more time, set `activityRecapTimeoutSeconds: 60` next to `utilityModel`. The limit includes model preparation and streaming. A longer limit can delay queued recaps but does not change chat or other utility timeouts.
+
+| Key                                               | Type             | Default   | Effect                              |
+| ------------------------------------------------- | ---------------- | --------- | ----------------------------------- |
+| `agents.defaults.activityRecapTimeoutSeconds`     | Positive integer | `20`      | Seconds per Activity recap attempt. |
+| `agents.entries.<id>.activityRecapTimeoutSeconds` | Positive integer | Inherited | Override for one agent.             |
+
 ### Defaults for each run
 
 | Key                  | Default                        | Values and effect                                                                                                                             |

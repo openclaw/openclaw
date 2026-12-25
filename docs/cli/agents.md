@@ -62,6 +62,8 @@ If your config already has an agent with a reserved ID, move it to another ID an
 
 `--workspace`, `--model`, `--agent-dir`, and `--bind` also turn prompts off.
 
+When the local Gateway creates the agent, a relative `--workspace` resolves from the Gateway’s working directory. For offline creation, it resolves from the directory where you run the command. Use an absolute path to select the same workspace in either case.
+
 Stop the local Gateway before interactive setup, or when you use `--role`, `--agent-dir`, or `--bind`. Basic non-interactive creation works while the Gateway runs. If the result is unclear, check `agents list` before you retry.
 
 - If a binding already belongs to another agent, the new agent is kept without that binding and the command exits `1`. Fix it with `agents bind` and `agents unbind`.

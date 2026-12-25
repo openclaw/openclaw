@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { firstCronActiveTimeInRange, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
@@ -17,7 +16,6 @@ import {
   resolveJobLastRunStatus,
 } from "./jobs-scheduling.js";
 import {
-  computeOneShotNextRunAtMs,
   pendingOneShotFollowUpAtMs,
   resolveForcePreservedOneShotAtMs,
 } from "./one-shot-schedule.js";
@@ -128,36 +126,14 @@ export function finalizeUpdatedJob(params: {
   }
 
   const deferred = nextJob.state.admissionDeferred;
-  const activeHoursChanged = !isDeepStrictEqual(job.activeHours, nextJob.activeHours);
-  const oneShotEligibilityChanged =
-    nextJob.schedule.kind === "at" && (activeHoursChanged || job.enabled !== nextJob.enabled);
   if (
-    (deferred || activeHoursChanged) &&
-    (oneShotEligibilityChanged || (job.idleOnly && !nextJob.idleOnly))
+    deferred &&
+    ((nextJob.schedule.kind === "at" &&
+      (!isDeepStrictEqual(job.activeHours, nextJob.activeHours) ||
+        job.enabled !== nextJob.enabled)) ||
+      (job.idleOnly && !nextJob.idleOnly))
   ) {
-    if (oneShotEligibilityChanged) {
-      const sinceMs =
-        deferred?.activeHoursEligibleAtMs ??
-        job.state.nextRunAtMs ??
-        computeOneShotNextRunAtMs(job, resolveJobLastRunStatus(job)) ??
-        now;
-      const activeHoursEligibleAtMs =
-        firstCronActiveTimeInRange(job.activeHours, sinceMs, now, params.userTimezone) ?? now;
-      if (deferred) {
-        deferred.activeHoursEligibleAtMs = activeHoursEligibleAtMs;
-      } else if (activeHoursEligibleAtMs > sinceMs) {
-        nextJob.state.admissionDeferred = {
-          reason: OUTSIDE_CRON_ACTIVE_HOURS,
-          sinceMs: now,
-          attempts: 0,
-          retryAtMs: now,
-          activeHoursEligibleAtMs,
-        };
-      }
-    }
-    if (nextJob.state.admissionDeferred) {
-      nextJob.state.admissionDeferred.retryAtMs = now;
-    }
+    deferred.retryAtMs = now;
   }
 
   if (params.scheduleChanged && nextJob.schedule.kind === "cron" && !isJobEnabled(nextJob)) {

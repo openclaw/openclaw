@@ -81,6 +81,19 @@ describe("agentsListCommand", () => {
     setEntries({ main: {} }, telegramBinding);
     mocks.plugins.mockReturnValue([telegramPlugin()]);
   });
+  it.each([false, true])("shows rules for an unlisted main agent with tree=%s", async (tree) => {
+    setEntries({ office: {} }, [
+      { agentId: "main", match: { channel: "telegram", accountId: "sun" } },
+      { agentId: "office", match: { channel: "telegram", accountId: "moon" } },
+    ]);
+    const { text } = await list({ tree, bindings: true });
+    expect(text).toContain("Routing rules for unlisted agents:");
+    expect(text).toContain("main: telegram accountId=sun");
+    expect(text.match(/accountId=moon/g)).toHaveLength(1);
+    expect((await list({ tree })).text).not.toContain("unlisted agents");
+    setEntries({ main: {} }, telegramBinding);
+    expect((await list({ tree, bindings: true })).text).not.toContain("unlisted agents");
+  });
   it("keeps the migrated default in JSON after reloading explicit ownership", async () => {
     const migrated = createCanonicalAgentConfigFixture({
       agents: { list: ["main", "research"].map((id) => ({ id, default: id === "research" })) },

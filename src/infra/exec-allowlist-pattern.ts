@@ -64,12 +64,19 @@ function compileGlobRegex(pattern: string): RegExp {
   return compiled;
 }
 
-export function compileExecAllowlistPattern(pattern: string): (target: string) => boolean {
+export function compileExecAllowlistPattern(
+  pattern: string,
+  options?: { literal?: boolean },
+): (target: string) => boolean {
   const trimmed = pattern.trim();
   if (!trimmed) {
     return () => false;
   }
   let hasWildcard = WILDCARD.test(trimmed);
+  if (hasWildcard && options?.literal) {
+    const expected = normalizeMatchTarget(trimmed);
+    return (target) => normalizeMatchTarget(target) === expected;
+  }
   const dynamic = trimmed.startsWith("~") || (process.platform === "win32" && !hasWildcard);
   const resolvePattern = () => {
     const expanded = trimmed.startsWith("~") ? expandHomePrefix(trimmed) : trimmed;

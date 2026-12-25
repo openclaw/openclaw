@@ -107,6 +107,7 @@ type StatusArgs = StatusMessageUsageArgs & {
   groupActivation?: "mention" | "always";
   resolvedThink?: ThinkLevel;
   requestedThink?: ThinkLevel;
+  requestedProfileDefault?: true;
   resolvedFast?: FastMode;
   resolvedHarness?: string;
   resolvedVerbose?: VerboseLevel;
@@ -525,7 +526,9 @@ export function buildStatusMessageParts(args: StatusArgs) {
   const optionFlagsValue = [verboseLabel, traceLabel, elevatedLabel].filter(Boolean).join(" · ");
   const modesValue = [
     args.requestedThink && args.requestedThink !== thinkLevel
-      ? `think ${thinkLevel} (requested ${args.requestedThink}; clamped)`
+      ? args.requestedProfileDefault
+        ? `think ${thinkLevel} (profile prefers ${args.requestedThink})`
+        : `think ${thinkLevel} (requested ${args.requestedThink}; clamped)`
       : `think ${thinkLevel}`,
     `fast ${fastModeValue}`,
     textVerbosity ? `text ${textVerbosity}` : null,

@@ -229,6 +229,7 @@ it.each([
 
 it.each([
   "send",
+  "agent.input.queued",
   "agent.input.steering",
   "agent.input.settled",
   "agent.input.queue-status",

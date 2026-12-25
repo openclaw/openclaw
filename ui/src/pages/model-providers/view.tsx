@@ -59,6 +59,18 @@ function AddProvider(props: ModelProvidersViewProps) {
   );
   const provider = () =>
     props.unconfiguredProviders.find((entry) => entry.id === props.addProviderId);
+  const description = () => {
+    const label = replacement.label();
+    const shared = replacement.shared();
+    const agent = props.credentialAgentLabel;
+    if (props.addStartChat || replacement.needsChoice() || shared === undefined) {
+      return label ?? t("modelProviders.credentials.label", { agent });
+    }
+    const scope = shared
+      ? t("modelProviders.apiKey.shared")
+      : t("modelProviders.apiKey.agentOnly", { agent });
+    return label ? `${label} · ${scope}` : scope;
+  };
   return (
     <Show when={props.addProviderOpen}>
       <openclaw-modal-dialog
@@ -90,10 +102,7 @@ function AddProvider(props: ModelProvidersViewProps) {
               onClick={() => props.onAddProviderToggle()}
             />
             <div class="oc-dialog__description">
-              <p>
-                {replacement.label() ??
-                  t("modelProviders.credentials.label", { agent: props.credentialAgentLabel })}
-              </p>
+              <p>{description()}</p>
             </div>
           </div>
           <div class="oc-dialog__body model-setup-wizard__body">

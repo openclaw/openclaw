@@ -147,7 +147,7 @@ describe("skill commands", () => {
   });
 
   it("expands positional bundle arguments once and preserves the original argument string", () => {
-    const command = makeCommand("diffdocs");
+    const command: SkillCommandSpec = { ...makeCommand("diffdocs"), bundleFormat: "claude" };
     const promptTemplate = "Compare $ARGUMENTS[0] against $ARGUMENTS[1].";
     expect(expand("/diffdocs old.md new.md", [{ ...command, promptTemplate }]).body).toBe(
       "Compare old.md against new.md.",
@@ -290,6 +290,29 @@ describe("skill commands", () => {
         execOverrides: { security: "allowlist" },
       }),
     );
+  });
+
+  it("keeps a named skill distinct from a numbered command with the same folded spelling", () => {
+    const dashboard = makeCommand("dashboard_2", "dashboard");
+    const numbered = makeCommand("dashboard_2_2", "dashboard-2");
+    for (const skillCommands of [
+      [dashboard, numbered],
+      [numbered, dashboard],
+    ]) {
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill dashboard-2",
+          skillCommands,
+        })?.command,
+      ).toBe(numbered);
+      expect(expand("use $dashboard-2", skillCommands).skills).toEqual([numbered]);
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill dashboard_2",
+          skillCommands,
+        })?.command,
+      ).toBe(dashboard);
+    }
   });
 
   it("prefers a workspace exact name match over a library slug alias carried by an earlier spec", () => {

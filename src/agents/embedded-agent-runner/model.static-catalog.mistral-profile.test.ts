@@ -33,12 +33,16 @@ import {
   providerConfig,
 } from "../model-catalog-fixtures.test-support.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../model-profile-thinking.test-support.js";
 import { resolveModelRefWithConfiguredAliases } from "../model-selection-shared.js";
 import {
   buildThinkingCatalog,
   resolveThinkingSelectionCore,
 } from "../model-thinking-default-core.js";
+import { resolveThinkingDefault } from "../model-thinking-default.js";
 import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
@@ -49,8 +53,8 @@ import {
   createProfileTransport,
   useProfileCatalog,
 } from "./model.static-catalog.profile.test-support.js";
-import { resolveInitialThinkLevel } from "./run/runtime-resolution.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
+import { resolveAttemptThinkLevel } from "./run/runtime-resolution.js";
+import { prepareEmbeddedThinking } from "./utils.js";
 
 const catalogFetch = vi.hoisted(() => vi.fn<LiveModelCatalogFetchGuard>());
 vi.mock("../../plugin-sdk/ssrf-runtime.js", async (importOriginal) => ({
@@ -443,7 +447,7 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
         supported: override === undefined || override === level,
         ...(override === undefined ? { requestedProfileDefault: true } : {}),
       });
-      const reasoning = mapThinkingLevel(mapThinkingLevelForProvider(selected.level, normalized));
+      const reasoning = prepareEmbeddedThinking(selected.level, normalized).agentCoreThinkingLevel;
       const request = buildOpenAICompletionsParams(
         normalized,
         { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
@@ -492,7 +496,7 @@ it.each(profiles)("honors $modelId opt-out and leaves previews unowned", async (
     owner.normalizeResolvedModel?.({ provider, modelId, model: disabled }),
     "account model",
   );
-  const reasoning = mapThinkingLevel(mapThinkingLevelForProvider(selected.level, normalized));
+  const reasoning = prepareEmbeddedThinking(selected.level, normalized).agentCoreThinkingLevel;
   expect(
     buildOpenAICompletionsParams(
       normalized,
@@ -578,18 +582,29 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
       );
       for (const model of [normalized, restricted]) {
         const input = { provider, modelId, model, agentRuntime: route.agentRuntime };
-        const initial = resolveInitialThinkLevel(input);
-        expect(initial).toBe(available ? defaultLevel : "medium");
-        for (const preparedModelProfile of [prepared, alternate, masked]) {
-          expect(resolveInitialThinkLevel({ ...input, preparedModelProfile })).toBe(initial);
-        }
+        const rawDefault = resolveThinkingDefault({
+          cfg: {},
+          provider,
+          model: modelId,
+          catalog: [{ provider, id: modelId, reasoning: model.reasoning }],
+        });
+        expect(rawDefault).toBe(available ? defaultLevel : "medium");
         const restrictedLevel = required ? belowHigh : "minimal";
         const policyLevel = model === restricted ? restrictedLevel : defaultLevel;
+        const expectedLevel = available ? policyLevel : belowHigh;
+        expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(input))).toBe(expectedLevel);
+        for (const preparedModelProfile of [prepared, alternate, masked]) {
+          expect(
+            resolveAttemptThinkLevel(
+              prepareThinkingAttemptFixture({ ...input, preparedModelProfile }),
+            ),
+          ).toBe(expectedLevel);
+        }
         expect(
           resolveSupportedThinkingLevel({
             ...route,
             catalogResolver: () => model,
-            level: initial,
+            level: rawDefault,
             preparedModelProfile: prepared,
           }),
         ).toBe(available ? policyLevel : belowHigh);
@@ -651,14 +666,16 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
       level: requested,
     });
     expect(selected.level).toBe(level);
-    const initial = resolveInitialThinkLevel({
-      requested: selected.level,
-      provider,
-      modelId,
-      model: candidate,
-      agentRuntime: route.agentRuntime,
-      preparedModelProfile,
-    });
+    const initial = resolveAttemptThinkLevel(
+      prepareThinkingAttemptFixture({
+        admittedLevel: selected.level,
+        provider,
+        modelId,
+        model: candidate,
+        agentRuntime: route.agentRuntime,
+        preparedModelProfile,
+      }),
+    );
     expect(initial).toBe(level);
     const admitted = resolveSupportedThinkingLevel({
       ...route,
@@ -667,7 +684,7 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
       level: initial,
     });
     expect(admitted).toBe(level);
-    const thinkingLevel = mapThinkingLevel(mapThinkingLevelForProvider(admitted, candidate));
+    const thinkingLevel = prepareEmbeddedThinking(admitted, candidate).agentCoreThinkingLevel;
     const { session, sessionManager } = await createTestSession({
       model: candidate,
       thinkingLevel,
