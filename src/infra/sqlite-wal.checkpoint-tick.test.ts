@@ -1,6 +1,9 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { Worker } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import * as sqliteLibrary from "./bun-sqlite-library.js";
 import {
   sqliteMaintenanceFixture,
   sqliteSchedulerClock,
@@ -22,7 +25,15 @@ function createDatabase() {
 }
 
 describe("sqlite WAL checkpoint tick", () => {
-  it("completes a small WAL tick without running a checkpoint on the session writer", async () => {
+  it("keeps small checkpoints off the writer and joins worker exit when native close is unqualified", async () => {
+    vi.spyOn(sqliteLibrary, "captureSqliteWorkerClosePolicy").mockReturnValue(false);
+    const exit = createEnteredGate();
+    const terminate = vi.spyOn(Worker.prototype, "terminate");
+    terminate.mockImplementationOnce(async function (this: Worker) {
+      await exit.wait();
+      terminate.mockRestore();
+      return this.terminate();
+    });
     const clock = sqliteSchedulerClock();
     const { db, dbPath } = createDatabase();
     const maintenance = resources.maintain(db, {
@@ -31,7 +42,20 @@ describe("sqlite WAL checkpoint tick", () => {
     });
     const { counts } = resources.count(db, "inline", /wal_checkpoint/iu);
     db.exec("CREATE TABLE events(value TEXT); INSERT INTO events VALUES ('one')");
-    await clock.advanceBy(10_000);
+    const tick = Promise.resolve(clock.advanceBy(10_000));
+    const stopped = vi.fn();
+    let stopping: Promise<void>;
+    try {
+      await exit.waitForEntry(tick, "The checkpoint completed before worker exit");
+      stopping = maintenance.stop().then(stopped);
+      await nextTurn();
+      expect(stopped).not.toHaveBeenCalled();
+      expect(maintenance.health).toBeUndefined();
+    } finally {
+      exit.release();
+    }
+    await Promise.all([tick, stopping]);
+    expect(stopped).toHaveBeenCalledOnce();
     expect(maintenance.health?.state).toBe("complete");
     expect(maintenance.health?.checkpointedFrames).toBeGreaterThan(0);
     expect(maintenance.health?.walBytes).toBeLessThan(4 * 1024 * 1024);

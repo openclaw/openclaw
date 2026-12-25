@@ -1,4 +1,5 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { captureSqliteWorkerClosePolicy } from "./bun-sqlite-library.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import type { SqliteWalCheckpointSnapshot } from "./sqlite-wal-checkpoint.js";
 import type { DatabasePathIdentity } from "./sqlite-worker-identity.js";
@@ -23,14 +24,25 @@ function createTickPool() {
   );
 }
 
-export function runWalTick(input: WalTick) {
-  const state = resolveGlobalSingleton<{ pool?: ReturnType<typeof createTickPool> }>(
+export async function runWalTick(input: WalTick) {
+  const state = resolveGlobalSingleton<{
+    pool?: ReturnType<typeof createTickPool>;
+    reusable: boolean;
+  }>(
     Symbol.for("openclaw.sqliteWalTick"),
-    () => ({}),
+    () => ({ reusable: captureSqliteWorkerClosePolicy() }),
     async (owner) => owner.pool?.close(),
   );
   if (!state.pool || state.pool.isClosed) {
     state.pool = createTickPool();
   }
-  return state.pool.run(input, {});
+  const task = state.pool.runTask(input, {});
+  let reuse = false;
+  try {
+    const result = await task.result;
+    reuse = state.reusable;
+    return result;
+  } finally {
+    await task.close(reuse ? undefined : { retire: true });
+  }
 }
