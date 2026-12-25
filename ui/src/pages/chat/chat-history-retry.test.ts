@@ -2512,7 +2512,7 @@ describe("shared chat history transient recovery", () => {
   });
 
   async function sharedHistoryPanes({ holdOwn = false } = {}) {
-    const { client, socket, reads, reply } = await connectHistoryClient({ holdOwn });
+    const { client, socket, reads, reply, timing } = await connectHistoryClient({ holdOwn });
     const options = { client, sessionKey: "main", currentSessionId: "s", chatRunId: "run" };
     const a = makeChatHost(options);
     const b = makeChatHost({ ...options, sessions: a.sessions, chatMessagesBySession: new Map() });
@@ -2530,8 +2530,39 @@ describe("shared chat history transient recovery", () => {
       deltaCursor: "next",
       stateRevision: { pendingInputs: "old" },
     };
-    return { a, b, socket, reads, reply, history, saved };
+    return { a, b, socket, reads, reply, timing, history, saved };
   }
+
+  it.each(["active", "finished"])(
+    "releases a shared retry when the other reader changes turns (%s)",
+    async (turn) => {
+      const { a, b, history, reply, timing } = await sharedHistoryPanes();
+      const loading = [a, b].map((pane) => loadChatHistory(pane, { deferBranches: true }));
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(history()).toHaveLength(2);
+      const [initial, retry] = history();
+      reply(initial.id, []);
+      handleChatGatewayEvent(b, { sessionKey: "main", runId: "run", state: "aborted", seq: 1 });
+      handleChatGatewayEvent(b, {
+        sessionKey: "main",
+        runId: "next",
+        state: "delta",
+        seq: 1,
+        deltaText: "Next answer",
+      });
+      expect(b.chatRunId).toBe("next");
+      if (turn === "finished") {
+        handleChatGatewayEvent(b, { sessionKey: "main", runId: "next", state: "aborted", seq: 2 });
+      }
+      await vi.advanceTimersByTimeAsync(29_000);
+      await Promise.all(loading);
+      const wire = () => timing.mock.calls.filter(([event]) => event.id === retry.id);
+      expect(wire()).toEqual([]);
+      retireChatHistoryRead(a, true);
+      expect(wire()).toEqual([[expect.objectContaining({ errorCode: "CLIENT_ABORTED" })]]);
+      expect(history()).toHaveLength(2);
+    },
+  );
 
   it.each([
     ["timely", "queued", "success"],

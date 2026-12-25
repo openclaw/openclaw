@@ -952,6 +952,9 @@ export async function hydrateChatHistory(
     }
     const ownsResult = () => requests.historyLoad === waiting && Boolean(ownsTurn());
     if (timedOutTurn && retainedHistory) {
+      if (!ownsResult()) {
+        return;
+      }
       const role = getAcceptedChatHistorySession(state)?.sharingRole;
       const invited = role === "member" || role === "viewer";
       const lookup = invited ? restoreMissingOwnInputs(state, ownsResult, restored) : undefined;
