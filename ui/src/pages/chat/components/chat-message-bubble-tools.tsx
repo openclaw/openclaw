@@ -29,9 +29,10 @@ import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
 registerEnglishCatalog(registerChatToolContentEnglish);
 
 // Isolate row loading so a slow import cannot hide the live activity headline or its siblings.
-function activityRow<P extends object>(Row: Component<P>) {
-  return (props: P) => (
+function activityRow<P extends object>(Row: Component<P>, title: (props: P) => string) {
+  return (props: P & { position: number }) => (
     <ChatLazyBoundary
+      recoveryTarget={`${title(props)} (${props.position})`}
       fallback={
         <LoadingToolRow icon={null} running={false}>
           {t("common.loading")}
@@ -44,12 +45,17 @@ function activityRow<P extends object>(Row: Component<P>) {
 }
 
 const loadActivity = () => import("./chat-message-activity-operation.tsx");
-export const ActivityOperation = activityRow(lazy(loadActivity, { export: "ActivityOperation" }));
+export const ActivityOperation = activityRow(
+  lazy(loadActivity, { export: "ActivityOperation" }),
+  (row) => resolveToolDisplayIdentity(row.group.card.name).label,
+);
 export const PreparedActivityRow = activityRow(
   lazy(loadActivity, { export: "PreparedActivityRow" }),
+  (row) => row.activity.title || resolveToolDisplayIdentity(row.activity.name).label,
 );
 export const LifecycleOperations = activityRow(
   lazy(loadActivity, { export: "LifecycleOperations" }),
+  (row) => resolveToolDisplayIdentity(row.operations[0]?.group.card.name).label,
 );
 
 const loadToolCards = () => import("./chat-tool-cards.solid.tsx");
@@ -116,7 +122,7 @@ export function InlineToolCards(props: {
               fallback={<ChatToolCard card={card()} options={options} />}
             >
               <Show when={props.options.toolCardOverrides?.get(card())}>
-                {(operation) => <ActivityOperation {...operation()} />}
+                {(operation) => <ActivityOperation {...operation()} position={index() + 1} />}
               </Show>
             </Show>
           );

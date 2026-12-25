@@ -659,6 +659,15 @@ function ChatThreadContent(
             )}
           </Show>
         </div>
+        <span
+          class="chat-spoken-announcement sr-only"
+          role="log"
+          aria-label={t("chat.messages.spokenResponse")}
+          aria-live={input.props.announceTranscript !== false ? "polite" : "off"}
+          aria-atomic="false"
+        >
+          {current().projection.spokenAnnouncement()}
+        </span>
         <Show when={commentPins() ? getTranscriptState(paneId()) : undefined} keyed>
           {(threadState) => (
             <Loading>

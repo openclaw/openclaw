@@ -481,13 +481,13 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
   return (
     <>
       <For each={segments()} keyed={(item) => item.segment.key}>
-        {(item) => {
+        {(item, segmentIndex) => {
           const segment = () => item().segment;
           const isTail = () => item() === activeSegment();
           const prepared = () => item().prepared;
           const entries = () => (
             <For each={segment().entries} keyed={(entry) => entry.key}>
-              {(entry) => (
+              {(entry, index) => (
                 <Show
                   when={entry().operation}
                   fallback={
@@ -504,6 +504,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
                                   fallback={<ChatStatusNote item={activity()} />}
                                 >
                                   <PreparedActivityRow
+                                    position={index() + 1}
                                     activity={activity()}
                                     options={props.options}
                                   />
@@ -525,7 +526,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
                     </Show>
                   }
                 >
-                  {(operation) => <ActivityOperation {...operation()} />}
+                  {(operation) => <ActivityOperation {...operation()} position={index() + 1} />}
                 </Show>
               )}
             </For>
@@ -557,6 +558,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
             >
               <Show when={segment().lifecycle} fallback={entries()}>
                 <LifecycleOperations
+                  position={segmentIndex() + 1}
                   kind={segment().lifecycle!}
                   operations={segment().entries.flatMap((entry) =>
                     entry.operation ? [entry.operation] : [],
