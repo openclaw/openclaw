@@ -69,7 +69,9 @@ function doctorConfigFlowPendingInputs(
       return decideDoctorPendingFromLiveStores(
         [
           ...stores,
-          ...listExistingAgentDatabaseTargets(cfg, env).map((target) => target.sqlitePath),
+          ...listExistingAgentDatabaseTargets(cfg, env, { includeFormerOwners: true }).map(
+            (target) => target.sqlitePath,
+          ),
         ],
         decide,
       );

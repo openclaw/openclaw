@@ -6,8 +6,6 @@ import { withEngineStoreAdmission } from "../../infra/database-engine/admission-
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { groupPluginRecords as groupRecords } from "../../plugins/record-groups.js";
 import { normalizeAgentId, normalizeMainKey } from "../../routing/session-key.js";
-import { createAgentDatabaseOwnerLookup } from "../../state/agent-database-path-discovery.js";
-import { listOpenClawRegisteredAgentDatabases } from "../../state/openclaw-agent-db-registry-listing.js";
 import {
   createOpenClawAgentDatabasePathMatcher,
   isSameOpenClawAgentDatabasePath,
@@ -44,7 +42,7 @@ import type {
   SessionComparisonClaim,
 } from "./legacy-main-session-migration.contract.js";
 import { resolveSessionArtifactDirectory, resolveSessionStorePathCore } from "./paths.js";
-import { resolveDatabaseFolderOwner } from "./session-database-folder-owner.js";
+import { createDatabaseFolderOwnerResolver } from "./session-database-folder-owner.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { selectSessionStoreMaintenanceTargets } from "./targets-maintenance.js";
 import {
@@ -95,9 +93,29 @@ function resolveArmingDecision(cfg: OpenClawConfig, legacyAgentId: string): Armi
 type ResolvedPhysicalStores = {
   jsonPaths: string[];
   stores: PhysicalStore[];
+  /** Databases of a former folder. They are only read, never migrated. */
+  formerStores: PhysicalStore[];
   unreadable: LegacyMainSessionMigrationOutcome[];
   warnings: string[];
 };
+
+async function findFormerStoresWithLegacyRows(params: {
+  env: NodeJS.ProcessEnv;
+  legacyAgentId: string;
+  stores: readonly PhysicalStore[];
+}): Promise<string[]> {
+  const found: string[] = [];
+  for (const store of params.stores) {
+    try {
+      if (await storesHaveLegacyAgentSessionKey({ ...params, stores: [store] })) {
+        found.push(store.path);
+      }
+    } catch {
+      found.push(store.path);
+    }
+  }
+  return found;
+}
 
 function resolvePhysicalStores(params: {
   cfg: OpenClawConfig;
@@ -159,9 +177,8 @@ function resolvePhysicalStores(params: {
       return [];
     }
   });
-  const ownerForPath = createAgentDatabaseOwnerLookup(
-    listOpenClawRegisteredAgentDatabases({ env: params.env }),
-  );
+  const resolveFolderOwner = createDatabaseFolderOwnerResolver(params.cfg, params.env);
+  const formerStores = new Map<string, PhysicalStore>();
   for (const { target, resolved } of selectSessionStoreMaintenanceTargets(candidates, {
     ...params,
     onExcluded:
@@ -180,18 +197,18 @@ function resolvePhysicalStores(params: {
         jsonPaths.add(path.resolve(target.storePath));
       }
       const folderAgentId = normalizeAgentId(resolved.agentId ?? target.agentId);
-      const databaseAgentId = resolveDatabaseFolderOwner(
-        params.cfg,
-        folderAgentId,
-        resolved.path,
-        ownerForPath,
-      );
-      if (!databaseAgentId) {
+      const owner = resolveFolderOwner(folderAgentId, resolved.path);
+      if (!owner.confirmed || owner.agentId !== folderAgentId) {
+        formerStores.set(resolved.path, {
+          databaseAgentId: normalizeAgentId(owner.agentId),
+          ownerStorePath: resolved.path,
+          path: resolved.path,
+        });
         continue;
       }
       const physical: PhysicalStore = {
-        databaseAgentId,
-        ownerStorePath: databaseAgentId === folderAgentId ? target.storePath : resolved.path,
+        databaseAgentId: folderAgentId,
+        ownerStorePath: target.storePath,
         path: resolved.path,
       };
       resolvePhysicalPathIdentity(physical.path);
@@ -206,6 +223,7 @@ function resolvePhysicalStores(params: {
   return {
     jsonPaths: [...jsonPaths],
     stores: [...stores.values()],
+    formerStores: [...formerStores.values()],
     unreadable,
     warnings: [...new Set(warnings)],
   };
@@ -416,6 +434,13 @@ async function migrateLegacyMainSessionKeysInternal(
         rowsMayExist =
           resolved.unreadable.length > 0 ||
           resolved.jsonPaths.length > 0 ||
+          (
+            await findFormerStoresWithLegacyRows({
+              env,
+              legacyAgentId,
+              stores: resolved.formerStores,
+            })
+          ).length > 0 ||
           (await storesHaveLegacyAgentSessionKey({ env, legacyAgentId, stores: resolved.stores }));
       } catch {
         rowsMayExist = true;
@@ -458,6 +483,20 @@ async function migrateLegacyMainSessionKeysInternal(
     ...resolved.unreadable,
   ];
   const warnings = [...base.warnings, ...resolved.warnings];
+  for (const pathname of await findFormerStoresWithLegacyRows({
+    env,
+    legacyAgentId,
+    stores: resolved.formerStores,
+  })) {
+    outcomes.push({
+      kind: "store-unreadable",
+      detail: "a former agent database still holds main sessions; they were not migrated",
+      paths: [pathname],
+    });
+    warnings.push(
+      `session: ${pathname} is a former agent database that still holds ${legacyAgentId} sessions; they were not migrated and the file is unchanged`,
+    );
+  }
   for (const unreadable of resolved.unreadable) {
     warnings.push(
       `session: could not inspect ${unreadable.paths?.[0] ?? "session store"}: ${unreadable.detail ?? "unknown error"}; run openclaw doctor --fix`,

@@ -19,7 +19,7 @@ import {
   resolveSqliteReadScope,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
-import { resolveDatabaseFolderOwner } from "../config/sessions/session-database-folder-owner.js";
+import { createDatabaseFolderOwnerResolver } from "../config/sessions/session-database-folder-owner.js";
 import {
   equivalentLegacySessionHeaders,
   parseOpaqueLeafEntry,
@@ -33,10 +33,8 @@ import {
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
-import { createAgentDatabaseOwnerLookup } from "../state/agent-database-path-discovery.js";
 import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
-import { listOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { getDatabaseEngineInput } from "./database-engine/context.js";
@@ -595,14 +593,13 @@ export function projectExistingAgentDatabaseTargets(
   targets: readonly SessionStoreTarget[],
   env: NodeJS.ProcessEnv,
   cfg: OpenClawConfig,
+  options: { includeFormerOwners?: boolean } = {},
 ): ExistingAgentDatabaseTarget[] {
   const seenPaths = new Set<string>();
   const isRetained = createRetainedAgentDatabaseMatcher(env, () =>
     resolveConfiguredAgentDatabaseTargets(cfg, { env }),
   );
-  const ownerForPath = createAgentDatabaseOwnerLookup(
-    listOpenClawRegisteredAgentDatabases({ env }),
-  );
+  const resolveFolderOwner = createDatabaseFolderOwnerResolver(cfg, env);
   return targets.flatMap((target) => {
     if (
       isRetained(target.storePath, target.agentId) ||
@@ -619,24 +616,28 @@ export function projectExistingAgentDatabaseTargets(
       return [];
     }
     seenPaths.add(sqlitePath);
-    const agentId = resolveDatabaseFolderOwner(cfg, target.agentId, sqlitePath, ownerForPath);
-    if (!agentId) {
+    const owner = resolveFolderOwner(target.agentId, sqlitePath);
+    if (owner.confirmed && owner.agentId === target.agentId) {
+      return [{ agentId: owner.agentId, sqlitePath, storePath: target.storePath }];
+    }
+    // Repairs that move or merge history must not see a former database.
+    if (!options.includeFormerOwners || !owner.confirmed || isRetained(sqlitePath, owner.agentId)) {
       return [];
     }
-    return agentId === target.agentId
-      ? [{ agentId, sqlitePath, storePath: target.storePath }]
-      : [{ agentId, sqlitePath, storePath: sqlitePath }];
+    return [{ agentId: owner.agentId, sqlitePath, storePath: sqlitePath }];
   });
 }
 
 export function listExistingAgentDatabaseTargets(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
+  options: { includeFormerOwners?: boolean } = {},
 ): ExistingAgentDatabaseTarget[] {
   return projectExistingAgentDatabaseTargets(
     resolveAllAgentSessionStoreCandidateTargetsSync(cfg, { env }),
     env,
     cfg,
+    options,
   );
 }
 

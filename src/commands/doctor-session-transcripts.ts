@@ -354,7 +354,9 @@ export async function noteSessionTranscriptHealth(options?: {
   const runSessionSqlite = async (maintenanceAuthority?: DoctorSqliteMaintenanceAuthority) => {
     const previewTargets = params.shouldRepair
       ? undefined
-      : listExistingAgentDatabaseTargets(params.cfg ?? {}, params.env);
+      : listExistingAgentDatabaseTargets(params.cfg ?? {}, params.env, {
+          includeFormerOwners: true,
+        });
     if (!params.shouldRepair) {
       const entryStateReport = await repairLegacySessionEntryStates({
         apply: false,

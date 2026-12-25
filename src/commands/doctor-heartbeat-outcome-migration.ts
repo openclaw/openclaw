@@ -92,7 +92,7 @@ export async function migrateHeartbeatOutcomes(
 }
 
 async function importHeartbeatOutcomes(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
-  for (const target of listExistingAgentDatabaseTargets(cfg, env)) {
+  for (const target of listExistingAgentDatabaseTargets(cfg, env, { includeFormerOwners: true })) {
     const read = await readPendingHeartbeatOutcomes(target, env);
     if (!read.found) {
       continue;
