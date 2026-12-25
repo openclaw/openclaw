@@ -1141,6 +1141,7 @@ const newerBunPackage = {
 it.each([
   { manager: "npm", version: "2026.11.10", target: true, action: undefined, pending: false },
   { manager: "npm", version: "2026.11.10", target: true, action: undefined, profile: "ops" },
+  { manager: "npm", version: "2026.11.10", action: undefined, profile: "ops", typed: true },
   { manager: "npm", version: "2026.11.7", target: false, action: undefined, pending: false },
   { manager: "npm", version: "2026.11.10", target: true, action: "restart", pending: false },
   { manager: "npm", version: "2026.11.10", target: false, action: "start", pending: true },
@@ -1148,9 +1149,11 @@ it.each([
   { ...newerBunPackage, action: undefined, failedBuild: "installed" },
   { manager: "bun", version: "2026.11.7", target: false, action: "restart", pending: false },
 ] as const)(
-  "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending, profile=$profile)",
+  "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending, profile=$profile, typed=$typed)",
   async (scenario) => {
-    const { manager, version, target, action } = scenario;
+    const { manager, version, action } = scenario;
+    const typed = "typed" in scenario;
+    const target = typed || scenario.target;
     const pending = "pending" in scenario && scenario.pending;
     const profile = "profile" in scenario ? scenario.profile : undefined;
     vi.stubEnv("OPENCLAW_PROFILE", profile);
@@ -1183,7 +1186,12 @@ it.each([
     if (profile) {
       await fs.writeFile(path.join(frontend, "release-launcher-profile.generated.mjs"), "");
       await fs.writeFile(shared, "/main/openclaw-launcher.mjs\n");
-      olderRelease = `fs.writeFileSync(${JSON.stringify(shared)}, ${JSON.stringify(`${launcher}\n`)});`;
+      const trial = path.join(resolvePrefix(), "releases", ".trial");
+      const newTrial = JSON.stringify({ v: 2, runId: "older-release", phase: "pending" });
+      olderRelease = `const target = process.argv.at(-1).slice(5);
+        if (fs.statSync(target).isDirectory()) fs.writeFileSync(${JSON.stringify(shared)}, ${JSON.stringify(`${launcher}\n`)});
+        fs.writeFileSync(${JSON.stringify(trial)}, ${JSON.stringify(newTrial)});
+        for (let n = 0; n < 100 && !fs.existsSync(${JSON.stringify(`${shared}.${profile}`)}); n++) await new Promise((resolve) => setTimeout(resolve, 50));`;
     }
     await fs.writeFile(
       path.join(resident, "dist", "entry.js"),
@@ -1252,7 +1260,8 @@ it.each([
         return;
       }
     } else {
-      await runReleaseUpdateCli({ json: false, restart: true, runningRoot: frontend });
+      const tag = typed ? `file:${frontend}${path.sep}` : undefined;
+      await runReleaseUpdateCli({ json: false, restart: true, runningRoot: frontend, tag });
     }
     if (pending) {
       await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
@@ -1262,9 +1271,10 @@ it.each([
       return;
     }
     const args: string[] = JSON.parse(await fs.readFile(receipt, "utf8"));
+    const archive = expect.stringMatching(/^file:.+\.tgz$/u);
     expect(args).toEqual([
       "update",
-      ...(target ? ["--tag", `file:${frontend}`] : []),
+      ...(target ? ["--tag", profile ? archive : `file:${frontend}`] : []),
       ...(action ? ["--json", "--no-restart"] : []),
     ]);
     expect(prepared).toEqual([]);

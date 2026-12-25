@@ -541,13 +541,20 @@ checkout_git_openclaw_ref() {
     return 1
 }
 
-# A profile's marker names the launcher of that profile's state directory, or another OpenClaw launcher.
+# A profile's marker names an OpenClaw launcher, and no other profile's.
 is_profile_launcher_marker() {
-    local launcher=""
+    local launcher="" name="${1##*openclaw-launcher.}" state_dir=""
     launcher="$(cat "$1" 2>/dev/null)" || return 1
     [[ "$launcher" == /*/git-install/openclaw-launcher.mjs ]] || return 1
-    [[ "$launcher" == "$HOME/.openclaw-${1##*openclaw-launcher.}/git-install/openclaw-launcher.mjs" ]] ||
-        grep -Eq '^// OpenClaw (release )?launcher' "$launcher" 2>/dev/null
+    [[ ! -e "$launcher" ]] || grep -Eq '^// OpenClaw (release )?launcher' "$launcher" 2>/dev/null || return 1
+    state_dir="${launcher%/git-install/*}"
+    if [[ -n "${OPENCLAW_PROFILE:-}" && "$state_dir" == "${OPENCLAW_STATE_DIR:-}" ]]; then
+        [[ "$name" == "$OPENCLAW_PROFILE" ]]
+    elif [[ "$state_dir" == */.openclaw || "${state_dir##*/}" == .openclaw-* ]]; then
+        [[ "${state_dir##*/}" == ".openclaw-$name" ]]
+    else
+        [[ -e "$launcher" ]]
+    fi
 }
 
 git_install_checkout_status() {

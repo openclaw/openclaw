@@ -220,6 +220,11 @@ it("finds a profile on Windows whatever the letter case of its variables", async
   expect(start([], { ...windows, OpenClaw_Profile: "ops" })).toBe(".openclaw-ops");
   await fs.mkdir(path.join(home, ".openclaw"));
   await fs.writeFile(path.join(home, ".openclaw", ".env"), "OpenClaw_Profile=ops\n");
+  await fs.mkdir(path.join(home, ".config", "openclaw"), { recursive: true });
+  await fs.writeFile(
+    path.join(home, ".config", "openclaw", "gateway.env"),
+    "OPENCLAW_PROFILE=rescue\n",
+  );
   expect(start([], windows)).toBe(".openclaw-ops");
   expect(start(["--profile", "default"], windows)).toBe("package");
 });

@@ -242,7 +242,7 @@ if [[ "$scenario" == full ]]; then
   }
   ops_launcher="$HOME/.openclaw-ops/git-install/openclaw-launcher.mjs"
   mkdir -p "${ops_launcher%/*}"
-  printf 'console.log("ops-release");\n' > "$ops_launcher"
+  printf '// OpenClaw launcher format: 4\nconsole.log("ops-release");\n' > "$ops_launcher"
   for repo in "$repo" "$work/linked"; do
     printf '{"type":"module"}\n' > "$repo/package.json"
     cp "$(dirname "$0")"/../release-launcher-{forward,profile.generated}.mjs "$repo/"
@@ -273,11 +273,12 @@ if [[ "$scenario" == full ]]; then
       fi
     done
     echo 'my notes' > "$marker.notes"
-    [[ -d "$repo/.git" || "$(git_install_checkout_status "$repo" --untracked-files=normal)" == '?? .openclaw-launcher.notes' ]] || exit 1
+    printf '%s\n' "$ops_launcher" > "$marker.rescue"
+    [[ -d "$repo/.git" || "$(git_install_checkout_status "$repo" --untracked-files=normal)" == $'?? .openclaw-launcher.notes\n?? .openclaw-launcher.rescue' ]] || exit 1
     build_mode=valid
     run_pnpm -C "$repo" build
-    OPENCLAW_PROFILE=notes activate_git_checkout_cli "$node_bin" "$repo" || exit 1
-    [[ "$(cat "$marker.notes")" == 'my notes' ]] || exit 1
+    for profile in notes rescue ops; do OPENCLAW_PROFILE=$profile activate_git_checkout_cli "$node_bin" "$repo" || exit 1; done
+    [[ "$(cat "$marker.notes")" == 'my notes' && "$(cat "$marker.rescue")" == "$ops_launcher" && ! -e "$marker.ops" ]] || exit 1
   done
 fi
 printf 'PASS: %s %s\n' "$(basename "$installer")" "$scenario"

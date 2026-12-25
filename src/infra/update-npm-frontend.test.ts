@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { GIT_RELEASE_LAUNCHER } from "./git-release-paths.js";
-import { resolveServingPackageFrontend } from "./update-npm-frontend.js";
+import { isForwardingMarker, resolveServingPackageFrontend } from "./update-npm-frontend.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "./update-npm-prefix.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -116,4 +116,32 @@ describe("resolveServingPackageFrontend", () => {
     });
     expect(result).toEqual({ manager: "pnpm", frontend: roots.pnpm });
   });
+});
+
+it("takes a file for a profile's marker only when it names no other profile's launcher", async () => {
+  const base = dirs.make("openclaw-marker-owner-");
+  const accepts = async (
+    marker: string,
+    stateDir: string,
+    profile?: string,
+    source = "// OpenClaw launcher format: 4\n",
+  ) => {
+    const file = path.join(base, marker);
+    const launcher = path.join(base, stateDir, "git-install", GIT_RELEASE_LAUNCHER);
+    await fs.mkdir(path.dirname(launcher), { recursive: true });
+    await fs.writeFile(launcher, source);
+    await fs.writeFile(file, `${launcher}\n`);
+    const env = { OPENCLAW_STATE_DIR: path.join(base, "current"), OPENCLAW_PROFILE: profile };
+    return await isForwardingMarker(file, env);
+  };
+  expect(await accepts(".openclaw-launcher", ".openclaw-ops")).toBe(true);
+  expect(await accepts(".openclaw-launcher.ops", ".openclaw-ops")).toBe(true);
+  expect(await accepts(".openclaw-launcher.ops", "custom")).toBe(true);
+  expect(await accepts(".openclaw-launcher.ops", "current", "ops")).toBe(true);
+  expect(await accepts(".openclaw-launcher.ops", "current")).toBe(false);
+  expect(await accepts(".openclaw-launcher.ops", ".openclaw")).toBe(false);
+  expect(await accepts(".openclaw-launcher.ops", ".openclaw-rescue")).toBe(false);
+  expect(await accepts(".openclaw-launcher.ops", ".openclaw-ops", "ops", "export {};\n")).toBe(
+    false,
+  );
 });

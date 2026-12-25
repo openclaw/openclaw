@@ -31,7 +31,7 @@ import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/upda
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
-import { keepSharedForwarding } from "../infra/update-npm-frontend.js";
+import { applyInstalledPackage } from "../infra/update-installed-archive.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
@@ -213,12 +213,14 @@ async function delegateInstalledPackageUpdate(
       `The managed Gateway is newer than this installed package. It was not downgraded. To try switching to ${frontend.version}, run: ${formatCliCommand(`openclaw update --tag ${frontend.version}`)}`,
     );
   }
-  if (sameBuild || order === -1) {
-    await markForwarding(opts.runningRoot, launcher).catch((error: unknown) =>
+  const attach = () =>
+    markForwarding(opts.runningRoot, launcher).catch((error: unknown) =>
       notice(
         `The installed CLI could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
       ),
     );
+  if (sameBuild || order === -1) {
+    await attach();
   }
   if (action && !installedTarget) {
     if (!sameBuild && order !== -1) {
@@ -241,8 +243,9 @@ async function delegateInstalledPackageUpdate(
         : `Applying the installed OpenClaw ${frontend.version}. The selected Gateway release is ${frontend.selectedVersion} while checks run.`,
     );
   }
-  const tag = installedTarget ?? opts.tag;
-  const argv = [
+  const timeoutMs = opts.timeoutMs ?? RUN_DEADLINE_MS;
+  const deadline = Date.now() + timeoutMs;
+  const argv = (tag?: string) => [
     process.execPath,
     launcher,
     "update",
@@ -253,18 +256,22 @@ async function delegateInstalledPackageUpdate(
     ...(!opts.restart ? ["--no-restart"] : []),
     ...(opts.yes ? ["--yes"] : []),
     ...(opts.acceptCapabilities ? ["--accept-capabilities"] : []),
-    ...(opts.timeoutMs ? ["--timeout", String(Math.ceil(opts.timeoutMs / 1000))] : []),
+    ...(opts.timeoutMs ? ["--timeout", String(Math.ceil((deadline - Date.now()) / 1000))] : []),
   ];
   const preparationJson = Boolean(action && opts.json);
   await releaseOpenClawStateDatabaseCustody();
-  const settleForwarding = await keepSharedForwarding(opts.runningRoot, launcher);
-  const result = await runCommandWithTimeout(argv, {
-    timeoutMs: opts.timeoutMs ?? RUN_DEADLINE_MS,
-    stdinFileDescriptor: process.stdin.fd,
-    outputCapture: preparationJson ? { stdout: "head", stderr: "discard" } : "discard",
-    onOutputChunk: (chunk, to) => void process[preparationJson ? "stderr" : to].write(chunk),
-    killProcessTree: true,
-  }).then(settleForwarding);
+  const update = (tag?: string) =>
+    runCommandWithTimeout(argv(tag), {
+      timeoutMs: deadline - Date.now(),
+      stdinFileDescriptor: process.stdin.fd,
+      outputCapture: preparationJson ? { stdout: "head", stderr: "discard" } : "discard",
+      onOutputChunk: (chunk, to) => void process[preparationJson ? "stderr" : to].write(chunk),
+      killProcessTree: true,
+    });
+  const result = await applyInstalledPackage(
+    { root: opts.runningRoot, tag: installedTarget ?? opts.tag, timeoutMs, attach },
+    update,
+  );
   process.exitCode = result.code ?? 1;
   if (preparationJson && process.exitCode !== 0) {
     process.stdout.write(result.stdout);

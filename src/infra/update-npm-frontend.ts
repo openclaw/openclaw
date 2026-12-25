@@ -1,12 +1,10 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { releaseLauncherMarkers } from "../../release-launcher-forward.mjs";
-import { normalizeProfileName, resolveProfileStateDir } from "../cli/profile-utils.js";
+import { normalizeProfileName } from "../cli/profile-utils.js";
 import { resolveBunGlobalInstallOwner } from "./detect-package-manager.js";
 import { ignoreMissingPath } from "./errno.js";
 import {
-  GIT_RELEASE_DIR,
   GIT_RELEASE_LAUNCHER,
   resolveGitReleasePrefix,
   servingGitReleaseSlot,
@@ -28,38 +26,25 @@ export function resolveForwardingMarkers(
   return releaseLauncherMarkers(root, name ? { name, launcher } : null);
 }
 
-/** After an older release updated a named profile, gives the shared marker it wrote to the profile. */
-export async function keepSharedForwarding(root: string, launcher: string) {
-  const [shared] = resolveForwardingMarkers(root, {});
-  const [own] = resolveForwardingMarkers(root, process.env);
-  const read = () => fs.readFile(shared, "utf8").catch(ignoreMissingPath);
-  const before = await read();
-  return async <T>(result: T) => {
-    const written = await read();
-    if (own !== shared && written !== before && written?.trim() === launcher) {
-      await fs.writeFile(own, written);
-      await (before === undefined ? fs.rm(shared) : fs.writeFile(shared, before));
-    }
-    return result;
-  };
-}
-
-/** Whether a file with the name of a marker names the launcher of a profile's state directory. */
+/** Whether a file with the name of a marker names an OpenClaw launcher, and no other profile's. */
 export async function isForwardingMarker(file: string, env: NodeJS.ProcessEnv): Promise<boolean> {
   const launcher = ((await fs.readFile(file, "utf8").catch(ignoreMissingPath)) ?? "").trim();
-  const name = normalizeProfileName(/launcher\.([\w-]+)$/.exec(file)?.[1]) ?? "default";
-  const prefixes = [
-    resolveGitReleasePrefix(env),
-    path.join(resolveProfileStateDir(name, env, os.homedir), GIT_RELEASE_DIR),
-  ];
-  return (
-    path.isAbsolute(launcher) &&
-    path.basename(launcher) === GIT_RELEASE_LAUNCHER &&
-    (prefixes.includes(path.dirname(launcher)) ||
-      /^\/\/ OpenClaw (?:release )?launcher/m.test(
-        (await fs.readFile(launcher, "utf8").catch(ignoreMissingPath)) ?? "",
-      ))
-  );
+  if (!path.isAbsolute(launcher) || path.basename(launcher) !== GIT_RELEASE_LAUNCHER) {
+    return false;
+  }
+  const source = await fs.readFile(launcher, "utf8").catch(ignoreMissingPath);
+  if (source !== undefined && !/^\/\/ OpenClaw (?:release )?launcher/m.test(source)) {
+    return false;
+  }
+  const prefix = path.dirname(launcher);
+  const stateDir = /^\.openclaw(?:-([\w-]+))?$/.exec(path.basename(path.dirname(prefix)));
+  const own = prefix === resolveGitReleasePrefix(env);
+  if (own || stateDir) {
+    const owner = own ? normalizeProfileName(env.OPENCLAW_PROFILE) : stateDir?.[1];
+    const name = /launcher\.([\w-]+)$/.exec(file)?.[1];
+    return !name || name === owner;
+  }
+  return source !== undefined;
 }
 
 export function readPackageForwardingLauncher(root: string, env = process.env) {

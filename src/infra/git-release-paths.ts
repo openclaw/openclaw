@@ -10,7 +10,7 @@ import {
   readPackageReleaseSlotSync,
 } from "./package-release-slot-path.js";
 
-export const GIT_RELEASE_DIR = "git-install";
+const GIT_RELEASE_DIR = "git-install";
 
 export const GIT_RELEASE_LAUNCHER = "openclaw-launcher.mjs";
 export const GIT_RELEASE_TRIAL = ".trial";
