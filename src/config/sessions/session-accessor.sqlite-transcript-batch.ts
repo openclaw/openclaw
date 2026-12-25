@@ -144,7 +144,7 @@ export function createTranscriptAppendBatch(
               windowUpdatedAt: cursor.windowUpdatedAt,
               rowTranscript: projectionNeedsRebuild ? undefined : cursor.rowTranscript,
               projectionReady: !projectionNeedsRebuild,
-              forwardSearchAppend: postimage?.state.indexedSeq === rawSeq,
+              forwardSearchAppend: postimage?.forward && postimage.state.indexedSeq === rawSeq,
               writeActorMutation: flushProjectionWithMutation,
               ...(fold
                 ? {

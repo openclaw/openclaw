@@ -3713,6 +3713,7 @@ const workerModules = new Set([
   "src/config/sessions/session-transcript-replay.kernel.ts",
   "src/plugins/installed-plugin-snapshot-candidates.kernel.ts",
   "src/config/sessions/session-accessor.sqlite-compaction.ts",
+  "src/config/sessions/session-accessor.sqlite-parent-fork-read.ts",
   "src/agents/sandbox/persistent-exec-store.kernel.ts",
   "src/state/openclaw-agent-execution-maintenance.ts",
   "src/config/sessions/session-accessor.sqlite-entry-identity.ts",

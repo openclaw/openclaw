@@ -4,6 +4,8 @@ import {
   cancelExecRequestOwners,
   execRequestMatches,
   readExecRequestOwners,
+  waitingExecRequestOwners,
+  withholdWaitingResults,
   type ExecRequestIdentity,
   type ExecRequestOwner,
 } from "../infra/exec-request-context.js";
@@ -298,6 +300,7 @@ function collectExecRequestOwners(
     ...queued.flatMap(({ events }) =>
       events.flatMap((event) => readExecRequestOwners(event) ?? []),
     ),
+    ...waitingExecRequestOwners(),
   ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
   return { owners, queued, initialSessions, sessionOwners, serviceWakes };
@@ -396,6 +399,11 @@ export function captureExecRequestCancellation(
         }
       }
       await Promise.all(pending);
+      // Last, because a command that is still finishing can add its result until here.
+      throwIfSettledRejected(
+        await Promise.allSettled(withholdWaitingResults(stoppedOwners)),
+        "Could not cancel waiting command results",
+      );
       if (wakeSettlement) {
         throwIfSettledRejected(await wakeSettlement, "Could not retire service notifications");
       }

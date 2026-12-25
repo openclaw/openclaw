@@ -62,6 +62,7 @@ export async function prepareGatewaySessionFork(params: {
       sessionKey: target.canonicalKey,
       storePath: parent.target.storePath,
       ...admission,
+      contextOnly: request.creation?.surface === "side-chat",
       targetStorePath: target.storePath,
       ...(request.forkFrom ? { forkFrom: request.forkFrom } : {}),
     });

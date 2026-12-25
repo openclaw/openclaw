@@ -11,6 +11,7 @@ import {
   buildForkedChildTranscriptEvents,
   estimateParentForkPromptTokens,
   planParentForkDecision,
+  resolveParentForkContextSource,
   resolveParentForkSourceTranscript,
   resolveParentForkLimitDecision,
   type ParentForkSourceTranscript,
@@ -26,6 +27,7 @@ import {
   type SessionActorStorageBinding,
 } from "./session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
+import type { SessionTranscriptContextSelection } from "./session-history-read.types.js";
 import {
   forkMemorySessionEntryFromParent,
   readMemoryParentForkSource,
@@ -40,14 +42,19 @@ import type { SessionSharedForkIntent } from "./session-shared-fork.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import { withSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
+import { recoverSessionTranscriptProjection } from "./session-transcript-projection-recovery.js";
+import { isRebuildingSessionTranscript } from "./session-transcript-projection-unavailable.js";
 import { hasSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import { newTranscriptStorage } from "./transcript-storage-policy.js";
 import type { SessionEntry } from "./types.js";
 
+const PROJECTION_RECOVERY_TIMEOUT_MS = 30_000;
+
 export async function prepareSessionForkTranscript(
   input: ForkSessionFromParentTranscriptParams & {
     sessionActor?: SessionActorStorageBinding;
+    contextOnly?: boolean;
   },
 ): Promise<
   | { status: "missing-parent" }
@@ -101,7 +108,7 @@ export async function prepareSessionForkTranscript(
     storePath: resolved.path ?? params.storePath,
   };
   const sessionId = params.targetSessionId ?? randomUUID();
-  let source: ParentForkSourceTranscript | null;
+  let source: ParentForkSourceTranscript | null = null;
   if (memorySource) {
     source = memorySource.source;
   } else {
@@ -143,18 +150,49 @@ export async function prepareSessionForkTranscript(
         };
       }
     }
-    const hydration = withSessionTranscriptHydrationCaller("parent-fork", () =>
-      prepareSessionTranscriptHydration(sourceScope),
-    );
     const { readRestoredSessionTranscript } = await import("./session-cold-storage-read.js");
-    const snapshot = await readRestoredSessionTranscript(sourceScope, hydration.read, {
-      assertCurrent: params.commitGuard,
-    });
-    hydration.assertCurrent();
-    if (snapshot.kind !== "full") {
-      throw new Error("Parent fork requires its complete transcript snapshot");
+    const read = async (selection?: SessionTranscriptContextSelection) => {
+      const hydration = withSessionTranscriptHydrationCaller("parent-fork", () =>
+        prepareSessionTranscriptHydration(sourceScope, selection),
+      );
+      const prepared = await readRestoredSessionTranscript(sourceScope, hydration.read, {
+        assertCurrent: params.commitGuard,
+      });
+      hydration.assertCurrent();
+      return prepared;
+    };
+    const readContext = async () => {
+      const selection = { compaction: true, forkFrom: params.forkFrom ?? "current" } as const;
+      try {
+        return await read(selection);
+      } catch (error) {
+        if (!isRebuildingSessionTranscript(error, sourceScope)) {
+          throw error;
+        }
+        const deadline = AbortSignal.timeout(PROJECTION_RECOVERY_TIMEOUT_MS);
+        try {
+          await recoverSessionTranscriptProjection(sourceScope, deadline, () =>
+            params.commitGuard?.(),
+          );
+        } catch (recoveryError) {
+          if (!deadline.aborted) {
+            throw recoveryError;
+          }
+        }
+        params.commitGuard?.();
+        return await read(selection);
+      }
+    };
+    let snapshot = await (params.contextOnly ? readContext() : read());
+    if (snapshot.kind === "bounded") {
+      source = resolveParentForkContextSource(snapshot.snapshot);
+      if (!source) {
+        snapshot = await read();
+      }
     }
-    source = resolveParentForkSourceTranscript(snapshot.snapshot.events, params.forkFrom);
+    if (snapshot.kind !== "bounded") {
+      source = resolveParentForkSourceTranscript(snapshot.snapshot.events, params.forkFrom);
+    }
   }
   params.commitGuard?.();
   if (!source) {

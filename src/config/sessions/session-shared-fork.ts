@@ -23,7 +23,6 @@ import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import {
-  readNextTranscriptSeq,
   readTranscriptContextVersionInTransaction,
   readTranscriptGenerationInTransaction,
   touchTranscriptMutationInTransaction,
@@ -40,10 +39,6 @@ import {
   copySessionForkProjection,
 } from "./session-fork-projection-copy.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
-import {
-  applySessionTranscriptActivePathRepoint,
-  prepareSessionTranscriptActivePathRepoint,
-} from "./session-transcript-active-path-repoint.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import { transcriptEventJsonSql } from "./transcript-payload-read.js";
@@ -355,6 +350,10 @@ function selectSharedSessionFork(
       targetSessionId: input.targetSessionId,
     });
     const own = events.slice(branch.length + 1);
+    const leaf = own.at(-1);
+    if (isSessionTranscriptLeafControl(leaf) && leaf.appendParentId !== leaf.targetId) {
+      return undefined;
+    }
     if (
       own.some(
         (event) =>
@@ -385,34 +384,16 @@ function appendForkedTail(
   scope: ResolvedTranscriptScope,
   own: readonly TranscriptEvent[],
 ): void {
-  const options = { transcriptStorage: "v2", scheduleProjectionReconcile: false } as const;
-  const control = own.at(-1);
-  if (!isSessionTranscriptLeafControl(control)) {
-    if (own.length) {
-      appendTranscriptEventsInTransaction(database, scope, own, options);
+  const controls = isSessionTranscriptLeafControl(own.at(-1)) ? 1 : 0;
+  const entries = own.length - controls;
+  for (const events of [own.slice(0, entries), own.slice(entries)]) {
+    if (events.length) {
+      appendTranscriptEventsInTransaction(database, scope, events, {
+        transcriptStorage: "v2",
+        readBranchPath: () => undefined,
+      });
     }
-    return;
   }
-  if (own.length > 1) {
-    appendTranscriptEventsInTransaction(database, scope, own.slice(0, -1), options);
-  }
-  const targetId = typeof control.targetId === "string" ? control.targetId : null;
-  const repoint = prepareSessionTranscriptActivePathRepoint(
-    database.db,
-    scope.sessionId,
-    targetId,
-    () => undefined,
-  );
-  if (!repoint) {
-    throw new SqliteTranscriptMutationConflictError(scope.sessionId);
-  }
-  appendTranscriptEventsInTransaction(database, scope, [control], options);
-  applySessionTranscriptActivePathRepoint(
-    database.db,
-    scope.sessionId,
-    repoint,
-    readNextTranscriptSeq(database, scope.sessionId) - 1,
-  );
 }
 
 export function commitSharedSessionFork(

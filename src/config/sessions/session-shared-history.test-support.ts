@@ -20,10 +20,6 @@ import {
 import { replaceSqliteTranscriptSuffixInTransaction } from "./session-accessor.sqlite-transcript-suffix.js";
 import { backfillTranscriptActiveFactsBatchInTransaction } from "./session-transcript-active-facts-backfill.worker.js";
 import {
-  applySessionTranscriptActivePathRepoint,
-  prepareSessionTranscriptActivePathRepoint,
-} from "./session-transcript-active-path-repoint.js";
-import {
   transcriptScope,
   type WithTranscriptDatabase,
 } from "./session-transcript-fixture.test-support.js";
@@ -229,29 +225,30 @@ const steps = {
     );
   },
   rewind(side: Side, id: string, targetId: string, leafId: string) {
-    const db = side.database.db;
     const stored = readEvents(side, id);
     const tree = scanSessionTranscriptTree(
       stored
         .filter((row) => row.seq > 0)
         .map((row) => Object.assign({}, row.event, { seq: row.seq })),
     );
-    const repoint = prepareSessionTranscriptActivePathRepoint(db, id, targetId, (leaf) =>
-      selectSessionTranscriptTreePathNodes(tree, leaf).map((node) => node.entry.seq),
-    );
-    steps.append(side, id, [
+    appendTranscriptEventsInTransaction(
+      side.database,
+      transcriptScope(process.env, id, side.database.path),
+      [
+        {
+          type: "leaf",
+          id: leafId,
+          parentId: tree.leafId,
+          targetId,
+          appendParentId: targetId,
+          timestamp: new Date(1e12).toISOString(),
+        },
+      ],
       {
-        type: "leaf",
-        id: leafId,
-        parentId: tree.leafId,
-        targetId,
-        appendParentId: targetId,
-        timestamp: new Date(1e12).toISOString(),
+        readBranchPath: (leaf) =>
+          selectSessionTranscriptTreePathNodes(tree, leaf).map((node) => node.entry.seq),
       },
-    ]);
-    if (repoint) {
-      applySessionTranscriptActivePathRepoint(db, id, repoint, stored.length);
-    }
+    );
   },
   remove(side: Side, id: string) {
     deleteSqliteSessionStateRows(side.database, id);

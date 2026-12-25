@@ -763,12 +763,14 @@ describe("message tool group thread replies", () => {
     ["telegram", undefined, undefined],
     ["slack", "all", true],
     ["slack", "off", false],
+    ["slack", "first", false],
     ["discord", undefined, undefined],
   ] as const)(
     "labels source replies and observes only successful final text in the originating %s thread (replies %s)",
     async (channel, replyToMode, sameChannelThreadRequired) => {
       const sourceThread = channel === "discord" ? "123" : "42";
-      const sentThread = replyToMode === "off" ? undefined : sourceThread;
+      const topLevel = replyToMode === "off" || replyToMode === "first";
+      const sentThread = topLevel ? undefined : sourceThread;
       registerMessageChannel({
         ...createChannelTestPluginBase({ id: channel }),
         threading: { threadAddressing: channel === "slack" ? "message" : "address" },
@@ -876,6 +878,7 @@ describe("message tool group thread replies", () => {
         currentMessagingTarget: "123",
         currentThreadTs: sourceThread,
         replyToMode,
+        ...(replyToMode === "first" ? { hasRepliedRef: { value: true } } : {}),
       });
       const participant = { agentId: "reviewer", name: "Reviewer" };
       await withGroupThreadTurn(
@@ -926,7 +929,7 @@ describe("message tool group thread replies", () => {
         `**Reviewer**\n${"a".repeat(3_986)}🥐 Pass-through hook`,
         "Other room",
         "Other thread",
-        replyToMode === "off" ? "**Reviewer**\nTop-level send" : "Top-level send",
+        topLevel ? "**Reviewer**\nTop-level send" : "Top-level send",
         "**Reviewer**\nSource-thread send",
         "**Reviewer**\nRedirected reply",
         "**Reviewer**\nNO_REPLY",
@@ -938,12 +941,86 @@ describe("message tool group thread replies", () => {
         [{ text: "Final reply" }],
         [{ text: "**Reviewer**\nRewritten visible final" }],
         [{ text: `**Reviewer**\n${"a".repeat(3_986)}` }],
-        ...(replyToMode === "off" ? [[{ text: "Top-level send" }]] : []),
+        ...(topLevel ? [[{ text: "Top-level send" }]] : []),
         [{ text: "Source-thread send" }],
         [{ text: "NO_REPLY" }],
         [{ mediaUrl: "https://example.com/group-thread.png" }],
         [{ text: "Edited final" }],
       ]);
+    },
+  );
+
+  it.each([
+    { channel: "slack", threadAddressing: "message", counts: true },
+    { channel: "discord", threadAddressing: "address", counts: false },
+  ] as const)(
+    "counts a final post in the thread under the incoming $channel message: $counts",
+    async ({ channel, threadAddressing, counts }) => {
+      registerMessageChannel({
+        ...createChannelTestPluginBase({ id: channel }),
+        threading: { threadAddressing },
+        actions: {
+          describeMessageTool: () => ({ actions: ["send", "edit"] }),
+          messageActionTargetAliases: {
+            edit: { aliases: ["messageId"], deliveryTargetAliases: [] },
+          },
+        },
+      } satisfies ChannelPlugin);
+      setRuntimeConfigSnapshot({});
+      const delivered: unknown[] = [];
+      vi.spyOn(messageActionRunner, "runMessageAction").mockImplementation(
+        async ({ action, params }: MessageActionInput): Promise<MessageActionResult> => {
+          delivered.push(params.message);
+          const common = {
+            channel,
+            handledBy: "plugin" as const,
+            payload: {
+              ok: true,
+              messageId: "outbound-1",
+              receipt: { threadId: params.threadId ?? params.replyTo },
+            },
+            dryRun: false,
+          };
+          return action === "edit"
+            ? { ...common, kind: "action", action }
+            : { ...common, kind: "send", action: "send", to: "123" };
+        },
+      );
+      const recordReply = vi.fn();
+      const tool = createMessageTool({
+        config: {},
+        agentSessionKey: `agent:reviewer:${channel}:group:123`,
+        currentChannelProvider: channel,
+        currentChannelId: "123",
+        currentMessagingTarget: "123",
+        currentMessageId: "42",
+        replyToMode: "off",
+      });
+      const participant = { agentId: "reviewer", name: "Reviewer" };
+      await withGroupThreadTurn(
+        {
+          turn: { ...participant, round: 1, messageId: "42" },
+          participant,
+          formatReply: (text, agent) => `**${agent.name}**\n${text}`,
+          recordReply,
+        },
+        async () => {
+          for (const args of [
+            { message: "Note", threadId: "42", final: false },
+            { message: "Other thread", threadId: "99" },
+            { action: "edit", message: "Other edit", threadId: "42", messageId: "7" },
+            { message: "Thread answer", threadId: "42" },
+            { message: "Quoted answer", replyTo: "42" },
+          ]) {
+            await tool.execute("own-thread", { action: "send", target: "123", ...args });
+          }
+        },
+      );
+      expect(recordReply.mock.calls).toEqual(
+        counts ? [[{ text: "Thread answer" }], [{ text: "Quoted answer" }]] : [],
+      );
+      expect(delivered).toEqual(expect.arrayContaining(["Other thread", "Other edit"]));
+      expect(delivered).toContain(counts ? "**Reviewer**\nThread answer" : "Thread answer");
     },
   );
 });
