@@ -31,8 +31,7 @@ export function resolveMessageMarkdownRender(
 ) {
   const disclosure = opts.assistantMessageDisclosure;
   const isAssistant = opts.role === "assistant";
-  const recoverFullMessage =
-    isAssistant || (opts.role === "user" && Boolean(disclosure?.onRetryFullMessage));
+  const recoverFullMessage = isAssistant || (opts.role === "user" && Boolean(disclosure));
   const recovered = recoverFullMessage && disclosure?.expanded;
   const source = recovered ? (disclosure.markdown ?? markdown) : markdown;
   const options: MarkdownRenderOptions = recovered

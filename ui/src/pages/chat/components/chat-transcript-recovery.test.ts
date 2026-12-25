@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { resetChatViewState } from "../chat-view-state.test-support.ts";
@@ -68,10 +68,11 @@ function mountTranscript(
   paneId: string,
   loadFullAssistantMessage: SidebarFullMessageLoader,
   sessionKey = "agent:work:main",
+  messages: ChatThreadProps["messages"] = [previewMessage],
 ): RecoveryTranscriptElement {
   const pane = document.createElement("test-recovery-transcript") as RecoveryTranscriptElement;
   pane.props = {
-    ...threadProps(paneId, sessionKey, [previewMessage]),
+    ...threadProps(paneId, sessionKey, messages),
     fullMessageAgentId: "work",
     loadFullAssistantMessage,
   };
@@ -97,6 +98,45 @@ async function searchTranscript(pane: RecoveryTranscriptElement, query: string) 
 
 describe("chat transcript full-message recovery", () => {
   useTranscriptDom();
+
+  it("shows and copies the complete saved user message, never the pending preview", async () => {
+    const body = "Example log line.\n".repeat(500) + "ORIGINAL-TAIL";
+    const message = {
+      role: "user",
+      content: body.slice(0, 8000) + "\n...(truncated)...",
+      __openclaw: { id: "saved-user-1", truncated: true },
+      timestamp: 1_000,
+    };
+    const pending = createDeferred<FullMessageResult>();
+    const load = vi.fn<SidebarFullMessageLoader>().mockReturnValue(pending.promise);
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue();
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    onTestFinished(() => {
+      if (original) {
+        Object.defineProperty(navigator, "clipboard", original);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    });
+    const pane = mountTranscript("recovery-saved-user", load, undefined, [message]);
+    const copy = () =>
+      pane.querySelector<HTMLButtonElement>('button[aria-label="Copy as markdown"]');
+    await vi.waitFor(() =>
+      expect(load).toHaveBeenCalledExactlyOnceWith({
+        sessionKey: "agent:work:main",
+        agentId: "work",
+        messageId: "saved-user-1",
+      }),
+    );
+    expect(bubble(pane)?.textContent).not.toContain("ORIGINAL-TAIL");
+    expect(copy()).toBeNull();
+    pending.resolve({ ok: true, message: { role: "user", content: body } });
+    await vi.waitFor(() => expect(bubble(pane)?.textContent).toContain("ORIGINAL-TAIL"));
+    const button = await waitForSolid(() => expectDefined(copy(), "available full copy"));
+    button.click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(body));
+  });
 
   it("retains accepted long Markdown for reload without pairing or server replay data", async () => {
     const markdown = Array.from(
@@ -366,14 +406,26 @@ describe("chat transcript full-message recovery", () => {
     expect(sibling.textContent).toContain("Original answer.");
   });
 
-  it.each(["session", "agent"] as const)("scopes recovery to the requested %s", async (scope) => {
-    const load = resolvedLoader("First scope.");
-    const pane = mountTranscript("recovery-routing", load, "global");
+  it.each([
+    ["session", "user"],
+    ["agent", "user"],
+    ["session", "assistant"],
+    ["agent", "assistant"],
+  ] as const)("scopes recovery to the requested %s for %s messages", async (scope, role) => {
+    const messageId = "saved-" + role;
+    const result = (content: string): FullMessageResult => ({
+      ok: true,
+      message: { role, content },
+    });
+    const load = vi.fn<SidebarFullMessageLoader>().mockResolvedValue(result("First scope."));
+    const pane = mountTranscript("recovery-routing", load, "global", [
+      { ...previewMessage, role, __openclaw: { id: messageId, truncated: true } },
+    ]);
     await shows(pane, "First scope.");
     await searchTranscript(pane, "First scope");
     expect(bubble(pane)?.textContent).toContain("First scope.");
 
-    load.mockResolvedValue(fullMessage("Second scope."));
+    load.mockResolvedValue(result("Second scope."));
     await render(
       pane,
       scope === "session" ? { sessionKey: "agent:work:other" } : { fullMessageAgentId: "other" },
@@ -384,7 +436,7 @@ describe("chat transcript full-message recovery", () => {
     expect(load).toHaveBeenLastCalledWith({
       sessionKey: pane.props.sessionKey,
       agentId: pane.props.fullMessageAgentId,
-      messageId: "assistant-full-1",
+      messageId,
     });
     await searchTranscript(pane, "First scope");
     expect(bubble(pane)).toBeNull();
