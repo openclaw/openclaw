@@ -51,7 +51,13 @@ export function listOrphanAgentDirs(
   const sharedAuthDbPath = resolveSharedAuthStorePath();
 
   const agentsRoot = path.join(stateDir, "agents");
-  const configuredDirs = [...configuredIds].map((agentId) => resolveAgentDir(cfg, agentId));
+  const configuredDirs = new Set(
+    [...configuredIds].map((agentId) => tryResolveNativeRealPath(resolveAgentDir(cfg, agentId))),
+  );
+  const isConfiguredDir = (dir: string) => {
+    const realPath = tryResolveNativeRealPath(dir);
+    return realPath !== null && configuredDirs.has(realPath);
+  };
   try {
     const entries = fs.readdirSync(agentsRoot, { withFileTypes: true });
     return entries
@@ -70,9 +76,9 @@ export function listOrphanAgentDirs(
             agentAuthDbPath: resolveAuthProfileDatabasePath(nestedAgentDir),
             sharedAuthDbPath,
           }) ||
-          configuredDirs.some((dir) => areComparablePathsEqual(nestedAgentDir, dir)) ||
           (configuredIds.has(agentId) &&
-            isReachableConfiguredAgentDir({ agentsRoot, dirName, agentId }))
+            isReachableConfiguredAgentDir({ agentsRoot, dirName, agentId })) ||
+          isConfiguredDir(nestedAgentDir)
         ) {
           return [];
         }

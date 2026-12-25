@@ -315,7 +315,7 @@ describe("doctor state integrity", () => {
 
     const text = await runStateIntegrityText({ agents: { entries: { main: {} } } });
 
-    expect(text).toContain("Could not check who owns every agent folder");
+    expect(text).toContain("Could not check who owns agent folder ");
     expect(text).toContain('belongs to agent "scribe"');
     expect(text).toContain("openclaw agents delete leftover");
   });

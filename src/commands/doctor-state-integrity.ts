@@ -627,18 +627,25 @@ export async function noteStateIntegrity(
   }
 
   const foreign = new Set<string>();
+  const reportUnreadable = (label: string, error: unknown) =>
+    warnings.push(
+      `- Could not check who owns ${label}: ${shortenHomeInString(formatErrorMessage(error))}. Check that path and its permissions, then rerun openclaw doctor.`,
+    );
   try {
     resolveAllAgentSessionStoreTargetsSync(cfg, {
       env,
+      onUnreadableTarget: ({ storePath }, error) =>
+        reportUnreadable(
+          `agent folder ${shortenHomePath(path.resolve(storePath, "../.."))}`,
+          error,
+        ),
       onForeignTarget: ({ storePath }, warning) => {
         foreign.add(path.resolve(storePath, "../.."));
         warnings.push(`- ${warning}`);
       },
     });
   } catch (error) {
-    warnings.push(
-      `- Could not check who owns every agent folder: ${shortenHomeInString(formatErrorMessage(error))}. Check that path and its permissions, then rerun openclaw doctor.`,
-    );
+    reportUnreadable("every agent folder", error);
   }
   const orphanAgentDirs = listOrphanAgentDirs(cfg, stateDir, (agentsRoot, error) => {
     warnings.push(

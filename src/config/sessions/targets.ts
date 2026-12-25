@@ -7,6 +7,7 @@ import {
   resolveDefaultAgentId,
 } from "../../agents/agent-scope-config.js";
 import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import {
   isValidAgentId,
   normalizeAgentId,
@@ -154,6 +155,7 @@ export function resolveAllAgentSessionStoreTargetsSync(
     fixedStoreAgentIds?: ReadonlySet<string>;
     onLegacyOnlyTarget?: (target: SessionStoreTarget) => void;
     onForeignTarget?: (target: SessionStoreTarget, warning: string) => void;
+    onUnreadableTarget?: (target: SessionStoreTarget, error: unknown) => void;
     registeredDatabases?: SessionStoreRegistryRead;
     readCandidates?: readonly SessionStoreReadCandidate[];
     readPaths?: CapturedSessionStorePaths;
@@ -250,7 +252,16 @@ function resolveAllAgentSessionStoreTargets(
         }
         nativeOwners ??= resolveConfiguredAgentDatabaseOwners(cfg, env, false);
         const database = resolveUnsuffixedSqliteTargetFromSessionStorePath(discovered.storePath);
-        const exists = fsSync.existsSync(database.path);
+        let exists = false;
+        try {
+          fsSync.statSync(database.path);
+          exists = true;
+        } catch (error) {
+          if (params.onUnreadableTarget && !hasErrnoCode(error, "ENOENT")) {
+            params.onUnreadableTarget(discovered, error);
+            return [];
+          }
+        }
         let configuredPath = nativeOwners.has(database.path) ? database.path : undefined;
         if (!configuredPath && exists) {
           configuredPathFor ??= createConfiguredPathLookup(nativeOwners.keys());
@@ -463,6 +474,32 @@ function resolveConfiguredAgentDatabaseOwners(
     );
   }
   return nativeAgentDatabaseOwners;
+}
+
+export function createConfiguredAgentDatabaseClaimLookup(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+): (pathname: string) => ReadonlySet<string> | undefined {
+  const identity = createOpenClawAgentDatabasePathMatcher().createIndex();
+  const claims = new Map<string, Set<string>>();
+  const add = (pathname: string, agentId: string | undefined) => {
+    if (!agentId || !fsSync.existsSync(pathname)) {
+      return;
+    }
+    const key = identity(pathname);
+    claims.set(key, (claims.get(key) ?? new Set()).add(agentId));
+  };
+  const sessionAgentIds = listConfiguredSessionStoreAgentIds(cfg);
+  for (const agentId of sessionAgentIds) {
+    const target = resolveUnsuffixedSqliteTargetFromSessionStorePath(
+      resolveSessionStorePathCore(cfg.session?.store, { agentId, env }),
+    );
+    add(target.path, target.agentId);
+  }
+  for (const agentId of new Set([...sessionAgentIds, ...listGatewayOwnedAgentIds(cfg)])) {
+    add(nativeAgentDatabasePath(cfg, agentId, env), agentId);
+  }
+  return (pathname) => claims.get(identity(pathname));
 }
 
 export function selectConfiguredAgentDatabaseOwner(

@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { noteCommittedSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
@@ -211,23 +212,32 @@ it("keeps the configured agent for an older store that belongs to another agent"
   ]);
 });
 
-it("keeps the folder name when several agents claim one older store", async () => {
-  const root = dirs.make("state-boundary-competing-owner-");
-  const file = path.join(root, "agents", "former", "agent", "openclaw-agent.sqlite");
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  {
-    using db = new DatabaseSync(file);
-    seedLegacyAgentFixture(db, "scribe");
-  }
-  const { targets } = await discoverDatabases(
-    root,
-    { agents: { entries: { former: {}, writer: { agentDir: path.dirname(file) } } } },
-    { OPENCLAW_STATE_DIR: root },
-  );
-  expect(targets.filter(({ kind }) => kind === "agent")).toEqual([
-    expect.objectContaining({ path: file, agentId: "former" }),
-  ]);
-});
+it.each([
+  { claim: "two agents use it", stored: "scribe", shared: true },
+  { claim: "two agents use it", stored: "former", shared: true },
+  { claim: "session.store points to it", stored: "scribe", shared: false },
+])(
+  "refuses to upgrade an older store of $stored as its own when $claim",
+  async ({ stored, shared }) => {
+    const root = dirs.make("state-boundary-competing-owner-");
+    const file = path.join(root, "agents", "former", "agent", "openclaw-agent.sqlite");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    {
+      using db = new DatabaseSync(file);
+      seedLegacyAgentFixture(db, stored);
+    }
+    const config: OpenClawConfig = shared
+      ? { agents: { entries: { former: {}, writer: { agentDir: path.dirname(file) } } } }
+      : {
+          agents: { entries: { main: {} } },
+          session: { store: path.join(root, "agents", "former", "sessions", "sessions.json") },
+        };
+    const { targets } = await discoverDatabases(root, config, { OPENCLAW_STATE_DIR: root });
+    const target = targets.find(({ path: pathname }) => pathname === file);
+    expect(target?.agentId).toBeDefined();
+    expect(target?.agentId).not.toBe(stored);
+  },
+);
 
 it("leaves a deleted agent's kept store alone in another folder", async () => {
   const root = dirs.make("state-boundary-deleted-owner-");

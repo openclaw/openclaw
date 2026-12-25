@@ -14,9 +14,10 @@ import { listUnreferencedJsonlFiles } from "../commands/doctor-session-sqlite-di
 import { createConfigRuntimeEnv } from "../config/config-env-vars.js";
 import { resolveOAuthDir, resolveStateDir } from "../config/paths.js";
 import {
+  createConfiguredAgentDatabaseClaimLookup,
   resolveConfiguredAgentDatabaseTargets,
-  selectConfiguredAgentDatabaseOwner,
   resolveConfiguredSessionStoreTargets,
+  selectConfiguredAgentDatabaseOwner,
 } from "../config/sessions/targets.js";
 import { inspectWorkspaceMigrationSessions } from "../config/sessions/workspace-migration-inspection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -79,7 +80,6 @@ import {
   isAgentDatabaseCorruptionLatched,
   skipUnownedAgentDatabaseCorruption,
 } from "./agent-database-admission.js";
-import { createAgentDatabaseOwnerLookup } from "./agent-database-path-discovery.js";
 import { readRetainedAgentDeletionIds } from "./agent-deletion-journal.snapshot.worker.js";
 import {
   isArtifactPreservingStateRead,
@@ -153,7 +153,7 @@ export async function discoverDatabases(
     kind: DatabaseTarget["kind"],
     inputPath: string,
     agentId?: string,
-    configuredOwner?: (pathname: string) => string | undefined,
+    configuredClaims?: ReturnType<typeof createConfiguredAgentDatabaseClaimLookup>,
   ) => {
     const pathname = path.resolve(inputPath);
     if (
@@ -273,9 +273,13 @@ export async function discoverDatabases(
       }));
     }
     const { version, minReader } = physical ?? image;
-    const owner = configuredOwner
-      ? (configuredOwner(pathname) ?? image.storedOwner ?? agentId)
-      : agentId;
+    let owner = agentId;
+    if (configuredClaims) {
+      const conflicting = [...(configuredClaims(pathname) ?? [])].find(
+        (claimant) => claimant !== image.storedOwner,
+      );
+      owner = conflicting ?? image.storedOwner ?? agentId;
+    }
     if (owner && retainedAgentIds.has(owner)) {
       return;
     }
@@ -287,10 +291,7 @@ export async function discoverDatabases(
     env,
     registeredDatabases: registeredAgents,
   });
-  const configuredOwner = createAgentDatabaseOwnerLookup(
-    configuredAgents.filter((target) => fs.existsSync(target.path)),
-    (pathname) => path.basename(path.resolve(pathname, "../..")),
-  );
+  const configuredClaims = createConfiguredAgentDatabaseClaimLookup(config, env);
   let agents: string[] = [];
   try {
     agents = fs.readdirSync(path.join(stateDir, "agents"));
@@ -303,7 +304,7 @@ export async function discoverDatabases(
       "agent",
       path.join(stateDir, "agents", agentId, "agent", "openclaw-agent.sqlite"),
       agentId,
-      configuredOwner,
+      configuredClaims,
     );
   }
   for (const target of [...registeredAgents, ...configuredAgents]) {
