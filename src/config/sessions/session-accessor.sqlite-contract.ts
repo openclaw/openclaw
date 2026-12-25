@@ -41,7 +41,7 @@ export type TranscriptEventAppendResult =
 export type TranscriptEventReadOptions = {
   beforeEventSeq?: number;
   afterEventSeq?: number;
-  projection?: "reset-boundary" | "reset-navigation";
+  projection?: "reset-boundary" | "reset-navigation" | "reset-tail";
   maxEventBytes?: number;
 };
 
