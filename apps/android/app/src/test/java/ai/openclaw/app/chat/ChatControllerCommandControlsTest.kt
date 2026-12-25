@@ -354,8 +354,8 @@ class ChatControllerCommandControlsTest {
             .filter { it.first == "sessions.create" }
             .map { json.parseToJsonElement(it.second.orEmpty()).jsonObject }
         assertEquals(2, creates.size)
-        assertTrue(creates[0].keys.containsAll(dropped + "agentId"))
-        assertFalse("label" in creates[0])
+        assertEquals(setOf("agentId", "parentSessionKey", "emitCommandHooks", "succeedsParent", "sidebarRoot"), creates[0].keys)
+        assertEquals(JsonPrimitive("main"), creates[0]["agentId"])
         assertEquals(creates[0].filterKeys { it !in dropped }, creates[1].toMap())
         assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
       }
@@ -980,6 +980,7 @@ class ChatControllerCommandControlsTest {
       assertTrue(create.second.orEmpty().contains("\"agentId\":\"main\""))
       assertEquals(false, create.second.orEmpty().contains("\"parentSessionKey\""))
       assertEquals(false, create.second.orEmpty().contains("\"emitCommandHooks\""))
+      assertFalse(create.second.orEmpty().contains("sidebarRoot"))
       assertEquals("agent:main:dashboard:first", controller.sessionKey.value)
     }
 

@@ -258,6 +258,11 @@ test("sessions.create preserves keyed draft adoption idempotency", async () => {
     },
   };
   expect(retried).toMatchObject(expected);
+  const adopted = await createSession({ key, visibility: "draft", sidebarRoot: true });
+  expect(adopted).toMatchObject(expected);
+  const persisted = readEntry(key);
+  expect(persisted?.sessionId).toBe(first.payload?.sessionId);
+  expect(persisted?.sidebarRoot).not.toBe(true);
   testState.sessionConfig = { sharing: { drafts: false } };
   const retriedAfterPolicyChange = await createSession({ key, visibility: "draft" });
   expect(retriedAfterPolicyChange).toMatchObject(expected);
@@ -776,6 +781,7 @@ test.each([
           fastMode: true,
           sidebarRoot: true,
         });
+        expect(readEntry(createdKey)?.sidebarRoot).toBe(true);
       }
       expect(readEntry(parentKey)?.sessionId).toBe(parentSessionId);
       expect(parentOperation.phase).toBe("running");
