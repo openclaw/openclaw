@@ -202,12 +202,17 @@ openclaw gateway restart
 ```
 
 You can also set `OPENCLAW_WRAPPER` when you run `gateway install`. Later
-reinstalls, updates, and repairs keep the wrapper. To remove it:
+reinstalls, updates, and repairs keep the wrapper. Before a forced reinstall,
+check the installed port after `--port` in
+`openclaw gateway status --no-probe`. Pass that port if it is saved only in the
+service command. To remove the wrapper from a service on port `19001`:
 
 ```bash
-OPENCLAW_WRAPPER= openclaw gateway install --force
+OPENCLAW_WRAPPER= openclaw gateway install --port 19001 --force
 openclaw gateway restart
 ```
+
+Replace `19001` with your installed port.
 
 #### Set the macOS LaunchAgent umask
 
@@ -218,23 +223,27 @@ when it reinstalls or repairs the service.
 
 To widen it, add `umask 007` before the final `exec` in your wrapper and restart
 the Gateway. Without a wrapper, create a dedicated one from the account that owns
-the Gateway:
+the Gateway. This example is for a Node-based service. First run
+`openclaw gateway status --no-probe` and copy the installed `Command:` prefix
+before `gateway`, including its Node path, CLI path, and any runtime options.
+Use that prefix in the wrapper instead of paths from your interactive shell. For
+a Bun or standalone service, use its installed launcher and runtime in the same
+way. Replace the example paths and port below with those from the installed
+service command before running the install.
 
 ```bash
-node_dir=$(dirname "$(command -v node)")
-cli_path=$(command -v openclaw)
 mkdir -p "$HOME/.local/bin"
-cat > "$HOME/.local/bin/openclaw-shared" <<EOF
+cat > "$HOME/.local/bin/openclaw-shared" <<'EOF'
 #!/bin/sh
 umask 007
-PATH="$node_dir:\$PATH"
-export PATH
-exec "$cli_path" "\$@"
+exec /absolute/path/to/node /absolute/path/to/openclaw/dist/index.js "$@"
 EOF
 chmod +x "$HOME/.local/bin/openclaw-shared"
-openclaw gateway install --wrapper "$HOME/.local/bin/openclaw-shared" --force
+openclaw gateway install --port 19001 --wrapper "$HOME/.local/bin/openclaw-shared" --force
 openclaw gateway restart
 ```
+
+Keep the same port when you remove this wrapper.
 
 The owning account and its group can then access new files, subject to each
 program's file mode and directory permissions. The wider umask also applies to
