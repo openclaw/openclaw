@@ -394,6 +394,46 @@ it.each(
   },
 );
 
+it.each(["microphone", "preparation"] as const)(
+  "keeps an earlier question's placement after a failed Talk restart (%s)",
+  async (failure) => {
+    configure({ realtimeTalkInputDeviceId: "usb-mic" });
+    state.chatMessages = [
+      { role: "assistant", content: "Headlines.", __openclaw: { id: "reply" } },
+    ];
+    const { callbacks } = await start();
+    callbacks.onTranscript?.({
+      role: "user",
+      text: "Which story?",
+      final: true,
+      itemId: "question",
+      transcriptId: "voice:call:1",
+    });
+    state.chatMessages = [
+      ...state.chatMessages,
+      { role: "user", content: "Summarize it.", __openclaw: { id: "typed" } },
+    ];
+    await state.toggleRealtimeTalk();
+    if (failure === "microphone") {
+      startSpy.mockRejectedValueOnce(new RealtimeTalkSelectedMicrophoneError());
+    } else {
+      prepareSpy.mockImplementationOnce(() => {
+        throw new Error("Playback unavailable");
+      });
+    }
+    await state.toggleRealtimeTalk();
+    expect(read().realtimeTalkStatus).toBe("error");
+    expect(entries()).toEqual([]);
+    if (failure === "microphone") {
+      await read().realtimeTalkUseSystemDefault!();
+      expect(inspectSession().localOptions.inputDeviceId).toBeUndefined();
+    }
+    expect(endedTalkPlacements(entries(), state.sessionKey)).toEqual([
+      expect.objectContaining({ transcriptId: "voice:call:1", afterMessageId: "reply" }),
+    ]);
+  },
+);
+
 it("requires explicit one-shot consent and preserves the saved microphone for later calls", async () => {
   configure({ realtimeTalkInputDeviceId: "usb-mic" });
   startSpy.mockRejectedValueOnce(new RealtimeTalkSelectedMicrophoneError());

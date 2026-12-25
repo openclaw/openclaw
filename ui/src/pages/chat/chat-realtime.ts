@@ -10,6 +10,7 @@ import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import { prepareTalkChimes } from "./talk/chimes-gesture.ts";
 import {
+  carryTalkPlacements,
   createRealtimeTalkConversationState,
   continueRealtimeTalkConversation,
   type RealtimeTalkConversationState,
@@ -117,6 +118,7 @@ export function stopChatRealtimeTalk(
   state: ChatRealtimeState,
   options: RealtimeVoiceCloseOptions & {
     preserveConversation?: boolean;
+    preservePlacements?: boolean;
     userStopped?: boolean;
   } = {},
 ) {
@@ -131,7 +133,13 @@ export function stopChatRealtimeTalk(
   // the final transcript IDs WebRTC assigns synchronously during stop.
   const captureIds = options.preserveConversation || options.userStopped;
   if (!captureIds) {
-    retire(createRealtimeTalkConversationState());
+    // Discard a failed startup's captions without losing writes from prior calls.
+    const empty = createRealtimeTalkConversationState();
+    retire(
+      options.preservePlacements
+        ? carryTalkPlacements(state.realtimeTalk.snapshot.realtimeTalkConversationState, empty)
+        : empty,
+    );
   }
   const closed = session?.stop(
     { disposition: options.disposition ?? "detach" },
@@ -146,7 +154,7 @@ export function stopChatRealtimeTalk(
     );
   }
   playback?.stop();
-  const retired = state.realtimeTalk.snapshot;
+  const retired = state.realtimeTalk.snapshot.realtimeTalkConversationState.identity;
   const sessionKey = state.sessionKey;
   const client = state.client;
   void closed?.catch((error: unknown) => {
@@ -154,7 +162,8 @@ export function stopChatRealtimeTalk(
     // End Talk action can present its error; a replacement call or navigation owns its own status.
     if (
       options.userStopped &&
-      state.realtimeTalk.snapshot === retired &&
+      state.realtimeTalk.snapshot.realtimeTalkConversationState.identity === retired &&
+      state.connected &&
       state.client === client &&
       state.sessionKey === sessionKey
     ) {
@@ -216,7 +225,7 @@ export function attachChatRealtimePageActions(
     const playback = preparedPlayback ?? new GatewaySpeechPlayback();
     const onSuperseded = () => {
       if (state.realtimeTalk.snapshot.realtimeTalkPlayback === playback) {
-        stopChatRealtimeTalk(state);
+        stopChatRealtimeTalk(state, { preservePlacements: true });
       }
     };
     const replacementTransport = voiceChange
@@ -296,8 +305,8 @@ export function attachChatRealtimePageActions(
         !canStart()
       ) {
         playback.stop();
-        if (!voiceChange && state.realtimeTalk.snapshot.realtimeTalkPlayback === playback) {
-          stopChatRealtimeTalk(state);
+        if (!voiceChange) {
+          onSuperseded();
         }
         return undefined;
       }
@@ -309,7 +318,7 @@ export function attachChatRealtimePageActions(
         throw error;
       }
       if (state.realtimeTalk.snapshot.realtimeTalkPlayback === playback) {
-        stopChatRealtimeTalk(state);
+        stopChatRealtimeTalk(state, { preservePlacements: true });
         state.realtimeTalk.update({
           realtimeTalkStatus: "error",
           realtimeTalkDetail: formatUiError(error),
