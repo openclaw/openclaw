@@ -138,30 +138,8 @@ export function prepareLocalWorkspaceFingerprints(
       if (currentTreeRef === treeRef && allReusable && !reused.includes(0)) {
         return storedBlob;
       }
-      let currentPaths = paths;
-      if (currentTreeRef !== treeRef) {
-        const retained = paths.filter(
-          (entryPath) => currentRecords.get(entryPath)?.node.type === "file",
-        );
-        const additions: string[] = [];
-        for (const { node } of currentRecords.values()) {
-          if (node.type === "file" && !slots.has(node.path)) {
-            additions.push(node.path);
-          }
-        }
-        additions.sort();
-        currentPaths = [];
-        let index = 0;
-        for (const entryPath of retained) {
-          while (index < additions.length && additions[index]! < entryPath) {
-            currentPaths.push(additions[index++]!);
-          }
-          currentPaths.push(entryPath);
-        }
-        while (index < additions.length) {
-          currentPaths.push(additions[index++]!);
-        }
-      }
+      const currentPaths =
+        currentTreeRef === treeRef ? paths : fileIndex(currentRecords, currentTreeRef).paths;
       const bytes = Buffer.alloc(HEADER_BYTES + currentPaths.length * FILE_BYTES);
       bytes.writeUInt8(FORMAT_VERSION, 0);
       Buffer.from(currentTreeRef.slice("sha256:".length), "hex").copy(bytes, 9);

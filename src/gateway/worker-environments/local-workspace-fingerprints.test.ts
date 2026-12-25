@@ -149,8 +149,9 @@ it("reuses unchanged file hashes with old identical ctimes after restart", async
 });
 
 it("indexes file slots once per resident tree and rebuilds them after a rename", async () => {
-  const { root, baseline } = await fixture();
-  const other = { ...baseline, records: new Map(baseline.records) };
+  const { root, baseline: saved } = await fixture();
+  const baseline = { ...saved, records: new Map(saved.records) };
+  const other = { ...saved, records: new Map(saved.records) };
   const walks = vi.spyOn(baseline.records, "values");
   const otherWalks = vi.spyOn(other.records, "values");
   for (const source of [baseline, other, baseline, other]) {
@@ -405,5 +406,17 @@ it("preserves v1 slots and exact u64 identities when file paths are added and re
   bytes.writeBigInt64LE(3n, 53);
   bytes.writeBigUInt64LE(9007199254740993n, 61);
   bytes.writeBigInt64LE(1n, 69);
-  expect(codec.decompress(scan.encode(current, currentRoot)!)).toEqual(bytes);
+  const walks = vi.spyOn(current, "values");
+  const accepted = scan.encode(current, currentRoot)!;
+  expect(codec.decompress(accepted)).toEqual(bytes);
+  const reopened = prepareLocalWorkspaceFingerprints(current, currentRoot, accepted, Date.now());
+  expect(
+    reopened.reuseFile("a.txt", {
+      dev: 18446744073709551615n,
+      ino: 9007199254740997n,
+      size: 4n,
+      ctimeNs: 3n,
+    }),
+  ).toBe(current.get("a.txt")!.node);
+  expect(walks).toHaveBeenCalledTimes(1);
 });
