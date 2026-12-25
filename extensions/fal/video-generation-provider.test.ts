@@ -265,20 +265,34 @@ describe("fal video generation provider", () => {
         generate_audio: true,
       },
     })),
-    ...["", "flash/"].flatMap((tier) =>
-      ["text-to-video", "image-to-video"].map((mode) => ({
-        model: `bytedance/seedance-2.5/${tier}${mode}`,
-        image: mode === "image-to-video",
-        ignored: mode === "image-to-video" ? ["size", "aspectRatio"] : ["size"],
-        resolution: tier ? "720P" : "1080P",
-        durationSeconds: 30,
-        controls: {
-          ...(mode === "text-to-video" ? { aspect_ratio: "16:9" } : {}),
-          resolution: tier ? "720p" : "1080p",
-          duration: "30",
-          generate_audio: true,
-        },
-      })),
+    ...(
+      [
+        ["2.0/mini", "1080P", "720p", "15"],
+        ["2.0/us", "4K", "4k", "15"],
+        ["2.5", "4K", "4k", "30"],
+        ["2.5/flash", "1080P", "720p", "30"],
+        ["2.5/us", "4K", "4k", "30"],
+        ["2.6", "480P", "720p", "30"],
+        ["2.6/flash", "1080P", "1080p", "30"],
+      ] as const
+    ).flatMap(([version, resolution, sentResolution, sentDuration]) =>
+      ["text-to-video", "image-to-video"].map((mode) => {
+        const image = mode === "image-to-video";
+        const fixedFraming = image && !version.startsWith("2.0");
+        return {
+          model: `bytedance/seedance-${version}/${mode}`,
+          image,
+          ignored: fixedFraming ? ["size", "aspectRatio"] : ["size"],
+          resolution,
+          durationSeconds: 30,
+          controls: {
+            ...(fixedFraming ? {} : { aspect_ratio: "16:9" }),
+            resolution: sentResolution,
+            duration: sentDuration,
+            generate_audio: true,
+          },
+        };
+      }),
     ),
   ])(
     "maps supported controls and reports ignored overrides for $model",
@@ -556,11 +570,15 @@ describe("fal video generation provider", () => {
     },
   );
 
-  it("submits Seedance 2 reference-to-video requests with image, video, and audio URLs", async () => {
+  it.each([
+    referenceModel,
+    "bytedance/seedance-2.0/mini/reference-to-video",
+    "bytedance/seedance-2.5/flash/reference-to-video",
+  ])("submits image, video, and audio URLs to %s", async (model) => {
     mockCompletedFalVideoJob(releasedVideo(), { seed: 1234 });
 
     const result = await generateVideo({
-      model: referenceModel,
+      model,
       prompt: "Blend @Image1, @Image2, @Video1, @Video2, and @Audio1 into one short film",
       durationSeconds: 8,
       aspectRatio: "9:16",
@@ -580,7 +598,7 @@ describe("fal video generation provider", () => {
       ],
     });
 
-    expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${referenceModel}`);
+    expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}`);
     expect(getSubmitBody()).toEqual({
       prompt: "Blend @Image1, @Image2, @Video1, @Video2, and @Audio1 into one short film",
       image_urls: [

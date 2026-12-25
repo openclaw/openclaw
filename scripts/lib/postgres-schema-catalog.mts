@@ -496,12 +496,12 @@ export function portTables(data: Catalog) {
   }));
 }
 
-function indexExpressions(
+export function postgresIndexExpressions(
   indexSource: string,
   cols: Map<string, string>,
   table: string,
   columns: readonly Column[],
-): string {
+) {
   const ts = tokens(indexSource);
   const on = ts.findIndex((token) => keyword(token, "ON"));
   const keys = group(ts, ts.indexOf("(", on));
@@ -522,7 +522,7 @@ function indexExpressions(
     const nulls = notNull ? "" : ` NULLS ${order === "DESC" ? "LAST" : "FIRST"}`;
     return `(${expression(term.join(" "), cols, table).sql}) ${order}${nulls}`;
   });
-  return `(${terms.join(", ")})${predicate ? ` WHERE ${predicate.sql}` : ""}`;
+  return { keys: `(${terms.join(", ")})`, predicate: predicate?.sql };
 }
 
 type Row = Record<string, SQLOutputValue>;
@@ -744,7 +744,8 @@ function mapIndexes(ctx: Context, mapping: TableMapping, indexes: Row[]): void {
       table.indexes++;
     } else {
       try {
-        sql = `CREATE ${Number(index.unique) ? "UNIQUE " : ""}INDEX ${quote(indexName)} ON ${qualified(ctx, name)} ${indexExpressions(source, cols, name, table.columns)};`;
+        const { keys, predicate } = postgresIndexExpressions(source, cols, name, table.columns);
+        sql = `CREATE ${Number(index.unique) ? "UNIQUE " : ""}INDEX ${quote(indexName)} ON ${qualified(ctx, name)} ${keys}${predicate ? ` WHERE ${predicate}` : ""};`;
         table.indexes++;
       } catch (error) {
         reason = `Index omitted: ${error instanceof Error ? error.message : String(error)}`;
