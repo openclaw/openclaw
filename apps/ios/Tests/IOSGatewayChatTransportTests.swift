@@ -352,6 +352,7 @@ struct IOSGatewayChatTransportTests {
         scopes: [String] = ["operator.write"],
         extraMethods: [String] = [],
         config: String? = nil,
+        mainSessionKey: String? = nil,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
         let recorder = RequestRecorder()
@@ -428,6 +429,7 @@ struct IOSGatewayChatTransportTests {
                 if receiveIndex == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
                 let hello = GatewayWebSocketTestSupport.connectOkData(
                     id: socket.snapshotConnectRequestID() ?? "connect",
+                    mainSessionKey: mainSessionKey,
                     methods: [
                         "agents.list",
                         "agent.identity.get",
@@ -1146,25 +1148,29 @@ struct IOSGatewayChatTransportTests {
     }
 
     @Test(arguments: [
-        ("operator.admin", ["skills.workshop.archive"], #"{"runtimeConfig":{}}"#, true),
-        ("operator.write", ["skills.workshop.archive"], #"{"runtimeConfig":{}}"#, false),
-        ("operator.admin", [], #"{"runtimeConfig":{}}"#, false),
+        ("operator.admin", ["skills.workshop.archive"], #"{"runtimeConfig":{}}"#, "reviewer", true),
+        ("operator.write", ["skills.workshop.archive"], #"{"runtimeConfig":{}}"#, "reviewer", false),
+        ("operator.admin", [], #"{"runtimeConfig":{}}"#, "reviewer", false),
+        ("operator.admin", ["skills.workshop.archive"], #"{"runtimeConfig":{}}"#, "main", false),
         (
             "operator.admin",
             ["skills.workshop.archive"],
             #"{"runtimeConfig":{"gateway":{"controlUi":{"enabled":false}}}}"#,
+            "reviewer",
             false),
     ])
     func `archiving a learned skill is suggested only when Workshop can do it`(
         scope: String,
         methods: [String],
         config: String,
+        defaultAgent: String,
         isAvailable: Bool) async throws
     {
         try await self.withSessionTransport(
             scopes: [scope],
             extraMethods: methods,
-            config: config)
+            config: config,
+            mainSessionKey: "agent:\(defaultAgent):main")
         { transport, _ in
             let catalog = await transport.loadComposerCapabilityCatalog(
                 sessionKey: "main", agentID: nil, isLocalDraft: false)

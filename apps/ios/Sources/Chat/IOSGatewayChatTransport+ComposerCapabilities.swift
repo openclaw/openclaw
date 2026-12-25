@@ -71,6 +71,9 @@ extension IOSGatewayChatTransport {
             settingsSupportRequest)
         let patchAdvertised = patchCapability == true
         let sessionSettingsAvailable = settingsSupport.settingsContract && patchAdvertised
+        let defaultAgentID = await OpenClawChatSessionKey.agentID(
+            from: self.gateway.waitForCurrentMainSessionKey(ifCurrentRoute: route))
+        let workshopShowsAgent = targetAgentID == nil || targetAgentID == defaultAgentID
 
         guard await self.gateway.currentRoute() == route else {
             return OpenClawChatComposerCapabilityCatalog()
@@ -131,8 +134,8 @@ extension IOSGatewayChatTransport {
             toolOverrideMutationRequiresGatewayUpgrade: sessionSettingsAvailable &&
                 !settingsSupport.settingsCAS,
             canSelectFullPermission: sessionSettingsAvailable && settingsSupport.settingsCAS && canAdmin,
-            learnedSkillArchiveAvailable: canAdmin && archiveCapability == true && config != nil &&
-                config?.runtimeConfig.gateway?.controlUi?.enabled != false,
+            learnedSkillArchiveAvailable: canAdmin && archiveCapability == true && workshopShowsAgent &&
+                config != nil && config?.runtimeConfig.gateway?.controlUi?.enabled != false,
             loadFailureMessage: failureMessage)
     }
 
