@@ -130,6 +130,7 @@ it.runIf(process.platform !== "win32")(
     expect(withPluginGenerationMetrics(metrics, () => unchanged.finish())).toEqual(prepared);
     expect(metrics.receiptFileReads).toBe(0);
     fs.writeFileSync(target, "tampered");
+    fs.utimesSync(target, 1, 1);
     const changed = createPluginGenerationReceipt(prepared);
     record(changed);
     expect(() => changed.finish()).toThrow("Plugin source changed while preparing its reload");
