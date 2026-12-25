@@ -302,7 +302,10 @@ async function handleSetup(
       input = saves ? { ...rest, idToken } : rest;
     }
     setup.assertCurrent();
-    const flow = await service.localSetup({ mayStage: action === "setup_key" });
+    const flow = await service.localSetup({
+      mayStage: action === "setup_key",
+      accountId: account?.sub,
+    });
     if (flow && connection && account) {
       setup.assertCurrent();
       flow.signedIn(connection, account);

@@ -534,6 +534,9 @@ it("leaves nothing behind when it refuses an upgrade", async ({ state: _state })
     ]) {
       expect(await call({ ...params, idToken })).toMatchObject({ ok: false, code });
     }
+    vi.spyOn(service, "upgradeOwner").mockResolvedValueOnce(null);
+    const early = { action: "setup_key", hostname: address, idToken, ownerAccountId: sub };
+    expect(await call(early)).toMatchObject({ ok: false });
     sub = "account-pat";
     const owner = await signIn();
     for (const params of [

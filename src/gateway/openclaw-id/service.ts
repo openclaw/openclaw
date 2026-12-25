@@ -1407,7 +1407,10 @@ export function createOpenClawIdService(params: {
       const { registeredOwner } = await import("./service-upgrade.js");
       return registeredOwner((await getAuthority()).current()) ?? null;
     },
-    async localSetup({ mayStage = true } = {}) {
+    async localSetup({
+      mayStage = true,
+      accountId,
+    }: { mayStage?: boolean; accountId?: string } = {}) {
       const lifetime = authorityLifetime.signal;
       if (!enabled()) {
         return null;
@@ -1433,9 +1436,9 @@ export function createOpenClawIdService(params: {
       if (paused() || !owner.current()?.authority || owner.current()?.pending_unlinks?.length) {
         return null;
       }
-      const { stageUpgrade } = await import("./service-upgrade.js");
+      const { registeredOwner, stageUpgrade } = await import("./service-upgrade.js");
       if (!staging) {
-        if (!mayStage) {
+        if (!mayStage || (accountId && registeredOwner(owner.current()) !== accountId)) {
           return null;
         }
         const pending: ReturnType<typeof stageUpgrade> = stageUpgrade({
