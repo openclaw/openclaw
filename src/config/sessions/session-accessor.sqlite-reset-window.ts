@@ -732,17 +732,50 @@ export function readVisibleTranscriptStats(
       eb.not(
         eb.exists(
           eb
-            .selectFrom("transcript_events as event")
-            .select("event.seq")
-            .whereRef("event.session_id", "=", "active.session_id")
-            .whereRef("event.seq", "=", "active.event_seq")
-            .where(
-              transcriptPredicateSql(projection.database.db, "navigation_type", "event"),
-              "=",
-              "custom",
-            ),
+            .selectFrom("transcript_event_identities as identity")
+            .select("identity.seq")
+            .whereRef("identity.session_id", "=", "active.session_id")
+            .where("identity.event_type", "=", "custom")
+            .whereRef("identity.seq", "=", "active.event_seq"),
         ),
       ),
+    )
+    .where((eb) =>
+      eb.or([
+        eb.and([
+          eb.exists(
+            eb
+              .selectFrom("transcript_event_identities as identity")
+              .select("identity.seq")
+              .whereRef("identity.session_id", "=", "active.session_id")
+              .whereRef("identity.seq", "=", "active.event_seq"),
+          ),
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("transcript_event_identities as identity")
+                .select("identity.seq")
+                .whereRef("identity.session_id", "=", "active.session_id")
+                .where("identity.event_type", "is", null)
+                .whereRef("identity.seq", "=", "active.event_seq"),
+            ),
+          ),
+        ]),
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("transcript_events as event")
+              .select("event.seq")
+              .whereRef("event.session_id", "=", "active.session_id")
+              .whereRef("event.seq", "=", "active.event_seq")
+              .where(
+                transcriptPredicateSql(projection.database.db, "navigation_type", "event"),
+                "=",
+                "custom",
+              ),
+          ),
+        ),
+      ]),
     )
     .$if(window !== null, (query) =>
       query.where("active.active_position", ">", window!.boundaryActivePosition),
