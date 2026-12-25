@@ -107,7 +107,7 @@ async function verify(app: string, signal: AbortSignal) {
   }
 }
 
-async function install(options: Guard, home: string, allowInstall: boolean) {
+async function install(options: Options | ProvisionOptions, home: string, allowInstall: boolean) {
   if (!/^\d+\.\d+\.\d+[a-zA-Z0-9.+-]*$/.test(VERSION)) {
     throw new Error("Invalid Gateway desktop version");
   }
@@ -127,6 +127,8 @@ async function install(options: Guard, home: string, allowInstall: boolean) {
     if (!allowInstall) {
       throw new Error("Run desktop setup to install the matching signed helper");
     }
+    const requireConsent = "requireConsent" in options ? options.requireConsent : undefined;
+    await requireConsent?.();
     check(options);
     await fs.mkdir(parent, { recursive: true, mode: 0o700 });
     if ((await fs.realpath(parent)) !== parent) {
@@ -145,14 +147,18 @@ async function install(options: Guard, home: string, allowInstall: boolean) {
       check(options);
       const copy = path.join(stage, local ? appName : member);
       const opts = { signal, timeout: 120000, env: { PATH: "/usr/bin:/bin" } };
+      if (!local) {
+        await downloadMacGatewayRelease(VERSION, archive, signal, () => options.assertCurrent());
+      }
+      await requireConsent?.();
+      check(options);
       if (local) {
         await run("/usr/bin/ditto", [bundled, copy], opts);
       } else {
-        await downloadMacGatewayRelease(VERSION, archive, signal, () => options.assertCurrent());
-        check(options);
         await run("/usr/bin/tar", ["-xf", archive, "-C", stage, member], opts);
       }
       await verify(copy, signal);
+      await requireConsent?.();
       check(options);
       try {
         await fs.rename(copy, app);
@@ -286,7 +292,7 @@ function start(app: string, home: string, request: string, options: Options) {
   };
 }
 
-type ProvisionOptions = Guard & { setupConfirmed: boolean };
+type ProvisionOptions = Guard & { setupConfirmed: boolean; requireConsent: () => Promise<void> };
 
 export async function provisionMacGatewayDesktop(
   options: ProvisionOptions,
@@ -328,7 +334,7 @@ async function consoleUser(options: Guard) {
   return owner.uid === user.uid ? user : undefined;
 }
 
-async function prepare(options: Guard, home: string, allowInstall: boolean) {
+async function prepare(options: Options | ProvisionOptions, home: string, allowInstall: boolean) {
   check(options);
   const app = await install(options, home, allowInstall).catch((error: unknown) => {
     check(options);

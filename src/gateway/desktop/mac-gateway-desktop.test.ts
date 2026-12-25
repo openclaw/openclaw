@@ -291,9 +291,9 @@ it("resumes without prompting and stops on disable", async () => {
 it("never downloads a missing helper on a passive probe", async () => {
   mac.installed.clear();
   const { options } = fixture();
-  await expect(provisionMacGatewayDesktop({ ...options, setupConfirmed: false })).rejects.toThrow(
-    "not confirmed",
-  );
+  await expect(
+    provisionMacGatewayDesktop({ ...options, setupConfirmed: false, requireConsent: vi.fn() }),
+  ).rejects.toThrow("not confirmed");
   await expect(acquireMacGatewayDesktop({ ...options, interactive: false })).rejects.toThrow(
     "verified",
   );
@@ -346,6 +346,7 @@ function maintenanceFixture() {
     },
   });
   const config = {
+    gateway: { reload: { mode: "off" as const } },
     desktop: { computer: "123e4567-e89b-42d3-a456-426614174000" },
     plugins: { entries: { [id]: { enabled: true } } },
   };
@@ -437,6 +438,63 @@ it.each([
   }
 });
 
+it.each(["download", "bundled", "staged", "unreadable", "approved"])(
+  "checks saved approval during Mac provisioning without config reload: %s",
+  async (mode) => {
+    const read = vi.fn(async () => true);
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+    const { clock, scheduler, service, warn } = maintenanceFixture();
+    if (mode === "bundled") {
+      mac.installed = new Set([bundled]);
+    } else {
+      releaseFixture(
+        releaseUrl,
+        new ReadableStream(
+          {
+            pull(controller) {
+              if (mode === "download") {
+                read.mockResolvedValue(false);
+              }
+              controller.enqueue(Buffer.from("ZIP"));
+              controller.close();
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+      );
+      mac.verify.mockResolvedValueOnce(true);
+    }
+    mac.run.mockImplementation(async (cmd) => {
+      if (cmd === "/usr/bin/plutil") {
+        if (mode === "staged" || mode === "bundled") {
+          read.mockResolvedValue(false);
+        } else if (mode === "unreadable") {
+          read.mockRejectedValue(new Error("consent unavailable"));
+        }
+      }
+      return { stdout: VERSION };
+    });
+    try {
+      await clock.advanceBy(10);
+      expect(capture).toHaveBeenCalledOnce();
+      expect(
+        mac.run.mock.calls.some(([cmd]) => cmd === "/usr/bin/tar" || cmd === "/usr/bin/ditto"),
+      ).toBe(mode !== "download" && mode !== "bundled");
+      expect(mac.rename).toHaveBeenCalledTimes(mode === "approved" ? 1 : 0);
+      expect(warn).toHaveBeenCalledTimes(mode === "approved" ? 0 : 1);
+      expect(scheduler.nextWakeAtMs).toBeNull();
+      expect(mac.cleanup).toHaveBeenCalledOnce();
+      const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      await expect(fs.stat(mac.cleanup.mock.calls[0]![0])).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    } finally {
+      await scheduler.stop();
+      await service.close();
+    }
+  },
+);
+
 it.each(["network", "exhausted", "shutdown", "cancelled", "identity", "signature", "policy"])(
   "settles Mac download: %s",
   async (mode) => {
@@ -527,7 +585,11 @@ it.each(["network", "exhausted", "shutdown", "cancelled", "identity", "signature
 
 it("copies and rechecks a matching signed local helper without fetching the archive", async () => {
   mac.installed = new Set([bundled]);
-  await provisionMacGatewayDesktop({ ...fixture().options, setupConfirmed: true });
+  await provisionMacGatewayDesktop({
+    ...fixture().options,
+    setupConfirmed: true,
+    requireConsent: vi.fn(),
+  });
   expect(mac.fetch).not.toHaveBeenCalled();
   expect(
     mac.run.mock.calls.filter(([cmd]) => cmd === "/usr/sbin/spctl").map(([, args]) => args.at(-1)),
@@ -595,6 +657,7 @@ it("provisions the serving release once after confirmed setup without launching 
     signal: options.signal,
     assertCurrent: options.assertCurrent,
     setupConfirmed: true,
+    requireConsent: vi.fn(),
   };
   mac.rename.mockImplementationOnce(async (_source: string, app: string) => {
     mac.installed.add(app);

@@ -316,11 +316,12 @@ export function createGatewayComputerService(options: {
         assertInteractive(provider, target);
       };
       try {
-        await verifyInteractive(provider, target);
+        const consentCurrent = await verifyInteractive(provider, target);
         const { provisionMacGatewayDesktop } = await import("./mac-gateway-desktop.js");
         assertCurrent();
         return await provisionMacGatewayDesktop({
           setupConfirmed: true,
+          requireConsent: () => requireConsent(consentCurrent),
           signal: lifetime,
           assertCurrent,
         });
