@@ -949,6 +949,18 @@ it("offers Refresh on time when a status read hangs", async () => {
   await shows("Remote access is ready");
 });
 
+it("offers Refresh again on time when the read it started hangs", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { request } = open({ ...active, status: { state: "failed" } });
+  await shows("isn’t ready yet");
+  request.mockReturnValueOnce(new Promise(() => {}));
+  await click("Refresh");
+  await waitForSolid(() => expect(refreshButton()).toBeUndefined());
+  await vi.advanceTimersByTimeAsync(90_000);
+  await click("Refresh");
+  await shows("Remote access is ready");
+});
+
 it("keeps Refresh when a late reply still isn't ready", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const { request } = open(startingStatus);

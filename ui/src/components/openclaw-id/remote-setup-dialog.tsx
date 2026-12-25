@@ -314,6 +314,7 @@ export function showRemoteSetupDialog(options: Options) {
       let checking = false;
       let actions = 0;
       let lastProgress = "";
+      let recheck = false;
       const signInExpired = () => account.exp * 1000 <= Date.now() + 60_000;
       const kitDetails = createMemo(() => {
         const value = prepared();
@@ -335,6 +336,17 @@ export function showRemoteSetupDialog(options: Options) {
       };
       const canRecover = () => step() === "progress" && isPreparation(status()) && !attempt;
       const readStatus = () => client.request<OpenClawIdStatusResult>("openclawId.status", {});
+      const readPeople = () => client.request<FormerPeople | null>("openclawId.formerPeople", {});
+      const readProgress = async () => {
+        const next = await readStatus();
+        const ready =
+          next.protocol?.active === "v2" &&
+          next.link.linked &&
+          !next.upgrade &&
+          !next.setupProblem &&
+          !connecting(next);
+        return { next, people: ready ? await readPeople() : undefined };
+      };
       const cancel = async () => {
         const recovering = canRecover();
         if (!current() || switching || (!attempt && !recovering)) {
@@ -405,6 +417,7 @@ export function showRemoteSetupDialog(options: Options) {
         next: OpenClawIdStatusResult,
         interrupted: boolean,
         refusal?: ReturnType<typeof upgradeFailure>,
+        list?: FormerPeople | null,
       ) => {
         if (!current()) {
           return;
@@ -476,7 +489,7 @@ export function showRemoteSetupDialog(options: Options) {
             setStep("progress");
             return;
           }
-          const snapshot = await client.request<FormerPeople | null>("openclawId.formerPeople", {});
+          const snapshot = list === undefined ? await readPeople() : list;
           if (!current()) {
             return;
           }
@@ -548,6 +561,10 @@ export function showRemoteSetupDialog(options: Options) {
           running = false;
           if (current()) {
             setBusy(false);
+            if (recheck) {
+              recheck = false;
+              void checkProgress();
+            }
           }
         }
       };
@@ -675,9 +692,7 @@ export function showRemoteSetupDialog(options: Options) {
           await reconcile(next, true, upgradeFailure(error));
           return;
         }
-        if (current()) {
-          await refresh();
-        }
+        recheck = true;
       };
       const credential = () =>
         usesDeviceCode
@@ -873,8 +888,9 @@ export function showRemoteSetupDialog(options: Options) {
             return;
           case "progress":
             checks = 0;
+            lastProgress = "";
             setStalled(false);
-            await refresh();
+            recheck = true;
             return;
           case "people":
             if (
@@ -929,17 +945,19 @@ export function showRemoteSetupDialog(options: Options) {
         }
         checking = true;
         const action = actions;
-        const read = readStatus();
-        const next = await read.catch(() => undefined);
+        const read = readProgress();
+        const result = await read.catch(() => undefined);
         if (action !== actions) {
           return;
         }
         checking = false;
-        if (stalled() && (!next || progressKey(next) === lastProgress)) {
+        if (stalled() && (!result || progressKey(result.next) === lastProgress)) {
           return;
         }
         if (step() === "progress") {
-          await run(() => read.then((latest) => reconcile(latest, true)));
+          await run(() =>
+            read.then(({ next, people: list }) => reconcile(next, true, undefined, list)),
+          );
         }
       };
       const waitForProgress = () => {
