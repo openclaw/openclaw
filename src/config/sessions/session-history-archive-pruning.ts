@@ -8,6 +8,9 @@ import type {
   SqliteWalCheckpointSnapshot,
   SqliteWalHealth,
 } from "../../infra/sqlite-wal-checkpoint.js";
+import { runWalTick } from "../../infra/sqlite-wal-tick.js";
+import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
 import {
   measureSessionPhysicalDiskUsage,
@@ -28,8 +31,11 @@ import type { SessionHistoryCheckpointGate } from "./session-history-budget-stat
 
 const CHECKPOINT_RETRY_DELAYS_MS = [5, 10, 20, 40] as const;
 
+const log = createSubsystemLogger("sessions/history-eviction");
+
 type PageReclamation = {
   reclaimPages?: SqliteSessionPageReclaimer;
+  databaseIdentity?: DatabasePathIdentity;
   onCheckpointIncomplete?: (checkpoint: SqliteWalCheckpointSnapshot | undefined) => void;
   assertCurrent?: () => void;
   checkpointGate?: SessionHistoryCheckpointGate;
@@ -49,6 +55,7 @@ type ArchivePruningParams = Pick<
 
 type OwnedArchivePruningParams = ArchivePruningParams & {
   reclaimPages: NonNullable<PageReclamation["reclaimPages"]>;
+  databaseIdentity: DatabasePathIdentity;
   assertCurrent: () => void;
   archives: SessionArchivePruningOperations;
 };
@@ -69,10 +76,11 @@ export async function reclaimSqliteFreePages(
   if (!reclaimPages) {
     return withSqliteSessionPageReclamation(
       databaseOptions,
-      (reclaim, assertCurrent, preparedOptions) =>
+      (reclaim, assertCurrent, preparedOptions, _archives, databaseIdentity) =>
         reclaimSqliteFreePages(preparedOptions, diagnostics, {
           ...limits,
           reclaimPages: reclaim,
+          databaseIdentity,
           assertCurrent: () => {
             limits?.assertCurrent?.();
             assertCurrent();
@@ -82,6 +90,13 @@ export async function reclaimSqliteFreePages(
   }
   let remaining = limits?.maxPages;
   let retries = 0;
+  const identity = limits?.databaseIdentity;
+  if (identity && (remaining === undefined || remaining > 0)) {
+    await runWalTick(new AbortController().signal, () => ({ identity })).catch((error: unknown) => {
+      limits.assertCurrent?.();
+      log.warn("SQLite log copy before page cleanup failed", { error });
+    });
+  }
   const deadline =
     limits?.maxElapsedMs === undefined ? undefined : performance.now() + limits.maxElapsedMs;
   const gate = limits?.checkpointGate ?? { afterNs: readProcessClockNs(), completedAtNs: 0n };
@@ -246,11 +261,12 @@ export function pruneAllSessionTranscriptArchivesToHighWater(
   return observeSessionArchivePruning(diagnostics, () =>
     withSqliteSessionPageReclamation(
       input.databaseOptions,
-      (reclaimPages, assertCurrent, databaseOptions, archives) =>
+      (reclaimPages, assertCurrent, databaseOptions, archives, databaseIdentity) =>
         pruneSessionArchivesWithOwner({
           ...input,
           diagnostics,
           reclaimPages,
+          databaseIdentity,
           assertCurrent,
           databaseOptions,
           archives,

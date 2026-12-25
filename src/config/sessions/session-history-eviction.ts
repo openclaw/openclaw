@@ -728,10 +728,11 @@ async function enforceSessionHistoryMaintenanceForDatabase(
         checkpointGate.afterNs = readProcessClockNs();
         const checkpointCompleted = await withSqliteSessionPageReclamation(
           databaseOptions,
-          async (reclaimPages, assertCurrent, preparedOptions) => {
+          async (reclaimPages, assertCurrent, preparedOptions, _archives, databaseIdentity) => {
             try {
               return await reclaimSqliteFreePages(preparedOptions, pageDiagnostics, {
                 reclaimPages,
+                databaseIdentity,
                 checkpointGate,
                 checkpointRetry,
                 assertCurrent,

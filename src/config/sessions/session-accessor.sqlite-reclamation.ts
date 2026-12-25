@@ -123,9 +123,6 @@ export function reclaimSqliteSessionInTransaction(
   }
   const result = reclaimSqliteRowsInTransaction(plan, callbacks);
   callbacks.afterCommit?.();
-  if (result.kind === "history-eviction" && result.value.deleted) {
-    reclaimSqliteFreePagesBestEffort(plan.databaseOptions);
-  }
   return result;
 }
 
@@ -382,13 +379,6 @@ function reclaimSqliteRowsInTransaction(
     { operationLabel: `session.reclaim.${plan.kind}` },
   );
   return { kind: plan.kind, value };
-}
-
-function reclaimSqliteFreePagesBestEffort(databaseOptions: ReclamationDatabaseOptions): void {
-  try {
-    const database = openOpenClawAgentDatabase(databaseOptions);
-    database.walMaintenance.reclaimFreePages({ checkpointMode: "PASSIVE" });
-  } catch {}
 }
 
 export function prepareReclamationDeleteParams({

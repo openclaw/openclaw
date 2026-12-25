@@ -137,6 +137,7 @@ export async function runColdMutation(
             (reclaimPages) =>
               reclaimSqliteFreePages(plan.databaseOptions, undefined, {
                 reclaimPages,
+                databaseIdentity: source.readIdentity,
                 maxPages: 64 * 512,
                 maxElapsedMs: 1_000,
                 assertCurrent: assertAllowed,

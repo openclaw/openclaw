@@ -8,6 +8,7 @@ import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentity,
   readDatabasePathIdentitySync,
+  type DatabasePathIdentity,
 } from "../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerStore } from "../../infra/sqlite-worker-store.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
@@ -122,6 +123,7 @@ export async function withSqliteSessionPageReclamation<T>(
     assertCurrent: () => void,
     databaseOptions: ReclamationDatabaseOptions,
     archives: SessionArchivePruningOperations,
+    databaseIdentity: DatabasePathIdentity,
   ) => Promise<T>,
   assertCallerCurrent?: () => void,
   capturedSource?: SessionArchivePruningSource,
@@ -274,6 +276,7 @@ export async function withSqliteSessionPageReclamation<T>(
               assertNativeCurrent,
             ),
         },
+        nativePhysical,
       );
     }
     const execution = await captureOpenClawAgentDatabaseExecutionAsync(
@@ -440,6 +443,7 @@ export async function withSqliteSessionPageReclamation<T>(
                   "session.history.archive-prune",
                 ),
             },
+            physical,
           );
         },
         sessionStoreLane,
