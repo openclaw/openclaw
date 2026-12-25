@@ -35,7 +35,11 @@ export function resolveMessageMarkdownRender(
   const recovered = recoverFullMessage && disclosure?.expanded;
   const source = recovered ? (disclosure.markdown ?? markdown) : markdown;
   const options: MarkdownRenderOptions = recovered
-    ? { ...markdownRenderOptions, mode: "document" }
+    ? {
+        ...markdownRenderOptions,
+        mode: "document",
+        ...(opts.role === "user" ? { remoteImages: false } : {}),
+      }
     : markdownRenderOptions;
   return { source, options, recoverFullMessage, recovered };
 }

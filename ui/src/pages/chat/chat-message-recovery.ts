@@ -7,6 +7,7 @@ import type { ChatDisplayFacts } from "../../lib/chat/row-display-facts.ts";
 export type AssistantMessageExpansionState =
   | { status: "loading"; revision: number }
   | { status: "error"; revision: number }
+  | { status: "incomplete"; revision: number }
   | { status: "loaded"; markdown: string; message?: unknown; revision: number };
 
 export type ChatMessageRecovery = {

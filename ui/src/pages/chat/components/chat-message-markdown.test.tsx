@@ -394,6 +394,32 @@ describe("user message disclosure", () => {
 });
 
 describe("message Markdown source preservation", () => {
+  it.each(["user", "assistant"] as const)(
+    "preserves external image policy in full recovered %s Markdown",
+    (role) => {
+      const url = "https://example.invalid/cover.png";
+      const markdown = `![Cover](${url})\n\n${"a".repeat(140_000)}\n\n## End of saved message`;
+      const { container, dispose } = mountSolid(MessageMarkdown, {
+        markdown: "Short preview",
+        messageKey: "saved-message",
+        options: {
+          role,
+          isStreaming: false,
+          assistantMessageDisclosure: { expanded: true, markdown },
+        },
+        markdownOptions: {},
+      });
+      onTestFinished(dispose);
+      expect(container.querySelector("h2")?.textContent).toBe("End of saved message");
+      if (role === "user") {
+        expect(container.querySelector("img")).toBeNull();
+        expect(container.querySelector("a")?.getAttribute("href")).toBe(url);
+      } else {
+        expect(container.querySelector("img")?.getAttribute("src")).toBe(url);
+      }
+    },
+  );
+
   it.each(["user", "assistant"])("preserves initial code for %s messages", (role) => {
     for (const source of ["    *literal*", "\t*literal*", "\n\n    *literal*"]) {
       const message = { role, content: [{ type: "text", text: source }] };
