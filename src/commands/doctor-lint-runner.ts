@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { resolveAgentWorkspaceDir, tryResolveDefaultAgentId } from "../agents/agent-scope.js";
+import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
   createConfigIO,
   readConfigFileSnapshot,
@@ -63,7 +64,6 @@ import {
   type DoctorLintExecution,
 } from "./doctor-lint-output.js";
 import {
-  captureDoctorLintEnv,
   DoctorLintStateSnapshotError,
   recordSnapshotCleanupWarning,
   withDoctorLintStateEnv,
@@ -170,7 +170,7 @@ async function prepareDoctorLintExecution(
     throw new Error("Invalid --severity-min value. Expected one of: info, warning, error.");
   }
   maybeLoadDotEnvForConfig(process.env);
-  const sourceEnv = captureDoctorLintEnv(process.env);
+  const sourceEnv = cloneEnvWithPlatformSemantics(process.env);
   if (resolveUpdateRehearsalRoot(sourceEnv) && !opts.onlyIds?.length) {
     const snapshot = await createConfigIO({
       env: sourceEnv,
@@ -418,7 +418,7 @@ async function executeDoctorLint(
     : undefined;
   await loadPinnedRuntimeConfigAsync(async () => ({ config: admittedConfig }));
   const cfg = captureRuntimeConfig(admittedConfig);
-  const sourceEnv = { ...stateView.sourceEnv };
+  const sourceEnv = cloneEnvWithPlatformSemantics(stateView.sourceEnv);
   const defaultAgentId = tryResolveDefaultAgentId(cfg);
   const ctx: HealthCheckContext = {
     mode: "lint",

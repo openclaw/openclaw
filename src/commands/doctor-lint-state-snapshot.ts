@@ -2,8 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { closeAuthProfileReadPool } from "../agents/auth-profiles/sqlite.js";
+import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
-import { stateDirectoryEnvironmentKeys } from "../config/state-dir.js";
 import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { applyProcessEnvKeys } from "../infra/process-env.js";
@@ -23,31 +23,6 @@ import {
   withDisposableOpenClawStateReads,
 } from "../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-
-const doctorSelectionKeys = new Set<string>([
-  ...stateDirectoryEnvironmentKeys,
-  "OPENCLAW_CONFIG_PATH",
-  "OPENCLAW_CONTAINER_HINT",
-  "OPENCLAW_GATEWAY_PORT",
-]);
-
-export function captureDoctorLintEnv(
-  env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform = process.platform,
-): NodeJS.ProcessEnv {
-  const snapshot = { ...env };
-  // A plain copy loses the case-insensitive lookups of process.env on Windows.
-  if (platform === "win32") {
-    for (const key of Object.keys(snapshot)) {
-      const canonical = key.toUpperCase();
-      if (key !== canonical && doctorSelectionKeys.has(canonical)) {
-        snapshot[canonical] ??= snapshot[key];
-        delete snapshot[key];
-      }
-    }
-  }
-  return snapshot;
-}
 
 export type DoctorLintPluginStateRunner = <T>(
   run: (pluginMetadataEnv: NodeJS.ProcessEnv) => Promise<T>,
@@ -145,15 +120,10 @@ async function prepareReadOnlyPluginStateSnapshot(
   if (inspection) {
     inspection.privateRoots.add(privateStateDir);
   }
-  const privateDatabasePath = resolveOpenClawStateSqlitePath({
-    ...sourceEnv,
-    OPENCLAW_STATE_DIR: privateStateDir,
-  });
-  const privateEnv = {
-    ...sourceEnv,
-    OPENCLAW_CONFIG_PATH: resolveConfigPath(sourceEnv, resolveStateDir(sourceEnv)),
-    OPENCLAW_STATE_DIR: privateStateDir,
-  };
+  const privateEnv = cloneEnvWithPlatformSemantics(sourceEnv);
+  privateEnv.OPENCLAW_CONFIG_PATH = resolveConfigPath(sourceEnv, resolveStateDir(sourceEnv));
+  privateEnv.OPENCLAW_STATE_DIR = privateStateDir;
+  const privateDatabasePath = resolveOpenClawStateSqlitePath(privateEnv);
   const close = () =>
     withDoctorLintStateEnv(privateEnv, async () => {
       const retirementErrors: unknown[] = [];

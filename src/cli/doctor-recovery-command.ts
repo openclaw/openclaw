@@ -10,6 +10,7 @@ type DoctorSelection = {
   inheritedOverrides: string[];
   profile?: string;
   stateDir: string;
+  configDir: string;
   configPath?: string;
   gatewayPort?: string;
 };
@@ -38,6 +39,7 @@ export function withDoctorRecoveryContext<T>(
       inheritedOverrides,
       profile: process.env.OPENCLAW_PROFILE?.trim(),
       stateDir: resolveStateDir(),
+      configDir: resolveConfigDir(),
       configPath: process.env.OPENCLAW_CONFIG_PATH,
       gatewayPort: process.env.OPENCLAW_GATEWAY_PORT,
     },
@@ -51,8 +53,8 @@ export function formatDoctorRecoveryCommand(
 ): string {
   const profile = env.OPENCLAW_PROFILE?.trim();
   const initial = recovery.getStore();
-  // Adding --profile pins the state directory. Cron otherwise uses the config
-  // directory for its default partition, even when dotenv changed nothing.
+  // A sibling .env can set OPENCLAW_STATE_DIR to the existing default,
+  // hiding its own lookup directory. Compare the paths from before loading it.
   const preserveProfileEnv =
     initial &&
     !initial.explicitProfile &&
@@ -60,7 +62,7 @@ export function formatDoctorRecoveryCommand(
     isValidProfileName(profile) &&
     (!initial.profile ||
       initial.stateDir !== resolveStateDir(env) ||
-      initial.stateDir !== resolveConfigDir(env) ||
+      initial.stateDir !== initial.configDir ||
       initial.configPath !== env.OPENCLAW_CONFIG_PATH ||
       (profile === "dev" && initial.gatewayPort !== env.OPENCLAW_GATEWAY_PORT));
   const inheritedDev = profile === "dev" && !env.OPENCLAW_GATEWAY_PORT?.trim();

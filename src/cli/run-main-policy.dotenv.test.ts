@@ -93,22 +93,26 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     expect(resolveStateDir()).toBe(path.join(root, "home", ".openclaw-work"));
   });
 
-  it.each([false, true])(
-    "preserves the separate config directory's cron partition and port (dotenv present: %s)",
-    (withDotEnv) => {
+  it.each(["absent", "port", "port and default state"])(
+    "keeps the original config directory lookup (dotenv: %s)",
+    (mode) => {
       vi.stubEnv("OPENCLAW_PROFILE", "work");
       const separate = path.join(root, "home", "separate");
       vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(separate, "openclaw.json"));
       const config = { gateway: { port: 19901 } };
-      if (withDotEnv) {
-        writeHomeFile("separate/.env", "OPENCLAW_GATEWAY_PORT=19902\n");
+      const standard = resolveStateDir();
+      const restatesState = mode === "port and default state";
+      if (mode !== "absent") {
+        const state = restatesState ? `OPENCLAW_STATE_DIR=${standard}\n` : "";
+        writeHomeFile("separate/.env", `${state}OPENCLAW_GATEWAY_PORT=19902\n`);
       }
 
       expect(doctorHint()).toBe(
         "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=work)",
       );
-      expect(resolveConfigDir()).toBe(separate);
-      expect(resolveGatewayPort(config)).toBe(withDotEnv ? 19902 : 19901);
+      expect(resolveConfigDir()).toBe(restatesState ? standard : separate);
+      expect(resolveGatewayPort(config)).toBe(mode === "absent" ? 19901 : 19902);
+      vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
 
       vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
       expect(doctorHint("work")).toBe(

@@ -4,9 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
+import { resolveAgentWorkspaceDir } from "../../../agents/agent-scope.js";
 import { createSandboxPersistentExecStore } from "../../../agents/sandbox/persistent-exec-store.js";
 import * as sandbox from "../../../agents/sandbox/persistent-exec.test-helpers.js";
 import { updateRegistry } from "../../../agents/sandbox/registry.js";
+import { cloneEnvWithPlatformSemantics } from "../../../config/config-env-vars.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import {
   loadCronJobsStoreWithConfigJobs,
@@ -30,8 +32,8 @@ import {
 } from "../../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
 import { admitOpenClawMaintenanceLiveAuthorityReads } from "../../../state/openclaw-state-maintenance-context.js";
+import { withMockedPlatform } from "../../../test-utils/vitest-spies.js";
 import { prepareDoctorMigrationBackups } from "../../doctor-heartbeat-migration-backup.js";
-import { captureDoctorLintEnv } from "../../doctor-lint-state-snapshot.js";
 import { createDoctorPrompter } from "../../doctor-prompter.js";
 import { inspectDoctorModelReferences } from "../shared/model-reference-inventory.js";
 import { readCronStoreSelectionForDoctor } from "./default-store-selection.js";
@@ -1042,7 +1044,7 @@ it.each([
   },
 );
 
-it("keeps the work database and recovery hint for a lowercase Windows profile variable", async () => {
+it("keeps the Windows workspace, database and repair hint across lint environment copies", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(tempRoot!, ".openclaw-work"));
   await writeCurrentCronStore([createCurrentCronJob()]);
   const { db } = openOpenClawStateDatabase();
@@ -1050,9 +1052,12 @@ it("keeps the work database and recovery hint for a lowercase Windows profile va
   await closeOpenClawStateDatabaseAsync();
   vi.stubEnv("OPENCLAW_STATE_DIR", tempRoot!);
 
-  const source = { HOME: tempRoot!, openclaw_profile: "work", Path: "unchanged" };
-  const env = captureDoctorLintEnv(source, "win32");
-  expect(env).toEqual({ HOME: tempRoot!, OPENCLAW_PROFILE: "work", Path: "unchanged" });
+  const workspace = path.join(tempRoot!, "selected");
+  const source = { HOME: tempRoot!, openclaw_profile: "work", openclaw_workspace_dir: workspace };
+  const capture = () => cloneEnvWithPlatformSemantics(cloneEnvWithPlatformSemantics(source));
+  const env = withMockedPlatform("win32", capture);
+  const config = { agents: { entries: { main: {} } } };
+  expect(resolveAgentWorkspaceDir(config, "main", env)).toBe(workspace);
   const findings = await collectLegacyCronStoreHealthFindings({ cfg: {}, env });
   expect(findings).toEqual([
     expect.objectContaining({
@@ -1062,8 +1067,8 @@ it("keeps the work database and recovery hint for a lowercase Windows profile va
     }),
   ]);
 
-  const posix = captureDoctorLintEnv(source, "linux");
-  expect(posix).toEqual(source);
+  const posix = withMockedPlatform("linux", capture);
+  expect(resolveAgentWorkspaceDir(config, "main", posix)).not.toBe(workspace);
   expect(await collectLegacyCronStoreHealthFindings({ cfg: {}, env: posix })).toEqual([]);
 });
 
