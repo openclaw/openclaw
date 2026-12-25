@@ -313,7 +313,9 @@ export class DiscordRealtimeSpeakerSession {
         }
         void this.trackOperation(() =>
           this.turns.handleFinalUserTranscript(text, () => {
-            if (!questionInput) return;
+            if (!questionInput) {
+              return;
+            }
             const index = this.replyInputs.indexOf(questionInput);
             if (index >= 0) {
               this.replyInputs.splice(index, 1);
@@ -682,7 +684,9 @@ export class DiscordRealtimeSpeakerSession {
         }
       }
       const stored = this.questionWrites.get(input);
-      if (stored) await stored;
+      if (stored) {
+        await stored;
+      }
       if (
         this.assistantIsClosed ||
         this.lifecycle.status === "stopped" ||

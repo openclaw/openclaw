@@ -201,7 +201,9 @@ export class DiscordRealtimeRecording {
     }
     this.inputs.clear();
     this.bytes -= this.finals.reduce((total, final) => total + final.bytes, 0);
-    for (const final of this.finals) final.stored.resolve();
+    for (const final of this.finals) {
+      final.stored.resolve();
+    }
     this.finals = [];
     if (!this.publishing) {
       this.finishCompletion?.resolve();

@@ -135,11 +135,15 @@ defineDiscordVoiceTests((harness) => {
     async (kind) => {
       const f = await fixture(kind === "ignored" ? "agent-proxy" : "bidi");
       const batch = createDeferred<void>();
-      if (kind === "queued") transcribeAudioFileMock.mockResolvedValue(unavailable);
+      if (kind === "queued") {
+        transcribeAudioFileMock.mockResolvedValue(unavailable);
+      }
       await startTranscripts(f.manager, f.sink);
       await f.audio(OWNER, 1);
       const provider = lastRealtimeBridgeParams();
-      if (kind !== "queued") provider.onTranscript?.("user", "An unrelated remark.", true);
+      if (kind !== "queued") {
+        provider.onTranscript?.("user", "An unrelated remark.", true);
+      }
       transcribeAudioFileMock.mockImplementationOnce(async () => {
         await batch.promise;
         return kind === "queued" ? unavailable : { text: "Second question?" };
@@ -151,14 +155,17 @@ defineDiscordVoiceTests((harness) => {
         f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
         await receiving;
         await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
-        if (kind !== "ignored")
+        if (kind !== "ignored") {
           provider.onTranscript?.(
             "user",
             kind === "queued" ? "First question?" : "OpenClaw, second question?",
             true,
           );
+        }
         provider.onTranscript?.("assistant", "Answer.", true);
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 30);
+        });
         expect(f.sink.mock.calls.map(([u]) => u.text)).not.toContain("Answer.");
       } finally {
         batch.resolve();
