@@ -726,7 +726,7 @@ async function resolveGatewayConnection(
     explicitTlsFingerprint: opts.tlsFingerprint,
     allowStoredOriginAuth: async (scope) => Boolean((await getStoredOriginAuth(scope))?.token),
     overrideAuthErrorHint:
-      "Fix: pass --token or --password once to request pairing, approve it in that gateway's Control UI (Settings -> Devices), then retry with the same credential so OpenClaw can store the device token.",
+      "Fix: to request pairing, run once with --token or --password, approve the request in that gateway's Control UI (Settings -> Devices), then retry with the same credential so OpenClaw can store the device token.",
     buildConnectionDetails: buildGatewayConnectionDetails,
   });
   const edgeAuthHeaders = await resolveTuiEdgeAuthHeaders(config, bootstrap.url, env);

@@ -103,6 +103,7 @@ function expectOptionFailure(message: string, json: boolean) {
     expect(JSON.parse(call[0])).toMatchObject({
       ok: false,
       phase: "options",
+      message: diagnostic,
       error: { type: "cli_error", message: diagnostic },
     });
   } else {
@@ -178,6 +179,7 @@ it("resolves explicitly disabled daemon installation", async () => {
 it.each([
   ["recommendations --json refresh", "parent option(s): --json.", false],
   ["--json --reset recommendations", "parent option(s): --reset.", true],
+  ["--gateway-port invalid --json", "--gateway-port must be an integer between 1 and 65535.", true],
   [
     "--custom-image-input --custom-text-input --json",
     "Use either --custom-image-input or --custom-text-input, not both.",
@@ -249,6 +251,12 @@ describe("setup routing", () => {
     expect(
       await isOfflineSetupExplanation({ primary: "setup", argv: [...argv, "--wizard", ...args] }),
     ).toBe(true);
+  });
+
+  it("reports offline explanation conflicts as JSON option failures before reading config", async () => {
+    await runSetup("--explain-error example --wizard --json");
+    expectOptionFailure("--explain-error cannot be combined with: --wizard.", true);
+    expect(config).not.toHaveBeenCalled();
   });
 
   it.skipIf(process.platform === "win32").each(["default", "configured", "missing"])(
@@ -424,6 +432,7 @@ describe("setup routing", () => {
 
   it.each([
     ["--baseline --mode remote --json", "--baseline cannot be combined with: --mode.", true],
+    ["--gateway-port 65536 --json", "--gateway-port must be an integer between 1 and 65535.", true],
     [["--gateway-port", ""], "--gateway-port must be an integer between 1 and 65535.", false],
   ] as const)("rejects invalid setup options: %s", async (args, message, json) => {
     await runSetup(typeof args === "string" ? args : [...args]);

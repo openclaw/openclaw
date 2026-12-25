@@ -8,6 +8,7 @@ import {
   resolveGatewayDaemonRuntime,
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
+import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
@@ -33,15 +34,11 @@ import {
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
-import {
-  isSystemdUserServiceAvailable,
-  readSystemdUserLingerStatus,
-  resolveSystemdUserServiceAccount,
-} from "../../daemon/systemd.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
+import { retainNodeHostCloudflareAccessEnv } from "../../node-host/gateway-cloudflare-access.js";
 import { defaultRuntime } from "../../runtime.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
@@ -66,7 +63,7 @@ import {
 } from "../daemon-cli/shared.js";
 import { inspectServiceRuntimeIntent } from "../daemon-cli/status.runtime-intent.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
-import { quoteCliArg } from "../quote-cli-arg.js";
+import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
 import { resolveNodeGatewayOptions } from "./gateway-options.js";
 
 type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] & {
@@ -96,26 +93,6 @@ function renderNodeServiceStartHints(): string[] {
     systemdServiceName: resolveNodeSystemdServiceName(process.env.OPENCLAW_PROFILE),
     windowsTaskName: resolveNodeWindowsTaskName(process.env.OPENCLAW_PROFILE),
   });
-}
-
-async function warnIfSystemdUserLingerDisabled(warn: (message: string) => void): Promise<void> {
-  if (process.platform !== "linux") {
-    return;
-  }
-  if (!(await isSystemdUserServiceAvailable())) {
-    return;
-  }
-  const user = resolveSystemdUserServiceAccount(process.env);
-  if (!user) {
-    return;
-  }
-  const status = await readSystemdUserLingerStatus({ env: process.env, user });
-  if (!status || status.linger === "yes") {
-    return;
-  }
-  warn(
-    `Systemd lingering is disabled for ${status.user}. The node service will stop when you log out. Run: sudo loginctl enable-linger ${status.user}`,
-  );
 }
 
 export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
@@ -239,7 +216,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   if (loaded && !opts.force) {
-    await warnIfSystemdUserLingerDisabled(warn);
+    await warnIfSystemdUserLingerDisabled("node", warn);
     emitMessage({
       ok: true,
       result: "already-installed",
@@ -334,6 +311,14 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       delete environment.OPENCLAW_GATEWAY_PASSWORD;
     }
   }
+  if (cloudflareAccess && existingManagedCommand) {
+    retainNodeHostCloudflareAccessEnv({
+      value: cloudflareAccess,
+      gateway: { host, port },
+      environment,
+      installed: existingManagedCommand,
+    });
+  }
   const installationMessage = [
     `OpenClaw ${VERSION}`,
     `Runtime: ${runtime} (${programArguments[0]})`,
@@ -389,7 +374,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               : {}),
           }),
       }),
-    onVerified: () => warnIfSystemdUserLingerDisabled(warn),
+    onVerified: () => warnIfSystemdUserLingerDisabled("node", warn),
   });
 }
 
@@ -471,7 +456,9 @@ export async function runNodeDaemonStatus(opts: NodeDaemonOutputOptions = {}) {
   defaultRuntime.log(`${label("Service:")} ${accent(service.label)} (${serviceStatus})`);
 
   if (command?.programArguments?.length) {
-    defaultRuntime.log(`${label("Command:")} ${infoText(command.programArguments.join(" "))}`);
+    defaultRuntime.log(
+      `${label("Command:")} ${infoText(formatServiceCommand(command.programArguments))}`,
+    );
   }
   if (command?.sourcePath) {
     defaultRuntime.log(`${label("Service file:")} ${infoText(command.sourcePath)}`);

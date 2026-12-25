@@ -2,7 +2,6 @@ import path from "node:path";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   listSessionParticipantsReadOnly,
@@ -34,7 +33,7 @@ import "./test-helpers/fast-openclaw-tools-sessions.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { waitForSessionParticipantRecording } from "../sessions/session-participant-recording.js";
-import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { createSteeredCliMessageInjection } from "./cli-runner/execute-plugin.steered-transcript.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "./embedded-agent-runner/run/attempt-queue-message.js";
@@ -62,14 +61,8 @@ import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js
 import { trySessionsSendActiveRunDelivery } from "./tools/sessions-send-tool.delivery.js";
 import { createSessionsSendTool } from "./tools/sessions-send-tool.js";
 
-const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
-  afterEach(async () => {
-    for (const dir of tempDirs.dirs) {
-      await closeOpenClawAgentDatabasesAsync(dir);
-    }
-    cleanup();
-  }),
-);
+const tempDirs = useAgentDatabaseDirectories();
+
 const requesterKey = "agent:re-portal:main";
 function sendTool(testConfig: OpenClawConfig, callerKey = requesterKey) {
   return createSessionsSendTool({

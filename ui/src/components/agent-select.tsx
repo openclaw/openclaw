@@ -154,8 +154,12 @@ defineSolidBridge<AgentSelectProps>(
           <MenuHeading label={props.menuLabel} />
         </Show>
       ),
-      trigger: (attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>) => (
+      trigger: (
+        attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>,
+        triggerRef: (element: HTMLButtonElement) => void,
+      ) => (
         <button
+          ref={triggerRef}
           {...(props.triggerAttrs?.(attributes()) ?? attributes())}
           class="agent-select__trigger"
           aria-label={

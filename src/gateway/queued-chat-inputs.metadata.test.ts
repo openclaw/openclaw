@@ -226,7 +226,7 @@ it.each([
     const events = await loadSessionTranscriptEvents(retained.target);
     expect(
       events.filter((event) => JSON.stringify(event).includes('"restart-undelivered-send"')),
-    ).toHaveLength(notices);
+    ).toEqual(Array.from({ length: notices }, () => expect.objectContaining({ display: false })));
     expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
       { state: "cancelled", endCause },
     ]);
