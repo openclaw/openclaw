@@ -50,6 +50,7 @@ import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import {
   normalizeManualAuthProvider,
+  resolvePasteTokenAgentFlag,
   validateOpenAICodexApiKeyInput,
 } from "./auth-manual-input.js";
 import { allowProviderModelsInConfig } from "./auth-model-policy.js";
@@ -90,6 +91,7 @@ export async function saveModelProviderApiKey(params: {
   provider: string;
   apiKey: string;
   profileId?: string;
+  agentSelector?: string;
   agentId: string;
   agentDir: string;
   keepSharedKey?: boolean;
@@ -106,7 +108,7 @@ export async function saveModelProviderApiKey(params: {
   const validationError = !key
     ? "API key is required"
     : provider === "openai"
-      ? validateOpenAICodexApiKeyInput(key)
+      ? validateOpenAICodexApiKeyInput(key, resolvePasteTokenAgentFlag(params.agentSelector))
       : undefined;
   if (validationError) {
     throw new Error(validationError);
