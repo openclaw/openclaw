@@ -3,7 +3,9 @@ import { createAgentTeam } from "../agents/agent-team.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
+import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { defaultRuntime as runtime, writeRuntimeJson } from "../runtime.js";
+import { withFirstLocalConfigWrite } from "../state/first-local-config-write.js";
 import { displayPath } from "../utils.js";
 
 export async function agentsTeamCreateCommand(opts: {
@@ -19,7 +21,17 @@ export async function agentsTeamCreateCommand(opts: {
     params: {},
     target: "agent team",
     onForeignOwner: "refuse",
-    runLocal: () => createAgentTeam(opts),
+    runLocal: ({ env }) =>
+      withFirstLocalConfigWrite(
+        (firstLocalConfigWrite) =>
+          firstLocalConfigWrite
+            ? withPluginLifecycleLease({ env }, () =>
+                createAgentTeam({ ...opts, firstLocalConfigWrite }),
+              )
+            : createAgentTeam(opts),
+        undefined,
+        env,
+      ),
   });
   if (result.status === "error") {
     throwExpectedCliError(result.message);

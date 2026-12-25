@@ -1,9 +1,11 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import { replaceConfigFile } from "../config/config.js";
+import { registerConfigWriteListener, replaceConfigFile } from "../config/config.js";
 import { createConfigIO } from "../config/io.factory.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { tryAcquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { createInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
@@ -14,6 +16,7 @@ import {
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { VERSION } from "../version.js";
 import { agentsAddCommand } from "./agents.commands.add.js";
+import { agentsTeamCreateCommand } from "./agents.commands.team.js";
 import { configurePrompts } from "./configure.prompts.js";
 import { runConfigureWizard } from "./configure.wizard.js";
 import { ensureOnboardingAgent } from "./onboard-agent.js";
@@ -35,6 +38,77 @@ it("recognizes the exclusively created database at the agent directory requested
     });
     expect(saved.sourceConfig.meta?.migrations?.webFetchProvider).toBe(true);
     expect(saved.sourceConfig.tools?.web?.fetch?.provider).toBeUndefined();
+  });
+});
+
+it.each(["fresh", "retained", "remote", "saved"] as const)(
+  "preserves fetch routing in the first team member's commit on a %s profile",
+  async (kind) => {
+    await withOpenClawTestState({ label: "standalone-first-team" }, async (state) => {
+      if (kind === "retained") {
+        await state.writeText("agents/main/sessions/sessions.json", "{}");
+      } else if (kind === "remote") {
+        await state.writeConfig({ gateway: { mode: "remote" } });
+      } else if (kind === "saved") {
+        await state.writeConfig({ tools: { web: { fetch: { provider: "firecrawl" } } } });
+      }
+      let first: OpenClawConfig | undefined;
+      const unsubscribe = registerConfigWriteListener(({ sourceConfig }) => {
+        first ??= sourceConfig;
+      });
+      try {
+        await agentsTeamCreateCommand({ workspaceRoot: state.workspaceDir, nonInteractive: true });
+      } finally {
+        unsubscribe();
+      }
+      expect.assert(first);
+      const originalIds = kind === "remote" || kind === "saved" ? ["main"] : [];
+      expect(Object.keys(first.agents?.entries ?? {})).toEqual([...originalIds, "coordinator"]);
+      const saved = (
+        await createConfigIO({ env: state.env, observe: false }).readConfigFileSnapshot({
+          observe: false,
+        })
+      ).sourceConfig;
+      expect(Object.keys(saved.agents?.entries ?? {})).toEqual([
+        ...originalIds,
+        "coordinator",
+        "researcher",
+        "writer",
+        "reviewer",
+      ]);
+      for (const config of [first, saved]) {
+        expect(config.meta?.migrations?.webFetchProvider).toBe(kind === "fresh" ? true : undefined);
+        expect(config.tools?.web?.fetch?.provider).toBe(kind === "saved" ? "firecrawl" : undefined);
+      }
+      if (kind === "remote") {
+        expect(saved.gateway?.mode).toBe("remote");
+      }
+    });
+  },
+);
+
+it("does not carry a failed first team write into a later config commit", async () => {
+  await withOpenClawTestState({ label: "failed-first-team" }, async (state) => {
+    const rename = fsSync.renameSync;
+    const failure = vi.spyOn(fsSync, "renameSync").mockImplementation((from, to) => {
+      if (to === state.configPath) {
+        throw new Error("first team config write failed");
+      }
+      return rename(from, to);
+    });
+    try {
+      await expect(
+        agentsTeamCreateCommand({ workspaceRoot: state.workspaceDir, nonInteractive: true }),
+      ).rejects.toThrow("first team config write failed");
+    } finally {
+      failure.mockRestore();
+    }
+    await expect(fs.stat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await replaceConfigFile({ sourceConfig: { gateway: { mode: "local" } } });
+    const saved = await createConfigIO({ env: state.env, observe: false }).readConfigFileSnapshot({
+      observe: false,
+    });
+    expect(saved.sourceConfig.meta?.migrations?.webFetchProvider).toBeUndefined();
   });
 });
 
