@@ -1,22 +1,9 @@
 import type { RouteLoaderOptions } from "@openclaw/uirouter";
 import { defineSolidPage } from "../../app-route-types.tsx";
 import type { ApplicationContext } from "../../app/context.ts";
-import type { ModelProvidersData, ModelProvidersCatalogData } from "./load.ts";
+import type { ModelProvidersRouteData } from "./load.ts";
 
-export type ModelProvidersRouteData = {
-  gateway: ApplicationContext["gateway"];
-  gatewaySnapshot: ApplicationContext["gateway"]["snapshot"];
-  data: ModelProvidersData;
-  catalog?: { promise: Promise<ModelProvidersCatalogData>; controller: AbortController };
-  client: ApplicationContext["gateway"]["snapshot"]["client"];
-  agentId: string | null;
-  selectionIntentRevision: number;
-  connect?: boolean;
-  connectProfile?: string;
-  firstRun?: boolean;
-  provider?: string;
-  pluginId?: string;
-};
+export type { ModelProvidersRouteData };
 
 export function modelProvidersFirstRun(search: string): boolean {
   return ["1", "explicit"].includes(new URLSearchParams(search).get("firstRun") ?? "");

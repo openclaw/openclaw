@@ -15,9 +15,23 @@ import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { loadModelAuthStatus } from "../../lib/model-auth.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
-import type { ModelProvidersRouteData } from "./route.ts";
 
 registerSettingsEnglish();
+
+export type ModelProvidersRouteData = {
+  gateway: ApplicationContext["gateway"];
+  gatewaySnapshot: ApplicationContext["gateway"]["snapshot"];
+  data: ModelProvidersData;
+  catalog?: { promise: Promise<ModelProvidersCatalogData>; controller: AbortController };
+  client: ApplicationContext["gateway"]["snapshot"]["client"];
+  agentId: string | null;
+  selectionIntentRevision: number;
+  connect?: boolean;
+  connectProfile?: string;
+  firstRun?: boolean;
+  provider?: string;
+  pluginId?: string;
+};
 
 export type ModelProvidersData = {
   authStatus: ModelAuthStatusResult | null;
