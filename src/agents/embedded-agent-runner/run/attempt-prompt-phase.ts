@@ -475,7 +475,7 @@ export async function runEmbeddedAttemptPromptPhase(
           tools: activeSession.agent.state.tools,
         });
     let compactionRequestBudget: CompactionRequestBudget | undefined;
-    let forkHistoryBounded = false;
+    let copiedHistoryBounded = false;
     if (!state.skipPromptSubmission) {
       const userTurnRecorder = attempt.userTurnTranscriptRecorder;
       const pendingUserIdempotencyKey =
@@ -516,7 +516,10 @@ export async function runEmbeddedAttemptPromptPhase(
             )
           : undefined,
       );
-      if (shouldBoundForkHistory) {
+      if (
+        shouldBoundForkHistory ||
+        (attempt.trigger === "memory" && attempt.sessionPersistence === "detached")
+      ) {
         const history = boundForkWorkingContext(
           activeSession.messages,
           compactionRequestBudget,
@@ -527,7 +530,7 @@ export async function runEmbeddedAttemptPromptPhase(
           promptContext.projectHistoryForCurrentPrompt(activeSession.messages),
         );
         if (history !== activeSession.messages) {
-          forkHistoryBounded = true;
+          copiedHistoryBounded = true;
           activeSession.agent.state.messages = history;
           sessionRuntimeState.prePromptMessageCount = history.length;
           promptContext.hookMessagesForCurrentPrompt = promptContext.projectHistoryForCurrentPrompt(
@@ -538,7 +541,9 @@ export async function runEmbeddedAttemptPromptPhase(
     }
 
     state = await prepareEmbeddedAttemptPromptPreflight({
-      contextEnginePromptAuthority: forkHistoryBounded ? "assembled" : contextEnginePromptAuthority,
+      contextEnginePromptAuthority: copiedHistoryBounded
+        ? "assembled"
+        : contextEnginePromptAuthority,
       includeBoundaryTimestamp,
       ...(boundaryTimezone ? { timezone: boundaryTimezone } : {}),
       ...(unwindowedContextEngineMessagesForPrecheck
