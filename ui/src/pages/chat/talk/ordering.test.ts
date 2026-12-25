@@ -278,8 +278,12 @@ describe("browser Talk provider item ordering", () => {
     expect(call.writes()).toHaveLength(0);
   });
 
-  async function startHoursReadback() {
-    const call = await start(undefined, "gpt-live-test");
+  async function startHoursReadback(publicApi = false) {
+    const call = await start(undefined, publicApi ? "gpt-live-1" : "gpt-live-test");
+    if (publicApi) {
+      emit(call.peer, { type: "session.input_transcript.delta", delta: "Hours?" });
+      emit(call.peer, { type: "session.output_transcript.delta", delta: "Checking." });
+    }
     const itemId = "item_hours";
     const binding = { runId: "consult-run", messageId: "consult-reply" };
     call.dispatch({
@@ -295,14 +299,51 @@ describe("browser Talk provider item ordering", () => {
         },
       },
     });
-    emit(call.peer, { type: "delegation.context.appended", delegation_item_id: itemId });
-    return { call, itemId };
+    if (!publicApi) {
+      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: itemId });
+    }
+    return { call, itemId, binding };
   }
+
+  it("pairs public Live speech with the verified answer until the next user delta", async () => {
+    const { call, binding } = await startHoursReadback(true);
+    const speak = (fragment: string) =>
+      emit(call.peer, { type: "session.output_transcript.delta", delta: fragment });
+    speak("Open");
+    expect(call.entryStates()[2]?.findConsultReply?.([], binding.runId)).toBeDefined();
+    speak(" on Sundays");
+    expect(call.entryStates()).toMatchObject([
+      { text: "Hours?", isStreaming: false },
+      { text: "Checking.", isStreaming: false },
+      { text: "Open on Sundays", isStreaming: true },
+    ]);
+    expect(call.entryStates()[1]?.findConsultReply).toBeUndefined();
+    emit(call.peer, { type: "session.input_transcript.delta", delta: "And Monday?" });
+    speak("Closed.");
+    expect(call.texts()).toEqual([
+      "Hours?",
+      "Checking.",
+      "Open on Sundays",
+      "And Monday?",
+      "Closed.",
+    ]);
+    expect(call.entryStates()[2]?.isStreaming).toBe(false);
+    expect(call.entryStates().at(-1)?.findConsultReply).toBeUndefined();
+    expect(call.writes()).toEqual([]);
+  });
+
+  it("drops a pending public readback if the listener speaks first", async () => {
+    const { call } = await startHoursReadback(true);
+    emit(call.peer, { type: "session.input_transcript.delta", delta: "Never mind." });
+    emit(call.peer, { type: "session.output_transcript.delta", delta: "Okay." });
+    expect(call.entryStates().at(-1)?.text).toBe("Okay.");
+    expect(call.entryStates().at(-1)?.findConsultReply).toBeUndefined();
+  });
 
   it.each([undefined, "", "  "])(
     "closes a linked caption when its own turn ends without words (%j)",
     async (transcript) => {
-      const { call } = await startHoursReadback();
+      const { call, itemId } = await startHoursReadback();
       const turn = { id: "hours", role: "assistant" };
       emit(call.peer, { type: "turn.created", turn });
       emit(call.peer, { type: "output_transcript.added", item: { text: "Open on Sundays" } });
@@ -319,8 +360,11 @@ describe("browser Talk provider item ordering", () => {
         type: "turn.done",
         turn: { id: "next", role: "assistant", transcript: "New reply." },
       });
-      await waitForFast(() => expect(call.saved()).toEqual(["New reply."]));
-      expect(call.writes()[0]?.params.delegationItemId).toBeUndefined();
+      await waitForFast(() => expect(call.saved()).toEqual(["Open on Sundays", "New reply."]));
+      expect(call.writes().map(({ params }) => params.delegationItemId)).toEqual([
+        itemId,
+        undefined,
+      ]);
     },
   );
 
