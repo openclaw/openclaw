@@ -111,8 +111,11 @@ it("asks busy readers once per traversal and keeps a finished scan when a writer
     };
     const { sessionStoreLane } = await import("./session-transcript-worker-resources.js");
     using read = vi.spyOn(sessionStoreLane.pool, "runDatabaseRead");
+    // Other readers share this pool, so count only the index scans.
+    const scanReads = () =>
+      read.mock.calls.filter(([, request]) => request?.diagnosticOperation === "projection-scan");
     expect(await scansSeen([at("a-000"), lostTurn, done])).toEqual([undefined, true, true]);
-    expect(read).toHaveBeenCalledTimes(1);
+    expect(scanReads()).toHaveLength(1);
     read.mockClear();
     read.mockRejectedValue(
       new WorkerTaskError("worker task capacity reached", "overloaded", {
@@ -125,7 +128,7 @@ it("asks busy readers once per traversal and keeps a finished scan when a writer
       undefined,
       undefined,
     ]);
-    expect(read).toHaveBeenCalledTimes(1);
+    expect(scanReads()).toHaveLength(1);
   } finally {
     await waitForSessionTranscriptIndexReconcile(options);
     await fixtures.closeReconcileDatabases();
