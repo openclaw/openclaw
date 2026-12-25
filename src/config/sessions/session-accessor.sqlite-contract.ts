@@ -46,7 +46,7 @@ export type VisibleMessageDeltaReadOptions = SessionTranscriptVisibleMessageDelt
 export type TranscriptEventReadOptions = {
   beforeEventSeq?: number;
   afterEventSeq?: number;
-  projection?: "reset-boundary";
+  projection?: "reset-boundary" | "reset-navigation" | "reset-tail";
   maxEventBytes?: number;
 };
 
@@ -78,6 +78,7 @@ export type SessionTranscriptBoundedActiveContext = {
   omittedAfterBoundary?: true;
   /** The read omitted nothing except `skippedPromptCheckpoints`. */
   completeActivePath?: true;
+  requiresFullFork?: true;
   skippedPromptCheckpoints?: readonly SkippedPromptCheckpoint[];
 };
 
