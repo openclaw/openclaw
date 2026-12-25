@@ -73,6 +73,8 @@ it.each([
     retarget: true,
     creatorLineageParentDepth: 2,
   },
+  { target: "session:daily", mode: "read-only", expected: "read-only" },
+  { target: "session:daily", mode: "workspace", expected: undefined },
   { target: "current", mode: "read-only", expected: "read-only" },
   { target: "isolated", mode: "workspace", expected: undefined },
   { target: "isolated", mode: undefined, expected: undefined },
@@ -128,6 +130,19 @@ it.each([
         ...(creatorLineageParentDepth !== undefined ? { spawnedBy: lineageParentKey } : {}),
       },
     );
+    const namedKey = "agent:main:daily";
+    if (target === "session:daily") {
+      replaceSessionEntrySync(
+        { sessionKey: namedKey },
+        {
+          sessionId: "daily",
+          updatedAt: Date.now(),
+          lifecycleRevision: "daily",
+          createdActor: owner(),
+          permissionMode: "workspace",
+        },
+      );
+    }
     const fixture = createCronFixture(undefined, config);
     const definition = {
       name: `read-only owner ${target}`,
@@ -158,8 +173,16 @@ it.each([
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     let seen: RunEmbeddedAgentParams | undefined;
     runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
+      if (target === "session:daily") {
+        await expectDefined(params.preparedRunAdmission, "run admission").admit(
+          "gateway",
+          params.runId,
+        );
+      }
       seen = params;
+      params.onExecutionPhase?.({ phase: "model_call_started" });
       await params.onExecutionStarted?.();
+      await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
       return { payloads: [{ text: "done" }], meta: { agentMeta: {} } };
     });
     const execution = createAuthorityCronService(config, runCronIsolatedAgentTurn);
@@ -174,8 +197,16 @@ it.each([
     } finally {
       execution.stop();
     }
-    expect(seen?.sessionKey).toContain(`agent:${agentId}:cron:`);
-    expect(readRunExecutionGrant(seen ?? {})?.permissionMode).toBe(expected);
+    const grant = readRunExecutionGrant(seen ?? {});
+    if (target === "session:daily") {
+      expect(grant?.permissionCeiling).toBe(expected);
+      expect(seen?.sessionKey).toBe(namedKey);
+      const saved = await readSessionEntryReadOnlyInWorker({ agentId, sessionKey: namedKey });
+      expect(saved?.permissionMode).toBe("workspace");
+    } else {
+      expect(seen?.sessionKey).toContain(`agent:${agentId}:cron:`);
+      expect(grant?.permissionMode).toBe(expected);
+    }
     const expectedRunDepth =
       creatorDepth ??
       (creatorLineageParentDepth !== undefined ? creatorLineageParentDepth + 1 : undefined);

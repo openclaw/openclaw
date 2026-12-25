@@ -6,6 +6,8 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-loaded.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
@@ -29,6 +31,7 @@ import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import { CronOperatorSourceError } from "./operator-source-error.js";
 import { resolveCronAgentErrorClassification } from "./run-error-reason.js";
 import { appendCronJobScratchPrompt, buildCronCommandBody } from "./run-prompt.js";
+import { normalizeCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
 import { isCronScratchEffectivelyEmpty } from "./scratch-contract.js";
 import { readCronScratchSnapshot } from "./scratch-read.js";
 import type { CronServiceDeps } from "./service/state.js";
@@ -129,7 +132,29 @@ export async function runCronSessionTurn(
     const delivery =
       job.payload.kind === "agentTurn" ? await resolveCronDeliveryContext(params) : undefined;
     assertCurrent();
+    // Constrain only this event, not subsequent turns in the destination conversation.
+    const policy = normalizeCronScheduledToolPolicy(job.scheduledToolPolicy);
+    let ownerReadOnly = false;
+    if (policy?.mode === "account") {
+      const sessionKey = resolveCronAgentSessionKey({
+        sessionKey: policy.ownerSessionKey,
+        agentId: params.agentId,
+        cfg: params.cfg,
+        mainKey: params.cfg.session?.mainKey,
+      });
+      const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? params.agentId;
+      const owner = await readSessionEntryInWorker({
+        agentId,
+        sessionKey,
+        storePath: resolveSessionStorePathCore(params.cfg.session?.store, { agentId }),
+        projection: "list",
+        readConsistency: "latest",
+      });
+      assertCurrent();
+      ownerReadOnly = owner?.permissionMode === "read-only";
+    }
     const expectedTarget = await captureSessionEventTarget(params.agentId, params.sessionKey, {
+      permissionCeiling: ownerReadOnly ? "read-only" : undefined,
       assertCurrent,
     });
     assertCurrent();
