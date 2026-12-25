@@ -52,6 +52,7 @@ import {
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
+import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import {
   AGENT_HARNESS_SESSION_ID_LOCKED_MESSAGE,
@@ -480,6 +481,21 @@ export async function captureCronCreatorSession(
     if (operatorAuthority) {
       caller.onOperatorAuthority?.(operatorAuthority);
     }
+    const runtimeCaller = caller.client?.internal?.agentRuntimeIdentity;
+    const toolCaller = caller.client?.internal?.agentToolCaller;
+    const operatorSourceCaller = runtimeCaller
+      ? {
+          agentId: normalizeAgentId(runtimeCaller.agentId),
+          sessionKey: runtimeCaller.sessionKey?.trim(),
+          accountId: normalizeAccountId(runtimeCaller.turnSourceAccountId),
+        }
+      : toolCaller
+        ? {
+            agentId: normalizeAgentId(toolCaller.agentId),
+            sessionKey: toolCaller.sessionKey.trim(),
+            accountId: normalizeAccountId(toolCaller.requesterOrigin?.accountId),
+          }
+        : undefined;
     const processSource = caller.captureNativeStreamSource
       ? captureQueuedOperatorRecoverySource(operatorAuthority)
       : undefined;
@@ -493,7 +509,11 @@ export async function captureCronCreatorSession(
     }
     return {
       ...(operatorSource
-        ? { operatorSource, directGatewayCapture: directGatewayRequester && !inheritedAuthority }
+        ? {
+            operatorSource,
+            operatorSourceCaller,
+            directGatewayCapture: directGatewayRequester && !inheritedAuthority,
+          }
         : {}),
       ...(processSource
         ? {

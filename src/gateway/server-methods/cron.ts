@@ -878,7 +878,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       ) {
         const ownerEditPrincipal =
           !sealed &&
-          executionChanged &&
+          (executionChanged || patch.enabled === true) &&
           callerScope?.manageAll &&
           !creatorScope &&
           cronOperatorSnapshotMatchesOwner(
@@ -1006,6 +1006,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       ...(operatorSourceCaptured
         ? {
             operatorSourceCaptured: true,
+            operatorSourceCaller: operatorCapture?.operatorSourceCaller,
             directGatewayCapture: operatorCapture?.directGatewayCapture,
           }
         : {}),

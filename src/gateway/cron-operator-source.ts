@@ -233,6 +233,7 @@ export async function restoreCronScriptOperatorSource(
 
 type CronSourceCapture = {
   operatorSource?: RestartRecoveryOperatorSource;
+  operatorSourceCaller?: CronStoredJob["owner"];
   directGatewayCapture?: boolean;
   usesStandingAuthority?: true;
   assertOperatorSourceCurrent?: () => void;
@@ -253,6 +254,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     currentExecutionRevision: resolveCronOperatorExecutionRevision(params.job),
     executionChanged: params.executionChanged,
     fresh: params.capture.operatorSource,
+    operatorSourceCaller: params.capture.operatorSourceCaller,
     resolveProfileId: readResidentUserProfileId,
     ownerDeviceAction: params.ownerDeviceAction,
     renewSignIn: params.renewSignIn,

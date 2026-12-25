@@ -644,6 +644,7 @@ export type CronUpdateInput = CronJobPatch;
 export type CronUpdateOptions = Pick<
   CronAddOptions,
   | "operatorSource"
+  | "operatorSourceCaller"
   | "directGatewayCapture"
   | "operatorSourceExecutionRevision"
   | "sourceConversation"

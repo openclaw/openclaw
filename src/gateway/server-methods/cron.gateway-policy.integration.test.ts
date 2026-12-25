@@ -1571,6 +1571,164 @@ it("keeps an administrator’s chat sign-in off a member-owned job without a sav
   });
 });
 
+it("requires the original conversation for an OpenClaw ID owner's first sign-in, including redeclarations", async () => {
+  await withSharedOwner(async ({ cron, invoke, stateDir, context, readJobs }) => {
+    const profileId = expectDefined(
+      profileWriter("chat-owner").authenticatedUserProfile,
+      "owner",
+    ).profileId;
+    const member = {
+      kind: "member",
+      peerKey: `iroh:${"ab".repeat(32)}`,
+      role: "admin",
+      accountId: "chat-owner",
+      authority: principal.authority,
+    } satisfies OpenClawIdTunnelPrincipal;
+    await linkCanonicalOpenClawIdUserProfile({
+      profileId,
+      accountId: member.accountId,
+      email: "chat-owner@example.test",
+    });
+    const config = rolePolicyConfig();
+    expectDefined(config.gateway, "Gateway").openclawId = { enabled: true };
+    expectDefined(config.gateway?.roles?.definitions, "roles").admin = {
+      scopes: ["operator.admin"],
+      agents: "*",
+      sessions: { others: "write" },
+    };
+    setRuntimeConfigSnapshot(config);
+    await setCanonicalUserProfileRole(profileId, "admin");
+    setOpenClawIdTunnelPrincipalLookup((key) =>
+      key === member.peerKey ? member : key === principal.peerKey ? principal : undefined,
+    );
+    const recovery = (sessionKey: string) =>
+      recoveryFixture(stateDir, profileId, {
+        config,
+        context,
+        sessionKey,
+        sessionId: sessionKey.split(":").at(-1),
+        openclawIdPrincipal: member,
+      });
+    const original = await recovery("agent:main:original-owner-chat");
+    const other = await recovery("agent:main:other-owner-chat");
+    const owner = { agentId: "main", sessionKey: original.target.sessionKey, accountId: "default" };
+    const createdActor = profileActor(profileId);
+    const linked = await cron.add(
+      { ...jobInput, owner },
+      {
+        createdActor,
+        sourceConversation: {
+          sessionKey: original.target.sessionKey,
+          sessionId: original.entry.sessionId,
+          lifecycleRevision: original.entry.lifecycleRevision,
+        },
+        scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+          ownerSessionKey: original.target.sessionKey,
+          ownerAccountId: "default",
+        }),
+      },
+    );
+    const declaration: CronJobCreate = {
+      ...jobInput,
+      declarationKey: "first-sign-in-reminder",
+      sessionTarget: "main",
+      payload: { kind: "systemEvent", text: "Check the garden" },
+    };
+    const declared = await cron.add({ ...declaration, owner }, { createdActor });
+    const independent = await cron.add(jobInput, { createdActor });
+    let sequence = 0;
+    const request = async (
+      from: typeof original,
+      method: "cron.update" | "cron.add",
+      params: Record<string, unknown>,
+      management = method === "cron.update",
+    ) => {
+      const { operationalRunInstance } = createTestAdmittedRunContext(`owner-first-${++sequence}`);
+      const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
+      const scope = createCronCreatorAuthorityRunScope(
+        operationalRunInstance.runId,
+        { kind: "local" },
+        management ? { source: "operator" } : undefined,
+        undefined,
+        undefined,
+        true,
+        { personalProfileId: profileId },
+      );
+      const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
+      client.internal = { ...client.internal, operatorRunAuthority: from.sourceAuthority };
+      try {
+        return await runWithCronCreatorAuthorityCapability(scope, async () => {
+          const identity: AgentRuntimeIdentity = {
+            kind: "agentRuntime",
+            agentId: "main",
+            sessionKey: from.target.sessionKey,
+            operationalRunInstance,
+            delegatedAuthority: { kind: "local", ...authority },
+            cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(
+              scope,
+              undefined,
+              undefined,
+              undefined,
+              "requester",
+            ),
+            ...(management
+              ? {
+                  cronManagementGrant: mintCronCreatorAuthorityGrant(scope, undefined, undefined, {
+                    method,
+                    authority,
+                  }),
+                }
+              : {}),
+          };
+          return await withGatewayToolCallerIdentity(
+            { ...identity, approvalAuthority: authority },
+            () => invoke(method, params, identity, undefined, client),
+          );
+        });
+      } finally {
+        revokeCronCreatorAuthorityRunScope(scope);
+        releaseAgentRunDelegatedAuthority(authority);
+      }
+    };
+    const update = (from: typeof original, id: string, patch: CronJobPatch, management = true) =>
+      request(from, "cron.update", { id, patch }, management);
+    const prompt = {
+      payload: { kind: "agentTurn", message: "Review the revised garden plan" },
+    } as const;
+    const reminder = { ...declaration, payload: { kind: "systemEvent", text: "Check the pond" } };
+    const label = await update(other, linked.id, { displayName: "Garden plan" }, false);
+    expect(label[0], label[2]?.message).toBe(true);
+    const before = await readJobs();
+    expect(before.jobs.find((job) => job.id === linked.id)?.operatorSource).toBeUndefined();
+    expectDenied(await update(other, linked.id, prompt), "original requester");
+    expectDenied(await update(other, linked.id, { enabled: true }), "original requester");
+    expectDenied(await request(other, "cron.add", reminder), "original requester");
+    expect(await readJobs()).toEqual(before);
+    const saved = await update(original, linked.id, prompt);
+    expect(saved[0], saved[2]?.message).toBe(true);
+    const redeclared = await request(original, "cron.add", reminder);
+    expect(redeclared[0], redeclared[2]?.message).toBe(true);
+    const token = await recoveryFixture(stateDir, profileId, {
+      config,
+      context,
+      sessionKey: other.target.sessionKey,
+      sessionId: other.entry.sessionId,
+    });
+    const enabled = await update(token, independent.id, { enabled: true });
+    expect(enabled[0], enabled[2]?.message).toBe(true);
+    const stored = (await readJobs()).jobs;
+    expect(stored).toHaveLength(3);
+    for (const id of [linked.id, declared.id, independent.id]) {
+      expect(stored.find((job) => job.id === id)?.operatorSource?.source.snapshot.profileId).toBe(
+        profileId,
+      );
+    }
+    expect(stored.find((job) => job.id === linked.id)?.sourceConversation?.sessionKey).toBe(
+      original.target.sessionKey,
+    );
+  });
+});
+
 it("requires the verified Shared owner to supply the first sign-in for a Shared job", async () => {
   await withSharedOwner(async ({ cron, rpc, admin, tokenAdmin, readJobs }) => {
     const job = await cron.add(jobInput, { createdActor: profileActor("gateway-owner") });

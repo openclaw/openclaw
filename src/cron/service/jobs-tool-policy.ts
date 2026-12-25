@@ -333,6 +333,7 @@ export function reconcileCronOperatorSource(params: {
   job: CronStoredJob;
   previousJob?: CronStoredJob;
   captured?: NonNullable<CronStoredJob["operatorSource"]>["source"];
+  operatorSourceCaller?: CronStoredJob["owner"];
   capturedExecutionRevision?: string;
   capturedFresh?: boolean;
   requestedExecutionRevision?: string;
@@ -390,6 +391,7 @@ export function reconcileCronOperatorSource(params: {
       currentExecutionRevision: resolveCronOperatorExecutionRevision(previousJob),
       executionChanged,
       fresh: captured,
+      operatorSourceCaller: params.operatorSourceCaller,
       resolveProfileId: params.resolveProfileId,
       ownerDeviceAction: params.ownerDeviceAction,
       renewSignIn: params.capturedFresh && params.renewSignIn,

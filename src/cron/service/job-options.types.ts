@@ -14,6 +14,7 @@ export type CronAddOptions = {
   pluginCommand?: CronStoredJob["pluginCommand"];
   pluginCommandSourceDigest?: string;
   operatorSource?: NonNullable<CronStoredJob["operatorSource"]>["source"];
+  operatorSourceCaller?: CronStoredJob["owner"];
   directGatewayCapture?: boolean;
   operatorSourceExecutionRevision?: string;
   inferenceBinding?: null;

@@ -8,11 +8,14 @@ import {
   type OperatorRunRecoverySnapshot,
   type RestartRecoveryOperatorSource,
 } from "../gateway/operator-run-recovery-source.codec.js";
+import { normalizeAccountId } from "../routing/account-id.js";
+import { parseSessionDeliveryRoute } from "../sessions/session-key-utils.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
 } from "../shared/operator-scope-compat.js";
+import { resolveScheduledPrincipal } from "./execution-context.js";
 import { resolveCronAuthenticatedChannelRequester } from "./tools-allow-provenance.js";
 import type { CronStoredJob } from "./types.js";
 
@@ -99,6 +102,7 @@ export function retainCronOperatorSource(params: {
   currentExecutionRevision: string;
   executionChanged: boolean;
   fresh?: RestartRecoveryOperatorSource;
+  operatorSourceCaller?: CronStoredJob["owner"];
   resolveProfileId?: (profileId: string) => string | undefined;
   ownerDeviceAction?: "control" | "replace";
   renewSignIn?: boolean;
@@ -113,14 +117,32 @@ export function retainCronOperatorSource(params: {
     !params.job.requiresOperatorSource &&
     !params.executionChanged;
   if (!previous) {
+    const caller = params.operatorSourceCaller;
+    const principal =
+      fresh && caller && params.job.ownerProfileId
+        ? resolveScheduledPrincipal(params.job, { trigger: "cron", agentId: fresh.agentId })
+        : undefined;
+    const differentConversation =
+      caller &&
+      principal &&
+      "parent" in principal &&
+      (caller.agentId !== principal.parent.agentId ||
+        caller.sessionKey !== principal.parent.sessionKey ||
+        (params.job.owner?.sessionKey === principal.parent.sessionKey &&
+          normalizeAccountId(caller.accountId) !==
+            normalizeAccountId(
+              params.job.owner.accountId ??
+                parseSessionDeliveryRoute(principal.parent.sessionKey)?.accountId,
+            )));
     if (
       fresh &&
       params.job.ownerProfileId &&
-      !cronOperatorSnapshotMatchesOwner(
-        fresh.snapshot,
-        params.job.ownerProfileId,
-        params.resolveProfileId,
-      )
+      (differentConversation ||
+        !cronOperatorSnapshotMatchesOwner(
+          fresh.snapshot,
+          params.job.ownerProfileId,
+          params.resolveProfileId,
+        ))
     ) {
       if (!controlOnly) {
         throw new AutomationEditError("requester");

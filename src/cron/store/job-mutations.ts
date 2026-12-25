@@ -681,6 +681,7 @@ export function planCronJobMutation(
             ? undefined
             : previousAuthorityJob,
         captured: options.operatorSource,
+        operatorSourceCaller: options.operatorSourceCaller,
         capturedFresh: mutation.kind === "add" || options.operatorSourceCaptured === true,
         directGatewayCapture: options.directGatewayCapture,
         requestedExecutionRevision,

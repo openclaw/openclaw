@@ -76,6 +76,15 @@ const chatEditPrompt = "Check the soil before watering.";
 const chatEditOriginalPrompt = "Check the water level in the garden.";
 const chatEditFinished = "Finished checking the garden reminder.";
 let chatEditToolResult: string | undefined;
+const firstSignInJobId = "chat-linked-first-sign-in";
+const firstSignInParent = "agent:main:garden-first-sign-in";
+const firstSignInRequest = "Save the revised garden instructions using my current sign-in.";
+const firstSignInPrompt = "Review the water level before opening the greenhouse.";
+const firstSignInFinished = "Finished trying to save the garden instructions.";
+let firstSignInToolResult: string | undefined;
+const independentSignInJobId = "independent-first-sign-in";
+const independentSignInRequest = "Enable my independent garden reminder from this chat.";
+const independentSignInFinished = "Finished trying to enable the independent garden reminder.";
 const suite = createControlUiE2eSuite({
   name: "Human automation ownership through the real Gateway",
   startServerBeforeBrowser: true,
@@ -126,6 +135,27 @@ const suite = createControlUiE2eSuite({
                   text: chatEditFinished,
                   messageId: "legacy-chat-edit-message",
                   responseId: "legacy-chat-edit-response",
+                });
+              }
+              return;
+            }
+            const firstSignIn = JSON.stringify(body.input)?.includes(firstSignInRequest);
+            if (firstSignIn || JSON.stringify(body.input)?.includes(independentSignInRequest)) {
+              const result = body.input?.findLast((item) => item.type === "function_call_output");
+              if (!result) {
+                writeToolCall(response, "automations", {
+                  action: "update",
+                  jobId: firstSignIn ? firstSignInJobId : independentSignInJobId,
+                  job: firstSignIn
+                    ? { payload: { kind: "agentTurn", message: firstSignInPrompt } }
+                    : { enabled: true },
+                });
+              } else {
+                firstSignInToolResult = result.output;
+                writeOpenAiResponsesText(response, {
+                  text: firstSignIn ? firstSignInFinished : independentSignInFinished,
+                  messageId: "first-sign-in-message",
+                  responseId: "first-sign-in-response",
                 });
               }
               return;
@@ -365,6 +395,36 @@ const suite = createControlUiE2eSuite({
             delivery: { mode: "none" },
             state: {},
           });
+          const firstSignInJob: CronStoredJob = {
+            id: firstSignInJobId,
+            name: "Greenhouse reminder",
+            agentId: "main",
+            ownerProfileId: profiles[1],
+            owner: { agentId: "main", sessionKey: firstSignInParent, accountId: "default" },
+            scheduledToolPolicy: {
+              version: 1,
+              mode: "account",
+              ownerSessionKey: firstSignInParent,
+              ownerAccountId: "default",
+            },
+            enabled: false,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            sessionTarget: "isolated",
+            wakeMode: "now",
+            payload: { kind: "agentTurn", message: "Review the greenhouse.", toolsAllow: [] },
+            delivery: { mode: "none" },
+            state: {},
+          };
+          jobs.push(firstSignInJob, {
+            ...firstSignInJob,
+            id: independentSignInJobId,
+            ownerProfileId: profiles[0],
+            name: "Independent garden reminder",
+            owner: undefined,
+            scheduledToolPolicy: { version: 1, mode: "trusted" },
+          });
           const memberRecovery: CronStoredJob = {
             id: memberRecoveryJobId,
             name: "Member garden reminder",
@@ -503,6 +563,61 @@ async function captureAccountProof(page: Page, target: Locator, name: string) {
 }
 
 suite.define(() => {
+  it("saves a linked automation's first sign-in from its original chat and enables an independent job from any chat", async () => {
+    const send = async (
+      page: Page,
+      person: number,
+      key: string,
+      message: string,
+      finished: string,
+    ) => {
+      await page.goto(controlUiSessionUrl(urls[person]!, key));
+      await waitForControlUiGatewayReady(page);
+      const pane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
+      await pane.getByRole("textbox", { name: "Chat composer", exact: true }).fill(message);
+      await pane.getByRole("button", { name: "Send message", exact: true }).click();
+      await pane
+        .locator(".chat-bubble")
+        .getByText(finished, { exact: true })
+        .waitFor({ timeout: 30_000 });
+    };
+    const memberContext = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const member = await memberContext.newPage();
+    await member.goto(new URL("automations", urls[1]).toString());
+    await waitForControlUiGatewayReady(member);
+    const other = "agent:main:garden-other-sign-in";
+    for (const key of [firstSignInParent, other]) {
+      await rpc(member, "sessions.create", { key, agentId: "main" });
+    }
+    const before = await rpc<CronJob>(member, "cron.get", { id: firstSignInJobId });
+    await send(member, 1, other, firstSignInRequest, firstSignInFinished);
+    expect(firstSignInToolResult).toContain("original requester");
+    expect(await rpc<CronJob>(member, "cron.get", { id: firstSignInJobId })).toEqual(before);
+    await send(member, 1, firstSignInParent, firstSignInRequest, firstSignInFinished);
+    expect(
+      await rpc<CronJob>(member, "cron.get", { id: firstSignInJobId }),
+      firstSignInToolResult,
+    ).toMatchObject({
+      enabled: false,
+      payload: { message: firstSignInPrompt },
+    });
+    const adminContext = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const admin = await adminContext.newPage();
+    await admin.goto(new URL("automations", urls[0]).toString());
+    await waitForControlUiGatewayReady(admin);
+    const adminKey = "agent:main:garden-independent-sign-in";
+    await rpc(admin, "sessions.create", { key: adminKey, agentId: "main" });
+    await send(admin, 0, adminKey, independentSignInRequest, independentSignInFinished);
+    expect(
+      await rpc<CronJob>(admin, "cron.get", { id: independentSignInJobId }),
+      firstSignInToolResult,
+    ).toMatchObject({
+      enabled: true,
+    });
+    await suite.closeBrowserContext(memberContext);
+    await suite.closeBrowserContext(adminContext);
+  }, 120_000);
+
   it("edits an assigned automation from another person’s chat with a normal send invitation", async () => {
     const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
     const admin = await context.newPage();
