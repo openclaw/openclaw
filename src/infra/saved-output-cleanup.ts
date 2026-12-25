@@ -4,7 +4,7 @@ import { IDLE_GC_MS } from "../agents/worktrees/retention.js";
 import { LOOSE_EXEC_OUTPUT, OUTPUT_FOLDER } from "../shared/saved-output-expiry.js";
 import { hasErrnoCode } from "./errno.js";
 import type { SavedOutputOperation, SavedOutputResult } from "./saved-output-files.js";
-import { SCRATCH_INSPECT_BATCH_SIZE } from "./scratch-cleanup-tree.js";
+import { isScratchInspectionCheckpoint } from "./scratch-cleanup-tree.js";
 import {
   DELETE_BATCH_DELAY_MS,
   recordScratchError,
@@ -25,7 +25,7 @@ async function* listNames(
       if (pattern.test(name)) {
         names.push(path.join(directory, name));
       }
-      if (++visited % SCRATCH_INSPECT_BATCH_SIZE === 0) {
+      if (isScratchInspectionCheckpoint(++visited)) {
         yield names;
         names = [];
         await pause(0);
