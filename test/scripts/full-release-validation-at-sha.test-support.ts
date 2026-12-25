@@ -118,6 +118,7 @@ export function createDispatchFixture(
       status: string;
       attempt?: number;
       artifactReady?: boolean;
+      artifactListEof?: boolean;
       artifacts?: unknown;
       decisionState?: string;
       decisionAttempt?: number;
@@ -711,6 +712,7 @@ if (publicationParents.some(({id}) => id === Number(publicationParentJobs?.[1]))
 } else if (args[0] === "api" && endpoint.endsWith("/artifacts")) {
   const index = Number(fs.readFileSync(parentRunIndexPath, "utf8")) - 1;
   const state = parentRunStates[index];
+  if (state.artifactListEof) fail('Get "https://api.github.com/' + endpoint + '": EOF');
   console.log(JSON.stringify({ artifacts: state.artifacts ?? (state.artifactReady ? [{
     name: "full-release-decision-123-" + (state.attempt ?? 1), expired: false,
   }] : []) }));

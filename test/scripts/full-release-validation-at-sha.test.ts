@@ -1176,6 +1176,16 @@ describe("full-release-validation-at-sha", () => {
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining("Release Decision artifact unavailable this poll"),
       );
+      expect(
+        tryReadReleaseDecision("123", 1, "a".repeat(40), () => ({
+          error: undefined,
+          signal: null,
+          status: 1,
+          stderr:
+            'Get "https://api.github.com/repos/openclaw/openclaw/actions/runs/123/artifacts?per_page=100": EOF',
+          stdout: "",
+        })),
+      ).toBeUndefined();
       expect(() =>
         tryReadReleaseDecision("123", 1, "a".repeat(40), () => ({
           error: undefined,
@@ -1432,7 +1442,7 @@ describe("full-release-validation-at-sha", () => {
   it("observes a validated blocker promptly while leaving diagnostic drain and refs intact", () => {
     const fixture = createDispatchFixture({
       parentRunStates: [
-        { conclusion: null, status: "in_progress" },
+        { conclusion: null, status: "in_progress", artifactListEof: true },
         {
           conclusion: null,
           status: "in_progress",
@@ -1442,10 +1452,12 @@ describe("full-release-validation-at-sha", () => {
       ],
     });
     const result = runSuccessfully(fixture);
+    expect(result.stderr).toContain("Release Decision metadata unavailable this poll");
     expect(result.stdout).toContain("Full Release Validation remains active:");
     expect(result.stdout).toContain("Continue with: pnpm frv watch --run 123");
     expect(fixture.readWaits()).toEqual([120_000]);
     const calls = fixture.calls();
+    expect(calls.filter((args) => ghApiEndpoint(args).endsWith("/dispatches"))).toHaveLength(1);
     expect(calls.filter((args) => args[0] === "run" && args[1] === "download")).toHaveLength(1);
     expect(calls.some((args) => args.includes("cancel") || args.includes("watch"))).toBe(false);
     expect(fixture.refs()).toHaveLength(1);
@@ -1548,6 +1560,8 @@ describe("full-release-validation-at-sha", () => {
     });
     const result = fixture.run();
     expectDispatchFailure(result, "binding is invalid");
+    expect(result.stderr).toContain("dispatch=observed run=123 attempt=1");
+    expect(result.stderr).toContain("--reconcile-request");
     expect(fixture.readWaits()).toEqual([]);
     expect(fixture.refs()).toHaveLength(1);
   });
