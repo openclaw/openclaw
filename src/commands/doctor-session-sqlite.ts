@@ -93,6 +93,7 @@ import { settleDuplicateSessionSqliteArchives } from "./doctor-session-sqlite-re
 import {
   assertDoctorSessionSqliteTargetsNotAliased,
   createMigrationTargetInput,
+  deferFormerStoreImports,
   filterLegacySessionStoreTargets,
   prepareDoctorSessionSqliteTargets,
   resolveDoctorSessionSqliteConfig,
@@ -195,11 +196,14 @@ export async function runDoctorSessionSqlite(
     ? collectHistoricalArchiveSources({ cfg, env })
     : undefined;
   let historicalArchives = historicalSources?.sources ?? new Map();
-  const targets = filterLegacySessionStoreTargets(
-    candidates,
-    options.mode,
-    historicalArchives,
-    new Set(settlements.map(({ target }) => target.storePath)),
+  const targets = deferFormerStoreImports(
+    filterLegacySessionStoreTargets(
+      candidates,
+      options.mode,
+      historicalArchives,
+      new Set(settlements.map(({ target }) => target.storePath)),
+    ),
+    { cfg, env, mode: options.mode },
   );
   if (options.mode === "restore") {
     return restoreDoctorSessionSqliteTargets({

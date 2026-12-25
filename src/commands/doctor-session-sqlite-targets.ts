@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { note } from "../../packages/terminal-core/src/note.js";
 import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -20,6 +21,7 @@ import {
   type SessionSqliteMigrationTargetInput,
 } from "../infra/session-sqlite-migration-manifest.js";
 import {
+  listFormerAgentDatabaseTargets,
   projectExistingAgentDatabaseTargets,
   resolveTargetSqlitePath,
 } from "../infra/session-sqlite-migration-readers.js";
@@ -84,6 +86,34 @@ export async function prepareDoctorSessionSqliteTargets(
     await repairEntryStates(resolved.targets);
   }
   return { ...resolved, repairEntryStates };
+}
+
+export function deferFormerStoreImports(
+  targets: SessionStoreTarget[],
+  params: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv; mode: DoctorSessionSqliteMode },
+): SessionStoreTarget[] {
+  if (!["import", "dry-run", "validate"].includes(params.mode)) {
+    return targets;
+  }
+  const former = new Set(
+    listFormerAgentDatabaseTargets(params.cfg, params.env).map((target) => target.sqlitePath),
+  );
+  if (former.size === 0) {
+    return targets;
+  }
+  return targets.filter((target) => {
+    if (
+      target.storePath.endsWith(".sqlite") ||
+      !former.has(resolveTargetSqlitePath(target, params.env))
+    ) {
+      return true;
+    }
+    note(
+      `Did not import ${target.storePath}: its database belongs to another agent. The file is unchanged.`,
+      "Doctor warnings",
+    );
+    return false;
+  });
 }
 
 export function assertDoctorSessionSqliteTargetsNotAliased(

@@ -179,6 +179,9 @@ function describeLegacySessionOutcome(outcome: LegacyMainSessionMigrationOutcome
     case "legacy-json-store":
       return `legacy JSON session store ${outcome.paths?.join(", ") ?? "requires import"}`;
     case "store-unreadable":
+      if (outcome.formerStore) {
+        return `a former agent database still holds main sessions and Doctor does not migrate it: ${outcome.paths?.join(", ") ?? "unknown"}. Keep the file; rerunning Doctor will not change this`;
+      }
       return `unreadable session store ${outcome.paths?.join(", ") ?? "unknown"}${outcome.detail ? ` (${outcome.detail})` : ""}`;
     case "migrated-in-place":
     case "migrated-cross-store":
