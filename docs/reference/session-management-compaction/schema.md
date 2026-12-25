@@ -30,6 +30,8 @@ Each `sessionKey` points at a current `sessionId`, which identifies the transcri
 | Idle reset (`session.reset.mode: "idle"` and `idleMinutes`) | Keeps the id. The first message after the idle window records a reset boundary. With both set, the first wins.          |
 | Heartbeats, cron wakeups, exec notifications                | Keep the id and do not count as activity. A visible automation result delivered to the conversation counts as activity. |
 
+ACP sessions are an exception: when a chat message triggers a daily or idle reset, the session gets a new id.
+
 ### Forks
 
 - **Automatic forks** for threads and subagents copy the active branch. If that branch is over 100K tokens, the child starts with isolated context instead. This limit is not configurable.
