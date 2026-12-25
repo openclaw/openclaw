@@ -188,8 +188,9 @@ it.each([
     }
     const result = override ? undefined : await pending;
     expect(requests).toEqual(entry.requests);
-    expect(spawn).toHaveBeenCalledTimes(entry.requests.length);
-    expect(fetch).not.toHaveBeenCalled();
+    const exactLookups = entry.name === "moving override" ? 1 : 0;
+    expect(spawn).toHaveBeenCalledTimes(entry.requests.length - exactLookups);
+    expect(fetch).toHaveBeenCalledTimes(exactLookups);
     if (override) {
       expect(packageUpdate.stagePackageInstallUpdate).not.toHaveBeenCalled();
     } else if (entry.name === "tarball") {

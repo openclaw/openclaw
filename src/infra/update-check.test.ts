@@ -19,8 +19,7 @@ import {
 } from "./update-check.js";
 
 const mockHttp = useMockHttp();
-const publicRegistry = "https://registry.npmjs.org/";
-const registryUrl = (target: string) => `${publicRegistry}openclaw/${target}`;
+const registryUrl = (target: string) => `https://registry.npmjs.org/openclaw/${target}`;
 function registryReply(target: string, reply: Parameters<typeof mockHttp.intercept>[0]["reply"]) {
   mockHttp.intercept({ url: registryUrl(target), reply });
 }
@@ -121,11 +120,7 @@ it.each([
       url: `https://registry.npmjs.org/${encodeURIComponent(packageName)}/${version}`,
       reply: { json: manifest },
     });
-    const registry = await fetchNpmPackageTargetStatus({
-      target: version,
-      packageName,
-      registryUrl: publicRegistry,
-    });
+    const registry = await fetchNpmPackageTargetStatus({ target: version, packageName });
     const npm = await fetchNpmPackageTargetStatus({
       target: version,
       spec: `${packageName}@${version}`,
@@ -145,10 +140,7 @@ it("reads the target's unpacked size from both metadata readers", async () => {
     url: "https://registry.npmjs.org/openclaw/2026.11.9",
     reply: { json: { name: "openclaw", version: "2026.11.9", dist: { unpackedSize: 275525970 } } },
   });
-  const registry = await fetchNpmPackageTargetStatus({
-    target: "2026.11.9",
-    registryUrl: publicRegistry,
-  });
+  const registry = await fetchNpmPackageTargetStatus({ target: "2026.11.9" });
   const npm = await fetchNpmPackageTargetStatus({
     target: "2026.11.9",
     runCommand: async () => commandResult({ version: "2026.11.9", "dist.unpackedSize": 275525970 }),
@@ -328,11 +320,7 @@ it("times out when the public registry response body stalls after headers", asyn
   vi.stubGlobal("fetch", fetchMock);
 
   const resultPromise = Promise.race([
-    fetchNpmPackageTargetStatus({
-      target: "latest",
-      timeoutMs: 50,
-      registryUrl: publicRegistry,
-    }),
+    fetchNpmPackageTargetStatus({ target: "latest", timeoutMs: 50 }),
     new Promise<never>((_resolve, reject) => {
       setTimeout(() => reject(new Error("registry response body exceeded timeoutMs")), 2000);
     }),
@@ -346,7 +334,7 @@ it("cancels public registry HTTP failure bodies", async () => {
   const cancel = vi.spyOn(ReadableStream.prototype, "cancel");
   registryReply("latest", { status: 503, body: "unavailable" });
 
-  expect(await packageTarget({ target: "latest", registryUrl: publicRegistry })).toEqual({
+  expect(await packageTarget({ target: "latest" })).toEqual({
     version: null,
     nodeEngine: null,
     error: "HTTP 503",
@@ -361,11 +349,7 @@ it("returns error on oversized public registry response exceeding 16 MiB", async
     headers: { "content-type": "application/json" },
   });
 
-  const result = await fetchNpmPackageTargetStatus({
-    target: "latest",
-    timeoutMs: 5000,
-    registryUrl: publicRegistry,
-  });
+  const result = await fetchNpmPackageTargetStatus({ target: "latest", timeoutMs: 5000 });
   expectPackageError(result, ["JSON response exceeds", "16777216"]);
 });
 

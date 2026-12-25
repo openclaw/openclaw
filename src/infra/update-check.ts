@@ -18,7 +18,10 @@ import {
   selectNpmChannelVersion,
   type UpdateChannel,
 } from "./update-channels.js";
-import { fetchNpmPackageTargetStatus } from "./update-check-package-target.js";
+import {
+  createNpmMetadataCommandRunner,
+  fetchNpmPackageTargetStatus,
+} from "./update-check-package-target.js";
 import {
   readGitUpdateFetchTarget,
   resolveGitUpdateTrackingRef,
@@ -562,8 +565,13 @@ export async function fetchNpmTagVersion(
   params: Omit<Parameters<typeof fetchNpmPackageTargetStatus>[0], "target"> & { tag: string },
 ): Promise<NpmTagStatus> {
   const { tag, ...options } = params;
+  const runCommand =
+    options.command || options.runCommand || options.registryUrl
+      ? undefined
+      : createNpmMetadataCommandRunner();
   const res = await fetchNpmPackageTargetStatus({
     ...options,
+    ...(runCommand && { runCommand, spec: undefined }),
     target: tag,
   });
   return {
