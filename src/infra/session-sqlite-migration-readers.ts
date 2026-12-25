@@ -641,6 +641,17 @@ export function listExistingAgentDatabaseTargets(
   );
 }
 
+// Former databases are the ones repairs see only when they opt in.
+export function listFormerAgentDatabaseTargets(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+): ExistingAgentDatabaseTarget[] {
+  const current = new Set(listExistingAgentDatabaseTargets(cfg, env).map((t) => t.sqlitePath));
+  return listExistingAgentDatabaseTargets(cfg, env, { includeFormerOwners: true }).filter(
+    (target) => !current.has(target.sqlitePath),
+  );
+}
+
 export function* iterateJsonlLinesSync(filePath: string): Generator<string> {
   const fd = fs.openSync(filePath, "r");
   const decoder = new TextDecoder("utf-8", { fatal: true });

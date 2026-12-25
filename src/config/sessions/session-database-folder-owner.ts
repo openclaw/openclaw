@@ -53,7 +53,7 @@ export function createDatabaseFolderOwnerResolver(cfg: OpenClawConfig, env: Node
     if (!warned.has(sqlitePath)) {
       warned.add(sqlitePath);
       log.warn(
-        `Skipped ${sqlitePath}: it says it belongs to agent "${inspected.agentId}", but ${conflict}. The database was not updated. Keep the file, make the configured agents match its owner, then run openclaw doctor --fix again.`,
+        `Skipped ${sqlitePath}: it says it belongs to agent "${inspected.agentId}", but ${conflict}. The database was not updated. Keep the file. Restore a backup of this profile in which the database and its registration name the same owner, then run openclaw doctor --fix again.`,
       );
     }
     return { agentId: inspected.agentId, confirmed: false };

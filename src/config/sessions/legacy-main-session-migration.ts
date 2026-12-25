@@ -6,6 +6,8 @@ import { withEngineStoreAdmission } from "../../infra/database-engine/admission-
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { groupPluginRecords as groupRecords } from "../../plugins/record-groups.js";
 import { normalizeAgentId, normalizeMainKey } from "../../routing/session-key.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import type { DB as AgentDatabase } from "../../state/openclaw-agent-db.generated.js";
 import {
   createOpenClawAgentDatabasePathMatcher,
   isSameOpenClawAgentDatabasePath,
@@ -99,22 +101,36 @@ type ResolvedPhysicalStores = {
   warnings: string[];
 };
 
-async function findFormerStoresWithLegacyRows(params: {
+function findFormerStoresWithLegacyRows(params: {
   env: NodeJS.ProcessEnv;
   legacyAgentId: string;
   stores: readonly PhysicalStore[];
-}): Promise<string[]> {
-  const found: string[] = [];
-  for (const store of params.stores) {
+}): Array<{ path: string; detail: string }> {
+  // The whole key range of the legacy agent, so the primary key bounds the lookup.
+  const prefix = `agent:${params.legacyAgentId}:`;
+  const end = `agent:${params.legacyAgentId};`;
+  return params.stores.flatMap((store) => {
     try {
-      if (await storesHaveLegacyAgentSessionKey({ ...params, stores: [store] })) {
-        found.push(store.path);
-      }
-    } catch {
-      found.push(store.path);
+      const result = withOpenClawAgentDatabaseReadOnly(
+        ({ db }) =>
+          executeSqliteQuerySync(
+            db,
+            getNodeSqliteKysely<Pick<AgentDatabase, "session_nodes">>(db)
+              .selectFrom("session_nodes")
+              .select("session_key")
+              .where("session_key", ">=", prefix)
+              .where("session_key", "<", end)
+              .limit(1),
+          ).rows.length > 0,
+        { agentId: store.databaseAgentId, path: store.path, env: params.env },
+      );
+      return result.found && result.value
+        ? [{ path: store.path, detail: `it still holds ${params.legacyAgentId} sessions` }]
+        : [];
+    } catch (error) {
+      return [{ path: store.path, detail: `it could not be read: ${String(error)}` }];
     }
-  }
-  return found;
+  });
 }
 
 function resolvePhysicalStores(params: {
@@ -223,7 +239,10 @@ function resolvePhysicalStores(params: {
   return {
     jsonPaths: [...jsonPaths],
     stores: [...stores.values()],
-    formerStores: [...formerStores.values()],
+    // One file can be reached by several candidates; an active one wins.
+    formerStores: [...formerStores.values()].filter(
+      (store) => !stores.has(physicalStoreKey(store.path)),
+    ),
     unreadable,
     warnings: [...new Set(warnings)],
   };
@@ -434,13 +453,11 @@ async function migrateLegacyMainSessionKeysInternal(
         rowsMayExist =
           resolved.unreadable.length > 0 ||
           resolved.jsonPaths.length > 0 ||
-          (
-            await findFormerStoresWithLegacyRows({
-              env,
-              legacyAgentId,
-              stores: resolved.formerStores,
-            })
-          ).length > 0 ||
+          findFormerStoresWithLegacyRows({
+            env,
+            legacyAgentId,
+            stores: resolved.formerStores,
+          }).length > 0 ||
           (await storesHaveLegacyAgentSessionKey({ env, legacyAgentId, stores: resolved.stores }));
       } catch {
         rowsMayExist = true;
@@ -483,18 +500,18 @@ async function migrateLegacyMainSessionKeysInternal(
     ...resolved.unreadable,
   ];
   const warnings = [...base.warnings, ...resolved.warnings];
-  for (const pathname of await findFormerStoresWithLegacyRows({
+  for (const former of findFormerStoresWithLegacyRows({
     env,
     legacyAgentId,
     stores: resolved.formerStores,
   })) {
     outcomes.push({
       kind: "store-unreadable",
-      detail: "a former agent database still holds main sessions; they were not migrated",
-      paths: [pathname],
+      detail: `former agent database was not migrated: ${former.detail}`,
+      paths: [former.path],
     });
     warnings.push(
-      `session: ${pathname} is a former agent database that still holds ${legacyAgentId} sessions; they were not migrated and the file is unchanged`,
+      `session: did not migrate the former agent database ${former.path}: ${former.detail}; the file is unchanged`,
     );
   }
   for (const unreadable of resolved.unreadable) {

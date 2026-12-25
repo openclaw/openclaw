@@ -22,6 +22,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
   listExistingAgentDatabaseTargets,
+  listFormerAgentDatabaseTargets,
   resolveTargetSqliteOptions,
   type ExistingAgentDatabaseTarget,
 } from "../infra/session-sqlite-migration-readers.js";
@@ -92,6 +93,9 @@ export async function migrateHeartbeatOutcomes(
 }
 
 async function importHeartbeatOutcomes(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
+  const formerPaths = new Set(
+    listFormerAgentDatabaseTargets(cfg, env).map((target) => target.sqlitePath),
+  );
   for (const target of listExistingAgentDatabaseTargets(cfg, env, { includeFormerOwners: true })) {
     const read = await readPendingHeartbeatOutcomes(target, env);
     if (!read.found) {
@@ -117,7 +121,23 @@ async function importHeartbeatOutcomes(cfg: OpenClawConfig, env: NodeJS.ProcessE
         env,
         sessionKey: row.session_key,
       };
-      const entry = await readSessionEntryReadOnlyInWorker(scope);
+      let entry: Awaited<ReturnType<typeof readSessionEntryReadOnlyInWorker>>;
+      try {
+        entry = await readSessionEntryReadOnlyInWorker(scope);
+      } catch (error) {
+        // Canonical-key repair leaves former databases alone, so their outcome has to wait.
+        if (
+          !(error instanceof SessionCanonicalKeyMigrationRequiredError) ||
+          !formerPaths.has(target.sqlitePath)
+        ) {
+          throw error;
+        }
+        note(
+          `Kept the pending heartbeat outcome for ${row.session_key} in ${target.sqlitePath}; its session key has not been canonicalized.`,
+          "Doctor warnings",
+        );
+        continue;
+      }
       if (!entry) {
         throw new Error(
           `Pending heartbeat outcome for ${row.session_key} has no current session. Restore its session before completing Doctor cutover.`,

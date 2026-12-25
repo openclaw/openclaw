@@ -21,7 +21,9 @@ it("uses the registered owner for a database in a former agent folder", () => {
   openOpenClawAgentDatabase({ agentId: "scribe", env, path: former });
   closeOpenClawAgentDatabasesForTest(stateDir);
 
-  expect(listExistingAgentDatabaseTargets({ agents: { entries: { scribe: {} } } }, env)).toEqual([
+  const cfg = { agents: { entries: { scribe: {} } } };
+  expect(listExistingAgentDatabaseTargets(cfg, env)).toEqual([]);
+  expect(listExistingAgentDatabaseTargets(cfg, env, { includeFormerOwners: true })).toEqual([
     { agentId: "scribe", sqlitePath: former, storePath: former },
   ]);
 });

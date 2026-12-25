@@ -12,6 +12,7 @@ import {
 } from "../infra/kysely-sync.js";
 import {
   listExistingAgentDatabaseTargets,
+  listFormerAgentDatabaseTargets,
   resolveTargetSqliteOptions,
   type ExistingAgentDatabaseTarget,
 } from "../infra/session-sqlite-migration-readers.js";
@@ -119,7 +120,25 @@ export async function repairReservedIncognitoSessionKeys(params: {
       }
     }
   }
-  const reservedKeys = new Set([...occupiedKeys].filter(isIncognitoSessionKey));
+  // A key that a former database still holds keeps its shared references until both can change.
+  const deferredKeys = new Set<string>();
+  for (const target of listFormerAgentDatabaseTargets(params.cfg, params.env)) {
+    const former = withOpenClawAgentDatabaseReadOnly(
+      (database) => collectOccupiedSessionKeys(database.db),
+      resolveTargetSqliteOptions(target, params.env),
+    );
+    if (former.found) {
+      for (const key of former.value) {
+        occupiedKeys.add(key);
+        if (isIncognitoSessionKey(key)) {
+          deferredKeys.add(key);
+        }
+      }
+    }
+  }
+  const reservedKeys = new Set(
+    [...occupiedKeys].filter((key) => isIncognitoSessionKey(key) && !deferredKeys.has(key)),
+  );
   const pendingKeys = new Set(reservedKeys);
   for (const rename of journalRenames) {
     pendingKeys.add(rename.from);
