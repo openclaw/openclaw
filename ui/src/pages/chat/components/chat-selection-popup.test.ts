@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { showChatAnnotationEditor } from "./chat-annotation-editor.tsx";
+import { resolveChatCommentAnchor } from "./chat-comment-anchor.ts";
 import { handleChatSelectionPointerUp, removeChatSelectionPopup } from "./chat-selection-popup.tsx";
 
 beforeAll(() => {
@@ -111,33 +112,51 @@ describe("chat selection popup", () => {
     expect(popup()).toBeNull();
   });
 
-  it("allows quotes from previews and live captions but reserves pins for saved messages", async () => {
-    const thread = selection("Pending speech", 7);
-    const bubble = thread.querySelector<HTMLElement>(".chat-bubble")!;
-    delete bubble.dataset.messageId;
-    delete bubble.dataset.entryId;
-    const onAddToChat = vi.fn();
-    const actions = { onAddToChat, onAddToHomeAgent: vi.fn() };
-    await pointerUp(thread, actions);
-    expect(window.getSelection()?.toString()).toBe("Pending");
-    const buttons = [...popup()!.querySelectorAll("button")];
-    expect(buttons.map((button) => button.textContent)).toEqual([
-      "Add to Home agent",
-      "Ask in side chat",
-      "New session",
-    ]);
-    buttons[2]!.click();
-    expect(onAskNewSessionSpy).toHaveBeenCalledWith({ text: "Pending", start: 0, end: 7 });
+  it.each(["chat-bubble", "chat-spoken-response"])(
+    "allows quotes from %s but reserves pins for saved messages",
+    async (className) => {
+      const thread = selection("Pending speech", 7);
+      const bubble = thread.querySelector<HTMLElement>(".chat-bubble")!;
+      bubble.className = className;
+      if (className === "chat-spoken-response") {
+        const label = document.createElement("div");
+        label.className = "chat-spoken-response__label";
+        label.textContent = "Spoken response";
+        bubble.prepend(label);
+      }
+      delete bubble.dataset.messageId;
+      delete bubble.dataset.entryId;
+      const onAddToChat = vi.fn();
+      const actions = { onAddToChat, onAddToHomeAgent: vi.fn() };
+      await pointerUp(thread, actions);
+      expect(window.getSelection()?.toString()).toBe("Pending");
+      const buttons = [...popup()!.querySelectorAll("button")];
+      expect(buttons.map((button) => button.textContent)).toEqual([
+        "Add to Home agent",
+        "Ask in side chat",
+        "New session",
+      ]);
+      buttons[2]!.click();
+      expect(onAskNewSessionSpy).toHaveBeenCalledWith({ text: "Pending", start: 0, end: 7 });
 
-    bubble.dataset.entryId = "saved-entry";
-    selectRange(thread.querySelector(".chat-text")!.firstChild as Text, 0, 7);
-    await pointerUp(thread, actions);
-    popup()!.querySelector<HTMLButtonElement>('[aria-label="Add to chat"]')!.click();
-    expect(onAddToChat).toHaveBeenCalledWith(
-      { text: "Pending", start: 0, end: 7, entryId: "saved-entry" },
-      expect.anything(),
-    );
-  });
+      bubble.dataset.entryId = "saved-entry";
+      selectRange(thread.querySelector(".chat-text")!.firstChild as Text, 0, 7);
+      await pointerUp(thread, actions);
+      popup()!.querySelector<HTMLButtonElement>('[aria-label="Add to chat"]')!.click();
+      expect(onAddToChat).toHaveBeenCalledWith(
+        { text: "Pending", start: 0, end: 7, entryId: "saved-entry" },
+        expect.anything(),
+      );
+      const source = onAddToChat.mock.calls[0]![0];
+      expect(resolveChatCommentAnchor([bubble], source)?.range.toString()).toBe("Pending");
+      const label = bubble.querySelector(".chat-spoken-response__label");
+      if (label) {
+        selectRange(label.firstChild as Text, 0, 6);
+        await pointerUp(thread, actions);
+        expect(popup()).toBeNull();
+      }
+    },
+  );
 
   it("keeps only the latest pending selection popup", async () => {
     const thread = selection("replacement selection", 11);

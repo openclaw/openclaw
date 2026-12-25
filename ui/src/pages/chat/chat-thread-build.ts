@@ -8,6 +8,7 @@ import {
 } from "../../../../src/shared/context-handoff-fact.js";
 import { readModelFallbackNotice } from "../../../../src/shared/model-fallback-notice.js";
 import { normalizeToolApprovalNote } from "../../../../src/shared/tool-approval-reviews.js";
+import { TALK_CLIENT_CONSULT_RUN_PREFIX } from "../../../../src/talk/agent-consult-identity.js";
 import { t } from "../../i18n/index.ts";
 import {
   type ChatItem,
@@ -67,6 +68,7 @@ import {
   type ChatItemsFacts,
 } from "./chat-thread-facts.ts";
 import { placeChatInputs, type ChatInputOrderState } from "./chat-thread-inputs.ts";
+import { isTalkTranscriptMessage } from "./chat-thread-item-identity.ts";
 import {
   appendCanvasBlockToAssistantMessage,
   appendActiveRunItem,
@@ -903,6 +905,17 @@ export function buildChatItems(
     let progressIndex = contentEnd;
     while (progressIndex < items.length && steersCurrentRun(items[progressIndex]!)) {
       progressIndex++;
+    }
+    // A spoken interruption and its reply start together above Working. Keep
+    // that boundary when the first caption saves ahead of the second one.
+    if (workingRunId?.startsWith(`${TALK_CLIENT_CONSULT_RUN_PREFIX}-`)) {
+      while (progressIndex < items.length) {
+        const next = items[progressIndex]!;
+        if (next.kind !== "message" || !isTalkTranscriptMessage(next.message)) {
+          break;
+        }
+        progressIndex++;
+      }
     }
     if (
       facts &&

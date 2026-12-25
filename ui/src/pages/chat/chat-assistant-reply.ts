@@ -5,6 +5,7 @@ import {
 } from "../../../../src/shared/chat-message-content.js";
 import type { MessageGroup } from "../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
+import { isTalkTranscriptMessage } from "./chat-thread-item-identity.ts";
 import {
   isKeyedAssistantStreamFallbackMessage,
   transcriptRunId,
@@ -18,6 +19,17 @@ export function isProviderVoiceTranscript(message: unknown): boolean {
   return (
     record?.role === "assistant" &&
     asRecord(record["__openclaw"])?.voiceTranscript === "provider-owned"
+  );
+}
+
+// A voice turn without a delivery stays in its own row when history replaces
+// the live caption. Similar wording does not establish a link to an answer.
+export function isStandaloneTalkSpeech(message: unknown): boolean {
+  const record = asRecord(message);
+  return (
+    record?.role === "assistant" &&
+    isTalkTranscriptMessage(message) &&
+    !isProviderVoiceTranscript(message)
   );
 }
 
@@ -107,6 +119,9 @@ export function assistantMessageKind(
 ) {
   if (isProviderVoiceTranscript(message)) {
     return "voice-transcript";
+  }
+  if (isStandaloneTalkSpeech(message)) {
+    return "talk-speech";
   }
   return (
     resolveAssistantReplyPhase(message) ??

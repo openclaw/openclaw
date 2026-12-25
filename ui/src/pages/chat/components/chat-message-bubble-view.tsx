@@ -75,7 +75,7 @@ import { ReplyLineView } from "./chat-reply-attribution.tsx";
 import { ChatRowDisplayContext } from "./chat-row-display-context.ts";
 import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
 import type { SidebarContent } from "./chat-sidebar-content-types.ts";
-import { ChatSpokenResponse, Caption } from "./chat-spoken-response.tsx";
+import { ChatSpokenResponse, ChatSpokenResponseLabel, Caption } from "./chat-spoken-response.tsx";
 import { TranscriptMessageElementsContext } from "./chat-transcript-message-elements.ts";
 import { WorkspaceConflictTranscriptMessage } from "./chat-workspace-conflict.tsx";
 import { SubmittedAppContext } from "./submitted-app-context.tsx";
@@ -93,6 +93,14 @@ const RecordingApiKeyNotice = lazy(() => import("./chat-read-aloud-status.tsx"),
 const PluginInlineView = lazy(() => import("../../../plugins/control-ui-inline-view.tsx"), {
   export: "PluginInlineView",
 });
+
+function SavedSpeech(props: { text: string | null | undefined }) {
+  return (
+    <span class="chat-text" ref={elementRef(registerChatSearchTextBlock)}>
+      {props.text}
+    </span>
+  );
+}
 
 export function GroupedMessage(props: {
   preparation: ChatMessageRenderPreparation;
@@ -181,6 +189,10 @@ export function GroupedMessage(props: {
                           />
                         </ForwardedDescriptionDisclosure>
                       </Match>
+                      <Match when={state().standaloneSpeech}>
+                        <ChatSpokenResponseLabel />
+                        <SavedSpeech text={state().markdown} />
+                      </Match>
                       <Match when={state().voiceTranscript || state().talkProgress}>
                         <ChatBubbleActivity
                           label={
@@ -238,14 +250,7 @@ export function GroupedMessage(props: {
                   </div>
                   <Show when={savedSpeech() || liveSpeech()}>
                     <ChatSpokenResponse>
-                      <Show
-                        when={liveSpeech()}
-                        fallback={
-                          <span class="chat-text" ref={elementRef(registerChatSearchTextBlock)}>
-                            {savedSpeech()}
-                          </span>
-                        }
-                      >
+                      <Show when={liveSpeech()} fallback={<SavedSpeech text={savedSpeech()} />}>
                         {(entry) => <Caption entry={entry()} />}
                       </Show>
                     </ChatSpokenResponse>

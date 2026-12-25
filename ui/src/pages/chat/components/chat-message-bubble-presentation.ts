@@ -28,6 +28,7 @@ import {
 import {
   assistantMessageIsInterrupted,
   isProviderVoiceTranscript,
+  isStandaloneTalkSpeech,
 } from "../chat-assistant-reply.ts";
 import { isPendingSendMessage } from "../chat-thread-items.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
@@ -327,6 +328,7 @@ export function prepareGroupedMessage(
   const workspaceConflict = workspaceResultConflictFromTranscript(message);
 
   const voiceTranscript = isProviderVoiceTranscript(message);
+  const standaloneSpeech = isStandaloneTalkSpeech(message);
   const isToolShell = normalizedRole === "tool";
   const standaloneToolSource = isStandaloneToolMessageForDisplay(message);
 
@@ -426,7 +428,11 @@ export function prepareGroupedMessage(
         (item) => isSentCommentAttachment(item) || isSentPastedTextAttachment(item),
       ));
   const bubbleClasses = [
-    voiceTranscript ? "chat-voice-transcript" : "chat-bubble",
+    voiceTranscript
+      ? "chat-voice-transcript"
+      : standaloneSpeech
+        ? "chat-spoken-response"
+        : "chat-bubble",
     opts.firstBubbleKey === messageKey ? "chat-bubble--first" : "",
     transparentShell ? "chat-bubble--with-images" : "",
     onlyPreviewChips ? "chat-bubble--preview-chips-only" : "",
@@ -496,6 +502,7 @@ export function prepareGroupedMessage(
     normalizedRole,
     workspaceConflict,
     voiceTranscript,
+    standaloneSpeech,
     talkProgress,
     isStandaloneToolMessage,
     toolCards,

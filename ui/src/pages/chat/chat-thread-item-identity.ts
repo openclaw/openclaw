@@ -5,6 +5,11 @@ import type { ChatItem } from "../../lib/chat/chat-types.ts";
 import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 
+export function isTalkTranscriptMessage(message: unknown): boolean {
+  const provenance = asRecord(asRecord(message)?.provenance);
+  return provenance?.kind === "realtime_voice" && provenance.sourceChannel === "talk";
+}
+
 export function isPendingSendMessage(message: unknown): boolean {
   return asRecord(asRecord(message)?.["__openclaw"])?.kind === "pending-send";
 }

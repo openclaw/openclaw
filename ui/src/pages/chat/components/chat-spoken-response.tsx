@@ -8,13 +8,19 @@ import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.t
 registerEnglishCatalog(registerChatMessageMetadataEnglish);
 registerEnglishCatalog(registerChatComposerEnglish);
 
+export function ChatSpokenResponseLabel() {
+  return (
+    <div class="chat-spoken-response__label">
+      <Icon name="audioLines" />
+      {t("chat.messages.spokenResponse")}
+    </div>
+  );
+}
+
 export function ChatSpokenResponse(props: { children: JSX.Element }) {
   return (
     <div class="chat-spoken-response">
-      <div class="chat-spoken-response__label">
-        <Icon name="audioLines" />
-        {t("chat.messages.spokenResponse")}
-      </div>
+      <ChatSpokenResponseLabel />
       {props.children}
     </div>
   );
