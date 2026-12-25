@@ -14,10 +14,15 @@ import type {
   GatewayContextResolver,
   GatewayRequestContext,
 } from "../gateway/server-methods/types.js";
+import { isAbortError } from "../infra/abort-signal.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
-import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
+import {
+  execRequestAbortSignal,
+  readExecRequestOwners,
+  withExecRequestOwners,
+} from "../infra/exec-request-context.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withSystemEventOwner } from "../infra/system-event-ownership.js";
@@ -412,7 +417,8 @@ const QUEUE_FULL_RETRY_MS = 1_000;
 /**
  * One attempt, right now. For a result that could not be saved, and for a cron run: its chat ends
  * with the run, so there is no later turn to wait for. A saved cron result does wait while the
- * chat's queue is full; the end of the run or a Stop ends that wait.
+ * chat's queue is full; the end of the run or a Stop ends that wait. The command itself never
+ * waits: the receipt is returned after the first attempt.
  */
 async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) {
   // Does nothing when the turn read the result or the result was never saved.
@@ -420,12 +426,19 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
     withhold(owed, cause).catch((error: unknown) =>
       logWarn(`exec: completion ${owed.id} stays owed (${formatErrorMessage(error)}).`),
     );
+  // A Stop is a plain abort. A restart, lost access or the end of the run names its own cause.
+  const endCause = (error: unknown) => {
+    const cause = resolvePendingInputEndCause(undefined, error) ?? "failed";
+    return cause === "failed" && isAbortError(error) ? "user-stop" : cause;
+  };
+  const withdrawn = new AbortController();
+  const stopped = execRequestAbortSignal(readExecRequestOwners(options ?? {}), withdrawn.signal);
   let release: (() => void) | undefined;
-  try {
-    const admission = await admit();
-    release = admission.release;
-    const enqueue = () =>
-      enqueueSessionEvent(owed.text, {
+  let target: SessionEventTarget;
+  /** Returns nothing while the chat's queue is full. */
+  const enqueue = () => {
+    try {
+      return enqueueSessionEvent(owed.text, {
         ...options,
         agentId: owed.to.agentId,
         sessionKey: owed.to.sessionKey,
@@ -435,36 +448,59 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
         execResultStored: stored,
         contextKey: owed.id,
         sourceTurnId: owed.id,
-        expectedTarget: admission.target,
+        expectedTarget: target,
       });
-    let receipt: ReturnType<typeof enqueue> | undefined;
-    while (!receipt) {
-      try {
-        receipt = enqueue();
-      } catch (error) {
-        if (!stored || !(error instanceof SystemEventQueueFullError)) {
-          throw error;
-        }
-        await sleepWithAbort(QUEUE_FULL_RETRY_MS, undefined, { ref: false });
+    } catch (error) {
+      if (!stored || !(error instanceof SystemEventQueueFullError)) {
+        throw error;
       }
+      return undefined;
     }
-    const settled = receipt.settled
-      .then(async (outcome) => {
-        if (outcome.status === "failed") {
-          logWarn(
-            `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
-          );
-        }
-        await endUnread(outcome.status === "cancelled" ? "user-stop" : "failed");
-        return outcome.status === "completed";
-      })
-      .finally(() => release?.());
-    return { withdraw: receipt.cancel, settled };
+  };
+  let receipt: ReturnType<typeof enqueue>;
+  try {
+    ({ target, release } = await admit());
+    receipt = enqueue();
   } catch (error) {
     release?.();
-    await endUnread(resolvePendingInputEndCause(undefined, error) ?? "failed");
+    await endUnread(endCause(error));
     throw error;
   }
+  const deliver = async () => {
+    while (!receipt) {
+      await sleepWithAbort(QUEUE_FULL_RETRY_MS, stopped, { ref: false }).catch(() => {});
+      stopped?.throwIfAborted();
+      receipt = enqueue();
+    }
+    const outcome = await receipt.settled;
+    if (outcome.status === "failed") {
+      logWarn(
+        `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
+      );
+    }
+    await endUnread(outcome.status === "cancelled" ? "user-stop" : "failed");
+    return outcome.status === "completed";
+  };
+  const settled = deliver()
+    .catch(async (error: unknown) => {
+      const cause = endCause(error);
+      if (cause !== "user-stop") {
+        logWarn(
+          `exec: completion was not admitted (${sessionKind(owed.to.sessionKey)} session; ${formatErrorMessage(error)}); inspect the result with process log.`,
+        );
+      }
+      await endUnread(cause);
+      return false;
+    })
+    .finally(() => release?.());
+  const withdraw = () => {
+    if (receipt) {
+      return receipt.cancel();
+    }
+    withdrawn.abort();
+    return true;
+  };
+  return { withdraw, settled };
 }
 
 async function notifyOnExit(

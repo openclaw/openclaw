@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import {
   afterAll,
@@ -15,6 +16,7 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
+import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -523,6 +525,74 @@ test("admits every completion that arrives while its cron run is live", async ({
     releaseAgentRunContext("cron-run-two-live", claim);
   }
 });
+
+test.for(["room", "read", "stop", "ended"] as const)(
+  "finishes a cron command while its result waits behind a full queue: %s",
+  async (scenario, { signal }) => {
+    const sessionKey = `agent:main:cron:nightly:run:full-${scenario}`;
+    const sessionId = sessionKey.replaceAll(":", "-");
+    const runId = `cron-run-full-${scenario}`;
+    const identity = { runId, sessionKey, sessionId, agentId: "main" };
+    await seedOrigin(sessionKey);
+    const claim = claimAgentRunContext(
+      runId,
+      { sessionKey, sessionId, agentId: "main", cronRunsByJobId: cronInvocation() },
+      { trackOwner: true },
+    );
+    const pending = () =>
+      listSessionPendingInputs({ agentId: "main", sessionKey, sessionId }).then(
+        ({ items }) => items,
+      );
+    try {
+      const filler = fillWakeQueue(sessionKey);
+      const started = await withExecRequestTurn({ identity }, () =>
+        backgroundExec(sessionKey, identity)("cron-full", 'process.stdout.write("CRON_FULL_DONE")'),
+      );
+      const { sessionId: processId } = runningSession(started.details);
+      const wakeAttempts = vi.mocked(sessionEvents.enqueueSessionEventForHost).mock.calls;
+      await vi.waitFor(() => expect(wakeAttempts.length).toBeGreaterThan(0), WAKE_WAIT);
+      await vi.waitFor(() => expect(getFinishedSession(processId)?.finalizing).toBe(false));
+      expect(receipts).toHaveLength(0);
+      expect(await pending()).toMatchObject([{ state: "queued" }]);
+
+      if (scenario === "read") {
+        const result = await createProcessTool({
+          scopeKey: sessionKey,
+          sessionKey,
+          agentId: "main",
+        }).execute("collect", { action: "poll", sessionId: processId });
+        expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+        acknowledgeInternalToolResult(result);
+      }
+      if (scenario === "stop") {
+        expect(captureExecRequestCancellation(identity).cancel()).toBe(true);
+      }
+      if (scenario === "ended") {
+        releaseAgentRunContext(runId, claim);
+      }
+      if (scenario !== "room") {
+        const endCause = scenario === "ended" ? "failed" : "user-stop";
+        await vi.waitFor(
+          async () => expect(await pending()).toMatchObject([{ state: "cancelled", endCause }]),
+          WAKE_WAIT,
+        );
+      }
+      const attemptsBeforeRoom = wakeAttempts.length;
+      consumeSelectedSystemEventEntries(sessionKey, filler);
+      if (scenario === "room") {
+        await completion(signal);
+        expect(model.mock.calls[0]?.[0].prompt).toContain("CRON_FULL_DONE");
+      }
+      // Longer than the wait between two attempts.
+      await sleep(1_200);
+      expect(wakeAttempts.length - attemptsBeforeRoom).toBe(scenario === "room" ? 1 : 0);
+      expect(receipts).toHaveLength(scenario === "room" ? 1 : 0);
+      expect(model).toHaveBeenCalledTimes(scenario === "room" ? 1 : 0);
+    } finally {
+      releaseAgentRunContext(runId, claim);
+    }
+  },
+);
 
 test.for([
   { label: "starting run", runId: "origin-run", expected: { runId: "origin-run" } },

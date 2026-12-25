@@ -1,9 +1,9 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { SystemEventQueueFullError } from "../infra/system-events.js";
-import { owe } from "../sessions/owed.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -76,14 +76,12 @@ it("delivers a finished command's result when its owed row cannot be stored", as
   });
 });
 
-it("keeps a saved cron result while the chat's queue is full", async () => {
-  vi.mocked(owe).mockResolvedValueOnce(undefined);
-  enqueue
-    .mockImplementationOnce(() => {
-      throw new SystemEventQueueFullError();
-    })
-    .mockReturnValue(wake);
+it("tries an unsaved cron result once when the chat's queue is full", async () => {
+  enqueue.mockImplementation(() => {
+    throw new SystemEventQueueFullError();
+  });
   await finishCommand("agent:main:cron:nightly:run:busy");
-  expect(enqueue).toHaveBeenCalledTimes(2);
-  expect(enqueue.mock.calls[1]?.[1]).toMatchObject({ execResultStored: true });
+  // Longer than the wait between two attempts of a saved result.
+  await delay(1_200);
+  expect(enqueue).toHaveBeenCalledTimes(1);
 });
