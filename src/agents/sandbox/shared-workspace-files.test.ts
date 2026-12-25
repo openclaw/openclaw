@@ -229,7 +229,7 @@ it.each(["custom", "state", "configured checkout", "aliased default"] as const)(
     if (kind === "aliased default") {
       await fs.symlink(state.root, managed, process.platform === "win32" ? "junction" : "dir");
     }
-    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.mkdir(rootDir, { recursive: true });
     await fs.writeFile(path.join(rootDir, "README.md"), "checkout");
     const original = await fs.stat(path.join(rootDir, "README.md"));
     const config =

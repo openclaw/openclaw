@@ -4,6 +4,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
+import { getFileLockProcessStartTime } from "../../shared/pid-alive.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -16,6 +17,7 @@ export function acquireSandboxGatewayOwner(configRoot: string) {
     databasePath: resolveOpenClawStateSqlitePath(),
     payload: {
       pid: process.pid,
+      startTime: getFileLockProcessStartTime(process.pid) ?? undefined,
       processNamespace: readGatewayLockProcessNamespace(),
       createdAt: new Date().toISOString(),
       configPath: path.join(configRoot, "openclaw.json"),
