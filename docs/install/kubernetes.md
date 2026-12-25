@@ -217,12 +217,16 @@ others without the sticky bit.
 kubectl exec -n openclaw deploy/openclaw -c gateway -- ls -ld /home/node/.openclaw /home/node/.openclaw/.cache
 ```
 
-Repair the permissions in either case:
+Repair the permissions in any of these cases:
 
 - A mode shows group or other write access and does not end in `t` or `T`, for example
   `drwxrwsr-x` or `drwxrwxrwx`.
+- A `sqlite-*` directory in `.cache/openclaw` shows any group or other access, or does not
+  belong to the Gateway user. If `.cache/openclaw` exists, list it in the same pod with
+  `ls -la /home/node/.openclaw/.cache/openclaw`.
 - The pod is already restarting, and its log says that either directory
-  `is writable by group or others and has no sticky bit`.
+  `is writable by group or others and has no sticky bit`, or reports
+  `SQLite snapshot namespace must be a private user-owned directory`.
 
 1. Scale the Deployment to zero and wait for the pod to be deleted.
 2. Make sure the Deployment sets `fsGroupChangePolicy: OnRootMismatch`, as the manifest
@@ -231,11 +235,14 @@ Repair the permissions in either case:
    that `fsGroup` sets, or your storage driver applies `fsGroup` itself, ask your storage
    administrator to confirm that a mount keeps these modes.
 3. In the same namespace, start a temporary `busybox:1.38` pod as root that mounts
-   `openclaw-home-pvc` at `/data`. First check who owns the files directly in `/data`
-   and `/data/.cache`. With the sticky bit set, the Gateway (UID 1000 in the manifest)
-   can replace or delete a file only if it owns the file or its containing directory.
-   If OpenClaw's own files, such as `openclaw.json`, have another owner, change the owner
-   of only those files to the Gateway UID. Then run:
+   `openclaw-home-pvc` at `/data`. First check the entries directly in `/data`,
+   `/data/.cache`, and `/data/.cache/openclaw`. If `.cache`, `.cache/openclaw`, or a
+   `sqlite-*` entry is not a real directory, or if an entry whose owner you need to change
+   is a symbolic link, stop and check with whoever manages the volume. With the sticky bit
+   set, the Gateway (UID 1000 in the manifest) can replace or delete a file only if it
+   owns the file or its containing directory. If OpenClaw's own entries, such as
+   `openclaw.json` or a `sqlite-*` directory, have another owner, change the owner of only
+   those entries to the Gateway UID, without recursion. Then run:
 
    ```sh
    chmod +t /data
