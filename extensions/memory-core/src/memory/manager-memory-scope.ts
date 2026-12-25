@@ -15,9 +15,8 @@ export function createMemoryScopeMatcher(
   },
 ): (indexedPath: string, size?: number) => boolean {
   const extras = normalizeExtraMemoryPathEntries(workspaceDir, settings.extraPaths);
-  const coreRoots = ["MEMORY.md", "USER.md", "memory"].map((name) =>
-    path.resolve(workspaceDir, name),
-  );
+  const rootFiles = ["MEMORY.md", "USER.md"].map((name) => path.resolve(workspaceDir, name));
+  const memoryDir = path.resolve(workspaceDir, "memory");
   const excluded = (absPath: string) =>
     shouldSkipMemorySearchPath({ workspaceDir, absPath, excludePaths: settings.excludePaths });
   const isRoot = (root: string, file: string) => path.relative(root, file) === "";
@@ -42,7 +41,11 @@ export function createMemoryScopeMatcher(
   return (indexedPath, size) => {
     const file = path.resolve(workspaceDir, indexedPath);
     const markdown = file.endsWith(".md");
-    if (markdown && coreRoots.some((root) => reaches(root, file))) {
+    if (
+      markdown &&
+      (rootFiles.some((root) => isRoot(root, file) && reaches(root, file)) ||
+        reaches(memoryDir, file))
+    ) {
       return true;
     }
     const explicitMarkdown =

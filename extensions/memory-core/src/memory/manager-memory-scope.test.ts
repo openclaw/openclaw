@@ -56,7 +56,9 @@ it.each([
     );
     const inScope = createMemoryScopeMatcher(state.workspaceDir, settings);
     expect(files.filter(inScope).toSorted()).toEqual(
-      listed.map((file) => path.relative(state.workspaceDir, file)).toSorted(),
+      listed
+        .map((file) => path.relative(state.workspaceDir, file).replaceAll(path.sep, "/"))
+        .toSorted(),
     );
   } finally {
     await state.cleanup();
@@ -71,4 +73,13 @@ it("leaves out media over the current size limit", () => {
   expect(inScope("notes/photo.png", 512)).toBe(true);
   expect(inScope("notes/photo.png", 768)).toBe(false);
   expect(inScope("notes/large.md", 768)).toBe(true);
+});
+
+it("admits the default root notes only as files", () => {
+  const scope = (extraPaths: string[]) =>
+    createMemoryScopeMatcher("/workspace", { extraPaths, multimodal: textOnly });
+  expect(scope([])("USER.md")).toBe(true);
+  expect(scope([])("USER.md/notes.md")).toBe(false);
+  expect(scope([])("MEMORY.md/notes.md")).toBe(false);
+  expect(scope(["USER.md"])("USER.md/notes.md")).toBe(true);
 });
