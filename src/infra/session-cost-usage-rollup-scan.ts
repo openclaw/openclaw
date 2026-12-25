@@ -33,7 +33,11 @@ import type {
   UsageRollupTiming,
 } from "./session-cost-usage.types.js";
 
-export type UsageCostTail = { costs: SessionUsageRollupContribution[]; reordered?: true };
+export type UsageCostTail = {
+  costs: SessionUsageRollupContribution[];
+  estimated?: boolean;
+  reordered?: true;
+};
 
 type UsageCostRollupScanInput = {
   previous?: UsageCostRollupEntry;
@@ -123,12 +127,10 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
             userTimestamp: timing?.userTimestamps.get(entry),
           };
           appendSessionUsageRollupContribution(rollup, contribution, sink);
-          if (unpriced.has(entry)) {
-            tail?.costs.push(contribution);
-          } else if (
-            usageTotals?.totalCost &&
-            tail?.costs.some((cost) => cost.usageTotals?.totalCost)
-          ) {
+          if (tail && unpriced.has(entry)) {
+            tail.costs.push(contribution);
+            tail.estimated ||= Boolean(usageTotals?.totalCost);
+          } else if (tail?.estimated && usageTotals?.totalCost) {
             tail.reordered = true;
           }
           countedRecords += entry.usage && timestamp ? 1 : 0;
