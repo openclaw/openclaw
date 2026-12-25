@@ -16,6 +16,11 @@ if [ "${OPENCLAW_QA_ALLOW_UPDATE_FIRST_HOP:-0}" != "1" ]; then
 fi
 
 SOURCE_PACKAGE=/tmp/openclaw-update-first-hop-source.tgz
+SOURCE_BUILD=""
+if [ -d /tmp/openclaw-first-hop-recorded ]; then
+  SOURCE_PACKAGE=/tmp/openclaw-first-hop-recorded/source.tgz
+  SOURCE_BUILD=/tmp/openclaw-first-hop-recorded/package/dist/build-info.json
+fi
 CANDIDATE_PACKAGE=/tmp/openclaw-update-first-hop-candidate.tgz
 ORIGINAL_CANDIDATE_PACKAGE=/tmp/openclaw-update-first-hop-original.tgz
 NEGATIVE_PACKAGE=/tmp/openclaw-update-first-hop-negative.tgz
@@ -309,7 +314,11 @@ setup_lane() {
     }
   first_hop_timing "$lane install" "$install_started"
   openclaw --version >"$ARTIFACT_DIR/$lane-source-version.txt"
-  assert_installed_build "$source_package" "$ARTIFACT_DIR/$lane-source-build-info.json"
+  local source_build=""
+  if [ "$source_package" = "$SOURCE_PACKAGE" ]; then
+    source_build="$SOURCE_BUILD"
+  fi
+  assert_installed_build "$source_package" "$ARTIFACT_DIR/$lane-source-build-info.json" "$source_build"
 
 
   install_update_restart_systemctl_shim absent

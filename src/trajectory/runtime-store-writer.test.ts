@@ -648,6 +648,43 @@ it("reuses committed trajectory facts across metadata writes and clears them aft
   });
 });
 
+it("rereads a chat's trajectory log only after its own lifecycle change", async () => {
+  await withTrajectoryState("trajectory-siblings", async ({ target, state }) => {
+    const sibling = { ...target, sessionId: "sibling", sessionKey: "agent:main:sibling" };
+    const remove = ({ sessionKey }: Target) =>
+      deleteSessionEntryLifecycle({
+        ...target,
+        target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        archiveTranscript: false,
+        deleteTranscriptWithoutArchive: true,
+      });
+    const events = ["first", "created", "deleted", "recreated"].map((type) =>
+      createTrajectoryEvent({ type, sessionId: target.sessionId }),
+    );
+    const append = async (index: number) => {
+      const sink = await createSink(state, target);
+      sink.write(events[index]!, JSON.stringify(events[index]));
+      await sink.flush();
+      await retention.accepted;
+    };
+    await append(0);
+    const fullRead = vi.spyOn(logs, "readTrajectoryLog");
+    await replaceSessionEntry(sibling, { sessionId: sibling.sessionId, updatedAt: 2 });
+    await append(1);
+    await remove(sibling);
+    await append(2);
+    expect(fullRead).not.toHaveBeenCalled();
+    expect(await loadSqliteTrajectoryRuntimeEvents(target)).toEqual(events.slice(0, 3));
+
+    await remove(target);
+    await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 3 });
+    await append(3);
+    expect(loadSqliteTrajectoryRuntimeEventRowsSync(target)).toEqual([
+      { event: events[3], seq: 0 },
+    ]);
+  });
+});
+
 it.each([false, true])("appends on roll and hides expired events (guard %s)", async (guard) => {
   await withTrajectoryState("rolling", async ({ target }) => {
     const { sessionId, storePath, agentId } = target;

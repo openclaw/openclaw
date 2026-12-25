@@ -99,6 +99,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "diagnostics.otel.flushIntervalMs": "OpenTelemetry Flush Interval (ms)",
   "diagnostics.otel.captureContent": "OpenTelemetry Content Capture",
   "diagnostics.otel.controlUi": "OpenTelemetry Control UI Tracing",
+  "diagnostics.otel.postgresTraceComment": "PostgreSQL Trace Comments",
   "diagnostics.cacheTrace.enabled": "Cache Trace Enabled",
   "agents.entries.*.description": "Description",
   "agents.entries.*.recommendedPrompts": "Recommended Prompts",

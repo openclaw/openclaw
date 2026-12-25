@@ -64,7 +64,7 @@ export async function runAutoUpdateCommand(
     message,
   });
   const { resolveGatewayUpdateRefusal } = await import("./process-respawn.js");
-  const refusal = resolveGatewayUpdateRefusal();
+  const refusal = await resolveGatewayUpdateRefusal();
   if (refusal) {
     return failure(refusal.reason, refusal.message, "skipped");
   }

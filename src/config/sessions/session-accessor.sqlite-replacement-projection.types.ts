@@ -30,6 +30,7 @@ export type ReplacementProjectionOptions = {
   consumePendingReset?: boolean;
   requireWriteSuccess?: boolean;
   skipChangedExactRows?: true;
+  signal?: AbortSignal;
   sessionKeys?: readonly string[];
   includeSessionWindowOwner?: string;
   includeLabelOwners?: string;
