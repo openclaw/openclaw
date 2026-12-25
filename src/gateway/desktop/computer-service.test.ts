@@ -372,6 +372,63 @@ describe("Gateway computer service", () => {
     },
   );
 
+  it.each(["prepare", "status", "declared", "snapshot", "input", "replace", "close", "unreadable"])(
+    "retires a revoked interactive worker without a config reload: %s",
+    async (operation) => {
+      const plugin = f.registry.plugins[0]!;
+      plugin.id = "cua-computer";
+      for (const entry of f.registry.nodeHostCommands) {
+        entry.pluginId = plugin.id;
+      }
+      f.config.plugins = { entries: { [plugin.id]: { enabled: true } } };
+      f.config.desktop = { computer: logicalId };
+      let approved: string | undefined = logicalId;
+      const read = vi.fn(async (selection: string) => selection === approved);
+      using check = vi
+        .spyOn(consent, "captureComputerConsent")
+        .mockImplementation(async (selection) => () => read(selection));
+      if (operation === "prepare") {
+        const delayed = delayReadiness();
+        const preparing = f.service.status();
+        await whileHeld(delayed.ready, async () => {
+          await delayed.started;
+          approved = undefined;
+        });
+        expect(await preparing).toMatchObject({ configured: true, available: false });
+      } else {
+        expect((await f.service.status()).available).toBe(true);
+        await f.invoke();
+        expect((await f.service.status()).available).toBe(true);
+        expect(check).toHaveBeenCalledOnce();
+        approved = operation === "replace" ? "223e4567-e89b-42d3-a456-426614174000" : undefined;
+        if (operation === "close") {
+          read.mockClear();
+          await f.service.invoke(f.closeRequest());
+          expect(read).not.toHaveBeenCalled();
+        } else if (operation === "unreadable") {
+          read.mockRejectedValueOnce(new Error("state unavailable"));
+          await expect(f.service.invoke(f.click("fresh"))).rejects.toThrow("state unavailable");
+        } else if (operation === "status" || operation === "declared") {
+          expect(await f.service.status({ probe: operation === "status" })).toMatchObject({
+            configured: true,
+            available: false,
+          });
+        } else {
+          const request =
+            operation === "snapshot" ? f.request({ idempotencyKey: "fresh" }) : f.click("fresh");
+          await expect(f.service.invoke(request)).rejects.toThrow("confirm access");
+        }
+        f.calls({ snapshot: 1, act: 0, start: 1 });
+        if (approved) {
+          f.config.desktop.computer = approved;
+          expect((await f.service.status()).available).toBe(true);
+        }
+      }
+      expect(check).toHaveBeenCalledWith(logicalId);
+      expect(f.children[0]?.close).toHaveBeenCalledOnce();
+    },
+  );
+
   it("launches the opted-in bundled provider on the native desktop and retires it on disable", async () => {
     const plugin = f.registry.plugins[0]!;
     plugin.id = "cua-computer";
@@ -384,7 +441,7 @@ describe("Gateway computer service", () => {
     expect((await f.service.status()).configured).toBe(false);
     expect(startHost).not.toHaveBeenCalled();
     entry.enabled = true;
-    using check = vi.spyOn(consent, "hasComputerConsent").mockResolvedValue(false);
+    using check = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => false);
     expect((await f.service.status()).available).toBe(true);
     expect(startHost).toHaveBeenCalledWith(
       expect.objectContaining({ native: false, env: process.env }),
@@ -395,7 +452,7 @@ describe("Gateway computer service", () => {
     expect(f.children[0]?.close).toHaveBeenCalledOnce();
     expect((await f.service.status()).available).toBe(false);
     expect(startHost).toHaveBeenCalledOnce();
-    check.mockResolvedValue(true);
+    check.mockResolvedValue(async () => true);
     plugin.origin = "config";
     f.registry.plugins.push({ ...plugin, origin: "bundled", enabled: false, status: "disabled" });
     expect((await f.service.status()).available).toBe(false);
@@ -437,7 +494,9 @@ describe("Gateway computer service", () => {
       }
       f.config.plugins = { entries: { [plugin.id]: { enabled: true } } };
       f.config.desktop = undefined;
-      using check = vi.spyOn(consent, "hasComputerConsent").mockResolvedValue(false);
+      using check = vi
+        .spyOn(consent, "captureComputerConsent")
+        .mockResolvedValue(async () => false);
       using install = vi.spyOn(mac, "provisionMacGatewayDesktop").mockResolvedValue();
       const run = () => f.service.provisionDesktop(new AbortController().signal);
       await run();
@@ -445,7 +504,7 @@ describe("Gateway computer service", () => {
       f.config.desktop = { computer: logicalId };
       await expect(run()).rejects.toThrow("confirm access");
       expect(install).not.toHaveBeenCalled();
-      check.mockResolvedValue(true);
+      check.mockResolvedValue(async () => true);
       await run();
       expect(install).toHaveBeenCalledWith(expect.objectContaining({ setupConfirmed: true }));
       await f.service.close();

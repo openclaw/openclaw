@@ -12,7 +12,9 @@ import {
   readConfigMachineStateAsync,
   writeConfigMachineStateAsync,
 } from "../../state/config-machine-state-async.js";
+import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
+import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 
 export async function computerBinding() {
   if (process.platform !== "win32") {
@@ -50,16 +52,31 @@ async function localKey(configPath: string, create: boolean) {
   );
 }
 
-export async function hasComputerConsent(selection: string, configPath = resolveConfigPath()) {
+export async function captureComputerConsent(selection: string, configPath = resolveConfigPath()) {
   const key = await localKey(configPath, false);
   if (!key) {
-    return false;
+    return undefined;
   }
   const binding = await computerBinding();
-  return (
-    binding !== null &&
-    (await readConfigMachineStateAsync<unknown>(key)) === sha256Hex(binding + selection)
-  );
+  if (binding === null) {
+    return undefined;
+  }
+  const expected = sha256Hex(binding + selection);
+  const context = captureOpenClawStateReadWorkerContext();
+  const options = { path: context.admission.databasePath, env: context.environment };
+  return async () => {
+    const result = await executeExistingOpenClawStateRead(
+      options,
+      { type: "machineState.read", input: { key } },
+      { context, live: true },
+    );
+    return result?.row !== undefined && JSON.parse(result.row.value_json) === expected;
+  };
+}
+
+export async function hasComputerConsent(selection: string, configPath = resolveConfigPath()) {
+  const current = await captureComputerConsent(selection, configPath);
+  return current ? current() : false;
 }
 
 export async function hasStoredComputerConsent(configPath: string) {

@@ -376,7 +376,9 @@ it.each([
   "install",
 ] as const)("settles Mac provisioning maintenance: %s", async (mode) => {
   const { clock, scheduler, service, config, warn, task } = maintenanceFixture();
-  using consentCheck = vi.spyOn(consent, "hasComputerConsent").mockResolvedValue(true);
+  using consentCheck = vi
+    .spyOn(consent, "captureComputerConsent")
+    .mockResolvedValue(async () => true);
   const trial = vi.mocked(updateStore.readTrial);
   releaseFixture(mode === "install" ? "" : releaseUrl);
   const settlement = mode === "committed" || mode === "rolled-back";
@@ -412,7 +414,7 @@ it.each([
       await service.reconcileRuntimePolicy();
     }
     if (mode === "revoked") {
-      consentCheck.mockResolvedValue(false);
+      consentCheck.mockResolvedValue(async () => false);
     }
     if (mode === "login") {
       await clock.advanceBy(30_000);
@@ -438,7 +440,9 @@ it.each([
 it.each(["network", "exhausted", "shutdown", "cancelled", "identity", "signature", "policy"])(
   "settles Mac download: %s",
   async (mode) => {
-    using consentCheck = vi.spyOn(consent, "hasComputerConsent").mockResolvedValue(true);
+    using consentCheck = vi
+      .spyOn(consent, "captureComputerConsent")
+      .mockResolvedValue(async () => true);
     const { clock, scheduler, service, warn, task } = maintenanceFixture();
     const reset = new TypeError("fetch failed", {
       cause: Object.assign(new Error(), { code: "ECONNRESET" }),

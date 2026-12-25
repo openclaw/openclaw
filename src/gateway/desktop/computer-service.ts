@@ -46,6 +46,7 @@ export type GatewayComputerService = ReturnType<typeof createGatewayComputerServ
 type HostRuntime = {
   provider: PluginNodeHostCommandRegistration;
   desktopTarget: ReturnType<typeof resolveGatewayComputerTarget>;
+  consentCurrent?: () => Promise<boolean>;
   prepared: Promise<ComputerUseCapabilityDescriptor>;
   computerUse?: ComputerUseCapabilityDescriptor;
   process?: ComputerHostProcess;
@@ -118,18 +119,23 @@ export function createGatewayComputerService(options: {
       throw new Error("The selected desktop requires the bundled local computer provider.");
     }
   };
+  const requireConsent = async (consentCurrent?: () => Promise<boolean>) => {
+    if (!(await consentCurrent?.())) {
+      throw new Error(
+        "Run openclaw configure --section desktop on this Gateway computer to confirm access.",
+      );
+    }
+  };
   const verifyInteractive = async (
     provider: PluginNodeHostCommandRegistration,
     target: HostRuntime["desktopTarget"],
   ) => {
     assertInteractive(provider, target);
-    const { hasComputerConsent } = await import("./computer-consent.js");
-    if (!(await hasComputerConsent(target.slice("interactive:".length)))) {
-      throw new Error(
-        "Run openclaw configure --section desktop on this Gateway computer to confirm access.",
-      );
-    }
+    const { captureComputerConsent } = await import("./computer-consent.js");
+    const consentCurrent = await captureComputerConsent(target.slice("interactive:".length));
+    await requireConsent(consentCurrent);
     assertInteractive(provider, target);
+    return consentCurrent;
   };
   const assertRuntime = (runtime: HostRuntime) => {
     if (
@@ -183,6 +189,14 @@ export function createGatewayComputerService(options: {
         throw error;
       }
       log.warn(error.message);
+    }
+  };
+  const checkRuntimeConsent = async (runtime: HostRuntime) => {
+    try {
+      await requireConsent(runtime.consentCurrent);
+    } catch (error) {
+      await retireForShutdown(runtime);
+      throw error;
     }
   };
   const retireInBackground = (runtime: HostRuntime) => {
@@ -250,7 +264,7 @@ export function createGatewayComputerService(options: {
       }
       const interactive = runtime.desktopTarget.startsWith("interactive:");
       if (interactive) {
-        await verifyInteractive(provider, runtime.desktopTarget);
+        runtime.consentCurrent = await verifyInteractive(provider, runtime.desktopTarget);
       }
       assertRuntime(runtime);
       runtime.process = startComputerHostProcess({
@@ -356,6 +370,9 @@ export function createGatewayComputerService(options: {
         assertAvailable();
         const runtime = probe ? await prepare() : current;
         if (runtime) {
+          if (runtime.consentCurrent && runtime.computerUse) {
+            await checkRuntimeConsent(runtime);
+          }
           assertRuntime(runtime);
           if (runtime.computerUse) {
             return { configured: true, available: true, computerUse: runtime.computerUse };
@@ -442,6 +459,9 @@ export function createGatewayComputerService(options: {
           return { ok: true };
         }
         throw new Error("COMPUTER_STALE_OBSERVATION: Gateway computer generation changed");
+      }
+      if (input.operation !== "close" && runtime.consentCurrent) {
+        await checkRuntimeConsent(runtime);
       }
       const logicalId = input.operation === "close" ? input.executionId : input.params.executionId;
       const existing = runtime.execution;
