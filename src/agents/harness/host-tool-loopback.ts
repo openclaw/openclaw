@@ -94,9 +94,7 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
     toolCallCount: number;
     acceptedSessionSpawns: AcceptedSessionSpawn[];
     successfulCronAdds: number;
-    /** A tool call that was not blocked and is not proven replay-safe. */
     hadPotentialSideEffects?: true;
-    /** Each tool call the host handled and did not block. */
     executedToolCalls?: Array<{ name: string; args: Record<string, unknown> }>;
     sourceReplyDelivered?: true;
     didDeliverSourceReplyViaMessageTool?: true;

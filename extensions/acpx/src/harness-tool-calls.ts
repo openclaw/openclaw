@@ -20,7 +20,6 @@ type ToolCall = {
   args: Record<string, unknown>;
   title?: string;
   unwrapped?: boolean;
-  /** A report carried arguments; `args` alone may be the `{}` fallback. */
   argsReported?: boolean;
   envelope?: boolean;
   awaitingArgs?: boolean;
@@ -137,7 +136,6 @@ export function createAcpToolCallProjection(params: {
     });
   };
   return {
-    /** The OpenClaw tool call this was recognized as, if its arguments were reported. */
     openclawToolCall(toolCallId: string) {
       const call = calls.get(toolCallId);
       return call?.unwrapped && call.argsReported
