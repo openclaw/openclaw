@@ -202,6 +202,20 @@ describe("memory search config", () => {
       false,
     ],
     [
+      "Voice Call without tools",
+      {
+        entries: {
+          "voice-call": {
+            enabled: true,
+            config: {
+              realtime: { enabled: true, toolPolicy: "none", fastContext: { enabled: true } },
+            },
+          },
+        },
+      },
+      false,
+    ],
+    [
       "Voice Call fast context limited to notes",
       {
         entries: {

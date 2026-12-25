@@ -55,6 +55,7 @@ function hasCrossConversationReader(cfg: OpenClawConfig): boolean {
   return (
     voiceCall?.enabled !== false &&
     realtime?.enabled === true &&
+    realtime.toolPolicy !== "none" &&
     fastContext?.enabled === true &&
     (!Array.isArray(fastContext.sources) || fastContext.sources.includes("sessions"))
   );
