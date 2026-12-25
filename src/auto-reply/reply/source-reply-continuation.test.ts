@@ -22,15 +22,10 @@ it.each(["answers", "yields again", "is lost", "is shared"] as const)(
   async (wake) => {
     const reply = () => Object.assign(vi.fn(), { ownsCompletion: () => true, onYielded: vi.fn() });
     const [source, second] = [reply(), reply()];
-    const startCommand = async (
-      runId: string,
-      deliver: QueuedFollowupReplyDelivery,
-      command = createProcessSessionFixture({ id: runId, backgrounded: true }),
-    ) => {
+    const startCommand = async (runId: string, deliver: QueuedFollowupReplyDelivery) => {
+      const command = createProcessSessionFixture({ id: runId, backgrounded: true });
       command.notifySessionTarget = { sessionId: "origin", generation: "origin", sessionKey };
-      if (command.id === runId) {
-        addSession(command);
-      }
+      addSession(command);
       await markProcessAwaitedByYield(command, runId);
       const followupRun = createMockFollowupRun({
         originatingChannel: "a2a",
@@ -40,7 +35,9 @@ it.each(["answers", "yields again", "is lost", "is shared"] as const)(
       return command;
     };
     const finish = (command: Awaited<ReturnType<typeof startCommand>>, text?: string) => {
-      command.yieldedSourceReply?.finals.push(...(text ? [{ text }] : []));
+      command.yieldedSourceReplies?.forEach(({ finals }) =>
+        finals.push(...(text ? [{ text }] : [])),
+      );
       if (wake !== "is lost") {
         markExitNoticeAdopted(command);
       }
@@ -49,10 +46,12 @@ it.each(["answers", "yields again", "is lost", "is shared"] as const)(
     };
     let command = await startCommand("first", source);
     if (wake === "is shared") {
-      await startCommand("later", second, command);
+      await markProcessAwaitedByYield(command, "later");
+      finish(await startCommand("later", second), "other");
+      await vi.waitFor(() => expect(second).toHaveBeenCalledOnce());
     }
     if (wake === "yields again") {
-      const next = await startCommand("second", command.yieldedSourceReply!.deliver);
+      const next = await startCommand("second", [...command.yieldedSourceReplies!][0]!.deliver);
       finish(command);
       command = next;
     }

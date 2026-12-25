@@ -78,7 +78,6 @@ import type {
   SessionEventOutcome,
   SessionEventReceipt,
   SessionEventTarget,
-  YieldedSourceReply,
 } from "./session-event-contract.js";
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
@@ -598,19 +597,22 @@ export function enqueueSessionEventForHost(
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliver = delivery.deliver;
-  let yieldedSourceReply: YieldedSourceReply | undefined;
-  const sourceReply = () => (yieldedSourceReply ??= options.readYieldedSourceReply?.());
+  const sources = () => [...(options.readYieldedSourceReplies?.() ?? [])];
   let handedOff = false;
-  const answerSourceOr = (fallback: QueuedFollowupReplyDelivery): QueuedFollowupReplyDelivery =>
+  const answerSourcesOr = (fallback: QueuedFollowupReplyDelivery): QueuedFollowupReplyDelivery =>
     Object.assign(
-      async (batch: QueuedFollowupReplyBatch) =>
-        ((handedOff && sourceReply()?.deliver) || fallback)(batch),
+      async (batch: QueuedFollowupReplyBatch) => {
+        if (!handedOff || !sources().length) {
+          return fallback(batch);
+        }
+        await Promise.all(sources().map(async (reply) => reply.deliver(batch)));
+      },
       {
         ownsCompletion: (channel: string | undefined) =>
-          sourceReply()?.deliver.ownsCompletion?.(channel) === true,
+          sources().some((reply) => reply.deliver.ownsCompletion?.(channel)),
         onYielded: (runId: string) => {
           handedOff = true;
-          sourceReply()?.deliver.onYielded?.(runId);
+          sources().forEach((reply) => reply.deliver.onYielded?.(runId));
         },
       },
     );
@@ -814,7 +816,7 @@ export function enqueueSessionEventForHost(
         admittedSessionSettings: settings,
         senderPermissionMode: readSessionEventTargetPermissionCeiling(target),
         ...projectToolGrant(toolsAllow),
-        ...(sourceReply() && { disableBlockStreaming: true }),
+        ...(sources().length > 0 && { disableBlockStreaming: true }),
         onDeliberateSilentTerminalReply: () => {
           deliverySuppressionReason = "silent";
         },
@@ -1003,7 +1005,7 @@ export function enqueueSessionEventForHost(
             }
           },
         },
-        onQueuedFollowupReplyBatch: answerSourceOr(async (batch) => {
+        onQueuedFollowupReplyBatch: answerSourcesOr(async (batch) => {
           if (batch.completion.kind === "failed") {
             failure ??= batch.completion.error;
           } else if (batch.completion.kind === "aborted") {

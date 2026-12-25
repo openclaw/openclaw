@@ -211,7 +211,8 @@ function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
     first.options.sourceRunId === member.options.sourceRunId &&
     first.options.execResultStored === member.options.execResultStored &&
     first.options.mcpTask === member.options.mcpTask &&
-    first.options.readYieldedSourceReply?.() === member.options.readYieldedSourceReply?.() &&
+    !first.options.readYieldedSourceReplies?.().size &&
+    !member.options.readYieldedSourceReplies?.().size &&
     owners.size === new Set(memberOwners).size &&
     memberOwners.every((owner) => owners.has(owner)) &&
     channelRouteDedupeKey(first.options.deliveryContext) ===
