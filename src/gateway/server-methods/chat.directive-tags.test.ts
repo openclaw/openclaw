@@ -5385,14 +5385,15 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
 
 describe("chat.send local operator client sender context", () => {
   it.each([
-    ["operator.write", "spawned", handedOffDashboardSession],
-    ["operator.admin", "spawned", handedOffDashboardSession],
-    ["operator.write", "independent", independentDashboardSession],
-    ["operator.admin", "independent", independentDashboardSession],
+    ["operator.write", "spawned", handedOffDashboardSession, undefined],
+    ["operator.admin", "spawned", handedOffDashboardSession, undefined],
+    ["operator.write", "independent", independentDashboardSession, undefined],
+    ["operator.admin", "independent", independentDashboardSession, undefined],
+    ["operator.admin", "started by the operator", {}, { source: "operator" }],
   ])(
-    "admits only scoped scheduling for fresh %s input from a dashboard chat that is %s",
-    async (scope, origin, sessionEntry) => {
-      const sessionKey = `agent:main:dashboard:${origin}-${scope}`;
+    "limits scheduling by origin for fresh %s input from a dashboard chat that is %s",
+    async (scope, origin, sessionEntry, managementEntitlement) => {
+      const sessionKey = `agent:main:dashboard:${origin.replaceAll(" ", "-")}-${scope}`;
       const owner = { sessionKey, agentId: "main" };
       await createSqliteTranscriptFixture("openclaw-child-chat-scheduling-", {
         owner,
@@ -5421,7 +5422,7 @@ describe("chat.send local operator client sender context", () => {
       expect(probe).toHaveBeenCalledWith(
         expect.objectContaining({ callerScopedCreation: true, callerOrigin: { kind: "unknown" } }),
       );
-      expect(probe.mock.calls[0]?.[0]?.managementEntitlement).toBeUndefined();
+      expect(probe.mock.calls[0]?.[0]?.managementEntitlement).toEqual(managementEntitlement);
     },
   );
 

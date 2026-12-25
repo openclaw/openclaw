@@ -576,22 +576,47 @@ describe("sessions_send communication boundary", () => {
       await (policy?.send === "never" ? denied(input, "disabled") : delivered(input));
     },
   );
-  it("keeps a creator's approval requirement when the default loosens", async () => {
-    state.config = { session: { communication: { send: "never" } } };
-    const parent = endpoint("parent");
-    const communication = await readInheritedCommunicationPolicy({
-      config: state.config,
-      creator: endpoint("creator", {
-        spawnedBy: parent.sessionKey,
-        parentSessionId: "parent",
-        ...askSend,
-      }),
-      assertCurrent() {},
-    });
-    expect(communication).toEqual({ send: "never" });
-    state.config = { session: { communication: { send: "always" } } };
-    await denied(operation(endpoint("source", { communication })), "disabled");
-  });
+  it.each([
+    ["send", "approval", false],
+    ["receive", "approval", false],
+    ["send", "the stricter default", true],
+    ["receive", "the stricter default", true],
+  ] as const)(
+    "keeps a %s limit of %s when the default loosens, through two created sessions",
+    async (direction, _limit, childOfDefault) => {
+      state.config = { session: { communication: { [direction]: "never" } } };
+      let creator = endpoint("creator", {
+        communication: { [direction]: "ask" },
+        ...(childOfDefault
+          ? { spawnedBy: endpoint("parent").sessionKey, parentSessionId: "parent" }
+          : {}),
+      });
+      const created: CommunicationEndpoint[] = [];
+      for (const name of ["first", "second"]) {
+        const communication = await readInheritedCommunicationPolicy({
+          config: state.config,
+          creator,
+          assertCurrent() {},
+        });
+        creator = endpoint(name, { communication });
+        created.push(creator);
+      }
+      state.config = { session: { communication: { [direction]: "always" } } };
+      for (const session of created) {
+        state.approve.mockClear();
+        const input = direction === "send" ? operation(session) : operation(undefined, session);
+        if (childOfDefault) {
+          await denied(input, "disabled");
+        } else {
+          input.callGateway.mockClear();
+          await delivered(input);
+          expect(state.approve.mock.calls.map(([request]) => request.approval.direction)).toEqual([
+            direction,
+          ]);
+        }
+      }
+    },
+  );
   it("closes communication when the creator's own parent is gone", async () => {
     const creator = endpoint("creator", {
       spawnedBy: "agent:main:deleted",
