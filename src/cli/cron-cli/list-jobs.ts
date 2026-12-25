@@ -9,17 +9,17 @@ import type { CronDeliveryPreview, CronJob } from "../../cron/types.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { callGatewayFromCli } from "../gateway-rpc.js";
-import { createCronAmbiguousNameError } from "./shared.js";
+import { createCronAmbiguousNameError, type ListedCronJob } from "./shared.js";
 
 const CRON_LIST_PAGE_SIZE = 200;
 const CRON_LIST_MAX_PAGES = 50;
 const CRON_LIST_MAX_SNAPSHOT_RESTARTS = 3;
 
-type GatewayCronListPage = Partial<CronListPageResult> & {
+type GatewayCronListPage = Partial<CronListPageResult<ListedCronJob[]>> & {
   deliveryPreviews?: Record<string, CronDeliveryPreview>;
 };
 
-type GatewayCronJobInventory = GatewayCronListPage & { jobs: CronJob[] };
+type GatewayCronJobInventory = GatewayCronListPage & { jobs: ListedCronJob[] };
 
 export function isUnknownCronGetMethodError(error: unknown): error is Error {
   return (
@@ -44,7 +44,7 @@ export async function listCronJobsFromGateway(
     let pageMetadataMode: "canonical" | "legacy" | undefined;
     let firstPage: GatewayCronListPage | undefined;
     let snapshotChanged = false;
-    const jobs: CronJob[] = [];
+    const jobs: ListedCronJob[] = [];
     const deliveryPreviews: Record<string, CronDeliveryPreview> = {};
 
     for (let pageNumber = 0; pageNumber < CRON_LIST_MAX_PAGES; pageNumber += 1) {
@@ -188,7 +188,7 @@ export async function findCronJobByIdOrName(
   opts: GatewayRpcOpts,
   idOrName: string,
   options: { includeDeliveryPreview?: boolean } = {},
-): Promise<{ job?: CronJob; deliveryPreview?: CronDeliveryPreview }> {
+): Promise<{ job?: ListedCronJob; deliveryPreview?: CronDeliveryPreview }> {
   const signal = getAsyncWorkSignal();
   let allowLegacyUnversionedPagination = false;
   try {
@@ -204,7 +204,14 @@ export async function findCronJobByIdOrName(
         includeDisabled: true,
         query: idOrName,
       });
-      return { job: directJob, deliveryPreview: inventory.deliveryPreviews?.[directJob.id] };
+      const listed = inventory.jobs.find(
+        (candidate) =>
+          candidate.id === directJob.id && candidate.updatedAtMs === directJob.updatedAtMs,
+      );
+      return {
+        job: { ...directJob, effectiveAgentId: listed?.effectiveAgentId },
+        deliveryPreview: inventory.deliveryPreviews?.[directJob.id],
+      };
     }
   } catch (error) {
     if (!isMissingCronGetError(error, idOrName)) {

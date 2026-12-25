@@ -546,7 +546,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 ### Follow-ups while the agent is working
 
-- **Queue** waits until the reply ends.
+- **Queue** waits until the reply ends. If you use Queue, a message you type while a [question](/tools/ask-user) from the current reply is open is sent as **Steer** instead.
 - **Steer** gives the agent your message after its current step. The message shows **Steering…** until it enters the conversation.
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is

@@ -151,6 +151,12 @@ describe("broadcast send outcomes through native actions", () => {
       partial: false,
     },
     {
+      targets: ["held", "sent"],
+      summary: "1/2 succeeded, 1 pending, 0 failed",
+      ok: true,
+      partial: true,
+    },
+    {
       targets: ["queued", "sent"],
       summary: "1/2 succeeded, 1 pending, 0 failed",
       ok: true,
@@ -180,7 +186,9 @@ describe("broadcast send outcomes through native actions", () => {
               to === "failed" ? "provider rejected the message" : "Connection is reconnecting",
             ...(to === "failed"
               ? {}
-              : { details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED } }),
+              : to === "held"
+                ? { details: { reason: "REVIEW_PENDING", reviewId: "a".repeat(64) } }
+                : { details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED } }),
           });
         },
       },
@@ -192,7 +200,10 @@ describe("broadcast send outcomes through native actions", () => {
     const rows = result.payload.results;
     expect(rows[0]).toMatchObject({
       ok: true,
-      payload: { status: "delivery_queued", delivered: false },
+      payload: {
+        status: targets[0] === "held" ? "review_pending" : "delivery_queued",
+        delivered: false,
+      },
     });
     expect(rows[0]?.result).toBeUndefined();
     expect(resolveMessageActionOutcome(result).ok).toBe(ok);

@@ -126,6 +126,66 @@ openclaw_tool_catalog_tools_total{mode="code-mode",source="client"} 22`);
     expectExcludes(rendered, "private detail");
   });
 
+  it("separates recap calls from ordinary calls to the same model without hiding errors", () => {
+    using metrics = createMetricsHarness();
+    const call = {
+      runId: "run",
+      callId: "call",
+      provider: "test",
+      model: "small",
+      durationMs: 20_000,
+    };
+    const error = {
+      ...call,
+      type: "model.call.error",
+      errorCategory: "AbortError",
+      failureKind: "aborted",
+    } as const;
+    metrics.record(error);
+    metrics.record({ ...error, purpose: "session-activity-summary" });
+    metrics.record({ ...call, type: "model.call.completed", purpose: "session-activity-summary" });
+    const rendered = metrics.render();
+    for (const metric of [
+      "openclaw_model_call_total",
+      "openclaw_model_call_duration_seconds_count",
+    ]) {
+      expectMetrics(
+        rendered,
+      )(`${metric}{api="unknown",error_category="AbortError",model="small",observation_unit="request",outcome="error",provider="test",transport="unknown"} 1
+${metric}{api="unknown",error_category="AbortError",model="small",observation_unit="request",outcome="error",provider="test",purpose="session-activity-summary",transport="unknown"} 1
+${metric}{api="unknown",error_category="none",model="small",observation_unit="request",outcome="completed",provider="test",purpose="session-activity-summary",transport="unknown"} 1`);
+    }
+  });
+
+  it("keeps the last ordinary model-call slot available after recording a recap", () => {
+    using metrics = createMetricsHarness();
+    const call = {
+      type: "model.call.completed",
+      runId: "run",
+      callId: "call",
+      provider: "test",
+      model: "shared",
+      durationMs: 1,
+    } as const;
+    for (let i = 0; i < 127; i++) {
+      metrics.record({ ...call, model: `model-${i}` });
+    }
+    metrics.record({ ...call, purpose: "session-activity-summary" });
+    metrics.record(call);
+    const rendered = metrics.render();
+    for (const metric of [
+      "openclaw_model_call_total",
+      "openclaw_model_call_duration_seconds_count",
+    ]) {
+      const samples = rendered
+        .split("\n")
+        .filter((line) => line.startsWith(`${metric}{`) && line.includes('model="shared"'));
+      expect(samples).toHaveLength(2);
+      expect(samples.filter((line) => !line.includes("purpose="))).toHaveLength(1);
+    }
+    expectExcludes(rendered, "openclaw_prometheus_series_dropped_total");
+  });
+
   it("distinguishes long runs through one hour without changing shorter-duration histograms", () => {
     using metrics = createMetricsHarness();
     for (const durationMs of [30_000, 120_000, 900_000, 1_800_000, 3_600_000, 3_600_001]) {
