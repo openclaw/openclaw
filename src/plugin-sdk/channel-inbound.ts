@@ -159,7 +159,7 @@ export {
  */
 export { buildChannelInboundEventContext };
 export {
-  // @deprecated Prefer `buildChannelInboundEventContext`.
+  // @deprecated Pass normalized facts to `runtime.channel.inbound.buildContext`.
   finalizeChannelInboundContext,
   filterChannelInboundQuoteContext,
   filterChannelInboundSupplementalContext,
@@ -199,14 +199,12 @@ export type BuiltChannelTurnContext = BuiltChannelInboundEventContext & {
 /**
  * Builds inbound-event context for callers still passing `inboundTurnKind`.
  *
- * @deprecated Use `buildChannelInboundEventContext`.
+ * @deprecated Use `runtime.channel.inbound.buildContext` with `message.inboundEventKind`.
  */
 export function buildChannelTurnContext(
   params: BuildChannelTurnContextParams,
 ): BuiltChannelTurnContext {
   const inboundEventKind = params.message.inboundEventKind ?? params.message.inboundTurnKind;
-  // Normalize the legacy turn-kind field before delegating so downstream context builders
-  // only need to preserve the current inbound-event contract.
   const ctx = buildChannelInboundEventContext({
     ...params,
     message: {
@@ -226,8 +224,6 @@ export function buildChannelTurnContext(
  * @deprecated Use `filterChannelInboundSupplementalContext`.
  */
 export const filterChannelTurnSupplementalContext = filterChannelInboundSupplementalContext;
-// Public inbound vocabulary binds to internal channel-turn vocabulary here and only here.
-// Keep internal defining modules free of SDK compatibility names.
 export type ChannelInboundEventRunnerParams<
   TRaw,
   TDispatchResult = DispatchFromConfigResult,

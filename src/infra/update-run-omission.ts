@@ -1,6 +1,5 @@
 import type { UpdateRunStep } from "./update-run-record.js";
 
-// Keep the array and shipped step schema compatible by recording the count in an ordinary row.
 export const UPDATE_RUN_TRUNCATED_STEP = "history:truncated";
 
 export function getUpdateRunOmittedStepCount(steps: readonly UpdateRunStep[]): number {

@@ -6,11 +6,18 @@ import {
   type SessionPendingInput,
 } from "../../config/sessions/session-accessor.js";
 import type { PendingInputHistoryTerminalCheck } from "../../config/sessions/session-pending-input-history.types.js";
+import { readAutomationDisplayState } from "../../infra/agent-run-registry.automation.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   getRpcSourceForGateway,
   isRpcSourceQueued,
   listRpcSourceEntriesForTarget,
+  type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import {
+  getOperationBackendRunIds,
+  isSessionControllerInputBehindStuckRun,
+} from "../../sessions/session-controller.state.js";
 import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
 import { prepareForwardedMessageCronJobNameResolver } from "../chat-display-projection.cron.js";
 import {
@@ -27,11 +34,28 @@ import {
 import type { GatewayContextResolver } from "./types.js";
 
 const PENDING_INPUT_DISPLAY_MAX_BYTES = 128 * 1024;
-// Correlation is useful for browser UUIDs, but arbitrary external run IDs must
-// not turn a bounded display page into an unbounded payload. Never truncate IDs.
 const PENDING_INPUT_CORRELATION_MAX_CHARS = 256;
 
-/** Capture follow-up queue correlation within the selected Gateway and the chat's owner. */
+function isWaitingChatInput(source: RpcSourceRef): boolean {
+  return isRpcSourceQueued(source) && source.input.phase === "waiting" && !source.input.injection;
+}
+
+function waitingForOwner(source: RpcSourceRef) {
+  const active = source.input.mailbox.owner.active;
+  if (active && !active.result) {
+    for (const runId of getOperationBackendRunIds(active) ?? []) {
+      if (readAutomationDisplayState(runId) !== "ordinary") {
+        return "automation";
+      }
+      const owner = getAgentRunContext(runId);
+      if (owner?.isControlUiVisible === false && owner.projectSessionMessages === false) {
+        return "background";
+      }
+    }
+  }
+  return undefined;
+}
+
 export function captureQueuedChatInputRunIds(
   scope: SessionRuntimeScope & { sessionKey: string; agentId?: string },
 ): ReadonlySet<string> {
@@ -41,9 +65,8 @@ export function captureQueuedChatInputRunIds(
       ([runId, source]) =>
         runId.length > PENDING_INPUT_CORRELATION_MAX_CHARS ||
         !matchesGateway(source.input) ||
-        !isRpcSourceQueued(source) ||
-        source.input.phase !== "waiting" ||
-        source.input.injection !== undefined
+        !isWaitingChatInput(source) ||
+        source.input.steer?.requestedAtSequence !== undefined
           ? []
           : [runId],
     ),
@@ -57,7 +80,6 @@ export function projectPendingInputMessage(
   resolveCronJobName?: (jobId: string) => string | undefined,
 ) {
   if (input.state === "cancelled" && input.message.display === false) {
-    // Retire retained client copies without returning a withdrawn prompt's content.
     return {
       role: "user",
       content: [],
@@ -143,8 +165,22 @@ export async function readChatPendingInputs(
       PENDING_INPUT_DISPLAY_MAX_BYTES / Math.max(page.items.length, 1),
     ),
   }).messages;
+  let waitingFor: ChatPendingInputsPage["waitingFor"];
+  if (chat && options.queuedRunIds) {
+    for (const runId of options.queuedRunIds) {
+      if (hiddenQueuedRunIds.has(runId)) {
+        continue;
+      }
+      const source = getRpcSourceForGateway(runId, options.resolveGatewayContext, chat);
+      if (source && isWaitingChatInput(source)) {
+        waitingFor = waitingForOwner(source);
+        break;
+      }
+    }
+  }
   return {
     ...page,
+    ...(waitingFor ? { waitingFor } : {}),
     ...(options.includeQueueObservation && hasQueuedInput !== undefined ? { hasQueuedInput } : {}),
     ...(options.queuedRunIds
       ? { queuedCount: Math.max(0, options.queuedRunIds.size - hiddenQueuedRunIds.size) }
@@ -170,6 +206,12 @@ export async function readChatPendingInputs(
           getRpcSourceForGateway(item.runId, options.resolveGatewayContext, chat);
         if (source) {
           display.steerNow = readSessionControllerSteerNow(source.input);
+          if (isWaitingChatInput(source)) {
+            display.steerOutcome = source.input.steerOutcome;
+            if (isSessionControllerInputBehindStuckRun(source.input)) {
+              display.stuck = true;
+            }
+          }
         }
       }
       return display;

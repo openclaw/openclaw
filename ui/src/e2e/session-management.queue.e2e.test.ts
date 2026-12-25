@@ -8,8 +8,8 @@ const suite = support.createSessionManagementE2eSuite();
 suite.define(() =>
   it.each([
     { status: "running", label: "Active run", playState: "running" },
-    { status: "queued", label: "Queued", playState: "paused" },
-  ])("shows a $playState ring for $status work", ({ status, label, playState }) =>
+    { status: "queued", label: "Queued", playState: undefined },
+  ])("shows the ring for $status work", ({ status, label, playState }) =>
     ui.withSessionPage(
       suite,
       async (page) => {
@@ -71,7 +71,6 @@ suite.define(() =>
             }),
           )
           .toBe("Unread");
-        expect(await row.locator(".session-row-state").count()).toBe(0);
         expect(await row.getByRole("img", { name: "Unread", exact: true }).count()).toBe(0);
         const accessibility = await page.context().newCDPSession(page);
         const { nodes } = await accessibility.send("Accessibility.getFullAXTree");

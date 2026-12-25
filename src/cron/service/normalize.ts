@@ -1,8 +1,6 @@
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
-/** Normalizes optional cron agent ids through the canonical session-key agent id rules. */
 export { normalizeOptionalAgentId } from "../../routing/session-key.js";
 
-/** Normalizes a required cron job name and throws the public validation error when absent. */
 export function normalizeRequiredName(raw: unknown) {
   if (typeof raw !== "string") {
     throw new Error("automation name is required");
@@ -18,7 +16,6 @@ function truncateText(input: string, maxLen: number) {
   return truncateWithMarker(input, maxLen, { marker: "…", reserve: 1, trimEnd: true });
 }
 
-/** Infers a compact cron job name from payload text first, then schedule shape. */
 export function inferCronJobName(job: {
   schedule?: { kind?: unknown; everyMs?: unknown; expr?: unknown };
   payload?: { kind?: unknown; text?: unknown; message?: unknown; argv?: unknown };
@@ -37,8 +34,6 @@ export function inferCronJobName(job: {
       .map((l) => l.trim())
       .find(Boolean) ?? "";
   if (firstLine) {
-    // Names appear in CLI lists and alerts; keep them single-line and UTF-16
-    // safe so emoji/surrogate pairs are not split by truncation.
     return truncateText(firstLine, 60);
   }
 

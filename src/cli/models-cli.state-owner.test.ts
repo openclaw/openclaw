@@ -1,19 +1,27 @@
 import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { CallGatewayOptions } from "../gateway/call.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { registerModelsCli } from "./models-cli.js";
+import { createCliTtyMock } from "./test-runtime-capture.js";
 
 const mocks = vi.hoisted(() => ({
   domain: vi.fn(async () => undefined),
   getRuntimeConfig: vi.fn(() => ({})),
-  gateway: vi.fn(async (_opts: CallGatewayOptions) => ({
+  gateway: vi.fn(async (_opts: CallGatewayOptions): Promise<unknown> => ({
     provider: "openai",
     profileId: "openai:manual",
   })),
-  readKey: vi.fn(async () => ({ provider: "openai", apiKey: "synthetic-api-key" })),
+  readKey: vi.fn(async (opts?: { provider?: string; agent?: string; profileId?: string }) => ({
+    provider: opts?.provider ?? "openai",
+    apiKey: "synthetic-api-key",
+    ...(opts?.profileId ? { profileId: opts.profileId } : {}),
+    agentId: opts?.agent,
+  })),
   readLogin: vi.fn(async (_opts: { agent?: string }, sessionId: string) => ({
     sessionId,
     authChoice: "fixture/device",
@@ -61,13 +69,17 @@ vi.mock("../commands/models/auth.js", () => ({
   modelsAuthSetupTokenCommand: mocks.domain,
 }));
 // mock-isolation: Refusal must precede provider prompts, config loads, and store access.
-vi.mock("../commands/models/auth-list.js", () => ({ modelsAuthListCommand: mocks.domain }));
+vi.mock("../commands/models/auth-list.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/models/auth-list.js")>()),
+  modelsAuthListCommand: mocks.domain,
+}));
 // mock-isolation: Refusal must precede provider prompts, config loads, and store access.
 vi.mock("../commands/models/auth-activate.js", () => ({ modelsAuthActivateCommand: mocks.domain }));
 // mock-isolation: Refusal must precede provider prompts, config loads, and store access.
 vi.mock("../commands/models/auth-logout.js", () => ({ modelsAuthLogoutCommand: mocks.domain }));
 // mock-isolation: Refusal must precede provider prompts, config loads, and store access.
-vi.mock("../commands/models/auth-order.js", () => ({
+vi.mock("../commands/models/auth-order.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/models/auth-order.js")>()),
   modelsAuthOrderGetCommand: mocks.domain,
   modelsAuthOrderUpdateCommand: mocks.domain,
 }));
@@ -79,10 +91,7 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function runAuth(args: string | string[]) {
   const program = new Command().enablePositionalOptions();
@@ -99,12 +108,10 @@ function expectNoLocalAdmission() {
 
 it.each([
   "add",
-  "list",
   "activate synthetic:manual",
   "logout synthetic:manual --yes",
   "setup-token --provider synthetic",
   "paste-token --provider synthetic",
-  "order get --provider synthetic",
   "order set --provider synthetic synthetic:manual",
   "order clear --provider synthetic",
 ])(
@@ -118,6 +125,168 @@ it.each([
     expectNoLocalAdmission();
   },
 );
+
+it.each([
+  ["list", { profiles: [] }],
+  ["order get", { order: null }],
+] as const)("honors models --json for Gateway-owned auth %s", async (action, expected) => {
+  mocks.gateway.mockResolvedValueOnce({ ts: Date.now(), providers: [] });
+  const write = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+
+  await runAuth(`--json auth ${action} --provider openrouter`);
+
+  expect(write.mock.calls[0]?.[0]).toEqual({ agentId: null, provider: "openrouter", ...expected });
+  expectNoLocalAdmission();
+});
+
+it("delegates models auth list to the live owner via models.authStatus without local admission", async () => {
+  const blockedUntil = Date.parse("2026-12-10T12:00:00.000Z");
+  const cooldownUntil = Date.parse("2026-12-10T11:30:00.000Z");
+  const disabledUntil = Date.parse("2026-12-10T13:00:00.000Z");
+  mocks.gateway.mockResolvedValueOnce({
+    ts: Date.now(),
+    providers: [
+      {
+        provider: "openrouter",
+        authProvider: "openrouter",
+        displayName: "OpenRouter",
+        status: "static",
+        profiles: [
+          {
+            profileId: "openrouter:default",
+            type: "api_key",
+            status: "static",
+            source: "saved",
+            cooldownUntil,
+            cooldownReason: "rate_limit",
+            cooldownClassification: "rate_limit",
+            disabledUntil,
+            disabledReason: "auth_permanent",
+            blockedUntil,
+            blockedReason: "subscription_plan",
+            blockedSource: "provider_error",
+            blockedScope: "model",
+            blockedModel: "openrouter/test-model",
+            recoveryHint: "Re-authenticate or replace the API key.",
+          },
+        ],
+        apiKey: { source: "env", envVar: "OPENROUTER_API_KEY", shadowedByProfiles: true },
+      },
+    ],
+  });
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+
+  await runAuth("auth list --provider openrouter");
+
+  expect(mocks.gateway.mock.calls[0]?.[0]).toMatchObject({
+    method: "models.authStatus",
+    params: {},
+    localPortOverride: 18789,
+    requireLocalBackendSharedAuth: true,
+    allowLocalBackendAuthNone: true,
+  });
+  const output = log.mock.calls.flat().join("\n");
+  expect(output).toContain("openrouter:default");
+  expect(output).toContain(
+    "blocked:subscription_plan via provider_error for model openrouter/test-model until 2026-12-10T12:00:00.000Z",
+  );
+  expect(output).toContain("cooldown:rate_limit until 2026-12-10T11:30:00.000Z");
+  expect(output).toContain("disabled:auth_permanent until 2026-12-10T13:00:00.000Z");
+  expect(output).toContain("Re-authenticate or replace the API key.");
+  expect(output).toContain("OPENROUTER_API_KEY");
+  expect(output).toContain("shadowed");
+  expectNoLocalAdmission();
+});
+
+it("does not report env shadowing when models.authStatus omits shadowedByProfiles", async () => {
+  mocks.gateway.mockResolvedValueOnce({
+    ts: Date.now(),
+    providers: [
+      {
+        provider: "openrouter",
+        authProvider: "openrouter",
+        status: "static",
+        profiles: [
+          {
+            profileId: "openrouter:default",
+            type: "api_key",
+            status: "static",
+            source: "saved",
+          },
+        ],
+        apiKey: { source: "env", envVar: "OPENROUTER_API_KEY" },
+      },
+    ],
+  });
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+
+  await runAuth("auth list --provider openrouter");
+
+  const output = log.mock.calls.flat().join("\n");
+  expect(output).toContain("openrouter:default");
+  expect(output).not.toContain("shadowed");
+  expectNoLocalAdmission();
+});
+
+it("delegates models auth order get to the live owner via models.authStatus without local admission", async () => {
+  mocks.gateway.mockResolvedValueOnce({
+    ts: Date.now(),
+    providers: [
+      {
+        provider: "openrouter",
+        authProvider: "openrouter",
+        displayName: "OpenRouter",
+        status: "static",
+        profiles: [
+          { profileId: "openrouter:alpha", type: "api_key", status: "static", source: "saved" },
+          { profileId: "openrouter:zeta", type: "oauth", status: "ok", source: "saved" },
+        ],
+        effectiveProfileOrder: ["openrouter:zeta", "openrouter:alpha"],
+      },
+    ],
+  });
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+
+  await runAuth("auth order get --provider openrouter");
+
+  expect(mocks.gateway.mock.calls[0]?.[0]).toMatchObject({
+    method: "models.authStatus",
+    params: {},
+    localPortOverride: 18789,
+    requireLocalBackendSharedAuth: true,
+  });
+  expect(log.mock.calls.flat().join("\n")).toContain(
+    "Auth profile order override: none (effective order: openrouter:zeta, openrouter:alpha)",
+  );
+  expectNoLocalAdmission();
+});
+
+it("delegates paste-api-key --profile-id to the live owner with profile-id capability", async () => {
+  mocks.gateway.mockResolvedValueOnce({
+    provider: "openrouter",
+    profileId: "openrouter:default",
+  });
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+
+  await runAuth("auth paste-api-key --provider openrouter --profile-id openrouter:default");
+
+  expect(mocks.gateway.mock.calls[0]?.[0]).toMatchObject({
+    method: "models.authSetApiKey",
+    params: {
+      provider: "openrouter",
+      apiKey: "synthetic-api-key",
+      profileId: "openrouter:default",
+      expectedOwnerId: "synthetic-gateway-owner",
+    },
+    requiredCapabilities: [
+      "local-state-owner-routing-v1",
+      "models-auth-set-api-key-owner-v1",
+      "models-auth-set-api-key-profile-id-v1",
+    ],
+  });
+  expect(log.mock.calls).toEqual([["Auth profile: openrouter:default (openrouter/api_key)"]]);
+  expectNoLocalAdmission();
+});
 
 it("delegates paste-api-key to the live owner without local credential admission", async () => {
   await runAuth("auth paste-api-key --provider openai");
@@ -146,13 +315,12 @@ it("prints the live owner's billing-route notices once beside its profile line",
     provider: "openai",
     profileId: "openai:manual",
     billingRouteWarnings: [notice],
-  } as never);
+  });
   const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
 
   await runAuth("auth paste-api-key --provider openai");
 
-  // The Gateway logged the notice in its own process; this terminal shows it exactly once.
   expect(error.mock.calls).toEqual([[notice]]);
   expect(log.mock.calls).toEqual([["Auth profile: openai:manual (openai/api_key)"]]);
 });
@@ -177,6 +345,28 @@ it.each([
     onSignalAbort: expect.any(Function),
   });
   expectNoLocalAdmission();
+});
+
+it.each([
+  { stdin: false, stderr: true },
+  { stdin: true, stderr: false },
+  { stdin: true, stderr: true },
+])("offers account naming only on an interactive terminal ($stdin/$stderr)", async (terminal) => {
+  const stdin = createCliTtyMock([process.stdin]);
+  const stderr = createCliTtyMock([process.stderr]);
+  stdin.set(terminal.stdin);
+  stderr.set(terminal.stderr);
+  try {
+    await runAuth("auth login --provider openai --method api-key");
+    expect(mocks.gateway.mock.calls[0]?.[0]?.caps).toEqual(
+      terminal.stdin && terminal.stderr
+        ? [GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME]
+        : undefined,
+    );
+  } finally {
+    stderr.restore();
+    stdin.restore();
+  }
 });
 
 it.each(["--profile-id", "--force", "--set-default"])(

@@ -33,6 +33,7 @@ type CodexBootstrapFile = Awaited<
 export type CodexWorkspaceBootstrapContext = {
   bootstrapFiles: CodexBootstrapFile[];
   contextFiles: EmbeddedContextFile[];
+  projectPath?: (filePath: string) => string;
   promptContextFiles?: EmbeddedContextFile[];
   threadDeveloperInstructionFiles?: EmbeddedContextFile[];
   personaFiles?: EmbeddedContextFile[];
@@ -42,13 +43,13 @@ export type CodexWorkspaceBootstrapContext = {
   memoryToolRouted?: boolean;
   promptContext?: string;
   threadDeveloperInstructions?: string;
+  sharedAgentsInstructions?: string;
   sharedPersonaInstructions?: string;
   personalPersonaInstructions?: string;
   memoryInstructions?: string;
   sessionProjectGuidance?: string;
 };
 
-/** A child baseline reads the bounded workspace snapshot without invoking admission hooks. */
 export async function prepareCodexWorkspaceDeveloperInstructions(params: {
   config: CodexRunAttemptParams["config"];
   agentId: string;
@@ -65,7 +66,10 @@ export async function prepareCodexWorkspaceDeveloperInstructions(params: {
     config: params.config,
     agentId: params.agentId,
   });
-  return buildAgentWorkspaceInstructionSnapshot(contextFiles, params.workspaceDir).instructions;
+  return buildAgentWorkspaceInstructionSnapshot(
+    contextFiles.filter((file) => !file.sharedAgents),
+    params.workspaceDir,
+  ).instructions;
 }
 
 export async function buildCodexWorkspaceBootstrapContext(params: {
@@ -77,6 +81,7 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
   sessionKey: string;
   sessionAgentId: string;
   tools: readonly CodexDynamicToolSpec[];
+  nativeFileTools: readonly string[];
   ringZeroActive: boolean;
   sandboxed?: boolean;
 }): Promise<CodexWorkspaceBootstrapContext> {
@@ -97,6 +102,13 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
     injectOpenClawContext &&
     !params.ringZeroActive &&
     (inheritsAgentWorkspace || restrictedProjectDocNeedsOpenClawCarrier);
+  // Turns that leave out the workspace AGENTS.md leave out the shared one too.
+  const includeSharedAgents =
+    injectOpenClawContext &&
+    !params.ringZeroActive &&
+    (inheritsAgentWorkspace ||
+      (!isMessageOnlyCodexSourceReply(params.params) &&
+        !(params.params.pluginHarnessToolPolicyRestricted && params.params.disableTools)));
   try {
     const promptWorkspace = inheritsAgentWorkspace
       ? params.resolvedWorkspace
@@ -107,6 +119,12 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
       workspaceDir: promptWorkspace,
       toolNames: availableToolNames,
     });
+    const projectPath = (filePath: string) =>
+      remapCodexContextFilePath({
+        filePath,
+        sourceWorkspaceDir: params.resolvedWorkspace,
+        targetWorkspaceDir: promptWorkspace,
+      });
     const prepared = await prepareAgentWorkspaceContext({
       scope: "full",
       workspaceDir: params.resolvedWorkspace,
@@ -124,18 +142,12 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
         embeddedAgentLog.warn("failed to prepare codex memory recall instructions", { error }),
       memoryTools: injectOpenClawContext
         ? {
-            toolNames: [...availableToolNames],
+            toolNames: [...availableToolNames, ...params.nativeFileTools],
             citationsMode: params.params.config?.memory?.citations,
             sandboxed: params.sandboxed,
           }
         : undefined,
-      projectPath: (filePath) =>
-        remapCodexContextFilePath({
-          filePath,
-          sourceWorkspaceDir: params.resolvedWorkspace,
-          targetWorkspaceDir: promptWorkspace,
-        }),
-      nativeProjectDocBasenames: CODEX_NATIVE_PROJECT_DOC_BASENAMES,
+      projectPath,
       contextFileOrder: CODEX_BOOTSTRAP_CONTEXT_ORDER,
       promptMemoryWorkspaceDir: params.effectiveWorkspace,
     });
@@ -145,16 +157,27 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
       promptContextFiles,
       memoryReferenceFiles,
       memoryToolRoutedBootstrapFiles,
-      instructionSnapshot,
     } = prepared;
-    const threadDeveloperInstructionFiles = includeAgentWorkspaceInstructions
-      ? instructionSnapshot.files
-      : [];
+    const instructionFiles = prepared.instructionSnapshot.files;
+    const instructionSnapshot = buildAgentWorkspaceInstructionSnapshot(
+      instructionFiles.filter((file) => !file.sharedAgents),
+      promptWorkspace,
+    );
+    // Codex cannot discover the shared file, so it refreshes with the persona files.
+    const sharedAgents = buildAgentWorkspaceInstructionSnapshot(
+      includeSharedAgents ? instructionFiles.filter((file) => file.sharedAgents) : [],
+      promptWorkspace,
+    );
+    const threadDeveloperInstructionFiles = [
+      ...sharedAgents.files,
+      ...(includeAgentWorkspaceInstructions ? instructionSnapshot.files : []),
+    ];
     const personaFiles = injectOpenClawContext ? prepared.personaFiles : [];
     return {
       bootstrapFiles,
       contextFiles,
       promptContextFiles,
+      projectPath,
       threadDeveloperInstructionFiles,
       personaFiles,
       memoryReferenceFiles,
@@ -162,13 +185,15 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
       memoryToolNames,
       memoryToolRouted,
       promptContext: renderCodexWorkspaceBootstrapPromptContext(promptContextFiles),
-      // Keep the last delivered instructions only when the current file is empty or missing.
       threadDeveloperInstructions: includeAgentWorkspaceInstructions
         ? instructionSnapshot.instructions || params.agentWorkspaceDeveloperInstructions || ""
         : undefined,
+      sharedAgentsInstructions: sharedAgents.instructions || undefined,
       sessionProjectGuidance:
         injectOpenClawContext && availableToolNames.has("session_project")
-          ? await params.params.prepareSessionProjectGuidance?.()
+          ? await params.params.prepareSessionProjectGuidance?.(
+              availableToolNames.has("sessions_create"),
+            )
           : undefined,
       sharedPersonaInstructions: injectOpenClawContext
         ? prepared.sharedPersonaInstructions
@@ -257,10 +282,6 @@ function renderCodexMemoryToolSearchBridge(toolNames: readonly string[]): string
   return `Codex may expose ${memoryToolNames.join(" and ")} as deferred tools. When the memory guidance above calls for memory recall, use an already-loaded memory tool directly. If the needed memory tool is deferred and not currently callable, use \`tool_search\` to load it, then call that memory tool.`;
 }
 
-/**
- * Remaps bootstrap file paths from the resolved workspace to the effective Codex
- * workspace while preserving platform path separators.
- */
 function remapCodexContextFilePath(params: {
   filePath: string;
   sourceWorkspaceDir: string;

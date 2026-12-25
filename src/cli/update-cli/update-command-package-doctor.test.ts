@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as backupConfigCapture from "../../infra/backup-config-capture.js";
 import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owner.js";
 import { runPackagePostInstallVerification } from "../../infra/package-update-verification-step.js";
@@ -43,12 +43,13 @@ import { updateResult } from "./update-command-maintenance-fixtures.test-support
 import { runPackageUpdateDoctor } from "./update-command-package.js";
 import { completeUpdateCommandRun, createUpdateRunProgress } from "./update-command-run.js";
 
+const tempDirs = createTempDirTracker();
 afterEach(async () => {
   vi.useRealTimers();
   await closeStateDatabaseForTest();
   vi.restoreAllMocks();
+  tempDirs.cleanup();
 });
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const updateRun = (env: NodeJS.ProcessEnv) => ({
   runId: createUpdateRun({ trigger: "cli" }, { env }).runId,
   env,
@@ -95,7 +96,7 @@ async function createDoctorFixture() {
   await fs.writeFile(path.join(root, "dist", "entry.js"), "export {};\n");
   await writeFixtureJson(path.join(root, "package.json"), { version: "2026.9.4" });
   await fs.writeFile(env.OPENCLAW_CONFIG_PATH, "{}\n");
-  const doctor = (overrides: Partial<Parameters<typeof runPackageUpdateDoctor>[0]> = {}) =>
+  const doctor = (overrides: Partial<Parameters<typeof runPackageUpdateDoctor>[0]>) =>
     runPackageUpdateDoctor({ root, managedServiceEnv: env, progress: {}, ...overrides });
   return { root, env, doctor };
 }
@@ -448,7 +449,6 @@ it.each([
 
 it("leaves the run ledger unchanged while the activation Doctor child is pending", async () => {
   const { root, env, doctor } = await createDoctorFixture();
-  // Ledger receipts still need real worker scheduling and monotonic clocks.
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   const { runId } = createUpdateRun({ trigger: "control-ui" }, { env });
   expect(adoptUpdateRun(runId, { env }).origin.driver?.pid).toBe(process.pid);
@@ -531,14 +531,12 @@ it("records the activation Doctor's traced sections on its step and run record",
       ["doctor:fast", 5],
     ].map(([id, ms]) => trace(`doctor.contribution.${id}`, Number(ms))),
     trace("doctor.contributions", 300_200),
-    // JSON console style carries the same message inside one record.
     `${JSON.stringify({ level: "info", message: trace("doctor.maintenance-ready", 900).trim() })}\n`,
   ].join("");
   let doctorEnv: NodeJS.ProcessEnv | undefined;
   mockDoctor(async (options) => {
     assert(typeof options === "object");
     doctorEnv = options.env;
-    // Lines arrive split across pipe chunks.
     const bytes = Buffer.from(stderr);
     for (let offset = 0; offset < bytes.length; offset += 7) {
       options.onOutputChunk?.(bytes.subarray(offset, offset + 7), "stderr");

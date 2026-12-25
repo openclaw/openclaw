@@ -27,10 +27,9 @@ const DEFAULT_COST = {
 
 const DEFAULT_CONTEXT_WINDOW = 32000;
 const DEFAULT_MAX_TOKENS = 4096;
-const DEFAULT_REFRESH_INTERVAL_SECONDS = 3600; // 1 hour
+const DEFAULT_REFRESH_INTERVAL_SECONDS = 3600;
 const MANTLE_DISCOVERY_TIMEOUT_MS = 30_000;
 const MANTLE_DISCOVERY_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
-// Bedrock's introductory Sonnet 5 rate expires at the documented UTC month boundary.
 const SONNET_5_STANDARD_PRICING_START_MS = Date.UTC(2026, 8, 1);
 const SONNET_5_PROMOTIONAL_COST = {
   input: 2,
@@ -44,7 +43,6 @@ const SONNET_5_STANDARD_COST = {
   cacheRead: 0.3,
   cacheWrite: 3.75,
 };
-/** Config auth marker meaning Mantle should mint runtime bearer tokens from IAM. */
 export const MANTLE_IAM_TOKEN_MARKER = "__amazon_bedrock_mantle_iam__";
 
 export function resolveMantleSonnet5Cost(nowMs: number = Date.now()) {
@@ -72,19 +70,13 @@ function mantleEndpoint(region: string): string {
   return `https://bedrock-mantle.${region}.api.aws`;
 }
 
-/**
- * When no explicit token is set, `resolveImplicitMantleProvider` will attempt
- * to generate one from IAM credentials via `@aws/bedrock-token-generator`.
- */
 export function resolveMantleBearerToken(env: NodeJS.ProcessEnv = process.env): string | undefined {
   return env.AWS_BEARER_TOKEN_BEDROCK?.trim() || undefined;
 }
 
-/** Token cache for IAM-derived bearer tokens, keyed by region. */
 const iamTokenCache = new Map<string, { token: string; expiresAt: number }>();
-/** Last emitted IAM token failure per region, retained until token generation succeeds. */
 const iamTokenFailureDetailByRegion = new Map<string, string>();
-const IAM_TOKEN_TTL_MS = 7200_000; // Matches the 2h token lifetime we request below.
+const IAM_TOKEN_TTL_MS = 7200_000;
 
 function resolveMantleRegion(env: NodeJS.ProcessEnv): string {
   return (
@@ -106,12 +98,6 @@ function getCachedIamTokenEntry(
   return undefined;
 }
 
-/**
- * Generate a bearer token from IAM credentials using `@aws/bedrock-token-generator`.
- *
- * Uses the AWS default credential chain (instance roles, SSO, access keys, EKS IRSA).
- * Returns undefined if the package is not installed or credentials are unavailable.
- */
 export async function generateBearerTokenFromIam(params: {
   region: string;
 }): Promise<string | undefined> {
@@ -126,7 +112,7 @@ export async function generateBearerTokenFromIam(params: {
     const { getTokenProvider } = await import("@aws/bedrock-token-generator");
     const token = await getTokenProvider({
       region: params.region,
-      expiresInSeconds: 7200, // 2 hours
+      expiresInSeconds: 7200,
     })();
     const expiresAt = resolveExpiresAtMsFromDurationMs(IAM_TOKEN_TTL_MS, { nowMs: now });
     if (expiresAt !== undefined) {
@@ -135,7 +121,6 @@ export async function generateBearerTokenFromIam(params: {
     iamTokenFailureDetailByRegion.delete(params.region);
     return token;
   } catch (error) {
-    // Keep retrying the credential chain while surfacing each distinct failure cause once.
     if (log.isEnabled("debug")) {
       const errorMessage = formatErrorMessage(error);
       if (iamTokenFailureDetailByRegion.get(params.region) !== errorMessage) {
@@ -181,7 +166,7 @@ const REASONING_PATTERNS = [
   "reasoner",
   "reasoning",
   "deepseek.r",
-  "gpt-oss-120b", // GPT-OSS 120B supports reasoning
+  "gpt-oss-120b",
   "gpt-oss-safeguard-120b",
 ];
 
@@ -217,17 +202,6 @@ type MantleDiscoveryConfig = {
 
 const discoveryCache = new Map<string, MantleCacheEntry>();
 
-/**
- * Discover available models from the Mantle `/v1/models` endpoint.
- *
- * The response is in standard OpenAI format:
- * ```json
- * { "data": [{ "id": "anthropic.claude-sonnet-4-6", "object": "model", "owned_by": "anthropic" }] }
- * ```
- *
- * Results are cached per region and bearer credential for `DEFAULT_REFRESH_INTERVAL_SECONDS`.
- * Public calls retain advisory results; strict catalog calls propagate acquisition failures.
- */
 export async function discoverMantleModels(params: {
   region: string;
   bearerToken: string;
@@ -280,7 +254,6 @@ export async function discoverMantleModels(params: {
             contextWindow: DEFAULT_CONTEXT_WINDOW,
             maxTokens: DEFAULT_MAX_TOKENS,
           };
-          // Numbered GPT models use Responses; GPT-OSS keeps the generic /v1 route.
           if (/^openai\.gpt-\d/.test(model.id)) {
             definition.api = "openai-responses";
             definition.baseUrl = `${mantleEndpoint(region)}/openai/v1`;
@@ -302,16 +275,6 @@ export async function discoverMantleModels(params: {
   }
 }
 
-/**
- * Resolve an implicit Bedrock Mantle provider if authentication is available.
- *
- * Detection priority:
- * 1. AWS_BEARER_TOKEN_BEDROCK env var → use directly
- * 2. IAM credentials → generate bearer token via `@aws/bedrock-token-generator`
- * - Region from AWS_REGION / AWS_DEFAULT_REGION / default us-east-1
- * - Models discovered from `/v1/models`
- */
-/** Public resolution keeps advisory null results; strict catalog callers retain acquired empties. */
 export async function resolveImplicitMantleProvider(params: {
   env?: NodeJS.ProcessEnv;
   discoveryMode?: "strict";
@@ -346,12 +309,30 @@ export async function resolveImplicitMantleProvider(params: {
 
   log.debug?.("Mantle provider resolved", { region, modelCount: models.length });
 
-  // Append Claude models available on Mantle's Anthropic Messages endpoint.
-  // Opus 4.7 currently needs the provider-owned bearer-auth path here, but we
-  // keep reasoning off until the underlying Anthropic transport learns Opus 4.7
-  // adaptive thinking semantics.
+  const listedClaude56 = models.flatMap(({ id }) => {
+    if (id !== "anthropic.claude-opus-5-6" && id !== "anthropic.claude-sonnet-5-6") {
+      return [];
+    }
+    const opus = id === "anthropic.claude-opus-5-6";
+    return [
+      {
+        id,
+        name: opus ? "Claude Opus 5.6" : "Claude Sonnet 5.6",
+        params: { canonicalModelId: id.slice("anthropic.".length) },
+        reasoning: true,
+        mediaInput: {
+          image: { maxSidePx: 2576, preferredSidePx: 2576, tokenMode: "provider" as const },
+        },
+        cost: opus
+          ? { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }
+          : { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+        thinkingLevelMap: { minimal: "low", xhigh: "xhigh", max: "max" },
+      },
+    ];
+  });
   const claudeModels = (
     [
+      ...listedClaude56,
       {
         id: "anthropic.claude-opus-5",
         name: "Claude Opus 5",
@@ -377,7 +358,8 @@ export async function resolveImplicitMantleProvider(params: {
       {
         id: "anthropic.claude-opus-4-7",
         name: "Claude Opus 4.7",
-        reasoning: false,
+        reasoning: true,
+        params: { canonicalModelId: "claude-opus-4-7" },
         cost: {
           input: 5,
           output: 25,
@@ -409,7 +391,6 @@ export async function resolveImplicitMantleProvider(params: {
       maxTokens: 128_000,
     } satisfies Partial<ModelDefinitionConfig>),
   );
-  // Replace generic discovery rows so first-match lookup sees exact Claude metadata.
   const exactClaudeModelIds = new Set(claudeModels.map((model) => model.id));
   const allModels = [
     ...models.filter((model) => !exactClaudeModelIds.has(model.id)),

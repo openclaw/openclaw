@@ -16,7 +16,6 @@ export function sendWorkerTaskInput<Input, Output>(params: {
   refuse: (error: Error) => void;
 }): void {
   const { slot, task, input } = params;
-  // A cancelled preparation may finish later, but it must never create or feed a worker.
   if (task.done) {
     return;
   }
@@ -69,7 +68,6 @@ export function sendWorkerTaskInput<Input, Output>(params: {
   }
 }
 
-/** Physical construction and listeners share the pool's detached creation scope. */
 export function createWorkerTaskPoolWorker<Input, Output>(params: {
   slot: Slot<Input, Output>;
   options: Pick<WorkerTaskPoolOptions<Output>, "workerUrl" | "workerOptions" | "prepareWorker">;
@@ -134,7 +132,6 @@ export function createWorkerTaskPoolWorker<Input, Output>(params: {
   }
   slot.worker = worker;
   worker.on("message", (message: unknown) => {
-    // Native message events inherit the Worker's detached creation context.
     if (params.host.receiveMessage(worker, message)) {
       return;
     }

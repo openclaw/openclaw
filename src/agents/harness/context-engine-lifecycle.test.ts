@@ -1,5 +1,6 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { buildMemorySystemPromptAddition } from "../../context-engine/delegate.js";
 import {
   registerContextEngineForOwner,
@@ -106,6 +107,24 @@ function toolCallMessage(id: string, timestamp: number) {
 }
 
 describe("harness context engine lifecycle", () => {
+  it("stops before assembly when the scheduled notice cannot be handed off", async () => {
+    const assemble = vi.fn<ContextEngine["assemble"]>();
+    const failure = new Error("Notice inbox is busy");
+    await expect(
+      prepareHarnessContextEnginePrompt({
+        ...promptDefaults,
+        contextEngine: createContextEngine({ assemble }),
+        messages: [],
+        prompt: "Import finished",
+        beforePrompt: async () => {
+          throw failure;
+        },
+        warn() {},
+      }),
+    ).rejects.toBe(failure);
+    expect(assemble).not.toHaveBeenCalled();
+  });
+
   it.each(["assemble", "prompt", "fallback"] as const)(
     "shares the history budget without rescanning the rendered prompt (%s)",
     async (operation) => {
@@ -380,7 +399,6 @@ describe("harness context engine lifecycle", () => {
   });
 
   it("keeps persisted runtime-context carriers in place during assembly", async () => {
-    // Assembly must preserve the earlier request prefix, including its carrier.
     const visibleUser = textMessage("user", "visible ask", 1);
     const persistedCarrier = runtimeContextMessage("persisted runtime context", 2);
     const visibleAssistant = textMessage("assistant", "visible answer", 3);
@@ -442,12 +460,7 @@ describe("harness context engine lifecycle", () => {
       runtimeSettings?: ContextEngineRuntimeSettings;
       sessionTarget?: ContextEngineRuntimeContext["sessionTarget"];
     }> = [];
-    const sessionTarget = {
-      agentId: "main",
-      sessionId,
-      sessionKey,
-      storePath: "/tmp/state/openclaw.sqlite",
-    };
+    const sessionTarget = mainSessionTarget(sessionId, sessionKey, "/tmp/state/openclaw.sqlite");
     const bootstrapRuntimeContext = {
       transcriptStorage: { kind: "sqlite" as const },
       sessionTarget,
@@ -538,7 +551,6 @@ describe("harness context engine lifecycle", () => {
     }
   });
 
-  // Malformed plugin results must fail before poisoning activeSession.messages.
   it.each([
     { result: undefined, error: /context engine "broken-engine"[\s\S]*messages/ },
     { result: { messages: null, estimatedTokens: 0 }, error: /messages of type null/ },

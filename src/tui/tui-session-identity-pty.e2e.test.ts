@@ -144,6 +144,29 @@ it("previews and restores the exact remembered session behind six newer prefix a
     });
   });
 }, 65_000);
+it("sends after reconnect when a live message identifies a recreated chat before history", async ({
+  signal,
+}) => {
+  const fixture = await createFixture({
+    env: {
+      OPENCLAW_TUI_PTY_DISCONNECT_REASON: "transport loss",
+      OPENCLAW_TUI_PTY_RECONNECT_OUTCOME: "recreated",
+    },
+  });
+  await withFixture(fixture, async () => {
+    await fixture.output("local ready");
+    await fixture.write("/followup queued message\r");
+    await fixture.output("Your message is queued");
+    await fixture.write("/gateway-status\r");
+    await fixture.output("gateway reconnected after transport loss");
+    await fixture.write("next message\r");
+    const rows = await fixture.rows((frame) =>
+      frame.some((row) => /agent is busy|PTY_RESPONSE: next message/.test(row)),
+    );
+    expect(rows.join("\n")).toContain("PTY_RESPONSE: next message");
+    expect((await fixture.call("recreatedHistory", signal)).payload).toEqual({ inputRunIds: [] });
+  });
+}, 65_000);
 it("hides a stale approval when startup restores the remembered session", async ({ signal }) => {
   const stateDir = tempDirs.make("openclaw-tui-identity-");
   await seedRememberedSession(stateDir);
@@ -348,7 +371,7 @@ it("keeps an explicit launch session authoritative over remembered state", async
     expect(markerSends(entries, marker)).toHaveLength(1);
   });
 }, 65_000);
-it("clears the provisional label after a remembered lookup error and retries without reseeding", async ({
+it("retries the original remembered chat after another terminal selects Home", async ({
   signal,
 }) => {
   const stateDir = tempDirs.make("openclaw-tui-restore-failure-");
@@ -371,8 +394,6 @@ it("clears the provisional label after a remembered lookup error and retries wit
     await fixture.write(previewDraft);
     await fixture.containing("session picker-target", previewDraft);
     await fixture.releaseStartup();
-    // After fallback the header/footer must agree with the send target, not
-    // retain the stale provisional label.
     const rows = await fixture.containing("local ready");
     expect(rows.join("\n")).toContain("session main");
     expect(rows.join("\n")).not.toContain("session picker-target");
@@ -388,12 +409,16 @@ it("clears the provisional label after a remembered lookup error and retries wit
     const draft = "only for the main chat";
     await fixture.write(draft);
     await fixture.containing("session main", draft);
+    const otherTerminal = await sessionFixture(stateDir, { OPENCLAW_TUI_PTY_SESSION: "main" });
+    await withFixture(otherTerminal, async () => {
+      await otherTerminal.containing("local ready", "session main");
+    });
     await fixture.releaseReconnect();
+    const launch = await fixture.call("sendChat", signal, "message", initialMessage);
+    expect(launch.payload).toMatchObject({ sessionKey: REMEMBERED_SESSION_KEY });
     const restored = await fixture.containing("local ready", "session picker-target", previewDraft);
     expect(restored.join("\n")).not.toContain(draft);
     expect(restored.join("\n")).not.toContain("PTY_SIDE_OK");
-    const launch = await fixture.call("sendChat", signal, "message", initialMessage);
-    expect(launch.payload).toMatchObject({ sessionKey: REMEMBERED_SESSION_KEY });
     await fixture.output(`PTY_RESPONSE: ${initialMessage}`);
     await fixture.write("\r");
     await fixture.output(`PTY_RESPONSE: ${previewDraft}`);
@@ -421,6 +446,27 @@ it("clears the provisional label after a remembered lookup error and retries wit
       sessionKey: "main",
     });
     expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toHaveLength(1);
+  });
+}, 65_000);
+it("sends a deferred launch once when the user reopens the remembered chat before reconnect", async () => {
+  const stateDir = tempDirs.make("openclaw-tui-manual-restore-");
+  await seedRememberedSession(stateDir);
+  const fixture = await sessionFixture(stateDir, {
+    OPENCLAW_TUI_PTY_RESTORE_FAILURES: "1",
+    OPENCLAW_TUI_PTY_INITIAL_MESSAGE: "Follow up",
+    OPENCLAW_TUI_PTY_DISCONNECT_REASON: "transport loss",
+  });
+  await withFixture(fixture, async () => {
+    await fixture.containing("local ready", "session main");
+    await fixture.write(`/session ${REMEMBERED_SESSION_KEY}\r`);
+    await fixture.containing(`session ${REMEMBERED_SESSION_KEY}`);
+    await fixture.write("/session agent:main:mode-target\r");
+    await fixture.containing("session agent:main:mode-target");
+    await fixture.write("/gateway-status\r");
+    await fixture.containing("gateway reconnected after transport loss", "session mode-target");
+    expect(markerSends(await readFixtureLog(fixture.logPath), "Follow up")).toMatchObject([
+      { payload: { sessionKey: REMEMBERED_SESSION_KEY } },
+    ]);
   });
 }, 65_000);
 it("does not send a deferred launch to Home when reconnect finds the remembered chat deleted", async ({
@@ -548,17 +594,14 @@ it.for([
   },
 );
 it("starts normally when the pre-render state read throws", async () => {
-  // Future schemas must fail inside the rendered UI, not reject before tui.start().
   const stateDir = tempDirs.make("openclaw-tui-future-state-");
   await seedRememberedSession(stateDir);
-  // Make the seeded DB unreadable to the current schema owner before any query runs.
   const dbPath = path.join(stateDir, "state", "openclaw.sqlite");
   const db = new DatabaseSync(dbPath);
   db.exec("PRAGMA user_version = 999");
   db.close();
   const fixture = await sessionFixture(stateDir, { OPENCLAW_TUI_PTY_RESTORE_DELAY_MS: "10000" });
   await withFixture(fixture, async () => {
-    // The failed read must leave the default label visible.
     const rows = await fixture.rows(
       (frame) =>
         frame.some((row) => row.includes("session main")) &&

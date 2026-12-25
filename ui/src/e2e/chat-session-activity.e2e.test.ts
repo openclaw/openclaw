@@ -253,7 +253,6 @@ suite.define(() => {
                 node.getBoundingClientRect().height /
                 Number.parseFloat(getComputedStyle(node.querySelector(".chat-text")!).lineHeight),
             );
-          // The user's own preview: five lines, the last one under the fade.
           expect(await heightInLines()).toBeGreaterThan(4.6);
           expect(await heightInLines()).toBeLessThan(5);
           expect(await content.evaluate((node) => getComputedStyle(node).maskImage)).toContain(
@@ -339,9 +338,12 @@ suite.define(() => {
             ],
           );
           await thread.getByText("Later transcript paragraph 36.", { exact: true }).waitFor();
-          await thread.hover();
-          await page.mouse.wheel(0, -3000);
+          await thread.evaluate((element) => {
+            element.scrollTop = 0;
+          });
           const group = page.locator(".chat-group--inter-session");
+          const user = thread.locator(".chat-group.user:not(.chat-group--inter-session)");
+          await user.waitFor();
           const source = group.locator(".chat-group-messages > .chat-reply-attribution");
           const link = source.locator("a[data-session-key]");
           await link.getByText(label, { exact: true }).waitFor();
@@ -368,20 +370,17 @@ suite.define(() => {
               };
             });
           const collapsed = await geometry();
-          // Narrow rows identify the source in text, like other participants.
           if (width === 390) {
             expect(collapsed.avatarWidth).toBe(0);
           } else {
             expect(collapsed.avatarWidth).toBeGreaterThan(0);
           }
           expect(collapsed.avatarRight).toBeLessThan(collapsed.bubbleLeft);
-          // Incoming messages share the participant bubble's column, not the agent's.
-          const columns = await page.evaluate(() =>
-            [".chat-group--inter-session", ".chat-group.user:not(.chat-group--inter-session)"].map(
-              (selector) =>
-                getComputedStyle(document.querySelector(selector)!).getPropertyValue(
-                  "--chat-message-column-max",
-                ),
+          const columns = await Promise.all(
+            [group, user].map((locator) =>
+              locator.evaluate((element) =>
+                getComputedStyle(element).getPropertyValue("--chat-message-column-max"),
+              ),
             ),
           );
           expect(columns[0]).toBe(columns[1]);
@@ -410,7 +409,6 @@ suite.define(() => {
                 .evaluate((node) => getComputedStyle(node).pointerEvents),
             ).toBe("none");
           }
-          // Like a participant footer, time shows only for the hovered or tapped message.
           const timeOpacity = (index: number) =>
             group
               .locator(".chat-inter-session-message")
@@ -419,7 +417,6 @@ suite.define(() => {
               .evaluate((node) => getComputedStyle(node).opacity);
           await expect.poll(() => timeOpacity(0)).toBe("1");
           expect(await timeOpacity(1)).toBe("0");
-          // Descriptions use the participant preview height, so only the phone fades.
           if (width === 390) {
             await preview.and(first.locator("[data-preview-overflow]")).waitFor();
             expect(await preview.evaluate((node) => getComputedStyle(node).maskImage)).toContain(
@@ -600,7 +597,6 @@ suite.define(() => {
               .evaluate((originalLink) => document.activeElement === originalLink),
           ).toBe(true);
           const wide = await widthGeometry();
-          // The open entry sizes to its content inside the participant column, like other participants.
           expect(wide.bubbleRight).toBeLessThanOrEqual(wide.columnRight + 1);
           expect(wide.bubbleLeft).toBeCloseTo(narrow.bubbleLeft, 0);
           expect(wide.descriptionWidth).toBeCloseTo(wide.originalWidth!, 0);

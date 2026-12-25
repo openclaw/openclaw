@@ -49,8 +49,6 @@ export function buildMemoryEmbeddingCacheSchema(table: string): string {
   `;
 }
 
-// Only rebuildable index state belongs here, in child-before-parent drop order.
-// Origins, tombstones, and canonical sessions are durable owners, not index data.
 export const MEMORY_INDEX_DERIVED_TABLES = [
   MEMORY_INDEX_VECTOR_TABLE,
   MEMORY_INDEX_FTS_TABLE,
@@ -96,7 +94,6 @@ export function buildMemoryIndexStrictSchema(params: {
   `;
 }
 
-// Frozen pre-binary contract, including the older non-STRICT spelling below.
 const LEGACY_CHUNK_SCHEMA = `
   CREATE TABLE IF NOT EXISTS memory_index_chunks (
     id TEXT PRIMARY KEY,
@@ -137,7 +134,6 @@ export const MEMORY_INLINE_RECALL_COLUMNS = [
   ["project_key", "project_key TEXT"],
 ] as const;
 
-/** Exact current and shipped storage fragments, shared by admission and catalog generation. */
 export function buildMemoryStorageSchema(params: {
   table: string;
   chunks: boolean;

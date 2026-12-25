@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Connects the composer to its floating panels: reports the composer's frame, closes the panels when the
-/// draft is focused or typed into, and gives focus back after a pick. A no-op off the phone.
 struct ChatComposerPanelBridge: ViewModifier {
     let composer: OpenClawChatComposer
     #if os(iOS)
@@ -16,7 +14,6 @@ struct ChatComposerPanelBridge: ViewModifier {
                 space.map { proxy.frame(in: .named($0)) }
             } action: { self.panels?.composerFrame = $0 }
             .onDisappear { self.panels?.composerFrame = nil }
-            .onChange(of: self.panels?.focusRequest) { _, _ in self.composer.focusDraft() }
             .onChange(of: self.composer.isFocused) { _, focused in
                 if focused { self.panels?.dismiss() }
             }
@@ -66,19 +63,38 @@ final class ChatComposerPanelController {
     var effortBarHeight: CGFloat = 0
     /// The status strip's surface in global coordinates, kept clear of the bar's tap-outside area.
     var statusStripFrame: CGRect?
-    /// Bumped when the composer should take focus back after the picker closes.
-    private(set) var focusRequest = 0
+    @ObservationIgnored
+    var keyboardInset: CGFloat = 0
+    private(set) var heldKeyboardInset: CGFloat?
+    var keepsComposerOpen: Bool {
+        self.panel != nil || self.heldKeyboardInset != nil
+    }
+
+    private func holdKeyboardInset(for panel: ChatComposerPanel) {
+        guard panel == .model, self.heldKeyboardInset == nil else { return }
+        self.heldKeyboardInset = self.keyboardInset
+    }
+
+    @ObservationIgnored
+    weak var editor: UITextView?
     /// The model sheet opens with Provider accounts pushed; it holds until the sheet is gone.
     private(set) var opensAccounts = false
     private var returnsFocus = false
+
+    func focusRestoredDraft() {
+        guard let editor, editor.isEditable, editor.becomeFirstResponder() else { return }
+        let end = editor.endOfDocument
+        editor.selectedTextRange = editor.textRange(from: end, to: end)
+        editor.scrollRangeToVisible(editor.selectedRange)
+    }
 
     func toggle(_ panel: ChatComposerPanel, composerFocused: Bool) {
         guard self.panel != panel else {
             self.dismiss()
             return
         }
-        // The picker opens with the keyboard down; the composer gets it back when the sheet closes.
         self.returnsFocus = panel == .model && composerFocused
+        self.holdKeyboardInset(for: panel)
         self.opensAccounts = false
         self.panel = panel
     }
@@ -90,7 +106,14 @@ final class ChatComposerPanelController {
     }
 
     func dismiss() {
+        self.pickerWillLeave()
         self.panel = nil
+    }
+
+    func pickerWillLeave() {
+        guard self.panel == .model, self.returnsFocus else { return }
+        self.returnsFocus = false
+        self.editor?.becomeFirstResponder()
     }
 
     /// Bumped when VoiceOver closes the effort bar, so its chip takes the VoiceOver cursor back.
@@ -106,16 +129,63 @@ final class ChatComposerPanelController {
     func openAccounts() {
         self.returnsFocus = false
         self.opensAccounts = true
+        self.holdKeyboardInset(for: .model)
         self.panel = .model
     }
 
-    /// Runs once the picker sheet is gone, however it closed: the keyboard follows if it was up.
+    /// Runs once the picker sheet is gone, however it closed.
     func pickerDidDismiss() {
-        if self.returnsFocus {
-            self.focusRequest += 1
-        }
         self.opensAccounts = false
-        self.returnsFocus = false
+        self.heldKeyboardInset = nil
+    }
+}
+
+struct ChatKeyboardVisibility: ViewModifier {
+    @Binding var isVisible: Bool
+    @Environment(\.openClawChatComposerPanels) private var panels
+
+    private var isHeld: Bool {
+        self.panels?.heldKeyboardInset != nil
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                if !self.isHeld { self.isVisible = true }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                if !self.isHeld { self.isVisible = false }
+            }
+            .onChange(of: self.isHeld) { _, held in
+                if !held, let panels { self.isVisible = panels.keyboardInset > 0 }
+            }
+    }
+}
+
+private struct ChatKeyboardHold: ViewModifier {
+    let controller: ChatComposerPanelController
+    @State private var bottomInset: CGFloat = 0
+    @State private var containerInset: CGFloat = 0
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    func body(content: Content) -> some View {
+        let held = self.horizontalSizeClass == .compact ? self.controller.heldKeyboardInset : nil
+        content
+            .safeAreaPadding(.bottom, held ?? 0)
+            .ignoresSafeArea(held == nil ? [] : .keyboard, edges: .bottom)
+            .background {
+                Color.clear.onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: {
+                    self.bottomInset = $0
+                    self.controller.keyboardInset = max(0, $0 - self.containerInset)
+                }
+            }
+            .background {
+                Color.clear.onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: {
+                    self.containerInset = $0
+                    self.controller.keyboardInset = max(0, self.bottomInset - $0)
+                }
+                .ignoresSafeArea(.keyboard)
+            }
     }
 }
 
@@ -140,11 +210,13 @@ struct ChatComposerPanelHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .modifier(ChatKeyboardHold(controller: self.controller))
             .environment(\.openClawChatComposerPanels, self.controller)
             .overlay {
                 GeometryReader { proxy in
                     if self.controller.panel == .effort, let composer = self.controller.composerFrame {
                         self.effortBar(composer: composer, proxy: proxy)
+                            .onChange(of: self.viewModel.sessionKey) { _, _ in self.controller.dismiss() }
                     }
                 }
                 // Animate the floating bar, not the chat or its composer while the model sheet dismisses.
@@ -155,18 +227,19 @@ struct ChatComposerPanelHost: ViewModifier {
                 isPresented: Binding(
                     get: { self.controller.panel == .model },
                     set: { if !$0, self.controller.panel == .model { self.controller.dismiss() } }),
-                onDismiss: { self.controller.pickerDidDismiss() },
                 content: {
                     ChatModelPickerSheet(
                         viewModel: self.viewModel,
                         // A model whose credentials block send opens on sign-in from the chip as well.
                         opensAccounts: self.controller.opensAccounts ||
                             self.viewModel.composerModelAvailabilityMessage != nil,
-                        onPick: { self.controller.dismiss() },
                         onClose: { self.controller.dismiss() })
+                        .onChange(of: self.viewModel.sessionKey) { _, _ in self.controller.dismiss() }
                         .openClawSheetHeaderEdge()
+                        .modifier(SheetOverKeyboard(
+                            willLeave: { self.controller.pickerWillLeave() },
+                            isGone: { self.controller.pickerDidDismiss() }))
                 })
-            .onChange(of: self.viewModel.sessionKey) { _, _ in self.controller.dismiss() }
             // A change to effort, speed or the model that didn't save says so in the app's toast.
             .onChange(of: self.viewModel.settingsChangeFailure?.id) { _, _ in
                 guard let failure = self.viewModel.settingsChangeFailure else { return }
@@ -221,8 +294,6 @@ struct ChatComposerPanelHost: ViewModifier {
     }
 }
 
-/// A composer chip that opens one of the panels. The picker sheet opens with the keyboard down; the effort
-/// bar leaves the draft as it is.
 struct ChatComposerPanelButton<Label: View>: View {
     let panel: ChatComposerPanel
     let isFocused: Bool
@@ -233,21 +304,13 @@ struct ChatComposerPanelButton<Label: View>: View {
     var body: some View {
         Button {
             self.panels?.toggle(self.panel, composerFocused: self.isFocused)
-            if self.panel == .model, self.panels?.panel == .model {
-                // The draft's text view treats a false focus request as no request; end editing instead.
-                UIApplication.shared.sendAction(
-                    #selector(UIResponder.resignFirstResponder),
-                    to: nil,
-                    from: nil,
-                    for: nil)
-            }
         } label: {
             self.label()
         }
         .buttonStyle(.plain)
         .accessibilityFocused(self.$hasVoiceOverFocus)
         .onChange(of: self.panels?.effortChipFocusRequest) { _, _ in
-            if self.panel == .effort { self.hasVoiceOverFocus = true }
+            if self.panel == .model { self.hasVoiceOverFocus = true }
         }
     }
 }
@@ -259,7 +322,139 @@ struct ChatComposerPanelExpansion<Content: View>: View {
     @Environment(\.openClawChatComposerPanels) private var panels
 
     var body: some View {
-        self.content(self.isFocused || self.panels?.panel != nil)
+        self.content(self.isFocused || self.panels?.keepsComposerOpen == true)
+    }
+}
+
+private struct SheetOverKeyboard: ViewModifier {
+    let willLeave: () -> Void
+    let isGone: () -> Void
+
+    @State private var isRising = false
+    @State private var isUp = false
+    @State private var isLeaving = false
+    @State private var hasOwnKeyboard = false
+
+    func body(content: Content) -> some View {
+        content
+            .ignoresSafeArea(self.hasOwnKeyboard ? [] : .keyboard, edges: .bottom)
+            .presentationBackgroundInteraction(self.isRising ? .automatic : .enabled)
+            .background(SheetIsRisingReporter(isRising: self.lowerKeyboard, isUp: { self.isUp = true }))
+            .background(SheetDismissalReporter(
+                willLeave: {
+                    self.isLeaving = true
+                    self.willLeave()
+                },
+                isGone: self.isGone))
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                if self.isUp, !self.isLeaving { self.hasOwnKeyboard = true }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+                self.hasOwnKeyboard = false
+            }
+    }
+
+    private func lowerKeyboard() {
+        guard !self.isRising else { return }
+        self.isRising = true
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+}
+
+private struct SheetIsRisingReporter: UIViewControllerRepresentable {
+    let isRising: () -> Void
+    let isUp: () -> Void
+
+    func makeUIViewController(context _: Context) -> Reporter {
+        Reporter(isRising: self.isRising, isUp: self.isUp)
+    }
+
+    func updateUIViewController(_: Reporter, context _: Context) {}
+
+    final class Reporter: UIViewController {
+        private let isRising: () -> Void
+        private let isUp: () -> Void
+
+        init(isRising: @escaping () -> Void, isUp: @escaping () -> Void) {
+            self.isRising = isRising
+            self.isUp = isUp
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) {
+            nil
+        }
+
+        override func viewIsAppearing(_ animated: Bool) {
+            super.viewIsAppearing(animated)
+            let isRunning = self.presentedSheet.transitionCoordinator?.animate { _ in self.isRising() }
+            if isRunning != true { self.isRising() }
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            self.isUp()
+        }
+    }
+}
+
+struct SheetDismissalReporter: UIViewControllerRepresentable {
+    let willLeave: () -> Void
+    let isGone: () -> Void
+
+    func makeUIViewController(context: Context) -> Reporter {
+        Reporter(self)
+    }
+
+    func updateUIViewController(_ reporter: Reporter, context: Context) {
+        reporter.report = self
+    }
+
+    final class Reporter: UIViewController {
+        var report: SheetDismissalReporter
+
+        init(_ report: SheetDismissalReporter) {
+            self.report = report
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            nil
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            let sheet = self.presentedSheet
+            guard sheet.isBeingDismissed else { return }
+            let report = self.report
+            guard let transition = sheet.transitionCoordinator else {
+                report.willLeave()
+                report.isGone()
+                return
+            }
+            if transition.isInteractive {
+                transition.notifyWhenInteractionChanges { context in
+                    if !context.isCancelled { report.willLeave() }
+                }
+            } else {
+                report.willLeave()
+            }
+            transition.animate(alongsideTransition: nil) { context in
+                if !context.isCancelled { report.isGone() }
+            }
+        }
+    }
+}
+
+extension UIViewController {
+    fileprivate var presentedSheet: UIViewController {
+        var sheet = self
+        while let parent = sheet.parent {
+            sheet = parent
+        }
+        return sheet
     }
 }
 

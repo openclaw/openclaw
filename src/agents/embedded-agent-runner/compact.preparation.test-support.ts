@@ -6,7 +6,6 @@ type PreparationMocks = {
   buildEmbeddedExtensionFactories: typeof import("./extensions.js").buildEmbeddedExtensionFactories;
 };
 
-/** Keep prepared-runtime module registration together; factories remain lazy. */
 export function mockCompactionPreparation(
   options: { durableSession?: boolean },
   bindings: PreparationMocks,

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @vitest-environment node
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
@@ -14,9 +15,13 @@ import type { SessionGateway } from "../lib/sessions/session-capability.ts";
 import { SwarmRosterHydrator } from "../lib/sessions/swarm-roster.ts";
 import * as toast from "../lib/toast.ts";
 import { createFrameClock } from "../test-helpers/animation-frame-clock.ts";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
+import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { createSessionDataHost } from "./session-data-controller.test-support.ts";
+import { loadSidebarPagination } from "./session-data-events.ts";
 import { SessionDataOwner } from "./session-data.ts";
 
+const { pageSidebarSessions } = await loadSidebarPagination();
 const cleanups: Array<() => void> = [];
 const pageSize = SIDEBAR_SESSION_ROSTER_LIMIT;
 type ListOptions = Parameters<SessionCapability["list"]>[0];
@@ -39,6 +44,7 @@ function createFilteredSessionController(
   statusFilter: "active" | "archived" | "all",
   rowCount = 1,
   includeActiveRows = false,
+  capabilities = [SESSION_LIST_EXCLUDE_SUBAGENT_KEYS],
 ) {
   vi.stubGlobal("document", {
     addEventListener: vi.fn(),
@@ -68,6 +74,7 @@ function createFilteredSessionController(
       hasMore,
     };
   });
+  const chipRows = vi.fn(() => sessionsResult([]));
   const client = {
     request: <T>(method: string, params?: unknown): Promise<T> => {
       if (method === "sessions.groups.list") {
@@ -75,6 +82,9 @@ function createFilteredSessionController(
       }
       if (method === "sessions.subscribe") {
         return Promise.resolve({ subscribed: true } as T);
+      }
+      if ((params as { source?: string } | undefined)?.source === "agent-roster") {
+        return Promise.resolve(chipRows() as T);
       }
       const { archived, ...options } = (params ?? {}) as NonNullable<
         Parameters<SessionCapability["list"]>[0]
@@ -89,6 +99,9 @@ function createFilteredSessionController(
     },
   } as GatewayBrowserClient;
   const { gateway, update, emitEvent } = createGatewayHarness(client);
+  update({
+    hello: { ...gatewayHelloForMethods([], ["operator.read"]), features: { capabilities } },
+  });
   let selectedAgentId = "main";
   const agentSelection = {
     get state() {
@@ -114,6 +127,7 @@ function createFilteredSessionController(
     client,
     agentsList: {
       defaultId: "main",
+      mainKey: "main",
       agents: [{ id: "main" }, { id: "research" }],
     } as ApplicationContext["agents"]["state"]["agentsList"],
   };
@@ -124,12 +138,14 @@ function createFilteredSessionController(
     sessions,
     agents: {
       state: agentsState,
+      ensureList: async () => agentsState.agentsList,
       subscribe(listener: (state: ApplicationContext["agents"]["state"]) => void) {
         agentListeners.add(listener);
         return () => agentListeners.delete(listener);
       },
     },
     agentSelection,
+    agentIdentity: { get: () => null, subscribe: () => () => undefined, ensure: async () => {} },
   } as unknown as ApplicationContext;
   const host = createSessionDataHost(context, {
     connected: true,
@@ -143,7 +159,9 @@ function createFilteredSessionController(
   cleanups.unshift(() => controller.disconnect());
 
   return {
+    rows,
     notify,
+    chipRows,
     client,
     context,
     host,
@@ -154,11 +172,7 @@ function createFilteredSessionController(
     controller,
     list,
     publishPresence: (instanceId: string) =>
-      emitEvent({
-        type: "event",
-        event: "presence",
-        payload: { presence: [{ instanceId, ts: 1 }] },
-      }),
+      emitEvent(gatewayEventFrame("presence", { presence: [{ instanceId, ts: 1 }] })),
     expectRows: (count: number) => expect(controller.sessionsResult?.sessions).toHaveLength(count),
     expectQuery: (query: ListOptions) =>
       expect(list).toHaveBeenLastCalledWith(expect.objectContaining(query)),
@@ -187,16 +201,14 @@ function createFilteredSessionController(
       controller.resetSessionList();
     },
     publishSessionChanged: (payload: Record<string, unknown> = {}) =>
-      emitEvent({
-        type: "event" as const,
-        event: "sessions.changed",
-        payload: {
+      emitEvent(
+        gatewayEventFrame("sessions.changed", {
           sessionKey: "agent:main:remote-change",
           agentId: "main",
           reason: "archive",
           ...payload,
-        },
-      }),
+        }),
+      ),
     publishAgentRoster: (agentIds: string[] | null) => {
       agentsState.agentsList = agentIds
         ? {
@@ -222,6 +234,76 @@ async function readyController(...args: Parameters<typeof createFilteredSessionC
 }
 
 describe("filtered sidebar session event refresh", () => {
+  it("only wakes unread chips when their inputs change", async () => {
+    const { controller, context, chipRows, notify } = createFilteredSessionController("active");
+    let unread = false;
+    chipRows.mockImplementation(() => ({
+      ...sessionsResult([]),
+      unreadAgentIds: unread ? ["research"] : [],
+    }));
+    const listen = vi.spyOn(context.sessions, "subscribeList");
+    controller.connect();
+    await controller.refreshSidebarSessions();
+    const query = listen.mock.calls.find(([scope]) => scope.source === "agent-roster")![0];
+    const refresh = () => context.sessions.refreshList({ ...query, force: true });
+    await refresh();
+    notify.mockClear();
+    await refresh();
+    expect(notify).not.toHaveBeenCalled();
+    unread = true;
+    await refresh();
+    expect(notify).toHaveBeenCalledOnce();
+    expect(controller.chipUnreadAgentIds).toEqual(["research"]);
+  });
+
+  it("keeps the next chat reachable after a worker archive on an unfiltered Gateway", async () => {
+    vi.useFakeTimers();
+    const { controller, rows, publishSessionChanged } = await readyController(
+      "active",
+      pageSize * 2 + 2,
+      true,
+      [],
+    );
+    const worker = rows[pageSize]!;
+    worker.key = "agent:main:subagent:background";
+    const target = rows[pageSize * 2]!.key;
+    await pageSidebarSessions(controller);
+    expect(controller.sessionsResult?.sessions.some((row) => row.key === target)).toBe(false);
+    rows.splice(pageSize, 1);
+    publishSessionChanged({
+      reason: "patch",
+      sessionKey: worker.key,
+      session: { ...worker, archived: true, updatedAt: 10_000 },
+      ancestorSessions: [],
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pageSidebarSessions(controller);
+    expect(controller.sessionsResult?.sessions.map((row) => row.key)).toContain(target);
+  });
+
+  it("restores the Active window once with fresh rows after visiting All", async () => {
+    const { controller, list, rows, selectStatusFilter } = await readyController(
+      "active",
+      pageSize * 2 + 1,
+      true,
+    );
+    list.mockClear();
+    await pageSidebarSessions(controller);
+    expect(list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ offset: pageSize }));
+    const keys = () => controller.sessionsResult?.sessions.map((row) => row.key);
+    const stale = rows[pageSize]!.key;
+    expect(keys()).toContain(stale);
+    selectStatusFilter("all");
+    await controller.refreshSidebarSessions();
+    rows[pageSize] = { ...rows[pageSize]!, key: "agent:main:replacement" };
+    list.mockClear();
+    selectStatusFilter("active");
+    await controller.refreshSidebarSessions();
+    expect(keys()).toContain("agent:main:replacement");
+    expect(keys()).not.toContain(stale);
+    expect(list.mock.calls.filter(([q]) => q?.excludeSubagentKeys)).toHaveLength(1);
+  });
+
   it.each(["active", "all"] as const)(
     "coalesces %s session and presence publications while preserving immediate state",
     async (statusFilter) => {
@@ -393,7 +475,9 @@ describe("filtered sidebar session event refresh", () => {
         true,
       );
 
-      await controller.loadMoreSidebarSessions();
+      list.mockClear();
+      await pageSidebarSessions(controller);
+      expect(list).toHaveBeenCalledOnce();
       expectRows(pageSize * 2);
       expectQuery({ involvingMe: true, offset: pageSize });
       await controller.refreshSidebarSessions();
@@ -421,7 +505,6 @@ describe("filtered sidebar session event refresh", () => {
       expectQuery({ agentId: "research", involvingMe: true });
       expectRows(pageSize);
 
-      // A mutation of the previous agent can settle after this selection.
       const outcome = await context.sessions.reconcileMutation("main");
       expect(outcome.status).toBe("refreshed");
       expectQuery({ agentId: "main" });
@@ -430,7 +513,9 @@ describe("filtered sidebar session event refresh", () => {
       controller.refreshPresentation();
       expect(list).toHaveBeenCalledTimes(readsAfterMutation);
       expect(controller.sessionsAgentId).toBe("research");
-      await controller.loadMoreSidebarSessions();
+      list.mockClear();
+      await pageSidebarSessions(controller);
+      expect(list).toHaveBeenCalledOnce();
       expectQuery({ agentId: "research", involvingMe: true, offset: pageSize });
       expectRows(pageSize * 2);
 

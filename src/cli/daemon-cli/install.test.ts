@@ -1,19 +1,44 @@
 import "./install.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { ServiceStartRefusalError } from "../../daemon/service-inspection-error.js";
+import {
+  ServiceInspectionError,
+  ServiceStartRefusalError,
+} from "../../daemon/service-inspection-error.js";
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service.js";
+import { isSystemdUserServiceAvailable } from "../../daemon/systemd.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
+import * as wsl from "../../infra/wsl.js";
+import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container-host-fs.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { nodeProbeOutput } from "./install.test-helpers.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
 import type { DaemonInstallOptions } from "./types.js";
 
-const { runGlobalPackageUpdateSteps } = vi.hoisted(() => ({
+const { findInstalledSystemdGatewayScope, runGlobalPackageUpdateSteps } = vi.hoisted(() => ({
+  findInstalledSystemdGatewayScope: vi.fn(async (): Promise<{ scope: string } | null> => null),
   runGlobalPackageUpdateSteps: vi.fn(),
+}));
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
+vi.mock("../../daemon/systemd-user-transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/systemd-user-transport.js")>()),
+  resolveSystemdUserTransport: (await import("../../test-utils/container-host-fs.js"))
+    .selectTestTransport,
+}));
+vi.mock("../../daemon/systemd.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/systemd.js")>()),
+  findInstalledSystemdGatewayScope,
+  isSystemdUserServiceAvailable: vi.fn(async () => true),
+  resolveSystemdUserServiceAccount: () => "pi",
+  readSystemdUserLingerStatus: async () => ({ user: "pi", linger: "no" }),
 }));
 // mock-isolation: records any durable-copy replacement instead of running npm on the test host.
 vi.mock("../../infra/package-update-steps.js", () => ({ runGlobalPackageUpdateSteps }));
@@ -103,6 +128,77 @@ describe("runDaemonInstall", () => {
     );
   });
 
+  it.each([
+    { name: "a new user service", scope: "user", warns: true },
+    { name: "an already installed user service", scope: "user", loaded: true, warns: true },
+    {
+      name: "a selected node service",
+      scope: "user",
+      loaded: true,
+      unit: "custom.service",
+      kind: "node",
+      args: ["operator-wrapper"],
+      warns: false,
+    },
+    {
+      name: "an unmarked node command",
+      scope: "user",
+      loaded: true,
+      unit: "custom.service",
+      args: ["openclaw", "node", "run"],
+      warns: false,
+    },
+    {
+      name: "an unmarked node command with a runtime and profile",
+      scope: "user",
+      loaded: true,
+      unit: "custom.service",
+      args: ["node", "/opt/openclaw.mjs", "--profile", "work", "node", "run"],
+      warns: false,
+    },
+    {
+      name: "a custom Gateway with a node unit name",
+      scope: "user",
+      loaded: true,
+      unit: "openclaw-node.service",
+      args: ["openclaw", "--profile", "node", "gateway", "run"],
+      warns: true,
+    },
+    { name: "a system service", scope: "system", warns: false },
+    { name: "an update", scope: "user", updating: true, warns: false },
+  ])("warns that the Gateway stops at logout for $name: $warns", async (testCase) => {
+    const { scope, loaded, updating, warns, unit, kind, args } = testCase;
+    mockProcessPlatform("linux");
+    vi.mocked(isSystemdUserServiceAvailable).mockClear();
+    findInstalledSystemdGatewayScope.mockResolvedValue({ scope });
+    onTestFinished(() => void findInstalledSystemdGatewayScope.mockReset());
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", updating ? "1" : undefined);
+    vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", unit);
+    if (loaded) {
+      loadedService({
+        programArguments: args ?? ["openclaw", "gateway", "run"],
+        environment: kind ? { OPENCLAW_SERVICE_KIND: kind } : {},
+      });
+    } else {
+      installDaemonServiceAndEmitMock.mockImplementationOnce(async (params) => {
+        await (params as { onVerified: () => Promise<void> }).onVerified();
+      });
+    }
+
+    await runDaemonInstall({ json: true });
+
+    expect(actionState.failed).toEqual([]);
+    expect(actionState.warnings.filter((message) => message.includes("enable-linger"))).toEqual(
+      warns
+        ? [
+            "Systemd lingering is disabled for pi. The Gateway service can stop after the last login session ends. Run: sudo loginctl enable-linger pi",
+          ]
+        : [],
+    );
+    expect(actionState.emitted.at(-1)?.result).toBe(loaded ? "already-installed" : undefined);
+    expect(isSystemdUserServiceAvailable).not.toHaveBeenCalled();
+  });
+
   it("runs pin admission before planning and preserves the service on refusal", async () => {
     pinMigrationMock.mockRejectedValueOnce(
       new Error("Runtime pin migration conflict; run openclaw doctor."),
@@ -112,6 +208,53 @@ describe("runDaemonInstall", () => {
 
     expectFailure("Runtime pin migration conflict");
     expectNoCalls(pinSnapshotMock, buildGatewayInstallPlanMock, service.install);
+  });
+
+  it("adds foreground hints only when service inspection reports no service manager", async () => {
+    mockProcessPlatform("linux");
+    vi.spyOn(wsl, "isWSL").mockResolvedValue(false);
+    delete process.env.OPENCLAW_PROFILE;
+    delete process.env.OPENCLAW_CONTAINER_HINT;
+
+    const unavailableMessage =
+      "No supported service manager detected. Manage the Gateway through the supervisor or terminal that started it.";
+    const userBusError = new ServiceInspectionError("systemd-user-bus-unavailable");
+    for (const error of [
+      new ServiceInspectionError("service-manager-unavailable"),
+      userBusError,
+      new Error(unavailableMessage),
+    ]) {
+      service.readCommand.mockRejectedValueOnce(error);
+      await runDaemonInstall({ json: true });
+    }
+
+    expect(actionState.failed).toEqual([
+      {
+        message: unavailableMessage,
+        hints: [
+          "systemd user services are unavailable; install/enable systemd or run the gateway under your supervisor.",
+          "If you're in a container, run the gateway in the foreground instead of as a service: `openclaw gateway run`.",
+        ],
+      },
+      { message: userBusError.message },
+      { message: "SERVICE_DEFINITION_UNKNOWN: Service definition cannot be safely inspected." },
+    ]);
+  });
+
+  it("adds WSL hints when service inspection reports no service manager", async () => {
+    mockProcessPlatform("linux");
+    vi.spyOn(wsl, "isWSL").mockResolvedValue(true);
+    service.readCommand.mockRejectedValueOnce(
+      new ServiceInspectionError("service-manager-unavailable"),
+    );
+
+    await runDaemonInstall({ json: true });
+
+    expect(actionState.failed[0]?.hints).toEqual([
+      "WSL2 needs systemd enabled: edit /etc/wsl.conf and add systemd=true under [boot].",
+      "Then run: wsl --shutdown (from PowerShell) and reopen your distro.",
+      "Verify: systemctl --user status",
+    ]);
   });
 
   it.each([true, false])(
@@ -276,7 +419,6 @@ describe("runDaemonInstall", () => {
   ])(
     "checks caller custody before config preparation when change is $change",
     async ({ change, revision, definition }) => {
-      // The operator's change completed before this install subprocess captured its own snapshot.
       const current = {
         revision: "current-pin",
         definition: change === "none-absent" ? undefined : "current-service",
@@ -455,7 +597,6 @@ describe("runDaemonInstall", () => {
   });
 
   it("rejects an unsupported --runtime bun before replacing the durable copy a service runs", async () => {
-    // A service already runs the durable 1.0.0 copy; this CLI is npx openclaw@1.2.3.
     const root = tempDirs.make("openclaw-npx-bun-");
     const npxPackage = path.join(root, ".npm", "_npx", "abc", "node_modules", "openclaw");
     fs.mkdirSync(npxPackage, { recursive: true });
@@ -474,7 +615,6 @@ describe("runDaemonInstall", () => {
     const durableManifest = path.join(durablePackage, "package.json");
     fs.writeFileSync(durableManifest, '{"name":"openclaw","version":"1.0.0"}');
     fs.writeFileSync(path.join(durablePackage, "openclaw.mjs"), "");
-    // The install guard requires the account's canonical state dir.
     process.env.HOME = root;
     delete process.env.OPENCLAW_STATE_DIR;
     process.env.PATH = path.join(root, "no-bun");
@@ -484,7 +624,6 @@ describe("runDaemonInstall", () => {
       "gateway",
       "install",
     ]);
-    // The real planner selects the runtime; any Bun it probes (even a Bun test host) is 1.3.0.
     const probe = JSON.parse(nodeProbeOutput("26.12.1").stdout);
     runExecMock.mockResolvedValue({ stdout: JSON.stringify({ ...probe, bunVersion: "1.3.0" }) });
     const { buildGatewayInstallPlan } = await vi.importActual<
@@ -554,6 +693,47 @@ describe("runDaemonInstall", () => {
     expect(actionState.warnings).toContain(
       "Gateway service OPENCLAW_WRAPPER differs from the current wrapper install plan; refreshing the install.",
     );
+  });
+
+  it.each([false, "prepared-release"] as const)(
+    "prepares the installed package before activating the service (%s)",
+    async (prepared) => {
+      const adoption = vi
+        .spyOn(await import("./lifecycle.js"), "tryAdoptManagedGatewayPackage")
+        .mockResolvedValue(prepared);
+
+      await runDaemonInstall({ json: true, force: true });
+
+      if (prepared === false) {
+        expect(installDaemonServiceAndEmitMock).not.toHaveBeenCalled();
+      } else {
+        expect(installDaemonServiceAndEmitMock).toHaveBeenCalledOnce();
+        expect(adoption).toHaveBeenCalledBefore(installDaemonServiceAndEmitMock);
+      }
+    },
+  );
+
+  it("keeps environment wrapper staging out of resident release adoption", async () => {
+    const adoption = vi
+      .spyOn(await import("./lifecycle.js"), "tryAdoptManagedGatewayPackage")
+      .mockResolvedValue(undefined);
+    const { resolvePrefix } = await import("../../update/store.js");
+    const wrapper = "/usr/local/bin/openclaw-doppler";
+    process.env.OPENCLAW_WRAPPER = wrapper;
+    loadedService({
+      programArguments: [
+        resolveTestNodeExecPath(),
+        path.join(resolvePrefix(), "openclaw-launcher.mjs"),
+        "gateway",
+      ],
+    });
+
+    await runDaemonInstall({ json: true, force: true, stageOnly: true });
+
+    expect(actionState.failed).toEqual([]);
+    expect(readFirstInstallPlanArg().wrapperPath).toBe(wrapper);
+    expect(installDaemonServiceAndEmitMock).toHaveBeenCalledOnce();
+    expect(adoption).not.toHaveBeenCalled();
   });
 
   it("reinstalls when the installed service still runs from nvm even if the installer runtime does not", async () => {
@@ -632,5 +812,65 @@ describe("runDaemonInstall", () => {
       expect(env[key]).toBeUndefined();
     }
     expect(env.PATH).not.toContain("/tmp/doctor-bin");
+  });
+});
+
+describe("runDaemonInstall inside a distrobox container", () => {
+  setupInstallTests();
+
+  beforeEach(() => {
+    mockProcessPlatform("linux");
+    setHostUserRuntime("shared");
+    for (const [key, value] of Object.entries(distroboxTestEnv)) {
+      vi.stubEnv(key, value);
+    }
+  });
+
+  afterEach(() => {
+    setHostUserRuntime("absent");
+  });
+
+  it("refuses a new service before writing it and offers the foreground route", async () => {
+    await runDaemonInstall({ json: true });
+
+    expectFailure('OpenClaw is running inside the distrobox container "dev-box"');
+    expect(actionState.failed[0]?.hints?.[0]).toContain("openclaw gateway run");
+    expect(actionState.failed[0]?.result).toBe("container-shares-host-manager");
+    expectNoCalls(
+      pinMigrationMock,
+      readConfigFileSnapshotMock,
+      buildGatewayInstallPlanMock,
+      installDaemonServiceAndEmitMock,
+    );
+  });
+
+  it("installs a service that a wrapper starts", async () => {
+    await runDaemonInstall({ json: true, wrapper: "/home/test/.local/bin/openclaw-dev-box" });
+
+    expect(actionState.failed).toEqual([]);
+    expect(installDaemonServiceAndEmitMock).toHaveBeenCalledOnce();
+  });
+
+  it("keeps reinstalling a service that already exists", async () => {
+    loadedService();
+
+    await expectReinstall({ force: true });
+
+    expect(actionState.failed).toEqual([]);
+  });
+
+  it("keeps the installed wrapper when a forced reinstall names none", async () => {
+    const wrapper = "/home/test/.local/bin/openclaw-dev-box";
+    loadedService({
+      programArguments: [wrapper, "gateway", "run"],
+      environment: { OPENCLAW_WRAPPER: wrapper },
+    });
+
+    await expectReinstall({ force: true });
+
+    expect(actionState.failed).toEqual([]);
+    expect(buildGatewayInstallPlanMock).toHaveBeenCalledWith(
+      expect.objectContaining({ wrapperPath: wrapper }),
+    );
   });
 });

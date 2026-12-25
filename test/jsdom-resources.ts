@@ -15,9 +15,6 @@ type JsdomListener = {
   signal?: AbortSignal;
 };
 
-// Source modules re-evaluate between files, unlike externalized dependencies.
-// Their native registrations must retire with that generation, not accumulate
-// on the shared window after their module graph and DOM fixtures are gone.
 export function trackJsdomResources(): JsdomResourceTracking | undefined {
   if (typeof document === "undefined" || typeof MutationObserver === "undefined") {
     return undefined;
@@ -26,7 +23,8 @@ export function trackJsdomResources(): JsdomResourceTracking | undefined {
   const ownerWindow = window;
   const eventTargetPrototype = ownerWindow.EventTarget.prototype;
   const listeners: JsdomListener[] = [];
-  const observers = new Set<MutationObserver>();
+  const repoObservers = new WeakSet<MutationObserver>();
+  const activeObservers = new Set<MutationObserver>();
   const wrapped = new WeakSet<EventListenerOrEventListenerObject>();
   const forgetListener = (
     target: EventTarget,
@@ -97,15 +95,12 @@ export function trackJsdomResources(): JsdomResourceTracking | undefined {
     listeners.push({ target, type, callback, registered, capture, signal });
     return registered;
   };
-  // Native methods are captured once and always invoked with their original target.
   // oxlint-disable-next-line typescript/unbound-method -- called with the native EventTarget as this.
   const add = eventTargetPrototype.addEventListener;
   // oxlint-disable-next-line typescript/unbound-method -- called with the native EventTarget as this.
   const remove = eventTargetPrototype.removeEventListener;
   eventTargetPrototype.addEventListener = function (type, callback, options) {
     let registered = callback;
-    // Only these targets survive body replacement. Avoid a stack capture for
-    // the ordinary short-lived element listeners in every rendered view.
     if (
       callback &&
       (this === ownerWindow ||
@@ -122,8 +117,6 @@ export function trackJsdomResources(): JsdomResourceTracking | undefined {
   eventTargetPrototype.removeEventListener = function (type, callback, options) {
     return remove.call(this, type, forgetListener(this, type, callback, options), options);
   };
-  // Vitest captures window.addEventListener before tests to count error handlers;
-  // that own method bypasses EventTarget.prototype and needs the same ownership.
   const addWindow = ownerWindow.addEventListener.bind(ownerWindow);
   const removeWindow = ownerWindow.removeEventListener.bind(ownerWindow);
   ownerWindow.addEventListener = function (
@@ -142,7 +135,6 @@ export function trackJsdomResources(): JsdomResourceTracking | undefined {
     callback: EventListenerOrEventListenerObject,
     options?: boolean | EventListenerOptions,
   ) {
-    // Vitest counts Window error-handler removals, including native no-ops.
     return removeWindow(type, forgetListener(ownerWindow, type, callback, options)!, options);
   };
   const NativeMutationObserver = MutationObserver;
@@ -150,11 +142,22 @@ export function trackJsdomResources(): JsdomResourceTracking | undefined {
     constructor(callback: MutationCallback) {
       super(callback);
       if (isRepoOwnedRegistrationStack(new Error().stack)) {
-        observers.add(this);
+        repoObservers.add(this);
       }
     }
+
+    override observe(...args: Parameters<MutationObserver["observe"]>) {
+      super.observe(...args);
+      if (repoObservers.has(this)) {
+        activeObservers.add(this);
+      }
+    }
+
+    override disconnect() {
+      super.disconnect();
+      activeObservers.delete(this);
+    }
   }
-  // Vitest's jsdom globals and window are distinct objects. Source may use either.
   globalThis.MutationObserver = ownerWindow.MutationObserver = TrackedMutationObserver;
   return {
     document: ownerDocument,
@@ -162,10 +165,10 @@ export function trackJsdomResources(): JsdomResourceTracking | undefined {
       return listeners.filter((entry) => !entry.signal?.aborted);
     },
     retire() {
-      for (const observer of observers) {
+      for (const observer of activeObservers) {
         observer.disconnect();
       }
-      observers.clear();
+      activeObservers.clear();
       for (const { target, type, registered, capture } of listeners.splice(0)) {
         if (target === ownerWindow) {
           removeWindow(type, registered, capture);

@@ -1,4 +1,4 @@
-import type { CodexThreadItem } from "./protocol.js";
+import type { CodexThreadItem, JsonObject } from "./protocol.js";
 
 export function createNativeCommandItem(
   overrides: Pick<CodexThreadItem, "id"> &
@@ -7,7 +7,7 @@ export function createNativeCommandItem(
         CodexThreadItem,
         "command" | "cwd" | "status" | "aggregatedOutput" | "exitCode" | "durationMs"
       >
-    >,
+    > & { commandActions?: JsonObject[] },
 ) {
   return {
     type: "commandExecution",
@@ -16,7 +16,7 @@ export function createNativeCommandItem(
     processId: null,
     source: "agent",
     status: "completed",
-    commandActions: [],
+    commandActions: [] as JsonObject[],
     aggregatedOutput: null,
     exitCode: 0,
     durationMs: 42,

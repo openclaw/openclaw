@@ -174,8 +174,6 @@ function sessionFixture(
   const sessionStore = { main: initialEntry };
   admit(owner, admittedEntry ?? undefined);
   return {
-    initialEntry,
-    sessionStore,
     start: (
       defaults: Parameters<typeof prepare>[1] = {},
       queued = createRun(),
@@ -249,7 +247,6 @@ it.each([
     queued.run.traceAuthorized = enqueuedOwner;
     bindCommandOwnerAuthority(queued.run, { isCurrent: () => enqueuedOwner });
     state.admitReply.mockImplementation(async ({ captureRunSelection }) => {
-      // The actual admission owner invokes this fence again after waiting for a direct command.
       setRuntimeConfigSnapshot(admittedConfig, admittedConfig);
       captureRunSelection();
       setRuntimeConfigSnapshot(laterConfig, laterConfig);
@@ -267,7 +264,6 @@ it.each([
       expect(execution.run.config).toEqual(admittedConfig);
       const owner = getCommandOwnerAuthority(execution.run);
       expect(owner?.isCurrent()).toBe(admittedOwner);
-      // The owner decision is fixed at admission; a later config change does not flip it.
       setRuntimeConfigSnapshot({ commands: { ownerAllowFrom: [] } });
       expect(owner?.isCurrent()).toBe(admittedOwner);
       expect(queued.run).toMatchObject({
@@ -488,6 +484,11 @@ it("uses admission-time session generation, model lock, policy, and goal context
   const entry = makeEntry({
     sessionId: operation.sessionId,
     modelSelectionLocked: true,
+    providerOverride: "anthropic",
+    modelOverride: "claude",
+    modelOverrideSource: "user",
+    modelOverrideFallbackOriginProvider: "anthropic",
+    modelOverrideFallbackOriginModel: "claude",
     updatedAt: 2,
   });
   const { start } = sessionFixture(makeEntry(), entry);
@@ -507,6 +508,7 @@ it("uses admission-time session generation, model lock, policy, and goal context
     sessionId: "admitted-session",
     sessionFile: "main",
     modelSelectionLocked: true,
+    hasAutoFallbackProvenance: true,
   });
   expect(turn.queued.currentInboundContext).toEqual({ text: "fresh goal" });
   expect(turn.sendPolicy).toBe("deny");
@@ -517,18 +519,52 @@ it("uses admission-time session generation, model lock, policy, and goal context
   );
 });
 
+it("uses the agent backups for a one-turn primary selection in a visible child", async () => {
+  const entry = makeEntry({
+    spawnDepth: 1,
+    providerOverride: "anthropic",
+    modelOverride: "worker",
+    modelOverrideSource: "auto",
+    modelOverrideFallbackOriginProvider: "anthropic",
+    modelOverrideFallbackOriginModel: "worker",
+  });
+  const queued = createRun();
+  queued.run.sessionKey = "agent:main:visible";
+  queued.run.hasSessionModelOverride = true;
+  queued.run.modelOverrideSource = "auto";
+  queued.run.subagentSpawnLineage = true;
+  const { start } = sessionFixture(entry);
+  const turn = await start(
+    { sessionKey: queued.run.sessionKey, opts: { modelOverride: "anthropic/claude" } },
+    queued,
+  );
+  const { resolveModelFallbackOptions } = await import("./agent-runner-run-params.js");
+  expect(
+    resolveModelFallbackOptions(turn.queued.run, {
+      agents: {
+        defaults: {
+          model: { primary: "anthropic/claude", fallbacks: ["agent/backup"] },
+          subagents: { model: { fallbacks: ["child/backup"] } },
+        },
+      },
+    }).modelFallbackAvailability,
+  ).toMatchObject({ kind: "active", models: ["agent/backup"] });
+});
+
 it("clears queued generation facts when only the lifecycle revision advances", async () => {
   const initial = makeEntry({ lifecycleRevision: "queued-revision" });
   const entry = makeEntry({ lifecycleRevision: "admitted-revision", updatedAt: 2 });
   const { start } = sessionFixture(initial, entry);
   state.loadEntry.mockReturnValue(entry);
   const queued = createRun();
+  queued.run.hasAutoFallbackProvenance = true;
   queued.run.cliSessionBindingFacts = { provider: "claude-cli" } as never;
   queued.run.autoFallbackPrimaryProbe = { provider: "anthropic", model: "claude" } as never;
   const turn = await start({}, queued);
   expect(turn.queued.run).toMatchObject({
     cliSessionBindingFacts: undefined,
     autoFallbackPrimaryProbe: undefined,
+    hasAutoFallbackProvenance: undefined,
   });
 });
 
@@ -632,7 +668,6 @@ it.each([
     });
     const admittedEntry = makeEntry({ cyberAccessProgram: saved });
     state.admitReply.mockImplementation(async ({ captureRunSelection }) => {
-      // The preference committed before this source entered the queue, so no queue refresh saw it.
       captureRunSelection();
       return { status: "owned", operation: replyOperation, sessionEntry: admittedEntry };
     });
@@ -681,7 +716,6 @@ it("takes only the scheduled fallback policy selected at admission", async () =>
   const queued = createRun();
   queued.run.scheduledAutomation = enqueued;
   const ordinary = createRun();
-  // Settings writers replace the waiting source's policy; an ordinary run must not gain one.
   for (const source of [queued, ordinary]) {
     state.admitReply.mockImplementationOnce(async ({ captureRunSelection }) => {
       source.run.scheduledAutomation = atAdmission;
@@ -702,8 +736,42 @@ it("takes only the scheduled fallback policy selected at admission", async () =>
     )
   ).queued;
   expect(run.scheduledAutomation?.modelFallbackPolicy).toBe(atAdmission.modelFallbackPolicy);
-  // The occurrence's job and authority keep the bindings the turn was enqueued with.
   expect(run.scheduledAutomation?.job).toBe(enqueued.job);
   expect(run.scheduledAutomation?.assertCurrent).toBe(enqueued.assertCurrent);
   expect((await admitted(prepare(ordinary))).queued.run.scheduledAutomation).toBeUndefined();
 });
+
+it.each([
+  { atAdmission: true, expected: "read-only" },
+  { atAdmission: false, expected: "workspace" },
+] as const)(
+  "applies the scheduling owner's setting at queued admission: $expected",
+  async ({ atAdmission, expected }) => {
+    const queued = createRun();
+    queued.run.permissionMode = "workspace";
+    let readOnly = !atAdmission;
+    queued.toolsAllow = { mode: "exact", allow: ["message"] };
+    const readOwnerReadOnly = vi.fn(async () => readOnly);
+    queued.run.scheduledAutomation = {
+      occurrence: TEST_SCHEDULED_OCCURRENCE,
+      job: { id: "daily" } as ScheduledSessionAutomation["job"],
+      admissionSource: "requester-schedule",
+      assertCurrent: () => {},
+      readOwnerReadOnly,
+    };
+    const turn = await admitted(
+      prepare(queued, {
+        opts: {
+          onQueuedFollowupAdmitted: async () => {
+            readOnly = atAdmission;
+          },
+        },
+      }),
+    );
+    expect(readOwnerReadOnly).toHaveBeenCalledOnce();
+    expect(turn.queued.toolsAllow).toEqual({ mode: "exact", allow: ["message"] });
+    expect(turn.queued.run.permissionCeiling).toBeUndefined();
+    expect(turn.queued.run.permissionMode).toBe(expected);
+    expect(queued.run.permissionMode).toBe("workspace");
+  },
+);

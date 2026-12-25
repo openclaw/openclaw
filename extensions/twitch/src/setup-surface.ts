@@ -20,6 +20,7 @@ import {
   resolveDefaultTwitchAccountId,
   resolveTwitchAccountContext,
   twitchConfigAdapter,
+  twitchSecurity,
   type ResolvedTwitchAccount,
 } from "./config.js";
 import type { TwitchAccountConfig, TwitchRole } from "./types.js";
@@ -291,9 +292,6 @@ export const twitchSetupAdapter: ChannelSetupAdapter = {
     ),
 };
 
-// Intentionally empty: Twitch setup stores no flag values (the adapter only
-// enables the account; credentials flow through the wizard). Shipped CLIs
-// parsed-and-ignored global channel flags here; rejecting them is by design.
 export const twitchSetupContract = defineChannelSetupContract({
   fields: {},
   legacyAdapter: twitchSetupAdapter,
@@ -491,6 +489,7 @@ export const twitchSetupPlugin: ChannelPlugin<ResolvedTwitchAccount> = {
     chatTypes: ["group"],
   },
   config: twitchConfigAdapter,
+  security: twitchSecurity,
   setupContract: twitchSetupContract,
   setupWizard: twitchSetupWizard,
 };

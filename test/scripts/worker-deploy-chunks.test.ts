@@ -107,7 +107,6 @@ it("loads startup dependencies together while keeping optional worker imports de
   expect(JSON.parse(stdout)).toEqual({
     boot: names,
     values: names,
-    // Adding static/dynamic dependencies must not add one startup load per file.
     startupLoads: 6,
     turnDeferred: true,
     turnFileDeferred: true,

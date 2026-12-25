@@ -140,7 +140,6 @@ export default definePluginEntry({
     const continueCoreConfig = api.config;
     const ensureRuntime = () => (runtimeCoordinator.current ?? runtimeRegistration).ensureRuntime();
     const commands = createVoiceCallCommandService(ensureRuntime);
-    // A call's turns start later on carrier webhooks that no longer know who placed it.
     const resolveCreation = (params: {
       client?: GatewayRequestHandlerOptions["client"];
       requesterSessionKey?: string;
@@ -255,7 +254,6 @@ export default definePluginEntry({
           pollTimeoutMs,
         };
         continueOperations.set(operationId, operation);
-        // Speech/TTS/transcript work continues while the caller polls this registration.
         void request
           .run()
           .then((result) => {
@@ -400,14 +398,11 @@ export default definePluginEntry({
         async execute(_toolCallId, params, signal) {
           const rawParams = asParamRecord(params);
           const requesterSessionKey = normalizeOptionalString(toolContext.sessionKey);
-          // Agent ownership and requester lineage come from trusted tool context.
-          // Some harnesses omit agentId but retain its canonical session key.
           const contextAgentId =
             normalizeOptionalString(toolContext.agentId) ??
             parseAgentSessionKey(requesterSessionKey)?.agentId;
           const agentId = contextAgentId ? normalizeAgentId(contextAgentId) : undefined;
           try {
-            // Preserve tool error precedence: runtime availability is checked before model input.
             const rt = await ensureRuntime();
             const callScope = await (async () => {
               const binding = toolContext.toolBindings?.voice_call;
@@ -427,8 +422,6 @@ export default definePluginEntry({
                   `This realtime consult is bound to call ${callId}.`,
                 );
               }
-              // Admit call control before awaiting lookup. The service owns accepted actions;
-              // cancelling the consult must not interrupt their delivery or settlement.
               assertActiveCallAuthority();
               signal?.throwIfAborted();
               const activeCall = await rt.manager.getCallForStream(callId);
@@ -442,15 +435,21 @@ export default definePluginEntry({
                 execution: { runtime: rt, assertAuthority: assertActiveCallAuthority },
               };
             })();
+            const callTurnBinding = asOptionalRecord(toolContext.toolBindings?.voice_call);
+            const placingCallId =
+              callTurnBinding?.kind === "call-turn"
+                ? normalizeOptionalString(callTurnBinding.callId)
+                : undefined;
             const initiateParams = {
               to: normalizeOptionalString(rawParams.to),
               message: normalizeOptionalString(rawParams.message),
               dtmfSequence: normalizeOptionalString(rawParams.dtmfSequence),
               agentId,
               requesterSessionKey,
+              placingCallId,
+              senderIsOwner: toolContext.senderIsOwner,
               brief: rawParams.brief,
             };
-            // A tool-placed call keeps the placing session's required sandbox.
             const placeCall = async () => ({
               ...initiateParams,
               sessionCreation: await resolveCreation({ requesterSessionKey, agentId }),

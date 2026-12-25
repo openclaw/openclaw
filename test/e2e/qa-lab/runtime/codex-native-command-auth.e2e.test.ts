@@ -25,7 +25,6 @@ const TOKEN = "synthetic-command-only-token";
 const ANSWER = "P5_NATIVE_COMMAND_GATEWAY_OK";
 
 for (const combined of [false, true]) {
-  // Secret Service is a Linux backend; primary-only coverage stays portable.
   it(
     `keeps ${combined ? "combined" : "command-only"} native auth owned by Codex without host credentials`,
     { timeout: 240_000, skip: combined && process.platform !== "linux" },

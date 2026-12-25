@@ -75,8 +75,35 @@ export function planParentForkDecision(
   };
 }
 
+/** Context size recorded on an entry: 0 if unusable, null if it says the size is unknown. */
+export function readParentForkUsage(event: { id?: unknown; message?: unknown; usage?: unknown }) {
+  const message = isRecord(event.message) ? event.message : undefined;
+  const usageRaw = [message?.usage, event.usage].find(isRecord);
+  if (!usageRaw || message?.excludeFromContext === true) {
+    return undefined;
+  }
+  const contextUsage = readTranscriptContextUsage(usageRaw);
+  if (contextUsage) {
+    return contextUsage.state === "available" ? contextUsage.totalTokens : null;
+  }
+  if (message?.api === "cli") {
+    return null;
+  }
+  const usage = normalizeUsage(usageRaw);
+  const promptTokens = normalizePositiveTokenCount(
+    derivePromptTokens({
+      input: usage?.input,
+      cacheRead: usage?.cacheRead,
+      cacheWrite: usage?.cacheWrite,
+    }),
+  );
+  return promptTokens === undefined
+    ? 0
+    : promptTokens + (normalizePositiveTokenCount(usage?.output) ?? 0);
+}
+
 export function estimateParentForkPromptTokens(
-  source: ParentForkSourceTranscript | null,
+  source: Pick<ParentForkSourceTranscript, "branchEntries"> | null,
   readEvent: (event: TranscriptEvent) => TranscriptEvent = (event) => event,
 ): number | undefined {
   if (!source) {
@@ -113,54 +140,17 @@ export function estimateParentForkPromptTokens(
     }
     const serializedBytes = Buffer.byteLength(JSON.stringify(contextEvent)) + 1;
     byteEstimate += serializedBytes;
-    // Retained messages carry usage from before the latest compaction or reset.
     if (placed || context !== "current" || !isRecord(event)) {
       if (latestUsageEstimate !== undefined) {
         trailingBytes += serializedBytes;
       }
       continue;
     }
-    const message = isRecord(event.message) ? event.message : undefined;
-    const usageRaw = isRecord(message?.usage)
-      ? message.usage
-      : isRecord(event.usage)
-        ? event.usage
-        : undefined;
-    if (!usageRaw) {
-      if (latestUsageEstimate !== undefined) {
-        trailingBytes += serializedBytes;
-      }
-      continue;
-    }
-    const contextUsage = readTranscriptContextUsage(usageRaw);
-    if (
-      (message?.api === "cli" && contextUsage === undefined) ||
-      contextUsage?.state === "unavailable"
-    ) {
-      latestUsageEstimate = undefined;
-      trailingBytes = 0;
-      continue;
-    }
-    if (contextUsage?.state === "available") {
-      latestUsageEstimate = normalizePositiveTokenCount(contextUsage.totalTokens);
-      trailingBytes = 0;
-      continue;
-    }
-    const usage = normalizeUsage(usageRaw);
-    const promptTokens = normalizePositiveTokenCount(
-      derivePromptTokens({
-        input: usage?.input,
-        cacheRead: usage?.cacheRead,
-        cacheWrite: usage?.cacheWrite,
-      }),
-    );
-    const outputTokens = normalizePositiveTokenCount(usage?.output) ?? 0;
-    const totalTokens =
-      promptTokens === undefined
-        ? undefined
-        : normalizePositiveTokenCount(promptTokens + outputTokens);
-    if (typeof totalTokens === "number") {
-      latestUsageEstimate = totalTokens;
+    const usage = readParentForkUsage(event);
+    if (usage === undefined) {
+      trailingBytes += serializedBytes;
+    } else if (usage !== 0) {
+      latestUsageEstimate = usage ?? undefined;
       trailingBytes = 0;
     }
   }
@@ -182,7 +172,6 @@ function* selectParentForkTokenEstimateEvents(
     for (const { entry, placement, context } of iterateSessionContextEntries(
       branch.filter(isIndexedSessionEntry),
     )) {
-      // Hydrate before projecting: placement carries ancestry, not the result body.
       const hydrated = readEvent(entry);
       const hydratedPlacement = placement ? readEvent(placement) : undefined;
       yield {
@@ -293,7 +282,6 @@ export function resolveParentForkSourceTranscript(
       ? visibleBranchEntries.slice(0, findLastCompletedForkIndex(visibleBranchEntries) + 1)
       : visibleBranchEntries;
   if (forkFrom === "last-completed" && !hasForkHistory(branchEntries, forkFrom)) {
-    // A reset can retain unanswered input without completing the first turn.
     branchEntries = [];
   }
   const pathEntryIds = new Set(
@@ -331,19 +319,15 @@ export function resolveParentForkSourceTranscript(
   };
 }
 
-function findLastCompletedForkIndex(entries: readonly TranscriptEvent[]): number {
-  return entries.findLastIndex((entry) => {
+export function findLastCompletedForkIndex(entries: readonly TranscriptEvent[]): number {
+  let index = entries.findLastIndex((entry) => {
     if (!isRecord(entry)) {
       return false;
     }
-    // A reset is stable even before the next assistant response completes.
     if (entry.type === "reset" || readBackgroundResultPlacement(entry)) {
       return true;
     }
     const message = isRecord(entry.message) ? entry.message : undefined;
-    // Commands and delivery notices can commit while a model turn is still
-    // running; they must not make its unfinished tail a completed fork prefix.
-    // Legacy model responses without a reason remain stable boundaries.
     return (
       message?.role === "assistant" &&
       message.provider !== OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
@@ -351,6 +335,22 @@ function findLastCompletedForkIndex(entries: readonly TranscriptEvent[]): number
       message.stopReason !== "toolUse"
     );
   });
+  for (let i = index + 1; index >= 0 && i < entries.length; i++) {
+    const entry = entries[i];
+    if (!isIndexedSessionEntry(entry)) {
+      break;
+    }
+    if (entry.type === "compaction") {
+      index = i;
+    } else if (
+      entry.type !== "thinking_level_change" &&
+      entry.type !== "model_change" &&
+      !(entry.type === "custom" && entry.customType === "model-snapshot")
+    ) {
+      break;
+    }
+  }
+  return index;
 }
 
 function hasForkHistory(entries: readonly TranscriptEvent[], mode: "current" | "last-completed") {
@@ -427,7 +427,6 @@ export function buildForkedChildTranscriptEvents(params: {
     scanSessionTranscriptTree(params.source.branchEntries),
     params.source.leafId,
   );
-  // A fork can cut through its own spawn call. Missing at this boundary is not an abort.
   for (const { entry } of visiblePath.toReversed()) {
     if (!isIndexedSessionEntry(entry)) {
       continue;
@@ -506,7 +505,6 @@ export function buildForkedChildTranscriptEvents(params: {
       }
     : null;
   return [
-    // The parent transcript keeps counting the copied branch.
     { ...header, ...(lastPathEntryId ? { inheritedThrough: [lastPathEntryId] } : {}) },
     ...params.source.branchEntries,
     ...pendingResults,

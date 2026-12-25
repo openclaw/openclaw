@@ -1,4 +1,3 @@
-// Acceptance identity of a declared surface, light enough for discovery and record matching.
 import { createHash } from "node:crypto";
 import { PLUGIN_DECLARED_SURFACE_GROUPS } from "../../packages/gateway-protocol/src/schema/plugin-declared-surface-groups.js";
 import type {
@@ -14,7 +13,6 @@ export function computeDeclaredSurfaceHash(declared: PluginAcceptedDeclaredSurfa
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
-/** An approved review, unmodified since approval, that included conversation access. */
 export function isConversationAccessAccepted(record: PluginInstallRecord): boolean {
   return (
     record.acceptedSurface?.contracts.includes(CONVERSATION_ACCESS_SURFACE_ENTRY) === true &&

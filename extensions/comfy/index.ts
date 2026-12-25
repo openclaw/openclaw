@@ -20,7 +20,6 @@ function comfyProviderDefaults(capability: "image" | "music" | "video") {
     label: "ComfyUI",
     defaultModel: DEFAULT_COMFY_MODEL,
     models: [DEFAULT_COMFY_MODEL],
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured: ({ cfg, agentDir }: ComfyReadinessContext) =>
       isComfyCapabilityConfigured({ cfg, agentDir, capability }),
     isConfiguredAsync: ({ cfg, agentDir }: ComfyReadinessContext) =>
@@ -163,6 +162,7 @@ export default definePluginEntry({
     api.registerVideoGenerationProvider({
       ...comfyProviderDefaults("video"),
       capabilities: {
+        supportsDuration: false,
         generate: {
           maxVideos: 1,
           supportsSize: false,

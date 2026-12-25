@@ -14,7 +14,6 @@ const manager = [
   "/org/freedesktop/systemd1",
   "org.freedesktop.systemd1.Manager",
 ];
-// systemd 245 busctl colors its "Call failed" line even when stderr is a pipe.
 const colored = (detail: string) => `\u001b[0;1;31m${detail}\u001b[0m\n`;
 
 function query() {
@@ -38,6 +37,27 @@ describe("createSystemdBusctlQuery", () => {
   ])("treats colored %s stderr %j as a missing unit", async (method, detail) => {
     exec.mockResolvedValue(nativeExit("", colored(detail), 1));
     await expect(query()([...manager, method, "s", unit], ["o"])).resolves.toBeNull();
+  });
+
+  it.each([
+    ["GetUnit", `Unit ${unit} not loaded.`],
+    ["GetUnit", `Unit ${unit} not found.`],
+    ["LoadUnit", `Unit ${unit} not found.`],
+    ["GetUnitFileState", "No such file or directory"],
+    ["GetUnitFileState", `Unit file ${unit} does not exist.`],
+  ])("treats systemd 239 unprefixed %s stderr %j as a missing unit", async (method, detail) => {
+    exec.mockResolvedValue(nativeExit("", `${detail}\n`, 1));
+    await expect(query()([...manager, method, "s", unit], ["o"])).resolves.toBeNull();
+  });
+
+  it("treats colored unprefixed missing-unit replies as missing", async () => {
+    exec.mockResolvedValue(nativeExit("", colored(`Unit ${unit} not loaded.`), 1));
+    await expect(query()([...manager, "GetUnit", "s", unit], ["o"])).resolves.toBeNull();
+  });
+
+  it("still rejects unrelated unprefixed failures", async () => {
+    exec.mockResolvedValue(nativeExit("", "Access denied\n", 1));
+    await expect(query()([...manager, "GetUnit", "s", unit], ["o"])).rejects.toThrow();
   });
 
   it("still rejects unrelated colored failures", async () => {

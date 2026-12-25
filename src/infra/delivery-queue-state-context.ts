@@ -26,7 +26,6 @@ export function resolveDeliveryQueueStateEnv(
     ? {
         ...process.env,
         OPENCLAW_STATE_DIR: context.stateDir,
-        // Captured absence must not inherit a later ambient supervisor mode.
         OPENCLAW_SUPERVISOR_MODE: context.supervisorMode,
       }
     : stateDir

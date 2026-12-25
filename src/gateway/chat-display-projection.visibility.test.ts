@@ -212,7 +212,6 @@ it.each([
   (source, wake, turnBoundary) => {
     const earlier = assistantTextMessage("long final answer", 2);
     const followUp = assistantTextMessage("should I fix points 1-4?", 4);
-    // The earlier answer stays its own row; only the wake's own work continues the turn.
     expectProjection(
       [earlier, { ...wake, timestamp: 100 }, followUp],
       [
@@ -453,7 +452,6 @@ it("projects recorded subagent completions without exposing the private continua
   });
   const projected = projectChatDisplayMessages([input]);
   expect(projected).toMatchObject([
-    // The receipt belongs to the run its wake started, which is the parent's turn on the result.
     {
       role: "assistant",
       phase: "commentary",
@@ -463,12 +461,10 @@ it("projects recorded subagent completions without exposing the private continua
   ]);
   expect(JSON.stringify(projected)).not.toContain("PRIVATE");
   expect(projectChatDisplayMessages(projected)).toEqual(projected);
-  // A settle wake's receipt keeps the wake's continuation, so the resumed run stays in its turn.
   const settle = { ...input, provenance: { ...input.provenance, sourceTool: "subagent_settle" } };
   expect(projectChatDisplayMessages([settle])).toMatchObject([
     { subagentCompletions: [completion], __openclaw: { continuation: { source: "subagent" } } },
   ]);
-  // The completion row follows activity nested under the preceding answer.
   const at = (message: object, rawSeq: number, activity?: object) => ({
     ...message,
     __openclaw: {
@@ -490,7 +486,6 @@ it("projects recorded subagent completions without exposing the private continua
   expect(
     composeTranscriptDisplay(positioned).map((m) => (m["__openclaw"] as { id: number }).id),
   ).toEqual([1, 4, 2, 3]);
-  // A direct agents_wait result keeps its completion facts but not the private child output.
   const collected = { ...completion, status: "done", result: "private-result".repeat(4_000) };
   const mixed = { completed: [collected], errors: [{ runId: "gone", error: "not_found" }] };
   const direct = projectChatDisplayMessages([
@@ -618,4 +613,20 @@ it("hides sessions_send delivery failure notices from history, live, and pending
       (projected) => projected,
     ),
   ).toBeUndefined();
+});
+
+it("hides undelivered-message notices that older versions saved as visible", () => {
+  const note = (source: string, content: string) => ({
+    role: "custom",
+    customType: "openclaw.system-note",
+    content,
+    display: true,
+    details: { source },
+  });
+  expect(
+    projectChatDisplayMessages([
+      note("restart-undelivered-send", "Undelivered message"),
+      note("restart-completion-refused", "Refused result"),
+    ]),
+  ).toEqual([expect.objectContaining({ content: "Refused result" })]);
 });

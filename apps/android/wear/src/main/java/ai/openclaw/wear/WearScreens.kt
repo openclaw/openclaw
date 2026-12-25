@@ -136,7 +136,7 @@ internal fun OpenClawWearScreens(
   realtimeCapturing: Boolean,
   realtimePlaying: Boolean,
   realtimeMouthLevel: Float,
-  realtimePlaybackFailed: Boolean,
+  realtimePlaybackFailure: WearTalkAudioFailure?,
   realtimeThinkingOverride: Boolean,
   actionBusy: Boolean,
   inputEnabled: Boolean,
@@ -144,6 +144,7 @@ internal fun OpenClawWearScreens(
   themeMode: WearThemeMode,
   autoSpeak: Boolean,
   notificationsGranted: Boolean,
+  refreshEnabled: Boolean = !actionBusy,
   initialPage: WearHomePage = WearHomePage.Chat,
   navigationRequest: WearNavigationRequest? = null,
   draftText: String? = null,
@@ -172,6 +173,7 @@ internal fun OpenClawWearScreens(
   onAgentPulseVisibilityChanged: (Boolean) -> Unit = {},
   onAgentPulseRefresh: () -> Unit = {},
   onRefresh: () -> Unit,
+  onConnectionRetry: () -> Unit = onRefresh,
   onGatewayEnabledChange: (Boolean) -> Unit,
   onThemeModeChange: (WearThemeMode) -> Unit,
   onAutoSpeakChange: (Boolean) -> Unit,
@@ -230,7 +232,7 @@ internal fun OpenClawWearScreens(
     ConnectionStateScreen(
       loading = loading,
       failure = failure,
-      onRefresh = onRefresh,
+      onRetry = onConnectionRetry,
     )
     return
   }
@@ -363,7 +365,7 @@ internal fun OpenClawWearScreens(
                   realtimeCapturing = realtimeCapturing,
                   realtimePlaying = realtimePlaying,
                   realtimeMouthLevel = realtimeMouthLevel,
-                  realtimePlaybackFailed = realtimePlaybackFailed,
+                  realtimePlaybackFailure = realtimePlaybackFailure,
                   realtimeThinkingOverride = realtimeThinkingOverride,
                   realtimeElapsedSeconds = realtimeElapsedSeconds,
                   actionBusy = actionBusy,
@@ -389,6 +391,7 @@ internal fun OpenClawWearScreens(
               autoSpeak = autoSpeak,
               notificationsGranted = notificationsGranted,
               actionBusy = actionBusy,
+              refreshEnabled = refreshEnabled,
               onThemeModeChange = onThemeModeChange,
               onAutoSpeakChange = onAutoSpeakChange,
               onRequestNotifications = onRequestNotifications,
@@ -1169,6 +1172,7 @@ private fun ControlsPage(
   autoSpeak: Boolean,
   notificationsGranted: Boolean,
   actionBusy: Boolean,
+  refreshEnabled: Boolean,
   onThemeModeChange: (WearThemeMode) -> Unit,
   onAutoSpeakChange: (Boolean) -> Unit,
   onRequestNotifications: () -> Unit,
@@ -1240,7 +1244,7 @@ private fun ControlsPage(
     item {
       SecondaryButton(
         label = stringResource(R.string.refresh),
-        enabled = !actionBusy,
+        enabled = refreshEnabled,
         onClick = onRefresh,
       )
     }
@@ -1418,7 +1422,7 @@ private fun AgentPulseMetricRow(
 private fun ConnectionStateScreen(
   loading: Boolean,
   failure: WearConversationFailure?,
-  onRefresh: () -> Unit,
+  onRetry: () -> Unit,
 ) {
   val colors = OpenClawWearTheme.colors
   val canvasColors = OpenClawWearTheme.canvasColors
@@ -1429,7 +1433,7 @@ private fun ConnectionStateScreen(
     edgeButtonSpacing = 8.dp,
     edgeButton = {
       EdgeButton(
-        onClick = onRefresh,
+        onClick = onRetry,
         enabled = !loading,
         buttonSize = EdgeButtonSize.ExtraSmall,
         colors =
@@ -1614,8 +1618,8 @@ private fun ConversationContextPicker(
 
 @Composable
 private fun selectedAgentName(snapshot: WearConversationSnapshot): String {
-  val agent = snapshot.agents.firstOrNull(WearAgent::selected) ?: snapshot.agents.firstOrNull()
-  return listOfNotNull(agent?.emoji?.takeIf(String::isNotBlank), agent?.name ?: stringResource(R.string.agent)).joinToString(" ")
+  val agent = snapshot.agents.firstOrNull { it.id == snapshot.activeAgentId }
+  return listOfNotNull(agent?.emoji?.takeIf(String::isNotBlank), agent?.name ?: snapshot.activeAgentId ?: stringResource(R.string.agent)).joinToString(" ")
 }
 
 @Composable
@@ -1705,7 +1709,7 @@ private fun ContextPickerOverlay(
               title = listOfNotNull(agent.emoji?.takeIf(String::isNotBlank), agent.name).joinToString(" "),
               detail = agent.id,
               status = null,
-              selected = agent.selected,
+              selected = agent.id == snapshot.activeAgentId,
               enabled = !actionBusy,
               onClick = { onSelectAgent(agent.id) },
             )

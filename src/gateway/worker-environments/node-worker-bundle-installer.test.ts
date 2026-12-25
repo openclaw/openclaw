@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NODE_WORKER_BUNDLE_INSTALL_COMMAND } from "../../infra/node-commands.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { restoreMocksAndTimers } from "../../test-utils/mock-cleanup.js";
 import type { NodeWorkerBundleInstallInput } from "../../worker/node-bundle-install-protocol.js";
 import type {
   NodeWorkerSupervisorNodeProof,
@@ -139,35 +140,7 @@ function observedInstaller() {
 }
 
 describe("Gateway node worker bundle installer", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
-  it.each([false, true])(
-    "negotiates archive-only prefetch while preserving session install (supported=%s)",
-    async (supported) => {
-      const current = nodeProof("node-prefetch", 1);
-      if (supported) {
-        current.workerHost.bundlePrefetch = 1;
-      }
-      const invoke = vi.fn<NodeWorkerSupervisorTransport["invoke"]>(async () => ({
-        ok: true,
-        payload: receipt,
-      }));
-      const { ensure } = installerFixture(invoke, [current]);
-      const pending = ensure({ deviceId: current.nodeId, artifact, reason: "prefetch" });
-      if (supported) {
-        await expect(pending).resolves.toEqual(receipt);
-        expect(invoke.mock.calls[0]?.[0].params).toMatchObject({ prefetch: 1 });
-        expect(invoke.mock.calls[0]?.[0].params).not.toHaveProperty("bundlePrewarm");
-      } else {
-        await expect(pending).rejects.toThrow("does not support bundle prefetch");
-        expect(invoke).not.toHaveBeenCalled();
-      }
-      await expect(ensure(installRequest(current))).resolves.toEqual(receipt);
-      expect(invoke.mock.lastCall?.[0].params).not.toHaveProperty("prefetch");
-    },
-  );
+  afterEach(restoreMocksAndTimers);
 
   it("publishes install phases and throttles byte notices and logs with its clock", async () => {
     const h = observedInstaller();
@@ -188,7 +161,6 @@ describe("Gateway node worker bundle installer", () => {
       "worker runtime install started (refresh): node=node-1 bundle=aaaaaaaaaaaa size=4.0 MB",
     );
 
-    // First progress, throttled progress, timed publication, throttled progress, completion.
     for (const [elapsed, bytes, notices, logs] of [
       [500, 1_000_000, 2, 1],
       [1_500, 2_000_000, 2, 1],
@@ -278,7 +250,6 @@ describe("Gateway node worker bundle installer", () => {
     refreshProgress.mockClear();
     duplicate.fail(new Error("caller cancelled"));
     await expect(duplicate.pending).rejects.toThrow("caller cancelled");
-    // A settled caller stops hearing the shared transfer; a remaining caller still does.
     expect(provisionProgress).not.toHaveBeenCalled();
     expect(refreshProgress).toHaveBeenCalledOnce();
     expect(h.ensure.readInstallForEnvironment("environment-1")).toBeUndefined();

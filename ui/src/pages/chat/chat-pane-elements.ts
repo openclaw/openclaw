@@ -1,8 +1,13 @@
+import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
 import type { BoardFace } from "../../lib/board/settings.ts";
+import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
+import type { PrefetchedChatHistory } from "./session-prefetch-history.ts";
 
 export type ChatPaneElement = HTMLElement & {
   active?: boolean;
+  adoptPrefetchedHistory?: (history: PrefetchedChatHistory, requestedCursor?: string) => void;
   readonly composerElement?: HTMLTextAreaElement | null;
+  readonly composerRestored?: Promise<void>;
   readonly headerElement?: HTMLElement | null;
   discardStagedAttachments?: () => void;
   paneId?: string;
@@ -12,16 +17,18 @@ export type ChatPaneElement = HTMLElement & {
   captureNavigationFace?: () => BoardFace | undefined;
   routeFace?: BoardFace;
   sessionKey?: string;
+  settleSessionSwitch?: () => void;
   transcriptLoading?: boolean;
   transcriptReady?: boolean;
   updateComplete?: Promise<unknown>;
   visuallyPresented?: boolean;
+  workContextAttachment?: ChatWorkContext;
+  stageSelectionComment?: (annotation: ChatSelectionAnnotation) => boolean;
 };
 
 const panes = new Set<ChatPaneElement>();
 const unboundPanes = new Set<HTMLElement>();
 
-/** Pane hosts span the retained page and assistant dock; each renderer owns its registration. */
 export function registerChatPane(pane: ChatPaneElement): () => void {
   panes.add(pane);
   return () => panes.delete(pane);

@@ -9,7 +9,7 @@ import { buildCliMcpGrantContext } from "../../agents/cli-runner/mcp-grant-conte
 import { admitCliRunParams } from "../../agents/cli-runner/run-admission.js";
 import { prepareCliRunTerminalReply } from "../../agents/cli-runner/terminal-reply.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import {
   installSessionPlacementAdmissionProvider,
   type SessionPlacementAdmissionProvider,
@@ -17,6 +17,8 @@ import {
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { resolveSqliteScope } from "../../config/sessions/session-accessor.sqlite-scope.js";
+import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -226,12 +228,10 @@ it("reads cold CLI fallback metadata while another connection holds a shared-sta
       await closeOpenClawAgentDatabaseByPathAsync(
         resolveOpenClawAgentSqlitePath(resolveSqliteScope(scope)),
       );
-      // Ordinary writes now coordinate on the real shared database, not a sidecar.
       holder = new DatabaseSync(resolveOpenClawStateSqlitePath());
       holder.exec("BEGIN IMMEDIATE");
       try {
         {
-          // Keep session readers cold while probing the shared writer lock without waiting.
           using probe = new DatabaseSync(resolveOpenClawStateSqlitePath());
           probe.exec("PRAGMA busy_timeout = 0");
           expect(() => probe.exec("BEGIN IMMEDIATE")).toThrow(/database is locked/iu);
@@ -303,7 +303,7 @@ it.each([
   state.runCliAgentMock.mockResolvedValueOnce(
     rejected
       ? cliResult(
-          GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+          LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
           settledBinding.sessionId,
           kind !== "rejected-clear",
         )
@@ -317,7 +317,6 @@ it.each([
   const uninstall = installSessionPlacementAdmissionProvider(
     placement(async (_claim, runLocal) => {
       if (revisionChanged) {
-        // Mutating the prepared object must not change the captured admission revision.
         entry.lifecycleRevision = "replacement";
         await replaceSessionEntry(scope, {
           ...entry,
@@ -383,8 +382,6 @@ it.each(["success", "claim-aborted", "successor-aborted"])(
     });
     useCliFallback();
     state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
-      // Mirror the CLI runtime: claim the marker, spawn with the fork flag, then
-      // rebind to the successor the CLI reports.
       expect(params.forkCliSessionOnResume).toBe(true);
       const claim = params.claimCliSessionFork?.();
       if (operation === "claim-aborted") {
@@ -436,7 +433,7 @@ it.each(["ordinary", "rejected-clear", "room-event"] as const)(
       turn.followupRun.currentInboundEventKind = "room_event";
     }
     const candidate = cliResult(
-      kind === "rejected-clear" ? GENERIC_EXTERNAL_RUN_FAILURE_TEXT : "Captured reply",
+      kind === "rejected-clear" ? LEGACY_EXTERNAL_RUN_FAILURE_TEXT : "Captured reply",
       "replacement-native-session",
       kind !== "rejected-clear",
     );
@@ -472,6 +469,58 @@ it.each(["ordinary", "rejected-clear", "room-event"] as const)(
     expect(state.runCliAgentMock).toHaveBeenCalledOnce();
     expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
     expect(readBinding()).toEqual(binding);
+  },
+);
+
+it("keeps the selected memory sources when handing a turn to the CLI", async () => {
+  const { turn, followupRun } = await sessionFixture("agent:main:memory-import", {});
+  const selection = { kind: "memory", sources: ["memory-md"] };
+  followupRun.run.toolBindings = { knowledge_scribe: selection };
+  useCliFallback();
+  state.runCliAgentMock.mockResolvedValueOnce({
+    payloads: [{ text: "Scribe status: done" }],
+    meta: {},
+  });
+  await executeAgentTurn(turn);
+  expectMockCallArgFields(state.runCliAgentMock, 0, "CLI run params", {
+    toolBindings: { knowledge_scribe: selection },
+  });
+});
+
+it.each([true, false])(
+  "uses the admitted owner restriction (%s) rather than stale destination permissions for CLI and MCP",
+  async (restricted) => {
+    useCliFallback();
+    const followupRun = createCliFollowupRun();
+    followupRun.run.scheduledAutomation = {
+      ...TEST_SCHEDULED_TURN,
+      ...(restricted ? { ownerReadOnly: true as const } : {}),
+      admissionSource: "requester-schedule",
+      job: makeCronJob({ sessionTarget: "session:daily", wakeMode: "now" }),
+    };
+    followupRun.run.permissionMode = "read-only";
+    const entry: SessionEntry = { sessionId: "session", updatedAt: 1, permissionMode: "workspace" };
+    state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+    const result = await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun }),
+      getActiveSessionEntry: () => entry,
+    });
+    expect(result.kind).toBe("success");
+    const run = state.runCliAgentMock.mock.calls[0]?.[0];
+    assert(run);
+    expect(run.sessionEntry?.permissionMode).toBe(restricted ? "read-only" : "workspace");
+    expect(run.execOverrides?.mode).toBe(restricted ? "deny" : undefined);
+    expect(
+      buildCliMcpGrantContext({
+        run,
+        config: run.config ?? {},
+        requireExplicitMessageTarget: true,
+        agentId: "main",
+        modelProvider: "anthropic",
+        modelId: CLI.model,
+      }).execSession?.permissionMode,
+    ).toBe(restricted ? "read-only" : "workspace");
+    expect(entry.permissionMode).toBe("workspace");
   },
 );
 
@@ -610,4 +659,41 @@ it("refuses a participating CLI fallback before launching its backend", async ()
     payload: { text: expect.stringContaining("Participating inputs require the OpenClaw runtime") },
   });
   expect(state.runCliAgentMock).not.toHaveBeenCalled();
+});
+
+it("refuses a CLI fallback after an audio primary fails rather than submitting only the typed question", async () => {
+  const followupRun = createFollowupRun({ provider: "openai", model: "audio-fixture" });
+  followupRun.media = [
+    { url: "media://inbound/recording.wav", contentType: "audio/wav", nativeAudio: true },
+  ];
+  const question = "What is making this sound?";
+  const turn = createMinimalRunAgentTurnParams({ followupRun });
+  turn.commandBody = question;
+  state.isCliProviderMock.mockImplementation((provider) => provider === CLI.provider);
+  state.runEmbeddedAgentMock.mockRejectedValueOnce(new Error("429 rate limit"));
+  state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "text only" }], meta: {} });
+  let triedFallback = false;
+  state.runWithModelFallbackMock.mockImplementationOnce(async (params: FallbackRunnerParams) => {
+    await expect(runInitialFallbackAttempt(params, "openai", "audio-fixture")).rejects.toThrow(
+      /429 rate limit/,
+    );
+    triedFallback = true;
+    return {
+      result: await params.run(
+        CLI.provider,
+        CLI.model,
+        fallbackAttemptOptions(params, "rate_limit"),
+      ),
+      ...CLI,
+      attempts: [{ provider: "openai", model: "audio-fixture", reason: "rate_limit" }],
+    };
+  });
+  const result = await executeAgentTurn(turn);
+  expect(triedFallback).toBe(true);
+  expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+  expect(state.runCliAgentMock).not.toHaveBeenCalled();
+  expect(result).toMatchObject({
+    kind: "final",
+    payload: { text: expect.stringContaining("audio input") },
+  });
 });

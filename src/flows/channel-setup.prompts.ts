@@ -1,4 +1,5 @@
 import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
+import { resolveChannelAllowFrom } from "../channels/account-resolution.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import { getChannelSetupPlugin } from "../channels/plugins/setup-registry.js";
 import type {
@@ -25,10 +26,14 @@ export function formatAccountLabel(accountId: string): string {
   return accountId === DEFAULT_ACCOUNT_ID ? "default (primary)" : accountId;
 }
 
-/** Separates the operator's administrative identity from channel chat access. */
 export async function maybeConfigureCommandOwner(params: {
   cfg: OpenClawConfig;
-  channels: Array<{ id: ChannelChoice; label: string; accountId: string }>;
+  channels: Array<{
+    id: ChannelChoice;
+    label: string;
+    accountId: string;
+    plugin?: ChannelSetupPlugin;
+  }>;
   prompter: WizardPrompter;
   operatorProfile?: SetupChannelsOptions["operatorProfile"];
 }): Promise<OpenClawConfig> {
@@ -61,9 +66,19 @@ export async function maybeConfigureCommandOwner(params: {
             .map(({ id, label }) => ({ value: id, label })),
         });
   const channel = channels.find(({ id }) => id === channelId)!;
+  const allowFrom =
+    channel.plugin &&
+    (await resolveChannelAllowFrom({
+      plugin: channel.plugin,
+      cfg,
+      accountId: channel.accountId,
+    }));
+  const onlyEntry = allowFrom?.length === 1 ? String(allowFrom[0]) : "*";
+  const onlySender = /[\s*:]/.test(onlyEntry) ? undefined : onlyEntry;
   const id = (
     await prompter.text({
       message: t("wizard.channels.commandOwnerUserId", { label: channel.label }),
+      ...(onlySender ? { initialValue: onlySender } : {}),
       validate: (value) =>
         !value.trim() || /[\s*]/.test(value.trim())
           ? t("wizard.channels.commandOwnerInvalidId")
@@ -198,7 +213,6 @@ export async function maybeConfigureDmPolicies(params: {
   let cfg = params.cfg;
   for (const policy of dmPolicies) {
     const accountId = accountIdsByChannel?.get(policy.channel);
-    // Multi-account channels can remap the policy keys for the selected account.
     const { policyKey, allowFromKey } = policy.resolveConfigKeys?.(cfg, accountId) ?? {
       policyKey: policy.policyKey,
       allowFromKey: policy.allowFromKey,

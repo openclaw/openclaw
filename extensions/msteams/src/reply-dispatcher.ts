@@ -39,7 +39,7 @@ import {
   sendMSTeamsMessages,
 } from "./messenger.js";
 import type { MSTeamsMonitorLogger } from "./monitor-types.js";
-import { MSTEAMS_PRESENTATION_CAPABILITIES } from "./presentation.js";
+import { hasOnlyFallbackMSTeamsCharts, MSTEAMS_PRESENTATION_CAPABILITIES } from "./presentation.js";
 import { createTeamsReplyStreamController } from "./reply-stream-controller.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";
@@ -76,11 +76,9 @@ export function createMSTeamsReplyDispatcher(params: {
 
   const TYPING_KEEPALIVE_INTERVAL_MS = 8_000;
 
-  // Teams tool chains can exceed the shared typing callback's 60s default.
   const TYPING_KEEPALIVE_MAX_DURATION_MS = 10 * 60_000;
 
   const sendTypingIndicator = async () => {
-    // Stream previews and Stop suppress typing.
     if (!isTypingSupported || streamController.isStreamActive() || streamController.wasCanceled()) {
       return;
     }
@@ -113,8 +111,6 @@ export function createMSTeamsReplyDispatcher(params: {
     channel: "msteams",
     accountId: params.accountId,
   });
-  // Teams native streams are provider-visible before outbound modifiers run. Keep them off
-  // whenever a hook can rewrite or cancel so the original payload cannot escape the final gate.
   const hookRunner = getGlobalHookRunner();
   const allowProviderPreview = !(
     (hookRunner?.hasHooks("reply_payload_sending") ?? false) ||
@@ -128,9 +124,6 @@ export function createMSTeamsReplyDispatcher(params: {
     feedbackLoopEnabled,
     log: params.log,
     msteamsConfig: msteamsCfg,
-    // Stable seed so the same conversation gets a consistent rotating
-    // "Thinking..." flavor across reconnects. accountId scopes per-bot,
-    // conversation.id scopes per-chat.
     progressSeed: `${params.accountId ?? "default"}:${params.conversationRef.conversation?.id ?? ""}`,
   });
 
@@ -165,8 +158,6 @@ export function createMSTeamsReplyDispatcher(params: {
   };
 
   const pendingDeliveries: PendingDelivery[] = [];
-  // onIdle can overlap later deliveries. Join both close and fallback sends
-  // before another payload can mutate or overtake the native segment.
   let pendingSettlement: Promise<void> | undefined;
   const findPendingNativeDelivery = () =>
     pendingDeliveries.find((candidate) => !candidate.nativeSettled);
@@ -333,7 +324,6 @@ export function createMSTeamsReplyDispatcher(params: {
     ...replyPipeline,
     humanDelay: resolveHumanDelayConfig(params.cfg, params.agentId),
     onReplyStart: async () => {
-      // The indicator gate suppresses sends during streams and resumes them between segments.
       if (typingIndicatorEnabled) {
         await typingCallbacks?.onReplyStart?.();
       }
@@ -348,12 +338,17 @@ export function createMSTeamsReplyDispatcher(params: {
       }
       let resolvedPayload = payload;
       if (payload.presentation) {
-        // Resolve fallback prose before streaming; retain native blocks for later rendering.
         let nativePayload: ReplyPayload | undefined;
         const fallbackPayload = await renderPresentationForDelivery(
           {
             presentationCapabilities: MSTEAMS_PRESENTATION_CAPABILITIES,
-            renderPresentation: (adapted) => {
+            renderPresentation: (adapted, sourcePresentation) => {
+              if (
+                adapted.presentationTextMode === "fallback" &&
+                hasOnlyFallbackMSTeamsCharts(sourcePresentation ?? adapted.presentation)
+              ) {
+                return null;
+              }
               nativePayload = adapted;
               return adapted;
             },
@@ -365,8 +360,6 @@ export function createMSTeamsReplyDispatcher(params: {
       const preparedPayload = streamController.preparePayload(resolvedPayload);
       const native = streamController.claimNativeDelivery();
       if (preparedPayload && !native && findPendingNativeDelivery()) {
-        // Close the earlier native segment before later blocks can overtake
-        // its final text or escape a Stop discovered by that closing request.
         await settleDelivery();
       }
       const messages =
@@ -392,8 +385,6 @@ export function createMSTeamsReplyDispatcher(params: {
       };
       pendingDeliveries.push(pending);
 
-      // When block streaming is enabled, flush immediately so blocks are
-      // delivered progressively instead of batching until markDispatchIdle.
       if (blockStreamingEnabled) {
         await flushPendingMessages();
       }
@@ -538,7 +529,6 @@ export function createMSTeamsReplyDispatcher(params: {
           }
         : {}),
       ...progressCallbacks,
-      // Progress is already visible in the native card.
       ...(shouldSuppressDefaultToolProgressMessages
         ? { suppressDefaultToolProgressMessages: true }
         : {}),

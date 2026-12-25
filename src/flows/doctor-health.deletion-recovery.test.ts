@@ -166,7 +166,6 @@ it("retries deferred missing-history ownership once config flow saves the migrat
     });
     execState("DROP TABLE agent_deletion_journal", state.env);
     closeOpenClawStateDatabaseForTest();
-    // The legacy roster is invalid until Doctor's own config flow saves its migration.
     await state.writeConfig({ agents: { list: [{ id: "main", default: true }] } });
     const after: OpenClawConfig = { agents: { entries: { main: {} } } };
     mocks.config.mockReturnValue(after);
@@ -200,7 +199,6 @@ it("retries deferred missing-history ownership once config flow saves the migrat
           OPENCLAW_AGENT_SCHEMA_VERSION,
         );
       }
-      // The restored store was unverified when the deferred pass inspected NOCOW.
       expect(inspectNoCow.mock.calls.flatMap(([paths]) => paths)).toContain(mainPath);
     } finally {
       loadConfig.mockRestore();

@@ -53,6 +53,33 @@ it("lists every automation, past the first page of the inventory", async () => {
   );
 });
 
+it("scopes automations to the agent resolved by the Gateway", async () => {
+  const job = { enabled: true, updatedAtMs: 0 };
+  const jobs = [
+    { ...job, id: "session", name: "Session owner", effectiveAgentId: "other" },
+    { ...job, id: "mine", name: "Own reminder", effectiveAgentId: "main" },
+    { ...job, id: "none", name: "Unresolved", effectiveAgentId: null },
+    { ...job, id: "legacy", name: "Legacy reminder" },
+  ];
+  inventory.read.mockResolvedValueOnce({
+    jobs,
+    total: jobs.length,
+    offset: 0,
+    hasMore: false,
+    nextOffset: null,
+  });
+  const gateway = createGatewayHarness({} as GatewayBrowserClient);
+  gateway.publish({ hello: gatewayHelloForMethods(["cron.list"]) });
+  const context = createContext(gateway.gateway, createSessionsHarness("main", []).sessions);
+  const { sidebar } = await mountSidebarContext(context);
+  Object.assign(sidebar, { connected: true, navigationView: "automations" });
+  await sidebar.updateComplete;
+  await waitForSolid(() => expect(sidebar.textContent).toContain("Own reminder"));
+  expect(sidebar.textContent).toContain("Legacy reminder");
+  expect(sidebar.textContent).not.toContain("Session owner");
+  expect(sidebar.textContent).not.toContain("Unresolved");
+});
+
 it("keeps a failed compact inventory reachable and retries its own read", async () => {
   inventory.read.mockRejectedValueOnce(new Error("Compact inventory unavailable"));
   const gateway = createGatewayHarness({} as GatewayBrowserClient);
@@ -90,7 +117,6 @@ it("keeps its rows while the tab is hidden and reads again when it returns", asy
   const rows = () => sidebar.querySelectorAll(".sidebar-automations a[href*='?job=']");
   await waitForSolid(() => expect(rows()).toHaveLength(250));
 
-  // A read in flight when the tab hides is abandoned by the inventory, as it does in production.
   const abandoned = Promise.withResolvers<never>();
   inventory.read.mockImplementationOnce(() => abandoned.promise);
   const reads = inventory.read.mock.calls.length;
@@ -98,7 +124,6 @@ it("keeps its rows while the tab is hidden and reads again when it returns", asy
   await waitForSolid(() => expect(inventory.read).toHaveBeenCalledTimes(reads + 1));
   setVisibility("hidden");
   abandoned.reject(new DOMException("Cron inventory is no longer presented", "AbortError"));
-  // Events while hidden do not read; the shown rows stay without an error.
   gateway.publishEvent("cron", {});
   await waitForSolid(() => expect(rows()).toHaveLength(250));
   expect(inventory.read).toHaveBeenCalledTimes(reads + 1);

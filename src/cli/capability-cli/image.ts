@@ -2,13 +2,14 @@ import path from "node:path";
 import { detectMime } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
-import type { MediaUnderstandingModelConfig } from "../../config/types.tools.js";
 import { normalizeImageGenerationResolution } from "../../image-generation/resolution.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
+import type { ResolveImageModelRequest } from "../../media-understanding/resolve.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { createEnumOptionParser } from "../../shared/enum-option.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
+import type { MediaInputFile } from "../media-output.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
 import { collectOption } from "../program/helpers.js";
 import { isMissingMediaUnderstandingProvider } from "./media-understanding-result.js";
@@ -107,7 +108,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
           const { generateImage } = await import("../../image-generation/runtime.js");
           const { getImageMetadata } = await import("../../media/media-services.js");
-          const { writeOutputAsset } = await import("../media-output.js");
+          const { writeOutputAssets } = await import("../media-output.js");
           requireProviderModelOverride(model);
           const { cfg, agentDir, agentId } = await resolveLocalCapabilityAgent({
             commandName: `infer ${capability}`,
@@ -115,15 +116,16 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             agent,
           });
           const { realpath } = await import("node:fs/promises");
+          const protectedInputs: MediaInputFile[] = [];
           const inputImages =
             file && file.length > 0
               ? await Promise.all(
                   file.map(async (filePath) => {
                     const resolvedPath = resolveFilesystemPath(filePath);
                     const { readRegularFile } = await import("../../infra/fs-safe.js");
-                    const { buffer } = await readRegularFile({
-                      filePath: await realpath(resolvedPath),
-                    });
+                    const realPath = await realpath(resolvedPath);
+                    const { buffer, exactIdentity } = await readRegularFile({ filePath: realPath });
+                    protectedInputs.push({ path: resolvedPath, realPath, exactIdentity });
                     return {
                       buffer,
                       fileName: path.basename(resolvedPath),
@@ -160,22 +162,24 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             inputImages,
             signal,
           });
-          // Providers may return a result after cancellation; do not publish it late.
           signal?.throwIfAborted();
+          const written = await writeOutputAssets(
+            result.images.map((image, index) => ({
+              protectedInputs,
+              buffer: image.buffer,
+              mimeType: image.mimeType,
+              originalFilename: image.fileName,
+              outputPath: output,
+              outputIndex: index,
+              outputCount: result.images.length,
+              subdir: "generated",
+            })),
+          );
           const outputs = await Promise.all(
             result.images.map(async (image, index) => {
-              const written = await writeOutputAsset({
-                buffer: image.buffer,
-                mimeType: image.mimeType,
-                originalFilename: image.fileName,
-                outputPath: output,
-                outputIndex: index,
-                outputCount: result.images.length,
-                subdir: "generated",
-              });
               const metadata = await getImageMetadata(image.buffer).catch(() => undefined);
               return {
-                ...written,
+                ...written[index],
                 width: metadata?.width,
                 height: metadata?.height,
                 revisedPrompt: image.revisedPrompt,
@@ -235,7 +239,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           const promptInput = opts.prompt as string | undefined;
           const timeoutMs = parseOptionalTimeoutMs(opts.timeoutMs);
           const agent = resolveCapabilityAgentOption(command, opts.agent);
-          const { MODEL_COMMAND_SECRET_TARGET_IDS } = await import("../model-secret-targets.js");
+          const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
           const { resolveAllowedImageFallbackCandidates, runWithImageModelFallback } =
             await import("../../agents/model-fallback-image.js");
           const {
@@ -245,13 +249,14 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           } = await import("../../media-understanding/runtime.js");
           const { cfg, agentId, agentDir } = await resolveLocalCapabilityAgent({
             commandName: `infer ${capability}`,
-            targetIds: new Set([
-              ...MODEL_COMMAND_SECRET_TARGET_IDS,
-              "tools.media.image.request.headers.*",
-            ]),
+            targetIds: getModelsCommandSecretTargetIds(),
             agent,
           });
-          const resolveModelRequest = async (entry: MediaUnderstandingModelConfig) => {
+          const resolveModelRequest: ResolveImageModelRequest = async (
+            entry,
+            headerNames,
+            useBearer,
+          ) => {
             const request = entry.request;
             const isImageDefault = request === cfg.tools?.media?.image?.request;
             const index = cfg.tools?.media?.models?.indexOf(entry) ?? -1;
@@ -262,14 +267,9 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
               ? "tools.media.image.request"
               : `tools.media.models[${index}].request`;
             const allowedPaths = new Set(
-              Object.entries(request.headers ?? {})
-                .filter(([, value]) => typeof value !== "string")
-                .map(([key]) => appendConfigPathSegment(`${prefix}.headers`, key)),
+              headerNames.map((name) => appendConfigPathSegment(`${prefix}.headers`, name)),
             );
-            if (
-              request.auth?.mode === "authorization-bearer" &&
-              typeof request.auth.token !== "string"
-            ) {
+            if (useBearer) {
               allowedPaths.add(`${prefix}.auth.token`);
             }
             if (allowedPaths.size === 0) {

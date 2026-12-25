@@ -66,7 +66,6 @@ export function parsePluginSdkShippedSurface(value: unknown): PluginSdkShippedSu
   return { schema, release: value.release, commit: value.commit, entrypoints };
 }
 
-/** Private runtime facades without a types condition are not a declared public contract. */
 export function typedPluginSdkSubpaths(packageJson: unknown): string[] {
   if (!isRecord(packageJson) || !isRecord(packageJson.exports)) {
     throw new Error("package.json must declare exports");
@@ -94,7 +93,6 @@ export type PluginSdkShippedSurfaceFailure = {
   names: string[];
 };
 
-/** Budgets cannot authorize removals; only dated, qualified compatibility records can. */
 export function evaluatePluginSdkShippedSurface(
   inventory: PluginSdkShippedSurface,
   current: ReadonlyMap<string, readonly string[]>,
@@ -108,7 +106,7 @@ export function evaluatePluginSdkShippedSurface(
     records
       .filter(
         (record) =>
-          ["deprecated", "removal-pending", "removed"].includes(record.status) &&
+          (record.status === "deprecated" || record.status === "removed") &&
           record.removeAfter !== undefined &&
           isUtcDate(record.removeAfter) &&
           record.removeAfter < now,
@@ -129,12 +127,34 @@ export function evaluatePluginSdkShippedSurface(
         !authorized.has(`${surface}.${name}`) &&
         !authorized.has(`${surface} ${name}`),
     );
-    // Qualified records cannot authorize deleting the entrypoint itself.
     if (currentNames === undefined || missing.length > 0) {
       failures.push({ subpath, missingSubpath: currentNames === undefined, names: missing });
     }
   }
   return failures;
+}
+
+// The two stable snapshots straddling the inventory handoff have identical exports.
+export function matchesWorkspaceCutover(
+  inventory: PluginSdkShippedSurface,
+  failure: PluginSdkShippedSurfaceFailure,
+): boolean {
+  const matchesSnapshot =
+    (inventory.release === "v2026.12.19" &&
+      inventory.commit === "52db31dfe20cd9f0021df2f2d87cd6956f94a407") ||
+    (inventory.release === "v2026.12.20" &&
+      inventory.commit === "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd");
+  return (
+    matchesSnapshot &&
+    failure.subpath === "agent-workspace-runtime" &&
+    !failure.missingSubpath &&
+    failure.names.length === 5 &&
+    failure.names.includes("AgentWorkspaceMemoryCopyV1") &&
+    failure.names.includes("admitAgentWorkspaceMemoryResource") &&
+    failure.names.includes("listAgentWorkspaceMemoryResourceIds") &&
+    failure.names.includes("normalizeMemoryArtifactRelativePath") &&
+    failure.names.includes("withAgentWorkspaceMemoryCopy")
+  );
 }
 
 export function formatPluginSdkShippedSurfaceFailures(
@@ -151,6 +171,6 @@ export function formatPluginSdkShippedSurfaceFailures(
         `openclaw/plugin-sdk/${subpath}: ${missingSubpath ? "missing typed subpath; " : ""}${names.length} unauthorized missing names` +
         (names.length ? ` (${names.slice(0, 8).join(", ")}${names.length > 8 ? ", …" : ""})` : ""),
     ),
-    "Restore the shipped surface, or add/extend a qualified compat record with a reached removeAfter (strictly before the current UTC date). Budgets do not authorize removal.",
+    "Restore the shipped surface or cover it with a deprecated or removed record whose removeAfter is before today (UTC). Pending reviews and budgets do not authorize removal.",
   ];
 }

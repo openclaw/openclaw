@@ -1,5 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveContainerHostServiceBlock } from "../daemon/container-host.js";
 import { installDurableServiceCli } from "../daemon/durable-service-entrypoint.js";
+import { OPENCLAW_WRAPPER_ENV_KEY } from "../daemon/program-args.js";
 import type { GatewayService, GatewayServiceCommandConfig } from "../daemon/service-types.js";
 import { buildGatewayInstallPlan } from "./daemon-install-helpers.js";
 import type { DaemonInstallWarnFn } from "./daemon-install-runtime-warning.js";
@@ -12,9 +14,9 @@ export async function prepareGatewayServiceInstall(params: {
   config: OpenClawConfig;
   port: number;
   warn: DaemonInstallWarnFn;
+  stdout?: NodeJS.WritableStream;
 }) {
   const { runtimePinUpdate, ...runtime } = params.selection;
-  // Planning validates the runtime and wrapper; the durable copy is checked and placed during install.
   const { durableCliReplacement, ...plan } = await buildGatewayInstallPlan({
     ...runtime,
     port: params.port,
@@ -23,11 +25,20 @@ export async function prepareGatewayServiceInstall(params: {
     installDurableCli: true,
     warn: params.warn,
   });
+  const containerBlock = params.existingCommand
+    ? undefined
+    : await resolveContainerHostServiceBlock({
+        service: "gateway",
+        wrapperPath: plan.environment?.[OPENCLAW_WRAPPER_ENV_KEY],
+        env: runtime.env,
+      });
   return {
     runtime: plan.runtime,
-    // Keep the prepared definition and its inspected runtime pin together.
-    install: () =>
-      installDurableServiceCli({
+    install: async () => {
+      if (containerBlock) {
+        throw new Error([containerBlock.message, ...containerBlock.hints].join("\n"));
+      }
+      return await installDurableServiceCli({
         env: runtime.env,
         replacement: durableCliReplacement,
         verify: () => params.service.isLoaded({ env: process.env }),
@@ -35,12 +46,13 @@ export async function prepareGatewayServiceInstall(params: {
         install: (beforeMutation, beforeRecovery) =>
           params.service.install({
             env: process.env,
-            stdout: process.stdout,
+            stdout: params.stdout ?? process.stdout,
             ...plan,
             runtimePinUpdate,
             beforeMutation,
             beforeRecovery,
           }),
-      }),
+      });
+    },
   };
 }

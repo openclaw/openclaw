@@ -240,7 +240,6 @@ async function renderWorker(argv: string[]): Promise<boolean> {
   if (!repoRoot || !outputPath || argv.length !== 4) {
     throw new Error("Invalid Plugin SDK API renderer invocation");
   }
-  // Tagged revisions retain their checked-in declaration inputs.
   if (
     !["state", "agent"].every((name) =>
       existsSync(path.join(repoRoot, `src/state/openclaw-${name}-db.generated.d.ts`)),
@@ -252,7 +251,6 @@ async function renderWorker(argv: string[]): Promise<boolean> {
   return true;
 }
 
-/** Render frozen revisions with one owner for installs, workers, and cleanup. */
 export async function renderPluginSdkApiRevisions(
   repoRoot: string,
   commits: readonly string[],
@@ -295,7 +293,6 @@ export async function renderPluginSdkApiRevisions(
 
   try {
     const surfaces = new Map<string, PluginSdkApiDiffSurface>();
-    // The shared 8-CPU/24-GiB floor leaves headroom for two 6-GiB render heaps.
     const limit = isConstrainedCiCheckHost({
       logicalCpuCount: os.availableParallelism(),
       totalMemoryBytes: Math.min(os.totalmem(), process.constrainedMemory() || Infinity),
@@ -305,7 +302,6 @@ export async function renderPluginSdkApiRevisions(
     const prepared = await runTasksWithConcurrency({
       limit,
       errorMode: "stop",
-      // Drain aborted siblings before removing their registered worktrees.
       throwOnError: false,
       onTaskError: () => abortController.abort(),
       tasks: commits.map((commit) => async () => {
@@ -326,9 +322,6 @@ export async function renderPluginSdkApiRevisions(
     if (prepared.hasError) {
       throw prepared.firstError;
     }
-    // pnpm can hardlink revision dependencies into its shared store. Finish every
-    // install before any compiler snapshots those files, or a sibling install can
-    // change inode metadata while the declaration renderer is proving immutability.
     const rendered = await runTasksWithConcurrency({
       limit,
       errorMode: "stop",
@@ -378,7 +371,6 @@ async function main(): Promise<void> {
     ref,
     commit: ensureGitCommit(ref, repoRoot),
   }));
-  // Identical commits need no rendering, even when the caller's checkout is dirty.
   const commits = [
     ...new Set(bases.map((base) => base.commit).filter((commit) => commit !== headCommit)),
   ];

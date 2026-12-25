@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { deserialize } from "node:v8";
-import { zstdDecompressSync } from "node:zlib";
 import { requestGitWorkerEffect } from "../../infra/git-worker-context.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { decodeLocalWorkspaceTree } from "./local-workspace-cas.js";
@@ -40,7 +39,6 @@ import {
   serializeWorkerWorkspaceManifest,
 } from "./workspace-manifest.js";
 
-// One prepared tree per existing worker; another owner or root refills it.
 let preparedLocalManifest:
   | { owner: string; records: Map<string, LocalWorkspaceManifestRecord> }
   | undefined;
@@ -108,8 +106,6 @@ export async function executeWorkspaceManifestComputation(
       const fingerprints = input.captureFingerprints
         ? prepareLocalWorkspaceFingerprints(new Map<string, never>(), "", null, Date.now())
         : undefined;
-      // Keep discovery: installers can create empty directories, and staged-input
-      // markers can change eligibility. Only unchanged immutable file bytes are reused.
       const { manifest, rawManifest, manifestRef } = await readActualWorkspaceManifestImpl(
         { ...input, buildCacheInputs: new Set(input.buildCacheInputs) },
         previous
@@ -117,7 +113,6 @@ export async function executeWorkspaceManifestComputation(
               const entry = entries.get(relative);
               const reused =
                 !changed.has(relative) &&
-                // Installer-owned bytes can be retained by a staged-input marker.
                 !/(?:^|\/)node_modules\//u.test(relative) &&
                 entry?.type === "file" &&
                 entry.size === Number(stats.size) &&
@@ -130,7 +125,6 @@ export async function executeWorkspaceManifestComputation(
               return reused;
             }
           : undefined,
-        // The installer has stopped; these immutable files can retain their actual ctime.
         fingerprints && ((relative, identity) => fingerprints.observe(relative, identity, true)),
       );
       return {
@@ -158,7 +152,7 @@ export async function executeWorkspaceManifestComputation(
         input: { knownTreeRoot: records?.get("")?.treeRef },
       });
       // SAFETY: The state reader captures both arguments from the admitted request.
-      const [snapshot, action] = deserialize(zstdDecompressSync(bytes)) as Parameters<
+      const [snapshot, action] = deserialize(bytes) as Parameters<
         typeof executeLocalWorkspaceManifestRead
       >;
       if (snapshot.records) {
@@ -173,9 +167,24 @@ export async function executeWorkspaceManifestComputation(
           action.kind === "materialize" ||
           action.kind === "archive")
       ) {
-        // A scan consumes this map. Its actual root may still await acceptance;
-        // the next authoritative header must match it before any reuse.
         preparedLocalManifest = { owner, records };
+        if (
+          command.input.pairProbes &&
+          action.kind === "probe" &&
+          action.target === "canonical" &&
+          result.kind === "scan" &&
+          result.previousRoot === result.resultingRoot &&
+          !result.observation
+        ) {
+          const projection = await executeWorkspaceManifestComputation({
+            type: "workspace.manifest.local",
+            input: { owner },
+          });
+          if (projection.kind === "scan") {
+            projection.oversizedFiles = result.oversizedFiles;
+          }
+          return projection;
+        }
       }
       return result;
     }
@@ -209,27 +218,6 @@ export async function executeWorkspaceManifestComputation(
           buildCacheInputs: current.buildCacheInputs,
         };
       });
-    }
-    case "workspace.manifest.equal": {
-      const input = command.input;
-      const left = manifestNodes(
-        parseWorkerWorkspaceManifest(
-          decodeUtf8(input.baseRaw),
-          input.baseRef,
-          input.buildCacheInputs,
-        ),
-      );
-      const right = manifestNodes(
-        parseWorkerWorkspaceManifest(
-          decodeUtf8(input.currentRaw),
-          input.currentRef,
-          input.buildCacheInputs,
-        ),
-      );
-      return (
-        left.size === right.size &&
-        [...left].every(([file, entry]) => sameEntry(entry, right.get(file)))
-      );
     }
     case "workspace.manifest.remote-capture": {
       const { captureNodeWorkspaceManifestImpl } =
@@ -310,13 +298,10 @@ export async function executeWorkspaceManifestComputation(
     case "workspace.manifest.reference": {
       const { readActualWorkspaceManifestImpl } = await import("./workspace-actual-manifest.js");
       const input = decodeManifestValue(command);
-      const empty =
+      const fingerprints =
         command.type === "workspace.manifest.initial"
-          ? createLocalWorkspaceManifestTree([])
+          ? prepareLocalWorkspaceFingerprints(new Map<string, never>(), "", null, Date.now())
           : undefined;
-      const fingerprints = empty
-        ? prepareLocalWorkspaceFingerprints(empty, empty.get("")!.treeRef, null, Date.now())
-        : undefined;
       const result = await withHashes(input.hashes, () =>
         readActualWorkspaceManifestImpl(
           {
@@ -330,7 +315,7 @@ export async function executeWorkspaceManifestComputation(
             preserveDirectories: input.preserveDirectories && new Set(input.preserveDirectories),
           },
           undefined,
-          fingerprints?.observe,
+          fingerprints && ((relative, identity) => fingerprints.observe(relative, identity)),
         ),
       );
       if (fingerprints) {
@@ -344,7 +329,12 @@ export async function executeWorkspaceManifestComputation(
           value: {
             rawManifest,
             manifestRef,
-            projectionFingerprints: fingerprints.encode(records, records.get("")!.treeRef),
+            projectionFingerprints: fingerprints.encode(
+              records,
+              records.get("")!.treeRef,
+              undefined,
+              Date.now(),
+            ),
           },
         };
       }
@@ -414,14 +404,6 @@ export async function executeWorkspaceManifestComputation(
         assertCurrent: assertBeforeMutation,
       });
     }
-    case "workspace.reconcile.diff": {
-      const { readWorkspacePatch } = await import("./workspace-reconcile-recovery.js");
-      return await readWorkspacePatch(
-        command.input.root,
-        command.input.baseTree,
-        command.input.currentTree,
-      );
-    }
     case "workspace.reconcile.patch": {
       const { createWorkspacePatch } = await import("./workspace-reconcile-recovery.js");
       return await createWorkspacePatch(decodeManifestValue(command));
@@ -438,7 +420,6 @@ export async function executeWorkspaceManifestComputation(
         input.expectedRef,
         input.buildCacheInputs,
       );
-      // Parsing already projects eligible entries; keep the directory-first path order.
       return new Set([
         ...(manifest.directories ?? []),
         ...manifest.entries.map((entry) => entry.path),

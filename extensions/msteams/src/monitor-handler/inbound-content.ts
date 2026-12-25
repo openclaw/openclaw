@@ -6,6 +6,7 @@ import {
 import { downloadMSTeamsAttachments } from "../attachments/download.js";
 import { buildMSTeamsGraphMessageUrl, downloadMSTeamsGraphMedia } from "../attachments/graph.js";
 import { extractMSTeamsHtmlAttachmentIds } from "../attachments/html.js";
+import { resolveGraphOrigin } from "../attachments/shared.js";
 import type { MSTeamsHtmlAttachmentSummary, MSTeamsInboundMedia } from "../attachments/types.js";
 import { formatUnknownError } from "../errors.js";
 import type { MSTeamsMessageHandlerDeps } from "../monitor-handler.types.js";
@@ -47,8 +48,6 @@ export async function prepareMSTeamsInboundContent(params: {
   }
 
   let resolvedMedia: MSTeamsInboundMedia[] = [];
-  // Media is message content with its own transfer budget, separate from
-  // optional enrichment, so slow Bot Framework downloads still reach the agent.
   const deadline = createMSTeamsInboundMediaDeadline();
   try {
     resolvedMedia = await withMSTeamsRequestDeadline({
@@ -66,16 +65,12 @@ export async function prepareMSTeamsInboundContent(params: {
         });
 
         if (!hasMaterializedMedia(mediaList)) {
-          // Explicit attachment markers remain the fallback gate for personal chats.
-          // Channel and group-chat activities can omit them while Graph holds a file.
           const attachmentIds = extractMSTeamsHtmlAttachmentIds(params.entry.attachments);
           const hasHtmlFileAttachment = attachmentIds.length > 0;
           const shouldFetchGraphMessage =
             hasHtmlFileAttachment || shouldAttemptMSTeamsGraphMediaFallback(params);
           const isBotFrameworkPersonalChat = isBotFrameworkPersonalChatId(params.conversationId);
 
-          // Bot Framework DM IDs are not Graph chat IDs; recover their files via
-          // the Bot Framework v3 attachment endpoint instead.
           if (hasHtmlFileAttachment && isBotFrameworkPersonalChat) {
             if (!activity.serviceUrl) {
               params.log.debug?.("bot framework attachment skipped (missing serviceUrl)", {
@@ -110,6 +105,7 @@ export async function prepareMSTeamsInboundContent(params: {
                 ? await params.resolveTeamAadGroupId(deadline)
                 : params.teamAadGroupId;
             const messageUrl = buildMSTeamsGraphMessageUrl({
+              graphOrigin: resolveGraphOrigin(params.tokenProvider),
               conversationType: params.conversationType,
               conversationId: params.conversationId,
               messageId: activity.id,
@@ -220,8 +216,6 @@ function mergeMSTeamsMediaFacts(
   materializedMedia: readonly MSTeamsInboundMedia[],
   options: { positionallyAligned?: boolean } = {},
 ): MSTeamsInboundMedia[] {
-  // Direct downloads share advertised order; Graph/Bot Framework subsets do not.
-  // Fallback results may replace only their matching transport resource identity.
   const merged = [...nativeMedia];
   const nativeSlotCount = nativeMedia.length;
   const nativeIndexBySourceId = new Map<string, number>();

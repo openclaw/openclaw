@@ -33,6 +33,7 @@ import type {
 import {
   isCurrentActiveWorkerEnvironment,
   isExactAttachedEnvironment,
+  matchesWorkerPlacementTarget,
 } from "./placement-target.js";
 import { WorkerRuntimeRefreshPendingError } from "./provider-runtime-refresh.js";
 
@@ -69,32 +70,36 @@ export function createPlacementRecoveryActions(
   initialPlacements: readonly WorkerDispatchPlacement[],
 ) {
   const { environments, failure, placements } = deps;
-  const startupClaims = new Map(
-    initialPlacements.map((placement) => [placement.sessionId, placement.turnClaim]),
+  const startupPlacements = new Map(
+    initialPlacements.map((placement) => [placement.sessionId, placement]),
   );
-  // Retire orphan refs in bounded post-start sweeps, never on readiness or targeted recovery.
-  // Completed roots belong to this startup pass; settlement removes new refs itself.
   let orphanCleanupPending: PendingWorkspaceResultOrphanCleanup | undefined;
 
-  const retainDrainingWorkspace = async (
-    placement: Extract<WorkerDispatchPlacement, { state: "draining" }>,
+  const retainInterruptedWorkspace = async (
+    placement: Extract<WorkerDispatchPlacement, { state: "draining" | "failed" }>,
   ): Promise<boolean> => {
-    if (!isExactAttachedEnvironment(environments.get(placement.environmentId), placement)) {
+    const { environmentId, activeOwnerEpoch } = placement;
+    if (
+      !environmentId ||
+      activeOwnerEpoch === null ||
+      (placement.state === "failed" &&
+        (placement.turnClaim ||
+          !matchesWorkerPlacementTarget(startupPlacements.get(placement.sessionId), placement))) ||
+      !isExactAttachedEnvironment(environments.get(environmentId), placement)
+    ) {
       return false;
     }
     const assertCurrent = () => {
       if (
         deps.isShuttingDown?.() ||
-        !isExactAttachedEnvironment(environments.get(placement.environmentId), placement)
+        !isExactAttachedEnvironment(environments.get(environmentId), placement)
       ) {
         throw new Error("Interrupted worker file handoff lost its attachment owner");
       }
     };
     const claimId = `reclaim-${randomUUID()}`;
-    // A stopped placement still owns files. Fence its settlement claim before publication
-    // so custody never grants permission to resume old execution or call its tools.
     const claim =
-      projectPlacementTurnClaim(placement) ??
+      (placement.state === "draining" ? projectPlacementTurnClaim(placement) : undefined) ??
       (await placements.claimReclaimWorkspaceResult(
         {
           sessionId: placement.sessionId,
@@ -102,12 +107,15 @@ export function createPlacementRecoveryActions(
           agentId: placement.agentId,
           claimId,
           runId: claimId,
-          owner: placementTurnOwner(placement),
+          owner: placementTurnOwner({ ...placement, environmentId, activeOwnerEpoch }),
         },
         (cleanupClaim) => environments.fenceWorkerTurnForRecovery(cleanupClaim),
         assertCurrent,
+        placement.state === "failed" ? placement.generation : undefined,
       ));
-    await placements.retainInterruptedTurnWorkspace(claim, assertCurrent);
+    if (placement.state === "draining") {
+      await placements.retainInterruptedTurnWorkspace(claim, assertCurrent);
+    }
     return true;
   };
 
@@ -130,9 +138,7 @@ export function createPlacementRecoveryActions(
     }
     if (mode === "restart" && placement.turnClaim) {
       const current = placement.turnClaim;
-      const interrupted = startupClaims.get(placement.sessionId);
-      // Background startup can reach this session after a worker or remote-exec turn
-      // has been admitted. Only the exact pre-start claim belongs to restart recovery.
+      const interrupted = startupPlacements.get(placement.sessionId)?.turnClaim;
       if (
         !interrupted ||
         current.claimId !== interrupted.claimId ||
@@ -145,7 +151,6 @@ export function createPlacementRecoveryActions(
       }
       const claim = projectWorkerSessionTurnClaim(placement);
       if (claim && isExactAttachedEnvironment(environment, placement)) {
-        // Retain files before stopping the old worker; this never adopts its execution authority.
         await placements.retainInterruptedTurnWorkspace(claim, () => {
           if (
             deps.isShuttingDown?.() ||
@@ -173,7 +178,6 @@ export function createPlacementRecoveryActions(
         workerDisappearanceError(environment) ||
         isUnavailableEnvironment(environment))
     ) {
-      // There is no Gateway copy to fall back to. Preserve the device binding indefinitely.
       return;
     }
     const disappearance = workerDisappearanceError(environment);
@@ -212,8 +216,6 @@ export function createPlacementRecoveryActions(
       if (executionError) {
         throw executionError;
       }
-      // Node leases stay authoritative while offline; their reconnect-scoped
-      // tunnel is validated lazily when the next turn actually launches.
       if (!environment.nodeDeviceId) {
         await environments.startTunnel({
           environmentId: environment.environmentId,
@@ -232,8 +234,6 @@ export function createPlacementRecoveryActions(
         return;
       }
       if (error instanceof WorkerRuntimeRefreshPendingError) {
-        // The provider still owns this machine. A failed runtime update closes
-        // execution until retry; it is not evidence that the lease must be reclaimed.
         return;
       }
       await failure.failActive(placement, error);
@@ -253,7 +253,6 @@ export function createPlacementRecoveryActions(
     if (deps.isShuttingDown?.()) {
       return;
     }
-    // Once recovery accepts a result, finish this session's durable settlement.
     const stagedOwners =
       facts.pendingResults.size > 0
         ? await recoverPendingWorkspaceResults(deps, facts, environmentId)
@@ -285,8 +284,6 @@ export function createPlacementRecoveryActions(
       !gatewayDiskMove &&
       (placementOwner?.state !== "active" || facts.moves.size > 0)
     ) {
-      // Transfer/export and destructive lifecycle support must precede activation.
-      // Recovery never replaces a disk binding with an old mirror or fresh source clone.
       log.warn("Disk-authoritative workspace transfer or teardown is held for explicit recovery");
       return;
     }
@@ -302,10 +299,19 @@ export function createPlacementRecoveryActions(
       if (environmentId !== undefined && placement.environmentId !== environmentId) {
         continue;
       }
-      if (mode === "runtime") {
-        if (placement.state === "failed") {
+      if (placement.state === "failed") {
+        if (await retainInterruptedWorkspace(placement)) {
+          await recoverPendingWorkspaceResults(
+            deps,
+            await placements.readProjection([sessionId], { current: true }),
+          );
+        } else if (mode !== "startup") {
           await failure.retryFailedTeardown(placement);
-        } else if (placement.state === "active") {
+        }
+        continue;
+      }
+      if (mode === "runtime") {
+        if (placement.state === "active") {
           await reconcileActivePlacement(placement, "runtime", diskAuthority);
         } else if (
           placement.state === "draining" &&
@@ -322,9 +328,7 @@ export function createPlacementRecoveryActions(
               ),
             );
           } else if (isExactAttachedEnvironment(environment, placement)) {
-            // Stop can commit draining before its final-save claim. Enroll the existing
-            // file-recovery owner; later sweeps settle it without replaying input.
-            await retainDrainingWorkspace(placement);
+            await retainInterruptedWorkspace(placement);
           }
         }
         continue;
@@ -349,16 +353,9 @@ export function createPlacementRecoveryActions(
         await reconcileActivePlacement(placement, "restart", diskAuthority);
         continue;
       }
-      if (placement.state === "failed") {
-        // Terminal cleanup never gates readiness; tracked post-start owners resume it safely.
-        if (mode !== "startup") {
-          await failure.retryFailedTeardown(placement);
-        }
-        continue;
-      }
       const error = new Error(`Worker dispatch interrupted in ${placement.state}`);
       if (placement.state === "draining") {
-        if (await retainDrainingWorkspace(placement)) {
+        if (await retainInterruptedWorkspace(placement)) {
           await recoverPendingWorkspaceResults(
             deps,
             await placements.readProjection([sessionId], { current: true }),
@@ -383,17 +380,12 @@ export function createPlacementRecoveryActions(
     if (deps.isShuttingDown?.()) {
       return;
     }
-    // Cancel old setup before environment reconciliation can perform provider work.
-    // Existing allocations, staged results, and move journals retain their cleanup owners.
     if (mode === "startup") {
-      // Retire interrupted setup and explicitly abandoned resources. Interrupted worker
-      // claims transfer only file custody to the existing result-settlement owner.
       for (const { sessionId } of await placements.readRecoveryCandidates()) {
         if (deps.isShuttingDown?.()) {
           return;
         }
         let abandonedEnvironmentId: string | undefined;
-        // A busy session has a live lifecycle operation in this process that owns its final save.
         await admit([sessionId], async () => {
           if (deps.isShuttingDown?.()) {
             return;
@@ -441,19 +433,16 @@ export function createPlacementRecoveryActions(
             return;
           }
           if (placement.state === "draining" && !facts.pendingResults.has(sessionId)) {
-            await retainDrainingWorkspace(placement);
+            await retainInterruptedWorkspace(placement);
           }
         });
         const environmentId = abandonedEnvironmentId;
         if (environmentId) {
-          // Abandonment is durable; release session admission before the guard can re-enter it.
           await deps.workspaceOperations.run(environmentId, () =>
             environments.reconcileEnvironment(environmentId),
           );
         }
       }
-      // Drain the bounded environment pass before recovering placement authority or results.
-      // Unowned teardown remains in the service-owned sweep.
       const reconciled = await runTasksWithConcurrency({
         tasks: (await placements.readRecoveryCandidates()).flatMap(({ environmentId, state }) =>
           environmentId && state !== "failed" && state !== "local" && state !== "reclaimed"
@@ -511,8 +500,6 @@ export function createPlacementRecoveryActions(
     }
   };
 
-  // Runtime sweeps leave live dispatch preparation alone. Session admission excludes live
-  // lifecycle work while interrupted drains rejoin the existing final-save owner.
   const reconcileActive = async (
     environmentId?: string,
     admit: WorkerPlacementRecoveryAdmission = admitRecovery,
@@ -526,8 +513,6 @@ export function createPlacementRecoveryActions(
       undefined,
       true,
     );
-    // Cancellation can settle the environment pass while the shared store is still busy.
-    // Do not start a fresh discovery read (or its recovery writes) during shutdown.
     if (deps.isShuttingDown?.()) {
       return;
     }
@@ -557,8 +542,6 @@ export function createPlacementRecoveryActions(
         const environment = placement?.environmentId
           ? environments.get(placement.environmentId)
           : undefined;
-        // Periodic healthy owners need no workspace projection or repository lookup. Interrupted
-        // results, moves, and journals remain candidates even with an unchanged attachment.
         if (
           placement?.state === "active" &&
           isCurrentActiveWorkerEnvironment(placement, environment) &&

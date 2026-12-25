@@ -1,15 +1,24 @@
-// A scheduled run's toolsAllow is an authority boundary: keeping the session's tools listed
-// must refuse exactly the calls the allowlist refused when it removed those tools.
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
+import { normalizeTestText } from "../../../../test/helpers/normalize-text.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
+import { replaceSessionEntry } from "../../../config/sessions/session-accessor.entry.js";
+import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../../test-utils/channel-plugins.js";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../../../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
 import {
   readRunOperatorAuthority,
   prepareSystemAgentRunAdmission,
@@ -18,6 +27,7 @@ import { getAgentToolAvailabilityBinding } from "../../agent-tool-availability.j
 import { rewrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
 import { runWithAgentRingZeroTools } from "../../agent-tools.ring-zero-context.js";
 import { getBeforeToolCallSourceTool } from "../../before-tool-call-metadata.js";
+import { runUntilCompleted } from "../../code-mode.test-support.js";
 import { DEFAULT_PARTICIPATION_TOOLS } from "../../participation-ceiling.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
@@ -29,7 +39,6 @@ import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
 import { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 
-// One MCP-backed plugin tool the allowlist does not name.
 const pluginToolAllowlists: Array<string[] | undefined> = [];
 vi.mock("../../openclaw-plugin-tools.js", async (importOriginal) => {
   const pluginTools = (params?: { options?: { pluginToolAllowlist?: string[] } }) => {
@@ -56,13 +65,11 @@ vi.mock("../../openclaw-plugin-tools.js", async (importOriginal) => {
   };
 });
 
-// No bundle MCP servers in this harness (MCP keeps main's start rule; out of scope).
 vi.mock("../../agent-bundle-mcp-tools.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agent-bundle-mcp-tools.js")>()),
   acquireSessionMcpRuntime: async () => undefined,
 }));
 
-// Records whether each run may build the computer schema.
 const computerAllowedByRun: boolean[] = [];
 vi.mock("../../computer-use-node-capabilities.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../computer-use-node-capabilities.js")>()),
@@ -82,14 +89,14 @@ const baseConfig: OpenClawConfig = {
   },
 };
 const sessionKey = "agent:main:telegram:direct:owner";
-// Names, a group, a glob, and `message`, which the allowlist adds over the coding profile.
 const toolsAllow = ["read", "group:web", "sessions_*", "message"];
 
 async function prepareTools(
   overrides: Partial<EmbeddedRunAttemptInternalParams>,
   config: OpenClawConfig = baseConfig,
-  // Calls this tool through a catalog rewrap of its hook layer, as dispatch_action does.
   dispatchTool?: string,
+  cellCode?: string,
+  dispatchArgs: unknown = { command: "true" },
 ) {
   setRuntimeConfigSnapshot(config);
   await using resources = new AsyncDisposableStack();
@@ -125,13 +132,13 @@ async function prepareTools(
     runTrace: { traceId: "1234567890abcdef1234567890abcdef" },
     skillUsagePaths: [],
     skillsSnapshot: undefined,
+    skillEnv: undefined,
     codeModeSkills: [],
     toolSearchCatalogExecutor: async () => ({ content: [], details: {} }),
   });
   resources.defer(() => result.toolSurfaceRuntime.cleanup());
   resources.defer(() => result.releaseTools("test-complete"));
   const setup = createAttemptSetupFixture({ sandboxSessionKey: sessionKey });
-  // The production bundle pass: final policy, delegation and cron-creator capture.
   const bundle = await prepareEmbeddedAttemptBundleTools({
     agentDir: "/tmp/openclaw-scheduled-tools-allow-agent",
     attempt,
@@ -146,13 +153,32 @@ async function prepareTools(
     preparedToolBase: result,
     bundleTools: bundle,
     abortSignal: result.toolAbortSignal,
-    executeCodeModeTool: async () => ({ content: [], details: {} }),
+    executeCodeModeTool: cellCode
+      ? async ({ toolName, toolCallId, input, signal, acceptResultBeforeProjection }) =>
+          acceptResultBeforeProjection(
+            await expectDefined(
+              tools.find((candidate) => candidate.name === toolName),
+              toolName,
+            ).execute(toolCallId, input, signal),
+          )
+      : async () => ({ content: [], details: {} }),
   });
+  const cellTool = (name: string) =>
+    expectDefined(
+      catalog.effectiveTools.find((tool) => tool.name === name),
+      `Code Mode ${name} control`,
+    );
+  const cell = cellCode
+    ? await runUntilCompleted({
+        execTool: cellTool("exec"),
+        waitTool: cellTool("wait"),
+        code: cellCode,
+      })
+    : undefined;
   const target = dispatchTool && tools.find((tool) => tool.name === dispatchTool);
   const dispatched = target
-    ? await rewrapToolWithBeforeToolCallHook(target).execute("dispatch", { command: "true" })
+    ? await rewrapToolWithBeforeToolCallHook(target).execute("dispatch", dispatchArgs)
     : undefined;
-  // Execute every listed tool through the direct, preparer and dispatch paths.
   const refusals = await Promise.all(
     tools.map(
       async (tool) =>
@@ -166,6 +192,7 @@ async function prepareTools(
     dispatched,
     emptyAllowlistError: catalog.emptyExplicitToolAllowlistError?.message,
     catalogNames: [...catalog.toolSearchRunPlan.liveAllowedToolNames].toSorted(),
+    visible: catalog.effectiveTools.map((tool) => tool.name),
     listed: tools.map((tool) => tool.name).toSorted(),
     callable: (
       await Promise.all(tools.map(async (tool) => ((await executes(tool)) ? [tool.name] : [])))
@@ -183,22 +210,19 @@ async function prepareTools(
       : undefined,
     tools,
     catalogEntries: result.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? [],
+    codeMode: result.codeModeControlsEnabledForRun,
+    cell,
   };
 }
 
 const isGated = (value: unknown) =>
   (value as { details?: { gated?: unknown } } | undefined)?.details?.gated === true;
 
-/**
- * Awaits a call to completion, so no call outlives its test and holds a plugin instance open
- * (the forced-retirement failure seen under load came from abandoned calls).
- */
 async function settle(run: () => Promise<unknown>): Promise<unknown> {
   return run().catch(() => undefined);
 }
 const aborted = AbortSignal.abort();
 
-/** Arguments that satisfy a tool's required schema fields with placeholder values. */
 function placeholderArgs(schema: unknown): unknown {
   const node = (schema ?? {}) as {
     type?: string | string[];
@@ -234,13 +258,6 @@ function placeholderArgs(schema: unknown): unknown {
         : "/nonexistent/openclaw-scheduled-tools-allow";
 }
 
-/**
- * A tool executes when a call with schema-valid arguments passes every gate, starts the
- * implementation (the agent loop's preparer path) and does not come back refused. Refusals,
- * validation errors, and exceptions or timeouts before the implementation starts count as
- * not executed. Placeholder paths and commands point nowhere, so started work fails inertly; the
- * probe awaits it, so no call outlives its test.
- */
 async function executes(tool: AnyAgentTool): Promise<boolean> {
   const preparer = getInternalToolExecutionPreparer(tool);
   if (!preparer) {
@@ -314,7 +331,6 @@ beforeEach(() => {
 });
 afterEach(() => clearRuntimeConfigSnapshot());
 
-// Recorded on the merge base, where the allowlist removed every other tool from the list.
 const callableOnBase = [
   "dispatch_action",
   "message",
@@ -335,11 +351,14 @@ it("keeps the session's tools listed on a scheduled run and refuses the rest vis
   const run = await prepareTools(scheduled, baseConfig, "exec");
   const user = await prepareTools({ runId: "user", trigger: "user", senderIsOwner: true });
   expect(run.listed).toEqual(user.listed);
+  const summary = await prepareTools({ ...scheduled, toolsAllow: [] }, baseConfig, "read");
+  expect(summary.visible).toEqual(user.visible);
+  expect(summary.callable).toEqual([]);
+  expect(summary.dispatched?.details).toMatchObject({ gated: true });
   expect(run.dispatched?.details).toMatchObject({ gated: true });
   expect(JSON.stringify(run.dispatched?.content)).toContain(
     "exec is outside the tools this run allows",
   );
-  // A refused MCP tool keeps its provenance, so the catalog still treats it as MCP.
   const mcp = run.tools.find((tool) => tool.name === "world__calendar_list")!;
   expect(getPluginToolMeta(mcp)?.mcp?.serverName).toBe("world");
 });
@@ -350,7 +369,6 @@ it("still fails a scheduled run whose allowlist matches no tool", async () => {
   expect(run.emptyAllowlistError).toContain("runtime toolsAllow: query_db");
 });
 
-// The guest sender's policy and every run allowlist refuse what main removed from the list.
 const guestConfig: OpenClawConfig = {
   ...baseConfig,
   tools: {
@@ -394,7 +412,6 @@ const refusalCases = [
   },
 ] as const;
 
-// Recorded on main, where each policy removed the tools it refuses from the list.
 const guestCallable = [
   "agents_wait",
   "create_goal",
@@ -449,7 +466,6 @@ const expectedCallable: Record<(typeof refusalCases)[number]["name"], readonly s
 it.each(refusalCases)("allows exactly the calls main allowed: $name", async (c) => {
   const run = await prepareTools(c.overrides as never, c.config);
   expect(run.callable).toEqual(expectedCallable[c.name]);
-  // Direct calls, the preparer the agent loop prefers, and dispatch_action agree.
   for (const [name, refused] of run.refusals) {
     expect({ name, ...refused }).toEqual({
       name,
@@ -480,7 +496,6 @@ const withSenderPolicy = (policy: Record<string, unknown>): OpenClawConfig => ({
 });
 
 it("fails loudly when only refused tools remain", async () => {
-  // A sender allowlist with a typo, and a run allowlist naming only a tool the sender may not use.
   const typo = await prepareTools(guestGroup, withSenderPolicy({ allow: ["raed"] }));
   expect(typo.emptyAllowlistError).toContain("No callable tools remain");
   const refusedOnly = await prepareTools(
@@ -491,7 +506,6 @@ it("fails loudly when only refused tools remain", async () => {
 });
 
 it("keeps today's verdict for an allowlist naming an owner-only tool on a non-owner turn", async () => {
-  // Owner authority gates the call, as on main; the allowlist did match a tool.
   const run = await prepareTools({ runId: "o2", trigger: "user", toolsAllow: ["automations"] });
   expect(run.emptyAllowlistError).toBeUndefined();
 });
@@ -519,7 +533,6 @@ it("never delegates or captures a tool the guest sender is refused", async () =>
     withSenderPolicy({ deny: ["exec", "world__calendar_list"] }),
   );
   const owner = await prepareTools({ ...guestGroup, senderId: "owner", senderIsOwner: true });
-  // A guest's deny refuses a plugin tool without dropping it from the owner's list.
   expect(run.listed).toEqual(owner.listed);
   expect(run.callable).not.toContain("world__calendar_list");
   expect(run.inherited?.length).toBeGreaterThan(0);
@@ -530,7 +543,6 @@ it("never delegates or captures a tool the guest sender is refused", async () =>
   }
 });
 it("lists a host ring-zero tool the run allowlist does not name and refuses its calls", async () => {
-  // Ring-zero tools join after agent policy; the session still lists one set.
   const run = await runWithAgentRingZeroTools([createStubTool("host_probe")], () =>
     prepareTools({ ...scheduled, runId: "ring" }),
   );
@@ -541,7 +553,6 @@ it("lists a host ring-zero tool the run allowlist does not name and refuses its 
 it("keeps a sender's optional-plugin grant when building the fixed listing", async () => {
   pluginToolAllowlists.length = 0;
   await prepareTools(guestGroup, withSenderPolicy({ allow: ["diffs"] }));
-  // The grant still reaches plugin construction, beside the default plugin tools.
   expect(pluginToolAllowlists.at(-1)).toEqual(
     expect.arrayContaining(["diffs", "__openclaw_default_plugin_tools__"]),
   );
@@ -559,7 +570,6 @@ it("decides the computer schema from session facts, whatever the run allowlist n
 });
 
 it("builds a registration-denied tool for the owner's list and refuses it for the guest", async () => {
-  // progress_card registration reads the plugin denylist; a guest deny must not drop it.
   const config = withSenderPolicy({ deny: ["progress_card"] });
   const guest = await prepareTools(guestGroup, config);
   const owner = await prepareTools(
@@ -578,7 +588,6 @@ it("narrows an isolated cron session to its allowlist and keeps a shared session
     sessionKey: "agent:main:cron:nightly:run:r1",
   });
   const shared = await prepareTools({ ...scheduled, runId: "shared" });
-  // One run per isolated session: nothing to share, so it sends main's narrowed list.
   expect(isolated.listed).not.toContain("exec");
   expect(isolated.listed).toEqual(isolated.callable);
   expect(shared.listed).toContain("exec");
@@ -607,27 +616,105 @@ it.each([{ tools: undefined }, { tools: [] }, { tools: ["read", "sessions_list",
       config,
       "world__calendar_list",
     );
-    expect(run.listed).toEqual(run.callable);
-    expect(run.dispatched).toBeUndefined();
+    const ordinary = await prepareTools(
+      { runId: "ordinary", trigger: "user", senderIsOwner: true },
+      config,
+    );
+    expect(run.listed).toEqual(ordinary.listed);
+    expect(run.dispatched).toMatchObject({
+      details: { gated: true, participation: { status: "requestable" } },
+    });
     if (tools) {
       expect(run.callable).toEqual(tools.filter((name) => name !== "web_fetch").toSorted());
-      expect(run.catalogNames).toEqual(run.callable);
     } else {
       expect(run.callable.length).toBeGreaterThan(0);
       expect(run.callable.every((name) => DEFAULT_PARTICIPATION_TOOLS.includes(name))).toBe(true);
-      expect(run.catalogNames.every((name) => DEFAULT_PARTICIPATION_TOOLS.includes(name))).toBe(
-        true,
-      );
-      const ordinary = await prepareTools(
-        { runId: "ordinary", trigger: "user", senderIsOwner: true },
-        config,
-      );
       expect(ordinary.listed).toEqual(
         expect.arrayContaining(["message", "sessions_spawn", "world__calendar_list"]),
       );
     }
+    expect(run.catalogNames).toEqual(ordinary.catalogNames);
+    const refusals = new Map(run.refusals);
+    for (const name of run.listed.filter((listed) => !run.callable.includes(listed))) {
+      expect(refusals.get(name)).toMatchObject({ direct: true, dispatch: true });
+    }
   },
 );
+
+it.each([
+  ["quickjs", true],
+  ["node", false],
+] as const)("gives a participant Code Mode under %s: %s", async (executor, participantCodeMode) => {
+  const config = {
+    ...baseConfig,
+    tools: { ...baseConfig.tools, codeMode: { enabled: true, executor } },
+  };
+  const participant = await prepareTools(
+    {
+      runId: "participant",
+      trigger: "user",
+      senderIsOwner: true,
+      admittedRunContext: await prepareParticipationTestRun({
+        kind: "send",
+        profileId: "guest",
+        sessionKey,
+      }).preparedRunAdmission.admit("embedded"),
+    },
+    config,
+  );
+  const owner = await prepareTools(
+    { runId: "owner", trigger: "user", senderIsOwner: true },
+    config,
+  );
+  expect(owner.codeMode).toBe(true);
+  expect(participant.codeMode).toBe(participantCodeMode);
+});
+
+it("returns each policy's own refusal to a participant's QuickJS cell", async () => {
+  const run = await prepareTools(
+    {
+      runId: "participant-cell",
+      trigger: "user",
+      sessionKey: "agent:main:telegram:group:g1",
+      senderId: "guest",
+      senderIsOwner: false,
+      admittedRunContext: await prepareParticipationTestRun({
+        kind: "send",
+        profileId: "guest",
+        sessionKey: "agent:main:telegram:group:g1",
+        tools: ["read", "write"],
+      }).preparedRunAdmission.admit("embedded"),
+    },
+    {
+      ...guestConfig,
+      tools: { ...guestConfig.tools, codeMode: { enabled: true, executor: "quickjs" } },
+    },
+    undefined,
+    `
+      const call = async (run) => {
+        try {
+          return await run();
+        } catch (error) {
+          return { error: String(error?.message ?? error) };
+        }
+      };
+      return {
+        write: await call(() => write({ path: "x", content: "" })),
+        exec: await call(() => exec({ command: "true" })),
+        ls: await call(() => ls({})),
+      };
+    `,
+  );
+  expect(run.codeMode).toBe(true);
+  expect(run.cell?.status).toBe("completed");
+  const value = JSON.stringify(run.cell?.value);
+  for (const senderDenied of ["write", "exec"]) {
+    expect(value).toContain(`${senderDenied} is outside the tools this run allows`);
+  }
+  expect(value).toContain("ls is outside this participant's access to the session");
+  expect(value).not.toContain("write is outside this participant's access");
+  expect(value).not.toContain("exec is outside this participant's access");
+});
 
 it.each([sessionKey, "agent:main:cron:nightly:run:r1"])(
   "catalog reuses the hook wrappers the run already bound (%s)",
@@ -649,3 +736,169 @@ it.each([sessionKey, "agent:main:cron:nightly:run:r1"])(
     }
   },
 );
+
+it("refuses Code Mode execution for an empty scheduled tool allowance", async () => {
+  const summary = await prepareTools(
+    { ...scheduled, toolsAllow: [] },
+    { ...baseConfig, tools: { ...baseConfig.tools, codeMode: true } },
+    undefined,
+    "return 1",
+  );
+  expect(summary.cell).toMatchObject({ gated: true });
+});
+
+it.each([
+  ["Code Mode", { codeMode: true }],
+  ["Tool Search", { codeMode: false }],
+] as const)("lists only an exact grant when it turns off %s", async (_name, tools) => {
+  const run = await prepareTools(
+    { ...scheduled, exactToolGrant: { mode: "exact", allow: ["web_fetch"] } },
+    { ...baseConfig, tools: { ...baseConfig.tools, ...tools } },
+  );
+  expect(run.codeMode).toBe(false);
+  expect(run.listed).toEqual(["web_fetch"]);
+  expect(run.callable).toEqual(["web_fetch"]);
+});
+
+it("keeps the session's tools listed for an exact grant when the session lists tools directly", async () => {
+  const config: OpenClawConfig = {
+    ...baseConfig,
+    tools: { ...baseConfig.tools, toolSearch: false },
+  };
+  const run = await prepareTools(
+    { ...scheduled, exactToolGrant: { mode: "exact", allow: ["web_fetch"] } },
+    config,
+  );
+  const user = await prepareTools({ runId: "user", trigger: "user", senderIsOwner: true }, config);
+  expect(run.listed).toEqual(user.listed);
+  expect(run.callable).toEqual(["web_fetch"]);
+});
+
+describe("embedded current-session status fallback chain", () => {
+  let state: OpenClawTestState;
+  beforeAll(async () => {
+    state = await createOpenClawTestState({ label: "embedded-status", scenario: "minimal" });
+  });
+  afterAll(async () => await state.cleanup());
+
+  async function renderCurrentStatus(
+    params: {
+      entry?: Partial<SessionEntry>;
+      attempt?: Partial<EmbeddedRunAttemptInternalParams>;
+      channelModel?: boolean;
+      recorded?: boolean;
+    } = {},
+  ) {
+    const config: OpenClawConfig = {
+      ...baseConfig,
+      plugins: { enabled: false },
+      agents: {
+        entries: { main: {} },
+        defaults: {
+          workspace: state.workspaceDir,
+          model: { primary: "origin/default", fallbacks: ["backup/rescue"] },
+          models: { "backup/rescue": { alias: "channel-backup" } },
+        },
+      },
+      ...(params.channelModel
+        ? { channels: { modelByChannel: { telegram: { owner: "channel-backup" } } } }
+        : {}),
+    };
+    setRuntimeConfigSnapshot(config);
+    const scope = { agentId: "main", sessionKey };
+    await replaceSessionEntry(scope, {
+      sessionId: "scheduled-tools-allow",
+      updatedAt: 1,
+      chatType: "direct",
+      delivery: normalizeSessionDeliveryState({
+        origin: { provider: "telegram", from: "telegram:owner", nativeDirectUserId: "owner" },
+        context: { channel: "telegram", to: "telegram:owner" },
+      }),
+      ...params.entry,
+    });
+    const before = structuredClone(expectDefined(loadSessionEntry(scope), "saved status session"));
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "Show status", timestamp: 1, provenance: { kind: "external_user" } },
+      target: { ...scope, sessionId: before.sessionId, sessionEntry: before, config },
+    });
+    const provider = params.attempt?.provider ?? "backup";
+    const modelId = params.attempt?.modelId ?? "rescue";
+    const run = await prepareTools(
+      {
+        trigger: "user",
+        senderIsOwner: true,
+        provider,
+        modelId,
+        model: makeProviderModelFixture({
+          provider,
+          id: modelId,
+          api: "openai-completions",
+          baseUrl: "https://example.test/v1",
+        }),
+        userTurnTranscriptRecorder: params.recorded === false ? undefined : recorder,
+        exactToolGrant: { mode: "exact", allow: ["session_status"] },
+        ...params.attempt,
+      },
+      config,
+      "session_status",
+      undefined,
+      {},
+    );
+    const result = expectDefined(run.dispatched, "embedded session_status result");
+    const text = normalizeTestText(
+      result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+    );
+    expect(text).toContain(`Model: ${provider}/${modelId}`);
+    expect(loadSessionEntry(scope)).toEqual(before);
+    return text.match(/Fallback chain: ([^\n]+)/)?.[1];
+  }
+
+  it.each([
+    { provider: "backup", modelId: "rescue" },
+    { provider: "origin", modelId: "default" },
+  ])("keeps the unpinned channel origin while $provider/$modelId is active", async (attempt) => {
+    expect(
+      await renderCurrentStatus({
+        channelModel: true,
+        entry: { modelProvider: "backup", model: "rescue" },
+        attempt: { ...attempt, inputProvenance: { kind: "external_user" } },
+      }),
+    ).toBe("origin/default");
+  });
+
+  it.each<{
+    name: string;
+    attempt?: Partial<EmbeddedRunAttemptInternalParams>;
+    entry?: Partial<SessionEntry>;
+    recorded?: boolean;
+    expected?: string;
+  }>([
+    { name: "untagged human input", expected: "backup/rescue" },
+    { name: "turn with backups disabled", attempt: { modelFallbacksOverride: [] } },
+    { name: "host event", attempt: { trigger: "event" } },
+    {
+      name: "parent assignment",
+      attempt: { inputProvenance: { kind: "inter_session", sourceRelation: "parent" } },
+    },
+    { name: "internal prompt", attempt: { skipPreparedUserTurnMessage: true } },
+    { name: "one-shot command", attempt: { oneShotCliRun: true } },
+    { name: "locked selection", entry: { modelSelectionLocked: true } },
+    { name: "unattributed user input", recorded: false, expected: "backup/rescue" },
+    {
+      name: "host event carrying the original input",
+      attempt: { trigger: "event", inputProvenance: { kind: "external_user" } },
+    },
+  ])("uses recorded provenance without relaxing $name", async (scenario) => {
+    expect(
+      await renderCurrentStatus({
+        ...scenario,
+        entry: {
+          providerOverride: "child",
+          modelOverride: "chosen",
+          modelOverrideSource: "user",
+          ...scenario.entry,
+        },
+      }),
+    ).toBe(scenario.expected);
+  });
+});

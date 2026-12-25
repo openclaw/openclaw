@@ -4,6 +4,7 @@ import type { MockGatewayWindow } from "../ui/src/test-helpers/control-ui-e2e-co
 import type { ControlUiMockGatewayScenario } from "../ui/src/test-helpers/control-ui-e2e.ts";
 import { createControlUiSandboxFixtureServer } from "../ui/src/test-helpers/control-ui-sandbox-fixture-server.ts";
 import { mcpResourceHtml } from "../ui/src/test-helpers/control-ui-team-scale-widget-html.ts";
+import { listenOnLoopback } from "./lib/loopback-listen.ts";
 
 const appsPilotIds = ["apps-catalog", "apps-open-immediate", "apps-open-idle"] as const;
 export type AppsPilotId = (typeof appsPilotIds)[number];
@@ -31,12 +32,8 @@ export function appsPilotTarget() {
 }
 
 export async function startAppsPilotSandbox() {
-  // Reuse the native sandbox handler used by the committed interaction workload.
   const server = createControlUiSandboxFixtureServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  await listenOnLoopback(server);
   const address = server.address();
   if (!address || typeof address === "string") {
     throw new Error("Apps pilot sandbox did not bind a TCP port");
@@ -117,12 +114,10 @@ type AppsProbeWindow = Window & {
 };
 
 export function appsGatewayInitScript(gatewayScript: string) {
-  // One init script orders the observer after the mock replaces WebSocket.
   return `${gatewayScript}\n;(() => { const __name = (target) => target; (${installAppsRequestObserver.toString()})(); })();`;
 }
 
 function installAppsRequestObserver() {
-  // Observe the actual synthetic WebSocket send path; do not replace any response or owner.
   const state = {
     requests: [] as AppsRequestObservation[],
     preparations: [] as AppsPreparationReceipt[],
@@ -181,9 +176,7 @@ function installAppsRequestObserver() {
                 socket.addEventListener("message", observeResponse);
               }
             }
-          } catch {
-            // Non-JSON transport frames are outside this method-only observation.
-          }
+          } catch {}
         }
         return send(data);
       };
@@ -232,14 +225,12 @@ export async function appsProbeSnapshot(page: Page, cutoff?: number) {
       observedAt,
       cutoff: limit ?? observedAt,
       requests,
-      // These receipts are observed now, independently of the method-count cutoff.
       preparationReceiptsObservedAtSnapshot:
         (window as AppsProbeWindow).appsCatalogProbe?.preparations ?? [],
       counts: requests.reduce<Record<string, number>>((counts, request) => {
         counts[request.method] = (counts[request.method] ?? 0) + 1;
         return counts;
       }, {}),
-      // Hint DOM is observed now; completed resource times alone are cutoff-filtered.
       observedModulePreloadHints: [
         ...document.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"]'),
       ].map((link) => link.href),

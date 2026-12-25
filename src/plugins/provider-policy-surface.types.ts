@@ -1,5 +1,4 @@
 import type { ProviderModelProfilePolicy } from "../agents/model-profile.types.js";
-/** Lightweight contracts shared by provider policy resolution and its metadata cache. */
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
@@ -52,28 +51,23 @@ export type InspectEmbeddingProviderSetup = (params: {
   provider: string;
 }) => EmbeddingProviderSetupInspection | null | Promise<EmbeddingProviderSetupInspection | null>;
 
-/** Provider policy hooks supported by bundled and trusted official plugins. */
 export type ProviderPolicySurface = ProviderModelProfilePolicy & {
   resolveModelAuthPolicy?: (
     ctx: ProviderModelAuthPolicyContext,
   ) => ProviderModelAuthPolicy | undefined;
   resolveFastModeSupport?: (ctx: ProviderFastModePolicyContext) => boolean | undefined;
-  /** Known model/route service tiers; undefined retains account discovery and route defaults. */
   resolveServiceTiers?: (ctx: ProviderFastModePolicyContext) => readonly string[] | undefined;
   deprecatedProfileIds?: readonly string[];
   normalizeConfig?: (ctx: ProviderNormalizeConfigContext) => ModelProviderConfig | null | undefined;
   applyConfigDefaults?: (
     ctx: ProviderApplyConfigDefaultsContext,
   ) => OpenClawConfig | null | undefined;
-  /** Default cadence used only when provisioning a fresh proactive automation. */
   resolveProactiveCadenceMs?: (ctx: ProviderApplyConfigDefaultsContext) => number | undefined;
   resolveConfigApiKey?: (ctx: ProviderResolveConfigApiKeyContext) => string | null | undefined;
   resolveThinkingProfile?: (
     ctx: ProviderDefaultThinkingPolicyContext,
   ) => ProviderThinkingProfile | null | undefined;
-  /** Whether the provider supplies hosted web search instead of managed search. */
   resolveNativeWebSearch?: (ctx: ProviderNativeWebSearchPolicyContext) => boolean;
-  /** Prefer compact tool discovery, or veto a managed-service default for a hosted route. */
   resolveToolSearchMode?: (ctx: ProviderToolSearchPolicyContext) => "tools" | false | undefined;
   resolveModelRoutes?: (
     ctx: ProviderResolveModelRoutesContext,
@@ -87,8 +81,13 @@ export type ProviderPolicySurface = ProviderModelProfilePolicy & {
   inspectEmbeddingProviderSetup?: InspectEmbeddingProviderSetup;
 };
 
-/** Provider policy hooks loaded only from bundled plugin public artifacts. */
 export type BundledProviderPolicySurface = ProviderPolicySurface & {
+  supportsNativeAudioInput?: (ctx: {
+    provider: string;
+    modelId: string;
+    api: string;
+    baseUrl?: string;
+  }) => boolean;
   projectRealtimeVoicePublicProjection?: (
     ctx: ProviderProjectRealtimeVoicePublicConfigContext,
   ) => RealtimeVoicePublicProjection | null | undefined;

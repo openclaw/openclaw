@@ -150,12 +150,16 @@ public struct OpenClawChatFastModeProfile: Sendable, Equatable {
         self.supportsFastMode || self.override != nil
     }
 
+    private static func supportsFastMode(_ model: OpenClawChatModelChoice) -> Bool {
+        model.supportsFastMode ?? ["anthropic", "openai", "xai"].contains(model.provider.lowercased())
+    }
+
     public static func resolve(
         session: OpenClawChatSessionEntry?,
         model: OpenClawChatModelChoice?) -> Self
     {
         Self(
-            supportsFastMode: model?.supportsFastMode == true,
+            supportsFastMode: model.map(self.supportsFastMode) ?? false,
             override: session?.fastMode,
             effective: session?.effectiveFastMode ?? session?.fastMode ?? model?.effectiveFastMode)
     }
@@ -604,7 +608,24 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var participantCount: Int?
     public var visibility: SessionVisibility?
     public var sharingRole: SessionSharingRole?
+    public var invitedAccess: OpenClawChatSessionAccess?
+
+    var usesSuggestionComposer: Bool {
+        guard self.sharingRole == .member || self.sharingRole == .viewer else { return false }
+        if let invitedAccess { return invitedAccess == .suggest }
+        return self.sharingRole == .viewer && self.visibility == .suggest
+    }
+
     public var hiddenFromInvolvingMe: Bool?
+    public var isIncognitoSession: Bool {
+        if self.incognito == true { return true }
+        // packages/session-url-contract/src/session-key.ts: partial rows can omit the incognito flag.
+        let space = #"\p{Z}\t-\r\uFEFF"# // ECMAScript whitespace
+        let surface = "(?:dashboard|subagent|internal-session-effects)"
+        let pattern = #"^[\#(space)]*agent:[^:]+:\#(surface):incognito-[\#(space)]*[^:\#(space)][^:]*\z"#
+        return self.key.lowercased().range(of: pattern, options: .regularExpression) != nil
+    }
+
     public var incognito: Bool?
     public var archivedBy: CreatedActor?
     public var archiveReason: String?
@@ -629,6 +650,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     /// Non-sensitive facts derived by the Gateway from the canonical session route.
     public var classification: String?
     public var boardFace: String?
+    public var hasBoard: Bool?
     public var agentId: String?
     public var accountId: String?
     public var peerKind: String?
@@ -655,12 +677,16 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var createdAt: Double?
     public var createdActor: CreatedActor?
     public var createdVia: String?
+    public var createdSurface: String?
     public var updatedAt: Double?
     public var lastReadAt: Double?
     public var markedUnreadAt: Double?
     public var lastInteractionAt: Double?
     public var lastActivityAt: Double?
     public var sessionId: String?
+    #if os(iOS)
+    var lifecycleRevision: String?
+    #endif
 
     public var parentSessionKey: String?
     public var spawnedBy: String?
@@ -669,6 +695,8 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var lastRunError: String?
     public var hasActiveRun: Bool?
     public var activeRunIds: [String]?
+    var lastRunId: String?
+    var yieldWaitReasons: [String]?
     public var hasActiveSubagentRun: Bool?
     public var subagentRunState: String?
     public var swarmGroupId: String?
@@ -676,6 +704,8 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var swarmPhaseRank: Int?
     public var swarmLog: String?
     public var worktree: OpenClawChatSessionWorktree?
+    /// `ready`, or why the conversation's workspace is gone: `removed-snapshot`, `removed-fresh` or `unavailable`.
+    public var worktreeState: String?
     public var startedAt: Double?
     public var endedAt: Double?
     public var runtimeMs: Double?
@@ -1038,6 +1068,6 @@ public struct OpenClawChatSessionsListResponse: Codable, Sendable {
             peopleSessionCount: container.decodeIfPresent(Int.self, forKey: .peopleSessionCount),
             involvingProfileId: container.decodeIfPresent(String.self, forKey: .involvingProfileId),
             defaults: container.decodeIfPresent(OpenClawChatSessionsDefaults.self, forKey: .defaults),
-            sessions: container.decode([OpenClawChatSessionEntry].self, forKey: .sessions))
+            sessions: ChatSessionSharedFacts.decodeRows(from: decoder))
     }
 }

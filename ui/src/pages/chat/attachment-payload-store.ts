@@ -1,5 +1,5 @@
-import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
 import { base64ToBytes } from "../../lib/bytes-base64.ts";
+import { usesTemporaryWebKitStorage } from "../../lib/chat/attachment-storage.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import {
   payloads,
@@ -30,6 +30,7 @@ export function registerChatAttachmentPayload(params: {
   releaseChatAttachmentPayload(params.attachment.id);
   payloads.set(params.attachment.id, {
     blob: params.file,
+    bytes: usesTemporaryWebKitStorage() ? attachmentBytes(params.dataUrl) : undefined,
     dataUrl: params.dataUrl,
   });
   return params.attachment;
@@ -46,7 +47,6 @@ export function getChatAttachmentVideoPosterUrl(
   if (payload?.videoPoster) {
     return payload.videoPoster.promise;
   }
-  // Use retained Files; never reconstruct a data URL just for a poster.
   if (!(payload?.blob instanceof File) || payload.blob.size > 512 * 1024 * 1024) {
     return null;
   }
@@ -83,21 +83,26 @@ export function getChatAttachmentVideoPosterUrl(
   return poster.promise;
 }
 
-function blobFromDataUrl(dataUrl: string): Blob | null {
+function attachmentBytes(dataUrl: string): ArrayBuffer | undefined {
   const match = /^data:([^,]*),(.*)$/s.exec(dataUrl);
   if (!match) {
-    return null;
+    return undefined;
   }
-  const metadata = match[1] ?? "";
-  const payload = match[2] ?? "";
+  const [, metadata = "", payload = ""] = match;
   try {
-    const content = metadata.toLowerCase().includes(";base64")
-      ? base64ToBytes(payload.replace(/\s+/gu, ""))
-      : decodeURIComponent(payload.replace(/\+/gu, "%20"));
-    return new Blob([content], { type: metadata.split(";", 1)[0] });
+    return metadata.toLowerCase().includes(";base64")
+      ? base64ToBytes(payload.replace(/\s+/gu, "")).buffer
+      : new TextEncoder().encode(decodeURIComponent(payload.replace(/\+/gu, "%20"))).buffer;
   } catch {
-    return null;
+    return undefined;
   }
+}
+
+export function getChatAttachmentStorageData(
+  attachment: ChatAttachment,
+): Blob | ArrayBuffer | null {
+  const blob = getChatAttachmentBlob(attachment);
+  return usesTemporaryWebKitStorage() ? (payloads.get(attachment.id)?.bytes ?? null) : blob;
 }
 
 export function getChatAttachmentBlob(attachment: ChatAttachment): Blob | null {
@@ -109,15 +114,20 @@ export function getChatAttachmentBlob(attachment: ChatAttachment): Blob | null {
   if (!dataUrl) {
     return null;
   }
-  const blob = blobFromDataUrl(dataUrl);
-  if (blob) {
-    payloads.set(attachment.id, { ...stored, blob, dataUrl });
+  const bytes = attachmentBytes(dataUrl);
+  if (!bytes) {
+    return null;
   }
+  const blob = new Blob([bytes], { type: dataUrl.slice(5, dataUrl.indexOf(",")).split(";", 1)[0] });
+  payloads.set(attachment.id, {
+    ...stored,
+    blob,
+    dataUrl,
+    bytes: usesTemporaryWebKitStorage() ? bytes : undefined,
+  });
   return blob;
 }
 
-// Recovery prepares bytes without owning URLs. Allocate once when presented, so
-// stale reads cannot leak previews or replace a URL another pane still uses.
 export function getChatAttachmentPreviewUrl(attachment: ChatAttachment): string | null {
   const preview = attachment.previewUrl ?? payloads.get(attachment.id)?.previewUrl;
   if (preview) {
@@ -131,7 +141,6 @@ export function getChatAttachmentPreviewUrl(attachment: ChatAttachment): string 
   return objectUrl ?? getChatAttachmentDataUrl(attachment);
 }
 
-/** Gives another mounted composer payload ownership independent of the source. */
 export function cloneChatAttachmentsForIndependentOwner(
   attachments: readonly ChatAttachment[],
 ): ChatAttachment[] {
@@ -142,12 +151,6 @@ export function cloneChatAttachmentsForIndependentOwner(
   });
 }
 
-/**
- * Releases displaced attachments except ids still referenced by a retained
- * owner (live composer, surviving fallbacks). Attachments are backups of
- * composer state, so shared ids across owners are the norm — dropping one
- * owner must never revoke another owner's payload.
- */
 export function releaseDisplacedChatAttachmentPayloads(
   displaced: readonly ChatAttachment[],
   retained: ReadonlyArray<readonly ChatAttachment[]>,
@@ -158,32 +161,6 @@ export function releaseDisplacedChatAttachmentPayloads(
 
 export function generateAttachmentId(): string {
   return `att-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-}
-
-const RESTORED_ATTACHMENT_MIME = /^[\w.+-]+\/[\w.+-]+(?:;[^,\r\n]*)?$/u;
-const RESTORED_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
-const RESTORED_ATTACHMENT_MAX_BASE64_CHARS = Math.ceil(RESTORED_ATTACHMENT_MAX_BYTES / 3) * 4;
-
-export function replaceChatAttachmentsFromEditor(
-  current: readonly ChatAttachment[],
-  restored: readonly { mimeType: string; data: string; fileName?: string }[] = [],
-): ChatAttachment[] {
-  releaseChatAttachmentPayloads(current);
-  return restored.flatMap(({ mimeType, data, fileName }) =>
-    RESTORED_ATTACHMENT_MIME.test(mimeType) &&
-    data.length <= RESTORED_ATTACHMENT_MAX_BASE64_CHARS &&
-    isValidBase64(data) &&
-    estimateBase64DecodedBytes(data) <= RESTORED_ATTACHMENT_MAX_BYTES
-      ? [
-          {
-            id: generateAttachmentId(),
-            mimeType,
-            ...(fileName ? { fileName } : {}),
-            dataUrl: `data:${mimeType};base64,${data}`,
-          },
-        ]
-      : [],
-  );
 }
 
 export function discardChatAttachmentDataUrls(attachments: readonly ChatAttachment[] = []): void {

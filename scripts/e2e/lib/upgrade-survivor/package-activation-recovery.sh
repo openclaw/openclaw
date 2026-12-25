@@ -22,9 +22,9 @@ run_package_activation_recovery_survivor() {
     target="$RUNTIME_ROOT/stranded-target/openclaw-2026.9.8.tgz"
   fi
   phase capture-recovery-packages node "$fixture" setup "$ARTIFACT_ROOT" "$(package_root)" "$target" "$fault" "$OPENCLAW_CONFIG_PATH"
-  # Do not route this deliberate failure through the normal success classifier.
-  # This uses the unmodified published updater; only its external dependencies
-  # observe the durable boundary and terminate/fail the relevant real process.
+
+
+
   openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" env OPENCLAW_SURVIVOR_PACKAGE_FAULT="$ARTIFACT_ROOT/package-activation-fault.json" \
     NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$PWD/scripts/e2e/lib/upgrade-survivor/package-activation-fault.mjs" \
     openclaw update --tag "file:$target" --yes --no-restart --json \
@@ -32,8 +32,8 @@ run_package_activation_recovery_survivor() {
   printf '%s\n' "$result" >"$ARTIFACT_ROOT/interrupted-update.exit"
   phase assert-authentic-interruption node "$fixture" interrupted "$ARTIFACT_ROOT" "$result"
   if [ "$SCENARIO" = "package-stranded-first-hop" ]; then
-    # This deliberately absent target distinguishes the old admission refusal
-    # from any download, candidate execution, or unsupported cross-root repair.
+
+
     local absent="$RUNTIME_ROOT/candidate-must-not-be-opened.tgz"
     [ ! -e "$absent" ] || return 1
     result=0
@@ -63,7 +63,7 @@ run_package_activation_recovery_survivor() {
   openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update --tag "file:$future" --yes --no-restart --json \
     >"$ARTIFACT_ROOT/next-update.json" 2>"$ARTIFACT_ROOT/next-update.err" || result=$?
   phase assert-distinct-next-update node "$fixture" next "$ARTIFACT_ROOT" "$result" "$future"
-  # --no-restart only prepares; the resident launcher activates on this next start.
+
   phase activate-prepared-release start_gateway
   phase probe-prepared-release openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" \
     openclaw gateway probe --url ws://127.0.0.1:18789 --token "$GATEWAY_AUTH_TOKEN_REF" --json \

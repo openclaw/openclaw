@@ -83,7 +83,6 @@ describe("rejectWebSocketUpgrade", () => {
         });
       } finally {
         req?.destroy();
-        // closeAllConnections does not close upgraded sockets, including failed parser cases.
         for (const socket of sockets) {
           socket.destroy();
         }

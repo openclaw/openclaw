@@ -7,8 +7,8 @@ import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { channelSnapshotEntryIsActive, resolveChannelAccounts } from "../../lib/channels/index.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
-import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { formatChannelAge } from "./channel-time.ts";
 import type { ChannelsProps } from "./view.types.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
@@ -18,7 +18,6 @@ type ChannelStatusKind = "ok" | "warn" | "danger" | "accent" | "muted";
 type ChannelStatusRow = {
   label: string;
   value: JSX.Element;
-  /** Renders the value as a status dot + text instead of plain text. */
   kind?: ChannelStatusKind;
 };
 
@@ -64,13 +63,11 @@ const CHANNEL_HEALTH = {
 } as const;
 type ChannelHealth = keyof typeof CHANNEL_HEALTH;
 
-/** The last connection check, when this read asked for one. */
 export function channelProbe(key: string, props: ChannelsProps) {
   // SAFETY: Channel plugins publish the probe summary under this schema-light status field.
   return resolveChannelDisplayState(key, props).status?.probe as ChannelStatus["probe"];
 }
 
-/** One answer to "does it work", shared by the channel's list row and its dialog. */
 export function resolveChannelHealth(key: string, props: ChannelsProps): ChannelHealth | null {
   const snapshot = props.channels.channelsSnapshot;
   if (!snapshot) {
@@ -110,7 +107,7 @@ export function channelLastActivity(key: string, props: ChannelsProps): string |
     key,
   ).reduce((latest, account) => Math.max(latest, account.lastInboundAt ?? 0), 0);
   return lastInbound
-    ? t("channels.hub.lastMessageAgo", { ago: formatRelativeTimestamp(lastInbound) })
+    ? t("channels.hub.lastMessageAgo", { ago: formatChannelAge(lastInbound) })
     : null;
 }
 
@@ -125,7 +122,6 @@ export function booleanChannelFact(
   };
 }
 
-/** Status kind for boolean facts: dot signals on, quiet dot signals off. */
 function boolStatusKind(value: boolean | null | undefined): ChannelStatusKind {
   return value === true ? "ok" : "muted";
 }
@@ -157,7 +153,7 @@ export function ChannelRefresh(params: {
 }) {
   const updatedLabel = createMemo(() =>
     params.updatedAt
-      ? t("channels.hub.updatedAgo", { ago: formatRelativeTimestamp(params.updatedAt) })
+      ? t("channels.hub.updatedAgo", { ago: formatChannelAge(params.updatedAt) })
       : t("common.na"),
   );
   return (
@@ -184,11 +180,10 @@ export function ChannelAccount(params: { title: JSX.Element; account: ChannelAcc
           : "notConfigured";
   const factLine = () =>
     [
-      // A row titled by its id doesn't need the id again.
       params.title === account().accountId ? "" : account().accountId,
       account().lastInboundAt
         ? t("channels.hub.lastMessageAgo", {
-            ago: formatRelativeTimestamp(account().lastInboundAt ?? null),
+            ago: formatChannelAge(account().lastInboundAt ?? null),
           })
         : "",
     ]

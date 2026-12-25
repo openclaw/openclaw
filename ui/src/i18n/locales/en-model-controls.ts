@@ -10,47 +10,11 @@ const enModelControls = {
       nativeLogin: "Native login",
       default: "Default",
       defaultModel: "Default model",
-      routes: {
-        claudeCli: {
-          label: "Claude CLI · native",
-          detail:
-            "Uses Claude CLI with its native login or selected account. API-key accounts have separate API charges.",
-        },
-        anthropicApi: {
-          label: "API · OpenClaw",
-          detail:
-            "Uses the Anthropic API through OpenClaw. API charges are separate from Claude subscriptions.",
-        },
-        anthropicConfigured: {
-          label: "Configured route",
-          detail:
-            "Uses the API or Claude CLI, depending on the runtime and account. Billing follows that account.",
-        },
-      },
-      completionRoutes: {
-        api: {
-          label: "API · OpenClaw",
-          detail:
-            "Uses the provider’s API connection with OpenClaw’s runtime. API usage is billed to that provider account.",
-        },
-        cli: {
-          label: "{runtime} · native",
-          detail: "Uses {runtime} and its signed-in account. API-key accounts incur API charges.",
-        },
-        harness: {
-          label: "{runtime}",
-          detail: "Runs through the {runtime} agent runtime and the account it uses.",
-        },
-      },
       decisionLabel: "Decision model",
       decisionDisabled: "Disabled",
       decisionInherit: "Use global default · {model}",
       decisionUnavailable:
-        "This decision model is unavailable. Enable its plugin or choose another model.",
-      decisionHelp:
-        "Handles structured choices and scores. Select a decision model to enable it; chat models are not used as fallback.",
-      decisionAgentHelp:
-        "Use the global decision model, choose an override, or disable decisions for this agent.",
+        "This decision model isn’t available. If you can edit this setting, choose another decision model or select Disabled.",
       effort: "Effort",
       fastMode: "Speed",
       speed: "Speed",
@@ -65,8 +29,8 @@ const enModelControls = {
       fast: "Fast",
       ultrafast: "Ultrafast",
       ultrafastUnavailable: "Ultrafast isn’t available for this model.",
-      tierDowngrade: "Running at {served}. {requested} isn’t available right now.",
-      tierRejected: "{requested} isn’t available right now.",
+      tierDowngrade: "A recent request used {served} instead of {requested}.",
+      tierRejected: "A recent request didn’t confirm {requested} speed.",
       switchTitle: "Switch to {new}?",
       switchWarning:
         "Switching re-sends the whole conversation to {new} with your next message, which uses more tokens. Long conversations may be summarized.",
@@ -86,6 +50,7 @@ const enModelControls = {
       contextWindowAria: "Context window: {state}",
       contextActiveAndMax: "{active} active · {maximum} max",
       chatOnly: "No tools",
+      audioInput: "Audio input",
       chatOnlyHelp: "No file, command, or browser access. Choose another model to use tools.",
       refreshingSettings: "Refreshing session settings…",
       thinkingPermissionDenied: "You need write access to this session to change Effort.",
@@ -93,36 +58,20 @@ const enModelControls = {
       modelPending: "Model pending",
       modelsUnavailable: "Models unavailable",
       runtimeUnavailable: "This harness is unavailable for this model.",
-      modelsRefreshFailed: "Couldn’t refresh some models. Open Models to try again.",
+      modelsRefreshFailed: "Couldn’t refresh the model list. Reopen the model picker to try again.",
       noModelsAvailable: "No models available",
-      claudeCliNotReady: "Claude CLI isn’t ready. If signed out, run claude auth login.",
+      claudeCliNotReady: "These Claude CLI models aren’t available to select.",
       noPermittedModels: "No models are permitted by your admin.",
       selectionRequired: "Choose a model",
+      lockedSelection:
+        "This session is locked to an unavailable model. Start a new session with a permitted model.",
       restrictedModelsHelp: "Your admin chooses which models are available.",
       emptyModelsAction: "Manage models",
       providerModels: "{provider} models",
       allModels: "All models ({count})",
     },
     nativeRuntimeRecovery: {
-      title: "Use {runtime}’s native permissions?",
-      confirm: "Continue for this session",
-      confirmMessage:
-        "{runtime} will run on the Gateway device under its own permissions. OpenClaw’s optional native tool and sandbox restrictions, including workspace-only restrictions, won’t be enforced for this harness. Only this session is changed; other sessions and global configuration stay unchanged. OpenClaw-managed tools keep their own policy checks.",
-      retryMessage: "Continue will retry the message you just sent.",
-      chooseAnother: "Choose another model to keep this session’s current execution restrictions.",
       failed: "Couldn’t change this session’s execution permissions. Try again.\n{error}",
-      refreshFailed:
-        "Couldn’t refresh this session. Reload to see the saved model and permissions.\n{error}",
-      reasons: {
-        "sandbox-required": "{runtime} can’t run because this session requires a sandbox.",
-        sandbox: "{runtime} uses native tools that can’t run inside the OpenClaw sandbox.",
-        "workspace-only":
-          "{runtime} can’t enforce this session’s OpenClaw workspace-only restriction.",
-        "permission-mode": "{runtime} can’t enforce this session’s current execution permissions.",
-        "tool-policy": "{runtime} can’t enforce this session’s OpenClaw native tool restrictions.",
-        "remote-execution":
-          "This session is configured to run commands on a remote device. {runtime} runs only on the computer running the Gateway.",
-      },
     },
     permissionControls: {
       label: "Permissions",
@@ -130,8 +79,10 @@ const enModelControls = {
       default: "Default",
       defaultWithMode: "Default ({mode})",
       changePermissionDenied: "You don’t have permission to change this session’s permissions.",
-      updateFailed: "Couldn’t change permissions. Try again.",
-      refreshFailed: "Couldn’t refresh this session. Reload to see the saved permissions.",
+      updateFailed:
+        "Couldn’t confirm the permissions change. Check the selection before trying again.",
+      refreshFailed:
+        "OpenClaw saved your permissions change but couldn’t refresh this session. Reload to see the saved permissions.",
       appliesNextTurn: "Applies from the next turn.",
       modes: {
         "read-only": {

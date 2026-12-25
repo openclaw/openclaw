@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { expect, it } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { getFollowupQueueDepth } from "../auto-reply/reply/queue.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { attributeDelegatedSessionCreator } from "../config/sessions/session-entry-provenance.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { verifyLinkedPrincipalDelivery } from "./gateway.sessions-send-provenance.authority.test-support.js";
 import { verifyCollaborativeCancellation } from "./gateway.sessions-send-provenance.cancellation.test-support.js";
@@ -17,6 +20,7 @@ import {
   registerProofModelScript,
   runHuman,
   runProofIngress,
+  startProofTurn,
   updateSenderPolicies,
   waitForProofRun,
   waitForProofGate,
@@ -140,6 +144,54 @@ function createProofScript(marker: string) {
   };
 }
 
+it("forwards corrections when owner attribution is disabled", async ({ signal }) => {
+  const sessionKey = "agent:research:dashboard:coordinator";
+  const worker = "agent:main:dashboard:worker";
+  await gateway.client.request("sessions.create", { key: sessionKey, agentId: "research" });
+  const owner = loadSessionEntry({ agentId: "research", sessionKey })?.createdActor;
+  const saved = await replaceSessionEntry(
+    { agentId: "main", sessionKey: worker },
+    {
+      sessionId: randomUUID(),
+      updatedAt: Date.now(),
+      createdVia: "operator",
+      createdActor: attributeDelegatedSessionCreator(owner, undefined, "research"),
+    },
+  );
+  expect(saved?.createdActor?.delegatedBy).toEqual({ type: "agent", id: "research" });
+
+  const marker = "PROVENANCE_SOURCE_unflagged";
+  const message = `${marker}_CORRECTION`;
+  using steering = await observeProofSteeringAdmission(message);
+  const script = createProofScript(marker);
+  script.on(`${marker}_START`, async () => {
+    await gateway.client.request("chat.send", {
+      sessionKey,
+      message,
+      queueMode: "steer",
+      idempotencyKey: randomUUID(),
+    });
+    await steering.waitForAdmission(run, signal);
+  });
+  script.on(message, ({ toolParameters }) => {
+    expect(toolParameters.sessions_create).not.toHaveProperty("properties.asUser");
+    return proofSend(worker, `${marker}_WORKER`, "followup");
+  });
+  const received = script.on(`${marker}_WORKER`);
+  const run = startProofTurn(sessionKey, `${marker}_START`, signal);
+  await run;
+  expect(received.requests[0]?.modelInput).toContain("[Inter-session message]");
+  const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+    sessionKey: worker,
+  });
+  expect(history.messages).toContainEqual(
+    expect.objectContaining({
+      senderLabel: "Forwarded from research",
+      provenance: expect.objectContaining({ kind: "inter_session", sourceSessionKey: sessionKey }),
+    }),
+  );
+}, 60_000);
+
 async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
   for (const spec of cases) {
     const sourceKey = `agent:${spec.agent}:telegram:direct:provenance-${spec.id === "allowed" ? "denied" : spec.id}`;
@@ -151,7 +203,6 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
       senderId: spec.sender,
       to: scenario.sourceRecipient,
     };
-    // Mail uses the receiving turn's authority; explicit followups keep the sender's policy.
     const steered = spec.mode === "steer";
     let incumbent: Promise<unknown> | undefined;
     let source: ReturnType<typeof runProofIngress> | undefined;
@@ -171,7 +222,7 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
             targetDisposition: "queued",
             runId: expect.any(String),
           });
-          incumbent = waitForProofRun(scenario.bootstrapAccepted?.runId);
+          incumbent = waitForProofRun(scenario.bootstrapAccepted?.runId, signal);
         } else {
           incumbent = runProofIngress({
             ...ingress,
@@ -213,8 +264,6 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
         expect(scenario.incumbentCompleted).toBe(false);
         expect(scenario.targetRequests).toEqual([]);
         if (spec.id === "busy_followup") {
-          // Native acceptance already prepared this execution, unlike a human
-          // input still waiting for admission in the shared-conversation case.
           await updateSenderPolicies({ "id:guest": { deny: null } });
           changedQueuedPolicy = true;
           expect(getRuntimeConfig().tools?.toolsBySender?.["id:guest"]?.deny).toBeUndefined();
@@ -245,7 +294,7 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
       await withinTest(scenario.targetStarted.promise, signal);
       scenario.releaseTarget.resolve();
       if (!steered) {
-        const terminal = await waitForProofRun(scenario.accepted?.runId);
+        const terminal = await waitForProofRun(scenario.accepted?.runId, signal);
         expect(terminal).toMatchObject({ status: "ok" });
       }
       await expectProofIdle();
@@ -291,7 +340,6 @@ async function verifyNativeSpawnRequester(signal: AbortSignal, collect: boolean)
   const steeringAfterSourceCompletion: boolean[] = [];
   const script = createProofScript(marker);
   script.every(steerPrompt, async () => {
-    // Hold continuation past parent completion, after steering is committed.
     await withinTest(source, signal);
     steeringAfterSourceCompletion.push(sourceCompleted);
   });
@@ -308,8 +356,6 @@ async function verifyNativeSpawnRequester(signal: AbortSignal, collect: boolean)
       return proofSend(parent.result?.childSessionKey, steerPrompt, "steer");
     },
   );
-  // The operator client manages the fixture only. This run has channel ingress
-  // identity and no linked operator profile, with optional audit capture disabled.
   expect(getRuntimeConfig().logging?.audit).toMatchObject({
     enabled: false,
     executionIdentity: false,
@@ -328,7 +374,7 @@ async function verifyNativeSpawnRequester(signal: AbortSignal, collect: boolean)
     releaseChild.resolve();
     await source;
     expect(parent.result).toMatchObject(acceptedSteer);
-    expect(await waitForProofRun(spawnResult?.runId)).toMatchObject({ status: "ok" });
+    expect(await waitForProofRun(spawnResult?.runId, signal)).toMatchObject({ status: "ok" });
     await expectProofIdle();
     expect(steeringAfterSourceCompletion).toEqual([true]);
   } finally {
@@ -407,7 +453,7 @@ async function verifyQueuedCollectorAdmission(signal: AbortSignal) {
     expectToolListed(blocker.requests, "exec", true);
     expect(queuedRequests).toEqual([]);
     await updateSenderPolicies({ [`id:${marker}`]: { deny: ["exec"] } });
-    queuedCompletion = waitForProofRun(parent.result?.runId);
+    queuedCompletion = waitForProofRun(parent.result?.runId, signal);
     releaseBlocker.resolve();
     await waitForProofGate(
       queuedStarted.promise,
@@ -422,7 +468,7 @@ async function verifyQueuedCollectorAdmission(signal: AbortSignal) {
     await source;
     expect(steeringSource.result).toMatchObject(acceptedSteer);
     expect(await queuedCompletion).toMatchObject({ status: "ok" });
-    expect(await waitForProofRun(blockerResult?.runId)).toMatchObject({ status: "ok" });
+    expect(await waitForProofRun(blockerResult?.runId, signal)).toMatchObject({ status: "ok" });
     await expectProofIdle();
     expect(queuedRequests.some((request) => request.prompt.includes(steerInput))).toBe(true);
     expectToolListed(queuedRequests, "exec", true);
@@ -466,7 +512,7 @@ async function verifyCompletedChildFollowup(signal: AbortSignal) {
   try {
     await run(spawnPrompt);
     expect(spawn.result).toMatchObject(acceptedSpawn);
-    const initialCompletion = await waitForProofRun(spawn.result?.runId);
+    const initialCompletion = await waitForProofRun(spawn.result?.runId, signal);
     expect(initialCompletion).toMatchObject({ status: "ok" });
     await waitForGatewayActiveWork(30_000);
     expect(initial.requests.length).toBeGreaterThan(0);
@@ -479,7 +525,9 @@ async function verifyCompletedChildFollowup(signal: AbortSignal) {
       status: "accepted",
       targetDisposition: "queued",
     });
-    expect(await waitForProofRun(sourceFollowup.result?.runId)).toMatchObject({ status: "ok" });
+    expect(await waitForProofRun(sourceFollowup.result?.runId, signal)).toMatchObject({
+      status: "ok",
+    });
     await expectProofIdle();
     expect(followup.requests.length).toBeGreaterThan(0);
     expectToolListed(followup.requests, "exec", true);
@@ -542,7 +590,6 @@ async function verifyReceiverOwnedSteering(
       JSON.stringify({ groupId, result: restricted.result }),
     ).toContain("exec");
     expect(restricted.requests[1]?.output).toContain("exec is outside the tools this run allows");
-    // The sender cannot exec, but its mail does not restrict the receiving turn.
     expect(restricted.result).toMatchObject(acceptedSteer);
     release.resolve();
     await incumbent;
@@ -563,7 +610,6 @@ async function verifyReceiverOwnedSteering(
   }
 }
 
-// Holding Alice's outbound I/O separates admission from execution and policy publication.
 async function verifyCrossHumanAdmission(
   signal: AbortSignal,
   policy: "disabled" | "reject" | "default" | "enabled" | "foreign",
@@ -590,7 +636,6 @@ async function verifyCrossHumanAdmission(
   const firstReply = humanReplies.length;
   const running: { alice?: ReturnType<typeof runHuman>; bob?: ReturnType<typeof runHuman> } = {};
   using steering = await observeProofSteeringAdmission(scenario.sourcePrompt);
-  // Disposal retains a body failure when restoring config also fails.
   await using _ = {
     async [Symbol.asyncDispose]() {
       await settleProofScenario(scenario, [running.alice, running.bob]);
@@ -633,8 +678,6 @@ async function verifyCrossHumanAdmission(
     signal,
   );
   if (collaborative) {
-    // The receipt waits for transcript commitment, which needs Alice's held
-    // tool to finish. Observe real admission before releasing that tool.
     await steering.waitForAdmission(running.bob, signal);
   } else {
     if (policy === "reject") {
@@ -659,8 +702,6 @@ async function verifyCrossHumanAdmission(
   expect(scenario.incumbentCompleted).toBe(false);
   expect(scenario.sourceRequests).toEqual([]);
   if (collaborative) {
-    // Alice keeps her prepared tools. A later delegation reads her updated
-    // requester policy and the destination's own configured restriction.
     await patchProofConfig({
       tools: { toolsBySender: { "id:alice": { deny: ["sessions_list"] } } },
     });
@@ -706,13 +747,11 @@ async function verifyCrossHumanAdmission(
   ).toEqual((collaborative ? [1] : [1, 2]).map((index) => `${scenario.marker}_INCUMBENT_${index}`));
 }
 
-// Share one test lifetime: global cleanup retires the Gateway's plugin owner after each test.
 it(
   "preserves requester provenance across delegation, steering, and queued human input",
   { timeout: 90_000 },
   async ({ signal }) => {
     let phase = "registered requester policy";
-    // Native timeout can win over wrapped errors from an awaited scenario.
     using diagnostic = addAbortListener(signal, () => {
       process.stderr.write(`[provenance proof aborted] phase=${phase}\n`);
     });

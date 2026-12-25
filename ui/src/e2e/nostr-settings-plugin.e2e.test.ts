@@ -156,8 +156,7 @@ suite.define(() => {
           expect(JSON.parse((saved.params as { raw: string }).raw)).toEqual({
             channels: { nostr: { enabled: false } },
           });
-        }, true);
-        // A change made elsewhere reaches the open form without a manual reload.
+        }, false);
         await gateway.setMethodResponse("config.get", snapshot(2));
         const beforeChange = (await gateway.getRequests("config.get")).length;
         await gateway.emitGatewayEvent("config.changed", {});

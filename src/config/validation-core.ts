@@ -9,7 +9,11 @@ import {
   resolveConfiguredAgentId,
   resolveAmbientOwnerAgentId,
 } from "../agents/agent-scope.js";
-import { resolveSandboxDockerEnv, resolveSandboxScope } from "../agents/sandbox/config-contract.js";
+import {
+  resolveSandboxBackendId,
+  resolveSandboxDockerEnv,
+  resolveSandboxScope,
+} from "../agents/sandbox/config-contract.js";
 import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
 import { LEGACY_AGENT_ROSTER_RULES } from "../commands/doctor/shared/legacy-config-migrations.runtime.entries.js";
 import {
@@ -51,8 +55,6 @@ import {
 import { OpenClawSchema } from "./zod-schema.js";
 import { McpServerNameSchema, NodeHostMcpServerNameSchema } from "./zod-schema.root-support.js";
 
-// The schema accepts any string, but log redaction drops entries the safe-regex compiler
-// rejects; warn so operators do not rely on a mask that never applies.
 export function collectRedactPatternWarnings(config: OpenClawConfig): ConfigValidationIssue[] {
   const patterns = config.logging?.redactPatterns;
   if (!Array.isArray(patterns)) {
@@ -60,7 +62,6 @@ export function collectRedactPatternWarnings(config: OpenClawConfig): ConfigVali
   }
   const warnings: ConfigValidationIssue[] = [];
   patterns.forEach((raw, index) => {
-    // Built-in sources resolve to their own matchers before regex compilation.
     if (raw === PEM_REDACT_PATTERN_SOURCE || LINEAR_MATCHER_SOURCES.has(raw)) {
       return;
     }
@@ -383,7 +384,10 @@ function collectSandboxContainerEnvIssues(
   for (const agent of effectiveAgents) {
     const agentSandbox = agent?.entry.sandbox;
     const scope = resolveSandboxScope({ scope: agentSandbox?.scope ?? defaultSandbox?.scope });
-    const backend = agentSandbox?.backend?.trim() || defaultSandbox?.backend?.trim() || "docker";
+    const backend = resolveSandboxBackendId({
+      agentBackend: agentSandbox?.backend,
+      globalBackend: defaultSandbox?.backend,
+    });
     if (backend !== "docker" && backend !== "podman") {
       continue;
     }
@@ -435,10 +439,6 @@ function collectSandboxContainerEnvIssues(
   return issues;
 }
 
-/**
- * Validates config as loaded (with the implicit `main` roster) without applying runtime defaults.
- * Use this when you need the raw validated config (e.g., for writing back to file).
- */
 export function validateConfigObjectRaw(
   raw: unknown,
   opts?: {
@@ -458,8 +458,6 @@ export function validateConfigObjectRaw(
   if (rosterIssues.length > 0) {
     return { ok: false, issues: rosterIssues };
   }
-  // Generic config transforms can rebuild records before schema validation, so
-  // validate authored MCP names from the parsed source when it is available.
   const normalizedMcpServerNameIssueKeys = new Set(
     collectMcpServerNameIssues(normalizedRaw).map((issue) =>
       JSON.stringify([issue.path, issue.message]),
@@ -507,7 +505,6 @@ export function validateConfigObjectRaw(
   if (sandboxContainerEnvIssues.length > 0) {
     return { ok: false, issues: sandboxContainerEnvIssues };
   }
-  // The parsed roster is private to this validation, so directory lookups can share one index.
   const duplicates = withAgentRosterFactsBatch(validatedConfig, () =>
     findDuplicateAgentDirs(validatedConfig, opts),
   );

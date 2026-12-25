@@ -1,3 +1,27 @@
+# Release workflows, shared setup actions, and supporting release-path checks.
+/.github/workflows/*release*.yml @openclaw/release-managers-openclaw
+/.github/workflows/docker-channel-promote.yml @openclaw/release-managers-openclaw
+/.github/workflows/docker-image-refresh.yml @openclaw/release-managers-openclaw
+/.github/workflows/npm-placeholder-bootstrap.yml @openclaw/release-managers-openclaw
+/.github/workflows/openclaw-npm-preflight.yml @openclaw/release-managers-openclaw
+/.github/workflows/plugin-clawhub-*.yml @openclaw/release-managers-openclaw
+/.github/workflows/plugin-npm-trust-closeout.yml @openclaw/release-managers-openclaw
+/.github/workflows/vercel-container-registry-publish.yml @openclaw/release-managers-openclaw
+/.github/actions/boat-release-runner/ @openclaw/release-managers-openclaw
+/.github/actions/ios-signing-keychain/ @openclaw/release-managers-openclaw
+/.github/actions/prepare-mobile-release-gateway/ @openclaw/release-managers-openclaw
+/.github/actions/setup-android-toolchain/ @openclaw/release-managers-openclaw
+/.github/actions/setup-boat/ @openclaw/release-managers-openclaw
+/.github/actions/setup-node-env/ @openclaw/release-managers-openclaw
+/.github/actions/setup-pnpm-store-cache/ @openclaw/release-managers-openclaw
+/.github/actions/setup-release-harness/ @openclaw/release-managers-openclaw
+/.github/actions/setup-release-verifier/ @openclaw/release-managers-openclaw
+/.github/actions/setup-test-bun/ @openclaw/release-managers-openclaw
+/contributing/reference/RELEASING.md @openclaw/release-managers-openclaw
+/scripts/openclaw-npm-publish.sh @openclaw/release-managers-openclaw
+/scripts/openclaw-npm-release-check.ts @openclaw/release-managers-openclaw
+/scripts/release-check.ts @openclaw/release-managers-openclaw
+
 # Hard security tier: an independent SecOps review is required for every author.
 # Enable required code-owner reviews and dismiss stale approvals in branch protection.
 # Last matching rule wins. Keep SecOps the sole owner of these paths: listing
@@ -26,11 +50,5 @@
 /scripts/github/guard-review.mjs @openclaw/openclaw-secops
 /scripts/github/guard-shared.mjs @openclaw/openclaw-secops
 /scripts/lib/bounded-response.mjs @openclaw/openclaw-secops
+/scripts/lib/pnpm-lockfile-documents.mjs @openclaw/openclaw-secops
 /scripts/lib/release-version.mjs @openclaw/openclaw-secops
-
-# Release workflow and its supporting release-path checks.
-/.github/workflows/openclaw-npm-release.yml @openclaw/release-managers-openclaw
-/docs/reference/RELEASING.md @openclaw/release-managers-openclaw
-/scripts/openclaw-npm-publish.sh @openclaw/release-managers-openclaw
-/scripts/openclaw-npm-release-check.ts @openclaw/release-managers-openclaw
-/scripts/release-check.ts @openclaw/release-managers-openclaw

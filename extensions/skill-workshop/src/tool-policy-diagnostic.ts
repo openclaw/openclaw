@@ -4,10 +4,6 @@ import { resolveSkillWorkshopToolConstructionBlock } from "./tool-availability.j
 
 const SKILL_WORKSHOP_TOOL_NAME = "skill_workshop";
 
-/**
- * The host's read-only tool availability explainer: `api.runtime.agent.explainToolAvailability`
- * at runtime, or the one the Doctor bridge passes. Both read the config they are given.
- */
 export type ExplainToolAvailability = (
   params: Parameters<PluginRuntime["agent"]["explainToolAvailability"]>[0] & {
     config: OpenClawConfig;
@@ -19,7 +15,7 @@ type SkillWorkshopToolPolicyDiagnostic = {
   source: string;
   detail: string;
   fix: string;
-  message: string;
+  severity: "info" | "warning";
 };
 
 function explainSkillWorkshopAvailability(
@@ -34,7 +30,6 @@ function explainSkillWorkshopAvailability(
   });
 }
 
-/** True when the agent's tool policy explicitly denies skill_workshop: the agent opted out of Workshop. */
 export async function isSkillWorkshopDeniedForAgent(
   explainToolAvailability: ExplainToolAvailability,
   config: OpenClawConfig,
@@ -60,12 +55,11 @@ export async function detectSkillWorkshopToolPolicyDiagnostic(params: {
     params.agentId,
   );
   const [tool] = report.tools;
-  // A deny is an intentional opt-out, even when a profile excludes the tool first.
-  if (tool?.available === false && tool.block.stage === "deny") {
+  const block = tool?.available === false ? tool.block : undefined;
+  if (block?.stage === "deny") {
     return null;
   }
   const { agentId, sandbox } = report;
-  const prefix = `Skill Workshop is active, but ${JSON.stringify(SKILL_WORKSHOP_TOOL_NAME)} is hidden for agent ${JSON.stringify(agentId)}:`;
   const constructionBlock = resolveSkillWorkshopToolConstructionBlock({
     sandboxed: sandbox.mode !== "off",
   });
@@ -74,14 +68,16 @@ export async function detectSkillWorkshopToolPolicyDiagnostic(params: {
     return {
       agentId,
       source: sandbox.source,
-      detail,
-      fix: constructionBlock.fix,
-      message: `${prefix} ${detail} ${constructionBlock.fix}`,
+      detail: block ? `${detail} ${block.detail}` : detail,
+      fix: block
+        ? "Review the tool policy for unsandboxed sessions, or use the openclaw skills workshop CLI."
+        : constructionBlock.fix,
+      severity: block ? "warning" : "info",
     };
   }
-  if (!tool || tool.available) {
+  if (!block) {
     return null;
   }
-  const { source = tool.block.stage, detail, fix } = tool.block;
-  return { agentId, source, detail, fix, message: `${prefix} ${detail} ${fix}` };
+  const { source = block.stage, detail, fix } = block;
+  return { agentId, source, detail, fix, severity: "warning" };
 }

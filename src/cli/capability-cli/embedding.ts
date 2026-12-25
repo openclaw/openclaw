@@ -65,7 +65,11 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
           fallback: "none",
           model: modelRef?.model ?? configuredMemory?.model ?? "",
           ...(configuredMemory
-            ? { remote: configuredMemory.remote, local: configuredMemory.local }
+            ? {
+                remote: configuredMemory.remote,
+                local: configuredMemory.local,
+                outputDimensionality: configuredMemory.outputDimensionality,
+              }
             : {}),
         });
         if (!result.provider) {
@@ -77,7 +81,6 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
         try {
           embeddings = await provider.embedBatch(texts, { inputType: "document", signal });
         } catch (err) {
-          // Cleanup failure must not replace the embedding error.
           await Promise.resolve()
             .then(() => provider.close?.())
             .catch(() => {});
@@ -113,7 +116,8 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
       const { listRegisteredMemoryEmbeddingProviderAdapters } =
         await import("../../plugins/memory-embedding-provider-runtime.js");
       const resolvedMemory = resolveMemorySearchConfig(cfg, agentId);
-      const selectedProvider = resolvedMemory?.provider;
+      const selectedProvider =
+        resolvedMemory?.provider === "none" ? undefined : resolvedMemory?.provider;
       const providers = new Map(
         listRegisteredMemoryEmbeddingProviderAdapters().map((provider) => [
           provider.id,

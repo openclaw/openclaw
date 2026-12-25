@@ -22,8 +22,6 @@ export function createCodexAppServerMessageWriter(options: {
       JSON.stringify(message, (_key, value) =>
         typeof value === "string" ? value.replace(UNPAIRED_SURROGATE_RE, "") : value,
       ) ?? "null";
-    // Reject locally before declaring a possible write. Images count toward the
-    // transport frame limit even though Codex's text-input limit excludes them.
     if (child.maxFrameBytes && Buffer.byteLength(frame) > child.maxFrameBytes) {
       throw new Error(
         "Codex request exceeds the transport frame limit; reduce attached images or context.",
@@ -45,7 +43,6 @@ export function createCodexAppServerMessageWriter(options: {
 const UNPAIRED_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
-/** One byte reader owns framing and stops at an asynchronous page decode. */
 export function listenCodexAppServerLines(
   input: NodeJS.ReadableStream,
   onLine: (line: Buffer) => void | Promise<void>,
@@ -107,7 +104,6 @@ export function listenCodexAppServerLines(
             return;
           }
           if (!deliver(chunk.subarray(start, end))) {
-            // Retain this chunk only while an asynchronous decode pauses delivery.
             remainder = closed ? undefined : chunk.subarray(end + 1);
             return;
           }

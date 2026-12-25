@@ -99,7 +99,6 @@ function attachment(index = 0) {
 async function gap(above: Locator, below: Locator) {
   const lowerHandle = await below.evaluateHandle((element) => element);
   try {
-    // Both edges must share a layout snapshot while the transcript moves.
     return await above.evaluate((element, lower) => {
       const upperRect = element.getBoundingClientRect();
       return lower.getBoundingClientRect().top - upperRect.bottom;
@@ -135,7 +134,6 @@ suite.define(() => {
           })();
           return failedClose;
         };
-        // The page belongs to the suite; native case cancellation must still close it.
         const onAbort = () => void closeAfterFailure(testContext.signal.reason).catch(() => {});
         testContext.signal.addEventListener("abort", onAbort, { once: true });
         try {
@@ -154,8 +152,6 @@ suite.define(() => {
                 const reference = await gap(blocks.nth(1), blocks.nth(2));
                 expect(reference).toBeGreaterThan(0);
                 const expectedBefore = reference * (name === "heading" ? 1.5 : 1);
-                // A heading sits close to the block it introduces. Wide desktop tables
-                // reserve extra space after their compact toolbar/table block.
                 const expectedAfter =
                   name === "heading"
                     ? reference * 0.4

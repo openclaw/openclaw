@@ -71,7 +71,7 @@ test("discovers warm and cold groups above the handle cap without prompt decodin
       vi.spyOn(agentDatabaseLeases, "claimOpenClawAgentDatabaseLease"),
       vi.spyOn(agentDatabaseLeases, "releaseOpenClawAgentDatabaseLease"),
     ];
-    const wal = vi.spyOn(sqliteWal, "configureSqliteConnectionPragmas");
+    const wal = vi.spyOn(sqliteWal, "configureStateSqliteConnectionPragmas");
     expect(await readTargets()).toEqual(new Map([["Shared work", scopes]]));
     expect(maintenance.map((spy) => spy.mock.calls)).toEqual([[], [], []]);
     expect(
@@ -86,7 +86,6 @@ test("discovers warm and cold groups above the handle cap without prompt decodin
     const entryUrl = new URL("../config/sessions/session-accessor.ts", import.meta.url);
     const cleanupUrl = new URL("../test-utils/session-state-cleanup.ts", import.meta.url);
     const configUrl = new URL("../config/runtime-snapshot.ts", import.meta.url);
-    // A foreign canonical writer refreshes metadata without this process's publications.
     const external = await runCliProcessChild({
       nodeArgs: [
         ...resolveRuntimeWorkerArgv(entryUrl).slice(0, -1),

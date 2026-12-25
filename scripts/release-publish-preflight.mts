@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Publication admission; only an explicit --workflow-sha tooling-tag mint mutates state.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -137,7 +136,16 @@ export async function runReleasePublishPreflight(
         options.publishOpenclawNpm !== false &&
         options.pluginPublishScope !== "all-publishable"
       ) {
-        throw new Error("Core npm publication requires plugin_publish_scope=all-publishable.");
+        const deferral =
+          options.npmDistTag === "beta" &&
+          options.tag.includes("-beta.") &&
+          !options.openclawNpmResumeRunId &&
+          options.fullReleaseValidationRunId
+            ? " For an explicit auth deferral on the original qualified beta, keep the prepared artifacts and supply prepared_plugins.corePluginDeferrals in the workflow input (packageName, version, sourceSha, reason, evidence = original Actions job URL). The npm-release approval receipt must bind the deferral."
+            : "";
+        throw new Error(
+          `Core npm publication requires plugin_publish_scope=all-publishable. Repeat preflight with --plugin-publish-scope all-publishable and omit --plugins.${deferral}`,
+        );
       }
       if (options.retiredLinePublicationReason !== undefined) {
         validateRetiredLineReason(options.retiredLinePublicationReason);
@@ -182,7 +190,6 @@ export async function runReleasePublishPreflight(
       }
     },
   );
-  // Unsafe identifiers must not be interpolated into API paths or Git expressions.
   if (rows.some((row) => row.status === "FAIL")) {
     return {
       rows,
@@ -195,9 +202,10 @@ export async function runReleasePublishPreflight(
       ? context.targetSha
       : await check(
           "release.tag",
-          "Release tag resolves to an exact commit.",
+          "GitHub verified the signed release tag and its exact commit.",
           `Verify refs/tags/${options.tag}; never move an already-published tag.`,
-          () => resolvePreflightTag(runGh, options.repo, options.tag),
+          () =>
+            resolvePreflightTag(runGh, options.repo, options.tag, { targetSha: context.targetSha }),
         );
   if (context.allowPlannedTag) {
     warn(
@@ -339,6 +347,7 @@ export async function runReleasePublishPreflight(
     options.publishOpenclawNpm !== false ||
     options.pluginPublishScope === "all-publishable" ||
     Boolean(options.fullReleaseValidationRunId || options.preflightRunId);
+  let evidenceReady = !evidenceRequired;
   let manifest = context.manifest;
   let sealedInputs: ReturnType<typeof resolveReleasePublishInputs> | undefined;
   let attempt = String(options.fullReleaseValidationRunAttempt ?? "");
@@ -469,6 +478,7 @@ export async function runReleasePublishPreflight(
           },
         );
       }
+      evidenceReady = Boolean(sealedInputs && authenticated);
       for (const consumer of [
         "publisher",
         ...(options.publishOpenclawNpm === false ? [] : ["core-npm"]),
@@ -477,6 +487,7 @@ export async function runReleasePublishPreflight(
         rows.push(
           ...evaluateReleasePublishGates({
             manifest,
+            authenticatedEvidence: authenticated?.evidence,
             fastTrack: authenticated?.evidence.fastTrack,
             readWorkflowSource: (sha, path) => client.getWorkflowSource(sha, path),
             consumer: consumer as "publisher" | "core-npm" | "stable-closeout",
@@ -559,8 +570,6 @@ export async function runReleasePublishPreflight(
       );
     }
   }
-  // Sealed FRV npm decisions predate publication, so resume discovery reads the
-  // live core version alongside the current selector.
   let corePublished = false;
   const npmEvidence =
     evidenceRequired && sourceSha && SHA.test(toolingSha)
@@ -637,7 +646,6 @@ export async function runReleasePublishPreflight(
             toolingSha,
             toolingRoot: pinnedNotesRoot,
             retiredLineReason: options.retiredLinePublicationReason,
-            // Only successful full-evidence npm admission can report build-only.
             dependencyEvidenceRequired: npmEvidence?.buildOnly !== true,
             runGh,
           }),
@@ -726,7 +734,10 @@ export async function runReleasePublishPreflight(
   );
   return {
     rows,
-    command: buildReleasePublishDispatchCommand(options, attempt, workflowRef, resume),
+    command:
+      releaseSha && !context.allowPlannedTag && evidenceReady
+        ? buildReleasePublishDispatchCommand(options, attempt, workflowRef, resume)
+        : "# Verify the remote signed release tag and sealed candidate, then repeat pinned preflight.",
     failed: rows.some((row) => row.status === "FAIL"),
   };
 }

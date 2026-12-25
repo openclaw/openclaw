@@ -408,7 +408,6 @@ it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
       agentId: "support",
       sessionKey: "agent:support:discord:channel:general",
     });
-    // Older tool calls may still send sessionKey; they are accepted and the field is ignored.
     const args = {
       ...params,
       to: "+15550001234",
@@ -448,7 +447,6 @@ it.each(["voicecall.initiate", "voicecall.start"])(
     });
     const { methods, service } = registerVoiceCall({
       logger: noopLogger,
-      // A requester named on the wire cannot clear the caller's own requirement.
       sessionStore: { "agent:main:main": { sessionId: "owner-main" } },
     });
     await service.start(createServiceContext());
@@ -470,13 +468,33 @@ it.each(["voicecall.initiate", "voicecall.start"])(
   },
 );
 
+it("names the answered call when a call turn places a call", async () => {
+  const { service, toolFactory } = registerVoiceCall({ logger: noopLogger });
+  await service.start(createServiceContext());
+  const place = (toolBindings?: Record<string, unknown>) =>
+    toolFactory({
+      agentId: "main",
+      sessionKey: "agent:main:voice:15550001111",
+      toolBindings,
+    }).execute("id", { action: "initiate_call", to: "+15550001234", message: "Hi" });
+  await place({ voice_call: { kind: "call-turn", callId: "call-answered" } });
+  await place();
+
+  const placed = vi.mocked(runtimeStub.manager["initiateCall"]).mock.calls.map((c) => c[2]);
+  expect(placed.map((opts) => opts?.placingCallId)).toEqual(["call-answered", undefined]);
+});
+
 it("keeps a sandboxed placing session's requirement on calls by tool or named requester", async () => {
   const { methods, service, toolFactory } = registerVoiceCall({
     logger: noopLogger,
     sessionStore: { "agent:main:guest": requiredSession, "agent:main:main": { sessionId: "m" } },
   });
   await service.start(createServiceContext());
-  await toolFactory({ agentId: "main", sessionKey: "agent:main:guest" }).execute("id", {
+  await toolFactory({
+    agentId: "main",
+    sessionKey: "agent:main:guest",
+    senderIsOwner: false,
+  }).execute("id", {
     action: "initiate_call",
     to: "+15550001234",
     message: "Hi",
@@ -486,13 +504,18 @@ it("keeps a sandboxed placing session's requirement on calls by tool or named re
     message: "Hi",
     requesterSessionKey: "agent:main:guest",
   });
-  await toolFactory({ agentId: "main", sessionKey: "agent:main:main" }).execute("id", {
+  await toolFactory({
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    senderIsOwner: true,
+  }).execute("id", {
     action: "initiate_call",
     to: "+15550001234",
     message: "Hi",
   });
 
   const placed = vi.mocked(runtimeStub.manager["initiateCall"]).mock.calls.map((c) => c[2]);
+  expect(placed.map((opts) => opts?.senderIsOwner)).toEqual([false, undefined, undefined]);
   expect(placed.map((opts) => opts?.sessionCreation)).toEqual([
     { actor: guest, sandbox: "required" },
     { actor: guest, sandbox: "required" },

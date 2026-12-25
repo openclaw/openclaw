@@ -185,7 +185,6 @@ async function claimRelayRunForTest(
       }
       await claim.settlement.promise;
     }));
-  // The fixture is the producer: cancellation requests end its work on the next microtask.
   const onAbort = () => {
     void finish();
   };
@@ -444,7 +443,6 @@ describe("talk realtime gateway relay", () => {
     expect(captured.bridge.sendUserMessage).not.toHaveBeenCalled();
   });
 
-  // Forced consults must not disable interruption.
   it.each([
     { forced: true, interrupt: undefined, expectedInterrupt: true },
     { forced: false, interrupt: undefined, expectedInterrupt: true },
@@ -758,7 +756,6 @@ describe("talk realtime gateway relay", () => {
         envSnapshot.restore();
         await fs.rm(tempDir, { recursive: true, force: true });
       }
-      // Nested relay storage cannot revoke the beforeEach fixture or its worker leases.
       expect(() => outerStateAdmission.assertCurrent()).not.toThrow();
     },
   );
@@ -1040,7 +1037,7 @@ describe("talk realtime gateway relay", () => {
   }
 
   async function createRunRelay(
-    overrides: Partial<RealtimeVoiceBridge> = {},
+    overrides: Partial<RealtimeVoiceBridge>,
     options: Parameters<typeof createAbortableRelayRunFixture>[1] = {},
   ) {
     const bridge = makeRelayTransport(overrides);
@@ -1873,7 +1870,9 @@ describe("talk realtime gateway relay", () => {
   });
 
   it("splits large provider audio into ordered 20 ms relay frames", async () => {
-    const { session, captured, events } = await createEventRelay();
+    const { session, captured, events } = await createEventRelay(
+      makeRelayTransport({ outputAudioTargetMs: 250 }),
+    );
     void transmitAudio(session, Buffer.from("audio").toString("base64"));
     const audio = Buffer.from(Array.from({ length: 960 * 33 + 137 }, (_, i) => i % 251));
     providerEvent(captured.request, "response.created", { responseId: "response-1" });
@@ -1890,6 +1889,7 @@ describe("talk realtime gateway relay", () => {
     expect(Buffer.concat(frames)).toEqual(audio);
     for (const [i, payload] of payloads.entries()) {
       expect(payload).toMatchObject({
+        outputAudioTargetMs: 250,
         itemId: "item-1",
         responseId: "response-1",
         talkEvent: {
@@ -1929,7 +1929,6 @@ describe("talk realtime gateway relay", () => {
       captured.request.onResponseDone?.({ status: "completed", responseId: "response-a" });
       providerEvent(captured.request, "response.done", { responseId: "response-a" });
       expect(relay.harness.talk.activeTurnId).toBeUndefined();
-      // The client still owns buffered audio, regardless of provider completion.
       expect(bridge.acknowledgeMark).not.toHaveBeenCalled();
     }
     if (phase.startsWith("replacement")) {
@@ -1949,6 +1948,11 @@ describe("talk realtime gateway relay", () => {
       resetContinuity(captured.request);
     } else {
       captured.request.onClearAudio("barge-in");
+    }
+    if (resetting && !activeTurnId) {
+      expect(mockEventPayloads(broadcastToConnIds, "clear").at(-1)).toMatchObject({
+        reason: "session.continuity.reset",
+      });
     }
     const expectedClears: Array<{ turnId?: string; type: string; reason: string }> = [];
     if (!resetting || !activeTurnId || (playbackTurnId && playbackTurnId !== activeTurnId)) {
