@@ -112,7 +112,9 @@ key lookup.
 
 ## Confirming an older account order
 
-Some older versions added a paid key to your account order automatically. When the source of a saved mixed order is unclear, chats, automations, reviews and recaps use only your sign-ins. The list stays saved. Hand-written config orders and lists containing only keys need no confirmation.
+Some older versions added a paid key to your account order automatically. Chats, automations, reviews and recaps use only sign-ins until you confirm an older per-agent order that mixes keys and sign-ins. The list stays saved. Lists containing only keys need no confirmation.
+
+An order in your config counts as your choice unless the recorded changes show that OpenClaw added the key automatically. If you restored an older config without its history, check `auth.order` before running jobs.
 
 If all sign-ins fail or reach their limits, sign in again or wait for the limit to reset. To allow a paid key, save the order once using `openclaw models auth order set`. Use the account IDs shown by `openclaw models auth list`. Put the key last to use it only as a backup.
 
