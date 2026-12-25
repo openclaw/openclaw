@@ -5,6 +5,7 @@ import { createServer as createHttpServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
+import { prepareModelBoundThinkingReplay } from "@openclaw/ai/internal/anthropic";
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
 import { isCloudModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -135,6 +136,7 @@ import {
 } from "../logging/diagnostic-run-activity.js";
 import { redactSecrets } from "../logging/redact.js";
 import { normalizeGooglePreviewModelId } from "../plugin-sdk/provider-model-shared.js";
+import { normalizePluginId, normalizePluginsConfig } from "../plugins/config-state.js";
 import {
   prepareProviderStaticCatalog,
   resolvePreparedProviderStaticConfigs,
@@ -3658,6 +3660,7 @@ async function requestGatewayAgentText(params: {
   modelKey?: string;
   channel?: "webchat";
   toolOnlyReadMarkers?: readonly [string, string];
+  toolHistoryReplayModel?: Model;
   attachments?: Array<{
     mimeType: string;
     fileName: string;
@@ -3718,10 +3721,28 @@ async function requestGatewayAgentText(params: {
         if (!isRecord(message) || message.role !== "assistant") {
           return false;
         }
+        const replayThinking =
+          params.toolHistoryReplayModel &&
+          prepareModelBoundThinkingReplay(params.toolHistoryReplayModel)({
+            provider: typeof message.provider === "string" ? message.provider : undefined,
+            api: typeof message.api === "string" ? message.api : undefined,
+            modelId: typeof message.model === "string" ? message.model : undefined,
+            responseModelId:
+              typeof message.responseModel === "string" ? message.responseModel : undefined,
+          }) !== "drop";
         const content = Array.isArray(message.content)
-          ? message.content.filter(
-              (block) => isRecord(block) && (block.type === "text" || block.type === "toolCall"),
-            )
+          ? message.content.flatMap((block) => {
+              if (!isRecord(block)) {
+                return [];
+              }
+              if (block.type === "text" || block.type === "toolCall") {
+                return [block];
+              }
+              if (replayThinking && block.type === "thinking" && !block.redacted) {
+                return [{ type: "text", text: block.thinking }];
+              }
+              return [];
+            })
           : (message.content ?? message.text);
         const serialized = JSON.stringify(content ?? "");
         return toolOnlyReadMarkers.some((marker) => serialized.includes(marker));
@@ -6372,6 +6393,7 @@ describeLive("gateway live (dev agent, profile keys)", () => {
     clearRuntimeConfigSnapshot();
     const previousEnv = snapshotLiveEnv([
       "OPENCLAW_AGENT_DIR",
+      "OPENCLAW_LOAD_SHELL_ENV",
       ...Object.keys(createConfigRuntimeEnv(sourceConfig, {})),
     ]);
     const runtimeEnv = enterProductionEnvForLiveRun();
@@ -6381,6 +6403,7 @@ describeLive("gateway live (dev agent, profile keys)", () => {
     process.env.OPENCLAW_SKIP_GMAIL_WATCHER = "1";
     process.env.OPENCLAW_SKIP_CRON = "1";
     process.env.OPENCLAW_SKIP_CANVAS_HOST = "1";
+    process.env.OPENCLAW_LOAD_SHELL_ENV = "0";
 
     const token = `test-${randomUUID()}`;
     process.env.OPENCLAW_GATEWAY_TOKEN = token;
@@ -6392,6 +6415,18 @@ describeLive("gateway live (dev agent, profile keys)", () => {
     let tempStateDir: string | undefined;
     try {
       const providerIds = ["anthropic", "zai"];
+      const sourcePlugins = normalizePluginsConfig(sourceConfig.plugins);
+      if (
+        !sourcePlugins.enabled ||
+        providerIds.some(
+          (id) =>
+            sourcePlugins.deny.includes(id) ||
+            (sourcePlugins.allow.length > 0 && !sourcePlugins.allow.includes(id)) ||
+            sourcePlugins.entries[id]?.enabled === false,
+        )
+      ) {
+        throw new Error("z.ai fallback requires both provider plugins to be enabled");
+      }
       const cfg: OpenClawConfig = {
         auth: sourceConfig.auth,
         env: sourceConfig.env ? { ...sourceConfig.env, shellEnv: { enabled: false } } : undefined,
@@ -6410,9 +6445,9 @@ describeLive("gateway live (dev agent, profile keys)", () => {
           allow: providerIds,
           slots: { memory: "none" },
           entries: Object.fromEntries(
-            Object.entries(sourceConfig.plugins?.entries ?? {}).filter(([id]) =>
-              providerIds.includes(id),
-            ),
+            Object.entries(sourceConfig.plugins?.entries ?? {})
+              .map(([id, entry]) => [normalizePluginId(id), entry] as const)
+              .filter(([id]) => providerIds.includes(id)),
           ),
         },
         agents: { defaults: { skipBootstrap: true, skills: [] } },
@@ -6632,6 +6667,7 @@ describeLive("gateway live (dev agent, profile keys)", () => {
         }),
         context: "zai-fallback: tool-probe",
         toolOnlyReadMarkers: [nonceA, nonceB],
+        toolHistoryReplayModel: preflight.zai,
       });
       assertNoReasoningTags({
         text: toolText,
