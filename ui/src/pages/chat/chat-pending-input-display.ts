@@ -107,7 +107,7 @@ export function cancelledInputFromReceipt({
   acceptedAt,
   message,
 }: PendingInput): PendingInput {
-  const input = { id, runId, acceptedAt, message, state: "cancelled" };
+  const input: PendingInput = { id, runId, acceptedAt, message, state: "cancelled" };
   receiptOnlyCancellations.add(input);
   return input;
 }

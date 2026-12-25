@@ -1562,6 +1562,9 @@ describe("server-owned pending input pagination", () => {
     "failed refresh",
     "failed receipt",
     "before ack",
+    "receipt before ack",
+    "stale row before ack",
+    "stale receipt before ack",
     "unrelated",
     "no match",
     "navigated",
@@ -1577,9 +1580,17 @@ describe("server-owned pending input pagination", () => {
       const refresh = createDeferred<unknown>();
       const first = queuedInput("A", 1, undefined, "run-a");
       const steering = queuedInput("B", 2, undefined, "run-b");
-      const cancelled = { ...first, state: "cancelled" as const, queued: undefined };
+      const early = kind.endsWith("before ack");
+      const receiptOnly = kind.includes("receipt");
+      const cancelled = {
+        ...first,
+        state: "cancelled" as const,
+        queued: undefined,
+        ...(early && !receiptOnly ? { endCause: "failed" } : {}),
+      };
       const later = queuedInput("C", 3);
       const initial = { items: [first, steering], total: 22, queuedCount: 2, nextBefore: 21 };
+      const settled = { ...initial, items: [cancelled, steering], queuedCount: 1 };
       const navigated = kind === "navigated";
       const history = vi
         .fn()
@@ -1626,7 +1637,6 @@ describe("server-owned pending input pagination", () => {
       ]);
       const visible = () => view.queuedInputs.filter((item) => item.queued).map((item) => item.id);
       expect(visible()).toEqual(["A"]);
-      const early = kind === "before ack";
       const acknowledge = async () => {
         ack.resolve({ status: "interrupted", tools: [] });
         await vi.dynamicImportSettled();
@@ -1656,18 +1666,17 @@ describe("server-owned pending input pagination", () => {
         sessionId,
         sessionInfo: { key: sessionKey, sessionId, lastRunId: "run", status: "done" },
         messages: [],
-        pendingInputs:
-          kind === "receipt" || kind === "failed receipt"
-            ? undefined
-            : {
-                items:
-                  kind === "no match"
-                    ? [first, queuedInput("stale", 4)]
-                    : [row, queuedInput("stale", 4)],
-                total: 26,
-                queuedCount: 2,
-                nextBefore: 17,
-              },
+        pendingInputs: receiptOnly
+          ? undefined
+          : {
+              items:
+                kind === "no match"
+                  ? [first, queuedInput("stale", 4)]
+                  : [row, queuedInput("stale", 4)],
+              total: 26,
+              queuedCount: 2,
+              nextBefore: 17,
+            },
         inputReceipts:
           kind === "row"
             ? undefined
@@ -1681,21 +1690,23 @@ describe("server-owned pending input pagination", () => {
       });
       await vi.advanceTimersByTimeAsync(0);
       await vi.dynamicImportSettled();
-      expect(view.page).toBe(selected);
       expect(view.queueBefore).toBe(21);
       expect.soft(visible()).toEqual(keep ? ["A"] : []);
       if (early) {
+        expect.soft(view.page).toEqual(settled);
         expect(history).toHaveBeenCalledTimes(2);
         await acknowledge();
+      } else {
+        expect(view.page).toBe(selected);
       }
-      const failed = early || kind === "failed refresh" || kind === "failed receipt";
+      const failed = (early && !kind.startsWith("stale")) || kind.startsWith("failed");
       if (failed) {
         refresh.reject(new Error("Queue unavailable"));
       } else {
         refresh.resolve({
           sessionId,
           pendingInputs: { items: [first, later], total: 22, queuedCount: 2 },
-          inputReceipts: [{ runId: "run-a", state: "pending", queued: true }],
+          inputReceipts: early ? [] : [{ runId: "run-a", state: "pending", queued: true }],
         });
       }
       await action;
@@ -1710,11 +1721,7 @@ describe("server-owned pending input pagination", () => {
       expect(await queueText(host)).toEqual(failed ? [] : keep ? ["A", "C"] : ["C"]);
       if (failed) {
         expect(view.error).toBe("Queue unavailable");
-        if (early) {
-          expect(view.page).toBe(selected);
-        } else {
-          expectPage(host, { ...initial, items: [cancelled, steering], queuedCount: 1 });
-        }
+        expectPage(host, settled);
       } else {
         expectPage(
           host,
@@ -1722,6 +1729,15 @@ describe("server-owned pending input pagination", () => {
           navigated ? 21 : undefined,
         );
         expect(view.queuedCount).toBe(keep ? 2 : 1);
+      }
+      if (early) {
+        const notices = buildPendingInputItems(view.page.items, { canResend: true }).filter(
+          (item) => item.kind === "notice",
+        );
+        expect(notices.map((item) => item.text)).toEqual([
+          receiptOnly ? "Canceled" : "This message could not be started. Send it again.",
+        ]);
+        expect(notices[0]?.retiredPendingInput?.id).toBe(receiptOnly ? undefined : "A");
       }
     },
   );
