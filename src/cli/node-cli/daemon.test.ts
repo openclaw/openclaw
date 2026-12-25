@@ -488,13 +488,13 @@ describe("runNodeDaemonInstall", () => {
       name: "stops when only the shell has a home",
       shell: { OPENCLAW_HOME: "b" },
       stops: true,
-      keep: "unset OPENCLAW_HOME in this shell",
+      keep: "reinstall the node with OPENCLAW_HOME unset",
     },
     {
       name: "stops when only the service has a home",
       service: { OPENCLAW_HOME: "b" },
       stops: true,
-      keep: `set OPENCLAW_HOME=${quoteCliArg(path.resolve("b"))} in this shell`,
+      keep: `reinstall the node with OPENCLAW_HOME=${quoteCliArg(path.resolve("b"))} set`,
     },
     { name: "accepts the default home written out", shell: { OPENCLAW_HOME: "a" }, stops: false },
     {
@@ -517,6 +517,10 @@ describe("runNodeDaemonInstall", () => {
     mocks.service.readCommand.mockResolvedValue({
       programArguments: [NODE_RUNTIME_PATH, "node", "run"],
       environment: env(service),
+      managedDefinition: {
+        programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+        environment: env(),
+      },
     });
 
     await withEnvAsync(

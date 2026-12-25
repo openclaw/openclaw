@@ -98,12 +98,12 @@ function renderNodeServiceStartHints(): string[] {
 }
 
 function formatNodeStateSelectors(
-  env: Record<string, string | undefined> | undefined,
+  env: Record<string, string | undefined>,
   stateDir: string,
 ): string[] {
   return [
-    ...(env?.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
-    ...(env?.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
+    ...(env.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
+    ...(env.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
   ];
 }
 
@@ -242,26 +242,24 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     }
     return;
   }
-  const serviceState = resolveStateDir(mergeGatewayServiceEnv(process.env, existingServiceCommand));
+  const serviceEnv = mergeGatewayServiceEnv(process.env, existingServiceCommand);
+  const serviceState = resolveStateDir(serviceEnv);
   const shellState = resolveStateDir(process.env);
   if (
     existingManagedCommand &&
     normalizePathForComparison(serviceState) !== normalizePathForComparison(shellState)
   ) {
-    const installedEnv = existingManagedCommand.environment;
     const keep = [
-      ...formatNodeStateSelectors(installedEnv, serviceState).map((value) => `set ${value}`),
+      ...formatNodeStateSelectors(serviceEnv, serviceState).map((value) => `${value} set`),
       ...["OPENCLAW_HOME", "OPENCLAW_STATE_DIR"]
-        .filter((key) => process.env[key] && !installedEnv?.[key])
-        .map((key) => `unset ${key}`),
+        .filter((key) => process.env[key] && !serviceEnv[key])
+        .map((key) => `${key} unset`),
     ];
     fail(
       `The node service uses the pairing in ${serviceState}, but this shell uses ${shellState}. The service was not changed.`,
       [
         ...(keep.length
-          ? [
-              `To keep the current pairing, ${keep.join(" and ")} in this shell. Then reinstall the node.`,
-            ]
+          ? [`To keep the current pairing, reinstall the node with ${keep.join(" and ")}.`]
           : []),
         `To use ${shellState} instead, pair a node from this shell if it has none. If the Gateway uses Cloudflare Access, set its variables in this shell. Then run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
       ],
@@ -368,7 +366,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     `OpenClaw ${VERSION}`,
     `Runtime: ${runtime} (${programArguments[0]})`,
     `Service command: ${programArguments.map(quoteCliArg).join(" ")}`,
-    `Update this node: ${[...updateSelectors, updateCommand].join(" ")}`,
+    `Update this node: ${[...(updateSelectors.length ? ["env"] : []), ...updateSelectors, updateCommand].join(" ")}`,
   ].join("\n");
 
   if (!json) {
