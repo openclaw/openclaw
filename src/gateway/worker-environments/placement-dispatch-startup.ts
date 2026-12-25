@@ -1,5 +1,6 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { getRuntimeConfig } from "../../config/config.js";
+import { createAbortError, isAbortError } from "../../infra/abort-signal.js";
 import { workerWorkspaceDurabilitySchema } from "../../plugins/worker-retention.js";
 import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
 import {
@@ -37,7 +38,10 @@ import type {
 import { requireWorkerProfile } from "./service-validation.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import type { WorkerSessionWorkspace } from "./session-workspace.js";
-import type { WorkerWorkspaceSyncRequest } from "./tunnel-contract.js";
+import {
+  WorkerTunnelOwnerDisconnectedError,
+  type WorkerWorkspaceSyncRequest,
+} from "./tunnel-contract.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 
@@ -155,11 +159,19 @@ export function createWorkerPlacementDispatchStartup(options: {
           deviceUnavailableText(deviceId, availability),
         );
       }
-      await options.waitForDevice(deviceId, {
-        sessionId: request.sessionId,
-        signal: params.signal,
-        assertCurrent: params.assertCurrent,
-      });
+      try {
+        await options.waitForDevice(deviceId, {
+          sessionId: request.sessionId,
+          signal: params.signal,
+          assertCurrent: params.assertCurrent,
+        });
+      } catch (waitError) {
+        if (isAbortError(params.signal?.reason)) {
+          throw createAbortError("Setup was stopped while waiting for the device to reconnect.");
+        }
+        params.signal?.throwIfAborted();
+        throw waitError;
+      }
       const { eligibility, requirement } = await readNodePlacement(request, deviceId);
       params.assertCurrent();
       if (!eligibility.ok) {
@@ -458,6 +470,18 @@ export function createWorkerPlacementDispatchStartup(options: {
       stoppingTunnel ??= environments.stopTunnel(provisioned.environmentId, ownerEpoch);
       void stoppingTunnel.catch(() => undefined);
     };
+    const settleAttemptTunnel = async (inactive: boolean) => {
+      try {
+        if (inactive && params.signal?.aborted) {
+          await environments.stopTunnel(provisioned.environmentId, ownerEpoch);
+        }
+        await stoppingTunnel;
+      } catch (error) {
+        if (!(error instanceof WorkerTunnelOwnerDisconnectedError)) {
+          throw error;
+        }
+      }
+    };
     params.signal?.addEventListener("abort", stopAttemptTunnel, { once: true });
     try {
       params.markPhase?.("tunnel");
@@ -719,10 +743,7 @@ export function createWorkerPlacementDispatchStartup(options: {
     } finally {
       params.markPhase?.("cleanup");
       params.signal?.removeEventListener("abort", stopAttemptTunnel);
-      if (!activated && !activationIndeterminate && params.signal?.aborted) {
-        await environments.stopTunnel(provisioned.environmentId, ownerEpoch);
-      }
-      await stoppingTunnel;
+      await settleAttemptTunnel(!activated && !activationIndeterminate);
     }
   };
 

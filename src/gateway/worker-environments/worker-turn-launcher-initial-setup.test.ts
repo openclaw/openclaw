@@ -207,19 +207,21 @@ describe("initial worker setup admission", () => {
         },
       );
       await fixture.wait(held.run, signal);
+      expect(operation.watchdog.snapshot().waits).toEqual([]);
       reportWait?.(true);
+      const { semanticDeadlineAtMs } = operation.watchdog.snapshot();
+      await expect(operation.watchdog.tick(semanticDeadlineAtMs)).resolves.toMatchObject({
+        action: "observe",
+        reason: "runtime_owned",
+      });
       reportWait?.(false);
+      expect(operation.watchdog.snapshot().waits).toEqual([]);
       stopListening();
       expect(phases).toEqual([
         "provisioning_environment",
         "waiting_for_device",
         "provisioning_environment",
       ]);
-      const { semanticDeadlineAtMs } = operation.watchdog.snapshot();
-      await expect(operation.watchdog.tick(semanticDeadlineAtMs)).resolves.toMatchObject({
-        action: "observe",
-        reason: "runtime_owned",
-      });
       fixture.finish.resolve();
       await expect(held.run).resolves.toMatchObject({ meta: { durationMs: 1 } });
     });

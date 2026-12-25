@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { createAbortError } from "../../infra/abort-signal.js";
 import { NODE_RUNNER_UPDATE_REQUIRED_ISSUE } from "../../infra/node-runner-inventory.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
@@ -18,6 +20,7 @@ import { REQUEST } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import type { WorkerDevicePlacementRequirement } from "./service-contract.js";
+import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 
 const runtimeNodeCommandPolicy = vi.hoisted(() => ({
   commands: { allow: ["codex.exec-server.stdio.v1"] } as {
@@ -401,14 +404,24 @@ describe("device worker placement dispatch", () => {
     { outcome: "refuses a device paired again", state: "failed", copies: 1, waits: 1 },
     { outcome: "refuses a device no longer paired", state: "failed", copies: 1, waits: 0 },
     { outcome: "stops waiting when cancelled", state: "failed", copies: 1, waits: 1 },
+    { outcome: "stops waiting when the turn is stopped", state: "failed", copies: 1, waits: 1 },
   ] as const)("$outcome after an interrupted workspace copy", async (scenario) => {
     let node: NodeWorkerSupervisorNodeProof | undefined = deviceProof();
     const controller = new AbortController();
+    const cancellation =
+      scenario.outcome === "stops waiting when cancelled"
+        ? new Error("setup cancelled")
+        : scenario.outcome === "stops waiting when the turn is stopped"
+          ? createAgentRunDirectAbortError("user-stop")
+          : undefined;
     const waitForDevice = vi.fn(async () => {
       expect(harness.placements.current()).toMatchObject({ state: "syncing" });
-      if (scenario.outcome === "stops waiting when cancelled") {
-        controller.abort(new Error("setup cancelled"));
-        controller.signal.throwIfAborted();
+      if (cancellation) {
+        vi.mocked(harness.environments.stopTunnel).mockRejectedValue(
+          new WorkerTunnelOwnerDisconnectedError("device is offline"),
+        );
+        controller.abort(cancellation);
+        throw createAbortError("Operation aborted", { cause: cancellation });
       }
       node = {
         ...deviceProof(),
@@ -465,9 +478,11 @@ describe("device worker placement dispatch", () => {
           message:
             scenario.outcome === "stops waiting when cancelled"
               ? "setup cancelled"
-              : scenario.outcome === "refuses a device no longer paired"
-                ? expect.stringContaining("is not a paired node host")
-                : "copy interrupted",
+              : scenario.outcome === "stops waiting when the turn is stopped"
+                ? "Setup was stopped while waiting for the device to reconnect."
+                : scenario.outcome === "refuses a device no longer paired"
+                  ? expect.stringContaining("is not a paired node host")
+                  : "copy interrupted",
         },
       });
     }

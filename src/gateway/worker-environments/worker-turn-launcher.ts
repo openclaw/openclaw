@@ -167,21 +167,28 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               agentId: identity.agentId,
             });
           const waitForSetup = async <T>(setup: () => Promise<T>): Promise<T> => {
-            const wait = inputTurn.replyOperation?.watchdog.beginWait({
-              kind: "runtime_owned",
-              releaseStartsSemanticWindow: true,
-              isCurrent: () => inputTurn.abortSignal?.aborted !== true,
-            });
+            const watchdog = inputTurn.replyOperation?.watchdog;
+            let deviceWait: ReturnType<NonNullable<typeof watchdog>["beginWait"]> | undefined;
             const stopObserving = options.observeDeviceWait?.(identity.sessionId, (waiting) => {
-              if (inputTurn.abortSignal?.aborted !== true) {
-                reportProvisioning(waiting);
+              deviceWait?.close();
+              deviceWait = undefined;
+              if (inputTurn.abortSignal?.aborted === true) {
+                return;
               }
+              if (waiting) {
+                deviceWait = watchdog?.beginWait({
+                  kind: "runtime_owned",
+                  releaseStartsSemanticWindow: true,
+                  isCurrent: () => inputTurn.abortSignal?.aborted !== true,
+                });
+              }
+              reportProvisioning(waiting);
             });
             try {
               return await setup();
             } finally {
               stopObserving?.();
-              wait?.close();
+              deviceWait?.close();
             }
           };
           let initialSetup: Awaited<ReturnType<typeof waitForInitialWorkerPlacement>> | undefined;
