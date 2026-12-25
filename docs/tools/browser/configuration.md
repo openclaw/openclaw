@@ -178,7 +178,7 @@ use a policy-enforcing proxy or isolate the host.
 </Warning>
 
 **Remote endpoints.** Use the regular `openclaw` driver for Browserless,
-Browserbase, Notte, and other remote CDP providers. `existing-session` profiles
+Browserbase, Browser Use, Notte, and other remote CDP providers. `existing-session` profiles
 with an explicit `cdpUrl`, `--browserUrl`, or `--wsEndpoint` are rejected unless
 private-network browser access is allowed. CDP discovery that redirects to a
 different host is rejected unless the policy allows it.
