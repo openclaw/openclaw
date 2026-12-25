@@ -46,6 +46,7 @@ import {
   buildAgentHarnessUserInputAnswers,
   deliverAgentHarnessQuestionPrompt,
   deliverAgentHarnessUserInputPrompt,
+  parseAgentHarnessUserInput,
   type RunAgentHarnessGatewayQuestionParams,
 } from "./user-input-bridge.js";
 import type { AgentHarnessUserInputQuestion } from "./user-input-types.js";
@@ -165,6 +166,7 @@ export function registerPendingAgentQuestion(params: {
 }): {
   attachRegistration: (promise: Promise<unknown>) => void;
   setAnswer: (answer: Promise<QuestionWaitAnswerResult>) => Promise<QuestionWaitAnswerResult>;
+  settleAnswer: (answer: QuestionWaitAnswerResult) => Promise<QuestionWaitAnswerResult>;
   isCancellationRequested: () => boolean;
   dispose: () => void;
 } {
@@ -197,24 +199,26 @@ export function registerPendingAgentQuestion(params: {
   };
   const releaseFormResources = reserveMcpFormQuestion({ ...params, sessionKey });
   pendingAgentQuestions.set(sessionKey, state);
+  const settleAnswer = async (result: QuestionWaitAnswerResult) => {
+    const settlement = state.answerSettlement;
+    if (
+      settlement &&
+      result.status === "answered" &&
+      result.resolutionId === settlement.resolutionId
+    ) {
+      await settlement.ready;
+    }
+    return result;
+  };
   return {
     attachRegistration: state.attachRegistration,
     setAnswer: (answer) => {
       state.answer = answer;
-      const settledAnswer = answer.then(async (result) => {
-        const settlement = state.answerSettlement;
-        if (
-          settlement &&
-          result.status === "answered" &&
-          result.resolutionId === settlement.resolutionId
-        ) {
-          await settlement.ready;
-        }
-        return result;
-      });
+      const settledAnswer = answer.then(settleAnswer);
       void settledAnswer.catch(() => undefined);
       return settledAnswer;
     },
+    settleAnswer,
     isCancellationRequested: () => state.cancelRequested,
     dispose: () => {
       releaseFormResources();
@@ -453,11 +457,12 @@ async function claimQuestionAnswer(
       return consumed;
     }
     state.answerAuthority?.admitTranscriptAnswer?.(sourceRecorder);
-    const parsed = buildAgentHarnessUserInputAnswers(state.questions, params.text);
+    const parsed = parseAgentHarnessUserInput(state.questions, params.text);
     const answers = buildAgentQuestionAnswers(parsed);
     const resolutionId = randomBytes(16).toString("hex");
+    const markRunId = parsed.usedWholeText ? state.runId : undefined;
     const settlement =
-      state.runId && sourceRecorder?.confirmSteerTargetRunIdForPersistence
+      markRunId && sourceRecorder?.confirmSteerTargetRunIdForPersistence
         ? createDeferredCore()
         : undefined;
     if (settlement) {
@@ -502,8 +507,8 @@ async function claimQuestionAnswer(
         consumed = answer.status === "answered" && answer.resolutionId === resolutionId;
       }
       if (consumed) {
-        if (state.runId) {
-          await sourceRecorder?.confirmSteerTargetRunIdForPersistence?.(state.runId);
+        if (markRunId) {
+          await sourceRecorder?.confirmSteerTargetRunIdForPersistence?.(markRunId);
         }
         options.onAnswerProcessed?.();
       }
@@ -687,11 +692,12 @@ async function runScopedAgentHarnessQuestion(
   const cancel = async (resolvedBy: string): Promise<QuestionWaitAnswerResult | undefined> => {
     prompt.close();
     try {
-      return (await gatewayCall(
+      const result = (await gatewayCall(
         "question.resolve",
         { timeoutMs: QUESTION_RPC_GRACE_MS },
         { id: questionId, cancel: true, resolvedBy },
       )) as QuestionWaitAnswerResult;
+      return await claim.settleAnswer(result);
     } catch (error) {
       if (!isTerminalQuestionResolveError(error)) {
         throw error;
@@ -700,9 +706,9 @@ async function runScopedAgentHarnessQuestion(
         const result = (await gatewayCall(
           "question.waitAnswer",
           { timeoutMs: QUESTION_RPC_GRACE_MS },
-          { id: questionId, timeoutMs: 1_000 },
+          { id: questionId, timeoutMs: 1_000, includeResolutionId: true },
         )) as QuestionWaitAnswerResult;
-        return result.status === "answered" ? result : undefined;
+        return result.status === "answered" ? await claim.settleAnswer(result) : undefined;
       } catch {
         return undefined;
       }

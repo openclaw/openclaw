@@ -45,6 +45,7 @@ export function captureMcpClientElicitation() {
 export function createMcpClientElicitationHandler(params: {
   sessionKey: string;
   agentId?: string;
+  runId?: string;
   assertCurrent: () => void;
   gatewayCall?:
     | import("./harness/gateway-question-dispatch.js").AgentHarnessQuestionGatewayCall
@@ -132,6 +133,7 @@ export function createMcpClientElicitationHandler(params: {
         input,
         sessionKey: params.sessionKey,
         agentId: params.agentId,
+        runId: params.runId,
         timeoutMs: MCP_ELICITATION_TIMEOUT_MS,
         delivery: params.delivery ?? {},
         gatewayCall: params.gatewayCall,

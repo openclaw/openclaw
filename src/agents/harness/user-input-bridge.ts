@@ -252,50 +252,61 @@ export function buildAgentHarnessUserInputAnswers(
   questions: readonly AgentHarnessUserInputQuestion[],
   inputText: string,
 ): AgentHarnessUserInputAnswers {
+  return { answers: parseAgentHarnessUserInput(questions, inputText).answers };
+}
+
+export function parseAgentHarnessUserInput(
+  questions: readonly AgentHarnessUserInputQuestion[],
+  inputText: string,
+): AgentHarnessUserInputAnswers & { usedWholeText: boolean } {
   const answers: AgentHarnessUserInputAnswers["answers"] = {};
   if (questions.length === 1) {
     const question = questions[0];
-    if (question) {
-      answers[question.id] = {
-        answers: normalizeAgentHarnessUserInputAnswers(inputText, question),
-      };
+    const parsed = question && normalizeAgentHarnessUserInputAnswers(inputText, question);
+    if (question && parsed) {
+      answers[question.id] = { answers: parsed.answers };
     }
-    return { answers };
+    return { answers, usedWholeText: parsed?.usedWholeText === true };
   }
 
-  const keyed = parseKeyedAnswers(inputText);
-  const fallbackLines = inputText.split(/\r?\n/).map((line) => line.trim());
+  const lines = inputText.split(/\r?\n/).map((line) => line.trim());
+  const keyed = parseKeyedAnswers(lines);
+  const unusedLines = new Set(lines.flatMap((line, index) => (line ? [index] : [])));
   questions.forEach((question, index) => {
-    const key =
-      keyed.get(question.id.toLowerCase()) ??
+    const answer = keyed.get(question.id.toLowerCase()) ??
       keyed.get(question.header.toLowerCase()) ??
       keyed.get(question.question.toLowerCase()) ??
-      keyed.get(String(index + 1));
-    const answer = key ?? fallbackLines[index] ?? "";
-    answers[question.id] = {
-      answers: answer ? normalizeAgentHarnessUserInputAnswers(answer, question) : [],
-    };
+      keyed.get(String(index + 1)) ?? { value: lines[index] ?? "", line: index };
+    const parsed = normalizeAgentHarnessUserInputAnswers(answer.value, question);
+    answers[question.id] = { answers: parsed.answers };
+    if (parsed.usedWholeText) {
+      unusedLines.delete(answer.line);
+    }
   });
-  return { answers };
+  return { answers, usedWholeText: unusedLines.size === 0 };
 }
 
 function normalizeAgentHarnessUserInputAnswers(
   answer: string,
   question: AgentHarnessUserInputQuestion,
-): string[] {
-  if (!question.multiSelect) {
-    const normalized = normalizeAgentHarnessUserInputAnswer(answer, question);
-    return normalized ? [normalized] : [];
+): { answers: string[]; usedWholeText: boolean } {
+  const declaredAnswer = question.multiSelect
+    ? normalizeAgentHarnessUserInputOption(answer, question)
+    : normalizeAgentHarnessUserInputAnswer(answer, question);
+  if (declaredAnswer || !question.multiSelect) {
+    return {
+      answers: declaredAnswer ? [declaredAnswer] : [],
+      usedWholeText: Boolean(declaredAnswer) || !answer.trim(),
+    };
   }
-  const declaredAnswer = normalizeAgentHarnessUserInputOption(answer, question);
-  if (declaredAnswer) {
-    return [declaredAnswer];
-  }
-  const normalized = answer
+  const parts = answer
     .split(question.answerFormat === "lines" ? /\r?\n/u : /[,;\n]/u)
-    .map((part) => normalizeAgentHarnessUserInputAnswer(part, question))
-    .filter((part): part is string => Boolean(part));
-  return question.presentation === "form" ? normalized : [...new Set(normalized)];
+    .map((text) => ({ text, value: normalizeAgentHarnessUserInputAnswer(text, question) }));
+  const normalized = parts.flatMap(({ value }) => (value ? [value] : []));
+  return {
+    answers: question.presentation === "form" ? normalized : [...new Set(normalized)],
+    usedWholeText: parts.every(({ text, value }) => Boolean(value) || !text.trim()),
+  };
 }
 
 export function normalizeAgentHarnessUserInputAnswer(
@@ -332,9 +343,9 @@ function normalizeAgentHarnessUserInputOption(
   return selected ? (selected.value ?? selected.label) : undefined;
 }
 
-function parseKeyedAnswers(inputText: string): Map<string, string> {
-  const answers = new Map<string, string>();
-  for (const line of inputText.split(/\r?\n/)) {
+function parseKeyedAnswers(lines: readonly string[]): Map<string, { value: string; line: number }> {
+  const answers = new Map<string, { value: string; line: number }>();
+  for (const [index, line] of lines.entries()) {
     const match = line.match(/^\s*([^:=-]+?)\s*[:=-]\s*(.+?)\s*$/);
     if (!match) {
       continue;
@@ -342,7 +353,7 @@ function parseKeyedAnswers(inputText: string): Map<string, string> {
     const key = match[1]?.trim().toLowerCase();
     const value = match[2]?.trim();
     if (key && value) {
-      answers.set(key, value);
+      answers.set(key, { value, line: index });
     }
   }
   return answers;

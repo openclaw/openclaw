@@ -42,7 +42,7 @@ export function panelFor(page: Page, prompt: string) {
 export async function showQuestion(
   page: Page,
   gateway: MockGatewayControls,
-  request: ReturnType<typeof questionRecord>,
+  request: ReturnType<typeof questionRecord> & { runId?: string },
 ) {
   await gateway.emitGatewayEvent("question.requested", request);
   const panel = panelFor(page, request.questions[0]!.question);

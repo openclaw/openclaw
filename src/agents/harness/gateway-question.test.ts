@@ -190,6 +190,71 @@ describe("gateway harness questions", () => {
       }
     },
   );
+  it("waits for the marker when timeout cancellation finds the accepted answer", async () => {
+    const sessionKey = "agent:main:cancel-answer-order";
+    const waiting = createDeferred<{ status: "pending" }>();
+    const markerRelease = createDeferred();
+    const cancelCalled = vi.fn();
+    let accepted: (Answer & { resolutionId: string }) | undefined;
+    let waitCount = 0;
+    const gatewayCall = gatewayStub({
+      "question.request": (params) => ({ id: (params as { id: string }).id }),
+      "question.waitAnswer": (raw) => {
+        if (waitCount++ === 0) {
+          return waiting.promise;
+        }
+        const { includeResolutionId } = raw as { includeResolutionId?: boolean };
+        return includeResolutionId ? accepted : { ...accepted, resolutionId: undefined };
+      },
+      "question.resolve": (raw) => {
+        const params = raw as {
+          cancel?: boolean;
+          answers: Answer["answers"];
+          resolutionId: string;
+        };
+        if (params.cancel) {
+          cancelCalled();
+          throw gatewayError("already answered", "QUESTION_ALREADY_TERMINAL");
+        }
+        accepted = {
+          status: "answered",
+          answers: params.answers,
+          resolutionId: params.resolutionId,
+        };
+        return accepted;
+      },
+    });
+    const confirm = vi.fn(async () => markerRelease.promise);
+    const sourceRecorder = {
+      persistApproved: async () => undefined,
+      confirmSteerTargetRunIdForPersistence: confirm,
+    } as unknown as UserTurnTranscriptRecorder;
+    const delivered = vi.fn();
+    const run = startQuestion(sessionKey, gatewayCall, delivered, { runId: "asking-run" });
+    let resumed = false;
+    void run.then(() => {
+      resumed = true;
+    });
+    let claimed: Promise<boolean> | undefined;
+    try {
+      await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+      claimed = claimPendingAgentQuestionAnswer({ sessionKey, text: "Continue", sourceRecorder });
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith("asking-run"));
+      waiting.resolve({ status: "pending" });
+      await vi.waitFor(() => expect(cancelCalled).toHaveBeenCalledOnce());
+      await Promise.resolve();
+      expect(resumed).toBe(false);
+      markerRelease.resolve();
+      await expect(claimed).resolves.toBe(true);
+      await expect(run).resolves.toEqual(answerResult("Continue"));
+    } finally {
+      waiting.resolve({ status: "pending" });
+      markerRelease.resolve();
+      await claimed;
+      await run;
+    }
+  });
+
   it.each(["QUESTION_INVALID_ANSWER", "QUESTION_ALREADY_TERMINAL"] as const)(
     "does not mark an answer that was not accepted (%s)",
     async (reason) => {
@@ -838,6 +903,49 @@ describe("gateway harness questions", () => {
       await expect(run).rejects.toBe(error);
     } else {
       await expect(run).resolves.toEqual(answerResult("Continue"));
+    }
+  });
+
+  it.each([
+    { text: "1: Lisbon\n\n2: 2000", headers: ["Destination", "Budget"], marked: true },
+    { text: "1: Lisbon\n2: 2000\nBook a hotel", headers: ["Destination", "Budget"], marked: false },
+    { text: "Lisbon\n\n2000", headers: ["Destination", "Budget"], marked: false },
+    { text: "yes", closed: true, marked: true },
+    { text: "yes, but only for Friday", closed: true, marked: false },
+    { text: "1, no", closed: true, multiSelect: true, marked: true },
+    { text: "yes, call me first", closed: true, multiSelect: true, marked: false },
+  ])("marks the source only when the full answer reaches the run: $text", async (reply) => {
+    const sessionKey = "agent:main:whole-reply";
+    const question = registerPendingAgentQuestion({
+      questionId,
+      sessionKey,
+      runId: "asking-run",
+      questions: (reply.headers ?? ["Refundable"]).map((header) => ({
+        id: header.toLowerCase(),
+        header,
+        question: `${header}?`,
+        isOther: !reply.closed,
+        options: reply.closed ? [{ label: "Yes" }, { label: "No" }] : [],
+        multiSelect: reply.multiSelect,
+      })),
+      gatewayCall: async () => ({}),
+    });
+    question.attachRegistration(Promise.resolve());
+    const markRun = vi.fn(async () => undefined);
+    try {
+      await expect(
+        claimPendingAgentQuestionAnswer({
+          sessionKey,
+          text: reply.text,
+          sourceRecorder: {
+            persistApproved: async () => undefined,
+            confirmSteerTargetRunIdForPersistence: markRun,
+          } as unknown as UserTurnTranscriptRecorder,
+        }),
+      ).resolves.toBe(true);
+      expect(markRun).toHaveBeenCalledTimes(reply.marked ? 1 : 0);
+    } finally {
+      question.dispose();
     }
   });
 
