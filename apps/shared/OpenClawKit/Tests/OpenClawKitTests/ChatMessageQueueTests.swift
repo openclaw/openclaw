@@ -170,7 +170,26 @@ struct ChatMessageQueueViewModelTests {
 
         model.outboxDispatchedCommandIDs = []
         model.outboxSendContextByMessageID[message.id] = (mode: nil, waitsForReply: false)
+        #expect(model.messageQueue.held.isEmpty)
+    }
+
+    @Test func `a send saved offline keeps waiting through its upload after reconnect`() {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        let message = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "Here is the clip")],
+            timestamp: 1,
+            idempotencyKey: "v:user")
+        model.appendMessage(message)
+        model.outboxCommandIDsByMessageID[message.id] = "v"
+        model.outboxStatesByMessageID = [message.id: .queued]
+        model.outboxSendContextByMessageID[message.id] = (mode: nil, waitsForReply: true)
+        model.healthOK = true
+        model.outboxStatesByMessageID = [message.id: .sending]
         #expect(model.messageQueue.held.map(\.id) == [message.id])
+        model.outboxDispatchedCommandIDs.insert("v")
+        #expect(model.messageQueue.held.isEmpty)
     }
 
     @Test func `a Gateway receipt overrides the local estimate`() {
@@ -346,8 +365,8 @@ struct ChatMessageQueueViewModelTests {
         #expect(await store.enqueueCommand(command))
         model.load()
         await gate.waitUntilStarted()
-        #expect(model.messageQueue == .empty)
+        #expect(model.messageQueue.held.isEmpty)
         try await finishOutboxFlush(model, at: gate)
-        #expect(model.messageQueue == .empty)
+        #expect(model.messageQueue.held.isEmpty)
     }
 }

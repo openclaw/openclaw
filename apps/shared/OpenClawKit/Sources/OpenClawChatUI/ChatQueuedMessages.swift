@@ -69,7 +69,7 @@ extension OpenClawChatViewModel {
             let context = self.outboxSendContextByMessageID[message.id]
             let dispatched = self.outboxCommandIDsByMessageID[message.id]
                 .map(self.outboxDispatchedCommandIDs.contains) ?? false
-            if state == .queued || state == .sending && !dispatched {
+            if state == .queued || state == .sending && !dispatched && context?.waitsForReply == true {
                 unsent.insert(message.id)
                 waiting.insert(message.id)
                 continue
@@ -163,7 +163,7 @@ struct ChatQueuedMessagesStrip: View {
             ChatQueuedBubble(message: newest, lineLimit: 3)
                 .modifier(ChatQueuedMessageMenu(viewModel: self.viewModel, messageID: newest.id, onEdit: self.onEdit))
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(Text("Queued") + Text(verbatim: ", ") + Text(ChatQueuedBubble.text(newest)))
+                .accessibilityLabel(Text("Queued") + Text(verbatim: ", ") + Text(Self.spokenText(newest)))
         } else {
             Button {
                 self.showsList = true
@@ -181,6 +181,12 @@ struct ChatQueuedMessagesStrip: View {
                 .presentationCompactAdaptation(.popover)
             }
         }
+    }
+
+    /// What VoiceOver reads for a waiting message: its text, or what it carries when it has none.
+    static func spokenText(_ message: OpenClawChatMessage) -> String {
+        let text = ChatQueuedBubble.text(message)
+        return text.isEmpty ? ChatQueuedBubble.attachmentSummary(message) : text
     }
 
     static func caption(count: Int) -> String {

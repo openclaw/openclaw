@@ -1022,7 +1022,8 @@ extension OpenClawChatViewModel {
         if context == nil || (command.status == .queued && context?.waitsForReply == false) {
             self.outboxSendContextByMessageID[messageID] = (
                 command.queueMode,
-                self.sendWaitsForReply(runID: command.id, queueMode: command.queueMode))
+                command.status == .queued && !self.healthOK
+                    || self.sendWaitsForReply(runID: command.id, queueMode: command.queueMode))
         }
         if command.status == .failed {
             let version = OpenClawChatOutboxRetryExpectation(
