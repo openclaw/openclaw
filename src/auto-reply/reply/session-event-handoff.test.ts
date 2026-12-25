@@ -986,7 +986,7 @@ describe("session event target custody", () => {
   );
 
   it("asks for another try when a reset arrives while the result is being claimed", async ({
-    state: { env },
+    receiptState: { env },
   }) => {
     const target = await captureTarget("main", sessionKey, { env });
     dispatch.mockImplementationOnce(async ({ replyOptions }) => {
