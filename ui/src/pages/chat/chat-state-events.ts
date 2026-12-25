@@ -1,6 +1,7 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatMessageGetResult } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { readAssistantSpokenResponse } from "../../../../src/shared/assistant-display-content.ts";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
@@ -323,7 +324,7 @@ function handleSessionMessageEvent(
   return matchesChat;
 }
 
-async function refreshChangedMessage(
+async function refreshSpokenResponse(
   state: ChatPageHost,
   messageId: string,
   presented: boolean,
@@ -341,6 +342,8 @@ async function refreshChangedMessage(
         agentId,
         sessionId,
         messageId,
+        // Only metadata is needed. Reserve the full written answer for Review.
+        maxChars: 1,
       })
       .catch(() => undefined);
     // Let an older history snapshot publish its messages and cursor before patching the reply.
@@ -355,8 +358,18 @@ async function refreshChangedMessage(
       return;
     }
     const index = state.chatMessages.findIndex(matches);
-    if (index >= 0 && result?.ok && matches(result.message)) {
-      publishChatSessionProjectionMessages(state, state.chatMessages.with(index, result.message));
+    const current = asNullableRecord(state.chatMessages[index]);
+    const spokenResponse =
+      result?.ok && matches(result.message)
+        ? readAssistantSpokenResponse(result.message)
+        : undefined;
+    if (current?.role === "assistant" && spokenResponse) {
+      // Keep the current history preview and its display-cap marker together.
+      const updated = {
+        ...current,
+        __openclaw: { ...asNullableRecord(current["__openclaw"]), spokenResponse },
+      };
+      publishChatSessionProjectionMessages(state, state.chatMessages.with(index, updated));
       commitCurrentChatHistorySnapshot(state);
       return;
     }
@@ -452,7 +465,7 @@ function handleSessionsChangedEvent(
   ) {
     invalidateChatBranches(state);
     if (source.reason === "message.refresh" && typeof source.messageId === "string") {
-      void refreshChangedMessage(state, source.messageId, presented);
+      void refreshSpokenResponse(state, source.messageId, presented);
       return true;
     }
     refreshChatEventHistory(state, presented, true);
