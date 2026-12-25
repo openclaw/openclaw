@@ -110,10 +110,12 @@ export async function acquireMemoryIndexReadGeneration(
 
 export async function withMemoryIndexGeneration<T>(
   databasePath: string,
-  kind: "mutation" | "write",
+  access: "mutation" | "write" | { kind: "write"; signal?: AbortSignal },
   run: () => Promise<T>,
 ): Promise<T> {
-  const release = await acquire(databasePath, kind === "write" ? "write" : "read");
+  const { kind, signal } =
+    typeof access === "string" ? { kind: access, signal: undefined } : access;
+  const release = await acquire(databasePath, kind === "write" ? "write" : "read", signal);
   try {
     return await run();
   } finally {

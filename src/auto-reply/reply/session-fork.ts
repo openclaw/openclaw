@@ -11,6 +11,7 @@ import {
   prepareSessionForkTranscript,
 } from "../../config/sessions/session-accessor.sqlite-parent-session.js";
 import type { SessionEntryWithForkRequesterInput } from "../../config/sessions/session-entry-lineage.js";
+import { decideParentForkFromTail } from "../../config/sessions/session-parent-fork.js";
 import type { ParentForkEntryPatch } from "../../config/sessions/session-parent-fork.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -62,11 +63,12 @@ export async function resolveParentForkDecision(
   params: ParentForkDecisionParams,
 ): Promise<SessionParentForkDecision> {
   assertModelSelectionUnlocked(params.parentEntry, MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
-  return await resolveSessionParentForkDecision({
+  const planned = structuredClone({
     parentEntry: params.parentEntry,
     parentSessionKey: params.parentSessionKey,
     storePath: resolveParentForkStorePath(params),
   });
+  return (await decideParentForkFromTail(planned)) ?? resolveSessionParentForkDecision(planned);
 }
 
 function resolveParentForkParams(params: ForkSessionFromParentParams) {
@@ -96,10 +98,20 @@ export type SessionForkAdmission =
   | { enforceTokenLimit: true; maxTokens?: number };
 
 export async function prepareSessionForkFromParent(
-  params: ForkSessionFromParentParams & SessionForkAdmission,
+  params: ForkSessionFromParentParams & SessionForkAdmission & { contextOnly?: boolean },
 ) {
+  const { commitGuard, ...source } = resolveParentForkParams(params);
+  const decision = params.enforceTokenLimit
+    ? await decideParentForkFromTail({ ...source, maxTokens: params.maxTokens })
+    : undefined;
+  commitGuard?.();
+  if (decision?.status === "skip") {
+    return { status: "too-large" as const, decision };
+  }
   return await prepareSessionForkTranscript({
-    ...resolveParentForkParams(params),
+    ...source,
+    commitGuard,
+    contextOnly: params.contextOnly,
     enforceTokenLimit: params.enforceTokenLimit,
     ...(params.enforceTokenLimit ? { maxTokens: params.maxTokens } : {}),
   });

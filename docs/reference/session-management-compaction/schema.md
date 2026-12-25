@@ -26,15 +26,18 @@ Each `sessionKey` points at a current `sessionId`, which identifies the transcri
 | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `/new`, `/reset`                                            | Keeps the id and records a reset boundary. A session that does not exist yet gets a new id.                             |
 | No automatic reset (default)                                | Keeps the id.                                                                                                           |
-| Daily reset (`session.reset.mode: "daily"`)                 | New id on the first message after `session.reset.atHour` (local hour, default `4`).                                     |
-| Idle reset (`session.reset.mode: "idle"` and `idleMinutes`) | New id on the first message after the idle window. With both limits set, the first to expire wins.                      |
+| Daily reset (`session.reset.mode: "daily"`)                 | Keeps the id. The first message after `session.reset.atHour` (local hour, default `4`) records a reset boundary.        |
+| Idle reset (`session.reset.mode: "idle"` and `idleMinutes`) | Keeps the id. The first message after the idle window records a reset boundary. With both set, the first wins.          |
 | Heartbeats, cron wakeups, exec notifications                | Keep the id and do not count as activity. A visible automation result delivered to the conversation counts as activity. |
+
+ACP sessions are an exception: when a chat message triggers a daily or idle reset, the session gets a new id.
 
 ### Forks
 
 - **Automatic forks** for threads and subagents copy the active branch. If that branch is over 100K tokens, the child starts with isolated context instead. This limit is not configurable.
 - **Operator forks**: `sessions.create { parentSessionKey, fork: true }` branches from the parent's current state.
   - It is refused while the parent has an active run. Add `forkFrom: "last-completed"` to copy only through the last completed assistant message.
+  - Add `surface: "side-chat"` to copy only the current model context: the latest compaction summary or reset, any messages it kept, and everything after it. The whole branch is copied when it cannot be shortened safely, for example if it has no compaction or reset, if the session is incognito, or if imported messages are stored out of order.
   - It is rejected when the history is too large for the child's model.
   - The child inherits the parent's model unless you pass one. The response sets `forkedFromParent`, and token counters start fresh.
 - **Message forks**: `sessions.fork { sessionKey, entryId }` creates a child from the history before the selected user message and returns that message for editing. The parent is unchanged. A fork of an incognito session is also incognito, and a Gateway restart removes both. See [Rewind and fork](/web/control-ui/chat#rewind-fork-and-versions).
@@ -46,7 +49,7 @@ Session rows are `SessionEntry` values in the agent's SQLite database. Key field
 | Field                                                                            | Meaning                                                                                                                                                        |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `sessionId`                                                                      | Current transcript id.                                                                                                                                         |
-| `sessionStartedAt`                                                               | When the current `sessionId` started. Used for daily reset.                                                                                                    |
+| `sessionStartedAt`                                                               | When the session started or was last reset. Used for daily reset.                                                                                              |
 | `lastInteractionAt`                                                              | Last user or channel interaction, or visible automation result. Used for idle reset.                                                                           |
 | `lastActivityAt`                                                                 | Last completed run that counts as unread activity (user, channel, and cron runs).                                                                              |
 | `updatedAt`                                                                      | Last change to the row. Used for listing and pruning, not for reset or activity.                                                                               |

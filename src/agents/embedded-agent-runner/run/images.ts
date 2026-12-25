@@ -35,6 +35,7 @@ import {
 } from "../../../media/store.image-derivatives.js";
 import { getMediaDir } from "../../../media/store.js";
 import { loadWebMediaRaw, type WebMediaResult } from "../../../media/web-media.js";
+import { findExternalContentFrames } from "../../../security/external-content.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { resolveUserPath } from "../../../utils.js";
 import {
@@ -110,7 +111,11 @@ function managedInboundMediaId(source: string): string | undefined {
 export function detectImageReferences(prompt: string): MediaFileRef[] {
   const refs: MediaFileRef[] = [];
   const seen = new Set<string>();
-  const pathPrompt = prompt.replace(LEGACY_ATTACHMENT_MARKER_PATTERN, (marker) =>
+  let ownText = prompt;
+  for (const { start, end } of findExternalContentFrames(prompt)) {
+    ownText = ownText.slice(0, start) + " ".repeat(end - start) + ownText.slice(end);
+  }
+  const pathPrompt = ownText.replace(LEGACY_ATTACHMENT_MARKER_PATTERN, (marker) =>
     " ".repeat(marker.length),
   );
 
@@ -653,6 +658,32 @@ async function materializeAudioFact(
   }
   budget.remaining -= loaded.buffer.length;
   return { type: "audio", data: loaded.buffer.toString("base64"), mimeType };
+}
+
+export async function materializeCurrentInputAudio(
+  media: readonly MediaFact[],
+  options: Omit<PromptMediaOptions, "model" | "provider" | "supportsNativeAudio">,
+) {
+  const budget = { remaining: MAX_AUDIO_BYTES };
+  const clips: { mimeType: string; data: string }[] = [];
+  for (const fact of media) {
+    if (!fact.nativeAudio) {
+      continue;
+    }
+    const block = await materializeAudioFact(
+      fact,
+      { ...options, model: {}, supportsNativeAudio: true },
+      budget,
+      true,
+    );
+    if (block.type === "audio") {
+      clips.push({ mimeType: block.mimeType, data: block.data });
+    }
+  }
+  if (!clips.length) {
+    throw new Error("Unable to load the recording. Attach the original audio again.");
+  }
+  return clips;
 }
 
 async function materializeVideoFact(

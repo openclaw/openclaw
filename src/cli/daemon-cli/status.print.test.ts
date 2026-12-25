@@ -328,6 +328,27 @@ describe("printDaemonStatus", () => {
     },
   ];
 
+  it.each([
+    { platform: "linux", args: ["node", "Build Box", ""], expected: "node 'Build Box' ''" },
+    {
+      platform: "win32",
+      args: ["C:\\tools\\node.exe", "gateway"],
+      expected: "C:\\tools\\node.exe gateway",
+    },
+    ...[
+      ["C:\\Program Files\\node.exe", "O'Brien"],
+      ["node", "", "tail"],
+      ["node", "a,b"],
+      ["node", "a b\\"],
+      ["node", 'a"b'],
+    ].map((args) => ({ platform: "win32" as const, args, expected: JSON.stringify(args) })),
+  ] as const)("shows $args on $platform", ({ platform, args, expected }) => {
+    withMockedPlatform(platform, () =>
+      printDaemonStatus({ service: { command: { programArguments: [...args] } } }),
+    );
+    expect(output()).toContain(`Command: ${expected}`);
+  });
+
   it.each(snapshotCases)("keeps rendered bytes for $name", ({ platform, status, options }) => {
     const transcript: Array<[string, string]> = [];
     runtime.log.mockImplementation((text) => {
@@ -728,6 +749,35 @@ describe("printDaemonStatus", () => {
     expect(output(runtime.error)).not.toContain("doctor --fix");
   });
 
+  it("reports clipped config diagnostics without implying a full list", () => {
+    const issues = Array.from({ length: 6 }, (_, i) => ({ path: "field", message: `issue ${i}` }));
+    const warnings = Array.from({ length: 7 }, (_, i) => ({
+      path: "field",
+      message: `warning ${i}`,
+    }));
+    printDaemonStatus({
+      config: {
+        cli: { path: "cli.json", exists: true, valid: false, issues },
+        daemon: { path: "service.json", exists: true, valid: true, warnings },
+      },
+    });
+    const text = output(runtime.error);
+    expect(text).toContain("issue 4");
+    expect(text).not.toContain("issue 5");
+    expect(text).toContain("Showing 5 of 6 config issues");
+    expect(text).toContain("warning 4");
+    expect(text).not.toContain("warning 5");
+    expect(text).toContain("Showing 5 of 7 config warnings");
+  });
+
+  it("does not mark a complete list at the display limit as clipped", () => {
+    const warnings = Array.from({ length: 5 }, () => ({ path: "field", message: "check value" }));
+    printDaemonStatus({
+      config: { cli: { path: "cli.json", exists: true, valid: true, warnings } },
+    });
+    expect(output(runtime.error)).not.toContain("Showing 5");
+  });
+
   it("passes daemon TLS state to dashboard link rendering", () => {
     printDaemonStatus({
       service: runningService,
@@ -873,7 +923,7 @@ describe("printDaemonStatus", () => {
     expect(output()).not.toContain("expected 2026.9.4");
     expectMockLineContains(
       runtime.log,
-      `Fix: ${formatCliCommand("openclaw gateway stop")} && ${formatCliCommand("openclaw plugins update whatsapp")} && ${formatCliCommand("openclaw gateway start")}.`,
+      `Fix: Stop the Gateway, run \`${formatCliCommand("openclaw plugins update whatsapp")}\`, then start the Gateway again, even if the update fails.`,
     );
   });
 

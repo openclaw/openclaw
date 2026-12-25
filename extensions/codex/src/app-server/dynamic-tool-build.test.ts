@@ -686,17 +686,23 @@ it.each(["unreadable entry", "non-object schema"])(
 );
 
 it.each([
-  ["podman", "none", "restricted"],
-  ["Podman", "bridge", "enabled"],
-])("maps %s network %s into Codex external sandbox policy", (backendId, network, networkAccess) => {
-  expect(
-    resolveCodexExternalSandboxPolicyForOpenClawSandbox({
-      enabled: true,
-      backendId,
-      docker: { network },
-    } as never),
-  ).toEqual({ type: "externalSandbox", networkAccess });
-});
+  ["docker", "none", undefined, "restricted"],
+  ["podman", "none", undefined, "restricted"],
+  ["Podman", "bridge", undefined, "enabled"],
+  ["ssh", undefined, "remote-exec", "enabled"],
+])(
+  "preserves external enforcement for %s network %s",
+  (backendId, network, placementExecutionMode, networkAccess) => {
+    expect(
+      resolveCodexExternalSandboxPolicyForOpenClawSandbox({
+        enabled: true,
+        backendId,
+        docker: { network },
+        placementExecutionMode,
+      } as never),
+    ).toEqual({ type: "externalSandbox", networkAccess });
+  },
+);
 
 it("shares discovery across attempt catalogs but refreshes the next attempt", async () => {
   mockTools(["exec"]);

@@ -14,11 +14,8 @@ import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { ChatContextWindowControl } from "./chat-context-window-control.tsx";
 import { ChatModelCatalogState } from "./chat-model-catalog-state.tsx";
 import {
-  FAVORITES_GROUP,
   hasModelPickerOptions,
   isModelPickerOptionSelected,
-  modelPickerOptionKey,
-  modelRowKey,
   type ChatModelPickerOption as ModelPickerOption,
   type ChatModelPickerOptionProps,
   type ChatModelPickerTargetOptionProps,
@@ -28,6 +25,15 @@ import {
 import { ChatModelSearchContext, type ChatModelSearchRow } from "./chat-model-picker-search.ts";
 import type { createModelPickerWindow } from "./chat-model-picker-window.tsx";
 import type { ChatModelPickerParams } from "./chat-model-picker.tsx";
+
+export const FAVORITES_GROUP = "$favorites";
+
+export function modelPickerOptionKey(option: ModelPickerOption): string {
+  return JSON.stringify([option.value, option.agentRuntime ?? null]);
+}
+
+export const modelRowKey = (option: ModelPickerOption, provider: string) =>
+  `${provider === FAVORITES_GROUP ? "favorite:" : ""}${modelPickerOptionKey(option)}`;
 
 function formatModelContextMeta(option: ModelPickerOption): string {
   const active = option.contextTokens;

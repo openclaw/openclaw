@@ -52,7 +52,9 @@ chosen agent and model: native search, a managed provider, disabled, or unavaila
 - **Test search** runs a query through the managed provider (normal billing). **Test in chat** opens an unsent chat to check native search.
 
 When no managed provider is configured, `web_search` is left out of the agent's tools, and turns
-without native search get a short setup hint instead.
+without native search direct you to **Plugins** in the Control UI to choose a web search plugin.
+When a public HTTPS link is available, the hint opens the Web category with the web-search filter. Otherwise, it names the Plugins page without a link. A Control UI without capability filters shows the full Web category.
+In a terminal, run `openclaw configure --section web`. If the Control UI is disabled, the hint gives only this command.
 
 ## Choosing a provider
 
@@ -208,6 +210,22 @@ auto-detection; select them with `tools.web.search.provider` or `openclaw config
   Provider key fields support SecretRef objects. In auto-detect mode, only the selected provider's
   SecretRef is resolved.
 </Note>
+
+## Native Anthropic web search
+
+Claude models using the direct Anthropic Messages API (provider `anthropic`, API `anthropic-messages`)
+use Anthropic's hosted `web_search` automatically. No separate search-provider key is needed;
+Anthropic charges per search on its API. If a search fee is not included in the reported cost,
+OpenClaw marks the token-cost estimate as partial. If your organization disables web search in
+Claude Console, ordinary chat can still answer without hosted search.
+This applies to Anthropic's official API endpoint, not compatible proxies, Bedrock, or Vertex.
+[ClawRouter Claude routes](/providers/clawrouter#hosted-web-search) use hosted search only when the
+catalog for your key includes it on the selected Messages route.
+
+Set `tools.web.search.provider` to a managed provider such as `brave` to use it instead.
+Set `tools.web.search.enabled: false` or deny `web_search` in
+[tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated) to remove both options. Sandbox network
+settings do not disable hosted search: Anthropic runs the search on its servers.
 
 ## Native OpenAI web search
 
