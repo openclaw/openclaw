@@ -3,12 +3,8 @@ type PinnedIndex = { binding: string; asOf: number; text?: string };
 export const pinnedIndexes = new Map<string, PinnedIndex>();
 const withdrawals = new Map<string, number>();
 
-export function indexWithdrawalCount(binding: string): number {
-  return withdrawals.get(binding) ?? 0;
-}
-
 export function observeIndexWithdrawals(binding: string, count: number): void {
-  if (count <= indexWithdrawalCount(binding)) {
+  if (count <= (withdrawals.get(binding) ?? 0)) {
     return;
   }
   withdrawals.set(binding, count);

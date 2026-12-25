@@ -4,7 +4,7 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { memoryPrincipal } from "./access.js";
 import { parseKeywordQuery } from "./keyword-query.js";
-import { indexWithdrawalCount, pinIndex, pinnedIndexes } from "./memory-index-pins.js";
+import { pinIndex, pinnedIndexes } from "./memory-index-pins.js";
 import type { MemoryCallerContext } from "./memory-provider-types.js";
 import { SearchInput } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
@@ -111,34 +111,25 @@ export async function readMemoryIndex(
     epoch || asOf,
   ]);
   const cacheOnly = ctx.hookInvocation?.cacheOnly;
-  for (;;) {
-    const pinned = pinnedIndexes.get(key);
-    if (pinned?.text !== undefined) {
-      access.assertCurrent();
-      if (epoch) {
-        pinnedIndexes.delete(key);
-        pinIndex(key, pinned);
-      }
-      return pinned.text;
-    }
-    if (cacheOnly) {
-      throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
-    }
-    const withdrawalCount = indexWithdrawalCount(partition);
-    const cutoff = pinned?.asOf ?? asOf;
-    const { text, withdrawalCount: rendered } = await stores.recallRead(
-      runtime.vaultId,
-      "memoryIndex",
-      access,
-      { asOf: cutoff },
-    );
+  const pinned = pinnedIndexes.get(key);
+  if (pinned?.text !== undefined) {
     access.assertCurrent();
-    const current = indexWithdrawalCount(partition);
-    if (current === withdrawalCount || current === rendered) {
-      pinIndex(key, { binding: partition, asOf: cutoff, text });
-      return text;
+    if (epoch) {
+      pinnedIndexes.delete(key);
+      pinIndex(key, pinned);
     }
+    return pinned.text;
   }
+  if (cacheOnly) {
+    throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
+  }
+  const cutoff = pinned?.asOf ?? asOf;
+  const { text } = await stores.recallRead(runtime.vaultId, "memoryIndex", access, {
+    asOf: cutoff,
+  });
+  access.assertCurrent();
+  pinIndex(key, { binding: partition, asOf: cutoff, text });
+  return text;
 }
 
 export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores): void {

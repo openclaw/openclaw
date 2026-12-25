@@ -281,7 +281,6 @@ it("keeps a dispatched standing index read available to current callers after ti
   await expect(denied).rejects.toThrow("access revoked");
   await expect(current).resolves.toEqual({
     text: expect.stringContaining("Synthetic index entry"),
-    withdrawalCount: 0,
   });
   expect(sent).toHaveBeenCalledOnce();
 });

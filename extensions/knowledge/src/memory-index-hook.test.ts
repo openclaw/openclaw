@@ -3,7 +3,7 @@ import { readFile, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
-import { memoryIndexCutoff, openPrivatePartition, readMemoryIndex } from "./memory-index-hook.js";
+import { memoryIndexCutoff, readMemoryIndex } from "./memory-index-hook.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { parsePolicy } from "./stores-config.js";
 import { Stores } from "./stores.js";
@@ -208,7 +208,7 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
   const stub = {
     hasCurrentRegistry: () => true,
     grantFor: () => undefined,
-    recallRead: async () => ({ text: `index of ${vaultId}`, withdrawalCount: 0 }),
+    recallRead: async () => ({ text: `index of ${vaultId}` }),
     async open(_principal: unknown, _options: { provision: boolean }): Promise<unknown> {
       return {
         kind: "ready",
@@ -231,51 +231,6 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
   expect(await readMemoryIndex(stores, ctx, 1)).toBe("index of vault-shared");
   vaultId = "vault-own";
   expect(await readMemoryIndex(stores, ctx, 1)).toBe("index of vault-own");
-});
-
-it("does not pin an index if a withdrawal commits while its read is in flight", async () => {
-  const f = await memoryFixture(tempDirs);
-  const title = "Private release procedure";
-  const saved = await f.save(title);
-  const target = f.fence(await f.current(saved.id));
-  const stores = new Stores(f.api, parsePolicy(f.api.pluginConfig), () => {});
-  afterTest(() => stores.stop());
-  const ctx = hookContext(f, { promptCacheEpoch: "racing-turn" });
-  const opened = await openPrivatePartition(stores, ctx);
-  if (!opened) {
-    throw new Error("Missing private store");
-  }
-  const { client } = opened.runtime;
-  const call = client.call.bind(client);
-  const rendered = Promise.withResolvers<void>();
-  const resume = Promise.withResolvers<void>();
-  let builds = 0;
-  const rpc = vi.spyOn(client, "call").mockImplementation(async (...args) => {
-    const result = await call(...args);
-    if (args[0] === "memoryIndex" && ++builds === 1) {
-      rendered.resolve();
-      await resume.promise;
-    }
-    return result;
-  });
-  afterTest(() => rpc.mockRestore());
-  const asOf = Date.now();
-  const inFlight = readMemoryIndex(stores, ctx, asOf);
-  try {
-    await Promise.race([rendered.promise, inFlight]);
-    expect((await f.service.withdraw({ ...target, reason: "No longer valid" }, f.tool)).state).toBe(
-      "published",
-    );
-    const laterTurn = readMemoryIndex(stores, { ...ctx, sessionId: randomUUID() }, asOf);
-    await setImmediate();
-    resume.resolve();
-    expect(await laterTurn).not.toContain(title);
-  } finally {
-    resume.resolve();
-  }
-  expect(await inFlight).not.toContain(title);
-  expect(await readMemoryIndex(stores, ctx, asOf + 1)).not.toContain(title);
-  expect(builds).toBe(2);
 });
 
 it("shares a cold registry load without keeping expired prompts or sharing private context", async () => {
