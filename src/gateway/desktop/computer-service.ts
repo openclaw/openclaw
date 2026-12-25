@@ -460,9 +460,6 @@ export function createGatewayComputerService(options: {
         }
         throw new Error("COMPUTER_STALE_OBSERVATION: Gateway computer generation changed");
       }
-      if (input.operation !== "close" && runtime.consentCurrent) {
-        await checkRuntimeConsent(runtime);
-      }
       const logicalId = input.operation === "close" ? input.executionId : input.params.executionId;
       const existing = runtime.execution;
       if (existing && (existing.owner !== request.owner || existing.logicalId !== logicalId)) {
@@ -483,29 +480,22 @@ export function createGatewayComputerService(options: {
       ) {
         throw new Error("COMPUTER_STALE_OBSERVATION: refresh the Gateway computer before acting");
       }
-      assertRuntime(runtime);
-      request.assertCurrent();
-      request.signal?.throwIfAborted();
-      request.ownerSignal?.throwIfAborted();
-      if (isTakeControl) {
-        if (!options.hostDesktopService) {
-          throw new Error("Gateway host desktop takeover is unavailable");
-        }
-        options.hostDesktopService.assertAvailable();
-        options.hostDesktopService.takeControl(
-          JSON.stringify([request.owner, logicalId, request.idempotencyKey]),
-        );
-        return { ok: true };
-      }
       const isInput =
         input.operation === "act" &&
         !isComputerObservationAction(
           input.params.action,
           input.params.action === "browser_dialog" ? input.params.dialogAction : undefined,
         );
-      if (isInput) {
-        options.hostDesktopService?.assertComputerInputAllowed();
-      }
+      const assertCurrent = () => {
+        assertRuntime(runtime);
+        request.assertCurrent();
+        request.signal?.throwIfAborted();
+        request.ownerSignal?.throwIfAborted();
+        if (isInput) {
+          options.hostDesktopService?.assertComputerInputAllowed();
+        }
+      };
+      assertCurrent();
       const onOwnerClosed = () => retireInBackground(runtime);
       const execution = (runtime.execution ??= {
         owner: request.owner,
@@ -530,25 +520,42 @@ export function createGatewayComputerService(options: {
         throw new Error("Computer request already settled; observe before issuing a new action");
       }
       clearTimeout(runtime.idleTimer);
-      const result = child.invoke({
-        command: request.command,
-        params: { ...input.params, executionId: execution.physicalId },
-        signal: request.signal,
-        timeoutMs: request.timeoutMs,
-        assertCurrent: () => {
-          assertRuntime(runtime);
-          request.assertCurrent();
-          if (isInput) {
-            options.hostDesktopService?.assertComputerInputAllowed();
+      let dispatched = false;
+      const result = (async () => {
+        if (runtime.consentCurrent) {
+          await checkRuntimeConsent(runtime);
+          assertCurrent();
+        }
+        if (isTakeControl) {
+          if (!options.hostDesktopService) {
+            throw new Error("Gateway host desktop takeover is unavailable");
           }
-        },
-      });
+          options.hostDesktopService.assertAvailable();
+          options.hostDesktopService.takeControl(
+            JSON.stringify([request.owner, logicalId, request.idempotencyKey]),
+          );
+          return { ok: true };
+        }
+        dispatched = true;
+        return child.invoke({
+          command: request.command,
+          params: { ...input.params, executionId: execution.physicalId },
+          signal: request.signal,
+          timeoutMs: request.timeoutMs,
+          assertCurrent,
+        });
+      })();
       execution.requests.set(request.idempotencyKey, { input: signature, result });
       try {
         return await result;
       } finally {
         execution.requests.delete(request.idempotencyKey);
-        execution.settled.add(request.idempotencyKey);
+        if (dispatched) {
+          execution.settled.add(request.idempotencyKey);
+        } else if (!runtime.closed && !execution.requests.size && !execution.settled.size) {
+          execution.releaseOwner();
+          runtime.execution = undefined;
+        }
         scheduleIdle(runtime);
       }
     },

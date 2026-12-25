@@ -372,16 +372,100 @@ describe("Gateway computer service", () => {
     },
   );
 
+  function selectInteractive() {
+    const plugin = f.registry.plugins[0]!;
+    plugin.id = "cua-computer";
+    for (const entry of f.registry.nodeHostCommands) {
+      entry.pluginId = plugin.id;
+    }
+    f.config.plugins = { entries: { [plugin.id]: { enabled: true } } };
+    f.config.desktop = { computer: logicalId };
+  }
+
+  it.each([
+    "close",
+    "abort",
+    "authority",
+    "foreign close",
+    "duplicate",
+    "takeover",
+    "failed close",
+  ])("orders the first interactive request with %s during consent", async (mode) => {
+    selectInteractive();
+    const entered = createDeferredCore();
+    const gate = createDeferredCore();
+    const read = vi.fn(async () => true);
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+    await f.service.status();
+    expect(capture).toHaveBeenCalledOnce();
+    read.mockImplementationOnce(async () => {
+      entered.resolve();
+      await gate.promise;
+      return true;
+    });
+    const controller = new AbortController();
+    const assertCurrent = vi.fn(() => {});
+    const first = f.invoke({
+      signal: controller.signal,
+      assertCurrent,
+      ...(mode === "takeover"
+        ? {
+            command: "computer.act" as const,
+            params: { action: "__take_control", executionId: logicalId },
+          }
+        : {}),
+    });
+    const settled = Promise.allSettled([first]);
+    let duplicate: Promise<unknown> | undefined;
+    await whileHeld(gate, async () => {
+      await entered.promise;
+      expect((await f.service.status()).available).toBe(true);
+      if (mode === "close" || mode === "takeover") {
+        await expect(f.service.invoke(f.closeRequest())).resolves.toEqual({ ok: true });
+      } else if (mode === "failed close") {
+        vi.mocked(f.children[0]!.close).mockRejectedValueOnce(new Error("cleanup failed"));
+        await expect(f.service.invoke(f.closeRequest())).rejects.toThrow("cleanup failed");
+      } else if (mode === "abort") {
+        controller.abort(new Error("admission cancelled"));
+      } else if (mode === "authority") {
+        assertCurrent.mockImplementation(() => {
+          throw new Error("authority lost");
+        });
+      } else if (mode === "foreign close") {
+        await expect(f.invoke({ ...f.closeRequest(), owner: "session-b" })).rejects.toThrow(
+          "COMPUTER_HOST_BUSY",
+        );
+      } else {
+        duplicate = f.invoke();
+        await expect(f.invoke({ owner: "session-b" })).rejects.toThrow("COMPUTER_HOST_BUSY");
+      }
+      f.calls({ snapshot: 0 });
+    });
+    if (mode !== "foreign close" && mode !== "duplicate") {
+      expect((await settled)[0]?.status).toBe("rejected");
+      f.calls({ snapshot: 0, open: 0 });
+      expect(f.desktop.takeControl).not.toHaveBeenCalled();
+      if (mode === "failed close") {
+        await expect(f.service.invoke(f.closeRequest())).resolves.toEqual({ ok: true });
+        expect(f.children[0]?.close).toHaveBeenCalledTimes(2);
+      } else if (mode === "close" || mode === "takeover") {
+        expect(f.children[0]?.close).toHaveBeenCalledOnce();
+      } else {
+        await expect(f.invoke({ owner: "session-b" })).resolves.toEqual(screenshot);
+      }
+    } else {
+      await expect(first).resolves.toEqual(screenshot);
+      if (duplicate) {
+        await expect(duplicate).resolves.toEqual(screenshot);
+      }
+      f.calls({ snapshot: 1 });
+    }
+  });
+
   it.each(["prepare", "status", "declared", "snapshot", "input", "replace", "close", "unreadable"])(
     "retires a revoked interactive worker without a config reload: %s",
     async (operation) => {
-      const plugin = f.registry.plugins[0]!;
-      plugin.id = "cua-computer";
-      for (const entry of f.registry.nodeHostCommands) {
-        entry.pluginId = plugin.id;
-      }
-      f.config.plugins = { entries: { [plugin.id]: { enabled: true } } };
-      f.config.desktop = { computer: logicalId };
+      selectInteractive();
       let approved: string | undefined = logicalId;
       const read = vi.fn(async (selection: string) => selection === approved);
       using check = vi
@@ -420,7 +504,7 @@ describe("Gateway computer service", () => {
         }
         f.calls({ snapshot: 1, act: 0, start: 1 });
         if (approved) {
-          f.config.desktop.computer = approved;
+          f.config.desktop = { computer: approved };
           expect((await f.service.status()).available).toBe(true);
         }
       }

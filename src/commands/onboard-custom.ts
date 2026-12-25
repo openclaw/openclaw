@@ -366,6 +366,7 @@ export async function promptCustomApiConfig(params: {
     let compatKeyInput: SecretInput | undefined;
     resolvedApiKey = await ensureApiKeyFromEnvOrPrompt({
       config,
+      workspaceDir: params.target?.workspaceDir,
       provider: buildEndpointIdFromUrl(baseUrl) || "custom",
       envLabel: "CUSTOM_API_KEY",
       promptMessage: t("wizard.customProvider.apiKeyPrompt"),
