@@ -89,4 +89,5 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     "2026.12",
     SIDECAR_CONTROL_PLANE_WRITE,
   ],
+  ["sandbox.recreate", "sandbox", "operator.admin", "2026.12", CONTROL_PLANE_WRITE],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

@@ -349,7 +349,8 @@ export async function settleSandboxRegistryWrite(
       (scope) => scope.execute(command),
       cleanupContext,
       assertOwned,
-      command.type === "sandboxRegistry.finishRemoval"
+      command.type === "sandboxRegistry.finishRemoval" ||
+        command.type === "sandboxRegistry.cancelRemoval"
         ? withSandboxRegistryPublication(admission, () => identity.key, assertOwned)
         : admission,
     );

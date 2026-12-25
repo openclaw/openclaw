@@ -10,6 +10,7 @@ import {
 import { withSandboxRegistryWorkerReceipt } from "./registry-publication.js";
 import {
   beginSandboxRegistryRemovalInDatabase,
+  cancelSandboxRegistryRemovalInDatabase,
   reserveSandboxRegistryInDatabase,
   writeSandboxRegistryInDatabase,
   type SandboxRegistryCleanupOperations,
@@ -113,6 +114,13 @@ export const sandboxRegistryOperations = {
         kind: "container",
         entry: input,
       }),
+    ),
+  "sandboxRegistry.cancelRemoval": (
+    input: SandboxRegistryCleanupOperations["sandboxRegistry.cancelRemoval"]["input"],
+    context: WorkerWriteOperationContext,
+  ) =>
+    writeRegistry(context, "sandboxRegistry.cancelRemoval", (db) =>
+      cancelSandboxRegistryRemovalInDatabase(db, input),
     ),
   "sandboxRegistry.insertIfMissing": (
     input: SandboxRegistryInsert,

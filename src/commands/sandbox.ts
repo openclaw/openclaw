@@ -2,13 +2,15 @@ import { confirm as clackConfirm } from "@clack/prompts";
 import {
   listSandboxBrowsers,
   listSandboxContainers,
-  removeSandboxBrowserContainer,
-  removeSandboxContainer,
   type SandboxContainerInfo,
 } from "../agents/sandbox/manage.js";
+import {
+  createSandboxRecreateMatcher,
+  removeSandboxRuntimes,
+  type SandboxRecreateScope,
+} from "../agents/sandbox/recreate.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 
@@ -128,13 +130,12 @@ export async function sandboxRecreateCommand(
     target: selected.session ?? selected.agent ?? "all sandbox runtimes",
     onForeignOwner: "refuse",
     runLocal: async ({ assertCurrent }) => {
-      const agentPrefix = `agent:${selected.agent}`;
-      const matches = selected.session
-        ? (item: Pick<SandboxContainerInfo, "sessionKey">) => item.sessionKey === selected.session
+      const scope: SandboxRecreateScope = selected.session
+        ? { sessionKey: selected.session }
         : selected.agent
-          ? (item: Pick<SandboxContainerInfo, "sessionKey">) =>
-              item.sessionKey === agentPrefix || item.sessionKey.startsWith(`${agentPrefix}:`)
-          : undefined;
+          ? { agent: selected.agent }
+          : { all: true };
+      const matches = createSandboxRecreateMatcher(scope);
       const selection = { matches, requireLiveStatus: true };
       const containers = selected.browser
         ? await listSandboxBrowsers(selection)
@@ -172,20 +173,20 @@ export async function sandboxRecreateCommand(
       assertCurrent();
       runtime.log("\nRemoving sandbox runtimes...\n");
 
-      let successCount = 0;
-      const remove = selected.browser ? removeSandboxBrowserContainer : removeSandboxContainer;
-      for (const { containerName } of containers) {
-        try {
-          assertCurrent();
-          await remove(containerName);
+      const result = await removeSandboxRuntimes({
+        containerNames: containers.map(({ containerName }) => containerName),
+        browser: selected.browser,
+        beforeEach: assertCurrent,
+        onRemoved: (containerName) => {
           runtime.log(`✓ Removed ${containerName}`);
-          successCount++;
-        } catch (err) {
-          runtime.error(`Failed to remove ${containerName}: ${formatErrorMessage(err)}.`);
-        }
-      }
+        },
+        onError: (containerName, message) => {
+          runtime.error(`Failed to remove ${containerName}: ${message}.`);
+        },
+      });
 
-      const failCount = containers.length - successCount;
+      const successCount = result.removed.length;
+      const failCount = result.errors.length;
       runtime.log(`\nDone: ${successCount} removed, ${failCount} failed`);
       if (successCount > 0) {
         runtime.log("\nRuntimes will be automatically recreated when the agent is next used.");

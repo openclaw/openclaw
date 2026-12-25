@@ -13,6 +13,7 @@ export type SandboxRegistryEntry = {
   configHash?: string;
   workspaceDir?: string;
   workspaceSource?: "managed-worktree";
+  remoteRuntimeRootDir?: string;
   idleStoppedAtLastUsedMs?: number;
   runtimeState?: "pending" | "ready" | "removing" | "removing-pending";
 };

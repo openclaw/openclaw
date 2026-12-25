@@ -209,6 +209,38 @@ describe("sandbox backend registry", () => {
     },
   );
 
+  it("keeps SSH registry binding unbound on initial registration until SSH verification runs", async () => {
+    const updateSpy = vi.spyOn(registry, "updateRegistry").mockResolvedValue(undefined);
+    vi.spyOn(registry, "readRegisteredSandboxRuntimeIds").mockResolvedValue([]);
+    const cfg = resolveTestSandboxConfig({
+      agents: {
+        defaults: {
+          sandbox: {
+            mode: "all",
+            backend: "ssh",
+            ssh: {
+              target: "worker@example.com:2222",
+              workspaceRoot: "/srv/sandboxes",
+            },
+          },
+        },
+      },
+    });
+    const scopeKey = "agent:worker:ssh-binding";
+
+    const handle = await backend.createSandboxBackend(paramsFor(cfg, scopeKey));
+
+    expect(handle.id).toBe("ssh");
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    const initialEntry = updateSpy.mock.calls[0]?.[0];
+    expect(initialEntry).toMatchObject({
+      backendId: "ssh",
+      containerName: handle.runtimeId,
+      image: "worker@example.com:2222",
+    });
+    expect(initialEntry?.remoteRuntimeRootDir).toBeUndefined();
+  });
+
   it("does not inherit built-in management hooks for a factory-only override", () => {
     const registration = createGenerationRegistration("docker");
     registerSandboxBackend("docker", registration.factory);

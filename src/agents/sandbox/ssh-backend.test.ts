@@ -336,6 +336,175 @@ describe("ssh sandbox backend", () => {
     expect(sshMocks.createSshSandboxSessionFromSettings).toHaveBeenCalledTimes(1);
   });
 
+  it("refuses SSH runtime removal and retains custody when the agent switched away from ssh", async () => {
+    const config = createConfig();
+    config.agents!.defaults!.sandbox!.backend = "docker";
+
+    await expect(
+      sshSandboxBackendManager.removeRuntime({
+        entry: runtimeEntry(),
+        config,
+      }),
+    ).rejects.toThrow(/sandbox backend "docker".*registry custody retained/i);
+    expect(sshMocks.createSshSandboxSessionFromSettings).not.toHaveBeenCalled();
+    expect(sshMocks.runSshSandboxCommand).not.toHaveBeenCalled();
+  });
+
+  it("refuses SSH runtime removal and retains custody when ssh.target is missing", async () => {
+    const config = createConfig();
+    config.agents!.defaults!.sandbox!.ssh!.target = undefined;
+
+    await expect(
+      sshSandboxBackendManager.removeRuntime({
+        entry: runtimeEntry(),
+        config,
+      }),
+    ).rejects.toThrow(/without a configured ssh\.target.*registry custody retained/i);
+    expect(sshMocks.createSshSandboxSessionFromSettings).not.toHaveBeenCalled();
+  });
+
+  it("refuses SSH runtime removal and retains custody when ssh.target changed", async () => {
+    const config = createConfig();
+    config.agents!.defaults!.sandbox!.ssh!.target = "other@host.example:2222";
+
+    await expect(
+      sshSandboxBackendManager.removeRuntime({
+        entry: runtimeEntry(),
+        config,
+      }),
+    ).rejects.toThrow(
+      /recorded SSH target.*does not match current target.*registry custody retained/i,
+    );
+    expect(sshMocks.createSshSandboxSessionFromSettings).not.toHaveBeenCalled();
+  });
+
+  it("checks assertCurrent before opening an SSH management removal session", async () => {
+    const assertCurrent = vi.fn(() => {
+      throw new Error("request authority revoked");
+    });
+    const entry = runtimeEntry();
+    const bound = {
+      ...entry,
+      remoteRuntimeRootDir: resolveSshRuntimePaths("/remote/openclaw", entry.sessionKey)
+        .runtimeRootDir,
+    };
+
+    await expect(
+      sshSandboxBackendManager.removeLiveRuntime({
+        entry: bound,
+        config: createConfig(),
+        assertCurrent,
+      }),
+    ).rejects.toThrow("request authority revoked");
+    expect(assertCurrent).toHaveBeenCalledOnce();
+    expect(sshMocks.createSshSandboxSessionFromSettings).not.toHaveBeenCalled();
+  });
+
+  it("refuses live SSH removal when ssh.workspaceRoot drifted on the same target", async () => {
+    const entry = runtimeEntry();
+    const originalRoot = resolveSshRuntimePaths(
+      "/remote/openclaw-original",
+      entry.sessionKey,
+    ).runtimeRootDir;
+
+    await expect(
+      sshSandboxBackendManager.removeLiveRuntime({
+        entry: { ...entry, remoteRuntimeRootDir: originalRoot },
+        config: createConfig(),
+        assertCurrent: vi.fn(),
+      }),
+    ).rejects.toThrow(
+      /recorded remote workspace.*does not match current ssh\.workspaceRoot.*registry custody retained/i,
+    );
+    expect(sshMocks.createSshSandboxSessionFromSettings).not.toHaveBeenCalled();
+    expect(sshMocks.runSshSandboxCommand).not.toHaveBeenCalled();
+  });
+
+  it("refuses live SSH removal when registry entry has no verified remote workspace binding", async () => {
+    await expect(
+      sshSandboxBackendManager.removeLiveRuntime({
+        entry: runtimeEntry(),
+        config: createConfig(),
+        assertCurrent: vi.fn(),
+      }),
+    ).rejects.toThrow(/no verified remote workspace binding.*registry custody retained/i);
+    expect(sshMocks.createSshSandboxSessionFromSettings).not.toHaveBeenCalled();
+    expect(sshMocks.runSshSandboxCommand).not.toHaveBeenCalled();
+  });
+
+  it("refuses live SSH removal when recorded remote workspace binding is malformed", async () => {
+    await expect(
+      sshSandboxBackendManager.removeLiveRuntime({
+        entry: { ...runtimeEntry(), remoteRuntimeRootDir: "/remote/openclaw/../escape" },
+        config: createConfig(),
+        assertCurrent: vi.fn(),
+      }),
+    ).rejects.toThrow(/no verified remote workspace binding.*registry custody retained/i);
+    expect(sshMocks.createSshSandboxSessionFromSettings).not.toHaveBeenCalled();
+  });
+
+  it("refuses offline SSH removal when recorded remote workspace binding is malformed while allowing legacy unbound rows", async () => {
+    await expect(
+      sshSandboxBackendManager.removeRuntime({
+        entry: { ...runtimeEntry(), remoteRuntimeRootDir: "/remote/openclaw/../escape" },
+        config: createConfig(),
+      }),
+    ).rejects.toThrow(/no verified remote workspace binding.*registry custody retained/i);
+    expect(sshMocks.createSshSandboxSessionFromSettings).not.toHaveBeenCalled();
+
+    const legacy = runtimeEntry();
+    const expectedRoot = resolveSshRuntimePaths(
+      "/remote/openclaw",
+      legacy.sessionKey,
+    ).runtimeRootDir;
+    await sshSandboxBackendManager.removeRuntime({
+      entry: legacy,
+      config: createConfig(),
+    });
+    expect(sshMocks.createSshSandboxSessionFromSettings).toHaveBeenCalledOnce();
+    expect(commandAt().remoteCommand).toContain(expectedRoot);
+  });
+
+  it("removes SSH runtime via removeLiveRuntime when target and remote workspace binding match", async () => {
+    const entry = runtimeEntry();
+    const expectedRoot = resolveSshRuntimePaths(
+      "/remote/openclaw",
+      entry.sessionKey,
+    ).runtimeRootDir;
+    const assertCurrent = vi.fn();
+
+    await sshSandboxBackendManager.removeLiveRuntime({
+      entry: { ...entry, remoteRuntimeRootDir: expectedRoot },
+      config: createConfig(),
+      assertCurrent,
+    });
+
+    expect(assertCurrent).toHaveBeenCalled();
+    expect(sshMocks.createSshSandboxSessionFromSettings).toHaveBeenCalledOnce();
+    expect(commandAt().remoteCommand).toContain(expectedRoot);
+    expect(sshMocks.disposeSshSandboxSession).toHaveBeenCalledOnce();
+  });
+
+  it("marks configLabelMatch false when describing an SSH runtime whose workspaceRoot drifted", async () => {
+    const entry = runtimeEntry();
+    const originalRoot = resolveSshRuntimePaths(
+      "/remote/openclaw-original",
+      entry.sessionKey,
+    ).runtimeRootDir;
+
+    const info = await sshSandboxBackendManager.describeRuntime({
+      entry: { ...entry, remoteRuntimeRootDir: originalRoot },
+      config: createConfig(),
+    });
+
+    expect(info).toEqual({
+      running: true,
+      actualConfigLabel: "peter@example.com:2222",
+      configLabelMatch: false,
+    });
+    expect(commandAt().remoteCommand).toContain(originalRoot);
+  });
+
   it.each([
     ["permission denied", "permission denied"],
     ["", "exit 1"],
@@ -695,5 +864,108 @@ describe("ssh sandbox backend", () => {
     await expectBackendCreationToReject({
       error: "requires agents.defaults.sandbox.ssh.target",
     });
+  });
+
+  it("updates SSH target and remoteRuntimeRootDir together only after SSH identity verification across legacy upgrade and root moves", async () => {
+    const stateDir = tempDirs.make("openclaw-ssh-verified-binding-");
+    process.env.OPENCLAW_STATE_DIR = stateDir;
+    const { createSandboxBackend } = await import("./backend.js");
+    const { readRegistryEntry, updateRegistry } = await import("./registry.js");
+    const { closeOpenClawStateDatabaseAsync, closeOpenClawStateDatabaseForTest } =
+      await import("../../state/openclaw-state-db.js");
+
+    try {
+      const scopeKey = "agent:worker";
+      const originalPaths = resolveSshRuntimePaths("/remote/openclaw", scopeKey);
+      // Seed a legacy v2026.12.18 SSH row without remoteRuntimeRootDir.
+      await updateRegistry({
+        containerName: originalPaths.runtimeId,
+        backendId: "ssh",
+        runtimeLabel: originalPaths.runtimeId,
+        sessionKey: scopeKey,
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        image: "legacy@old-host.example:2222",
+        configLabelKind: "Target",
+      });
+
+      const cfgV1 = resolveSandboxConfigForAgent(
+        {
+          agents: {
+            defaults: {
+              sandbox: {
+                mode: "all",
+                backend: "ssh",
+                scope: "session",
+                workspaceAccess: "rw",
+                ssh: { target: "peter@example.com:2222", workspaceRoot: "/remote/openclaw" },
+              },
+            },
+          },
+        },
+        "worker",
+      );
+
+      // Registering the backend BEFORE SSH verification must NOT pair old image with new root.
+      const handleV1 = await createSandboxBackend(createBackendParams(cfgV1, { scopeKey }));
+      const beforeVerify = await readRegistryEntry(originalPaths.runtimeId);
+      expect(beforeVerify?.image).toBe("legacy@old-host.example:2222");
+      expect(beforeVerify?.remoteRuntimeRootDir).toBeUndefined();
+
+      // Running an SSH command triggers ensureRuntime() verification and atomically binds both.
+      await handleV1.runShellCommand?.({ script: "true" });
+      const afterVerify = await readRegistryEntry(originalPaths.runtimeId);
+      expect(afterVerify?.image).toBe("peter@example.com:2222");
+      expect(afterVerify?.remoteRuntimeRootDir).toBe(originalPaths.runtimeRootDir);
+
+      // Now move ssh.workspaceRoot on the same scope.
+      const movedPaths = resolveSshRuntimePaths("/remote/openclaw-moved", scopeKey);
+      const movedConfig: OpenClawConfig = {
+        agents: {
+          defaults: {
+            sandbox: {
+              mode: "all",
+              backend: "ssh",
+              scope: "session",
+              workspaceAccess: "rw",
+              ssh: { target: "peter@example.com:2222", workspaceRoot: "/remote/openclaw-moved" },
+            },
+          },
+        },
+      };
+      const cfgMoved = resolveSandboxConfigForAgent(movedConfig, "worker");
+
+      // Registering handle at the moved root before SSH verification keeps the prior verified binding.
+      const handleMoved = await createSandboxBackend(createBackendParams(cfgMoved, { scopeKey }));
+      const beforeMovedVerify = await readRegistryEntry(originalPaths.runtimeId);
+      expect(beforeMovedVerify?.remoteRuntimeRootDir).toBe(originalPaths.runtimeRootDir);
+
+      // Once SSH verifies/provisions the moved root, both image and remoteRuntimeRootDir update together.
+      await handleMoved.runShellCommand?.({ script: "true" });
+      const afterMovedVerify = await readRegistryEntry(originalPaths.runtimeId);
+      expect(afterMovedVerify?.image).toBe("peter@example.com:2222");
+      expect(afterMovedVerify?.remoteRuntimeRootDir).toBe(movedPaths.runtimeRootDir);
+
+      // Both live and offline removal now accept the newly active moved path and refuse the old root.
+      await sshSandboxBackendManager.removeLiveRuntime({
+        entry: afterMovedVerify!,
+        config: movedConfig,
+        assertCurrent: vi.fn(),
+      });
+      await sshSandboxBackendManager.removeRuntime({
+        entry: afterMovedVerify!,
+        config: movedConfig,
+      });
+      await expect(
+        sshSandboxBackendManager.removeLiveRuntime({
+          entry: afterMovedVerify!,
+          config: createConfig(),
+          assertCurrent: vi.fn(),
+        }),
+      ).rejects.toThrow(/does not match current ssh\.workspaceRoot.*registry custody retained/i);
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
   });
 });

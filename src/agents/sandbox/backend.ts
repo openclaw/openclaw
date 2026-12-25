@@ -224,7 +224,27 @@ export async function createSandboxBackend(
     assertRuntimeCurrent?.();
     const backend =
       factory === createSshSandboxBackend
-        ? await createSshSandboxBackend(preparedParams, guard)
+        ? await createSshSandboxBackend(preparedParams, guard, async (binding) => {
+            assertRuntimeCurrent?.();
+            await updateRegistry(
+              {
+                containerName: binding.runtimeId,
+                backendId: "ssh",
+                runtimeLabel: binding.runtimeId,
+                sessionKey: params.scopeKey,
+                createdAtMs: Date.now(),
+                lastUsedAtMs: Date.now(),
+                image: binding.target,
+                configLabelKind: "Target",
+                remoteRuntimeRootDir: binding.remoteRuntimeRootDir,
+              },
+              {
+                ...guard,
+                beforeLegacyApply: assertRuntimeCurrent,
+              },
+              { replaceVerifiedRemoteBinding: true },
+            );
+          })
         : await factory(preparedParams);
     phases.mark("attempt.setup.sandbox.backend.registry_publish");
     await updateRegistry(toEntry(backend), {

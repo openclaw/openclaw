@@ -65,6 +65,7 @@ const ADMIN_HTTP_RPC_ALLOWED_METHOD_GROUPS = {
     "node.rename",
   ],
   diagnostics: ["doctor.memory.status", "update.status"],
+  sandbox: ["sandbox.recreate"],
 } as const satisfies Record<string, readonly string[]>;
 
 const ADMIN_HTTP_RPC_ALLOWED_METHODS: ReadonlySet<string> = new Set(

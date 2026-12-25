@@ -459,6 +459,96 @@ describe("registry race safety", () => {
     await expectAbsent("direct-remove");
   });
 
+  it("keeps SSH target and remoteRuntimeRootDir bound together across legacy upgrades and verified root moves", async () => {
+    const runtimeId = "openclaw-ssh-agent-worker-a1b2c3d4";
+    const legacy = containerEntry({
+      containerName: runtimeId,
+      backendId: "ssh",
+      sessionKey: "agent:worker",
+      image: "old@host.example:2222",
+      configLabelKind: "Target",
+    });
+    await updateRegistry(legacy);
+    forbidHostSql();
+
+    // Non-verifying registration after target/root change must NOT combine old image with new root.
+    await updateRegistry({
+      ...legacy,
+      lastUsedAtMs: 2,
+      image: "new@host.example:2222",
+      remoteRuntimeRootDir: `/srv/new/${runtimeId}`,
+    });
+    const afterRefresh = await readRegistryEntry(runtimeId);
+    expect(afterRefresh?.image).toBe("old@host.example:2222");
+    expect(afterRefresh?.remoteRuntimeRootDir).toBeUndefined();
+
+    // Verified SSH runtime binding atomically updates both target and workspace root together.
+    await updateRegistry(
+      {
+        ...legacy,
+        lastUsedAtMs: 3,
+        image: "new@host.example:2222",
+        remoteRuntimeRootDir: `/srv/new/${runtimeId}`,
+      },
+      undefined,
+      { replaceVerifiedRemoteBinding: true },
+    );
+    const bound = await readRegistryEntry(runtimeId);
+    expect(bound?.image).toBe("new@host.example:2222");
+    expect(bound?.remoteRuntimeRootDir).toBe(`/srv/new/${runtimeId}`);
+
+    // Subsequent non-verifying metadata refresh preserves the verified pair intact.
+    await updateRegistry({
+      ...legacy,
+      lastUsedAtMs: 4,
+      image: "drifted@host.example:2222",
+      remoteRuntimeRootDir: `/srv/drifted/${runtimeId}`,
+    });
+    const preserved = await readRegistryEntry(runtimeId);
+    expect(preserved?.image).toBe("new@host.example:2222");
+    expect(preserved?.remoteRuntimeRootDir).toBe(`/srv/new/${runtimeId}`);
+
+    // Root move re-verified by the runtime owner updates both together so the new path is active.
+    await updateRegistry(
+      {
+        ...legacy,
+        lastUsedAtMs: 5,
+        image: "new@host.example:2222",
+        remoteRuntimeRootDir: `/srv/moved/${runtimeId}`,
+      },
+      undefined,
+      { replaceVerifiedRemoteBinding: true },
+    );
+    const moved = await readRegistryEntry(runtimeId);
+    expect(moved?.image).toBe("new@host.example:2222");
+    expect(moved?.remoteRuntimeRootDir).toBe(`/srv/moved/${runtimeId}`);
+
+    // Malformed remote roots and removing rows are rejected.
+    await expect(
+      updateRegistry(
+        {
+          ...legacy,
+          image: "new@host.example:2222",
+          remoteRuntimeRootDir: `/srv/moved/../escape`,
+        },
+        undefined,
+        { replaceVerifiedRemoteBinding: true },
+      ),
+    ).rejects.toThrow(/absolute workspace root/i);
+    await updateRegistry({ ...legacy, runtimeState: "removing" });
+    await expect(
+      updateRegistry(
+        {
+          ...legacy,
+          image: "new@host.example:2222",
+          remoteRuntimeRootDir: `/srv/after-remove/${runtimeId}`,
+        },
+        undefined,
+        { replaceVerifiedRemoteBinding: true },
+      ),
+    ).rejects.toThrow(/removed or is being removed/i);
+  });
+
   it("refuses pending publication, completion or retirement after removal intent", async () => {
     for (const state of ["missing", "removing", "removing-pending"] as const) {
       const entry = containerEntry({ containerName: state, backendId: "docker" });

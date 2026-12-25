@@ -22,10 +22,10 @@ export async function stopCachedBrowserBridge(
     return;
   }
   await stopBrowserBridgeServer(expected.bridge.server);
-  assertCurrent?.();
   if (BROWSER_BRIDGES.get(key) === expected) {
     BROWSER_BRIDGES.delete(key);
   }
+  assertCurrent?.();
 }
 
 export async function stopCachedBrowserBridgesForContainer(
@@ -33,6 +33,7 @@ export async function stopCachedBrowserBridgesForContainer(
   assertCurrent?: () => void,
 ): Promise<void> {
   for (;;) {
+    assertCurrent?.();
     const match = [...BROWSER_BRIDGES].find(([, cached]) => cached.containerName === containerName);
     if (!match) {
       return;

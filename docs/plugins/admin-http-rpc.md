@@ -164,8 +164,52 @@ HTTP status follows the error code:
 - devices: `device.pair.list`, `device.pair.approve`, `device.pair.reject`, `device.pair.remove`
 - nodes: `node.list`, `node.describe`, `node.pair.list`, `node.pair.approve`, `node.pair.reject`, `node.pair.remove`, `node.rename`
 - diagnostics: `doctor.memory.status`, `update.status`
+- sandbox: `sandbox.recreate`
 
 Other Gateway methods are blocked.
+
+## Sandbox recreation (`sandbox.recreate`)
+
+`sandbox.recreate` tears down live sandbox runtimes through the Gateway (requires `operator.admin` scope over both WebSocket RPC and `POST /api/v1/admin/rpc`).
+
+### Selectors and validation
+
+Provide **exactly one** scope selector, plus optional `browser`:
+
+- `sessionKey` (non-empty string): exact match against a registered sandbox entry's `sessionKey`.
+- `agent` (non-empty string): matches `agent:<id>` and child `agent:<id>:*` entries without prefix collisions (for example, `agent: "work"` does not match `agent:worker`).
+- `all` (`true`): matches every registered runtime in the selected registry.
+- `browser` (boolean, optional, default `false`): target sandbox browser containers instead of regular sandbox runtimes.
+
+Validation fails closed with `INVALID_REQUEST` (HTTP `400`) for missing selectors, multiple selectors, wrong types, non-object params, or any unknown parameter key (such as a misspelled `browser` key).
+
+To find the exact registered `sessionKey`, inspect active entries with `openclaw sandbox list --json` (or `openclaw sandbox list --browser --json` for browser containers) and read each entry's `sessionKey` field.
+
+### Lifecycle and response shape
+
+Teardown removes matching runtimes and clears their registry entries immediately. A fresh runtime is not started during `sandbox.recreate`; it is recreated lazily on the next sandboxed turn.
+
+Live `sandbox.recreate` supports the built-in Docker, Podman, and SSH backends (plus Docker browser sandboxes when `browser: true`). For SSH runtimes, both the recorded `ssh.target` and the verified remote workspace binding (`ssh.workspaceRoot`) must match the agent's current configuration. Legacy or plugin sandbox backends whose managers do not enforce live request authority, as well as drifted or unbound SSH entries, are refused cleanly without touching backend resources while retaining registry custody; use offline `openclaw sandbox recreate` for legacy/plugin backends.
+
+```json
+{
+  "ok": true,
+  "matched": 1,
+  "removed": ["openclaw-ssh-agent-work-1234abcd"],
+  "errors": []
+}
+```
+
+- **No matches**: calling `sandbox.recreate` when nothing matches is idempotent and returns `{ ok: true, matched: 0, removed: [], errors: [] }`.
+- **Per-runtime failures**: when teardown fails or is refused for one or more runtimes (for example, an unavailable or unsupported plugin backend, or an SSH runtime whose current `ssh.target` or `ssh.workspaceRoot` does not match its registered binding), remaining matched runtimes still proceed. The RPC returns transport `ok: true` with payload `ok: false`, successfully removed IDs in `removed`, and `{ containerName, message }` entries in `errors`. Failed runtimes keep their registry entries so custody is not lost; inspect what remains and retry after fixing the underlying issue.
+- **Request authority loss / revocation**: if the caller's operator authority ends while `sandbox.recreate` is running (for example, the caller's role is downgraded or connection authority is revoked), remaining runtimes are **not** started. Any teardown that already began finishes settling its registry entry, any pre-effect removal reservation is released back to its prior state, and the RPC returns a transport-level `UNAVAILABLE` error (HTTP `503`) even if one or more earlier runtimes were already removed. Because partial completion may have occurred before authority ended, inspect what remains with `openclaw sandbox list --json` (or `openclaw sandbox list --browser --json` for browsers) before retrying.
+
+<Warning>
+Live teardown is destructive:
+
+- Removing an active runtime can interrupt in-flight commands executing inside it.
+- For SSH sandboxes, teardown deletes the remote runtime directory on the SSH host; files stored only in that remote workspace are permanently lost.
+</Warning>
 
 ## WebSocket comparison
 

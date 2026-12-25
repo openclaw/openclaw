@@ -282,13 +282,31 @@ export function releaseSandboxContainerSource(
   }
 }
 
+type RemoveSandboxContainerGeneration = {
+  id: string | null;
+  assertCurrent: () => void;
+  signal?: AbortSignal;
+};
+
+type RemoveSandboxContainerRuntimeOptions =
+  | RemoveSandboxContainerGeneration
+  | { id?: never; assertCurrent?: () => void; onBeforeEffect?: () => void; signal?: AbortSignal };
+
+function isRemoveSandboxContainerGeneration(
+  options: RemoveSandboxContainerRuntimeOptions | undefined,
+): options is RemoveSandboxContainerGeneration {
+  return options !== undefined && options.id !== undefined;
+}
+
 export async function removeSandboxContainerRuntime(
   engine: SandboxContainerEngine,
   name: string,
-  generation?: { id: string | null; assertCurrent: () => void; signal?: AbortSignal },
+  options?: RemoveSandboxContainerRuntimeOptions,
 ): Promise<void> {
+  const generation = isRemoveSandboxContainerGeneration(options) ? options : undefined;
+  const assertBeforeStart = generation ? generation.assertCurrent : options?.assertCurrent;
   await sandboxContainerLifecycleQueue.enqueue(name, async () => {
-    generation?.assertCurrent();
+    assertBeforeStart?.();
     const key = containerAuthorityKey(engine, name);
     const retained = privateContainers.get(key);
     const target = generation ? generation.id : name;
@@ -310,7 +328,11 @@ export async function removeSandboxContainerRuntime(
     }
     const result = await execContainer(engine, ["rm", "-f", target], {
       allowFailure: true,
-      signal: generation?.signal,
+      signal: options?.signal,
+      assertCurrent: assertBeforeStart,
+      onBeforeSpawn: isRemoveSandboxContainerGeneration(options)
+        ? undefined
+        : options?.onBeforeEffect,
     });
     if (result.code !== 0) {
       const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;

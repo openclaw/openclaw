@@ -131,14 +131,26 @@ export async function readRegisteredSandboxRuntimeIds(params: {
   return reply.runtimeIds;
 }
 
-export async function updateRegistry(entry: SandboxRegistryEntry, guard?: WorkspaceStateGuard) {
-  await writeRegistry({ operation: "update", entry }, guard);
+export async function updateRegistry(
+  entry: SandboxRegistryEntry,
+  guard?: WorkspaceStateGuard,
+  options?: { replaceVerifiedRemoteBinding?: boolean },
+) {
+  await writeRegistry(
+    {
+      operation: "update",
+      entry,
+      ...(options?.replaceVerifiedRemoteBinding ? { replaceVerifiedRemoteBinding: true } : {}),
+    },
+    guard,
+  );
 }
 
 export async function removeRegistryEntry(
   containerName: string,
   options: { preserveRemovalIntent?: boolean } = {},
   guard?: WorkspaceStateGuard,
+  assertCurrent?: () => void,
 ) {
   await writeRegistry(
     {
@@ -147,6 +159,7 @@ export async function removeRegistryEntry(
       preserveRemovalIntent: options.preserveRemovalIntent,
     },
     guard,
+    assertCurrent,
   );
 }
 
@@ -271,27 +284,44 @@ export async function beginSandboxRegistryRemoval(
   entry: SandboxRegistryEntry,
   guard: WorkspaceStateGuard,
 ): Promise<SandboxRegistryEntry | null> {
-  return executeRegistry(
+  const began = await executeRegistry(
     { type: "sandboxRegistry.beginRemoval", input: { entry, reserveRuntime: true } },
     guard,
   );
+  return began?.entry ?? null;
 }
 
 export async function removeSandboxRegistryRuntime(
   entry: SandboxRegistryEntry,
-  removeRuntime: (entry: SandboxRegistryEntry) => Promise<void>,
+  removeRuntime: (
+    entry: SandboxRegistryEntry,
+    hooks?: { assertCurrent: () => void; markEffectStarted: () => void },
+  ) => Promise<void>,
   options: {
     reserveRuntime?: boolean;
     prune?: SandboxRegistryPrune;
     preservePersistentExecs?: boolean;
     guard?: WorkspaceStateGuard;
+    assertCurrent?: () => void;
   } = {},
 ): Promise<void> {
   const context = captureOpenClawStateWorkerContext();
+  let hasAuthorityError = false;
+  const assertCallerCurrent = options.assertCurrent
+    ? () => {
+        try {
+          options.assertCurrent!();
+        } catch (error) {
+          hasAuthorityError = true;
+          throw error;
+        }
+      }
+    : undefined;
   const assertCurrent = () => {
     context.admission.assertCurrent();
     options.guard?.assertHost?.();
     options.guard?.beforeLegacyApply?.();
+    assertCallerCurrent?.();
   };
   assertCurrent();
   const input = {
@@ -301,22 +331,69 @@ export async function removeSandboxRegistryRuntime(
     prune: options.prune,
   };
   return withSandboxRegistrySettlement(context, async () => {
-    const selected = await executeRegistry(
+    const began = await executeRegistry(
       { type: "sandboxRegistry.beginRemoval", input },
       options.guard,
-      undefined,
+      assertCallerCurrent,
       context,
     );
-    assertCurrent();
-    if (!selected) {
+    if (!began) {
+      assertCurrent();
       return;
     }
+    const { entry: selected, claimed, previousRuntimeState } = began;
+    const identity = { ...context.admission.identity };
+    let effectStarted = false;
+    const markEffectStarted = () => {
+      effectStarted = true;
+    };
+    let cancellationHandled = false;
+    const cancelReservationIfPreEffect = async (
+      generation: SandboxRegistryEntry,
+      holdsLock: boolean,
+      originalError: unknown,
+    ) => {
+      if (cancellationHandled || !claimed || effectStarted || !hasAuthorityError) {
+        return;
+      }
+      cancellationHandled = true;
+      const runCancel = () =>
+        settleSandboxRegistryWrite(
+          context,
+          identity,
+          {
+            type: "sandboxRegistry.cancelRemoval",
+            input: { entry: generation, previousRuntimeState },
+          },
+          options.guard,
+        );
+      try {
+        if (holdsLock) {
+          await runCancel();
+        } else {
+          await withSandboxRegistryEntryLock(generation, runCancel, context);
+        }
+      } catch (cleanupError) {
+        throw new AggregateError(
+          [originalError, cleanupError],
+          "Sandbox registry removal cancellation cleanup failed",
+          { cause: cleanupError },
+        );
+      }
+    };
     const remove = async (current: SandboxRegistryEntry) => {
       assertCurrent();
-      const identity = { ...context.admission.identity };
       const generation = structuredClone(current);
       const finish = async () => {
-        await removeRuntime(current);
+        assertCurrent();
+        if (assertCallerCurrent) {
+          await removeRuntime(current, {
+            assertCurrent: assertCallerCurrent,
+            markEffectStarted,
+          });
+        } else {
+          await removeRuntime(current);
+        }
         await settleSandboxRegistryWrite(
           context,
           identity,
@@ -333,6 +410,7 @@ export async function removeSandboxRegistryRuntime(
       const retirement = await prepareSandboxPersistentExecRetirement({
         containerName: current.containerName,
         assertCurrent,
+        onBeforeEffect: markEffectStarted,
         env: context.environment,
       });
       const settle = async () => {
@@ -360,35 +438,48 @@ export async function removeSandboxRegistryRuntime(
         await settle();
       }
     };
-    if (!selected.runtimeState) {
-      await remove(selected);
-      return;
+    try {
+      assertCurrent();
+      if (!selected.runtimeState) {
+        await remove(selected);
+        return;
+      }
+      await withSandboxRegistryEntryLock(
+        selected,
+        async () => {
+          let current: SandboxRegistryEntry | undefined;
+          try {
+            assertCurrent();
+            const reply = await executeExistingOpenClawStateRead(
+              { path: context.admission.databasePath, env: context.environment },
+              { type: "sandboxRegistry.get", input: { containerName: selected.containerName } },
+              { context, current: true },
+            );
+            assertCurrent();
+            current = reply?.entry ?? undefined;
+            if (
+              !current ||
+              (current.runtimeState !== "removing" &&
+                current.runtimeState !== "removing-pending") ||
+              current.backendId !== selected.backendId ||
+              current.sessionKey !== selected.sessionKey ||
+              current.createdAtMs !== selected.createdAtMs ||
+              (input.prune && !shouldPruneSandboxRegistryEntry(current, input.prune))
+            ) {
+              return;
+            }
+            await remove(current);
+          } catch (error) {
+            await cancelReservationIfPreEffect(current ?? selected, true, error);
+            throw error;
+          }
+        },
+        context,
+      );
+    } catch (error) {
+      await cancelReservationIfPreEffect(selected, false, error);
+      throw error;
     }
-    await withSandboxRegistryEntryLock(
-      selected,
-      async () => {
-        assertCurrent();
-        const reply = await executeExistingOpenClawStateRead(
-          { path: context.admission.databasePath, env: context.environment },
-          { type: "sandboxRegistry.get", input: { containerName: selected.containerName } },
-          { context, current: true },
-        );
-        assertCurrent();
-        const current = reply?.entry;
-        if (
-          !current ||
-          (current.runtimeState !== "removing" && current.runtimeState !== "removing-pending") ||
-          current.backendId !== selected.backendId ||
-          current.sessionKey !== selected.sessionKey ||
-          current.createdAtMs !== selected.createdAtMs ||
-          (input.prune && !shouldPruneSandboxRegistryEntry(current, input.prune))
-        ) {
-          return;
-        }
-        await remove(current);
-      },
-      context,
-    );
   });
 }
 
@@ -435,6 +526,9 @@ export async function removeSandboxRegistryGeneration(
   );
 }
 
-export async function removeBrowserRegistryEntry(containerName: string) {
-  await writeRegistry({ operation: "removeBrowser", containerName });
+export async function removeBrowserRegistryEntry(
+  containerName: string,
+  assertCurrent?: () => void,
+) {
+  await writeRegistry({ operation: "removeBrowser", containerName }, undefined, assertCurrent);
 }

@@ -172,6 +172,7 @@ function assertChildIdentity(
 export async function stopDockerPersistentExec(
   input: DockerPersistentExecCleanupTarget,
   assertCurrent: () => void = () => {},
+  options?: { onBeforeEffect?: () => void },
 ): Promise<SandboxPersistentExecStopped> {
   const identity = captureCleanupTarget(input);
   return await runOutsideCommandProcessScope(async () => {
@@ -184,6 +185,7 @@ export async function stopDockerPersistentExec(
     assertCurrent();
     if (child) {
       assertChildIdentity(child, identity);
+      options?.onBeforeEffect?.();
       await execContainer(engine, ["rm", "--force", "--volumes", child.receipt.containerId], {
         allowFailure: true,
         signal,
