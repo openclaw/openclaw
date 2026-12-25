@@ -4,7 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { tableExists } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { annotationEvidence, annotationProblems } from "./annotations.js";
 import { EvidenceInspector } from "./evidence-files.js";
-import { EXTERNAL_OBSERVATION } from "./git-history.js";
+import { EXTERNAL_OBSERVATION, type GitBatch } from "./git-history.js";
 import { EXCLUDED_PAGE_TYPES, renderRecentIndex } from "./memory-index.js";
 import { MAX_MERGE_HOPS, referenceIds } from "./merge.js";
 import type { LoadedRecord, Scope } from "./model.js";
@@ -21,6 +21,7 @@ const MAX_CLAIMS = 12;
 const MAX_CHECKED_RECORDS = 160;
 const MAX_LOADED_RECORDS = 400;
 const MAX_EVIDENCE_BYTES = 16 * 1024 * 1024;
+const MAX_JOB_BYTES = 1024 * 1024;
 const MAX_JOBS = 200;
 
 class ScanRequired extends Error {}
@@ -216,25 +217,25 @@ const listable = (record: LoadedRecord) =>
 function hasUnsearchedChanges(db: DatabaseSync, scope: string, indexedAt: string): boolean {
   const jobs = db
     .prepare(
-      `SELECT json_extract(batch,'$.at') AS at, json_extract(batch,'$.actor')=? OR EXISTS (
-         SELECT 1 FROM json_each(batch,'$.changes') c
-         WHERE json_extract(c.value,'$.path')=? OR json_extract(c.value,'$.path') GLOB ?
-       ) AS needs_scan
+      `SELECT CASE WHEN octet_length(batch)<=? THEN batch END AS batch
        FROM git_jobs WHERE scope=? ORDER BY sequence DESC LIMIT ?`,
     )
-    .iterate(
-      EXTERNAL_OBSERVATION,
-      `${scope}/ontology.yaml`,
-      `${scope}/ontologies/*`,
-      scope,
-      MAX_JOBS,
-    );
+    .iterate(MAX_JOB_BYTES, scope, MAX_JOBS);
   let checked = 0;
-  for (const { at, needs_scan: needsScan } of jobs) {
-    if (String(at) < indexedAt) {
+  for (const { batch } of jobs) {
+    const job: GitBatch | null = JSON.parse(String(batch));
+    if (job && job.at < indexedAt) {
       return false;
     }
-    if (needsScan || ++checked === MAX_JOBS) {
+    if (
+      !job ||
+      ++checked === MAX_JOBS ||
+      job.actor === EXTERNAL_OBSERVATION ||
+      job.changes.some(
+        ({ path: file }) =>
+          file === `${scope}/ontology.yaml` || file.startsWith(`${scope}/ontologies/`),
+      )
+    ) {
       return true;
     }
   }

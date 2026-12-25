@@ -203,13 +203,10 @@ it("lists a page copied outside Knowledge only until the next scan, while lookup
   expect(before).toContain(RECENT);
   expect(before).toContain("project: Harbour plan");
   expect((await f.service.lookup({ query: "Harbour plan" }, f.tool)).outcome).toBe("missing");
-  for (const [refresh, form] of [
-    [async () => {}, FULL],
-    [() => search(f), RECENT],
-  ] as const) {
+  for (const refresh of [async () => {}, () => search(f)]) {
     await refresh();
     const index = await newChat(f);
-    expect(index).toContain(form);
+    expect(index).toContain(FULL);
     expect(index).toContain("Healthy page");
     expect(index).not.toContain("project: Harbour plan");
     expect(index).not.toContain("The harbour opens in May.");
