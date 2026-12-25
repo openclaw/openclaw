@@ -9,6 +9,7 @@ import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatPermissionMode
+import ai.openclaw.app.chat.ChatPresentation
 import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
@@ -1104,6 +1105,10 @@ class MainViewModel internal constructor(
   ): Boolean = ensureRuntime().setNotificationForwardingQuietHours(enabled = enabled, start = start, end = end)
 
   fun setVoiceScreenActive(active: Boolean): Unit = ensureRuntime().setVoiceScreenActive(active)
+
+  internal fun setChatPresentation(presentation: ChatPresentation) {
+    runtimeRef.value?.chat?.setPresentation(presentation)
+  }
 
   /** Routes assistant intents into chat, either as a draft or queued auto-send prompt. */
   fun handleAssistantLaunch(request: AssistantLaunchRequest) {

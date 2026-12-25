@@ -10,6 +10,7 @@ import ai.openclaw.app.GatewaySummaryState
 import ai.openclaw.app.HomeDestination
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatPresentation
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.currentAppLanguage
 import ai.openclaw.app.firstGraphemeOrNull
@@ -101,6 +102,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -196,6 +198,19 @@ fun ShellScreen(
           viewModel.setVoiceScreenActive(conversationScreenActive)
         }
         conversationScreenWasActive = conversationScreenActive
+      }
+
+      val chatPresentation =
+        when {
+          nav.activeTab != Tab.Chat -> ChatPresentation.Closed
+          !permanentSidebar && sidebarDrawerState.isOpen -> ChatPresentation.Hidden
+          else -> ChatPresentation.Visible
+        }
+      LifecycleStartEffect(viewModel, runtimeInitialized, chatPresentation) {
+        viewModel.setChatPresentation(chatPresentation)
+        onStopOrDispose {
+          if (chatPresentation == ChatPresentation.Visible) viewModel.setChatPresentation(ChatPresentation.Hidden)
+        }
       }
 
       BackHandler(

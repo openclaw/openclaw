@@ -730,6 +730,7 @@ class ChatControllerCommandControlsTest {
           .sessionId,
       )
 
+      controller.setPresentation(ChatPresentation.Visible)
       controller.switchSession("main")
       advanceUntilIdle()
       controller.switchSession("main")
@@ -798,6 +799,7 @@ class ChatControllerCommandControlsTest {
 
       controller.refreshSessions()
       advanceUntilIdle()
+      controller.setPresentation(ChatPresentation.Visible)
       controller.switchSession("main")
       advanceUntilIdle()
       assertEquals(1, requests.count { it.first == "sessions.patch" })
@@ -868,6 +870,7 @@ class ChatControllerCommandControlsTest {
           respond("sessions.list", """{"sessions":[{"key":"main","unread":false}]}""")
         }
 
+      controller.setPresentation(ChatPresentation.Visible)
       controller.refreshSessions()
       advanceUntilIdle()
       controller.switchSession("main")
@@ -915,6 +918,7 @@ class ChatControllerCommandControlsTest {
           )
         }
 
+      controller.setPresentation(ChatPresentation.Visible)
       controller.refreshSessions()
       advanceUntilIdle()
       controller.switchSession("main")
