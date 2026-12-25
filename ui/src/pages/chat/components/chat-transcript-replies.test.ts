@@ -423,8 +423,8 @@ const deliveredSend = (automation?: object) => ({
 it("keeps one reply header when a context handoff is recorded after commentary starts", async () => {
   const run = { runId: "run-a" };
   const messages = [
-    turn("p1", "user", "Earlier", bob),
     prompt,
+    unrelated,
     { ...turn("a3", "assistant", "Checking the layout", run), ...openAIModel, phase: "commentary" },
     {
       ...turn("a4", "assistant", "", {
@@ -477,6 +477,26 @@ const ownerParticipant: ContextSession = {
   participants: [{ identity: { id: "alice", type: "profile" }, label: "Alice" }],
 };
 it.each<ReplyContext>([
+  [
+    "direct answer in a shared chat",
+    [prompt, turn("a4", "assistant", "Ready")],
+    [],
+    outsideParticipant,
+  ],
+  [
+    "an intervening question",
+    [prompt, unrelated, turn("a4", "assistant", "Ready", { runId: "run-a" })],
+    ["Alice"],
+  ],
+  [
+    "a background task resumes without a matching prompt",
+    [
+      turn("p1", "user", "Earlier", alice),
+      unrelated,
+      turn("a4", "assistant", "Finished", { runId: "another", continuation: { source: "exec" } }),
+    ],
+    ["Bob"],
+  ],
   ["owned run", [prompt, unrelated, linkedAnswer], ["Alice"]],
   ["1:1 current prompt", [prompt, linkedAnswer], []],
   ["1:1 older prompt", [prompt, olderPrompt, linkedAnswer], ["Alice"]],

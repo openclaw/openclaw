@@ -56,7 +56,7 @@ export type ReplyAttributionContext = {
 export type ReplyAttributionFacts = {
   people?: ReadonlySet<string>;
   prompts?: ReadonlyMap<string, number>;
-  currentReplies?: ReadonlySet<string>;
+  lastReplyByPromptRun?: ReadonlyMap<string, unknown>;
 };
 
 const groupedSegments = new WeakMap<
@@ -243,9 +243,9 @@ export function groupPreparedChatMessages(
     );
   }
   const shared = people.size >= 2;
-  const currentReplies = new Set<string>();
+  const lastReplyByPromptRun = new Map<string, unknown>();
   if (replyContext.facts) {
-    Object.assign(replyContext.facts, { people, prompts: promptCounts, currentReplies });
+    Object.assign(replyContext.facts, { people, prompts: promptCounts, lastReplyByPromptRun });
   }
 
   const states: ReplyState[] = [];
@@ -271,7 +271,7 @@ export function groupPreparedChatMessages(
       if (item.role === "user" || item.role === "assistant") {
         for (const source of item.messages) {
           if (source.hasVisibleContent) {
-            previousMessageId = persistedMessageEntryId(source.message) ?? undefined;
+            previousMessageId = persistedMessageEntryId(source.message) ?? source.key;
           }
         }
       }
@@ -289,8 +289,8 @@ export function groupPreparedChatMessages(
       const currentRun = item.messages.some((source) => source.replyTarget?.kind === "current")
         ? item.runId
         : undefined;
-      if (currentRun) {
-        currentReplies.add(currentRun);
+      if (item.runId && (shared || currentRun)) {
+        lastReplyByPromptRun.set(item.runId, item.messages.at(-1)?.message);
       }
       const currentSource = currentRun ? runPrompts.get(currentRun) : undefined;
       if (turnSource) {
@@ -308,9 +308,19 @@ export function groupPreparedChatMessages(
     } else if (item.kind !== "stream") {
       continue;
     }
-    if (shared && (item.kind === "stream" || sender)) {
-      item.replyToSender = sender;
-      item.replyToMessage = message;
+    if (shared) {
+      const prompt = item.runId ? runPrompts.get(item.runId) : undefined;
+      if (
+        prompt &&
+        prompt !== turnSource &&
+        persistedSteerTargetRunId(turnSource?.message) !== item.runId
+      ) {
+        item.replyToSender = normalizeMessage(prompt.message).sender;
+        item.replyToMessage = prompt;
+      } else {
+        item.replyToSender = sender;
+        item.replyToMessage = message;
+      }
     }
   }
   let activityBoundary = false;
