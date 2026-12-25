@@ -490,7 +490,11 @@ it("keeps a sandboxed placing session's requirement on calls by tool or named re
     sessionStore: { "agent:main:guest": requiredSession, "agent:main:main": { sessionId: "m" } },
   });
   await service.start(createServiceContext());
-  await toolFactory({ agentId: "main", sessionKey: "agent:main:guest" }).execute("id", {
+  await toolFactory({
+    agentId: "main",
+    sessionKey: "agent:main:guest",
+    senderIsOwner: false,
+  }).execute("id", {
     action: "initiate_call",
     to: "+15550001234",
     message: "Hi",
@@ -500,13 +504,18 @@ it("keeps a sandboxed placing session's requirement on calls by tool or named re
     message: "Hi",
     requesterSessionKey: "agent:main:guest",
   });
-  await toolFactory({ agentId: "main", sessionKey: "agent:main:main" }).execute("id", {
+  await toolFactory({
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    senderIsOwner: true,
+  }).execute("id", {
     action: "initiate_call",
     to: "+15550001234",
     message: "Hi",
   });
 
   const placed = vi.mocked(runtimeStub.manager["initiateCall"]).mock.calls.map((c) => c[2]);
+  expect(placed.map((opts) => opts?.senderIsOwner)).toEqual([false, undefined, undefined]);
   expect(placed.map((opts) => opts?.sessionCreation)).toEqual([
     { actor: guest, sandbox: "required" },
     { actor: guest, sandbox: "required" },

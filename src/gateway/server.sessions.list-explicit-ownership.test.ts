@@ -13,6 +13,7 @@ import {
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { createTestNodeSocket } from "./node-registry.test-helpers.js";
 import { createGatewayConnectionState } from "./server-connection-state.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
@@ -38,7 +39,13 @@ async function withSessionState(name: string, run: (stateDir: string) => Promise
     throw new Error("OPENCLAW_STATE_DIR is required for gateway session tests");
   }
   const stateDir = path.join(rootStateDir, name);
-  await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, () => run(stateDir));
+  await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+    try {
+      await run(stateDir);
+    } finally {
+      await cleanupSessionStateForTest({ stateDir });
+    }
+  });
 }
 
 function configureExplicitOwner(

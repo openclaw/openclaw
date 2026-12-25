@@ -8,6 +8,7 @@ import {
   formatUsd,
   formatTimeMs,
 } from "../../lib/format.ts";
+import { getLocale } from "../../lib/reactive/i18n.ts";
 import type { UsageTotals } from "./types.ts";
 
 registerUsageEnglish();
@@ -69,6 +70,14 @@ function formatHourLabel(hour: number): string {
   return formatTimeMs(date.getTime(), { hour: "numeric", timeZone: "UTC" });
 }
 
+export function formatRate(ratio: number, digits: number) {
+  return ratio.toLocaleString(getLocale(), {
+    style: "percent",
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}
+
 function buildPeakErrorHours(hourMsgs: number[], hourErrors: number[]) {
   return hourMsgs
     .map((msgs, hour) => ({
@@ -82,9 +91,9 @@ function buildPeakErrorHours(hourMsgs: number[], hourErrors: number[]) {
     .slice(0, 5)
     .map((entry) => ({
       label: formatHourLabel(entry.hour),
-      value: `${(entry.rate * 100).toFixed(2)}%`,
+      value: formatRate(entry.rate, 2),
       weight: entry.rate,
-      sub: `${Math.round(entry.errors).toLocaleString()} ${normalizeLowercaseStringOrEmpty(t("usage.overview.errors"))} · ${Math.round(entry.msgs).toLocaleString()} ${t("usage.overview.messagesAbbrev")}`,
+      sub: `${Math.round(entry.errors).toLocaleString(getLocale())} ${normalizeLowercaseStringOrEmpty(t("usage.overview.errors"))} · ${Math.round(entry.msgs).toLocaleString(getLocale())} ${t("usage.overview.messagesAbbrev")}`,
     }));
 }
 

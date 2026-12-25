@@ -400,6 +400,7 @@ export async function persistCliAssistantTranscript(params: {
           message: projectAgentHarnessTranscriptMessageForDisplay({
             runId: runParams.runId,
             hidden,
+            privateCompletion: runParams.privateCompletion,
             inputProvenance: runParams.inputProvenance,
             message: write.message,
           }),
@@ -422,6 +423,7 @@ export async function persistCliAssistantTranscript(params: {
           ? projectAgentHarnessTranscriptMessageForDisplay({
               runId: runParams.runId,
               hidden,
+              privateCompletion: runParams.privateCompletion,
               inputProvenance: runParams.inputProvenance,
               message,
             })

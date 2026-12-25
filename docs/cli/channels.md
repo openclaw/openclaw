@@ -96,6 +96,8 @@ Without credential flags, `channels add` starts guided setup. It needs an intera
 
 ### Setup with flags
 
+You can pass the channel ID after the option terminator, as in `openclaw channels add --token <bot-token> -- telegram`. Put all setup flags before `--`.
+
 Each channel has its own flags. List them with:
 
 ```bash
