@@ -244,7 +244,7 @@ async function sendSubagentAnnounceDirectlyBound(
     });
     // Continuation-bound completions (expectedRequesterTarget) decline active-turn
     // steering and use the fenced PreparedSessionRun Gateway admission path so the
-    // original chain incarnation is enforced atomically at admission.
+    // session that asked is enforced atomically at admission.
     if (
       !participating &&
       !parentOnly &&
