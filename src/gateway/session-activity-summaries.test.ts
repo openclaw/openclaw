@@ -1131,6 +1131,33 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     expect(read()).toBeUndefined();
   });
 
+  it.each([
+    { defaults: undefined, override: undefined, expectedMs: 20_000 },
+    { defaults: 60, override: undefined, expectedMs: 60_000 },
+    { defaults: 60, override: 30, expectedMs: 30_000 },
+  ])(
+    "uses the same recap deadline for cancellation and completion: %j",
+    async ({ defaults, override, expectedMs }) => {
+      cfg.agents!.defaults!.activityRecapTimeoutSeconds = defaults;
+      cfg.agents!.entries = { main: { activityRecapTimeoutSeconds: override } };
+      setRuntimeConfigSnapshot(cfg);
+      await messages(1);
+      const { start } = holdCompletion();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await start();
+        const request = complete.mock.calls[0]![0];
+        await vi.advanceTimersByTimeAsync(expectedMs - 1);
+        expect(request.abortSignal?.aborted).toBe(false);
+        expect(request.timeoutMs).toBe(expectedMs);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(request.abortSignal?.aborted).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("does not let timeout release a preparation slot or dispatch a late model request", async () => {
     await messages(1);
     const secondTarget = { key: "agent:main:second-recap", agentId: "main" };

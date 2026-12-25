@@ -240,7 +240,7 @@ function isTelegramMenuLanguageCode(languageCode: string): languageCode is Langu
   return Object.hasOwn(TELEGRAM_MENU_LANGUAGE_CODE_RECORD, languageCode);
 }
 
-export function normalizeTelegramMenuLanguageCode(languageCode: string): LanguageCode | null {
+function normalizeTelegramMenuLanguageCode(languageCode: string): LanguageCode | null {
   const normalized = languageCode.trim().toLowerCase();
   return isTelegramMenuLanguageCode(normalized) ? normalized : null;
 }

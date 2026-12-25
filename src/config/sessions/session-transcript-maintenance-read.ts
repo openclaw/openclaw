@@ -34,6 +34,7 @@ import type {
 import { selectTranscriptMaintenanceSuffix } from "./session-transcript-maintenance-suffix.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import {
+  readIndexedCustomBranchSequences,
   readTranscriptReportEvent,
   readTranscriptReportEvents,
   readTranscriptReportNavigation,
@@ -92,26 +93,51 @@ export function readSessionTranscriptMaintenance(
         }
         const incremental = events !== undefined;
         if (!events) {
-          const candidates = new Set<number>();
-          const readNavigation = () =>
-            readTranscriptReportNavigation(database, target.sessionId, fence?.beforeRawSeq, {
-              type: customType,
-              candidates,
-            });
-          if (request.operation === "code-mode-store" && !isPostgresSqlConnection(database.db)) {
-            const sequences = readNavigation().customBranchSequences(
-              request.leafEntryId,
-              candidates,
+          const indexedSequences = readIndexedCustomBranchSequences(
+            database,
+            target.sessionId,
+            request.leafEntryId,
+            customType,
+            fence?.beforeRawSeq,
+          );
+          if (indexedSequences !== undefined) {
+            const indexedEvents = readTranscriptReportEvents(
+              database,
+              target.sessionId,
+              indexedSequences,
             );
-            if (sequences) {
-              events = readTranscriptReportEvents(database, target.sessionId, sequences);
-            }
+            events =
+              request.operation === "code-mode-store"
+                ? indexedEvents
+                : (function* () {
+                    for (const event of indexedEvents) {
+                      if (event.type === "custom" && event.customType === customType) {
+                        yield event;
+                      }
+                    }
+                  })();
           } else {
-            events = readNavigation().readCustomBranch(request.leafEntryId, customType, (seq) =>
-              candidates.has(seq)
-                ? readTranscriptReportEvent(database, target.sessionId, seq)
-                : undefined,
-            );
+            const candidates = new Set<number>();
+            const readNavigation = () =>
+              readTranscriptReportNavigation(database, target.sessionId, fence?.beforeRawSeq, {
+                type: customType,
+                candidates,
+              });
+            if (request.operation === "code-mode-store" && !isPostgresSqlConnection(database.db)) {
+              const sequences = readNavigation().customBranchSequences(
+                request.leafEntryId,
+                candidates,
+              );
+              if (sequences) {
+                events = readTranscriptReportEvents(database, target.sessionId, sequences);
+              }
+            } else {
+              events = readNavigation().readCustomBranch(request.leafEntryId, customType, (seq) =>
+                candidates.has(seq)
+                  ? readTranscriptReportEvent(database, target.sessionId, seq)
+                  : undefined,
+              );
+            }
           }
         }
         return {

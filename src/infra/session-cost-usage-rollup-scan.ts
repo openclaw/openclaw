@@ -33,8 +33,15 @@ import type {
   UsageRollupTiming,
 } from "./session-cost-usage.types.js";
 
+export type UsageCostTail = {
+  costs: SessionUsageRollupContribution[];
+  estimated?: boolean;
+  reordered?: true;
+};
+
 type UsageCostRollupScanInput = {
   previous?: UsageCostRollupEntry;
+  tail?: UsageCostTail;
   pricingFingerprint: string;
   resolveCosts: (
     pairs: Array<{ provider?: string; model?: string }>,
@@ -77,6 +84,7 @@ export function usageEntryTotals(entry: ParsedTranscriptEntry): CostUsageTotals 
 
 export function createUsageRollupScan(params: UsageCostRollupScanInput & { appendOnly: boolean }) {
   const previous = params.appendOnly ? params.previous : undefined;
+  const tail = previous && params.tail;
   const rollup = previous?.rollup ?? createSessionUsageRollupData();
   let countedRecords = 0;
   let parsedRecords = 0;
@@ -92,7 +100,10 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
       let batch: ParsedTranscriptEntry[] = [];
       const flush = async () => {
         const estimated = batch.filter(needsUsageCostEstimate);
-        priced ||= estimated.some(usageCostEstimateUsesPricing);
+        const unpriced = new Set<ParsedTranscriptEntry>(
+          estimated.filter(usageCostEstimateUsesPricing),
+        );
+        priced ||= unpriced.size > 0;
         const costs = await params.resolveCosts(
           estimated.map(({ provider, model }) => ({ provider, model })),
         );
@@ -116,6 +127,12 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
             userTimestamp: timing?.userTimestamps.get(entry),
           };
           appendSessionUsageRollupContribution(rollup, contribution, sink);
+          if (tail && unpriced.has(entry)) {
+            tail.costs.push(contribution);
+            tail.estimated ||= Boolean(usageTotals?.totalCost);
+          } else if (tail?.estimated && usageTotals?.totalCost) {
+            tail.reordered = true;
+          }
           countedRecords += entry.usage && timestamp ? 1 : 0;
           parsedRecords += entry.usage ? 1 : 0;
         }

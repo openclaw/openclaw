@@ -1177,6 +1177,53 @@ describe("createTelegramBot", () => {
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-group-1");
   });
 
+  it("pages the skill list with the skills this group allows", async () => {
+    const skills = ["demo-1", "demo-9"];
+    const config = makeTelegramConfig({
+      dmPolicy: "open",
+      allowFrom: ["*"],
+      groupPolicy: "open",
+      groups: { "*": { requireMention: false, skills } },
+    });
+    loadConfig.mockReturnValue(config);
+    const callbackHandler = await createCallbackHandler({ config });
+    prepareSkillCommandsForAgents.mockResolvedValueOnce(
+      Array.from({ length: 9 }, (_, index) => ({
+        name: `demo_${index + 1}`,
+        skillName: `demo-${index + 1}`,
+        description: `Demo ${index + 1}`,
+      })),
+    );
+
+    await callbackHandler(
+      makeCallbackContext("cbq-skills-2", "skills_page_2:main", {
+        chat: groupChat,
+        message_id: 21,
+      }),
+    );
+
+    expect(prepareSkillCommandsForAgents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentIds: ["main"], skillFilter: skills }),
+    );
+    expect(editMessageTextSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.stringContaining("Skills (2/2)"),
+      {
+        parse_mode: "HTML",
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "demo-9", callback_data: "tgcmd:/skill demo_9" }],
+            [
+              { text: "◀ Prev", callback_data: "skills_page_1" },
+              { text: "2/2", callback_data: "skills_page_noop" },
+            ],
+          ],
+        },
+      },
+    );
+  });
+
   it("targets the group member who requests custom question input", async () => {
     const config = makeTelegramConfig(questionCallbackConfig());
     loadConfig.mockReturnValue(config);

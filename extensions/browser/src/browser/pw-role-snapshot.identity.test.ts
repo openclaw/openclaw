@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildRoleSnapshotFromAiSnapshot as build,
   finalizeRoleSnapshot as finalize,
+  prefixMainFrameAiRefs,
 } from "./pw-role-snapshot.js";
 
 const labels = [
@@ -79,6 +80,13 @@ describe("AI snapshot identity properties", () => {
         [ref]: { role: "button", name },
         e800: { role: "button", name: "Stable sibling" },
       });
+
+      const attribute = `[ref=${ref}]${quoteKey ? "'" : ""}: page`;
+      expect(prefixMainFrameAiRefs(snapshot)).toBe(
+        snapshot
+          .replace(attribute, attribute.replace("[ref=e", "[ref=f0e"))
+          .replace("[ref=e800]", "[ref=f0e800]"),
+      );
     },
   );
 });

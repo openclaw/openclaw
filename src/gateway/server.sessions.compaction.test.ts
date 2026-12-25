@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import type {
   CompactEmbeddedAgentSessionParams,
@@ -32,7 +32,7 @@ import {
   getSessionStateVersion,
   listSessionStateEventsSince,
 } from "../sessions/session-state-events.js";
-import { withTestDir } from "../test-helpers/temp-dir.js";
+import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { getGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
 import {
   isCompactOperationEvent,
@@ -57,6 +57,7 @@ import { loseSessionSignalAcknowledgement } from "./test/session-signal-failure.
 import { createWorkerInferenceDrainService } from "./worker-environments/inference-control.test-helpers.js";
 import "./server-methods/sessions-compact.js";
 
+const nestedSessionDirs = useSessionStoreTempDirs(afterEach, "openclaw-gw-sessions-nested-");
 const { createSessionStoreDir, openClient } = setupGatewaySessionsTestHarness();
 
 function expectMainCompactionResult(
@@ -855,60 +856,57 @@ test("sessions.compact maxLines does not interrupt an active run when no transcr
 });
 
 test("sessions.patch preserves nested model ids under provider overrides", async () => {
-  await withTestDir({ prefix: "openclaw-gw-sessions-nested-" }, async (dir) => {
-    const storePath = path.join(dir, "sessions.json");
-    const runtimeConfig = {
-      agents: {
-        defaults: {
-          model: { primary: "openai/gpt-test-a" },
-        },
-        entries: { main: { workspace: dir } },
+  const dir = nestedSessionDirs.make();
+  const storePath = path.join(dir, "sessions.json");
+  const runtimeConfig = {
+    agents: {
+      defaults: {
+        model: { primary: "openai/gpt-test-a" },
       },
-      session: { mainKey: "main", store: storePath },
+      entries: { main: { workspace: dir } },
+    },
+    session: { mainKey: "main", store: storePath },
+  };
+  await upsertSessionEntryCore(
+    { sessionKey: "agent:main:main", storePath },
+    sessionStoreEntry("sess-main"),
+  );
+
+  agentDiscoveryMock.enabled = true;
+  agentDiscoveryMock.models = [
+    { id: "moonshotai/kimi-k2.6", name: "Kimi K2.6 (NVIDIA)", provider: "nvidia" },
+  ];
+
+  const context = { getRuntimeConfig: () => runtimeConfig };
+  const patched = await directSessionReq<{
+    entry: {
+      modelOverride?: string;
+      providerOverride?: string;
+      model?: string;
+      modelProvider?: string;
     };
-    await upsertSessionEntryCore(
-      { sessionKey: "agent:main:main", storePath },
-      sessionStoreEntry("sess-main"),
-    );
+    resolved?: { model?: string; modelProvider?: string };
+  }>(
+    "sessions.patch",
+    {
+      key: "agent:main:main",
+      model: "nvidia/moonshotai/kimi-k2.6",
+    },
+    { context },
+  );
+  expect(patched.ok).toBe(true);
+  expect(patched.payload?.entry.modelOverride).toBe("moonshotai/kimi-k2.6");
+  expect(patched.payload?.entry.providerOverride).toBe("nvidia");
+  expect(patched.payload?.entry.model).toBeUndefined();
+  expect(patched.payload?.entry.modelProvider).toBeUndefined();
+  expect(patched.payload?.resolved?.modelProvider).toBe("nvidia");
+  expect(patched.payload?.resolved?.model).toBe("moonshotai/kimi-k2.6");
 
-    agentDiscoveryMock.enabled = true;
-    agentDiscoveryMock.models = [
-      { id: "moonshotai/kimi-k2.6", name: "Kimi K2.6 (NVIDIA)", provider: "nvidia" },
-    ];
-
-    const context = { getRuntimeConfig: () => runtimeConfig };
-    const patched = await directSessionReq<{
-      entry: {
-        modelOverride?: string;
-        providerOverride?: string;
-        model?: string;
-        modelProvider?: string;
-      };
-      resolved?: { model?: string; modelProvider?: string };
-    }>(
-      "sessions.patch",
-      {
-        key: "agent:main:main",
-        model: "nvidia/moonshotai/kimi-k2.6",
-      },
-      { context },
-    );
-    expect(patched.ok).toBe(true);
-    expect(patched.payload?.entry.modelOverride).toBe("moonshotai/kimi-k2.6");
-    expect(patched.payload?.entry.providerOverride).toBe("nvidia");
-    expect(patched.payload?.entry.model).toBeUndefined();
-    expect(patched.payload?.entry.modelProvider).toBeUndefined();
-    expect(patched.payload?.resolved?.modelProvider).toBe("nvidia");
-    expect(patched.payload?.resolved?.model).toBe("moonshotai/kimi-k2.6");
-
-    const listed = await directSessionReq<{
-      sessions: Array<{ key: string; modelProvider?: string; model?: string }>;
-    }>("sessions.list", {}, { context });
-    expect(listed.ok).toBe(true);
-    const mainSession = listed.payload?.sessions.find(
-      (session) => session.key === "agent:main:main",
-    );
-    expect(mainSession?.modelProvider).toBe("nvidia");
-    expect(mainSession?.model).toBe("moonshotai/kimi-k2.6");
-  });
+  const listed = await directSessionReq<{
+    sessions: Array<{ key: string; modelProvider?: string; model?: string }>;
+  }>("sessions.list", {}, { context });
+  expect(listed.ok).toBe(true);
+  const mainSession = listed.payload?.sessions.find((session) => session.key === "agent:main:main");
+  expect(mainSession?.modelProvider).toBe("nvidia");
+  expect(mainSession?.model).toBe("moonshotai/kimi-k2.6");
 });
