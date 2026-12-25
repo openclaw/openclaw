@@ -6,6 +6,7 @@ import type {
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { matchesCurrentTarget } from "./outbound-policy.js";
 
 type ResolveAutoThreadId = NonNullable<ChannelThreadingAdapter["resolveAutoThreadId"]>;
 type ResolveReplyTransport = NonNullable<ChannelThreadingAdapter["resolveReplyTransport"]>;
@@ -67,52 +68,52 @@ export function resolveAndApplyOutboundThreadId(
   return resolvedThreadId ?? undefined;
 }
 
+type OutboundReplyContext = {
+  channel: ChannelId;
+  toolContext?: ChannelThreadingToolContext;
+  matchesToolContextTarget?: MatchesToolContextTarget;
+};
+
+function targetsCurrentChat(
+  actionParams: Record<string, unknown>,
+  context: OutboundReplyContext,
+): boolean {
+  const { channel, toolContext, matchesToolContextTarget } = context;
+  const currentChannelId = toolContext?.currentChannelId?.trim();
+  const currentMessagingTarget = toolContext?.currentMessagingTarget?.trim();
+  if (!currentChannelId && !currentMessagingTarget) {
+    return false;
+  }
+  const currentChannelProvider = toolContext?.currentChannelProvider?.trim();
+  if (currentChannelProvider && currentChannelProvider !== channel) {
+    return false;
+  }
+  // The send owner uses the resolved `to`; a stale alias cannot override it.
+  const target =
+    readToolStringParam(actionParams, "to") ??
+    readToolStringParam(actionParams, "target") ??
+    readToolStringParam(actionParams, "channelId");
+  return (
+    !target || matchesCurrentTarget({ channel, target, toolContext, matchesToolContextTarget })
+  );
+}
+
 export function resolveAndApplyOutboundReplyToId(
   actionParams: Record<string, unknown>,
-  context: {
-    channel: ChannelId;
-    toolContext?: ChannelThreadingToolContext;
-    matchesToolContextTarget?: MatchesToolContextTarget;
-  },
+  context: OutboundReplyContext,
 ): OutboundReplyFacts | undefined {
   const explicitReplyToId = readToolStringParam(actionParams, "replyTo");
   const configuredMode = context.toolContext?.replyToMode ?? "off";
   const mode = configuredMode === "batched" ? "first" : configuredMode;
   if (explicitReplyToId) {
-    if (mode === "first") {
-      const hasRepliedRef = context.toolContext?.hasRepliedRef;
-      if (hasRepliedRef) {
-        hasRepliedRef.value = true;
-      }
+    const hasRepliedRef = context.toolContext?.hasRepliedRef;
+    if (mode === "first" && hasRepliedRef && targetsCurrentChat(actionParams, context)) {
+      hasRepliedRef.value = true;
     }
     return { replyToId: explicitReplyToId, source: "explicit" };
   }
-  if (suppressesImplicitThreading(actionParams)) {
+  if (suppressesImplicitThreading(actionParams) || !targetsCurrentChat(actionParams, context)) {
     return undefined;
-  }
-  const { channel, toolContext, matchesToolContextTarget } = context;
-  const currentChannelId = toolContext?.currentChannelId?.trim();
-  const currentMessagingTarget = toolContext?.currentMessagingTarget?.trim();
-  if (!currentChannelId && !currentMessagingTarget) {
-    return undefined;
-  }
-  const currentChannelProvider = toolContext?.currentChannelProvider?.trim();
-  if (currentChannelProvider && currentChannelProvider !== channel) {
-    return undefined;
-  }
-  const explicitTarget =
-    readToolStringParam(actionParams, "target") ??
-    readToolStringParam(actionParams, "to") ??
-    readToolStringParam(actionParams, "channelId");
-  if (explicitTarget) {
-    const target = explicitTarget.trim();
-    if (
-      !(toolContext && matchesToolContextTarget?.({ target, toolContext })) &&
-      target !== currentMessagingTarget &&
-      target !== currentChannelId
-    ) {
-      return undefined;
-    }
   }
   const currentMessageId = context.toolContext?.currentMessageId;
   if (currentMessageId == null || mode === "off") {

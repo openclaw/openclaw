@@ -6,6 +6,7 @@ import { resolveChannelMessageActionFacts } from "../../channels/plugins/message
 import type {
   ChannelId,
   ChannelMessageActionName,
+  ChannelThreadingAdapter,
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -26,33 +27,40 @@ function normalizeTarget(channel: ChannelId, raw: string): string | undefined {
   return normalizeTargetForProvider(channel, raw) ?? raw.trim();
 }
 
+export function matchesCurrentTarget(params: {
+  channel: ChannelId;
+  target: string;
+  toolContext?: ChannelThreadingToolContext;
+  matchesToolContextTarget?: ChannelThreadingAdapter["matchesToolContextTarget"];
+}): boolean {
+  const { channel, target, toolContext } = params;
+  if (!toolContext) {
+    return false;
+  }
+  if (params.matchesToolContextTarget?.({ target, toolContext })) {
+    return true;
+  }
+  const normalizedTarget = normalizeTarget(channel, target);
+  return [toolContext.currentMessagingTarget, toolContext.currentChannelId].some(
+    (current) => current?.trim() && normalizeTarget(channel, current) === normalizedTarget,
+  );
+}
+
 function isCrossContextTarget(params: {
   channel: ChannelId;
   target: string;
   toolContext?: ChannelThreadingToolContext;
 }): boolean {
-  if (
-    params.toolContext &&
-    getChannelPlugin(params.channel)?.threading?.matchesToolContextTarget?.({
-      target: params.target,
-      toolContext: params.toolContext,
-    })
-  ) {
-    return false;
-  }
-  const currentTargets = [
-    params.toolContext?.currentMessagingTarget?.trim(),
-    params.toolContext?.currentChannelId?.trim(),
-  ].filter((target): target is string => Boolean(target));
-  if (currentTargets.length === 0) {
-    return false;
-  }
-  const normalizedTarget = normalizeTarget(params.channel, params.target);
-  if (!normalizedTarget) {
-    return false;
-  }
-  return !currentTargets.some(
-    (currentTarget) => normalizeTarget(params.channel, currentTarget) === normalizedTarget,
+  const { channel, target, toolContext } = params;
+  const hasCurrentTarget =
+    toolContext?.currentMessagingTarget?.trim() || toolContext?.currentChannelId?.trim();
+  return Boolean(
+    hasCurrentTarget &&
+    normalizeTarget(channel, target) &&
+    !matchesCurrentTarget({
+      ...params,
+      matchesToolContextTarget: getChannelPlugin(channel)?.threading?.matchesToolContextTarget,
+    }),
   );
 }
 
