@@ -140,7 +140,7 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
   }: {
     view: ChatPendingInputView | undefined;
     request: PendingInputRequest | undefined;
-    issued: () => boolean;
+    issued: (chip?: ChatPendingInputView["queuedInputs"][number]) => boolean;
   },
   result: Response,
   ids: readonly string[],
@@ -169,9 +169,12 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
         return;
       }
       const current = issued();
-      const page = current ? result.pendingInputs : undefined;
+      const page = result.pendingInputs;
       const reader = current ? view?.request : undefined;
-      const additions = reader?.kind !== "refresh" || reader === request;
+      const additions = current && (reader?.kind !== "refresh" || reader === request);
+      const retained = (key: "id" | "runId", value: string) =>
+        !current &&
+        view?.queuedInputs.some((chip) => chip.queued && chip[key] === value && issued(chip));
       const pending = (
         key: "id" | "runId",
         value: string,
@@ -182,9 +185,10 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
       const items = page?.items.filter((input) =>
         input.queued
           ? additions
-          : reader &&
-            input.state === "cancelled" &&
-            ((input.runId && ids.includes(input.runId)) || pending("id", input.id, true)),
+          : input.state === "cancelled" &&
+            (reader
+              ? (input.runId && ids.includes(input.runId)) || pending("id", input.id, true)
+              : retained("id", input.id)),
       );
       if (
         view &&
@@ -206,7 +210,13 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
         page && items?.length
           ? { ...(additions ? page : { total: items.length }), items }
           : undefined,
-        reader ? confirmed : receipts,
+        reader
+          ? confirmed
+          : current
+            ? receipts
+            : confirmed?.filter(
+                (input) => input.state === "consumed" || retained("runId", input.runId),
+              ),
       );
     },
   };

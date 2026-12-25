@@ -18,6 +18,7 @@ import {
   isVisibleChatHistoryMessage,
   visibleChatHistoryMessages,
 } from "../../lib/chat/message-visibility.ts";
+import { retainPersistedStreamPrefix } from "./chat-history-live-stream.ts";
 import {
   nativeHistoryMessagePosition,
   type ChatHistoryPagination,
@@ -44,7 +45,7 @@ import {
 import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import { getChatSessionProjection, publishChatSessionProjectionMessages } from "./history-merge.ts";
-import { lastUserMessageIndex, retainPersistedStreamPrefix } from "./stream-causal-boundary.ts";
+import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
 import {
   hasAssistantStreamPartReplacement,
   visibleAssistantStreamParts,

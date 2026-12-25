@@ -130,15 +130,16 @@ function captureInputs(state: ChatHistoryHost) {
   const snapshot = (partial = false) => {
     const queued = view?.queuedInputs;
     const page = view?.page;
-    return () =>
+    return (chip?: NonNullable<typeof queued>[number]) =>
       view === getChatPendingInputs(state) &&
       (partial || !view?.request || view.request === request) &&
-      ((view?.queuedInputs === queued && view?.page === page) ||
+      ((view?.page === page &&
+        (view?.queuedInputs === queued || Boolean(partial && chip && queued?.includes(chip)))) ||
         (request?.accepted !== undefined &&
           view?.page === request.accepted.page &&
           view.queuedInputs === request.accepted.queuedInputs));
   };
-  let issued = () => false;
+  let issued: ReturnType<typeof snapshot> = () => false;
   return {
     view,
     request,
@@ -146,7 +147,9 @@ function captureInputs(state: ChatHistoryHost) {
     issue: () => {
       issued = snapshot(true);
     },
-    issued: () => issued(),
+    get issued() {
+      return issued;
+    },
   };
 }
 
