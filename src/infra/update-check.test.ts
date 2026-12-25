@@ -445,6 +445,85 @@ it("uses the npm executable beside Node when PATH omits its directory", async ()
 });
 
 it.skipIf(process.platform !== "win32")(
+  "finds npm in a quoted Windows PATH entry for discovery",
+  async () => {
+    await withTestDir({ prefix: "openclaw-update-check-npm-quoted-" }, async (root) => {
+      const nodeDir = path.join(root, "node");
+      const node = path.join(nodeDir, "node.exe");
+      const npmDir = path.join(root, "npm");
+      const npmCmd = path.join(npmDir, "npm.cmd");
+      await fs.mkdir(nodeDir);
+      await fs.mkdir(npmDir);
+      await fs.writeFile(node, "");
+      await fs.writeFile(npmCmd, "");
+      const calls: string[][] = [];
+      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+        calls.push(argv);
+        return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+      });
+
+      const runner = createNpmMetadataCommandRunner({
+        node,
+        env: { PATH: `"${npmDir}"`, PATHEXT: ".CMD" },
+      });
+
+      assert(runner);
+      await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
+      expect(calls[0]?.[0]).toBe(npmCmd);
+    });
+  },
+);
+
+it.skipIf(process.platform !== "win32")(
+  "uses the npm CLI selected by the Windows npm.cmd prefix launcher",
+  async () => {
+    await withTestDir({ prefix: "openclaw-update-check-npm-prefix-" }, async (root) => {
+      const nodeDir = path.join(root, "R&D", "nodejs");
+      const node = path.join(nodeDir, "node.exe");
+      const npmDir = path.join(root, "npm launcher");
+      const npmCmd = path.join(npmDir, "npm.cmd");
+      const prefixScript = path.join(npmDir, "node_modules", "npm", "bin", "npm-prefix.js");
+      const adjacentCli = path.join(npmDir, "node_modules", "npm", "bin", "npm-cli.js");
+      const prefix = path.join(root, "global prefix");
+      const prefixCli = path.join(prefix, "node_modules", "npm", "bin", "npm-cli.js");
+      await fs.mkdir(nodeDir, { recursive: true });
+      await fs.mkdir(path.dirname(adjacentCli), { recursive: true });
+      await fs.mkdir(path.dirname(prefixCli), { recursive: true });
+      await fs.link(process.execPath, node);
+      await fs.writeFile(npmCmd, "");
+      await fs.writeFile(
+        prefixScript,
+        `process.stdout.write(${JSON.stringify(prefix)} + "\\n");\n`,
+      );
+      await fs.writeFile(adjacentCli, "");
+      await fs.writeFile(prefixCli, "");
+      const calls: string[][] = [];
+      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+        calls.push(argv);
+        return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+      });
+
+      const env = { PATH: `"${npmDir}"`, PATHEXT: ".CMD" };
+      const runner = createNpmMetadataCommandRunner({ node, env });
+      const selectedRunner = createNpmMetadataCommandRunner({
+        npm: { command: npmCmd, node },
+        env,
+      });
+      assert(runner);
+      assert(selectedRunner);
+      await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
+      await selectedRunner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
+
+      expect(calls.map((argv) => argv.slice(0, 2))).toEqual([
+        [node, prefixCli],
+        [node, prefixCli],
+      ]);
+      expect(calls[0]?.slice(2)).toEqual(["view", "openclaw@latest"]);
+    });
+  },
+);
+
+it.skipIf(process.platform !== "win32")(
   "launches npm through the selected Node when the install path has a shell metacharacter",
   async () => {
     await withTestDir({ prefix: "openclaw-update-check-npm-ampersand-" }, async (root) => {
@@ -504,6 +583,29 @@ it("checks extended-stable through its public selector when bundled npm is unava
       registry: { latestVersion: "2026.12.20", tag: "extended-stable" },
     });
     expect(npmCommand.resolveNpmCommand).not.toHaveBeenCalled();
+  } finally {
+    if (bun) {
+      Object.defineProperty(process.versions, "bun", bun);
+    } else {
+      Reflect.deleteProperty(process.versions, "bun");
+    }
+  }
+});
+
+it("falls back to public registry metadata when bundled npm is unavailable", async () => {
+  registryReply("latest", { json: packageMetadata("2026.12.25") });
+  const npmCommand = await import("./npm-command.js");
+  vi.spyOn(npmCommand, "resolveNpmCommand").mockImplementation(() => {
+    throw new Error("Bundled npm CLI is missing: /opt/openclaw/node_modules/npm/bin/npm-cli.js");
+  });
+  const bun = Object.getOwnPropertyDescriptor(process.versions, "bun");
+  Object.defineProperty(process.versions, "bun", { value: "1.0.0", configurable: true });
+  try {
+    await expect(registryStatus({ resolveRegistryChannel: () => "stable" })).resolves.toMatchObject(
+      {
+        registry: { latestVersion: "2026.12.25", tag: "latest" },
+      },
+    );
   } finally {
     if (bun) {
       Object.defineProperty(process.versions, "bun", bun);

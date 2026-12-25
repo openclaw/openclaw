@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -10,10 +11,10 @@ import {
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
 import { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
-import { resolveExecutablePath } from "./executable-path.js";
+import { isExecutableFile } from "./executable-path.js";
 import { cancelUnreadResponseBody } from "./http-body.js";
 import { tryReadJson } from "./json-files.js";
-import type { NodeNpm } from "./node-npm.js";
+import { resolveNodeNpm, type NodeNpm } from "./node-npm.js";
 import { resolveNpmCommand } from "./npm-command.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
@@ -60,17 +61,69 @@ export type NpmMetadataCommandRunner = (
   code: number | null;
 }>;
 
-function resolveDirectNpmCommand(node: string, npmCommand: string): string[] | undefined {
+function resolveLauncherNpmCli(
+  node: string,
+  npmCommand: string,
+  env: NodeJS.ProcessEnv,
+  cwd?: string,
+): string | undefined {
+  if (path.basename(npmCommand).toLowerCase() !== "npm.cmd") {
+    return undefined;
+  }
+  const prefixScript = path.join(
+    path.dirname(npmCommand),
+    "node_modules",
+    "npm",
+    "bin",
+    "npm-prefix.js",
+  );
+  if (!fs.existsSync(prefixScript)) {
+    return undefined;
+  }
+  try {
+    // npm.cmd asks npm-prefix.js for the effective prefix and prefers that
+    // prefix's npm-cli.js over the copy beside the launcher.
+    const stdout = execFileSync(node, [prefixScript], {
+      ...(cwd ? { cwd } : {}),
+      env,
+      encoding: "utf8",
+      timeout: 5_000,
+      maxBuffer: 64 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    const prefix = stdout
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .find(Boolean);
+    if (!prefix) {
+      return undefined;
+    }
+    const cli = path.join(prefix, "node_modules", "npm", "bin", "npm-cli.js");
+    return fs.existsSync(cli) ? cli : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveDirectNpmCommand(
+  node: string,
+  npmCommand: string,
+  env: NodeJS.ProcessEnv,
+  cwd?: string,
+): string[] | undefined {
   if (process.platform !== "win32") {
     return undefined;
   }
+  if (path.basename(npmCommand).toLowerCase() === "npm-cli.js") {
+    return fs.existsSync(npmCommand) ? [node, npmCommand] : undefined;
+  }
   const cli =
-    path.basename(npmCommand).toLowerCase() === "npm-cli.js" && fs.existsSync(npmCommand)
-      ? npmCommand
-      : [
-          path.join(path.dirname(npmCommand), "node_modules", "npm", "bin", "npm-cli.js"),
-          path.join(path.dirname(node), "node_modules", "npm", "bin", "npm-cli.js"),
-        ].find((candidate) => fs.existsSync(candidate));
+    resolveLauncherNpmCli(node, npmCommand, env, cwd) ??
+    [
+      path.join(path.dirname(npmCommand), "node_modules", "npm", "bin", "npm-cli.js"),
+      path.join(path.dirname(node), "node_modules", "npm", "bin", "npm-cli.js"),
+    ].find((candidate) => fs.existsSync(candidate));
   return cli ? [node, cli] : undefined;
 }
 
@@ -79,20 +132,32 @@ export function createNpmMetadataCommandRunner(
 ): NpmMetadataCommandRunner | undefined {
   const node = params.node ?? process.execPath;
   const baseEnv = withNodeRuntimePath(params.env ?? process.env, params.npm?.node ?? node);
-  let command: string[];
+  let npmNode = node;
+  let npmCommand: string | undefined;
+  let bundled: string[] | undefined;
   if (params.npm) {
-    command = resolveDirectNpmCommand(params.npm.node, params.npm.command) ?? [params.npm.command];
+    npmNode = params.npm.node;
+    npmCommand = params.npm.command;
   } else if (process.versions.bun) {
-    command = resolveNpmCommand([]);
-  } else {
-    const resolved = resolveExecutablePath("npm", { env: baseEnv });
-    if (!resolved) {
+    try {
+      bundled = resolveNpmCommand([]);
+    } catch {
       return undefined;
     }
-    command = resolveDirectNpmCommand(node, resolved) ?? [resolved];
+  } else {
+    const resolved = resolveNodeNpm(node, baseEnv);
+    if (!isExecutableFile(resolved.command, { env: baseEnv })) {
+      return undefined;
+    }
+    npmNode = resolved.node;
+    npmCommand = resolved.command;
   }
-  return (argv, options) =>
-    runCommandWithTimeout([...command, ...argv.slice(1)], { ...options, baseEnv });
+  return (argv, options) => {
+    const direct =
+      bundled ?? resolveDirectNpmCommand(npmNode, npmCommand!, options.env ?? baseEnv, options.cwd);
+    const command = direct ?? [npmCommand!];
+    return runCommandWithTimeout([...command, ...argv.slice(1)], { ...options, baseEnv });
+  };
 }
 
 function parseNpmPackageTargetMetadata(

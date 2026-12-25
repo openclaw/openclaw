@@ -264,15 +264,21 @@ function formatRegistryFailureForLog(failure: string): string {
   const code =
     /(?:^|\n)npm view failed:\s*([A-Z][A-Z0-9_]+)(?:\n|$)/u.exec(failure)?.[1] ??
     /\bnpm (?:ERR!|error) code ([A-Z][A-Z0-9_]+)\b/u.exec(failure)?.[1];
-  const status = /\b(401|403|404|5\d\d)\b/u.exec(failure)?.[1];
-  if (code === "E401" || code === "E403" || status === "401" || status === "403") {
-    return `registry rejected the request (${code ?? `HTTP ${status}`})`;
-  }
-  if (code === "E404" || code === "ETARGET" || status === "404") {
-    return `package metadata not found (${code ?? `HTTP ${status}`})`;
-  }
   if (code) {
+    if (code === "E401" || code === "E403") {
+      return `registry rejected the request (${code})`;
+    }
+    if (code === "E404" || code === "ETARGET") {
+      return `package metadata not found (${code})`;
+    }
     return `registry lookup failed (${code})`;
+  }
+  const status = /\b(401|403|404|5\d\d)\b/u.exec(failure)?.[1];
+  if (status === "401" || status === "403") {
+    return `registry rejected the request (HTTP ${status})`;
+  }
+  if (status === "404") {
+    return `package metadata not found (HTTP ${status})`;
   }
   return status ? `registry unavailable (HTTP ${status})` : "registry lookup failed";
 }

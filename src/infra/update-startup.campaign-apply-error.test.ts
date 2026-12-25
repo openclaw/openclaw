@@ -247,6 +247,13 @@ describe("scheduled update discovery and application", () => {
       },
       "registry lookup failed (EAI_AGAIN)",
     ],
+    [
+      "stable",
+      {
+        error: "npm view failed: EAI_AGAIN\nqueryA ETIMEDOUT https://mirror-404.example/openclaw",
+      },
+      "registry lookup failed (EAI_AGAIN)",
+    ],
   ] as const)(
     "logs %s registry failure without recording a completed check: %j",
     async (channel, failure, loggedReason) => {
