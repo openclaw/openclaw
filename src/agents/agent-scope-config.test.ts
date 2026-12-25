@@ -31,6 +31,7 @@ import {
   resolveAmbientOwnerAgentId as ambientOwner,
   resolveDefaultAgentDir as defaultAgentDir,
   resolveDefaultAgentId as defaultAgent,
+  resolveSessionAgentId,
   resolveSoleAgentId as soleAgent,
   tryResolveAmbientOwnerAgentId as tryAmbientOwner,
   tryResolveAgentOperationAgentId as tryOperationAgent,
@@ -59,6 +60,23 @@ const legacy = (list?: LegacyAgentListEntry[]): OpenClawConfigWithLegacyRoster =
 });
 
 describe("agent roster resolution", () => {
+  it("identifies a fixed-store fallback conflict", () => {
+    const config = {
+      agents: { entries: { main: {}, ops: {} }, defaults: { sessionStore: { agentId: "ops" } } },
+      session: { store: "/tmp/shared.sqlite" },
+    };
+    expect(() =>
+      resolveSessionAgentId({ config, sessionKey: "main", fallbackAgentId: "main" }),
+    ).toThrow(
+      expect.objectContaining({
+        name: "AgentSelectionRequiredError",
+        code: "AGENT_SELECTION_REQUIRED",
+        agentIds: ["main", "ops"],
+        message: 'The shared fixed-store row belongs to "ops", not "main".',
+      }),
+    );
+  });
+
   it("resolves authored agent paths without projecting unrelated defaults", () => {
     const readFastMode = vi.fn(() => false);
     const agentDir = path.resolve("fixture-agent-dir");
