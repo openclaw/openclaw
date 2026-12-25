@@ -15,6 +15,7 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "./session-accessor.js";
+import { prepareSessionForkTranscript } from "./session-accessor.sqlite-parent-session.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import {
   transcriptScope,
@@ -140,6 +141,23 @@ it("shares history through every fork route once new chats use V2", () =>
     expect(forks.map((id) => [format(parent, id), owners(parent, id)])).toEqual(
       forks.map(() => ["v2", ["parent"]]),
     );
+  }));
+
+it("shares the whole history with a side chat instead of copying its recent context", () =>
+  withTranscriptDatabase("parent", async ({ scope: parent }) => {
+    choose("v2");
+    await startChat(parent);
+    const side = await prepareSessionForkTranscript({
+      agentId: "main",
+      contextOnly: true,
+      parentEntry: { sessionId: parent.sessionId, updatedAt: Date.now() },
+      parentSessionKey: parent.sessionKey,
+      sessionKey: "agent:main:side",
+      storePath: parent.storePath,
+    });
+    expect.assert(side.status === "prepared");
+    expect(side.sharedFork?.sourceSessionId).toBe("parent");
+    expect(side.events).toHaveLength(1);
   }));
 
 it("copies the history when new chats use V1, even from a V2 chat", () =>
