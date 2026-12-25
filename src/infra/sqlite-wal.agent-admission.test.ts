@@ -313,7 +313,6 @@ it.each([
 
 const workerSource = String.raw`
   const { parentPort, workerData } = require("node:worker_threads");
-  const { setImmediate: nextTurn } = require("node:timers/promises");
   const messages = [];
   let receiver;
   parentPort.on("message", (message) => {
@@ -366,6 +365,15 @@ const workerSource = String.raw`
     fs.promises.readdir = (pathname, ...args) => pathname === "/proc/self/fd"
       ? Promise.resolve([]) : readdir(pathname, ...args);
     const nativeExec = database.db.exec.bind(database.db);
+    const admission = globalThis[Symbol.for("openclaw.sqliteWalWriteAdmissions")].get(database.db);
+    const admit = admission.admit;
+    const queued = new Promise((resolve) => {
+      admission.admit = (operation) => {
+        const pending = admit(operation);
+        resolve();
+        return pending;
+      };
+    });
     const withinAdmission = [];
     database.db.exec = (sql) => {
       if (sql.startsWith("PRAGMA incremental_vacuum(")) withinAdmission.push(admitted);
@@ -376,7 +384,7 @@ const workerSource = String.raw`
     if (command.type !== "tick") throw new Error("Expected timer command");
     if (!workerData.revoke) {
       periodicWork.push(periodic(), periodic(), periodic());
-      await nextTurn();
+      await queued;
     }
     parentPort.postMessage({ type: "ticked", count: withinAdmission.length });
     if (!workerData.retire) {
@@ -384,7 +392,7 @@ const workerSource = String.raw`
       await agent.withOpenClawAgentDatabaseAdmission(workerData.options, withAdmission, async () => {
         if (workerData.revoke) {
           periodicWork.push(periodic());
-          await nextTurn();
+          await queued;
           authorized = false;
         }
       });
