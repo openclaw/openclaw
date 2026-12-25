@@ -1814,6 +1814,12 @@ describe("buildLiveGatewayConfig", () => {
           entries: { ops: {} },
         },
         talk: { agentId: "ops" },
+        session: { store: "/operator/sessions.json" },
+        database: {
+          engine: "postgres",
+          families: { agent: { engine: "postgres" } },
+          postgres: { connection: "postgresql://example.invalid/live-test" },
+        },
         bindings: [{ agentId: "ops", match: { channel: "telegram" } }],
         broadcast: {
           strategy: "parallel",
@@ -1834,6 +1840,8 @@ describe("buildLiveGatewayConfig", () => {
     });
     expect(cfg.bindings).toBeUndefined();
     expect(cfg.broadcast).toBeUndefined();
+    expect(cfg.session?.store).toBeUndefined();
+    expect(cfg.database).toBeUndefined();
     expect(OpenClawSchema.safeParse(cfg).success).toBe(true);
   });
 
@@ -4763,6 +4771,8 @@ function buildLiveGatewayConfig(params: {
     ...isolateLiveGatewayConfig(params.cfg),
     bindings: undefined,
     broadcast: undefined,
+    database: undefined,
+    session: { ...params.cfg.session, store: undefined },
     talk: params.cfg.talk ? { ...params.cfg.talk, agentId: undefined } : undefined,
     agents: {
       ...params.cfg.agents,
@@ -6502,6 +6512,7 @@ describeLive("gateway live (dev agent, profile keys)", () => {
       const toolText = await requestGatewayAgentText({
         client,
         sessionKey,
+        channel: "webchat",
         idempotencyKey: `idem-${randomUUID()}-tool`,
         modelKey: "anthropic/claude-opus-4-6",
         message:
@@ -6533,14 +6544,18 @@ describeLive("gateway live (dev agent, profile keys)", () => {
         "zai-fallback: sessions-patch-zai",
       );
 
+      const followupBaselineMessageCount = (await readSessionMessagesForLiveProbe(sessionKey))
+        .length;
+      const followupMessage =
+        "Use the file contents returned by the previous turn, without calling another tool. " +
+        "Reply with only the complete values of nonceA then nonceB, separated by one space.";
       const followupText = await requestGatewayAgentText({
         client,
         sessionKey,
+        channel: "webchat",
         idempotencyKey: `idem-${randomUUID()}-followup`,
         modelKey: "zai/glm-5.1",
-        message:
-          "Use the file contents returned by the previous turn, without calling another tool. " +
-          "Reply with only the complete values of nonceA then nonceB, separated by one space.",
+        message: followupMessage,
         thinkingLevel: THINKING_LEVEL,
         context: "zai-fallback: followup",
       });
@@ -6550,6 +6565,22 @@ describeLive("gateway live (dev agent, profile keys)", () => {
         phase: "zai-fallback-followup",
         label: "zai-fallback",
       });
+      const followupTurn = sessionMessagesAfterNextUserTurn(
+        await readSessionMessagesForLiveProbe(sessionKey),
+        followupBaselineMessageCount,
+        followupMessage,
+      );
+      expect(
+        followupTurn.some(
+          (message) =>
+            isRecord(message) &&
+            (message.role === "toolResult" ||
+              (message.role === "assistant" &&
+                Array.isArray(message.content) &&
+                message.content.some((block) => isRecord(block) && block.type === "toolCall"))),
+        ),
+        "z.ai recall must not call tools",
+      ).toBe(false);
       expect(followupText.trim()).toBe(`${nonceA} ${nonceB}`);
       await assertGatewayLiveTranscriptModelIdentity({
         sessionKey,
