@@ -303,6 +303,7 @@ const SHAREPOINT_INVALID_FOLDERS = [
   "Team\uDBFF\uDBFFReports",
   "a".repeat(256),
   ` ${"a".repeat(256)} `,
+  "\u{1F4C1}".repeat(256),
 ];
 
 const SHAREPOINT_VALID_FOLDERS = [
@@ -317,6 +318,8 @@ const SHAREPOINT_VALID_FOLDERS = [
   ["vti_Reports", "vti_Reports"],
   ["Reports \u{1F4C1}", "Reports%20%F0%9F%93%81"],
   [` ${"a".repeat(255)} `, "a".repeat(255)],
+  ["\u{1F4C1}".repeat(128), "%F0%9F%93%81".repeat(128)],
+  ["\u{1F4C1}".repeat(255), "%F0%9F%93%81".repeat(255)],
 ] as const;
 
 describe("graph upload helpers", () => {
