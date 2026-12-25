@@ -356,6 +356,24 @@ describe("plugins cli list", () => {
     });
   });
 
+  it.each([true, false])(
+    "distinguishes an empty registry from a missing one (saved=%s)",
+    async (saved) => {
+      const empty = { plugins: [] };
+      inspectRegistry.mockResolvedValueOnce({
+        state: saved ? "fresh" : "missing",
+        refreshReasons: saved ? [] : ["missing"],
+        differences: [],
+        current: empty,
+        persisted: saved ? empty : null,
+      });
+      await plugins("registry");
+      expect(logs.join("\n")).toContain(
+        saved ? "Persisted: 0/0 enabled plugins" : "Persisted: unavailable",
+      );
+    },
+  );
+
   it("refreshes the persisted plugin registry on request", async () => {
     refreshRegistry.mockResolvedValue({
       plugins: [

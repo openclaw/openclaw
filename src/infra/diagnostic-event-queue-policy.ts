@@ -1,5 +1,6 @@
 const ASYNC_EVENT = { priority: false, publicExcluded: false };
 const DIAGNOSTIC_EVENT_POLICIES = [
+  { ...ASYNC_EVENT, name: "audit.health", publicExcluded: true },
   { ...ASYNC_EVENT, name: "worker.request" },
   { ...ASYNC_EVENT, name: "diagnostic.gc", publicExcluded: true },
   { ...ASYNC_EVENT, name: "gateway.event_loop.sample", publicExcluded: true },

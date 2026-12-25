@@ -170,12 +170,75 @@ it.each([
     expect(result.owned).toBe(true);
     const messages = await transcriptMessages(target);
     expect(messages).toMatchObject([{ role: "assistant", content: [{ type: "text", text }] }]);
+    expect(Reflect.get(messages[0]!, "excludeFromContext")).toBe(privateCompletion);
     expect(Reflect.get(messages[0]!, "display") === false).toBe(hidden);
     expect(updates).toHaveLength(1);
     expect(Reflect.get(updates[0]!.message!, "display") === false).toBe(hidden);
     expect(readSessionTranscriptRunId(updates[0]!.message)).toBe("cli-coordination-run");
   },
 );
+
+it.each([
+  { name: "parent", parent: { input: 1_000_000, cacheWrite: 10 }, child: { input: 1_000_000 } },
+  { name: "child", parent: { input: 1_000_000 }, child: { input: 1_000_000, cacheWrite: 10 } },
+])("reports a turn as partial when its $name call has an unpriced bucket", async (calls) => {
+  const modelId = "partial-cli-child-test";
+  const provider = "claude-cli";
+  const config = sourcePricing(provider, modelId, {
+    input: 2,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    unpriced: ["cacheWrite"],
+  });
+  const result = await buildCliAssistantTranscriptUsage({
+    runParams: { provider, config },
+    modelId,
+    usage: calls.parent,
+    childUsage: { calls: [{ model: modelId, usage: calls.child }], incomplete: false },
+  });
+  expect(result.usage.cost).toMatchObject({ input: 4, total: 4, status: "partial" });
+  expect(result.costUsd).toBeUndefined();
+});
+
+it("reports a combined turn as unavailable when no call has a known price", async () => {
+  const modelId = "unpriced-cli-child-test";
+  const provider = "claude-cli";
+  const config = sourcePricing(provider, modelId, {
+    input: 2,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    unpriced: ["cacheWrite"],
+  });
+  const result = await buildCliAssistantTranscriptUsage({
+    runParams: { provider, config },
+    modelId,
+    usage: { cacheWrite: 10 },
+    childUsage: { calls: [{ model: modelId, usage: { cacheWrite: 5 } }], incomplete: false },
+  });
+  expect(result.usage.cost).toMatchObject({ total: 0, status: "unavailable" });
+  expect(result.costUsd).toBeUndefined();
+});
+
+it("keeps a CLI turn's known subtotal without reporting it as the full cost", async () => {
+  const modelId = "partial-cli-test";
+  const provider = "claude-cli";
+  const config = sourcePricing(provider, modelId, {
+    input: 2,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    unpriced: ["cacheWrite"],
+  });
+  const result = await buildCliAssistantTranscriptUsage({
+    runParams: { provider, config },
+    modelId,
+    usage: { input: 1_000_000, cacheWrite: 10 },
+  });
+  expect(result.usage.cost).toMatchObject({ input: 2, total: 2, status: "partial" });
+  expect(result.costUsd).toBeUndefined();
+});
 
 it.each([
   { name: "unmeasured", fields: {}, rate: null },

@@ -51,7 +51,7 @@ suite.define(() => {
     let proxy: ViteDevServer | undefined;
     const keys = Array.from(
       { length: 12 },
-      (_, i) => "agent:work:" + (i < 10 ? "" : "subagent:") + "count-proof-" + i,
+      (_, i) => "agent:work:" + (i < 10 ? "dashboard:" : "subagent:") + "count-proof-" + i,
     );
     const runIds = keys.map((_, i) => "count-proof-run-" + i);
     const claims = new Map<string, string | undefined>();
@@ -96,6 +96,7 @@ suite.define(() => {
             sessionId: "count-proof-session-" + index,
             updatedAt: now - (keys.length - index) * 1_000,
             label: index === keys.length ? "Count proof" : "Background work " + (index + 1),
+            spawnedBy: index >= 10 && index < keys.length ? keys[0] : undefined,
             visibility: "shared",
             createdActor: { type: "human", source: "profile", id: profile.id },
           },
@@ -189,8 +190,8 @@ suite.define(() => {
               await page.clock.runFor(20);
               return person.getAttribute("aria-description");
             })
-            .toContain("11 open sessions, 12 running");
-          expect(await person.locator('[data-session-count="running"]').textContent()).toBe("12");
+            .toContain("11 open sessions, 10 running");
+          expect(await person.locator('[data-session-count="running"]').textContent()).toBe("10");
           expect(await person.locator('[data-session-count="open"]').textContent()).toBe("11");
           stoppedEvents.clear();
           for (const [index, runId] of runIds.entries()) {

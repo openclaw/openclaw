@@ -54,7 +54,7 @@ openclaw gateway --port 18789 --tailscale serve
 
 For a trusted same-LAN setup, use an authenticated `gateway.bind: "lan"` instead. The default loopback bind is not reachable from a phone. If the Gateway is not configured yet, run `openclaw onboard` first so setup-code creation has a token or password auth path.
 
-2. Open the [Control UI](/web/control-ui), select **Nodes**, and click **Connect a device** on the **Devices** page. Full access is selected by default; choose Limited access only to omit administrative Gateway controls. Click **Create setup code**.
+2. Open the [Control UI](/web/control-ui), select **Settings → Devices**, and click **Connect a device**. Full access is selected by default; choose Limited access only to omit administrative Gateway controls. Click **Create setup code**.
 
 3. In the iOS app, open **Settings** -> **Gateway**, scan the QR code (or paste the setup code), and connect. Use a mobile setup code from Control UI or [`openclaw qr`](/cli/qr), not a join URL from [`openclaw devices join-code`](/cli/devices#openclaw-devices-join-code).
 
@@ -133,7 +133,7 @@ Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
 - **Side Chat**: on a Gateway that supports session-backed Side Chat, in a saved conversation, tap **… → Side Chat** to ask a separate question with the earlier conversation as context. Tap **Show context** to read it. If the agent is busy, Side chat starts at the last completed reply. Drag the sheet up to expand it or swipe down to return to the original chat. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
 - **Offline outbox**: text sent while disconnected is queued per Gateway (up to 50 messages), sent in order on reconnect, and expires after 48 hours. **Forget** and **Reset Onboarding** clear the outbox and offline cache.
-- **Not sent**: tap it or touch and hold the message for **Try Again**, **Edit**, or **Discard**. If the final attempt is rejected, the text returns to the composer with **Not sent: … Your message is back in the composer.** **May not have sent** means delivery is uncertain; retrying can send a duplicate.
+- **Not sent**: tap or hold a failed message for **Try Again**, **Edit**, or **Discard**. If a message expires or all attempts fail, its text can return to the empty field. Tap **Not sent** above the draft to resume typing at the end. Editing or sending clears the notice. **May not have sent** means retrying could send a duplicate.
 - **During replies**: Send follows the Gateway's [queue mode](/concepts/queue). Hold Send for **Steer Now** or **Queue Next**, or type `/steer`.
 - **Message actions**: hold for **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation and voice recording stop and disable playback.
 - **Reasoning and tools**: reasoning appears only with `/reasoning on` and **Settings → Chat → Show reasoning & tool activity** enabled. **Interrupted** marks a stopped reply. **Output truncated** means the session catalog supplied only part of an imported message.

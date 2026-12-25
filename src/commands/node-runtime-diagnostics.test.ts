@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import * as runtimeGuard from "../infra/runtime-guard.js";
 import { runDoctorLintCli } from "./doctor-lint.js";
+import { collectNodeRuntimeFindings } from "./node-runtime-diagnostics.js";
 import { statusCommand } from "./status.command.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -112,6 +113,22 @@ it("keeps repair guidance in JSON despite invalid config", async () => {
   expectFinding({ checkId: "core/doctor/final-config-validation" });
   expectFinding({ checkId: nodeCheck, message: contains("26.0.0"), fixHint: repairHint });
   expectFinding({ source: "gateway-service", message: contains("22.23.2"), fixHint: repairHint });
+});
+
+it("includes Node upgrade commands in the Gateway service security warning", async () => {
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", "ambient");
+  mocks.resolveNodeRuntimeInfo.mockResolvedValue({ status: "supported", version: "24.22.1" });
+
+  const findings = await collectNodeRuntimeFindings({ OPENCLAW_CONTAINER_HINT: "gw" });
+  const hint = findings.find((finding) => finding.source === "gateway-service")?.fixHint;
+  const [warning, pinned, unpinned] = hint?.split("\n") ?? [];
+  expect(warning).toContain("start a stopped or unloaded service");
+  expect(warning).toContain("restore automatic startup at login or boot");
+  expect(warning).toContain("--port <existing-port>");
+  expect(pinned).toContain(
+    '`openclaw --container gw gateway install --runtime-path "<absolute-path-to-node>"`',
+  );
+  expect(unpinned).toContain("`openclaw --container gw gateway install --runtime node`");
 });
 
 it.each(["unsupported", "probe-failed"] as const)(

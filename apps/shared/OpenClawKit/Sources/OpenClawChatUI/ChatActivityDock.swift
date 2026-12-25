@@ -101,16 +101,16 @@ struct ChatActivityDock: View {
             hidden: hidden,
             filter: self.pullRequestPills,
             knownStates: self.knownPullRequestStates)
-        let hasPills = !pills.isEmpty || self.viewModel.replyTarget != nil
-        let sharesRow = hasPills && self.panels?.panel != .effort
-        let status = self.viewModel.statusStrip.current
+        let (status, draftPill) = self.viewModel.composerStatuses
+        let hasPills = draftPill != nil || !pills.isEmpty || self.viewModel.replyTarget != nil
+        let sharesRow = hasPills && draftPill == nil && self.panels?.panel != .effort
         ChatStatusStripView(
             viewModel: self.viewModel,
             spaceBelow: hasPills
                 ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.dockTop - ChatActivityPillMetrics.hitOutset
                 : self.approvalShown ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap,
             showsCompactStatus: !sharesRow)
-            .chatColumn(self.column)
+            .chatColumn(margin: self.column.composerMargin)
             .modifier(ChatComposerReplacementStrip(viewModel: self.viewModel))
             .modifier(ChatModelSignInStrip(viewModel: self.viewModel))
             .modifier(ChatPlacementStrip(viewModel: self.viewModel))
@@ -141,7 +141,7 @@ struct ChatActivityDock: View {
                 viewModel: self.viewModel,
                 failedGoal: self.$failedGoal,
                 pills: pills,
-                status: sharesRow && status?.isWide == false ? status : nil,
+                status: draftPill ?? (sharesRow && status?.isWide == false ? status : nil),
                 sheetIsOpen: self.sheet != nil,
                 pullRequests: self.viewModel.linkedPullRequests,
                 visibilityScope: scope,
@@ -171,7 +171,9 @@ struct ChatActivityDock: View {
                         ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.hitOutset
                         : ChatActivityPillMetrics.dockBottom)
         }
-        self.accessory?.chatColumn(self.column).modifier(ChatComposerPanelsYield())
+        self.accessory?
+            .chatColumn(margin: self.column.composerMargin)
+            .modifier(ChatComposerPanelsYield())
             .onGeometryChange(for: Bool.self) { $0.size.height > 0 } action: { self.approvalShown = $0 }
             .padding(.bottom, self.approvalShown ? ChatStatusStripMetrics.composerGap : 0)
             .sheet(item: self.$sheet, onDismiss: self.openSelectedChild) { sheet in

@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -412,4 +413,24 @@ describe("sessions page lifecycle", () => {
       sessions.dispose();
     }
   });
+});
+it("keeps the latest device list when a previous filter opening finishes last", async () => {
+  const first = createDeferred<unknown>();
+  const inventory = (label: string) => ({ environments: [{ id: "studio", label }] });
+  const list = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(inventory("Studio"));
+  const client = createTestGatewayClient((method) =>
+    method === "environments.list" ? list() : Promise.resolve({}),
+  );
+  const { gateway } = createGateway(client);
+  const page = await createRenderedPage(
+    createContext(gateway, createSessions()),
+    sessionsResult([], 1),
+  );
+  page.onFiltersOpen();
+  page.onFiltersOpen();
+  const current = [{ value: "studio", label: "Studio" }];
+  await waitForFast(() => expect(page.deviceOptions).toEqual(current));
+  first.resolve(inventory("Previous studio"));
+  await nextTurn();
+  expect(page.deviceOptions).toEqual(current);
 });

@@ -55,6 +55,8 @@ type ModelSearchRow = Pick<
   };
 };
 
+type ModelSearchRuns = SessionListRowContext["subagentRuns"]["inputs"];
+
 type ModelSearchFields = {
   ref: (provider?: string, model?: string) => boolean;
   runtime: (id?: string) => boolean;
@@ -110,6 +112,17 @@ function visitModelSearchRow(row: ModelSearchRow, fields: ModelSearchFields): bo
       typeof runtime.fallback !== "string" ||
       fields.label(formatAgentRuntimeLabel({ id: runtime.id, fallback: runtime.fallback })))
   );
+}
+
+function visitModelSearchRuns(inputs: ModelSearchRuns, fields: ModelSearchFields): boolean {
+  for (const runs of [inputs.runs.values(), inputs.inMemoryRuns]) {
+    for (const run of runs) {
+      if (!fields.ref(undefined, run.model)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 export function prepareSessionRowModelSearch(
@@ -231,14 +244,7 @@ export function prepareSessionRowModelSearch(
       catalogModel(model);
     }
   }
-  for (const runs of [
-    params.rowContext.subagentRuns.inputs.runs.values(),
-    params.rowContext.subagentRuns.inputs.inMemoryRuns,
-  ]) {
-    for (const run of runs) {
-      ref(undefined, run.model);
-    }
-  }
+  visitModelSearchRuns(params.rowContext.subagentRuns.inputs, collect);
   const inputRefs = refs;
   refs = new Map(Array.from(inputRefs, ([provider, ids]) => [provider, new Set(ids)]));
   for (const snapshot of metadata) {
@@ -325,6 +331,7 @@ export function prepareSessionRowModelSearch(
   return Object.assign(match, {
     coversRow: (row: ModelSearchRow) =>
       agents.has(row.agentId) && visitModelSearchRow(row, covered),
+    coversRuns: (inputs: ModelSearchRuns) => visitModelSearchRuns(inputs, covered),
   });
 }
 

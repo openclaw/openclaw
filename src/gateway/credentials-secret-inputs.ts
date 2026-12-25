@@ -55,7 +55,7 @@ async function resolveConfiguredGatewaySecretInput(params: {
       value: ref ?? configuredValue,
       env: params.env,
       normalize: trimToUndefined,
-      onResolveRefError: (error) => {
+      onResolveRefError: (error, failedRef) => {
         if (isSecretResolutionError(error) && error.code === "SECRET_REF_REDACTED_VALUE") {
           throw error;
         }
@@ -69,7 +69,7 @@ async function resolveConfiguredGatewaySecretInput(params: {
         ) {
           throw new GatewaySecretRefUnavailableError(params.path, "provider-unavailable");
         }
-        throw new GatewaySecretRefUnavailableError(params.path);
+        throw new GatewaySecretRefUnavailableError(params.path, undefined, failedRef);
       },
     });
   const value =
