@@ -19,7 +19,10 @@ export async function resolveSessionDiffBase(params: {
   const defaultRef = await params.gitOut(params.root, ["symbolic-ref", "refs/remotes/origin/HEAD"]);
   const remoteDefault = defaultRef?.trim() || null;
   const defaultShort = remoteDefault?.replace(/^refs\/remotes\//, "").replace(/^origin\//, "");
-  if (remoteDefault && defaultShort && params.branch !== defaultShort) {
+  if (remoteDefault && defaultShort) {
+    if (params.branch === defaultShort) {
+      return { base: params.head, baseRef: "HEAD" };
+    }
     const mergeBase = await params.gitOut(params.root, ["merge-base", remoteDefault, params.head]);
     if (mergeBase?.trim()) {
       return { base: mergeBase.trim(), baseRef: defaultShort };

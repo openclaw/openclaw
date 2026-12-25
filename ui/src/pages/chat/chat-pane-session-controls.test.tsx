@@ -24,6 +24,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { installModelPickerLayout } from "../../test-helpers/model-picker-layout.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -545,7 +546,6 @@ describe("chat pane composer controls", () => {
     ).toBe("Permissions: Full access");
     expect(full?.hasAttribute("disabled")).toBe(true);
     expect(full?.getAttribute("aria-checked")).toBe("true");
-    expect(full?.querySelector(".chat-controls__permission-shortcut")).toBeNull();
     expect(full?.querySelector(".chat-controls__permission-lock")).not.toBeNull();
     expect(full?.querySelector(".chat-controls__inline-select-check")).toBeNull();
     expect(full?.getAttribute("aria-label")).toContain("Only admins can turn on Full access.");
@@ -792,17 +792,15 @@ describe("chat pane model controls", () => {
       updatedAt: number,
       sessionKey = row.key,
     ) =>
-      emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: {
+      emitEvent(
+        gatewayEventFrame("sessions.changed", {
           sessionKey,
           agentId: "main",
           runId,
           phase: "model",
           session: { ...row, key: sessionKey, updatedAt, activeModel: model },
-        },
-      });
+        }),
+      );
     const expectFallbackExecution = () => {
       expect(draw()).toContain("Primary");
       expect(state.sessionsResult?.sessions[0]?.activeModel).toBe("fallback");
@@ -874,6 +872,7 @@ describe("chat pane model controls", () => {
         {
           timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
           signal: expect.any(AbortSignal),
+          onSent: expect.any(Function),
           retainSentResultOnAbort: true,
         },
       ),

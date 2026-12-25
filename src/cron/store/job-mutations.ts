@@ -30,6 +30,11 @@ import {
   reconcileRuntimeAuthority,
 } from "../service/jobs-tool-policy.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "../service/jobs.js";
+import {
+  matchesOpenClawIdJob,
+  requiresCronRecreation,
+  suspendedCronProfile,
+} from "../service/openclaw-id-impact.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
@@ -83,6 +88,91 @@ export function planCronJobMutation(
   const next: CronStoreFile = { version: 1, jobs: [...previous.jobs] };
   const plan: CronJobMutationPlan = { previous, next, notifications: [], logs: [] };
   const { nowMs: now, defaultAgentId, cronConfig, configuredChannels, userTimezone } = snapshot;
+  if (mutation.kind === "reauthorize-openclaw-id") {
+    const result: NonNullable<CronJobMutationPlan["reauthorization"]> = {
+      restored: [],
+      skipped: [],
+    };
+    plan.reauthorization = result;
+    const indexes = new Map(previous.jobs.map((job, index) => [job.id, index]));
+    for (const { id, revision, ...source } of mutation.jobs) {
+      const index = indexes.get(id);
+      const job = index === undefined ? undefined : next.jobs[index];
+      if (
+        index === undefined ||
+        !job?.openClawIdSuspension ||
+        suspendedCronProfile(job) !== source.operatorSource.snapshot.profileId
+      ) {
+        result.skipped.push({ id, reason: "unavailable" });
+      } else if (resolveCronJobConfigRevision(job) !== revision) {
+        result.skipped.push({ id, reason: "changed" });
+      } else if (job.state.runningAtMs !== undefined) {
+        result.skipped.push({ id, reason: "running" });
+      } else if (requiresCronRecreation(job) || job.pluginCommand !== undefined) {
+        result.skipped.push({ id, reason: "approval-required" });
+      } else {
+        try {
+          const updated = planCronJobMutation(
+            { version: 1, jobs: [job] },
+            {
+              kind: "update",
+              id,
+              patch: { enabled: true },
+              options: {
+                ...source,
+                captured: false,
+                operatorSourceCaptured: true,
+                reauthorizeOpenClawId: true,
+              },
+            },
+            snapshot,
+          ).job;
+          if (!updated || updated.enabled !== job.openClawIdSuspension.wasEnabled) {
+            throw new TypeError("This automation requires separate approval.");
+          }
+          next.jobs[index] = updated;
+          result.restored.push({ id, enabled: updated.enabled });
+        } catch (error) {
+          if (!(error instanceof TypeError || error instanceof RangeError)) {
+            throw error;
+          }
+          result.skipped.push({ id, reason: "approval-required" });
+        }
+      }
+    }
+    return plan;
+  }
+  if (mutation.kind === "suspend-openclaw-id") {
+    next.jobs = previous.jobs.map((job) => {
+      if (job.openClawIdSuspension) {
+        return job;
+      }
+      const affected = matchesOpenClawIdJob(job, mutation.lineage);
+      if (affected === null) {
+        throw new Error(
+          "Cannot determine automation authority. Reauthorize the missing source before reset.",
+        );
+      }
+      if (!affected) {
+        return job;
+      }
+      const nextJob = cloneCronJobForMutation(job);
+      nextJob.openClawIdSuspension = { ...mutation.lineage, wasEnabled: job.enabled ?? true };
+      nextJob.enabled = false;
+      finalizeUpdatedJob({
+        job,
+        nextJob,
+        now,
+        schedulingInputsRequested: true,
+        disableRequested: true,
+        scheduleChanged: false,
+        isJobActive: () => job.state.runningAtMs !== undefined,
+      });
+      delete nextJob.state.nextRunAtMs;
+      return nextJob;
+    });
+    return plan;
+  }
   if (mutation.kind === "remove") {
     const ids = new Set(mutation.ids);
     next.jobs = next.jobs.filter((job) => !ids.has(job.id));
@@ -124,6 +214,11 @@ export function planCronJobMutation(
         throw new Error(`cron declarationKey is ambiguous within caller scope: ${key}`);
       }
       previousJob = matches[0];
+      if (previousJob?.openClawIdSuspension) {
+        throw new TypeError(
+          "Reauthorize this automation after the OpenClaw ID reset before replacing it.",
+        );
+      }
       if (previousJob && options.keepDeclarationFor) {
         plan.job = previousJob;
         plan.created = false;
@@ -182,6 +277,8 @@ export function planCronJobMutation(
           enabledExplicit: options.enabledExplicit === true,
           nowMs: now,
         });
+        prepareDelivery?.(previousJob, nextJob);
+        Object.assign(nextJob, options.declaredAlert);
         applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
         applyCronStreamOperatorSource({
           job: nextJob,
@@ -272,6 +369,27 @@ export function planCronJobMutation(
         throw new TypeError("This automation is no longer offered to you. Refresh and try again.");
       }
       nextJob = cloneCronJobForMutation(previousJob);
+      if (previousJob.openClawIdSuspension) {
+        const captured = options.operatorSource;
+        const profileId = suspendedCronProfile(previousJob);
+        if (
+          !options.reauthorizeOpenClawId ||
+          !options.operatorSourceCaptured ||
+          !captured ||
+          mutation.patch.enabled !== true ||
+          Object.keys(mutation.patch).length !== 1 ||
+          previousJob.state.runningAtMs !== undefined ||
+          !profileId ||
+          profileId !== captured.snapshot.profileId ||
+          (previousJob.schedule.kind === "stream" &&
+            !(previousJob.streamSandbox ? options.streamSandbox : options.streamOperatorSource))
+        ) {
+          throw new TypeError(
+            "Reauthorize this automation from its original account with the current revision after the OpenClaw ID reset.",
+          );
+        }
+        delete nextJob.openClawIdSuspension;
+      }
       if (options.offerOwnerProfileId !== undefined) {
         if (options.offerOwnerProfileId) {
           nextJob.pendingOwnerProfileId = options.offerOwnerProfileId;
@@ -284,7 +402,9 @@ export function planCronJobMutation(
       }
       const destination = mutation.patch.ownerProfileId;
       const changingOwner = destination !== undefined && destination !== previousJob.ownerProfileId;
-      let patch = mutation.patch;
+      let patch = previousJob.openClawIdSuspension
+        ? { enabled: previousJob.openClawIdSuspension.wasEnabled }
+        : mutation.patch;
       if (
         changingOwner &&
         previousJob.enabled &&
@@ -338,7 +458,7 @@ export function planCronJobMutation(
           "trigger" in mutation.patch ||
           "pacing" in mutation.patch,
         scheduleChanged: mutation.patch.schedule !== undefined,
-        disableRequested: mutation.patch.enabled === false,
+        disableRequested: patch.enabled === false,
         explicitTriggerState: mutation.patch.state,
         streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
         isJobActive: () => previousJob?.state.runningAtMs !== undefined,
@@ -423,6 +543,16 @@ export function planCronJobMutation(
             : options.operatorSourceExecutionRevision,
         defaultAgentId,
       });
+    }
+    if (
+      previousJob?.openClawIdSuspension &&
+      (!nextJob.operatorSource ||
+        !isDeepStrictEqual(nextJob.operatorSource.source, options.operatorSource) ||
+        matchesOpenClawIdJob(nextJob, previousJob.openClawIdSuspension) !== false)
+    ) {
+      throw new TypeError(
+        "Reauthorize this automation with a new source after the OpenClaw ID reset.",
+      );
     }
     const sameRecipientGrant =
       changedOwner &&
@@ -511,11 +641,11 @@ export function planCronJobMutation(
       );
     }
     if (
-      previousJob?.state.scriptOffer &&
-      resolveCronJobConfigRevision({ ...previousJob, enabled: true }) !==
-        resolveCronJobConfigRevision({ ...nextJob, enabled: true })
+      nextJob.state.review?.offer &&
+      nextJob.state.review.configRevision !== resolveCronJobConfigRevision(nextJob)
     ) {
-      delete nextJob.state.scriptOffer;
+      const { offer: _staleOffer, ...review } = nextJob.state.review;
+      nextJob.state.review = review;
     }
     plan.created = !previousJob;
     plan.updated =

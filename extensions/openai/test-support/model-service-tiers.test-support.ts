@@ -37,6 +37,16 @@ export function registerOpenAIServiceTierCatalogTests({
         provider: "openai",
         profileId: "openai:tiers",
         status: "ready",
+        modelAudioInput: {
+          api: "openai-chatgpt-responses",
+          baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,
+          byModel: {
+            "synthetic-tier-model": false,
+            "synthetic-empty": false,
+            "synthetic-unknown": false,
+            "synthetic-invalid": false,
+          },
+        },
         modelServiceTiers: [
           ["synthetic-tier-model", ["ultrafast", "priority"]],
           ["synthetic-empty", []],

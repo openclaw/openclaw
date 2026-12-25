@@ -32,7 +32,11 @@ import {
   withDistArtifactOwnership,
 } from "./lib/dist-artifact-ownership.mts";
 import { toErrorObject } from "./lib/error-format.mts";
-import { BOUNDARY_CACHE_ROOT, BoundaryInputSnapshot } from "./lib/extension-boundary-inputs.mts";
+import {
+  BOUNDARY_CACHE_ROOT,
+  BOUNDARY_PLUGIN_UNITS,
+  BoundaryInputSnapshot,
+} from "./lib/extension-boundary-inputs.mts";
 import { prepareExtensionBoundaryProjects } from "./lib/extension-boundary-projects.mts";
 import {
   formatBoundarySelection,
@@ -438,13 +442,15 @@ async function runCompileCheck(extensionIds: string[], selectedPreparation: bool
   process.stdout.write(
     `preparing plugin-sdk boundary artifacts for ${extensionIds.length} plugins\n`,
   );
+  const discoverProducers =
+    selectedPreparation && (!sharedSdk || extensionIds.length <= BOUNDARY_PLUGIN_UNITS.length);
   const preparation = await runNodeStepAsync(
     "plugin-sdk boundary prep",
     [
       ...prepareBoundaryArtifactsArgs,
       ...(extensionIds.length === 0
         ? ["--mode=package-boundary"]
-        : selectedPreparation
+        : discoverProducers
           ? [`--extensions=${JSON.stringify(extensionIds)}`]
           : []),
     ],

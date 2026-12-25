@@ -14,7 +14,9 @@ import {
 } from "./session-accessor.sqlite-projection-read.js";
 import {
   hasOversizedVisibleMessages,
+  iterateBoundedVisibleMessageMetadata,
   iterateVisibleMessageMetadata,
+  readLatestUsageBoundaryPosition,
   readVisibleMessageRange,
   resolveVisibleMessagePositions,
   resolveTranscriptBoundaryWindow,
@@ -23,7 +25,12 @@ import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "./session-accessor.sqlite-visi
 
 export function readRecentSessionTranscriptMessageEventsFromProjection(
   projection: CurrentTranscriptProjection,
-  options: { maxBytes: number; maxLines: number; maxMessages: number },
+  options: {
+    maxBytes: number;
+    maxLines: number;
+    maxMessages: number;
+    sinceUsageBoundary?: boolean;
+  },
 ): SessionTranscriptMessageEventPage {
   const visible = resolveVisibleMessagePositions(projection);
   const maxMessages = resolveIntegerOption(options.maxMessages, 0, {
@@ -45,9 +52,17 @@ export function readRecentSessionTranscriptMessageEventsFromProjection(
     visible.total,
     "desc",
   );
+  // History keeps compacted messages. Status clears usage at each boundary, so stop
+  // before decoding any messages at or before the last reset or compaction.
+  const boundary = options.sinceUsageBoundary
+    ? readLatestUsageBoundaryPosition(projection)
+    : undefined;
   let selectedStart = visible.total;
   let bytes = 0;
   for (const row of candidates) {
+    if (boundary !== undefined && row.active_position <= boundary) {
+      break;
+    }
     if (selectedStart < visible.total && bytes + row.serialized_bytes > maxBytes) {
       break;
     }
@@ -126,7 +141,7 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
   const scannedMessages = endExclusive - start;
   const metadata =
     scannedMessages > 0 && maxBytes > 0
-      ? Array.from(iterateVisibleMessageMetadata(projection, start, endExclusive))
+      ? Array.from(iterateBoundedVisibleMessageMetadata(projection, start, endExclusive, maxBytes))
       : [];
   const oversized = options.oversizedMessageCheck;
   const checked = oversized
@@ -160,6 +175,7 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
     throw new Error("Active transcript bounded message page is incomplete");
   }
   const selected: typeof metadata = [];
+  const missing: number[] = [];
   let newestContiguousEventCount: number | undefined;
   let serializedBytes = 0;
   for (let index = metadata.length - 1; index >= 0; index -= 1) {
@@ -169,21 +185,21 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
       continue;
     }
     selected.push(row);
+    if (row.needsPayload) {
+      missing.push(row.event_seq);
+    }
     serializedBytes += row.serialized_bytes;
   }
   const payloads = new Map(
-    selected.length === 0
+    missing.length === 0
       ? []
-      : readSnapshotEventRows(
-          projection,
-          selected.map((row) => row.event_seq),
-        ).map((row) => [row.seq, row]),
+      : readSnapshotEventRows(projection, missing).map((row) => [row.seq, row]),
   );
   const events = selected
     // oxlint-disable-next-line unicorn/no-array-sort -- This selection is private to the page read.
     .sort((left, right) => left.message_position - right.message_position)
     .flatMap((row) => {
-      const payload = payloads.get(row.event_seq);
+      const payload = row.needsPayload ? payloads.get(row.event_seq) : row;
       return payload === undefined
         ? []
         : [parseActiveTranscriptMessageRow({ ...row, ...payload }, projection)];

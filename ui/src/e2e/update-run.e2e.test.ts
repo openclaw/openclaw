@@ -91,6 +91,52 @@ suite.define(() => {
     );
   });
 
+  it("keeps a successful app update in the Inbox without a toast", async () => {
+    await suite.withPage(
+      {
+        locale: "en-US",
+        colorScheme: "dark",
+        reducedMotion: "reduce",
+        serviceWorkers: "block",
+        viewport: { height: 820, width: 1360 },
+      },
+      async ({ page }) => {
+        const initial = createUpdateRunFixture();
+        const run = { ...initial, origin: { ...initial.origin, noticeSurface: "app" as const } };
+        const gateway = await installMockGateway(page, {
+          serverVersion: "2.0.0",
+          updateAvailable: null,
+          methodResponses: {
+            "update.status": { activeRun: run },
+            "update.runs.get": { run },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        const toast = page.locator(".app-toast-lane--top-right .app-toast");
+        await text(toast, "Updating OpenClaw…").waitFor();
+        const finishedAtMs = Date.now();
+        const completed = {
+          ...run,
+          phase: "finished",
+          status: "succeeded",
+          updatedAtMs: finishedAtMs,
+          finishedAtMs,
+          after: { version: "2.0.0" },
+          steps: run.steps.map(({ step }) => ({ step, status: "completed" as const })),
+        } as const;
+        await gateway.setMethodResponse("update.runs.get", { run: completed });
+        await gateway.setMethodResponse("update.status", { lastRun: completed });
+        await gateway.emitGatewayEvent("update.run.changed", completed);
+        await page.locator(".sidebar-issues-button:visible").click();
+        const panel = page.locator("#sidebar-issues-panel");
+        const result = panel.getByText(/OpenClaw updated to 2\.0\.0/);
+        await result.waitFor();
+        expect(await result.count()).toBe(1);
+        expect(await toast.count()).toBe(0);
+      },
+    );
+  });
+
   it("keeps an app update in the top-right toast across phases and reconnect", async () => {
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { height: 900, width: 1440 } },
@@ -188,10 +234,10 @@ suite.define(() => {
             "update.runs.get": { run },
           },
         });
+        await page.clock.install();
         await page.goto(suite.server.baseUrl + "chat");
         const toast = page.locator(".app-toast-lane--top-right .app-toast");
         await toast.getByText("Updating OpenClaw…").waitFor();
-        await page.clock.install();
         await pauseVirtualClock(page);
         await page.clock.fastForward(12_000);
         expect(await toast.getByText("Updating OpenClaw…").isVisible()).toBe(true);
@@ -287,10 +333,10 @@ suite.define(() => {
               "update.runs.list": { runs: [] },
             },
           });
+          await page.clock.install();
           await page.goto(suite.server.baseUrl + "chat");
           const toast = page.locator(".app-toast-lane--top-right .app-toast");
           await toast.getByText("Updating OpenClaw…").waitFor();
-          await page.clock.install();
           await pauseVirtualClock(page);
           const finished = {
             ...run,

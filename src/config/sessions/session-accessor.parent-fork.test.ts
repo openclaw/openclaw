@@ -3,13 +3,16 @@ import path from "node:path";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { afterAll, afterEach, assert, expect, it, vi } from "vitest";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import { rewriteTranscriptEntriesInSessionManager } from "../../agents/embedded-agent-runner/transcript-rewrite.js";
 import { sanitizeToolUseResultPairingForModel } from "../../agents/session-transcript-repair.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { createZeroUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { parseSqliteSessionFileMarker } from "./legacy-sqlite-marker.js";
 import {
+  forkSessionAtMessage,
   forkSessionEntryFromParentTarget,
   forkSessionFromParentTranscript,
   loadSessionEntry,
@@ -318,6 +321,83 @@ it("keeps visible history when the next append explicitly starts a root branch",
   expect((await records()).at(-1)).toMatchObject({ type: "message", parentId: null });
 });
 
+it.each(["transcript", "last-completed", "entry", "message"] as const)(
+  "keeps rewritten messages when forking by %s",
+  async (mode) => {
+    const { root, storePath } = await createStore();
+    const sessionId = "parent-rewritten";
+    const parentSessionKey = "agent:main:main";
+    const sessionKey = "agent:main:child";
+    const parentEntry = { sessionId, updatedAt: 1 };
+    const parentScope = { agentId: "main", sessionKey: parentSessionKey, storePath };
+    await replaceSessionEntry(parentScope, parentEntry);
+    await seedParentTranscript(storePath, sessionId, [
+      header(sessionId, root),
+      messageEvent("user-1", null, "user", "first question"),
+      messageEvent("assistant-1", "user-1", "assistant", "unedited answer"),
+      messageEvent("user-2", "assistant-1", "user", "second question"),
+    ]);
+    const parent = await SessionManager.openAsync({ ...parentScope, sessionId });
+    const answer = (text: string): AssistantMessage => ({
+      role: "assistant",
+      content: [{ type: "text", text }],
+      api: "openai-responses",
+      provider: "openai",
+      model: "gpt-test",
+      usage: createZeroUsageFixture(),
+      stopReason: "stop",
+      timestamp: 1,
+    });
+    const rewrite = await rewriteTranscriptEntriesInSessionManager({
+      sessionManager: parent,
+      replacements: [{ entryId: "assistant-1", message: answer("rewritten answer") }],
+    });
+    expect(rewrite.changed).toBe(true);
+    await parent.appendMessageAsync(answer("second answer"));
+    const entryId = await appendUser(parent, "third question");
+    assert(entryId);
+
+    let childSessionId: string | undefined;
+    if (mode === "entry") {
+      const forked = await forkSessionEntryFromParentTarget({
+        storePath,
+        parentTarget: { canonicalKey: parentSessionKey, storeKeys: [parentSessionKey] },
+        sessionTarget: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        fallbackEntry: { sessionId: "", updatedAt: 1 },
+      });
+      childSessionId = forked.status === "forked" ? forked.fork.sessionId : undefined;
+    } else if (mode === "message") {
+      const forked = await forkSessionAtMessage({ ...parentScope, entryId, targetKey: sessionKey });
+      childSessionId = forked.status === "created" ? forked.entry.sessionId : undefined;
+    } else {
+      const forked = await forkSessionFromParentTranscript({
+        agentId: "main",
+        parentEntry,
+        parentSessionKey,
+        sessionKey,
+        storePath,
+        ...(mode === "last-completed" ? { forkFrom: mode } : {}),
+      });
+      childSessionId = forked.status === "created" ? forked.transcript.sessionId : undefined;
+    }
+    assert(childSessionId);
+    const child = await openForkedChildSession(storePath, {
+      sessionId: childSessionId,
+      sessionFile: sessionKey,
+    });
+
+    expect(child.buildSessionContext().messages).toMatchObject([
+      { role: "user", content: "first question" },
+      { role: "assistant", content: [{ type: "text", text: "rewritten answer" }] },
+      { role: "user", content: "second question" },
+      { role: "assistant", content: [{ type: "text", text: "second answer" }] },
+      ...(mode === "transcript" || mode === "entry"
+        ? [{ role: "user", content: "third question" }]
+        : []),
+    ]);
+  },
+);
+
 it("branches the current parent CLI session and preserves writes made during preparation", async () => {
   const root = sessionDirs.make();
   const storePath = path.join(root, "sessions.json");
@@ -344,6 +424,11 @@ it("branches the current parent CLI session and preserves writes made during pre
   await replaceSessionEntry(scope(childKey), {
     sessionId: "old-child",
     updatedAt: 1,
+    usageReport: { state: "available" },
+    inputTokens: 75,
+    cacheRead: 25,
+    estimatedCostUsd: 1,
+    promptCacheExpiresAt: 123,
     totalTokens: 88_876,
     totalTokensFresh: true,
     totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
@@ -393,6 +478,11 @@ it("branches the current parent CLI session and preserves writes made during pre
     label: "concurrent child",
     totalTokensFresh: false,
   });
+  expect(childEntry?.usageReport).toBeUndefined();
+  expect(childEntry?.inputTokens).toBeUndefined();
+  expect(childEntry?.cacheRead).toBeUndefined();
+  expect(childEntry?.estimatedCostUsd).toBeUndefined();
+  expect(childEntry?.promptCacheExpiresAt).toBeUndefined();
   expect([childEntry?.totalTokens, childEntry?.totalTokensVersion]).toEqual([undefined, undefined]);
   expect(childEntry?.cliSessionBindings).toEqual({
     "claude-cli": { ...binding, forkNextResume: true },

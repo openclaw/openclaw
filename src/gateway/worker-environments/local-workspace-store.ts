@@ -156,6 +156,8 @@ export type LocalWorkspaceStore = {
   manifest: (
     row: LocalWorkspaceProjection,
     action: LocalWorkspaceManifestAction,
+    assertOperationCurrent?: () => void,
+    nextProbe?: () => LocalWorkspaceManifestAction,
   ) => Promise<LocalWorkspaceManifestValue>;
   create: (
     row: Omit<LocalWorkspaceProjection, "revision" | "rejectedResult">,
@@ -505,8 +507,18 @@ export function withLocalWorkspaceStore<T>(
                     wireMutation = undefined;
                   }
                 };
-                const readManifest: LocalWorkspaceStore["manifest"] = async (previous, action) => {
-                  assertCurrent();
+                const readManifest: LocalWorkspaceStore["manifest"] = async (
+                  previous,
+                  action,
+                  assertOperationCurrent,
+                  nextProbe,
+                ) => {
+                  let firstRead = true;
+                  const assertReadCurrent = () => {
+                    assertCurrent();
+                    assertOperationCurrent?.();
+                  };
+                  assertReadCurrent();
                   if (previous.worktree_id !== params.worktreeId) {
                     throw new Error("Local workspace binding changed");
                   }
@@ -514,6 +526,7 @@ export function withLocalWorkspaceStore<T>(
                     {
                       type: "workspace.manifest.local",
                       input: {
+                        pairProbes: Boolean(nextProbe),
                         owner: JSON.stringify([
                           context.admission.coordinationKey,
                           params.worktreeId,
@@ -522,8 +535,10 @@ export function withLocalWorkspaceStore<T>(
                     },
                     {
                       signal: lease.signal,
-                      assertCurrent,
+                      assertCurrent: assertReadCurrent,
                       readWorkspaceManifest: async (knownTreeRoot, { signal }) => {
+                        const requested = !firstRead && nextProbe ? nextProbe() : action;
+                        firstRead = false;
                         const result = await executeExistingOpenClawStateRead(
                           { path: context.admission.databasePath, env: context.environment },
                           {
@@ -531,13 +546,13 @@ export function withLocalWorkspaceStore<T>(
                             input: {
                               id: params.worktreeId,
                               revision: previous.revision,
-                              action,
+                              action: requested,
                               knownTreeRoot,
                             },
                           },
                           { context, current: true, live: true, signal },
                         );
-                        assertCurrent();
+                        assertReadCurrent();
                         if (!result) {
                           throw new Error("Local workspace manifest is unavailable");
                         }
@@ -545,7 +560,7 @@ export function withLocalWorkspaceStore<T>(
                       },
                     },
                   );
-                  assertCurrent();
+                  assertReadCurrent();
                   if (value.kind === "scan") {
                     await prepare(value.preparations ?? []);
                     const { preparations: _preparations, ...checkpoint } = value;

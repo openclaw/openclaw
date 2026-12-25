@@ -11,6 +11,7 @@ import type {
   RealtimeVoiceProviderConfiguredContext,
 } from "./provider-contexts.js";
 import type {
+  RealtimeVoiceBridge,
   RealtimeVoiceBrowserSession,
   RealtimeVoiceProviderCapabilities,
   RealtimeVoiceProviderConfig,
@@ -25,8 +26,14 @@ export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCap
   modelFamilySettings?: TalkCatalogResult["realtime"]["providers"][number]["modelFamilySettings"];
   supportsAgentConsult?: false;
   supportsPromptedSpeech?: false;
+  /** Operator guidance when the model cannot guarantee a configured call opening. */
+  initialGreetingUnavailableReason?: string;
   handlesAgentConsult?: boolean;
   supportsGatewayControl?: boolean;
+  /** A native WebRTC sender, distinct from the snapshot capability exposed in talk.catalog. */
+  supportsWebRTCVideo?: boolean;
+  /** A non-default browser signaling protocol must be advertised by the connecting client. */
+  browserSessionProtocol?: string;
 };
 
 export function resolveRealtimeVoiceProviderBrain(
@@ -81,6 +88,7 @@ export type InternalRealtimeVoiceProviderApi = {
   isGatewayRelayConfiguredAsync?: (
     ctx: RealtimeVoiceProviderConfiguredContext,
   ) => Promise<boolean | undefined>;
+  isBridgeExpired?: (bridge: RealtimeVoiceBridge) => boolean;
   resolveGatewayRelayCapabilities?: (ctx: {
     cfg?: OpenClawConfig;
     providerConfig: RealtimeVoiceProviderConfig;

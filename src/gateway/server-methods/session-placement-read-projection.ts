@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import type { GatewayStoredSessionTarget } from "../../config/sessions/combined-store-gateway.js";
-import { pendingSessionFailure } from "../../config/sessions/session-entry-view.js";
+import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import type { SessionRowDatabaseFacts } from "../../config/sessions/session-row-facts.types.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -70,7 +70,7 @@ export function readSessionRowFacts(params: {
       { sessionKey: key, agentId },
     );
     const source = getRpcSourceForGateway(runId, context.resolveGatewayContext, target);
-    return pendingSessionFailure(source?.adapter.chatFailurePresentation?.event, entry.sessionId);
+    return selectBySessionId(source?.adapter.chatFailurePresentation?.event, entry.sessionId);
   };
   const hasBoard = params.databaseFacts.hasBoard;
   let placementSource = placementFactsReader?.getProjectionFacts(entry.sessionId);

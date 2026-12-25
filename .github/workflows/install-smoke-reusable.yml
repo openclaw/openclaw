@@ -49,7 +49,7 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
 
 jobs:
   preflight:
@@ -1396,7 +1396,7 @@ jobs:
       - name: Setup trusted release harness for Bun smoke
         uses: ./.release-harness/.github/actions/setup-release-harness
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
 
       - &candidate_payload_verify_step
         name: Verify candidate payload contents
@@ -1425,7 +1425,7 @@ jobs:
             --source-archive-sha256 "$SOURCE_ARCHIVE_SHA256"
 
       - name: Install Bun for global smoke
-        run: npm install -g bun@1.4.4
+        run: npm install -g bun@1.5.0
 
       - name: Run Bun global install candidate-payload smoke
         working-directory: .release-harness

@@ -3,7 +3,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 
 export type ChatPendingInputAction =
   | { kind: "steer"; runId: string }
-  | { kind: "dismiss" | "copy" | "steer-queued"; inputId: string };
+  | { kind: "dismiss" | "copy"; inputId: string };
 
 export type PendingInputRequest = {
   before?: number;
@@ -18,7 +18,9 @@ export type ChatPendingInputView = {
   agentId: string | undefined;
   page: ChatPendingInputsPage;
   ownOnly?: true;
-  queuedInputs: ChatPendingInputsPage["items"];
+  queuedInputs: Array<
+    ChatPendingInputsPage["items"][number] & Pick<ChatPendingInputsPage, "waitingFor">
+  >;
   receiptRunIds: string[];
   queuedCount: number;
   queueBefore?: number;

@@ -333,6 +333,7 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
       }
       const video = await downloadGeneratedVideoAsset({
         url: videoUrl,
+        overflowUrl: videoUrl,
         timeoutMs: createProviderOperationTimeoutResolver({
           deadline,
           defaultTimeoutMs: XAI_VIDEO_DEFAULT_TIMEOUT_MS,
@@ -363,6 +364,16 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
           status: completed.status,
           videoUrl,
           mode,
+          // Reference videos and extensions can have a lower cap than the
+          // selected model. Report the duration submitted for this operation.
+          ...(req.durationSeconds !== undefined &&
+          typeof body.duration === "number" &&
+          body.duration !== req.durationSeconds
+            ? {
+                requestedDurationSeconds: req.durationSeconds,
+                normalizedDurationSeconds: body.duration,
+              }
+            : {}),
         },
       };
     },

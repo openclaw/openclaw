@@ -310,9 +310,6 @@ async function countAdmissionWork() {
               : "generation-retired",
         );
       }
-      if (row.cleanCloseRefusal !== prior?.cleanCloseRefusal) {
-        fields.add("refusal");
-      }
       const snapshot = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY)?.find(
         ({ identity }) => identity === row.identity,
       );

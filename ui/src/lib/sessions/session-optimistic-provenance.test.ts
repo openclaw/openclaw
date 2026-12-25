@@ -11,6 +11,7 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "./session-capability.test-support.ts";
+import { optimisticSessionRowFields } from "./session-pending-rows.ts";
 import { patchReceipt, sessionRow } from "./session-rpc.test-support.ts";
 
 const sidebarQuery = {
@@ -56,6 +57,38 @@ function fixture(handlers: Record<string, (params?: unknown) => unknown>, releas
     );
   return { client, sessions, emitEvent, track, patch };
 }
+
+it("selects sidebar fields only for sessions with pending edits", async () => {
+  const rows = Array.from({ length: 200 }, (_, i) =>
+    sessionRow(String(i), { rowMode: "sidebar", agentId: "main" }),
+  );
+  const target = rows.at(-1)!;
+  const pin = createDeferred<unknown>();
+  const dispatched = createDeferred();
+  const h = fixture(
+    {
+      "sessions.list": () => sessionsResult(rows),
+      "sessions.patch": () => {
+        dispatched.resolve();
+        return pin.promise;
+      },
+    },
+    () => pin.resolve(patchReceipt(target.key, target)),
+  );
+  const refresh = () =>
+    h.sessions.refresh({ agentId: "main", force: true, rowMode: "sidebar", limit: 200 });
+  using selection = vi.spyOn(optimisticSessionRowFields, "filter");
+  await refresh();
+  expect(h.sessions.state.result?.sessions).toHaveLength(200);
+  expect(selection.mock.calls.length).toBe(0);
+
+  void h.patch(target, { pinned: true });
+  await dispatched.promise;
+  await refresh();
+  const updated = h.sessions.state.result?.sessions.find((row) => row.key === target.key);
+  expect(updated?.pinned).toBe(true);
+  expect(selection.mock.calls.length).toBe(1);
+});
 
 it.each([
   { name: "permission and read overlap", permission: true, read: true, primary: "main" },

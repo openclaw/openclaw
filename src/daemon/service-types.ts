@@ -1,3 +1,4 @@
+import type { SystemdUserUnitIdentity } from "../infra/gateway-supervision.js";
 import type { DaemonRuntimePinUpdate } from "./runtime-pin-types.js";
 import type { ServiceInspectionReason } from "./service-inspection-error.js";
 import type { GatewayServiceRuntime } from "./service-runtime.js";
@@ -61,6 +62,7 @@ export type GatewayServiceManageArgs = Pick<GatewayServiceInstallArgs, "env" | "
 export type GatewayServiceUninstallResult = "legacy-running" | void;
 
 export type GatewayServiceControlArgs = {
+  updateUserUnit?: SystemdUserUnitIdentity;
   deadline?: { remainingMs: () => number; signal: AbortSignal };
   onRestartAttempted?: () => void;
   updateHandoff?: { root: string; runId: string };
@@ -186,6 +188,7 @@ export type GatewayServiceReadOptions = {
   systemdReadBinding?: SystemdServiceReadBinding;
   timeoutMs?: number;
   requireEffective?: boolean;
+  requireHostLauncher?: boolean;
   allowMissingDefinition?: boolean;
   commandInspection?: GatewayServiceCommandInspection;
   onCommandInspection?: (inspection: GatewayServiceCommandInspection) => void;
@@ -200,9 +203,13 @@ export type ReadGatewayServiceStateArgs = GatewayServiceEnvArgs & {
   systemdInstallation?: GatewayServiceState["systemdInstallation"];
   requireEffective?: boolean;
   requireLoadedCommand?: boolean;
+  requireExclusiveState?: true;
   loadForInspection?: GatewayServiceReadOptions["loadForInspection"];
   systemdReadBinding?: GatewayServiceReadOptions["systemdReadBinding"];
-  validateEnvBeforeStatusRead?: (env: GatewayServiceEnv) => void;
+  validateEnvBeforeStatusRead?: (
+    env: GatewayServiceEnv,
+    inspection?: Pick<GatewayServiceState, "systemdInstallation" | "command">,
+  ) => void;
 };
 
 export type GatewayServiceEnvironmentValueSource = "inline" | "file" | "inline-and-file";
@@ -250,9 +257,14 @@ export type ServiceDefinitionMutationCapability =
     };
 
 export function assertServiceDefinitionWritable(capability: ServiceDefinitionMutationCapability) {
-  if (capability.kind === "writable") {
-    return;
+  if (capability.kind !== "writable") {
+    throw new Error(formatServiceDefinitionRefusal(capability));
   }
+}
+
+export function formatServiceDefinitionRefusal(
+  capability: Exclude<ServiceDefinitionMutationCapability, { kind: "writable" }>,
+): string {
   const reason = Object.hasOwn(SERVICE_DEFINITION_REASONS, capability.reason)
     ? capability.reason
     : "inspection-failed";
@@ -263,9 +275,7 @@ export function assertServiceDefinitionWritable(capability: ServiceDefinitionMut
   const code =
     capability.kind === "sealed" ? "SERVICE_DEFINITION_SEALED" : "SERVICE_DEFINITION_UNKNOWN";
   const location = capability.path ? ` ${JSON.stringify(capability.path)}` : "";
-  throw new Error(
-    `${code}: [${reason}] The ${artifact}${location} ${SERVICE_DEFINITION_REASONS[reason]}`,
-  );
+  return `${code}: [${reason}] The ${artifact}${location} ${SERVICE_DEFINITION_REASONS[reason]}`;
 }
 
 export type GatewayServiceCommandSnapshot = {

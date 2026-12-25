@@ -56,8 +56,6 @@ async function disconnectedNodeOwner(
     getEnvironment: (id) => support.testState.store.get(id),
     listEnvironments: () => support.testState.store.list(),
     getTransport: () => transport,
-    launchNodeWorker: vi.fn(),
-    validateWorkerTurn: () => false,
     workspaceTransfer,
   });
   return {
@@ -71,7 +69,7 @@ async function disconnectedNodeOwner(
         ownerEpoch: attached.ownerEpoch,
         deviceId,
         sessionId,
-        executionMode: "worker-turn",
+        executionMode: "remote-exec",
         expectedBuild: support.BOOTSTRAP_RECEIPT,
       }),
     reconnect: () => listNodes.mockResolvedValue(connectedNodes),

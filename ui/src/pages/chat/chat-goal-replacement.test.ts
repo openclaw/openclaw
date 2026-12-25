@@ -99,7 +99,7 @@ it.each(["pasted", "structured"])(
     const { host, row } = fixture();
     row.goal.status = "complete";
     const annotation = expectDefined(
-      createChatSelectionAttachment(selectionQuote, { selectionContextOnly: true }, 0),
+      createChatSelectionAttachment(selectionQuote, {}, 0),
       "selection comment",
     );
     const pasted: ChatAttachment = {
@@ -155,7 +155,7 @@ it.each(["edit", "replace", "structured"] as const)(
       host.chatMessage = "Write rollout notes";
     }
     const annotation = expectDefined(
-      createChatSelectionAttachment(selectionQuote, { selectionContextOnly: true }, 0),
+      createChatSelectionAttachment(selectionQuote, {}, 0),
       "selection comment",
     );
     if (mode !== "structured") {

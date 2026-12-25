@@ -31,18 +31,11 @@ import {
 } from "./session-cost-usage-rollup-codec.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory usage opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory usage allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory usage opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory usage allocated a worker"));
 
 const dayBucket = { mode: "utc-offset", utcOffsetMinutes: 0 } as const;
 const runUsage = (
@@ -69,6 +62,7 @@ const expectReport = (report: unknown, expected: object) =>
 const expectRefresh = async (refresh: Promise<unknown>, changed: boolean) =>
   expect(await refresh).toEqual({ kind: "refresh", changed });
 afterEach(() => {
+  vi.restoreAllMocks();
   memorySessionActorOwners.reset();
 });
 
@@ -108,6 +102,7 @@ async function fixture(
   const append = async (
     input: number,
     cost = { input: 0.01, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.03 },
+    timestamp = "2026-10-01T12:00:00.000Z",
   ) => {
     const id = `assistant-${++next}`;
     const message = {
@@ -122,7 +117,7 @@ async function fixture(
     const appendInput: Extract<SessionActorAppend, { kind: "metadata" }>["input"] = {
       scope,
       message,
-      event: { type: "message", id, parentId: null, timestamp: "2026-10-01T12:00:00.000Z" },
+      event: { type: "message", id, parentId: null, timestamp },
       options: { appendIntent: "active-branch" },
     };
     expect(
@@ -139,7 +134,6 @@ async function fixture(
     binding,
     append,
     sessionFile,
-    ...target,
     refresh: () => refreshUsage(binding),
     report: (files = [sessionFile]) => runUsage(binding, sessionReport(files)),
     snapshot: (input: SessionActorMemoryUsageReads["session.usage.snapshot"]["input"]) =>
@@ -201,6 +195,26 @@ function sessionReport(sessionFiles: string[], pricingFingerprint = "fixture") {
 }
 
 describe("actor memory usage", () => {
+  it("counts the entire first local day of the default 30-day cost report", async () => {
+    const { append, binding } = await fixture();
+    const firstDayStart = new Date(2026, 2, 1).getTime();
+    const today = new Date(2026, 2, 30, 15).getTime();
+    vi.spyOn(Date, "now").mockReturnValue(today);
+    await append(100, undefined, new Date(firstDayStart - 1).toISOString());
+    await append(10, undefined, new Date(firstDayStart).toISOString());
+    await append(20, undefined, new Date(today - 1).toISOString());
+    await append(200, undefined, new Date(today + 1).toISOString());
+
+    await runWithSessionActorStorage(binding, async () => {
+      const report = await loadCostUsageSummary({ config: {}, agentId: "main" });
+      expect(report).toMatchObject({
+        days: 30,
+        totals: { totalTokens: 34, totalCost: 0.06 },
+        cacheStatus: { status: "fresh" },
+      });
+    });
+  });
+
   it("includes an appended charge in the first deadline-bound private aggregate", async () => {
     const { binding, append } = await fixture();
     await runWithSessionActorStorage(binding, async () => {

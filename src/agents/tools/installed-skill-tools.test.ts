@@ -22,7 +22,7 @@ const guideMetadata = {
   location: "/skills/guide/SKILL.md",
 };
 
-function skill(overrides: Partial<InstalledSkill> = {}): InstalledSkill {
+function skill(overrides: Partial<InstalledSkill>): InstalledSkill {
   return { ...guideMetadata, source: { filePath: guideMetadata.location }, ...overrides };
 }
 

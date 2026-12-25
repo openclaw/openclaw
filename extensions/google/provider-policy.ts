@@ -7,15 +7,22 @@ import type {
   ProviderFastModePolicyContext,
 } from "openclaw/plugin-sdk/provider-model-types";
 import {
+  isGoogleGemini25ThinkingBudgetModel,
   isGoogleGemini3ProModel,
-  isGoogleGemini3ThinkingLevelModel,
+  isGoogleThinkingLevelModel,
 } from "openclaw/plugin-sdk/provider-thinking-runtime";
 import {
   normalizeFastMode,
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { normalizeAntigravityModelId, normalizeGoogleModelId } from "./model-id.js";
+import {
+  normalizeAntigravityModelId,
+  normalizeGoogleModelId,
+  stripGoogleProviderPrefix,
+} from "./model-id.js";
+import { GOOGLE_GEMINI_4_HIGH_DEFAULT_THINKING_LEVELS } from "./model-profiles/gemini-4-high.generated.js";
+import { GOOGLE_GEMINI_TEXT_MODEL_BY_ID } from "./provider-catalog.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import {
   isGoogleGenerativeAiApi,
@@ -146,36 +153,56 @@ export function normalizeGoogleProviderConfig(
 }
 
 export function resolveGoogleThinkingProfile({
+  provider,
   modelId,
   reasoning,
   thinkingLevelMap,
   modelProfileDefaultThinkingLevel,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile | undefined {
   const normalizedModelId = normalizeGoogleModelId(modelId);
-  const isGemini3ThinkingModel = isGoogleGemini3ThinkingLevelModel(normalizedModelId);
-  if (reasoning === false && !isGemini3ThinkingModel) {
+  const catalogId = stripGoogleProviderPrefix(normalizedModelId);
+  const effectiveThinkingLevelMap =
+    thinkingLevelMap ?? GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(catalogId)?.thinkingLevelMap;
+  const isGeminiThinkingLevelModel = isGoogleThinkingLevelModel({
+    id: normalizedModelId,
+    thinkingLevelMap: effectiveThinkingLevelMap,
+  });
+  if (reasoning === false && !isGeminiThinkingLevelModel) {
     return undefined;
   }
 
+  const isGemini25ThinkingBudgetModel = isGoogleGemini25ThinkingBudgetModel(normalizedModelId);
   const levels: ProviderThinkingProfile["levels"] = [
     { id: "off" },
     ...(isGoogleGemini3ProModel(normalizedModelId) ? [] : [{ id: "minimal" as const }]),
     { id: "low" },
     { id: "medium" },
-    { id: "adaptive" },
+    ...(isGemini25ThinkingBudgetModel ? [{ id: "adaptive" as const }] : []),
     { id: "high" },
+    ...(isGeminiThinkingLevelModel && effectiveThinkingLevelMap?.xhigh === "xhigh"
+      ? [{ id: "xhigh" as const }]
+      : []),
   ];
 
+  const defaultLevel =
+    provider !== undefined &&
+    GOOGLE_MODEL_ID_PROVIDERS.has(provider) &&
+    reasoning === true &&
+    effectiveThinkingLevelMap?.high !== null
+      ? GOOGLE_GEMINI_4_HIGH_DEFAULT_THINKING_LEVELS.get(catalogId)
+      : undefined;
   const requestedDefaultLevel =
     reasoning === true &&
-    modelProfileDefaultThinkingLevel === "medium" &&
-    thinkingLevelMap?.medium !== null
+    ((modelProfileDefaultThinkingLevel === "medium" &&
+      effectiveThinkingLevelMap?.medium !== null) ||
+      modelProfileDefaultThinkingLevel === defaultLevel)
       ? modelProfileDefaultThinkingLevel
       : undefined;
   return {
     levels,
+    ...(defaultLevel ? { defaultLevel } : {}),
     ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
-    ...(isGemini3ThinkingModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
+    ...(isGeminiThinkingLevelModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
   };
 }
 

@@ -60,17 +60,17 @@ describe("required worker destination policy", () => {
     ).not.toThrow();
   });
 
-  it("fences remote-exec and off-profile dispatches even for internal callers", () => {
+  it("fences worker-turn and off-profile dispatches even for internal callers", () => {
     const request = {
       sessionId: "s",
       sessionKey: "agent:main:s",
       agentId: "main",
       profileId: "remote",
-      executionMode: "worker-turn" as const,
+      executionMode: "remote-exec" as const,
     };
     expect(() => assertRequiredWorkerDispatch(config, request)).not.toThrow();
     expect(() =>
-      assertRequiredWorkerDispatch(config, { ...request, executionMode: "remote-exec" }),
+      assertRequiredWorkerDispatch(config, { ...request, executionMode: "worker-turn" }),
     ).toThrow("requires worker profile");
     expect(() => assertRequiredWorkerDispatch(config, { ...request, profileId: "other" })).toThrow(
       "requires worker profile",

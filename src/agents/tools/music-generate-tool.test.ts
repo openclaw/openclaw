@@ -96,7 +96,7 @@ function textOf(result: { content?: { type: string; text?: string }[] }) {
   return first?.type === "text" ? (first.text ?? "") : "";
 }
 
-function registerMusicProvider(overrides: Partial<MusicGenerationProvider> = {}) {
+function registerMusicProvider(overrides: Partial<MusicGenerationProvider>) {
   const provider: MusicGenerationProvider = {
     id: "minimax",
     defaultModel: "music-2.6",
@@ -488,13 +488,58 @@ defineMediaGenerationReferenceIdentityTests({
 
 it("lists provider capabilities", async () => {
   registerMusicProvider({
-    capabilities: { generate: { supportsInstrumental: true, supportedFormats: ["mp3"] } },
+    capabilities: {
+      generate: { supportsInstrumental: true, supportsFormat: true, supportedFormats: ["mp3"] },
+    },
   });
 
   const result = await musicTool().execute("call-1", { action: "list" });
   const text = textOf(result);
   expect(text).toContain("supportedFormats=mp3");
   expect(text).toContain("instrumental");
+});
+
+it("lists exact duration rules separately for generation and editing", async () => {
+  const provider = registerMusicProvider({
+    capabilities: {
+      generate: {
+        supportsDuration: true,
+        maxDurationSeconds: 240,
+        durationConstraintsByModel: {
+          clip: { minSeconds: 1, maxSeconds: 190, integer: true },
+          automatic: false,
+          audio: { minSeconds: 5, maxSeconds: 240 },
+        },
+      },
+      edit: {
+        enabled: true,
+        maxInputImages: 1,
+        durationConstraintsByModel: { clip: false },
+        supportsFormat: false,
+        supportedFormats: ["wav"],
+      },
+    },
+  });
+  const list = async () => textOf(await musicTool().execute("call-music-list", { action: "list" }));
+  const text = await list();
+  expect(text).toContain(
+    "generate: duration, maxDurationSeconds=240, durationSecondsByModel=audio:5-240; automatic:unsupported; clip:1-190 (integer)",
+  );
+  expect(text).toContain("edit: maxInputImages=1, durationSecondsByModel=clip:unsupported");
+  expect(text).not.toContain("supportedFormats=wav");
+  const generate = provider.capabilities.generate!;
+  generate.durationConstraintsByModel = Object.fromEntries(
+    Object.entries(generate.durationConstraintsByModel!).toReversed(),
+  );
+  expect(await list()).toBe(text);
+  provider.capabilities.edit!.enabled = false;
+  const disabled = await list();
+  expect(disabled).not.toContain("maxInputImages");
+  expect(disabled).not.toContain("clip:unsupported");
+  generate.durationConstraintsByModel = { ["model".repeat(60)]: false };
+  const bounded = await list();
+  expect(bounded).toContain("durationSecondsByModel=varies by model");
+  expect(bounded).not.toContain("modelmodel");
 });
 
 it("warns when optional provider overrides are ignored", async () => {

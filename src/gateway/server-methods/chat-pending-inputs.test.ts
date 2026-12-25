@@ -4,10 +4,13 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   observeHostDataSql,
   trackSqliteStatementExecutions,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { callGatewayTool } from "../../agents/tools/gateway.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   appendTranscriptMessage,
@@ -234,7 +237,7 @@ describe("pending input read boundary", () => {
       expect(warmLegacy.pendingInputs).toBeUndefined();
     }));
 
-  it.each(["durable", "incognito"])(
+  it.each(["durable", "incognito", "plugin"])(
     "reports %s queued work outside the displayed history page",
     (backend) =>
       withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -253,19 +256,24 @@ describe("pending input read boundary", () => {
         newer.finish("cancelled", "failed");
         await newer.settled?.();
         const context = await createHistoryReadContext();
-        const page = () =>
-          read(
-            context,
-            { sessionKey: scope.sessionKey, limit: 1 },
-            "chat.history",
-            queueObservationClient(true),
-          );
+        const { agentId, sessionKey } = scope;
+        const params = { sessionKey, limit: 1 };
+        const page = (method: "chat.history" | "chat.startup" = "chat.history") =>
+          backend === "plugin"
+            ? withGatewayToolCallerIdentity(
+                { agentId, sessionKey, gatewayContextResolver: () => context },
+                () => callGatewayTool(method, {}, params),
+              )
+            : read(context, params, method, queueObservationClient(true));
         const displayed = {
           total: 2,
           queuedCount: 0,
           items: [{ id: newer.inputId, state: "cancelled" }],
         };
         expect((await page()).pendingInputs).toMatchObject({ ...displayed, hasQueuedInput: true });
+        if (backend === "plugin") {
+          expect((await page("chat.startup")).pendingInputs).not.toHaveProperty("hasQueuedInput");
+        }
         older.finish("cancelled", "failed");
         await older.settled?.();
         expect((await page()).pendingInputs).toMatchObject({ ...displayed, hasQueuedInput: false });
@@ -765,6 +773,30 @@ it.each(["chat.history", "chat.startup"] as const)(
         queuedCount: 1,
         items: [{ runId: "retained-20" }],
       });
+      await appendTranscriptMessage(scope, {
+        eventId: "receipt-delta-message",
+        message: { role: "assistant", content: "Receipt delta" },
+      });
+      const receiptClient = queueObservationClient(true);
+      const receiptParams = {
+        sessionKey: scope.sessionKey,
+        cursor: retainedPage.deltaCursor,
+        limit: 1,
+        inputRunIds: ["retained-0", "retained-1"],
+      };
+      const fullDelta = await read(context, receiptParams, method, receiptClient);
+      receiptClient.connect.caps?.push(GATEWAY_CLIENT_CAPS.CHAT_HISTORY_COMPACT_DELTA);
+      const compactDelta = await read(context, receiptParams, method, receiptClient);
+      expect(compactDelta).toMatchObject({
+        kind: "delta",
+        messages: [{ messageId: "receipt-delta-message" }],
+        inputReceipts: retainedPage.inputReceipts,
+        inputConsumptions: retainedPage.inputConsumptions,
+        pendingInputs: retainedPage.pendingInputs,
+      });
+      expect(compactDelta.inputReceipts).toEqual(fullDelta.inputReceipts);
+      expect(compactDelta.inputConsumptions).toEqual(fullDelta.inputConsumptions);
+      expect(compactDelta.pendingInputs).toEqual(fullDelta.pendingInputs);
       expect(requestRpcSourceCancellation(retainedSource, undefined)).toBe(true);
       retained[0]?.finish("cancelled", "failed");
       await retained[0]?.settled?.();

@@ -141,7 +141,6 @@ suite.define(() => {
       await page.setViewportSize({ width: 390, height: 844 });
       const gateway = await installGateway(page, roster.slice(0, 1));
       await page.goto(`${suite.server.baseUrl}cron?new`);
-      await page.waitForFunction(() => window.openclawControlUi?.snapshot().rosterReady === true);
       await page.locator("#cron-payload-text").fill("Check the planting calendar.");
       expect(await agentPicker(page).count()).toBe(0);
       await page.locator("#cron-session-target").click();

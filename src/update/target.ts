@@ -1,14 +1,18 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { validRange } from "semver";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { readArchiveEntry } from "../infra/archive.js";
+import { resolveExecutablePath } from "../infra/executable-path.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
+import { resolveNpmCommand } from "../infra/npm-command.js";
 import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { normalizePackageTagInput } from "../infra/package-tag.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
+import type { NpmMetadataCommandRunner } from "../infra/update-check-package-target.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
 import { isFullGitObjectId } from "../infra/update-dev-target.js";
 import {
@@ -18,17 +22,14 @@ import {
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { isFailedUpdateStep } from "../infra/update-run-step.js";
 import { runStep } from "../infra/update-runner-command.js";
-import {
-  resolveGitNoLazyFetchArgs,
-  type StepFactory,
-} from "../infra/update-runner-git-commands.js";
+import { resolveGitNoLazyFetchArgs } from "../infra/update-runner-git-commands.js";
 import {
   DEV_UPDATE_CANDIDATE_LIMIT,
   hasSameReplayConflictObjects,
   LOCAL_REPLAY_CONFLICT_REASON,
   replayLocalCommits,
 } from "../infra/update-runner-git-replay.js";
-import { fetchGitUpdateTarget, selectChannelTag } from "../infra/update-runner-git-target.js";
+import { fetchGitUpdateTarget, resolveChannelTag } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -47,14 +48,8 @@ export type UpdateTarget = {
   | { kind: "package"; spec: string; archivePath?: string }
 );
 
-export function localGitCommit(opts: {
-  restart: boolean;
-  channel?: UpdateChannel | null;
-  sha?: string;
-}) {
-  return !opts.restart && !opts.channel && opts.sha && isFullGitObjectId(opts.sha)
-    ? opts.sha
-    : undefined;
+export function localGitCommit(opts: { sha?: string }) {
+  return opts.sha && isFullGitObjectId(opts.sha) ? opts.sha : undefined;
 }
 
 export function resolveGitReleaseTag({
@@ -129,19 +124,6 @@ export async function gitTargetIsCurrent(
   );
 }
 
-export async function addGitCandidateWorktree(
-  checkout: string,
-  releaseRoot: string,
-  sha: string,
-  step: StepFactory,
-) {
-  const argv = gitCommandArgv(checkout, ["worktree", "add", "--detach", releaseRoot, sha]);
-  const result = await runStep(step("worktree", argv, checkout));
-  if (isFailedUpdateStep(result)) {
-    throw new Error(result.stderrTail || "Could not create the candidate Git worktree.");
-  }
-}
-
 export async function gitTargetSupportsReleaseUpdates(
   checkout: string,
   sha: string,
@@ -150,7 +132,7 @@ export async function gitTargetSupportsReleaseUpdates(
   const marker = "src/update/check-release.ts";
   const deadline = Date.now() + timeoutMs;
   const git = (args: string[]) =>
-    runCommandWithTimeout(["git", "-C", checkout, ...args], {
+    runCommandWithTimeout(gitCommandArgv(checkout, args, ["maintenance.auto=false"]), {
       timeoutMs: Math.max(1, deadline - Date.now()),
     });
   const probe = await git(["cat-file", "-e", `${sha}:${marker}`]);
@@ -175,6 +157,7 @@ export async function resolveTarget(params: {
   sha?: string;
   timeoutMs?: number;
   staging?: string;
+  npm?: { command: string; node: string };
   onReplaySkipped?: (message: string) => Promise<void>;
 }): Promise<UpdateTarget> {
   const timeoutMs = params.timeoutMs ?? 120_000;
@@ -236,9 +219,16 @@ export async function resolveTarget(params: {
         ? await readTarget(params.staging)
         : await withInstallWorkspace("openclaw-update-target-", readTarget);
     }
+    const npm = params.npm ? [params.npm.command] : resolveNpmCommand([]);
+    const baseEnv = withNodeRuntimePath(process.env, params.npm?.node ?? process.execPath);
+    const runCommand: NpmMetadataCommandRunner | undefined =
+      params.npm || process.versions.bun || resolveExecutablePath("npm")
+        ? (argv, options) =>
+            runCommandWithTimeout([...npm, ...argv.slice(1)], { ...options, baseEnv })
+        : undefined;
     const selected = params.tag
-      ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs })
-      : await resolveNpmChannelTag({ channel: params.channel, timeoutMs });
+      ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs, runCommand })
+      : await resolveNpmChannelTag({ channel: params.channel, timeoutMs, runCommand });
     if (!selected.version) {
       throw new Error(selected.error ?? "No release is available for this channel.");
     }
@@ -272,7 +262,7 @@ export async function resolveTarget(params: {
       killProcessTree: true,
     });
   const git = async (args: string[], allowMissing = false) => {
-    const result = await runCommand(gitCommandArgv(checkout, args), {});
+    const result = await runCommand(gitCommandArgv(checkout, args, ["maintenance.auto=false"]), {});
     if (result.termination === "exit" && !result.killed && !result.signal) {
       if (result.code === 0) {
         return result.stdout.trim();
@@ -307,7 +297,6 @@ export async function resolveTarget(params: {
   if (!fetched.ok) {
     throw new Error(
       steps.at(-1)?.stderrTail ||
-        fetched.reason ||
         (params.tag
           ? `Could not fetch Git release tag ${params.tag}.`
           : "Git target fetch failed."),
@@ -318,7 +307,7 @@ export async function resolveTarget(params: {
     explicit ??
     (params.channel === "dev"
       ? (fetched.devSource?.revision ?? fetched.devSource?.mergeRef)
-      : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
+      : await resolveChannelTag(runCommand, checkout, timeoutMs, params.channel));
   if (!ref) {
     throw new Error("No Git release is available for this channel.");
   }
@@ -351,7 +340,11 @@ export async function resolveTarget(params: {
       throw new Error("Replaying local main requires a candidate worktree.");
     }
     const worktreeDir = path.join(params.staging, "openclaw");
-    await addGitCandidateWorktree(checkout, worktreeDir, upstream, step);
+    const argv = gitCommandArgv(checkout, ["worktree", "add", "--detach", worktreeDir, upstream]);
+    const result = await runStep(step("worktree", argv, checkout));
+    if (isFailedUpdateStep(result)) {
+      throw new Error(result.stderrTail || "Could not create the candidate Git worktree.");
+    }
     const candidates = (
       await git(["rev-list", `--max-count=${DEV_UPDATE_CANDIDATE_LIMIT}`, upstream])
     ).split("\n");

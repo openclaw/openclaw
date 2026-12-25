@@ -127,18 +127,25 @@ function installFingerprintObservers(destination: string) {
     ],
   ]);
   const scanner = "src/gateway/worker-environments/workspace-actual-manifest.ts";
-  const reuse = fs
-    .readFileSync(path.join(destination, scanner), "utf8")
-    .includes("params.reuseFile?.(relative, stats)")
+  const scannerSource = fs.readFileSync(path.join(destination, scanner), "utf8");
+  const reuse = scannerSource.includes("params.reuseFile?.(relative, stats)")
     ? "      const reusable = params.reuseFile?.(relative, stats);"
     : "      const reusable = params.reuseFile?.(relative, identity, stats);";
-  rewrite(scanner, [
-    [
-      "      if (metrics) {\n        metrics.contentHashCount += 1;\n      }",
-      `      const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics");
+  const contentHashHook: [string, string] = scannerSource.includes("function recordContentHash(")
+    ? [
+        "  if (metrics) {\n    metrics.contentHashCount += 1;\n  }",
+        `  const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics");
+  if (measured) { measured.contentHashCount++; measured.contentReadBytes += size; }
+  if (metrics) { metrics.contentHashCount += 1; }`,
+      ]
+    : [
+        "      if (metrics) {\n        metrics.contentHashCount += 1;\n      }",
+        `      const measured = Reflect.get(globalThis, "__workspaceFingerprintMetrics");
       if (measured) { measured.contentHashCount++; measured.contentReadBytes += size; }
       if (metrics) { metrics.contentHashCount += 1; }`,
-    ],
+      ];
+  rewrite(scanner, [
+    contentHashHook,
     [
       reuse,
       `${reuse}
@@ -2092,17 +2099,15 @@ measurement: try {
   }
   const sweep = async () => {
     const progress = new WorktreeGcProgress();
-    const orphanFailures = new Map();
-    const options = {
+    const result = await collectRetiredWorktreeArtifacts({
       env: process.env,
       records: maintained,
       expiresBefore: 0,
       progress,
-      orphanFailures,
-      orphanCleanup: { failures: orphanFailures },
+      orphanCleanup: { failures: new Map() },
+      reserveForSnapshots: false,
       guard: {},
-    };
-    const result = await collectRetiredWorktreeArtifacts(options);
+    });
     assert.equal(
       progress.result.outcome,
       "completed",

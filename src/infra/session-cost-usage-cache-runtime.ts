@@ -68,6 +68,7 @@ type UsageCostRefreshState = {
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
   fullRefreshRequested: boolean;
+  publishRequested?: boolean;
   completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
   lossReaders: Set<(files: string[]) => void>;
   pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
@@ -89,6 +90,7 @@ type UsageCostRefreshRequest = Pick<UsageCostRefreshState, "agentId" | "config" 
   sessionFiles?: string[];
   rebuildRows?: SessionCostUsageRollupRow[];
   coalesce?: boolean;
+  publish?: boolean;
 };
 
 const usageCostRefreshes = new Map<AbortSignal | undefined, Map<string, UsageCostRefreshState>>();
@@ -230,8 +232,9 @@ export function createUsageCostPublicationDeadline(): number {
 }
 
 export function defaultCostUsageWindow(endMs: number) {
-  const start = new Date(endMs);
-  return { startMs: start.setDate(start.getDate() - 29), endMs };
+  const end = new Date(endMs);
+  const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 29);
+  return { startMs: start.getTime(), endMs };
 }
 
 export async function loadCostUsageSummary(params: {
@@ -723,6 +726,7 @@ function mergeUsageCostRefreshRequest(
   }
   if (!params.sessionFiles) {
     state.fullRefreshRequested = true;
+    state.publishRequested ||= params.publish === true;
     return;
   }
   const now = monotonicNow();
@@ -884,8 +888,10 @@ async function runQueuedUsageCostRefresh(
             }
           }
           const rebuildRows = [...state.pendingRebuildRows.values()];
+          const publish = fullRefreshRequested && state.publishRequested === true;
           if (fullRefreshRequested) {
             state.fullRefreshRequested = false;
+            state.publishRequested = false;
           }
           state.runningSessionFiles = fullRefreshRequested ? "all" : new Set(sessionFiles);
           const missing: string[] = [];
@@ -916,6 +922,7 @@ async function runQueuedUsageCostRefresh(
             },
             env: state.env,
             sessionActor: state.sessionActor,
+            publish,
           }).catch((error: unknown) => {
             if (!(error instanceof MissingUsageTranscriptsError)) {
               throw error;
@@ -945,6 +952,7 @@ async function runQueuedUsageCostRefresh(
           if (result === "busy") {
             if (fullRefreshRequested) {
               state.fullRefreshRequested = true;
+              state.publishRequested ||= publish;
             } else {
               for (const file of sessionFiles) {
                 state.pendingSessionFiles.delete(file);

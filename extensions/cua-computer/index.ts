@@ -11,7 +11,6 @@ import {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { z } from "zod";
-import { registerCuaDriverDoctorChecks } from "./api.js";
 import { createCuaComputerProvider } from "./src/commands.js";
 import { verifyInstalledCuaDriverArtifacts } from "./src/driver-artifacts.js";
 
@@ -105,7 +104,6 @@ export default definePluginEntry({
     ) {
       return;
     }
-    registerCuaDriverDoctorChecks();
     const artifactVerification = verifyInstalledCuaDriverArtifacts();
     if (!artifactVerification.ok) {
       api.logger.error(artifactVerification.diagnostic);

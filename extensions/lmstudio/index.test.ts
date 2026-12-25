@@ -202,6 +202,7 @@ describe("lmstudio plugin", () => {
     });
     await expect(prepareDynamicModel(context)).resolves.toBeUndefined();
     expect(discoverLmstudioModelsMock).toHaveBeenCalledWith({
+      modelKey: context.modelId,
       baseUrl,
       apiKey: "",
       headers: { Authorization: "Bearer first-profile" },
