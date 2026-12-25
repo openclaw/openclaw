@@ -10,12 +10,23 @@ import SwiftUI
 final class ChatBlockReader {
     /// Where a block sits in a reply. It stays the same when the live reply becomes the finished one.
     struct Source {
-        /// Nil where the transcript doesn't name the reply's run.
-        let run: String?
+        let reply: Reply
         let path: [Int]
 
         func matches(_ other: Self) -> Bool {
-            self.path == other.path && (self.run == nil || other.run == nil || self.run == other.run)
+            self.path == other.path && self.reply.matches(other.reply)
+        }
+    }
+
+    /// Tells a finished reply that replaces its live row from every other reply.
+    struct Reply: Equatable {
+        /// Nil where the transcript doesn't name the reply's run; only the latest reply is then followed.
+        var run: String?
+        var isLatest = false
+
+        func matches(_ other: Self) -> Bool {
+            if let run = self.run, let otherRun = other.run { return run == otherRun }
+            return self.isLatest && other.isLatest
         }
     }
 
@@ -49,6 +60,7 @@ final class ChatBlockReader {
 extension EnvironmentValues {
     /// Nil where nothing can present the sheet; blocks then show their whole content in place.
     @Entry var openClawChatBlockReader: ChatBlockReader?
+    @Entry var openClawChatBlockReply = ChatBlockReader.Reply()
 }
 
 /// Apply to the root of each screen or sheet that shows replies.
@@ -88,6 +100,14 @@ private struct ChatBlockReaderSheet: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: OpenClawIOSBrand.canvas))
             .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .bottom) {
+                if self.diagramFailed {
+                    Text("Couldn’t render this diagram")
+                        .font(OpenClawChatTypography.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 12)
+                }
+            }
             .toolbar {
                 OpenClawSheetCloseItem { self.dismiss() }
                 if self.diagram != nil || self.tree != nil {

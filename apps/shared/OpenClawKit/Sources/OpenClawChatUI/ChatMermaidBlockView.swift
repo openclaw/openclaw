@@ -34,7 +34,7 @@ struct ChatMermaidBlockView: View {
     }
     #else
     @Environment(\.openClawChatBlockReader) private var reader
-    @Environment(\.openClawReadingAnswerRun) private var answerRun
+    @Environment(\.openClawChatBlockReply) private var reply
     @Environment(\.openClawChatBlockPath) private var path
     @ScaledMetric(relativeTo: .body) private var sourceLineHeight: CGFloat = 20
 
@@ -167,23 +167,25 @@ struct ChatMermaidBlockView: View {
         }
     }
     #else
-    @ViewBuilder
     private var block: some View {
-        if let rendered = self.rendered {
-            self.drawing(rendered)
-                .onChange(of: rendered.svg, initial: true) { _, svg in
-                    self.reader?.follow(self.codeBlock, from: self.readerSource, svg: Self.readerSVG(svg))
-                }
-        } else {
-            self.pendingSource
-                .onChange(of: self.source, initial: true) {
-                    self.reader?.follow(self.codeBlock, from: self.readerSource)
-                }
+        Group {
+            if let rendered = self.rendered {
+                self.drawing(rendered)
+            } else {
+                self.pendingSource
+            }
         }
+        .onChange(of: self.source, initial: true) { self.updateReader() }
+        .onChange(of: self.rendered?.svg) { self.updateReader() }
+        .onChange(of: self.reply) { self.updateReader() }
+    }
+
+    private func updateReader() {
+        self.reader?.follow(self.codeBlock, from: self.readerSource, svg: self.rendered.map { Self.readerSVG($0.svg) })
     }
 
     private var readerSource: ChatBlockReader.Source {
-        ChatBlockReader.Source(run: self.answerRun, path: self.path)
+        ChatBlockReader.Source(reply: self.reply, path: self.path)
     }
 
     private var codeBlock: ChatCodeBlock {

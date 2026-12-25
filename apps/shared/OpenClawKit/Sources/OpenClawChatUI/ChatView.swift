@@ -910,11 +910,15 @@ extension OpenClawChatView {
         let ungroupedLiveCell = cells.last.flatMap { cell in
             cell.id == .live && cell.group.runID == nil ? cell : nil
         }
+        let latestReply = cells.last { $0.part?.boundaryID == nil }?.id
         ForEach(cells.dropLast(ungroupedLiveCell == nil ? 0 : 1)) { cell in
             ChatDeferredContent {
                 VStack(alignment: .leading, spacing: 0) {
                     self.transcriptListCell(cell, spacing: spacing, transcript: transcript, inputs: inputs)
                         .environment(\.openClawQueueContinues, queueContinues.contains(cell.id))
+                        .environment(
+                            \.openClawChatBlockReply,
+                            .init(run: cell.group.runID, isLatest: cell.id == latestReply))
                     if let answers = questions[cell.position] {
                         OpenClawQuestionCards(viewModel: self.viewModel, cards: answers)
                             .padding(.vertical, Layout.messageSpacing / 2)
@@ -924,6 +928,7 @@ extension OpenClawChatView {
         }
         if let ungroupedLiveCell {
             self.transcriptListCell(ungroupedLiveCell, spacing: spacing, transcript: transcript, inputs: inputs)
+                .environment(\.openClawChatBlockReply, .init(isLatest: true))
         }
         let trailing = questions[nil] ?? []
         #else

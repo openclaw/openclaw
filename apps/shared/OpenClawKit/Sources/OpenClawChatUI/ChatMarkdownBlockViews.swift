@@ -14,7 +14,7 @@ struct ChatCodeBlockView: View {
     var isAnswer = false
     #if os(iOS)
     @Environment(\.openClawChatBlockReader) private var reader
-    @Environment(\.openClawReadingAnswerRun) private var answerRun
+    @Environment(\.openClawChatBlockReply) private var reply
     @Environment(\.openClawChatBlockPath) private var path
     @Environment(\.openClawChatWrapCodeLines) private var wrapsCodeLines
     @Environment(\.openClawChatColumn) private var column
@@ -60,10 +60,11 @@ struct ChatCodeBlockView: View {
             }
         }
         .onChange(of: self.block, initial: true) { _, block in self.reader?.follow(block, from: self.source) }
+        .onChange(of: self.reply) { self.reader?.follow(self.block, from: self.source) }
     }
 
     private var source: ChatBlockReader.Source {
-        ChatBlockReader.Source(run: self.answerRun, path: self.path)
+        ChatBlockReader.Source(reply: self.reply, path: self.path)
     }
 
     private var preview: ChatCodeBlock.Preview? {
