@@ -6,7 +6,9 @@ import { t } from "../../../i18n/index.ts";
 import { formatUiError, formatUiExternalText } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
 import type { ChatRealtimeState, stopChatRealtimeTalk } from "../chat-realtime.ts";
+import { displayChatHistory } from "../chat-thread-facts.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { createTranscriptMemo } from "../components/chat-transcript-memo.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./capture.ts";
 import type { TalkChimePreferences } from "./chimes.ts";
 import {
@@ -19,7 +21,11 @@ import { RealtimeTalkSession } from "./session.ts";
 import type { SplitTalkOptions } from "./split.ts";
 import { RealtimeTalkVoiceSelection } from "./voice-selection.ts";
 
-function latestSavedMessageId(messages: readonly unknown[]): string | null | undefined {
+const captionHistory = createTranscriptMemo<readonly unknown[]>();
+
+function latestSavedMessageId(history: unknown[]): string | null | undefined {
+  // Late activity can save last but display above an existing reply.
+  const messages = captionHistory(history, [], () => displayChatHistory({ messages: history }));
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const id = persistedMessageEntryId(messages[index]);
     if (id) {
@@ -70,15 +76,13 @@ async function refreshCameraDevices(
   }
   if (!result || result.issue) {
     // Keep the last usable list. Switch camera can retry discovery without restarting capture.
-    if (!result || state.realtimeTalk.snapshot.realtimeTalkCameraError === "discovery") {
-      const detail = result?.issue
-        ? realtimeTalkDeviceIssueMessage(result.issue, "videoinput")
-        : t("lazyView.staleSubtitle");
-      state.realtimeTalk.update({
-        realtimeTalkCameraError: "discovery",
-        realtimeTalkDetail: `${t("chat.composer.switchCamera")} — ${detail}`,
-      });
-    }
+    const detail = result?.issue
+      ? realtimeTalkDeviceIssueMessage(result.issue, "videoinput")
+      : t("lazyView.staleSubtitle");
+    state.realtimeTalk.update({
+      realtimeTalkCameraError: "discovery",
+      realtimeTalkDetail: `${t("chat.composer.switchCamera")} — ${detail}`,
+    });
     return undefined;
   }
   state.realtimeTalk.update({ realtimeTalkCameraDevices: result.devices });
@@ -160,7 +164,8 @@ export async function switchRealtimeTalkCamera(state: ChatRealtimeState) {
       return;
     }
     if (available.length < 2) {
-      showCameraError(state, t("chat.composer.noCameras"));
+      // A disconnected camera may return during this call. Keep the discovery action available.
+      state.realtimeTalk.update({ realtimeTalkDetail: t("chat.composer.noCameras") });
       return;
     }
     const activeDeviceId =
