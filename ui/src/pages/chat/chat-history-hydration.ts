@@ -131,6 +131,7 @@ function confirmsCompletedTurn(
     historySessionId(result) !== sessionId ||
     result.inFlightRun ||
     result.sessionInfo?.hasActiveRun ||
+    result.sessionInfo?.activeRunIds?.length ||
     result.sessionInfo?.status !== "done"
   ) {
     return false;

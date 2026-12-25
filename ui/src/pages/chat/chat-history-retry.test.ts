@@ -2014,6 +2014,8 @@ describe("shared chat history transient recovery", () => {
     "manual active",
     "manual in flight",
     "manual active ids",
+    "manual active matching",
+    "cursor active matching",
     "local correction",
     "paged cursor replacement",
     "paged cursor omission",
@@ -2041,8 +2043,12 @@ describe("shared chat history transient recovery", () => {
     const friday = prompt("Friday", 3);
     const live = answer("ferry-answer", 4, "7:30", "travel-update");
     const manual = kind.startsWith("manual ");
+    const matchingBusy = kind === "manual active matching" || kind === "cursor active matching";
     const busy =
-      kind === "manual active" || kind === "manual in flight" || kind === "manual active ids";
+      matchingBusy ||
+      kind === "manual active" ||
+      kind === "manual in flight" ||
+      kind === "manual active ids";
     const corrected =
       kind === "cursor correction" || kind === "local correction" || kind === "manual correction";
     const weekend = [
@@ -2056,7 +2062,11 @@ describe("shared chat history transient recovery", () => {
       kind === "paged cursor omission" ||
       kind.startsWith("manual paged ");
     const cursor =
-      manual || kind === "cursor replacement" || kind === "cursor correction" || pagedCursor;
+      matchingBusy ||
+      manual ||
+      kind === "cursor replacement" ||
+      kind === "cursor correction" ||
+      pagedCursor;
     const local = kind === "local correction";
     if (cursor) {
       setChatHistoryCursor(state, "old");
@@ -2139,10 +2149,12 @@ describe("shared chat history transient recovery", () => {
           sessionId: kind === "other session" ? "other" : "s",
           status: kind === "other active run" || kind === "manual active" ? "running" : "done",
           hasActiveRun: kind === "other active run" || kind === "manual active",
-          ...(kind === "manual active ids" ? { activeRunIds: ["next"] } : {}),
+          ...(kind === "manual active ids" || matchingBusy ? { activeRunIds: ["next"] } : {}),
           ...(kind === "missing run"
             ? {}
-            : { lastRunId: omitted || busy ? "pier-run" : "weekend" }),
+            : {
+                lastRunId: matchingBusy ? run.runId : omitted || busy ? "pier-run" : "weekend",
+              }),
         },
         messages,
         ...(kind === "manual in flight"
@@ -2170,10 +2182,11 @@ describe("shared chat history transient recovery", () => {
       "ordinary partial",
       "other session",
       "other active run",
+      "cursor active matching",
       "changed branch",
     ].includes(kind);
     expect(state.chatMessages).toEqual(
-      busy
+      busy && manual
         ? [...prefix, expect.objectContaining(live)]
         : ignored || omitted || kind === "manual paged omission"
           ? original
@@ -2186,7 +2199,7 @@ describe("shared chat history transient recovery", () => {
     expect(state.chatHistoryCursor?.cursor).toBe(
       ignored ? (cursor ? "old" : undefined) : "updated",
     );
-    if (manual || pagedCursor || corrected) {
+    if (manual || matchingBusy || pagedCursor || corrected) {
       expect(getChatHistoryLoadState(state).phase).toBe(ignored ? "failed" : "committed");
     }
     if (kind === "paged" || kind === "paged cursor replacement") {
