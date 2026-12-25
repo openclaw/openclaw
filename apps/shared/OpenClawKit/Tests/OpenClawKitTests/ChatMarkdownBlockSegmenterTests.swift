@@ -791,7 +791,7 @@ struct ChatMarkdownBlockSegmenterTests {
                 kind: .unordered,
                 items: [self.item([
                     .markdown("item"),
-                    .code(ChatCodeBlock(language: nil, code: "code", isComplete: true)),
+                    .code(ChatCodeBlock(language: nil, code: "code", isComplete: true, isFenced: false)),
                 ])])),
         ])
     }

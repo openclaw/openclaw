@@ -18,7 +18,7 @@ enum ChatMarkdownBlock: Equatable {
 extension ChatMarkdownBlock {
     var codeCount: Int {
         switch self {
-        case .code: 1
+        case let .code(code): code.isFenced ? 1 : 0
         case let .list(list): list.codeCount
         case let .quote(blocks): blocks.reduce(0) { $0 + $1.codeCount }
         case let .disclosure(disclosure): disclosure.blocks.reduce(0) { $0 + $1.codeCount }
@@ -27,7 +27,7 @@ extension ChatMarkdownBlock {
     }
 
     static func mayHoldCode(_ markdown: String) -> Bool {
-        ["```", "~~~", "    ", "\t"].contains { markdown.contains($0) }
+        markdown.contains("```") || markdown.contains("~~~")
     }
 
     static func codeCount(in markdown: String) -> Int {
@@ -47,7 +47,7 @@ extension ChatMarkdownListItemContent {
     var codeCount: Int {
         switch self {
         case let .markdown(markdown): ChatMarkdownBlock.codeCount(in: markdown)
-        case .code: 1
+        case let .code(code): code.isFenced ? 1 : 0
         case let .list(list): list.codeCount
         }
     }
@@ -72,6 +72,7 @@ struct ChatCodeBlock: Equatable {
     /// True when the fence was closed or the message finished streaming.
     /// Open fences render as plain mono text so every streaming delta stays cheap.
     let isComplete: Bool
+    var isFenced = true
 }
 
 struct ChatMathBlock: Equatable {
@@ -611,6 +612,7 @@ enum ChatMarkdownBlockSegmenter {
     private static func codeBlock(
         _ code: Markdown.CodeBlock,
         isComplete: Bool,
+        isFenced: Bool = true,
         endsInPartialFence: Bool = false) -> ChatCodeBlock
     {
         var text = code.code.hasSuffix("\n") ? code.code.dropLast() : code.code[...]
@@ -618,7 +620,8 @@ enum ChatMarkdownBlockSegmenter {
         return ChatCodeBlock(
             language: code.language?.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() },
             code: String(text),
-            isComplete: isComplete)
+            isComplete: isComplete,
+            isFenced: isFenced)
     }
 
     /// A block quote's content, segmented again from its lines without their `>` markers so the
@@ -1038,6 +1041,7 @@ enum ChatMarkdownBlockSegmenter {
                     content.append(.code(self.codeBlock(
                         code,
                         isComplete: isComplete || self.fenceIsClosed(code, source: source),
+                        isFenced: self.fence(of: code, source: source) != nil,
                         endsInPartialFence: !isComplete && self.endsInPartialFence(code, source: source))))
                 } else if child is Markdown.OrderedList || child is Markdown.UnorderedList {
                     guard let nested = self.list(
@@ -1069,6 +1073,11 @@ enum ChatMarkdownBlockSegmenter {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard let first = lines.first, let opener = FenceOpener.parse(first) else { return true }
         return lines.count > 1 && opener.isClose(lines[lines.count - 1])
+    }
+
+    private static func fence(of code: Markdown.CodeBlock, source: SourceBuffer) -> FenceOpener? {
+        code.range.flatMap { source.dedentedText(in: $0) }
+            .flatMap { FenceOpener.parse(String($0.prefix { $0 != "\n" })) }
     }
 
     private static func endsInPartialFence(_ code: Markdown.CodeBlock, source: SourceBuffer) -> Bool {

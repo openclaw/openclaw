@@ -178,6 +178,16 @@ struct ChatBlockReaderTests {
         #expect(reader.item?.block == self.block("{\n}", isComplete: true))
     }
 
+    @Test func `indented code does not shift the fenced block after it`() {
+        #expect(ChatMarkdownBlock.codeCount(in: "- item\n\n      code\n\n```sh\nls\n```") == 1)
+        #expect(ChatMarkdownBlock.codeCount(in: "- item\n\n  ```sh\n  ls\n  ```") == 1)
+        let reader = ChatBlockReader()
+        let source = ChatBlockReader.Source(reply: .init(row: .live), index: 0)
+        reader.open(.init(language: nil, code: "a", isComplete: false), from: source, isShort: false)
+        reader.follow(.init(language: nil, code: "ab", isComplete: true, isFenced: false), from: source)
+        #expect(reader.item?.block.code == "a")
+    }
+
     @Test func `an indented closing fence still completes the open sheet`() {
         let reader = ChatBlockReader()
         let source = ChatBlockReader.Source(reply: .init(row: .live, isLatest: true), index: 1)

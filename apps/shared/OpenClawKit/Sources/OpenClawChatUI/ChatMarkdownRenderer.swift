@@ -841,7 +841,7 @@ enum ChatMarkdownRenderedBlock {
 
     var codeCount: Int {
         switch self {
-        case .code: 1
+        case let .code(code): code.isFenced ? 1 : 0
         case let .list(list): list.codeCount
         case let .quote(blocks): blocks.reduce(0) { $0 + $1.codeCount }
         case let .disclosure(disclosure): disclosure.blocks.reduce(0) { $0 + $1.codeCount }
