@@ -1,5 +1,3 @@
-import fs from "node:fs/promises";
-import { detectMime } from "@openclaw/media-core/mime";
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -315,26 +313,7 @@ async function activeModelSupportsNativeVision(
 }
 
 const NATIVE_VIDEO_ONLY_BYTES = 12 * 1024 * 1024;
-
-/** Detects the format from the file content, as the reply path does when it attaches the video. */
-async function inspectLocalVideo(filePath: string, headerMime: string | undefined) {
-  const file = await fs.open(filePath, "r");
-  try {
-    const stat = await file.stat();
-    if (!stat.isFile()) {
-      return undefined;
-    }
-    const { buffer, bytesRead } = await file.read(Buffer.alloc(4100), 0, 4100, 0);
-    const mimeType = await detectMime({
-      buffer: buffer.subarray(0, bytesRead),
-      headerMime,
-      filePath,
-    });
-    return { size: stat.size, mimeType };
-  } finally {
-    await file.close();
-  }
-}
+const NATIVE_VIDEO_READ_TIMEOUT_MS = 30_000;
 
 async function replyModelsReceiveVideo(params: RunCapabilityParams): Promise<boolean> {
   if (!params.replyModels?.length) {
@@ -347,31 +326,27 @@ async function replyModelsReceiveVideo(params: RunCapabilityParams): Promise<boo
     ...(params.agentDir ? { agentDir: params.agentDir } : {}),
     ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
   });
-  let total = 0;
+  let remaining = NATIVE_VIDEO_ONLY_BYTES;
   const mimeTypes = new Set<string>();
   for (const attachment of params.media) {
-    const kind = resolveAttachmentKind(attachment);
-    if (kind === "audio" || kind === "image") {
-      // These can share the request with the video.
-      const stat = attachment.path
-        ? await fs.stat(attachment.path).catch(() => undefined)
-        : undefined;
-      total += stat?.size ?? 0;
-    }
-    if (kind !== "video") {
+    if (resolveAttachmentKind(attachment) !== "video") {
       continue;
     }
+    // The cache checks the allowed media folders and the real format.
     const video = attachment.path
-      ? await inspectLocalVideo(attachment.path, attachment.mime).catch(() => undefined)
+      ? await params.attachments
+          .getBuffer({
+            attachmentIndex: attachment.index,
+            maxBytes: remaining,
+            timeoutMs: NATIVE_VIDEO_READ_TIMEOUT_MS,
+          })
+          .catch(() => undefined)
       : undefined;
-    if (!video?.mimeType) {
+    if (!video?.mime) {
       return false;
     }
-    total += video.size;
-    mimeTypes.add(video.mimeType);
-  }
-  if (total > NATIVE_VIDEO_ONLY_BYTES) {
-    return false;
+    remaining -= video.size;
+    mimeTypes.add(video.mime);
   }
   return params.replyModels.every(({ provider, model }) => {
     const entry = findModelInCatalog(catalog, provider, model);

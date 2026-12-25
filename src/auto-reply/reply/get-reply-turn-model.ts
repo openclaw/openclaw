@@ -13,9 +13,11 @@ import {
 import { createModelVisibilityPolicy } from "../../agents/model-visibility-policy.js";
 import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.types.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
+import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { normalizeMediaFacts, resolveMediaFactKind } from "../../media/media-facts.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 
@@ -34,7 +36,8 @@ export function resolvePreprocessingReplyModels(params: {
   agentId: string;
   sessionKey?: string;
   sessionEntry?: SessionEntry;
-  ctx: Pick<MsgContext, "CommandBody" | "ModelParentSessionKey" | "ParentSessionKey">;
+  ctx: Pick<MsgContext, "CommandBody" | "ModelParentSessionKey" | "ParentSessionKey" | "media">;
+  hasInlineImages?: boolean;
   aliasIndex: ModelAliasIndex;
   defaultProvider: string;
   defaultModel?: string;
@@ -43,6 +46,9 @@ export function resolvePreprocessingReplyModels(params: {
 }): ModelRef[] | undefined {
   const { cfg, agentId, sessionKey, sessionEntry, ctx, aliasIndex, defaultProvider } = params;
   if (
+    // Other media in the message can push the video out of the reply request.
+    params.hasInlineImages ||
+    normalizeMediaFacts(ctx.media).some((fact) => resolveMediaFactKind(fact) !== "video") ||
     hasGlobalHooks("before_model_resolve") ||
     cfg.channels?.modelByChannel ||
     ctx.ModelParentSessionKey ||
@@ -104,5 +110,17 @@ export function resolvePreprocessingReplyModels(params: {
   ) {
     return undefined;
   }
-  return models;
+  // Only the built-in runtime attaches the original video.
+  const builtIn = models.every(
+    ({ provider, model }) =>
+      resolveEffectiveAgentRuntime({
+        cfg,
+        provider,
+        modelId: model,
+        agentId,
+        sessionKey,
+        sessionEntry,
+      }) === "openclaw",
+  );
+  return builtIn ? models : undefined;
 }

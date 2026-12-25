@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as hooks from "../../plugins/hook-runner-global.js";
+import type { MsgContext } from "../templating.js";
 import { resolvePreprocessingReplyModels } from "./get-reply-turn-model.js";
 
 const gemini = { provider: "google", model: "gemini-3.5-flash" };
@@ -11,6 +12,8 @@ function resolve(options: {
   entry?: Partial<SessionEntry>;
   body?: string;
   allowed?: string;
+  media?: MsgContext["media"];
+  images?: boolean;
 }) {
   return resolvePreprocessingReplyModels({
     cfg: options.cfg ?? {},
@@ -18,7 +21,8 @@ function resolve(options: {
     ...(options.entry
       ? { sessionEntry: { sessionId: "s", updatedAt: 1, ...options.entry } as SessionEntry }
       : {}),
-    ctx: { CommandBody: options.body ?? "what is this?" },
+    ctx: { CommandBody: options.body ?? "what is this?", media: options.media },
+    hasInlineImages: options.images,
     aliasIndex: { byAlias: new Map(), byKey: new Map() },
     defaultProvider: gemini.provider,
     defaultModel: gemini.model,
@@ -103,4 +107,16 @@ it("does not guess when the model policy no longer allows the saved model", () =
     "gemini-3.5-pro",
   );
   expect(resolve({ cfg: cfg(["openai/gpt-4.1"]), entry })).toBeUndefined();
+});
+
+it("settles only messages that contain nothing but video", () => {
+  const video = { path: "/tmp/clip.mp4", contentType: "video/mp4" };
+  const recording = { path: "/tmp/a.wav", contentType: "audio/wav", nativeAudio: true as const };
+  expect(resolve({ media: [video] })).toEqual([gemini]);
+  expect(resolve({ media: [video, recording] })).toBeUndefined();
+  expect(resolve({ media: [video], images: true })).toBeUndefined();
+});
+
+it("does not guess when the session uses another runtime", () => {
+  expect(resolve({ entry: { agentRuntimeOverride: "google-gemini-cli" } })).toBeUndefined();
 });
