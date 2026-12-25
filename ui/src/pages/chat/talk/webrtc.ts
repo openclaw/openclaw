@@ -52,7 +52,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private readonly delegationDeliveries = new Map<string, DelegationDelivery>();
   private stopDelegationEvents?: () => void;
   private pendingDelegationDeliveryId?: string;
-  private assistantTurn?: { id: string; delegationId?: string };
+  private assistantTurn?: { id: string | undefined; delegationId?: string };
   private readonly responseOutcomes = new RealtimeTalkResponseOutcomeOwner(
     MAX_COMPLETED_TOOL_CALL_IDS,
   );
@@ -349,19 +349,14 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         return;
       }
       case "turn.created":
-        if (
-          event.turn?.role === "assistant" &&
-          event.turn.id &&
-          event.turn.id !== this.assistantTurn?.id
-        ) {
-          if (this.assistantTurn?.delegationId) {
-            this.setDelegationDelivery(this.assistantTurn.delegationId, null);
+        if (event.turn?.role === "assistant" && event.turn.id) {
+          if (this.assistantTurn?.id && this.assistantTurn.id !== event.turn.id) {
+            if (this.assistantTurn.delegationId) {
+              this.setDelegationDelivery(this.assistantTurn.delegationId, null);
+            }
+            this.assistantTurn = undefined;
           }
-          this.assistantTurn = {
-            id: event.turn.id,
-            delegationId: this.pendingDelegationDeliveryId,
-          };
-          this.pendingDelegationDeliveryId = undefined;
+          this.observeAssistantTurn(event.turn.id);
         } else if (event.turn?.role === "user") {
           this.discardPendingDelegationDelivery();
         }
@@ -369,12 +364,14 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       case "turn.done": {
         const role = event.turn?.role;
         if (role === "user" || role === "assistant") {
-          this.emitTranscript(role, event.turn?.transcript, true, event.turn?.id, "snapshot");
+          const turnId =
+            event.turn?.id ?? (role === "assistant" ? this.assistantTurn?.id : undefined);
+          this.emitTranscript(role, event.turn?.transcript, true, turnId, "snapshot");
           if (this.closed) {
             return;
           }
           if (role === "assistant") {
-            if (this.assistantTurn && this.assistantTurn.id === event.turn?.id) {
+            if (this.assistantTurn && this.assistantTurn.id === turnId) {
               if (this.assistantTurn.delegationId) {
                 const id = this.assistantTurn.delegationId;
                 this.setDelegationDelivery(
@@ -520,13 +517,11 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       entry = { role, text, final, itemId };
     }
     if (role === "assistant") {
-      const delegationId = this.assistantTurn
-        ? !final || itemId === this.assistantTurn.id
-          ? this.assistantTurn.delegationId
-          : undefined
-        : !final
-          ? this.pendingDelegationDeliveryId
-          : undefined;
+      if (textMode) {
+        this.observeAssistantTurn(final ? itemId : undefined);
+      }
+      const delegationId =
+        !final || itemId === this.assistantTurn?.id ? this.assistantTurn?.delegationId : undefined;
       const delivery = delegationId ? this.delegationDeliveries.get(delegationId) : undefined;
       if (final && delegationId) {
         entry.delegationItemId = delegationId;
@@ -583,6 +578,17 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       return;
     }
     this.ctx.callbacks.onTalkEvent?.({ type: "tool.result", name: tool.name, runId });
+  }
+
+  private observeAssistantTurn(id: string | undefined): void {
+    // Speech can start before turn.created, or arrive as a single turn.done.
+    // A delegation appended mid-speech belongs to the next turn.
+    if (this.assistantTurn) {
+      this.assistantTurn.id ??= id;
+      return;
+    }
+    this.assistantTurn = { id, delegationId: this.pendingDelegationDeliveryId };
+    this.pendingDelegationDeliveryId = undefined;
   }
 
   private discardPendingDelegationDelivery(nextId?: string): void {

@@ -78,6 +78,7 @@ import {
   hasRenderableNormalizedMessage,
   insertionIndexesForBounds,
   type ChatProjection,
+  persistedMessageEntryId,
   rawMessageTimestamp,
   insertChatItemsByTimestamp,
   sanitizeStreamText,
@@ -277,9 +278,11 @@ export function buildChatItems(
     key: string,
     timestamp: number,
     sizes: ReturnType<typeof formatSizes>,
+    entryId?: string,
   ) =>
     items.push({
       kind: "notice",
+      entryId,
       key,
       timestamp,
       icon: "arrowLeftRight",
@@ -419,12 +422,14 @@ export function buildChatItems(
       if (typeof marker?.id !== "string") {
         facts?.indexedDividers.push(msg);
       }
+      const entryId = persistedMessageEntryId(msg) ?? undefined;
       // A summary applied on an idle return explains the reply that follows, so it stays in view.
       if (marker?.idle === true) {
         addIdleCompacted(
           `notice:${activity.key}`,
           activity.timestamp,
           formatSizes(activity.tokensBefore, activity.tokensAfter),
+          entryId,
         );
         hasPersistedCompaction ||= matchesLive;
         continue;
@@ -432,7 +437,11 @@ export function buildChatItems(
       items.push({
         ...activity,
         compactionId: activity.key,
-        ...compactionRunIdentity(marker?.runId),
+        entryId,
+        // Keep a pending caption between this marker and later parts of the same run.
+        ...(entryId && props.breakAfterMessageIds?.includes(entryId)
+          ? {}
+          : compactionRunIdentity(marker?.runId)),
         ...(matchesLive && liveCompaction?.durationMs != null
           ? { durationMs: liveCompaction.durationMs }
           : {}),
