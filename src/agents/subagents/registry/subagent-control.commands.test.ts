@@ -7,6 +7,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../../config/config.js";
 import {
   captureExecRequestOwners,
+  createExecRequestOwner,
   withExecRequestOwners,
   withExecRequestTurn,
 } from "../../../infra/exec-request-context.js";
@@ -144,32 +145,37 @@ it("matches live cancellation across inherited turns and queued-only custody", a
       targets.map((target) => captureExecRequestCancellation(target).owners.length > 0),
     );
   };
-  await withExecRequestTurn({ identity: origin }, async () => {
-    const owners = expectDefined(captureExecRequestOwners(origin), "origin custody");
-    await withExecRequestTurn({ identity: child, owners }, async () => {
-      verify(true, true);
-      expect(
-        enqueueSystemEventEntry(
-          "pending result",
-          withExecRequestOwners({ sessionKey: parentKey }, owners),
-        ),
-      ).not.toBeNull();
+  const owner = createExecRequestOwner(origin);
+  try {
+    await withExecRequestTurn({ identity: origin, owners: [owner] }, async () => {
+      const owners = expectDefined(captureExecRequestOwners(origin), "origin custody");
+      await withExecRequestTurn({ identity: child, owners }, async () => {
+        verify(true, true);
+        expect(
+          enqueueSystemEventEntry(
+            "pending result",
+            withExecRequestOwners({ sessionKey: parentKey }, owners),
+          ),
+        ).not.toBeNull();
+      });
     });
-  });
-  verify(false, true);
-  expect(captureExecRequestCancellation(alias).cancel()).toBe(true);
-  expect(peekSystemEventEntries(parentKey)).toEqual([]);
-  verify(false, false);
+    verify(false, true);
+    expect(captureExecRequestCancellation(alias).cancel()).toBe(true);
+    expect(peekSystemEventEntries(parentKey)).toEqual([]);
+    verify(false, false);
+  } finally {
+    owner.controller.abort();
+    peekSystemEventEntries(parentKey);
+  }
 });
 
 it.each(["event", "detached", "adopted", "cancelled adoption", "service wake"])(
-  "selects identity-only custody for %s after the turn exits",
+  "preserves command ownership for %s after the turn exits",
   async (source) => {
     const target = identity("detached-origin", "agent:main:subagent:detached", "original");
     const owner = await withExecRequestTurn({ identity: target }, async () =>
       expectDefined(captureExecRequestOwners(target)?.[0], "detached exec owner"),
     );
-    owner.turnRunIds.clear();
     const service = source === "service wake";
     const command = withExecRequestOwners(
       createProcessSessionFixture({ id: "detached-child" }),
@@ -231,7 +237,7 @@ it.each(["event", "detached", "adopted", "cancelled adoption", "service wake"])(
   },
 );
 
-it("stops a completed child's queued-only exec even without a turn alias", async () => {
+it("stops a completed child's queued command after the turn exits", async () => {
   const target = identity("queued-owner", "agent:main:subagent:queued-owner", "queued-session");
   await writeCommandSession(target.sessionKey, target.sessionId);
   const run = createSubagentRunRecord({
@@ -256,7 +262,6 @@ it("stops a completed child's queued-only exec even without a turn alias", async
   const owner = await withExecRequestTurn({ identity: target }, async () =>
     expectDefined(captureExecRequestOwners(target)?.[0], "queue custody"),
   );
-  owner.turnRunIds.clear();
   try {
     expect(
       enqueueSystemEventEntry(

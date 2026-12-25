@@ -20,7 +20,10 @@ import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { holdQueuedSwarmRun } from "../swarm/swarm-scheduler.js";
-import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import {
+  resolveSubagentChildAgentId,
+  resolveSubagentChildAuthority,
+} from "./subagent-child-owner-match.js";
 import { resolveSubagentChildSessionOwner } from "./subagent-child-session-owner.js";
 import {
   ensureSubagentControllerOwnsRun,
@@ -39,7 +42,7 @@ import {
   captureSubagentRetainedWork,
 } from "./subagent-registry-execution-cleanup.js";
 import { persistSubagentSessionTiming } from "./subagent-registry-helpers.js";
-import { subagentRuns } from "./subagent-registry-memory.js";
+import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
 import { assertSubagentRegistryWriteSourceCurrent } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import { listRunsForControllerFromRuns } from "./subagent-registry-queries.js";
@@ -47,11 +50,7 @@ import { resolveControllerSessionKey } from "./subagent-registry-read-topology.j
 import { withSubagentRunReadSnapshot } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { sameRequesterSettleRunIdentity } from "./subagent-requester-settle-identity.js";
-import {
-  compareSubagentRunGeneration,
-  currentSubagentRunOrObserved,
-  isSameSubagentRunOwner,
-} from "./subagent-run-generation.js";
+import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 type KillBinding = {
   entry: SubagentRunRecord;
@@ -104,9 +103,8 @@ export async function withSubagentKillScope<T>(
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
   const stateContext = captureOpenClawStateWorkerContext();
   let admitted = false;
-  const assertRegistry = () => assertSubagentRegistryWriteSourceCurrent(stateContext);
   const assertCurrent = () => {
-    assertRegistry();
+    assertSubagentRegistryWriteSourceCurrent(stateContext);
     if (!admitted) {
       params.assertCurrent?.();
     }
@@ -115,7 +113,7 @@ export async function withSubagentKillScope<T>(
     prepareRead: () => (admitted ? undefined : params.prepareRead?.()),
     assertCurrent,
   };
-  const selected = new Map<string, Set<string>>();
+  const selected = new Map<string, Set<string | undefined>>();
   const unresolvedRunIds = new Set<string>();
   let selectedCount = 0;
   const releaseSessions: Array<SubagentKillSession["release"]> = [];
@@ -186,14 +184,18 @@ export async function withSubagentKillScope<T>(
         }
         continue;
       }
-      const { childSessionKey, runId } = snapshot;
-      const childOwner = authority.childAgentId;
-      const latest = () => getLatestOwnedSubagentRun(childSessionKey, childOwner, params.cfg);
+      const childOwner = resolveSubagentChildAgentId(snapshot);
       const exact = params.exactRunSelection || authority.status === "legacy-unverified";
-      const entry = exact ? subagentRuns.get(runId) : latest();
-      const seen = selected.get(childSessionKey) ?? new Set<string>();
-      const slot = exact ? `${childOwner}\0${runId}` : childOwner;
-      if (!entry || !isSameSubagentRunOwner(entry, snapshot) || seen.has(slot)) {
+      const entry = exact
+        ? subagentRuns.get(snapshot.runId)
+        : getLatestOwnedSubagentRun(snapshot.childSessionKey, childOwner, params.cfg);
+      const selectedForChild = selected.get(snapshot.childSessionKey) ?? new Set();
+      const selectedOwner = exact ? `${childOwner}\0${snapshot.runId}` : childOwner;
+      if (
+        !entry ||
+        !isSameSubagentRunOwner(entry, snapshot) ||
+        selectedForChild.has(selectedOwner)
+      ) {
         continue;
       }
       const ownerCurrent = (candidate: SubagentRunRecord) =>
@@ -206,43 +208,48 @@ export async function withSubagentKillScope<T>(
       if (!ownerCurrent(entry) || (!exact && !isCurrentSubagentRun(entry, params.cfg))) {
         continue;
       }
-      selected.set(childSessionKey, seen.add(slot));
+      selectedForChild.add(selectedOwner);
+      selected.set(entry.childSessionKey, selectedForChild);
       selectedCount += 1;
+      const errors = new Set<string>();
       let session: SubagentKillSession | undefined;
+      const { childSessionKey } = entry;
+      const latest = () => getLatestOwnedSubagentRun(childSessionKey, childOwner, params.cfg);
       const retirement = subagentRuns.captureRetirement(entry, (candidate) =>
         isSameSubagentRunOwner(exact ? subagentRuns.get(candidate.runId) : latest(), candidate),
       );
       retirements.push(retirement);
       const selectedEntry = () => retirement.observation.entry;
       const ownsRun = () =>
-        Boolean(selectedEntry()) && isAgentEventLifecycleGenerationCurrent(lifecycleGeneration);
+        selectedEntry() !== undefined &&
+        isAgentEventLifecycleGenerationCurrent(lifecycleGeneration);
       const isCurrent = (candidate: SubagentRunRecord) => {
-        const { state, entry: current } = retirement.observation;
+        const current = getCurrentSubagentRunOwner(subagentRuns, entry);
         return (
-          state === "selected" &&
-          ownsRun() &&
+          current !== undefined &&
           isSameSubagentRunOwner(candidate, entry) &&
+          ownsRun() &&
           ownerCurrent(current) &&
           (exact || isCurrentSubagentRun(current, params.cfg))
         );
       };
       const canTraverse = () => {
-        const { state, entry: current } = retirement.observation;
-        if (!current || !ownsRun() || !ownerCurrent(current)) {
+        const current = selectedEntry();
+        if (!current || !ownerCurrent(current) || !ownsRun()) {
           return false;
         }
         const replacement = latest();
         return (
           exact ||
           isSameSubagentRunOwner(replacement, current) ||
-          (state === "retired" &&
+          (retirement.observation.state === "retired" &&
             (!replacement || compareSubagentRunGeneration(replacement, current) < 0))
         );
       };
       const prepareRead = () =>
         prepareSubagentKillSessionReads(
           [parent?.prepareRead, hasClaimedKill(selectedEntry()) ? undefined : session?.prepareRead],
-          assertRegistry,
+          () => assertSubagentRegistryWriteSourceCurrent(stateContext),
         );
       const tree: KillTree = {
         get entry() {
@@ -252,9 +259,10 @@ export async function withSubagentKillScope<T>(
         ownsRun,
         canTraverse,
         prepareRead,
+        session,
         detachRequester,
         children: [],
-        errors: new Set(),
+        errors,
         discoveryFailed: false,
       };
       trees.push(tree);
@@ -270,21 +278,22 @@ export async function withSubagentKillScope<T>(
             session = await prepareSubagentKillSession(
               params.cfg,
               selectedRun.childSessionKey,
-              assertRegistry,
+              () => assertSubagentRegistryWriteSourceCurrent(stateContext),
               selectedRun.execution.transcriptTarget,
               selectedRun.childAgentId,
               selectedRun.childSessionIdentity,
               selectedRun,
             );
             releaseSessions.push(session.release);
-            if (tree.canTraverse()) {
-              tree.session = session;
+            if (!tree.canTraverse()) {
+              return;
             }
+            tree.session = session;
           } catch (error) {
             if (hasSqliteWorkerOutcomeUnknown(error)) {
               throw error;
             }
-            tree.errors.add(formatErrorMessage(error));
+            errors.add(formatErrorMessage(error));
             tree.discoveryFailed = true;
           }
         },
@@ -295,9 +304,17 @@ export async function withSubagentKillScope<T>(
     const hasRetainedWork = captureSubagentRetainedWork();
     for (const { tree } of pending) {
       const controller = controllerFor(tree);
-      const { controllerSessionKey: key, controllerAgentId: agentId } = controller;
-      const runs = listRunsForControllerFromRuns(subagentRuns, key, agentId);
-      capture(pending, runs.filter(hasRetainedWork), tree.children, controller, tree);
+      capture(
+        pending,
+        listRunsForControllerFromRuns(
+          subagentRuns,
+          controller.controllerSessionKey,
+          controller.controllerAgentId,
+        ).filter(hasRetainedWork),
+        tree.children,
+        controller,
+        tree,
+      );
     }
   };
   const select = async (
@@ -324,81 +341,82 @@ export async function withSubagentKillScope<T>(
     if (preparation) {
       await preparation;
     }
-    const defer = params.deferInertRoots && !parent;
-    let retained: ReturnType<typeof captureSubagentRetainedWork> | undefined;
-    for (const { tree, prepare } of pending) {
-      const current = defer && currentSubagentRunOrObserved(subagentRuns, tree.entry);
-      if (current && !(retained ??= captureSubagentRetainedWork())(current)) {
-        deferredRoots.set(tree, prepare);
+    let hasRetainedWork = captureSubagentRetainedWork();
+    for (const item of pending) {
+      if (params.deferInertRoots && !parent && !hasRetainedWork(item.tree.entry)) {
+        deferredRoots.set(item.tree, item.prepare);
       } else {
-        retained = undefined;
-        await prepare();
+        await item.prepare();
+        hasRetainedWork = captureSubagentRetainedWork();
       }
     }
   };
-  const drainPendingReads = async (tree: KillTree, checkCurrent = true) => {
-    for (let pending = tree.prepareRead(); pending; pending = tree.prepareRead()) {
-      await pending;
-      if (checkCurrent) {
-        assertCurrent();
-      }
+  const refreshTree = async (tree: KillTree) => {
+    if (tree.discoveryFailed || tree.detachRequester) {
+      return;
     }
-  };
-  const refreshTrees = async (siblings: KillTree[]): Promise<void> => {
-    let hasRetainedWork: ReturnType<typeof captureSubagentRetainedWork> | undefined;
-    for (const tree of siblings) {
-      if (tree.discoveryFailed || tree.detachRequester) {
-        continue;
+    try {
+      const prepareDeferred = deferredRoots.get(tree);
+      if (prepareDeferred) {
+        if (!captureSubagentRetainedWork()(tree.entry)) {
+          return;
+        }
+        deferredRoots.delete(tree);
+        await prepareDeferred();
+        if (tree.discoveryFailed) {
+          return;
+        }
       }
-      try {
-        const prepareDeferred = deferredRoots.get(tree);
-        const current = prepareDeferred && currentSubagentRunOrObserved(subagentRuns, tree.entry);
-        if (current && !(hasRetainedWork ??= captureSubagentRetainedWork())(current)) {
-          continue;
-        }
-        hasRetainedWork = undefined;
-        if (prepareDeferred) {
-          deferredRoots.delete(tree);
-          await prepareDeferred();
-          if (tree.discoveryFailed) {
-            continue;
-          }
-        }
-        await drainPendingReads(tree);
+      for (let pending = tree.prepareRead(); pending; pending = tree.prepareRead()) {
+        await pending;
+      }
+      assertCurrent();
+      if (!tree.canTraverse()) {
+        return;
+      }
+      if (tree.isCurrent(tree.entry)) {
+        hold(tree);
+        const controller = controllerFor(tree);
+        const candidates = await withSubagentRunReadSnapshot(
+          subagentRuns,
+          (snapshot) => ({
+            runIds: [...snapshot.values()]
+              .filter(
+                (candidate) =>
+                  resolveControllerSessionKey(candidate) === controller.controllerSessionKey,
+              )
+              .map((candidate) => candidate.runId),
+            sessionKeys: [controller.controllerSessionKey],
+          }),
+          (_selection, runs) =>
+            listRunsForControllerFromRuns(
+              runs,
+              controller.controllerSessionKey,
+              controller.controllerAgentId,
+            ),
+          { sessionKeys: [controller.controllerSessionKey], descendants: false },
+        );
         assertCurrent();
-        if (!tree.canTraverse()) {
-          continue;
-        }
-        if (tree.isCurrent(tree.entry)) {
-          hold(tree);
-          const controller = controllerFor(tree);
-          const { controllerSessionKey: key, controllerAgentId: agentId } = controller;
-          const sessionKeys = [key];
-          const candidates = await withSubagentRunReadSnapshot(
-            subagentRuns,
-            (snapshot) => ({
-              runIds: [...snapshot.values()]
-                .filter((row) => resolveControllerSessionKey(row) === key)
-                .map((row) => row.runId),
-              sessionKeys,
-            }),
-            (_, runs) => listRunsForControllerFromRuns(runs, key, agentId),
-            { sessionKeys, descendants: false },
-          );
+        for (let pending = tree.prepareRead(); pending; pending = tree.prepareRead()) {
+          await pending;
           assertCurrent();
-          await drainPendingReads(tree);
-          assertCurrent();
-          const retained = candidates.filter(captureSubagentRetainedWork());
-          await select(retained, tree.children, controller, tree);
         }
-        await refreshTrees(tree.children);
-      } catch (error) {
-        if (hasSqliteWorkerOutcomeUnknown(error)) {
-          throw error;
-        }
-        tree.discoveryFailed = true;
-        tree.errors.add(formatErrorMessage(error));
+        await select(
+          candidates.filter(captureSubagentRetainedWork()),
+          tree.children,
+          controller,
+          tree,
+        );
       }
+      for (const child of tree.children) {
+        await refreshTree(child);
+      }
+    } catch (error) {
+      if (hasSqliteWorkerOutcomeUnknown(error)) {
+        throw error;
+      }
+      tree.discoveryFailed = true;
+      tree.errors.add(formatErrorMessage(error));
     }
   };
   const trees: KillTree[] = [];
@@ -439,7 +457,9 @@ export async function withSubagentKillScope<T>(
               for (const pending of publishedRoots.splice(0)) {
                 await pending.prepare();
               }
-              await refreshTrees(trees);
+              for (const tree of trees) {
+                await refreshTree(tree);
+              }
               current.resolve(selectedCount);
             } catch (error) {
               refreshFailure = { error, promise: current.promise };
@@ -457,24 +477,15 @@ export async function withSubagentKillScope<T>(
     }
     return batch.promise;
   };
-  const publish = (raw: T, final: boolean) => {
-    const session = captureResult && trees[0]?.session;
-    const apply = async () => {
-      if (captureResult) {
-        assertCurrent();
-      }
-      const result = captureResult ? captureResult(raw, trees) : raw;
-      if (final) {
-        return finishResult ? finishResult(result) : result;
-      }
-      if (onSnapshot?.(result) !== undefined) {
-        throw new TypeError("Subagent cancellation snapshot publication must be synchronous.");
-      }
-      return result;
-    };
-    return session ? session.withPublication(apply) : apply();
+  const withPublication = async (publish: () => void) => {
+    const publicationSession = captureResult ? trees[0]?.session : undefined;
+    if (publicationSession) {
+      await publicationSession.withPublication(async () => publish());
+    } else {
+      publish();
+    }
   };
-  let outcome: { ok: true; value: T } | { ok: false; error: unknown };
+  let outcome: { ok: true; rawResult: T; value: T } | { ok: false; error: unknown };
   try {
     assertCurrent();
     const selectPublishedRoot = params.selectPublishedRoot;
@@ -501,34 +512,55 @@ export async function withSubagentKillScope<T>(
       });
     }
     await select(params.runs, trees, params.controller, undefined, params.ownsRoot);
-    await refresh();
+    const scope: KillScope = {
+      cancellationControl,
+      stateContext,
+      refresh,
+      sealRootSelection,
+    };
+    await scope.refresh();
     assertCurrent();
     admitted = true;
-    const scope = { cancellationControl, stateContext, refresh, sealRootSelection };
     const result = await run(scope, trees);
     refreshClosed = true;
     await refreshWork;
     if (refreshFailure) {
       throw refreshFailure.error;
     }
-    await publish(result, false);
-    outcome = { ok: true, value: result };
+    let snapshot: T = result;
+    await withPublication(() => {
+      if (captureResult) {
+        assertCurrent();
+      }
+      snapshot = captureResult ? captureResult(result, trees) : result;
+      if (onSnapshot?.(snapshot) !== undefined) {
+        throw new TypeError("Subagent cancellation snapshot publication must be synchronous.");
+      }
+    });
+    outcome = { ok: true, rawResult: result, value: snapshot };
   } catch (error) {
     outcome = { ok: false, error };
   }
   disposeRootObservation?.();
+  if (rootObservationFailure && !outcome.ok && outcome.error !== rootObservationFailure.error) {
+    outcome = {
+      ok: false,
+      error: new AggregateError(
+        [outcome.error, rootObservationFailure.error],
+        "Subagent cancellation and root observation failed",
+      ),
+    };
+  }
   refreshClosed = true;
   await refreshWork;
-  for (const [failure, stage] of [
-    [rootObservationFailure, "root observation"],
-    [refreshFailure, "discovery"],
-  ] as const) {
-    if (failure && !outcome.ok && outcome.error !== failure.error) {
-      outcome.error = new AggregateError(
-        [outcome.error, failure.error],
-        `Subagent cancellation and ${stage} failed`,
-      );
-    }
+  if (refreshFailure && !outcome.ok && outcome.error !== refreshFailure.error) {
+    outcome = {
+      ok: false,
+      error: new AggregateError(
+        [outcome.error, refreshFailure.error],
+        "Subagent cancellation and discovery failed",
+      ),
+    };
   }
   retirements.forEach(({ completePublication }) => completePublication());
   const withdrawRetainedKills = (selectedTrees: KillTree[]) => {
@@ -580,7 +612,9 @@ export async function withSubagentKillScope<T>(
     ) {
       return;
     }
-    await drainPendingReads(tree, false);
+    for (let pending = tree.prepareRead(); pending; pending = tree.prepareRead()) {
+      await pending;
+    }
     const { execution, killReconciliation } = tree.entry;
     const isCurrent = () => {
       const current = tree.entry;
@@ -629,7 +663,16 @@ export async function withSubagentKillScope<T>(
   }
   if (outcome.ok) {
     try {
-      outcome.value = await publish(outcome.value, true);
+      const rawResult = outcome.rawResult;
+      let published = outcome.value;
+      await withPublication(() => {
+        if (captureResult) {
+          assertCurrent();
+        }
+        const result = captureResult ? captureResult(rawResult, trees) : rawResult;
+        published = finishResult ? finishResult(result) : result;
+      });
+      outcome = { ok: true, rawResult, value: published };
     } catch (error) {
       outcome = { ok: false, error };
     }

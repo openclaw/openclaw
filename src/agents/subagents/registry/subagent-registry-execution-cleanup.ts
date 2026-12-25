@@ -554,8 +554,8 @@ export function describeReadyEndedSubagentCommands(
 }
 
 export function captureSubagentRetainedWork() {
-  let hasExec: ReturnType<typeof captureExecRequestPresence> | undefined;
-  const direct = (entry: SubagentRunRecord) =>
+  let hasCommand: ReturnType<typeof captureExecRequestPresence> | undefined;
+  const hasDirectWork = (entry: SubagentRunRecord) =>
     entry.execution.status !== "terminal" ||
     !entry.execution.endedAt ||
     isSubagentPausedByYield(entry) ||
@@ -563,14 +563,14 @@ export function captureSubagentRetainedWork() {
     pendingLateExecRunId(entry) !== undefined ||
     captureSubagentEmbeddedExecution(entry) !== undefined ||
     hasRetainedControllerExecution(entry) ||
-    (hasExec ??= captureExecRequestPresence())({
+    (hasCommand ??= captureExecRequestPresence())({
       runId: entry.runId,
       sessionKey: entry.childSessionKey,
       sessionId: entry.childSessionIdentity?.sessionId,
       agentId: entry.childAgentId,
     });
-  const retained = new Map<string, boolean>();
-  const scan = (root: string) => {
+  const descendantWork = new Map<string, boolean>();
+  const scanDescendants = (root: string) => {
     const parents = new Map<string, string[]>([[root, []]]);
     const live = new Set<string>();
     for (const key of parents.keys()) {
@@ -580,10 +580,10 @@ export function captureSubagentRetainedWork() {
           return false;
         }
         const next = child.childSessionKey;
-        if (direct(child) || retained.get(next)) {
+        if (hasDirectWork(child) || descendantWork.get(next)) {
           return true;
         }
-        if (!retained.has(next)) {
+        if (!descendantWork.has(next)) {
           const incoming = parents.get(next) ?? [];
           incoming.push(key);
           parents.set(next, incoming);
@@ -600,10 +600,11 @@ export function captureSubagentRetainedWork() {
       }
     }
     for (const key of parents.keys()) {
-      retained.set(key, live.has(key));
+      descendantWork.set(key, live.has(key));
     }
     return live.has(root);
   };
   return (entry: SubagentRunRecord) =>
-    direct(entry) || (retained.get(entry.childSessionKey) ?? scan(entry.childSessionKey));
+    hasDirectWork(entry) ||
+    (descendantWork.get(entry.childSessionKey) ?? scanDescendants(entry.childSessionKey));
 }

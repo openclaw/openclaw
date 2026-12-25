@@ -1,8 +1,4 @@
-import {
-  execRequestMatches,
-  type ExecRequestIdentity,
-  type ExecRequestOwner,
-} from "../../../infra/exec-request-context.js";
+import type { ExecRequestIdentity, ExecRequestOwner } from "../../../infra/exec-request-context.js";
 import type { SessionGeneration } from "../../../sessions/session-notice.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
@@ -29,7 +25,7 @@ export function bindSubagentExecRequestOwners(
 ): void {
   const requesterTurnRunId = entry.requesterTurnRunId;
   const selected = requesterTurnRunId
-    ? owners?.filter((owner) => execRequestMatches(owner, { runId: requesterTurnRunId }))
+    ? owners?.filter((owner) => owner.turnRunIds.has(requesterTurnRunId))
     : undefined;
   if (!selected?.length) {
     return;
