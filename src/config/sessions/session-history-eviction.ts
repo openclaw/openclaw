@@ -454,12 +454,23 @@ async function enforceSessionHistoryMaintenanceSerialized(
       }
     }
   }
-  assertDatabasePathIdentity(resolved.path, expectedIdentity);
-  const finishedDeletions =
-    usage.totalBytes - saved - deferred > maxDiskBytes &&
-    (await finishDeletedSessionState(toDatabaseOptions(resolved)));
-  if (saved || deferred || finishedDeletions) {
+  if (saved || deferred) {
     usage = await measureSessionPhysicalDiskUsage(params.storePath);
+  }
+  for (const target of targets) {
+    if (usage.totalBytes - deferred <= maxDiskBytes) {
+      break;
+    }
+    capturedIdentity(target.path);
+    if (
+      await finishDeletedSessionState({
+        agentId: target.agentId,
+        path: target.path,
+        env: params.env,
+      })
+    ) {
+      usage = await measureSessionPhysicalDiskUsage(params.storePath);
+    }
   }
   if (usage.totalBytes - deferred <= maxDiskBytes) {
     return createPhysicalBudgetResult({

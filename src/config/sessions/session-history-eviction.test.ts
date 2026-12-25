@@ -506,6 +506,37 @@ describe("SQLite historical session disk budget", () => {
     expectSessions({ interrupted: false, next: false });
   });
 
+  it("keeps archived sessions while a removal in another store of a shared budget fails", async () => {
+    tempDir = testState.path("custom");
+    fs.mkdirSync(tempDir, { recursive: true });
+    storePath = path.join(tempDir, "sessions.json");
+    await entry("agent:main:explicit:other", {
+      sessionId: "other",
+      updatedAt: 1,
+      archivedAt: 1,
+      archiveReason: "active-session-cap",
+    });
+    await replaceSessionEntry(
+      { agentId: "work", storePath, sessionKey: "agent:work:active" },
+      { sessionId: "active", updatedAt: Date.now() },
+    );
+    const finish = deletedSessionState.finishDeletedSessionState;
+    const removal = vi
+      .spyOn(deletedSessionState, "finishDeletedSessionState")
+      .mockImplementation((options, params) =>
+        options.agentId === "work"
+          ? Promise.reject(new Error("interrupted"))
+          : finish(options, params),
+      );
+
+    await expect(enforce()).rejects.toThrow("interrupted");
+    expectSessions({ other: true });
+
+    removal.mockRestore();
+    expect((await enforce())?.removedEntries).toBe(1);
+    expectSessions({ other: false });
+  });
+
   it.each(["single store", "shared budget", "full disk"])(
     "reclaims expired trace rows before pruning a reset archive (%s)",
     async (scenario) => {

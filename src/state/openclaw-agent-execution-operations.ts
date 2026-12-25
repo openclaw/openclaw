@@ -399,11 +399,13 @@ async function loadSessionDeletedStateOperations() {
           return deleted;
         },
       );
-      open().walMaintenance.reclaimFreePages({
-        checkpointMode: "PASSIVE",
-        maxPages: 0,
-        beforeMutation: () => admit("transaction"),
-      });
+      if (progress.rows > 0) {
+        open().walMaintenance.reclaimFreePages({
+          checkpointMode: "PASSIVE",
+          maxPages: 0,
+          beforeMutation: () => admit("transaction"),
+        });
+      }
       return { ...progress, elapsedMs: performance.now() - startedAt };
     },
   } satisfies Handlers;

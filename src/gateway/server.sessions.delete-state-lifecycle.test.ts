@@ -25,6 +25,7 @@ import * as sessionArchiveStore from "../config/sessions/session-accessor.sqlite
 import * as sessionArchive from "../config/sessions/session-accessor.sqlite-archive.js";
 import * as sqliteScope from "../config/sessions/session-accessor.sqlite-scope.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { resolveDeletedSessionStateKey } from "../config/sessions/session-deleted-state-key.js";
 import * as deletedSessionState from "../config/sessions/session-deleted-state.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
@@ -442,11 +443,11 @@ test("repeating an interrupted purge finishes in the store that held the long ch
 test.each([
   "agent:main:discord:group:family",
   "agent:main:discord:group:internal-session-effects:deleted-state:family",
-  `agent:main:internal-session-effects:deleted-state:${"a".repeat(32)}`,
+  `agent:main:discord:group:internal-session-effects:deleted-state:${"a".repeat(32)}`,
 ])("Gateway startup keeps the saved history of %s", async (sessionKey) => {
   const saved = await createStoredSession("saved-session", {}, sessionKey);
   const { sessionId, storePath } = saved;
-  const { databasePath, remaining } = await createLongStoredSession(saved);
+  const { databasePath, remaining, search } = await createLongStoredSession(saved);
   await upsertSessionEntryCore({ sessionKey, storePath }, { sessionId, label: "Family" });
   const history = await loadTranscriptEvents({ sessionKey, sessionId, storePath });
   expect(history).toHaveLength(1_501);
@@ -466,6 +467,9 @@ test.each([
   expect(loadSessionEntry({ sessionKey, storePath })).toMatchObject({ sessionId, label: "Family" });
   expect(await loadTranscriptEvents({ sessionKey, sessionId, storePath })).toEqual(history);
 
+  const found = await search();
+  expect(found.payload).toMatchObject({ results: expect.arrayContaining([expect.anything()]) });
+
   const rows = remaining();
   expect(
     await directSessionReq("sessions.delete", { key: sessionKey, deleteTranscript: false }),
@@ -474,6 +478,23 @@ test.each([
   expect(remaining()).toEqual(rows);
   await upsertSessionEntryCore({ sessionKey, storePath }, { sessionId, updatedAt: 2 });
   expect(await loadTranscriptEvents({ sessionKey, sessionId, storePath })).toEqual(history);
+});
+
+test("purging a long chat keeps a session that already uses its placeholder key", async () => {
+  const { purge, remaining, sessionId, storePath } = await createLongStoredSession();
+  const other = {
+    sessionKey: resolveDeletedSessionStateKey("main", sessionId),
+    sessionId: "other-session",
+    storePath,
+  };
+  await upsertSessionEntryCore(other, sessionStoreEntry(other.sessionId));
+  await replaceTranscriptEvents(other, [{ type: "session", id: other.sessionId }]);
+  const history = await loadTranscriptEvents(other);
+
+  expect(await purge()).toMatchObject({ ok: true, payload: { purgeStatus: "purged" } });
+  expect(remaining()).toEqual({});
+  expect(history).toHaveLength(1);
+  expect(await loadTranscriptEvents(other)).toEqual(history);
 });
 
 test("Gateway startup finishes an interrupted purge of a long chat", async () => {

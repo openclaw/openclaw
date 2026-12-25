@@ -12,8 +12,8 @@ import type { SessionStateDeleteSnapshot } from "./session-accessor.sqlite-delet
 import { clearSqliteSessionEntryPreservingWindows } from "./session-accessor.sqlite-entry-clear.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import {
-  DELETED_SESSION_STATE_KEY_PATTERN,
   isDeletedSessionStateKey,
+  matchesDeletedSessionStateKey,
   resolveDeletedSessionStateKey,
 } from "./session-deleted-state-key.js";
 import { deleteSessionTranscriptFtsRowsInTransaction } from "./session-transcript-fts.js";
@@ -35,7 +35,7 @@ export function exceedsInlineSessionStateDeletion(snapshot: SessionStateDeleteSn
 export function detachDeletedSessionStateInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,
-): void {
+): boolean {
   const db = getSessionKysely(database.db);
   const window = executeSqliteQueryTakeFirstSync(
     database.db,
@@ -45,10 +45,17 @@ export function detachDeletedSessionStateInTransaction(
       .where("session_id", "=", sessionId),
   );
   if (!window) {
-    return;
+    return false;
   }
   const agentId = resolveAgentIdFromSessionKey(window.session_key, database.agentId);
   const sessionKey = resolveDeletedSessionStateKey(agentId, sessionId);
+  const occupied = executeSqliteQueryTakeFirstSync(
+    database.db,
+    db.selectFrom("session_nodes").select("session_key").where("session_key", "=", sessionKey),
+  );
+  if (occupied) {
+    return false;
+  }
   clearSqliteSessionEntryPreservingWindows(database, {
     sessionId,
     sessionKey,
@@ -90,6 +97,7 @@ export function detachDeletedSessionStateInTransaction(
       );
     },
   );
+  return true;
 }
 
 function selectDeletedSessionState(database: OpenClawAgentDatabase, sessionId?: string) {
@@ -99,7 +107,7 @@ function selectDeletedSessionState(database: OpenClawAgentDatabase, sessionId?: 
       .selectFrom("session_nodes")
       .select(["session_key", "current_session_id"])
       .where((eb) => eb("entry_valid", "=", eb.lit(-1)))
-      .where("session_key", "like", DELETED_SESSION_STATE_KEY_PATTERN)
+      .where((eb) => matchesDeletedSessionStateKey(eb.ref("session_key")))
       .$if(sessionId !== undefined, (query) => query.where("current_session_id", "=", sessionId!)),
   ).rows.find((row) => isDeletedSessionStateKey(row.session_key, row.current_session_id));
 }

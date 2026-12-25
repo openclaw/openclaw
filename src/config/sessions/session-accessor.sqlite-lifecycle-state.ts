@@ -432,9 +432,7 @@ export function deleteSqliteSessionStateRows(
   sessionId: string,
   detach = false,
 ): void {
-  if (detach) {
-    detachDeletedSessionStateInTransaction(database, sessionId);
-  } else {
+  if (!detach || !detachDeletedSessionStateInTransaction(database, sessionId)) {
     const db = getSessionKysely(database.db);
     deleteSessionTranscriptIndexInTransaction(database.db, sessionId);
     withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () =>

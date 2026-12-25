@@ -9,7 +9,7 @@ import {
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
-import { DELETED_SESSION_STATE_KEY_PATTERN } from "./session-deleted-state-key.js";
+import { matchesDeletedSessionStateKey } from "./session-deleted-state-key.js";
 import type { TranscriptIndexScanPage } from "./session-transcript-index-maintenance.js";
 import { selectSessionTranscriptIndexStatus } from "./session-transcript-index.js";
 
@@ -140,7 +140,7 @@ export function classifyTranscriptIndexSessions(
               .selectFrom("session_windows")
               .select("session_id")
               .where("session_id", "=", eb.ref("candidate.value").$notNull())
-              .where("session_key", "like", DELETED_SESSION_STATE_KEY_PATTERN),
+              .where((window) => matchesDeletedSessionStateKey(window.ref("session_key"))),
           ),
         ),
       )
