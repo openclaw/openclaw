@@ -348,10 +348,11 @@ struct ChatMarkdownTableView: View {
     private var tableLayout: some View {
         if self.scrollsHorizontally {
             #if os(iOS)
-            ChatContentBlockScroller {
+            // Short cells can leave the card's edge blank, where a fade alone wouldn't show.
+            ChatContentBlockScroller(shadesEdges: true) {
                 self.tableGrid
+                    .padding(.vertical, Self.cardPadding)
             }
-            .padding(.vertical, Self.cardPadding)
             #else
             ScrollView(.horizontal) {
                 self.tableGrid
