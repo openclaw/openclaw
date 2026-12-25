@@ -149,17 +149,24 @@ supply tooling dependencies to the current lifetime owner.
 
 The cache key covers the install inputs, platform, architecture, and Node ABI.
 For the audited source-install path, unrelated source revisions reuse the same
-installation. `scripts/pr-lib/dependency-inputs.json` records the lifecycle read
-set: all package manifests, lockfile, workspace/package-manager configuration,
-patches, lifecycle code (including `pnpm:devPreinstall`) and its imports, both
-SQL schemas, and the native protocol generator's declared inputs and TypeScript
-configuration. Git-hook setup reads the presence of its
-directory, not hook contents. Generated outputs start absent in the export.
+installation. `scripts/pr-lib/dependency-inputs.json` covers manifests, lockfile,
+workspace and package manager configuration, patches, lifecycle hooks (including
+`pnpm:devPreinstall`), their imports, and both SQL schemas. Preparation also reads
+the native protocol and validator generators, the TypeScript loader, UI metadata,
+formatter settings, and TypeScript configurations. Adding a JavaScript file
+beside a TypeScript generator can change which source a `.js` import loads.
+Both names participate in the audit. Git-hook setup checks whether
+the hooks directory exists. The export must start without generated outputs,
+stamps, the lifecycle marker, or the temporary Git launcher and dependency
+validation directories (`.pr-bin` and `.pr-dependency-check`). A tracked file or
+link at any of those paths or their parents also invalidates the audit. This
+includes `node_modules` at any workspace depth. The selector checks for path
+collisions on case-insensitive volumes and hashes the original Git entries.
 The full export still undergoes the same Git blob, mode, symlink, and inventory
 verification before installation; sharing changes only dependency identity.
 
 The audit signature covers executable inputs and dependency/build policy.
-Changes to those inputs, a different runtime, a tracked `dist/` tree, or an older
+Changes to those inputs, a different runtime, a tracked `dist` path, or an older
 wrapper without an audit retain full-tree keying. This prevents a changed hook
 from reading a new source path while reusing an installation based on the old
 read set. SQL schemas are executable inputs too: the generator passes them to
@@ -448,10 +455,13 @@ After interruption, keep the plan, staging, and journal. The same command resume
 only publications with matching durable inode/content receipts. An unrelated main
 advance is allowed when the recorded workflow is an ancestor of the current
 authenticated workflow and their complete wrapper and dependency inputs match.
-Changed workflow inputs refuse further writes without modifying the sealed plan.
-A torn receipt,
-an unreceipted appearing file, or any changed witness refuses further writes;
-inspect that state before selecting another recovery. Never edit the journal to
+Recovery compares the actual install inputs even when the cache uses full-tree
+keys. A changed validator generator, for example, blocks resume. Keep that
+inventory complete even between audit renewals. The PR wrapper source closure
+and worktree recovery tests check both the inputs and the resulting decision.
+A changed workflow input, torn receipt, file without a receipt, or changed
+witness stops further writes and preserves the sealed plan.
+Inspect that state before selecting another recovery. Never edit the journal to
 make it pass. After successful restoration and independent verification, the
 original owner can run ordinary `scripts/pr gc --pr <PR>` separately, then remove
 the consumed external plan and staging. Recovery itself neither removes the

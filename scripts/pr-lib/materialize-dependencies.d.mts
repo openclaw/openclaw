@@ -1,6 +1,8 @@
 export type DependencyInputAudit = {
   files: readonly string[];
   directories: readonly string[];
+  validatorDirectories?: readonly string[];
+  generated?: readonly string[];
   presence: readonly string[];
 };
 

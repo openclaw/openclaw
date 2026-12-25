@@ -1,11 +1,24 @@
 {
   "files": [
     "node-version.mjs",
+    "cli-root-options.mjs",
     "runtime-process-scripts.generated.mjs",
     "runtime-process-bootstrap.generated.mjs",
     "scripts/preinstall-package-manager-warning.mjs",
     "scripts/postinstall-bundled-plugins.mjs",
     "scripts/prepare-git-hooks.mjs",
+    "scripts/prepare-protocol-validators.mjs",
+    "scripts/generate-gateway-validators.mts",
+    "scripts/generate-control-ui-validators.mts",
+    "scripts/lib/bundled-plugin-source-utils.mts",
+    "scripts/lib/generated-output-utils.mts",
+    "scripts/lib/typebox-standalone.mts",
+    "scripts/tsx.mjs",
+    "scripts/lib/tsx-cli-shim.mjs",
+    "scripts/lib/local-check-runtime.mts",
+    "scripts/lib/managed-cleanup-handoff.mts",
+    ".oxfmtrc.jsonc",
+    "ui/src/pages/chat/chat-transcript-metadata.ts",
     "scripts/lib/package-lifecycle-marker.mjs",
     "scripts/lib/fs-safe-prebuild.mjs",
     "scripts/windows-cmd-helpers.mjs",
@@ -18,6 +31,7 @@
     "tsconfig.json",
     "packages/gateway-protocol/package.json",
     "packages/normalization-core/package.json",
+    "packages/plugin-package-contract/src/recommended-prompts.ts",
     "scripts/native-protocol-inputs.json",
     "scripts/prepare-native-protocol.mjs",
     "src/infra/directory-walk.ts",
@@ -48,13 +62,28 @@
     "packages/normalization-core/src",
     "src/gateway/methods"
   ],
+  "validatorDirectories": [
+    "packages/gateway-protocol/src",
+    "packages/normalization-core/src"
+  ],
+  "generated": [
+    ".artifacts/kysely",
+    ".artifacts/protocol-validators",
+    ".openclaw-lifecycle-pending",
+    ".pr-bin",
+    ".pr-dependency-check",
+    "apps/android/app/build/generated/openclaw-protocol",
+    "apps/shared/OpenClawKit/.build/protocol",
+    "packages/gateway-protocol/src/compiled",
+    "ui/src/lib/protocol-validators.generated"
+  ],
   "presence": [
     ".git",
     "src",
     "extensions",
     "git-hooks"
   ],
-  "auditSha256": "e2b8b0481ce9f18ecece5a24465cf16022954555718e9552b8c7caa0af8478b0",
+  "auditSha256": "b479c42d6e16317334b0e3046787bf07f0633ddcedae6176a8af761a3c308e34",
   "runtime": {
     "platform": "darwin",
     "arch": "arm64",

@@ -197,18 +197,17 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
     const files = {
       "scripts/pr": "#!/bin/bash\n",
       "scripts/pr-lib/wrapper-components.txt": "scripts/dependency-hook.mjs\n",
-      "scripts/pr-lib/dependency-inputs.json": JSON.stringify({
-        files: ["scripts/dependency-hook.mjs"],
-        directories: ["packages/native/src"],
-        presence: ["optional"],
-        auditSha256: "stale-cache-audit",
-      }),
+      "scripts/pr-lib/dependency-inputs.json": readFileSync(
+        "scripts/pr-lib/dependency-inputs.json",
+        "utf8",
+      ),
       "scripts/pr-lib/owner.mjs": "export const owner = 1;\n",
       "scripts/dependency-hook.mjs": "export const hook = 1;\n",
+      "scripts/generate-control-ui-validators.mts": "export const validator = 1;\n",
       "package.json": "{}\n",
-      "packages/native/package.json": "{}\n",
+      "packages/gateway-protocol/package.json": "{}\n",
       "packages/café/package.json": "{}\n",
-      "packages/native/src/native.ts": "export const native = 1;\n",
+      "packages/gateway-protocol/src/native.ts": "export const native = 1;\n",
       "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
       "pnpm-workspace.yaml": "packages: []\n",
       ".npmrc": "node-linker=isolated\n",
@@ -997,14 +996,19 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
   it.each([
     "scripts/pr-lib/owner.mjs",
     "scripts/dependency-hook.mjs",
+    "scripts/generate-control-ui-validators.mts",
+    "scripts/protocol-gen-swift.js",
+    ".pr-dependency-check",
+    ".PR-BIN",
+    "ui/node_modules",
     "package.json",
     "packages/café/package.json",
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     ".npmrc",
     "patches/native.patch",
-    "packages/native/src/native.ts",
-    "optional/presence.txt",
+    "packages/gateway-protocol/src/native.ts",
+    "git-hooks/presence.txt",
   ])("refuses a sealed plan after current workflow input changes: %s", async (name) => {
     const f = await fixture({ workflowInputs: true });
     expect((await f.run("plan")).status).toBe(0);
@@ -1021,17 +1025,18 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
 
   it("refuses a changed target behind an unchanged selected dependency symlink", async () => {
     const f = await fixture({ workflowInputs: true });
-    const input = path.join(f.root, "packages/native/src/native.ts");
+    const name = "packages/gateway-protocol/src/native.ts";
+    const input = path.join(f.root, name);
     rmSync(input);
     symlinkSync("../../../unselected.ts", input);
-    f.git(["add", "--", "packages/native/src/native.ts"]);
+    f.git(["add", "--", name]);
     const source = advanceWorkflow(f, "unselected.ts", "export const input = 1;\n");
     expectRecoverySuccess(await f.run("plan", "", "", false, false, source));
     const plan = readFileSync(f.plan);
     const before = f.preserved();
-    const link = f.git(["rev-parse", `${source}:packages/native/src/native.ts`]);
+    const link = f.git(["rev-parse", `${source}:${name}`]);
     const current = advanceWorkflow(f, "unselected.ts", "export const input = 2;\n");
-    expect(f.git(["rev-parse", `${current}:packages/native/src/native.ts`])).toBe(link);
+    expect(f.git(["rev-parse", `${current}:${name}`])).toBe(link);
     expectRecoveryFailure(
       await f.run("apply", sha(plan), "", false, false, current),
       "Recovery workflow indirect inputs changed since planning",
