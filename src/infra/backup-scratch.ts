@@ -68,8 +68,10 @@ async function claimBackupScratchDirectory(root: string): Promise<BackupScratch>
     if (isSqliteLockError(error) || error instanceof SqliteStagingRetiredError) {
       throw error;
     }
-    await cleanupBackupScratchDirectory(directory, boundary);
-    throw error;
+    const cleanup = await cleanupBackupScratchDirectory(directory, boundary);
+    throw cleanup.status === "already-reclaimed"
+      ? new SqliteStagingRetiredError({ cause: error })
+      : error;
   }
 }
 

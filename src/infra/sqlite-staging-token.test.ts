@@ -40,6 +40,21 @@ it("refuses backup scratch retired between token creation and exclusive admissio
   );
 });
 
+it("leaves a token created during its own creation with the reclaimer that holds it", () => {
+  const directory = tempDirs.make("sqlite-backup-staging-contended-");
+  const write = fs.writeFileSync;
+  let reclaimer: ReturnType<typeof acquireSqliteStagingToken> | undefined;
+  using creation = vi.spyOn(fs, "writeFileSync");
+  creation.mockImplementationOnce((...args) => {
+    reclaimer = acquireSqliteStagingToken(directory, "reclaim", { allowMissing: true });
+    write(...args);
+  });
+  const create = () => acquireSqliteStagingToken(directory, "create", { exclusiveCreate: true });
+  expect(create).toThrow("database is locked");
+  reclaimer!(true);
+  expect(create).toThrow(SqliteStagingRetiredError);
+});
+
 it("refuses an existing WAL token even when acquired by a creator", () => {
   const directory = tempDirs.make("sqlite-staging-token-wal-");
   const database = openNodeSqliteDatabase(path.join(directory, "owner.sqlite"));

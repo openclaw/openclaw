@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { hasErrnoCode } from "./errors.js";
 import { executeWithCachedStatement } from "./kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sqlite.js";
 import { readSqliteDatabaseAdmissionIdentity } from "./sqlite-database-admission-record.js";
@@ -21,8 +22,8 @@ export type SqliteStagingToken = ((retiring?: boolean) => void) & {
 };
 
 export class SqliteStagingRetiredError extends Error {
-  constructor() {
-    super("SQLite snapshot parent retired; aborting snapshot allocation");
+  constructor(options?: ErrorOptions) {
+    super("SQLite snapshot parent retired; aborting snapshot allocation", options);
   }
 }
 
@@ -84,7 +85,14 @@ function acquireStagingToken(
     throw new Error("SQLite snapshot token ownership is unknown");
   }
   if (mode === "create" && !existing) {
-    fs.writeFileSync(location, "", { flag: "wx", mode: 0o644 });
+    try {
+      fs.writeFileSync(location, "", { flag: "wx", mode: 0o644 });
+    } catch (error) {
+      if (!hasErrnoCode(error, "EEXIST")) {
+        throw error;
+      }
+      return acquireStagingToken(directory, mode, options);
+    }
   }
   const tokenExists = existing !== undefined || mode === "create";
   const existingIdentity = tokenExists ? readIdentity(location, "file") : undefined;

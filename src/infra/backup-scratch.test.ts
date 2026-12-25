@@ -317,6 +317,25 @@ it("preserves retired scratch for maintenance and admits only fresh scratch", as
   }
 });
 
+it("claims fresh scratch when maintenance removes the directory before its creator opens it", async () => {
+  const root = dirs.make("backup-scratch-lost-allocation-");
+  const { entered, resume } = pauseCreation(root);
+  const creating = createScratch(root);
+  void creating.catch(() => {});
+  const lost = await entered.promise;
+  const report = await inspect(root);
+  resume.resolve();
+  expect(report).toMatchObject({ reclaimed: [lost], warnings: [] });
+  const scratch = await creating;
+  try {
+    expect(scratch.directory).not.toBe(lost);
+    await expect(inspect(root)).resolves.toMatchObject({ active: [scratch.directory] });
+  } finally {
+    await finishScratch(scratch);
+  }
+  await expect(fs.readdir(root)).resolves.toEqual([]);
+});
+
 it("preserves unknown contents, legacy scratch, rollback directories and symbolic links", async () => {
   const root = dirs.make("backup-scratch-unknown-");
   const unknown = await createScratch(root);
