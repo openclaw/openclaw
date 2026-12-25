@@ -705,6 +705,28 @@ describe("SQLite active transcript event projection", () => {
     ).toEqual([1]);
   });
 
+  it.each([
+    { payload: "text", content: "copy", damage: "event_json = '{'" },
+    { payload: "compressed", content: "x".repeat(20_000), damage: "event_zstd = x'00'" },
+  ])("saves a go-back to an entry with unreadable $payload", async ({ content, damage }) => {
+    const append = (event: Record<string, unknown>) =>
+      runOpenClawAgentWriteTransaction(
+        (database) => appendTranscriptEventsInTransaction(database, scope, [event]),
+        agentOptions(),
+      );
+    await persistMessages([{ eventId: "root", message: { role: "user", content: "root" } }]);
+    append({ ...toolEvent("copy", "root", content), appendMode: "side" });
+    expect(indexState("needs_rebuild")).toEqual({ needs_rebuild: 0 });
+    expect(
+      sessionSql(
+        `UPDATE transcript_events SET ${damage} WHERE session_id = ? AND seq = 2 AND ${damage.split(" ")[0]} IS NOT NULL`,
+      ).run(scope.sessionId).changes,
+    ).toBe(1);
+
+    expect(append({ type: "leaf", id: "back", parentId: "copy", targetId: "copy" })).toBe(1);
+    expect(indexState("needs_rebuild")).toEqual({ needs_rebuild: 1 });
+  });
+
   it("keeps dirty batch appends off the synchronous writer stack", async () => {
     await persistMessages([{ eventId: "root", message: { role: "user", content: "root" } }]);
     const databaseOptions = agentOptions();

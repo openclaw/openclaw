@@ -10,6 +10,7 @@ import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import {
+  isUnreadableTranscriptError,
   replaceSessionTranscriptIndexSuffixInTransaction,
   SYNC_REBUILD_MAX_BYTES,
   type SessionTranscriptIndexProjection,
@@ -218,12 +219,11 @@ function prepareSessionTranscriptActivePathRepoint(
   };
 }
 
-function applySessionTranscriptActivePathRepoint(
+function readSessionTranscriptBranchRows(
   db: EngineConnection,
   sessionId: string,
   plan: SessionTranscriptActivePathRepoint,
-  indexedSeq: number,
-): SessionTranscriptProjectionState {
+): Pick<SessionTranscriptIndexProjection, "activeRows" | "activeMessageCount"> {
   const activeRows: SessionTranscriptIndexProjection["activeRows"] = [];
   let activePosition = plan.retainedActiveCount;
   let messagePosition = plan.retainedActiveMessageCount;
@@ -255,13 +255,23 @@ function applySessionTranscriptActivePathRepoint(
       });
     }
   }
+  return { activeRows, activeMessageCount: messagePosition };
+}
+
+function applySessionTranscriptActivePathRepoint(
+  db: EngineConnection,
+  sessionId: string,
+  plan: SessionTranscriptActivePathRepoint,
+  { activeRows, activeMessageCount }: ReturnType<typeof readSessionTranscriptBranchRows>,
+  indexedSeq: number,
+): SessionTranscriptProjectionState {
   const state = replaceSessionTranscriptIndexSuffixInTransaction(db, sessionId, {
     unchangedBeforeSeq: 0,
     retainedActiveCount: plan.retainedActiveCount,
     removedMessageIds: plan.removedMessageIds,
     next: {
       activeRows,
-      activeMessageCount: messagePosition,
+      activeMessageCount,
       indexedSeq,
       leafEventId: plan.leafEventId,
     },
@@ -308,12 +318,25 @@ export function repointSessionTranscriptActivePathInTransaction(
   ) {
     return undefined;
   }
-  const plan = prepareSessionTranscriptActivePathRepoint(
-    db,
-    sessionId,
-    target.leafId,
-    state.activeMessageCount,
-    readBranchPath,
-  );
-  return plan && applySessionTranscriptActivePathRepoint(db, sessionId, plan, indexedSeq);
+  let plan: SessionTranscriptActivePathRepoint | undefined;
+  let rows: ReturnType<typeof readSessionTranscriptBranchRows>;
+  try {
+    plan = prepareSessionTranscriptActivePathRepoint(
+      db,
+      sessionId,
+      target.leafId,
+      state.activeMessageCount,
+      readBranchPath,
+    );
+    if (!plan) {
+      return undefined;
+    }
+    rows = readSessionTranscriptBranchRows(db, sessionId, plan);
+  } catch (error) {
+    if (isUnreadableTranscriptError(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+  return applySessionTranscriptActivePathRepoint(db, sessionId, plan, rows, indexedSeq);
 }

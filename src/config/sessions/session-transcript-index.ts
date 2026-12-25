@@ -330,6 +330,13 @@ function deleteActiveEventRows(db: EngineConnection, sessionId: string): void {
   );
 }
 
+export function isUnreadableTranscriptError(error: unknown): boolean {
+  return (
+    error instanceof SyntaxError ||
+    (error instanceof Error && error.name === "SessionTranscriptCorruptionError")
+  );
+}
+
 function firstEntrySelectsPath(db: EngineConnection, sessionId: string): boolean {
   const readEvent = (seq: number) =>
     readTranscriptEventAtSeqInTransaction({ db }, sessionId, seq)?.event;
@@ -337,8 +344,11 @@ function firstEntrySelectsPath(db: EngineConnection, sessionId: string): boolean
   try {
     const opening = readEvent(0);
     first = isRecord(opening) && opening.type === "session" ? readEvent(1) : opening;
-  } catch {
-    return false;
+  } catch (error) {
+    if (isUnreadableTranscriptError(error)) {
+      return false;
+    }
+    throw error;
   }
   return (
     isCanonicalSessionTranscriptEntry(first) &&
