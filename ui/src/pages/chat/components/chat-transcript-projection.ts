@@ -123,7 +123,7 @@ export function projectChatTranscript(
   // Speech updates affect saved rows only when the order or answer placement changes.
   const talkHistory = createMemo(() => placeTalkCaptions(props, state), {
     equals: (left, right) =>
-      left.messages === right.messages && left.afterAnswers === right.afterAnswers,
+      left.messages === right.messages && left.displayedTails === right.displayedTails,
   })();
   const chatItemsInput = {
     paneId: props.paneId,
@@ -193,7 +193,7 @@ export function projectChatTranscript(
       show: avatarPlacement === "gutter",
     }),
     liveAnswerRunId,
-    talkHistory.afterAnswers,
+    talkHistory.displayedTails,
   );
   const chatItems = snapshot.items;
   const activeInputRunId =

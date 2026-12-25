@@ -25,7 +25,7 @@ const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
 
 const orderedTalkHistory = createTranscriptMemo<{
   messages: unknown[];
-  afterAnswers?: ReadonlyMap<string, string>;
+  displayedTails?: ReadonlyMap<string, string>;
 }>();
 
 // A typed follow-up can reach history before a caption already visible above it.
@@ -126,22 +126,27 @@ export function placeTalkCaptions(
       visible.set(entry.transcriptId, entry.afterMessageId);
     }
   }
-  const anchors = state.talkCaptionAnchors;
-  if (!anchors?.size) {
+  const savedAnchors = state.talkCaptionAnchors;
+  if (!savedAnchors?.size) {
     return { messages };
   }
-  return orderedTalkHistory(messages, [...anchors].flat(), () => {
+  return orderedTalkHistory(messages, [...savedAnchors].flat(), () => {
+    // Resolve siblings against their displayed positions without mutating the call's IDs.
+    const anchors = new Map(savedAnchors);
     const positions = new Map(Array.from(anchors.keys(), (id, index) => [id, index]));
     let result = messages;
-    // Later turns see the last saved ID, even if it now displays above the answer.
-    const afterAnswers = new Map<string, string>();
+    const displayedTails = new Map<string, string>();
     for (let from = 1; from < result.length; from++) {
       const id = persistedMessageEntryId(result[from]);
       if (!id) {
         continue;
       }
-      const anchor = anchors.get(id);
-      if (anchor === undefined || (anchor && afterAnswers.has(anchor))) {
+      let anchor = anchors.get(id);
+      if (anchor && displayedTails.has(anchor)) {
+        anchor = displayedTails.get(anchor)!;
+        anchors.set(id, anchor);
+      }
+      if (anchor === undefined) {
         continue;
       }
       const previous = result[from - 1];
@@ -175,7 +180,6 @@ export function placeTalkCaptions(
         if (before !== anchor && !(before && anchors.get(before) === anchor)) {
           continue;
         }
-        afterAnswers.set(id, previousId);
       }
       // Never cross a different anchor, a divider or a written reply.
       while (to > 0) {
@@ -193,10 +197,16 @@ export function placeTalkCaptions(
         if (result === messages) {
           result = messages.slice();
         }
+        // New captions reference the raw history tail. If this row moved up,
+        // later speech follows the row that was already visible below it.
+        const tail = persistedMessageEntryId(result[from - 1]);
+        if (tail) {
+          displayedTails.set(id, tail);
+        }
         result.splice(to, 0, ...result.splice(from, 1));
       }
     }
-    return { messages: result, afterAnswers };
+    return { messages: result, displayedTails };
   });
 }
 
@@ -216,7 +226,7 @@ export function projectRealtimeTalkConversation(
     show: boolean;
   },
   liveAnswerRunId?: () => string | undefined,
-  afterAnswers?: ReadonlyMap<string, string>,
+  displayedTails?: ReadonlyMap<string, string>,
 ) {
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const presented = () => presentation().read();
@@ -293,7 +303,7 @@ export function projectRealtimeTalkConversation(
           // pending speech past an intervening typed message.
           let anchor = entry.afterMessageId;
           if (anchor) {
-            anchor = afterAnswers?.get(anchor) ?? anchor;
+            anchor = displayedTails?.get(anchor) ?? anchor;
           }
           if (anchor !== undefined && saved.size) {
             const next = successors();

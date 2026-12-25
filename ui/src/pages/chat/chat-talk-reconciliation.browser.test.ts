@@ -1191,7 +1191,37 @@ it.each([440, 1280])(
     });
     setEntries(interrupt.entries);
     await expect.poll(order).toEqual([...first, "Wait!"]);
+    // A typed exchange can save before the interrupt. Its raw anchor is the
+    // introduction, but its displayed position is directly after the answer.
+    const typed = [
+      nativeMessage("user", "Confirm the hours.", 4, { id: "hours" }),
+      nativeMessage("assistant", "Noon to five.", 5, { id: "hours-reply", runId: "typed" }),
+    ];
+    const expected = [...first, "Wait!", "Confirm the hours.", "Noon to five."];
+    props.messages = [question, answer, saved, ...typed];
+    renderChatPropsInto(fixture, props);
+    await expect.poll(order).toEqual(expected);
+    const interruptId = "voice:call:3";
+    setEntries(
+      updateRealtimeTalkConversation(interrupt, {
+        role: "user",
+        itemId: "wait",
+        text: "Wait!",
+        afterMessageId: transcriptId,
+        transcriptId: interruptId,
+        final: true,
+      }).entries,
+    );
+    props.messages = [
+      ...props.messages,
+      { ...question, content: "Wait!", __openclaw: { id: interruptId } },
+    ];
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => fixture!.querySelector(".agent-chat__voice-turn")).toBeNull();
+    expect(order()).toEqual(expected);
+    props.messages = [question, answer, saved];
     setEntries(call.entries);
+    renderChatPropsInto(fixture, props);
     let spokenResponse = "";
     for (const text of ["Sunday", " visits are now possible."]) {
       call = updateRealtimeTalkConversation(call, {
@@ -2057,4 +2087,36 @@ it("keeps a spoken turn ahead of a reply to an earlier typed prompt", async () =
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(3);
   expect(order()).toEqual(expected);
+
+  // The raw tail is the saved question, but the displayed tail is the reply.
+  const previous = props.readRealtimeTalkConversation!();
+  const next = "Read the headlines.";
+  props.readRealtimeTalkConversation = () => [
+    ...previous,
+    {
+      id: "next",
+      role: "user",
+      text: next,
+      isStreaming: true,
+      afterMessageId: "voice:call:1",
+    },
+  ];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => order().length).toBe(4);
+  expect(order()).toEqual([...expected, next]);
+  props.readRealtimeTalkConversation = () => [
+    ...previous,
+    {
+      id: "next",
+      role: "user",
+      text: next,
+      isStreaming: false,
+      afterMessageId: "voice:call:1",
+      transcriptId: "voice:call:2",
+    },
+  ];
+  props.messages = [...props.messages, nativeMessage("user", next, 4, { id: "voice:call:2" })];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(4);
+  expect(order()).toEqual([...expected, next]);
 });
