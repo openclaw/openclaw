@@ -1,0 +1,255 @@
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import type {
+  SessionEventOptions,
+  SessionEventOutcome,
+  SessionEventTarget,
+} from "../auto-reply/reply/session-event-contract.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { OperatorRefusalError } from "../gateway/operator-refusal.js";
+import { SystemEventQueueFullError } from "../infra/system-events.js";
+import * as gatewayWork from "../process/gateway-work-admission.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../test-utils/openclaw-test-state.js";
+import { chatRef } from "./chat-ref.js";
+import * as owedStore from "./owed.js";
+
+const mocks = vi.hoisted(() => ({ enqueue: vi.fn() }));
+// mock-isolation: count started turns without running a model; the wake owner is real.
+vi.mock("../auto-reply/reply/session-event-handoff.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../auto-reply/reply/session-event-handoff.js")>()),
+  enqueueSessionEventForHost: mocks.enqueue,
+}));
+
+const { wakeForOwed } = await import("./wake.js");
+
+const sessionKey = "agent:main:long-task";
+const storePath = "long-task";
+const target: SessionEventTarget = {
+  agentId: "main",
+  sessionKey,
+  sessionId: "long-task",
+  generation: "g",
+  storePath,
+};
+
+/** The stored rows: text by id. A turn that reads a row removes it, as the transcript append does. */
+const rows = new Map<string, string>();
+const withheld: Array<[id: string, cause: string]> = [];
+let state: OpenClawTestState;
+
+beforeAll(async () => {
+  // Combining targets checks the same owner status that the Gateway loads at capture.
+  state = await createOpenClawTestState({ label: "sessions-wake" });
+  openOpenClawStateDatabase();
+  await readAgentDeletionJournalStatusInWorker("main");
+});
+
+afterAll(() => state?.cleanup());
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+  rows.clear();
+  withheld.length = 0;
+  mocks.enqueue.mockReset().mockImplementation(readsRow);
+  vi.spyOn(owedStore, "readPendingOwed").mockImplementation(async (item) => {
+    const text = rows.get(item.id);
+    return text === undefined ? undefined : { ...item, text };
+  });
+  vi.spyOn(owedStore, "fold").mockImplementation(async (first, others) => {
+    rows.set(first.id, first.text);
+    others.forEach((other) => rows.delete(other.id));
+  });
+  vi.spyOn(owedStore, "withhold").mockImplementation(async (item, cause) => {
+    if (rows.delete(item.id)) {
+      withheld.push([item.id, cause]);
+    }
+  });
+});
+
+afterEach(async () => {
+  // Leave no chat loop waiting for the next test.
+  rows.clear();
+  await vi.advanceTimersByTimeAsync(120_000);
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+const turn = (outcome: Partial<SessionEventOutcome> & Pick<SessionEventOutcome, "status">) => ({
+  id: "turn",
+  cancel: () => false,
+  accepted: Promise.resolve({ ok: true }),
+  settled: Promise.resolve({ executionStarted: true, delivered: true, ...outcome }),
+});
+
+function readsRow(_text: string, options: SessionEventOptions) {
+  rows.delete(options.sourceTurnId!);
+  return turn({ status: "completed" });
+}
+
+function owed(id: string, options: { admit?: () => Promise<{ target: SessionEventTarget }> } = {}) {
+  rows.set(id, id);
+  return wakeForOwed({
+    owed: { id, to: chatRef({ agentId: "main", sessionKey, storePath }), kind: "exec", text: id },
+    admit: options.admit ?? (async () => ({ target })),
+  });
+}
+
+const turns = () => mocks.enqueue.mock.calls.map(([text]) => text);
+
+test("results that finish close together share one turn", async () => {
+  const results = ["a", "b", "c"].map((id) => owed(id));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["a\nb\nc"]);
+  await expect(Promise.all(results.map((result) => result.settled))).resolves.toEqual([
+    true,
+    true,
+    true,
+  ]);
+
+  owed("d");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["a\nb\nc", "d"]);
+});
+
+test("a result stays owed through any number of failed wakes", async () => {
+  const failures = [
+    () => turn({ status: "failed", executionStarted: false, error: "provider unavailable" }),
+    () => {
+      throw new SystemEventQueueFullError();
+    },
+    () => turn({ status: "failed", executionStarted: false, error: "provider unavailable" }),
+    () => turn({ status: "cancelled", executionStarted: false, admissionDeferred: true }),
+  ];
+  failures.forEach((failure) => mocks.enqueue.mockImplementationOnce(failure));
+  const result = owed("a");
+  // 1 s, then 2, 4, 8 and 16 s.
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect(turns()).toEqual(["a", "a", "a", "a", "a"]);
+  expect(withheld).toEqual([]);
+  await expect(result.settled).resolves.toBe(true);
+});
+
+test("a finished turn that did not read the result is not repeated", async () => {
+  mocks.enqueue.mockImplementation(() => turn({ status: "completed" }));
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(turns()).toEqual(["a"]);
+  expect(withheld).toEqual([["a", "failed"]]);
+  await expect(result.settled).resolves.toBe(false);
+});
+
+test("a stopped turn withholds its result", async () => {
+  mocks.enqueue.mockImplementation(() => turn({ status: "cancelled" }));
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(turns()).toEqual(["a"]);
+  expect(withheld).toEqual([["a", "user-stop"]]);
+  await expect(result.settled).resolves.toBe(false);
+});
+
+test("a result the agent already read starts no turn", async () => {
+  const first = owed("a");
+  owed("b");
+  expect(first.withdraw()).toBe(true);
+  expect(first.withdraw()).toBe(false);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["b"]);
+  expect(withheld).toEqual([["a", "user-stop"]]);
+  await expect(first.settled).resolves.toBe(false);
+});
+
+test.each([false, true])(
+  "reading one result while the results are combined keeps the other, readBoth=%s",
+  async (readBoth) => {
+    const saved = createDeferredCore();
+    vi.mocked(owedStore.fold).mockImplementationOnce(async (first, others) => {
+      rows.set(first.id, first.text);
+      others.forEach((other) => rows.delete(other.id));
+      await saved.promise;
+    });
+    const first = owed("a");
+    const second = owed("b");
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The saved row for "a" already holds "b", so it must not be withheld here.
+    first.withdraw();
+    expect(rows.get("a")).toBe("a\nb");
+    if (readBoth) {
+      second.withdraw();
+    }
+    saved.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(turns()).toEqual(readBoth ? [] : ["a\nb"]);
+    expect(withheld).toEqual(readBoth ? [["a", "user-stop"]] : []);
+    await expect(second.settled).resolves.toBe(!readBoth);
+  },
+);
+
+test("results stay separate and owed when combining them fails", async () => {
+  vi.mocked(owedStore.fold).mockRejectedValueOnce(new Error("storage refused"));
+  owed("a");
+  owed("b");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual([]);
+  expect([...rows.keys()]).toEqual(["a", "b"]);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(rows.size).toBe(0);
+  expect(withheld).toEqual([]);
+});
+
+test("one requester who cannot start does not hold up another", async () => {
+  const blocked = owed("blocked", {
+    admit: async () => {
+      throw new Error("access is temporarily unavailable");
+    },
+  });
+  owed("ready");
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(turns()).toEqual(["ready"]);
+  expect(rows.has("blocked")).toBe(true);
+  blocked.withdraw();
+  await expect(blocked.settled).resolves.toBe(false);
+});
+
+test("a requester who lost access has the result withheld with that cause", async () => {
+  const result = owed("a", {
+    admit: async () => {
+      throw new OperatorRefusalError("access-ended");
+    },
+  });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual([]);
+  expect(withheld).toEqual([["a", "revoked"]]);
+  await expect(result.settled).resolves.toBe(false);
+});
+
+test("results with the same permission share one check", async () => {
+  const admit = vi.fn(async () => ({ target }));
+  ["a", "b", "c"].forEach((id) => owed(id, { admit }));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["a\nb\nc"]);
+  expect(admit).toHaveBeenCalledTimes(1);
+});
+
+test("results for different session windows get their own turns", async () => {
+  owed("a");
+  owed("b", { admit: async () => ({ target: { ...target, sessionId: "replacement" } }) });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(turns()).toEqual(["a", "b"]);
+});
+
+test("a restart leaves the result for the next start", async () => {
+  using draining = vi.spyOn(gatewayWork, "isGatewayRestartDraining").mockReturnValue(true);
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(draining).toHaveBeenCalled();
+  expect(turns()).toEqual([]);
+  expect(rows.get("a")).toBe("a");
+  expect(withheld).toEqual([]);
+  await expect(result.settled).resolves.toBe(false);
+});

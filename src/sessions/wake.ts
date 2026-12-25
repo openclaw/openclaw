@@ -100,10 +100,13 @@ async function wakeUntilEmpty(key: string, waiting: Waiting[]) {
       for (const item of waiting) {
         item.taken = false;
       }
-      delayMs = Math.min(delayMs * 2, MAX_RETRY_MS);
-      log.warn(
-        `result ${head.owed.id} is still waiting (${formatErrorMessage(error)}); trying again in ${delayMs / 1_000}s`,
-      );
+      // Once the wait stops growing, the reason has been logged often enough.
+      if (delayMs < MAX_RETRY_MS) {
+        delayMs = Math.min(delayMs * 2, MAX_RETRY_MS);
+        log.warn(
+          `result ${head.owed.id} is still waiting (${formatErrorMessage(error)}); trying again in ${delayMs / 1_000}s`,
+        );
+      }
       // Another requester's result must not wait behind one that cannot start.
       if (waiting[0] === head) {
         waiting.push(waiting.shift()!);

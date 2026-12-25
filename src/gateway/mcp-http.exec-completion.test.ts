@@ -21,8 +21,8 @@ import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
 import { openHarnessToolLoopback } from "../agents/harness/host-tool-loopback.js";
 import "../auto-reply/dispatch.js";
 import { prewarmConfigDrivenReplyRuntime } from "../auto-reply/reply/get-reply-from-config.runtime.js";
-import * as sessionEvents from "../auto-reply/reply/session-event-batch.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
+import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { replaceSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
@@ -94,8 +94,8 @@ beforeAll(async () => {
     resolveExecutionArgs: ({ baseArgs }) => baseArgs,
   });
   mcp.setMinimalCliPrepareDeps(preparation.setCliRunnerPrepareTestDeps);
-  const enqueue = sessionEvents.enqueueBatchedSessionEventForHost;
-  vi.spyOn(sessionEvents, "enqueueBatchedSessionEventForHost").mockImplementation((...args) => {
+  const enqueue = sessionEvents.enqueueSessionEventForHost;
+  vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation((...args) => {
     const receipt = enqueue(...args);
     receipts.push(receipt);
     return receipt;
@@ -470,7 +470,7 @@ it("routes background exec completion to currentMessagingTarget over MCP loopbac
     "native harness loopback",
   );
   loopbacks.push(loopback);
-  const enqueueSpy = vi.mocked(sessionEvents.enqueueBatchedSessionEventForHost);
+  const enqueueSpy = vi.mocked(sessionEvents.enqueueSessionEventForHost);
   const callsBefore = enqueueSpy.mock.calls.length;
   const receiptsBefore = receipts.length;
   try {

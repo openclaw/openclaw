@@ -18,6 +18,7 @@ import {
 import { inspectors } from "../infra/gateway-suspend-coordinator.test-support.js";
 import { sanitizeHostExecEnv, setGatewayCredentialEnvKeys } from "../infra/host-env-security.js";
 import type { RunExit, SpawnInput } from "../process/supervisor/types.js";
+import type { OwedWake } from "../sessions/wake.js";
 import { createCodingToolsGatewayCaller } from "./agent-tools.caller.js";
 import {
   getActiveBackgroundExecSessionCount,
@@ -38,7 +39,7 @@ import {
 vi.mock("../config/sessions/session-accessor.sqlite-entry.js", () => ({
   patchSessionEntryCore: async () => null,
 }));
-const enqueueSessionEventMock = vi.hoisted(() => vi.fn());
+const wakeMock = vi.hoisted(() => vi.fn());
 const enqueueSystemEventWithReceiptMock = vi.hoisted(() => vi.fn());
 const supervisorMock = vi.hoisted(() => ({ spawn: vi.fn() }));
 let unsubscribeDiagnostics: (() => void) | undefined;
@@ -52,10 +53,8 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
     generation: "test",
   }),
 }));
-// mock-isolation: Process tests own receipt cancellation, not session-turn batching.
-vi.mock("../auto-reply/reply/session-event-batch.js", () => ({
-  enqueueBatchedSessionEventForHost: enqueueSessionEventMock,
-}));
+// mock-isolation: Process tests check that a result is handed over once, not how its chat is woken.
+vi.mock("../sessions/wake.js", () => ({ wakeForOwed: wakeMock }));
 // mock-isolation: Owed-result storage has its own owner suite; these destinations have no store.
 vi.mock("../sessions/owed.js", () => ({
   owe: async () => {},
@@ -73,10 +72,9 @@ vi.mock("../process/supervisor/index.js", () => ({ getProcessSupervisor: () => s
 beforeEach(() => {
   resetGatewaySuspendCoordinatorForLifecycleRestart();
   resetProcessRegistryForTests();
-  enqueueSessionEventMock.mockReset().mockReturnValue({
-    id: "exec-event",
-    cancel: vi.fn(() => true),
-    settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
+  wakeMock.mockReset().mockReturnValue({
+    withdraw: vi.fn(() => true),
+    settled: Promise.resolve(true),
   });
   enqueueSystemEventWithReceiptMock.mockReset().mockReturnValue(vi.fn(() => true));
   supervisorMock.spawn.mockReset();
@@ -155,11 +153,8 @@ function prepareSuspension(requestId: string) {
   });
 }
 
-function requireSystemEventCall(): [string, Record<string, unknown>] {
-  return expectDefined(enqueueSessionEventMock.mock.calls[0], "expected system event call") as [
-    string,
-    Record<string, unknown>,
-  ];
+function requireOwed(): OwedWake["owed"] {
+  return expectDefined(wakeMock.mock.calls[0]?.[0] as OwedWake | undefined, "expected a wake").owed;
 }
 
 describe("sandbox exec preparation failures", () => {
@@ -401,9 +396,9 @@ it("keeps suspension busy until failed cleanup settles after a process timeout",
   expect(finalizeExec).toHaveBeenCalledOnce();
   expect(getActiveBackgroundExecSessionCount()).toBe(0);
   expect(run.session.finalizing).toBe(false);
-  expect(enqueueSessionEventMock).toHaveBeenCalledTimes(1);
-  expect(requireSystemEventCall()[0]).toContain("Exec failed");
-  expect(requireSystemEventCall()[0]).toContain("during cleanup");
+  expect(wakeMock).toHaveBeenCalledTimes(1);
+  expect(requireOwed().text).toContain("Exec failed");
+  expect(requireOwed().text).toContain("during cleanup");
   const retained = getFinishedSession(run.session.id);
   const outputBeforeLateCallback = {
     aggregated: retained?.aggregated,
@@ -591,17 +586,13 @@ it.each([
   markBackgrounded(run.session);
   const outcome = await run.promise;
   expect(outcome.status).toBe("failed");
-  const [message, options] = requireSystemEventCall();
+  const { text: message, kind, to } = requireOwed();
   expect(message).toContain("Exec failed");
   expect(message).toContain("external side effects may already have completed");
   expect(message).toContain("Verify the resulting state before retrying");
   expect(message).toContain("Do not automatically rerun commands unless repeating them is safe");
-  expect(enqueueSessionEventMock).toHaveBeenCalledTimes(1);
-  expect(options).toMatchObject({
-    sessionKey: "agent:main:main",
-    source: "exec",
-    expectedTarget: expect.objectContaining({ sessionKey: "agent:main:main" }),
-  });
+  expect(wakeMock).toHaveBeenCalledTimes(1);
+  expect({ kind, to }).toMatchObject({ kind: "exec", to: { sessionKey: "agent:main:main" } });
   if (head) {
     const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
     expect(message).not.toMatch(loneSurrogate);

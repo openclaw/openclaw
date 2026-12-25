@@ -12,8 +12,9 @@ import { maybeNotifyOnExit, prepareExecExitNotification } from "./bash-tools.exe
 
 const enqueue = vi.hoisted(() => vi.fn());
 // mock-isolation: Capture the completion wake without starting a session turn.
-vi.mock("../auto-reply/reply/session-event-batch.js", () => ({
-  enqueueBatchedSessionEventForHost: enqueue,
+vi.mock("../auto-reply/reply/session-event-handoff.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../auto-reply/reply/session-event-handoff.js")>()),
+  enqueueSessionEventForHost: enqueue,
 }));
 vi.mock("../sessions/owed.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../sessions/owed.js")>()),

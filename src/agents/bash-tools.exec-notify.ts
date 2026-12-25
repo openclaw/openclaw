@@ -1,8 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type {
-  SessionEventOptions,
-  SessionEventTarget,
-} from "../auto-reply/reply/session-event-contract.js";
+import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import {
   captureSessionEventTargetForHost as captureSessionEventTarget,
   enqueueSessionEventForHost as enqueueSessionEvent,
@@ -34,8 +31,12 @@ import {
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { wrapExternalContent } from "../security/external-content.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
-import { owe, retireOwedOutput, type Owed } from "../sessions/owed.js";
-import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
+import { owe, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
+import {
+  isCronRunSessionKey,
+  isOneShotRunSessionKey,
+  isSubagentSessionKey,
+} from "../sessions/session-key-utils.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
@@ -403,8 +404,11 @@ export async function captureOwedRequesterTarget(
   return { target, release: authorized.release };
 }
 
-/** The result could not be saved, so this is one attempt and nothing survives a restart. */
-async function deliverUnsaved({ owed, admit, options }: OwedWake) {
+/**
+ * One attempt, right now. For a result that could not be saved, and for a cron run: its chat ends
+ * with the run, so there is no later turn to wait for.
+ */
+async function deliverOnce({ owed, admit, options }: OwedWake) {
   const { target, release } = await admit();
   const receipt = enqueueSessionEvent(owed.text, {
     ...options,
@@ -418,12 +422,17 @@ async function deliverUnsaved({ owed, admit, options }: OwedWake) {
     expectedTarget: target,
   });
   const settled = receipt.settled
-    .then((outcome) => {
+    .then(async (outcome) => {
       if (outcome.status === "failed") {
         logWarn(
           `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
         );
       }
+      // Does nothing when the turn read the result or the result was never saved.
+      await withhold(owed, outcome.status === "cancelled" ? "user-stop" : "failed").catch(
+        (error: unknown) =>
+          logWarn(`exec: completion ${owed.id} stays owed (${formatErrorMessage(error)}).`),
+      );
       return outcome.status === "completed";
     })
     .finally(() => release?.());
@@ -524,7 +533,10 @@ async function notifyOnExit(
             release?.();
           };
           try {
-            const { withdraw, settled } = stored ? wakeForOwed(wake) : await deliverUnsaved(wake);
+            const { withdraw, settled } =
+              stored && !isCronRunSessionKey(eventSessionKey)
+                ? wakeForOwed(wake)
+                : await deliverOnce(wake);
             recordNotifyOnExitRemoval(session, withdraw);
             void settled
               .then((read) => {

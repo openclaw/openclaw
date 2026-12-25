@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
-import { enqueueBatchedSessionEventForHost as enqueueSessionEvent } from "../auto-reply/reply/session-event-batch.js";
+import { enqueueSessionEventForHost as enqueueSessionEvent } from "../auto-reply/reply/session-event-handoff.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import {
   consumeSelectedSystemEventEntries,
   enqueueSystemEventEntry,
@@ -25,12 +26,12 @@ import { startDeferredNotifyRun } from "./bash-tools.notify-on-exit-ack.test-sup
 import { createProcessTool } from "./bash-tools.process.js";
 
 const supervisorSpawnMock = vi.hoisted(() => vi.fn());
-vi.mock("../auto-reply/reply/session-event-batch.js", async (importOriginal) => {
+vi.mock("../auto-reply/reply/session-event-handoff.js", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("../auto-reply/reply/session-event-batch.js")>();
+    await importOriginal<typeof import("../auto-reply/reply/session-event-handoff.js")>();
   return {
     ...actual,
-    enqueueBatchedSessionEventForHost: vi.fn(actual.enqueueBatchedSessionEventForHost),
+    enqueueSessionEventForHost: vi.fn(actual.enqueueSessionEventForHost),
   };
 });
 // mock-isolation: Force deferred dispatch to test occurrence acknowledgment without model turns.
@@ -49,9 +50,11 @@ vi.mock("../process/supervisor/index.js", () => ({
 
 const QUEUE_KEY = "agent:main:notify-ack";
 const startNotifyRun = async (
-  options: Partial<Parameters<typeof startDeferredNotifyRun>[0]> & { deferAcceptance?: true } = {},
+  options: Partial<Parameters<typeof startDeferredNotifyRun>[0]> & { behindAnother?: true } = {},
 ) => {
-  const { deferAcceptance, ...runOptions } = options;
+  const { behindAnother, ...runOptions } = options;
+  const turns = vi.mocked(enqueueSessionEvent).mock.results;
+  const turnsBefore = turns.length;
   const process = await startDeferredNotifyRun({
     spawn: supervisorSpawnMock,
     sessionKey: QUEUE_KEY,
@@ -60,18 +63,20 @@ const startNotifyRun = async (
     ...runOptions,
   });
   await process.finish();
-  const result = vi.mocked(enqueueSessionEvent).mock.results.at(-1);
+  const run = {
+    id: process.run.session.id,
+    context: `exec:${processSessionInstanceId(process.run.session)}`,
+  };
+  if (behindAnother) {
+    return { ...run, receipt: undefined };
+  }
+  await vi.waitFor(() => expect(turns.length).toBeGreaterThan(turnsBefore), { timeout: 10_000 });
+  const result = turns.at(-1);
   if (result?.type !== "return") {
     throw new Error("Expected an exec completion receipt");
   }
-  if (!deferAcceptance) {
-    await expect(result.value.accepted).resolves.toEqual({ ok: true });
-  }
-  return {
-    id: process.run.session.id,
-    context: `exec:${processSessionInstanceId(process.run.session)}`,
-    receipt: result.value,
-  };
+  await expect(result.value.accepted).resolves.toEqual({ ok: true });
+  return { ...run, receipt: result.value };
 };
 const processTool = createProcessTool({
   agentId: "main",
@@ -80,6 +85,14 @@ const processTool = createProcessTool({
 });
 const execute = (action: "poll" | "log" | "clear", sessionId: string) =>
   processTool.execute(`${action}-${sessionId}`, { action, sessionId });
+const owedStates = async () =>
+  (
+    await listSessionPendingInputs({
+      agentId: "main",
+      sessionKey: QUEUE_KEY,
+      sessionId: "main-origin",
+    })
+  ).items.map((row) => row.state);
 const contexts = () => peekSystemEventEntries(QUEUE_KEY).map((event) => event.contextKey);
 
 async function pollAndAcknowledge(sessionId: string, queued = peekSystemEventEntries(QUEUE_KEY)) {
@@ -138,22 +151,19 @@ it("isolates identical completions across exact full-slug reuse", async () => {
   const first = await startNotifyRun();
   await execute("clear", first.id);
   enqueueSystemEventEntry("unrelated", { sessionKey: QUEUE_KEY, contextKey: "marker" });
-  const second = await startNotifyRun({ deferAcceptance: true });
+  const second = await startNotifyRun({ behindAnother: true });
 
   expect(second.id).toBe(first.id);
   expect(second.context).not.toBe(first.context);
-  expect(contexts()).toEqual([first.context, "marker", second.context]);
-  const queued = peekSystemEventEntries(QUEUE_KEY);
-  expect(queued[0]?.id).not.toBe(queued[2]?.id);
+  // The second result waits for the turn that is reading the first.
+  expect(contexts()).toEqual([first.context, "marker"]);
+  expect(await owedStates()).toEqual(["queued", "queued"]);
 
-  await pollAndAcknowledge(second.id, queued);
-  await expect(second.receipt.accepted).resolves.toMatchObject({ ok: false });
-  await expect(second.receipt.settled).resolves.toMatchObject({
-    status: "cancelled",
-    executionStarted: false,
-  });
+  await pollAndAcknowledge(second.id);
+  await vi.waitFor(async () => expect(await owedStates()).toEqual(["queued", "cancelled"]));
   expect(contexts()).toEqual([first.context, "marker"]);
   acknowledgeInternalToolResult(await execute("poll", second.id));
+  expect(await owedStates()).toEqual(["queued", "cancelled"]);
   expect(contexts()).toEqual([first.context, "marker"]);
 });
 
@@ -164,7 +174,7 @@ it("keeps an identical successor queued when an earlier consumer settles", async
   await execute("clear", first.id);
   const successor = await startNotifyRun();
   expect(successor.id).toBe(first.id);
-  await expect(first.receipt.settled).resolves.toMatchObject({
+  await expect(first.receipt?.settled).resolves.toMatchObject({
     status: "cancelled",
     executionStarted: false,
   });

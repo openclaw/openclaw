@@ -30,6 +30,7 @@ import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gate
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
+import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
@@ -373,8 +374,12 @@ export async function continueSessionQueuedInputs(
       await retireLegacyOwedOutput(target, row, assertCurrent);
       return undefined;
     }
-    if (options.endCause) {
-      await failQueuedInput(context, target, row, assertCurrent, options.endCause);
+    // A cron run's chat ended with the run, so its results have no later turn to wait for.
+    const endCause =
+      options.endCause ??
+      (owedKind && isCronRunSessionKey(target.sessionKey) ? "restart-unrecoverable" : undefined);
+    if (endCause) {
+      await failQueuedInput(context, target, row, assertCurrent, endCause);
       return undefined;
     }
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
