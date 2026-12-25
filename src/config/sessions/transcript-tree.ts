@@ -486,7 +486,10 @@ export function mergeSessionTranscriptVisiblePathWithOpaqueAppendPath<T>(params:
   nodes: Array<SessionTranscriptTreeNode<T> & { selectedParentId: string | null }>;
   appendParentId: string | null;
 } {
-  const nodes = mergeSessionTranscriptTreePaths([params.visiblePath]);
+  const nodes = params.visiblePath.map((node, index) => ({
+    ...node,
+    selectedParentId: params.visiblePath[index - 1]?.id ?? null,
+  }));
   const selectedIds = new Set(nodes.map((node) => node.id));
   let opaqueStart = params.appendPath.length;
   for (; opaqueStart > 0; opaqueStart -= 1) {
