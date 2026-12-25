@@ -202,31 +202,43 @@ it("counts confirmed replies and polls with the other sends", () => {
   expectSummary([confirmed("poll"), confirmed("reply"), sends.blocked], "2 sent · 1 failed");
 });
 
+it("keeps an explicit channel failure apart from an unconfirmed send", () => {
+  const failed = { ok: false, deliveryStatus: "failed" };
+  expectSummary([{ ...channel(failed), isError: true }], "Message delivery failed");
+  expectSummary(
+    [{ ...channel({ ...failed, sentBeforeError: true }), isError: true }],
+    "Delivery unconfirmed",
+  );
+});
+
 it("counts a recipient the channel suppressed as not sent", () => {
   const call = broadcast("sent");
   const results = [targets.sent, { ok: true, payload: { status: "suppressed" } }];
   expectSummary([{ ...call, details: { ...call.details, results } }], "1 sent · 1 not sent");
 });
 
-it.each(["message", "mcp__openclaw__message", "dispatch_action"])(
-  "keeps the counts of a broadcast whose saved %s receipt was shortened",
-  (name) => {
-    const dispatched = name === "dispatch_action";
+it.each([
+  ["message", undefined],
+  ["mcp__openclaw__message", undefined],
+  ["dispatch_action", "message"],
+  ["dispatch_action", "mcp__openclaw__message"],
+])(
+  "keeps the counts of a broadcast whose saved receipt was shortened (%s, %s)",
+  (name, dispatched) => {
     const outcomes = Array.from({ length: 200 }, (): TargetOutcome => "sent");
     const call = broadcast(...outcomes, "failed", "queued");
     const receipt = { broadcastTargets: { sent: 200, failed: 1, queued: 1 } };
-    const tool = { name: "message" };
     const calls: Call[] = [
       dispatched
         ? {
             name,
-            args: { id: "message", args: call.args },
-            details: { tool, result: { details: call.details } },
+            args: { id: dispatched, args: call.args },
+            details: { tool: { name: dispatched }, result: { details: call.details } },
           }
         : { ...call, name },
     ];
     expect(saved(calls[0]!, "call-0")).toEqual(
-      dispatched ? { tool, result: { details: receipt } } : receipt,
+      dispatched ? { tool: { name: "message" }, result: { details: receipt } } : receipt,
     );
     expectSummary(calls, "200 sent · 1 failed · 1 queued");
   },

@@ -702,6 +702,7 @@ it.each([
   ["message", { status: "delivery_queued" }],
   ["message", { deliveryStatus: "unknown" }],
   ["message", { deliveryStatus: "partial_failed" }],
+  ["message", { deliveryStatus: "failed" }],
   ["message", { messageDelivery: { status: "failed" } }],
   [
     "message",

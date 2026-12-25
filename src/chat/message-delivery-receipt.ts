@@ -34,7 +34,7 @@ export function singleSendStatus(receipt: Record<string, unknown>) {
   ) {
     return "unknown";
   }
-  return undefined;
+  return receipt.deliveryStatus === "failed" ? "failed" : undefined;
 }
 
 const DELIVERY_TARGET_STATES = [

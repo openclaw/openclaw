@@ -126,7 +126,7 @@ export function readMessageDelivery(
   ) {
     return { state: "partial" };
   }
-  if (fact?.status === "failed" || result.status === "blocked") {
+  if (channel === "failed" || fact?.status === "failed" || result.status === "blocked") {
     return { state: "failed" };
   }
   if (channel === "suppressed" || result.status === "suppressed" || fact?.status === "suppressed") {
