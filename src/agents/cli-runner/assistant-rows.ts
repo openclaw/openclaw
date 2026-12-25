@@ -63,6 +63,7 @@ function isStandaloneVisibleText(text: string): boolean {
 export function resolveCliAssistantRows(params: {
   output: CliOutput;
   finalMessageText?: string;
+  nativeFallbackText?: string;
   deliveryText?: string;
   cliSessionId?: string;
   nativeReplies: Iterable<CliNativeReply>;
@@ -138,7 +139,7 @@ export function resolveCliAssistantRows(params: {
     }
   }
   const fallbackText = output.pendingUserReply
-    ? (params.finalMessageText ?? output.text)
+    ? (params.nativeFallbackText ?? params.finalMessageText ?? output.text)
     : output.text;
   return {
     text: params.sourceReplyWasDelivered

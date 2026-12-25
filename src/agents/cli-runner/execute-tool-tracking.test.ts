@@ -385,39 +385,55 @@ describe("CLI message send evidence", () => {
     expect(output.pendingUserReply).toBe(true);
   });
 
-  it("keeps the completed native answer alongside the mirror when the CLI closes silently", () => {
-    const { context, tracking, send } = startSteeredTurn();
-    tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
-    send("Steered answer", true);
-    const output = tracking.withExecutionEvidence({
-      text: "Original answer\nNO_REPLY",
-      textParts: ["Original answer", "NO_REPLY"],
-      answerTextParts: [0],
-      rawFinalText: "NO_REPLY",
-    });
-    const preparedReply = prepareCliRunTerminalReply(context, output);
-    const result = buildCliRunResult({
-      context,
-      output,
-      preparedReply,
-      usedHistoryPrompt: false,
-      userTurnHandled: true,
-      sessionBindingDisabled: false,
-      preparedContextAgentMeta: {},
-    });
-    expect(result.payloads?.map((payload) => payload.text)).toEqual([
-      "Steered answer",
-      "Original answer",
-    ]);
-    expect(
-      resolveCliAssistantRows({
+  it.each(["NO_REPLY", "Steered answer"])(
+    "keeps completed answers when the closing result is %s",
+    (closing) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
+      send("Steered answer", true);
+      const output = tracking.withExecutionEvidence({
+        text: ["Original answer", closing].join("\n"),
+        textParts: ["Original answer", closing],
+        answerTextParts: [0],
+        rawFinalText: closing,
+        resumeCheckpointId: "closing",
+      });
+      const preparedReply = prepareCliRunTerminalReply(context, output);
+      const result = buildCliRunResult({
+        context,
         output,
-        nativeReplies: [],
+        preparedReply,
+        usedHistoryPrompt: false,
+        userTurnHandled: true,
+        sessionBindingDisabled: false,
+        preparedContextAgentMeta: {},
+      });
+      expect(result.payloads?.map((payload) => payload.text)).toEqual([
+        "Steered answer",
+        "Original answer",
+      ]);
+      const rowParams = {
+        output,
+        cliSessionId: "session",
+        nativeFallbackText: preparedReply.nativeFallbackText,
         finalMessageText: preparedReply.nativeFinalText,
         sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
-      }).text,
-    ).toBe("Original answer");
-  });
+      };
+      const original = {
+        text: "Original answer",
+        externalId: "original",
+        cliSessionId: "session",
+        timestamp: 1,
+      };
+      const rows = resolveCliAssistantRows({ ...rowParams, nativeReplies: [original] });
+      expect(rows.nativeIdentity?.externalId).toBe("original");
+      expect(rows.nativeReplies).toEqual([original]);
+      expect(output.resumeCheckpointId).toBe("closing");
+      const fallback = resolveCliAssistantRows({ ...rowParams, nativeReplies: [] });
+      expect(fallback.text).toBe("Original answer");
+      expect(fallback.nativeIdentity).toBeUndefined();
+    },
+  );
 
   it("keeps a final send that repeats an earlier progress send", () => {
     const tracking = createCliToolTracking(buildPreparedCliRunContext());

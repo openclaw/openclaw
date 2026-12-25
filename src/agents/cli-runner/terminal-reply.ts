@@ -62,8 +62,9 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   const mirroredTexts = output.pendingUserReply
     ? new Set(output.messagingToolSourceReplyPayloads?.map((payload) => payload.text?.trim()))
     : undefined;
+  const echoesMirror = mirroredTexts?.has(prepared.text.trim());
   const earlierParts =
-    prepared.terminalReply.disposition === "silent" && output.answerTextParts
+    (prepared.terminalReply.disposition === "silent" || echoesMirror) && output.answerTextParts
       ? (output.textParts ?? []).map((part, index) => {
           const earlier = prepareAgentRunTerminalReply({ rawText: part });
           return output.answerTextParts?.includes(index) &&
@@ -101,7 +102,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     completedFinalSource &&
     context.params.sourceReplyDeliveryMode !== "message_tool_only" &&
     terminalReply.disposition === "visible" &&
-    (earlierText || !mirroredTexts?.has(prepared.text.trim()))
+    (earlierText || !echoesMirror)
   ) {
     sourceReplyMirror = { payloads: sourceReplyMirror.payloads, delivered: false };
   }
@@ -120,7 +121,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
       completedFinalSource,
       text: earlierText,
       textParts: earlierParts,
-      nativeFinalText: output.pendingUserReply ? earlierText : undefined,
+      nativeFallbackText: output.pendingUserReply ? earlierText : undefined,
       terminalReply,
     };
   }
