@@ -143,6 +143,8 @@ fnm use 26
 
 Restart the Gateway after upgrading Node with Homebrew. Until then it keeps running on the old version, and some tasks can fail and ask you to restart.
 
+On macOS, if LAN or tailnet clients stop reaching a Node service after the upgrade, check the Application Firewall; see [macOS permissions](/platforms/mac/permissions#incoming-connections-after-a-node-upgrade).
+
 ### `openclaw: command not found`
 
 This almost always means npm's global bin directory isn't on your PATH.

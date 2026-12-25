@@ -8,6 +8,7 @@ read_when:
   - Packaging or signing the macOS app
   - Changing bundle IDs or app install paths
   - Gateway commands cannot reach devices on the local network
+  - LAN or tailnet clients stop reaching a Node service after a Node upgrade
 title: "macOS permissions"
 ---
 
@@ -128,6 +129,22 @@ If access does not help, check routing, the firewall, and the device. A connecte
 
 See Apple's [Local Network settings](https://support.apple.com/guide/mac-help/mchla4f49138/mac) and
 [local network privacy technote](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
+
+## Incoming connections after a Node upgrade
+
+If LAN or tailnet clients stop reaching a Node service, such as a Gateway with `gateway.bind` set to `lan` or `tailnet`, after a Homebrew Node upgrade while `localhost` still works, check the macOS Application Firewall. Homebrew installs the new executable at a versioned Cellar path that may have no firewall rule, and the prompt can go unnoticed on a headless Mac.
+
+Use the Node executable that runs the service (`openclaw gateway status --deep` shows the Gateway's), which may differ from `node` on your `PATH`:
+
+```bash
+NODE_BIN="$(readlink -f "$(command -v node)")"   # or the service's Node path
+/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate
+/usr/libexec/ApplicationFirewall/socketfilterfw --getappblocked "$NODE_BIN"
+sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "$NODE_BIN"
+sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp "$NODE_BIN"
+```
+
+The rule applies to every service using that Node executable. Recheck it after future Node upgrades. A loopback-only Gateway behind Tailscale Serve does not need it.
 
 ## Related
 
