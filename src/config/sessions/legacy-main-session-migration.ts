@@ -506,6 +506,7 @@ async function migrateLegacyMainSessionKeysInternal(
     stores: resolved.formerStores,
   })) {
     outcomes.push({
+      formerStore: true,
       kind: "store-unreadable",
       detail: `former agent database was not migrated: ${former.detail}`,
       paths: [former.path],
@@ -715,6 +716,8 @@ async function migrateLegacyMainSessionKeysInternal(
   }
   const blocking = outcomes.some(isBlockingOutcome);
   const complete = !blocking;
+  const onlyFormerStoresBlock =
+    blocking && outcomes.filter(isBlockingOutcome).every((outcome) => outcome.formerStore);
   const changes =
     params.mode !== "doctor-fix"
       ? []
@@ -743,6 +746,7 @@ async function migrateLegacyMainSessionKeysInternal(
     armed: true,
     changes,
     complete,
+    ...(onlyFormerStoresBlock ? { onlyFormerStoresBlock } : {}),
     ledgerComplete:
       complete &&
       (params.mode === "doctor-fix" || (matchingCompletedLedger && allLegacy.length === 0)),

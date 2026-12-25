@@ -252,7 +252,10 @@ export async function noteSessionTranscriptHealth(options?: {
     const worktreeWorkspaceReport = await repairLegacySessionWorktreeWorkspaces({
       ...rowRepairParams,
       apply:
-        params.shouldRepair && (!legacyMainSessionResult.armed || legacyMainSessionResult.complete),
+        params.shouldRepair &&
+        (!legacyMainSessionResult.armed ||
+          legacyMainSessionResult.complete ||
+          legacyMainSessionResult.onlyFormerStoresBlock === true),
     });
     if (
       !isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS) &&

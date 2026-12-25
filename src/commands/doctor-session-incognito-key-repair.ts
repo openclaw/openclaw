@@ -5,6 +5,7 @@ import { publishSessionEntryCacheInvalidation } from "../config/sessions/session
 import { attachSessionEntrySnapshots } from "../config/sessions/session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumns } from "../config/sessions/session-entry-snapshots.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -99,6 +100,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
   const occupiedKeys = sharedState?.occupiedKeys ?? new Set<string>();
   let hasPostgresAgent = agentEngineInput() !== undefined;
   let inspectionFailed = false;
+  const currentKeys = new Set<string>();
   for (const { target, databaseOptions } of targets) {
     const operation = await runDoctorAgentDatabaseOperationAsync({
       agentId: target.agentId,
@@ -116,13 +118,18 @@ export async function repairReservedIncognitoSessionKeys(params: {
       inspectionFailed = true;
     } else if (operation.value.found) {
       for (const key of operation.value.value) {
+        currentKeys.add(key);
         occupiedKeys.add(key);
       }
     }
   }
   // A key that a former database still holds keeps its shared references until both can change.
   const deferredKeys = new Set<string>();
-  for (const target of listFormerAgentDatabaseTargets(params.cfg, params.env)) {
+  const formerTargets = listFormerAgentDatabaseTargets(params.cfg, params.env);
+  if (formerTargets.length > 0 && isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS)) {
+    return { found: 0, repaired: 0 };
+  }
+  for (const target of formerTargets) {
     const former = withOpenClawAgentDatabaseReadOnly(
       (database) => collectOccupiedSessionKeys(database.db),
       resolveTargetSqliteOptions(target, params.env),
@@ -166,7 +173,24 @@ export async function repairReservedIncognitoSessionKeys(params: {
     [...reservedKeys].filter((key) => !journalSources.has(key)).toSorted(),
     occupiedKeys,
   );
-  const renames = [...journalRenames, ...newRenames];
+  const restored = journalRenames.filter(
+    (rename) => deferredKeys.has(rename.from) && !currentKeys.has(rename.to),
+  );
+  if (restored.length > 0) {
+    runOpenClawStateWriteTransaction(
+      (database) =>
+        rewriteSharedStateSessionKeys(
+          database.db,
+          new Map(restored.map((rename) => [rename.to, rename.from])),
+        ),
+      { env: params.env },
+      { operationLabel: "doctor.restore-deferred-reserved-incognito-shared-state-keys" },
+    );
+  }
+  const renames = [
+    ...journalRenames.filter((rename) => !deferredKeys.has(rename.from)),
+    ...newRenames,
+  ];
   const renameMap = new Map(renames.map((item) => [item.from, item.to]));
   runOpenClawStateWriteTransaction(
     (database) => writeRepairJournal(database.db, renames),

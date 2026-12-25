@@ -111,6 +111,14 @@ async function importHeartbeatOutcomes(cfg: OpenClawConfig, env: NodeJS.ProcessE
           `Unknown pending heartbeat outcome for ${row.session_key}; preserve the database and inspect it before cutover.`,
         );
       }
+      const keyAgentId = parseAgentSessionKey(row.session_key)?.agentId;
+      if (formerPaths.has(target.sqlitePath) && keyAgentId && keyAgentId !== target.agentId) {
+        note(
+          `Kept the pending heartbeat outcome for ${row.session_key} in ${target.sqlitePath}; that session belongs to agent "${keyAgentId}" and was not migrated. Keep the file.`,
+          "Doctor warnings",
+        );
+        continue;
+      }
       const scope = {
         agentId: resolveSqliteAgentId({
           scopedAgentId: parseAgentSessionKey(row.session_key)?.agentId ?? target.agentId,
@@ -125,7 +133,6 @@ async function importHeartbeatOutcomes(cfg: OpenClawConfig, env: NodeJS.ProcessE
       try {
         entry = await readSessionEntryReadOnlyInWorker(scope);
       } catch (error) {
-        // Canonical-key repair leaves former databases alone, so their outcome has to wait.
         if (
           !(error instanceof SessionCanonicalKeyMigrationRequiredError) ||
           !formerPaths.has(target.sqlitePath)
