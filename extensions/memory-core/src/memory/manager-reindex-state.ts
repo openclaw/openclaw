@@ -386,6 +386,11 @@ export function resolveMemoryIndexIdentityState(
         ? "embedding_input_format"
         : undefined;
   if (olderFormat) {
+    // Changed weights also invalidate the stored vectors, so they take precedence.
+    const configuration = resolveConfigurationIndexIdentityState(params, meta);
+    if (configuration.status === "mismatched" && configuration.code === "embedding_weights") {
+      return configuration;
+    }
     return {
       ...openClawIndexMismatch(
         olderFormat,
