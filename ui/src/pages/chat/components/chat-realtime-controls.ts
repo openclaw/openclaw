@@ -71,6 +71,28 @@ function savedMessageAnchors(messages: readonly unknown[]) {
   });
 }
 
+// A repeated fallback or late handoff reason has no row of its own. Resolve
+// it the same way before grouping system events and when placing a caption.
+export function resolveTalkRowAnchor(
+  messages: readonly unknown[],
+  anchor: string,
+  rows: Pick<ReadonlySet<string>, "has">,
+): string | null {
+  if (rows.has(anchor)) {
+    return anchor;
+  }
+  let previous: string | null = null;
+  for (const id of savedMessageAnchors(messages).keys()) {
+    if (id === anchor) {
+      return previous;
+    }
+    if (rows.has(id)) {
+      previous = id;
+    }
+  }
+  return anchor;
+}
+
 function visibleTalkAnchor(
   messages: readonly unknown[],
   anchor: string,
@@ -221,18 +243,8 @@ export function projectRealtimeTalkConversation(
           let anchor = entry.afterMessageId;
           if (anchor) {
             anchor = visibleTalkAnchor(props.messages, anchor, displayedTails);
-            // A repeated fallback or late handoff reason has no row of its own.
-            if (anchor && !messageRowKeysById.has(anchor) && savedIds().has(anchor)) {
-              let previous: string | null = null;
-              for (const id of savedIds().keys()) {
-                if (id === anchor) {
-                  break;
-                }
-                if (messageRowKeysById.has(id)) {
-                  previous = id;
-                }
-              }
-              anchor = previous;
+            if (anchor) {
+              anchor = resolveTalkRowAnchor(props.messages, anchor, messageRowKeysById);
             }
           }
           if (anchor !== undefined && saved.size) {
