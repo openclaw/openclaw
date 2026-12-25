@@ -316,44 +316,9 @@ export async function executeQueuedChatCommand(
     }
     return updated;
   };
-  if (!visibleSessionMatches(host, route, outbox.agentId)) {
-    return "blocked";
-  }
-  chatOutboxOwner(host).syncHost(host);
-  if (commandName === "reset" || (commandName === "compact" && item.localCommandArgs)) {
-    const commandTarget = captureChatCommandTarget(host);
-    if (!commandTarget) {
-      setCommandState("failed", "The Gateway connection changed. Retry the command.");
-      return "stop";
-    }
-    const initialAccess = readChatCommandTargetAccess(host, commandTarget);
-    if (!initialAccess.allowed) {
-      if (!setCommandState("failed", initialAccess.reason)) {
-        return "stop";
-      }
-      setChatError(host, initialAccess.reason);
-      return "blocked";
-    }
-    const confirmation =
-      commandName === "reset"
-        ? await confirmConversationResetForCurrentSession(host, {
-            sessionKey: route,
-            ...(outbox.agentId ? { agentId: outbox.agentId } : {}),
-          })
-        : "confirmed";
-    // Confirmation may outlive its connection or account; protect both cancellation and dispatch.
-    if (!ownerIsCurrent()) {
-      return "stop";
-    }
-    if (confirmation === "deferred") {
-      return setCommandState("waiting-idle") ? "blocked" : "stop";
-    }
-    if (confirmation === "cancelled") {
-      if (!chatOutboxOwner(host).remove(host, item.id)) {
-        return "stop";
-      }
-      return "continue";
-    }
+  const sendAsChatMessage = async (
+    commandTarget: ChatCommandTarget,
+  ): Promise<"continue" | "stop" | "blocked"> => {
     const currentAccess = readChatCommandTargetAccess(host, commandTarget);
     if (!currentAccess.allowed) {
       if (!setCommandState("failed", currentAccess.reason)) {
@@ -384,6 +349,43 @@ export async function executeQueuedChatCommand(
       return "blocked";
     }
     return "continue";
+  };
+  if (!visibleSessionMatches(host, route, outbox.agentId)) {
+    return "blocked";
+  }
+  chatOutboxOwner(host).syncHost(host);
+  if (commandName === "reset") {
+    const resetTarget = captureChatCommandTarget(host);
+    if (!resetTarget) {
+      setCommandState("failed", "The Gateway connection changed. Retry the command.");
+      return "stop";
+    }
+    const initialAccess = readChatCommandTargetAccess(host, resetTarget);
+    if (!initialAccess.allowed) {
+      if (!setCommandState("failed", initialAccess.reason)) {
+        return "stop";
+      }
+      setChatError(host, initialAccess.reason);
+      return "blocked";
+    }
+    const confirmation = await confirmConversationResetForCurrentSession(host, {
+      sessionKey: route,
+      ...(outbox.agentId ? { agentId: outbox.agentId } : {}),
+    });
+    // Confirmation may outlive its connection or account; protect both cancellation and dispatch.
+    if (!ownerIsCurrent()) {
+      return "stop";
+    }
+    if (confirmation === "deferred") {
+      return setCommandState("waiting-idle") ? "blocked" : "stop";
+    }
+    if (confirmation === "cancelled") {
+      if (!chatOutboxOwner(host).remove(host, item.id)) {
+        return "stop";
+      }
+      return "continue";
+    }
+    return sendAsChatMessage(resetTarget);
   }
   const target = captureChatCommandTarget(host);
   if (!target) {
@@ -418,6 +420,9 @@ export async function executeQueuedChatCommand(
   }
   if (holdReason(host, route, false, outbox.agentId)) {
     return "blocked";
+  }
+  if (commandName === "compact" && item.localCommandArgs) {
+    return sendAsChatMessage(target);
   }
   const claimed = setCommandState("executing-command");
   if (!claimed) {

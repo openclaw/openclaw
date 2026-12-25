@@ -28,6 +28,7 @@ import {
   findChatSendPayload,
   makeChatHost,
 } from "./chat-host.test-support.ts";
+import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
 import { steerableQueuedMessage } from "./chat-queue.ts";
 import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
@@ -661,11 +662,12 @@ describe("handleSendChat immediate local commands", () => {
     expect(host.chatAttachments).toMatchObject([attachment]);
   });
 
-  it("rechecks access and the active reply before delivering /compact instructions", async () => {
+  it("rechecks access and the Gateway run before delivering /compact instructions", async () => {
+    const history = idleChatHistory();
     const host = makeChatHost({
       chatMessage: compactCommand,
       chatRunId: "active-source-run",
-      requestHandlers: { "chat.send": { status: "started" } },
+      requestHandlers: { "chat.history": () => history, "chat.send": { status: "started" } },
     });
     await handleSendChat(host, undefined, { followUpMode: "steer" });
     expect(steerableQueuedMessage(host.chatQueue, undefined)).toBeUndefined();
@@ -676,11 +678,11 @@ describe("handleSendChat immediate local commands", () => {
     expect(host.chatQueue).toMatchObject([{ text: compactCommand, sendState: "failed" }]);
 
     host.hello = sessionMutationGatewayHello();
-    host.chatRunId = "next-source-run";
+    history.sessionInfo.hasActiveRun = true;
     await retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
     expectRequestCounts(host.request, { "chat.send": 0, "sessions.compact": 0 });
 
-    host.chatRunId = null;
+    history.sessionInfo.hasActiveRun = false;
     await resumeStoredChatOutboxes(host);
     expectRequestCounts(host.request, { "chat.send": 1, "sessions.compact": 0 });
     expect(findChatSendPayload(host).message).toBe(compactCommand);
