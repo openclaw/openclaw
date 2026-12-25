@@ -566,6 +566,17 @@ it("keeps Claude’s environment sign-in available after a saved sign-in expires
   const auth = { provider, modelId, config: {}, authProfileStore };
   await withEnvAsync(env, async () => {
     expect(prepareAgentRuntimeAuth({ ...auth, env }).attempts).toMatchObject([{ kind: "direct" }]);
+    const order = ["anthropic:manual", "anthropic:old"];
+    const config = { auth: { order: { anthropic: order } } };
+    const mixed = authStore({
+      ...authProfileStore.profiles,
+      "anthropic:manual": createApiKeyCredential(provider, "shared"),
+    });
+    mixed.generatedOrder = { anthropic: JSON.stringify(order) };
+    const upgraded = { ...auth, config, env, authProfileStore: mixed };
+    expect(prepareAgentRuntimeAuth(upgraded).attempts).toMatchObject([{ kind: "direct" }]);
+    const available = createModelAuthAvailabilityResolver({ cfg: config, authStore: mixed, env });
+    expect(available.evaluateModelAuth(provider, { modelId }).availability).toBe(true);
     const pasted = authStore({ "anthropic:manual": createApiKeyCredential(provider, "shared") });
     expect(
       prepareAgentRuntimeAuth({ ...auth, env, authProfileStore: pasted }).attempts,

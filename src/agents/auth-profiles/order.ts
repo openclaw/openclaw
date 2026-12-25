@@ -289,6 +289,7 @@ function resolveAuthProfileCandidateOrder(
   return {
     baseOrder: profileIds,
     explicitOrder,
+    hasExplicitOrder: explicitOrder !== undefined && (explicitOrderFromStore || !pendingKeyOrder),
     repairedFallbackToStoreProfiles,
     subscriptionProfileId,
     pendingKeyOrder,
@@ -306,12 +307,13 @@ export function resolveAuthProfileOrderWithMetadata(
   const {
     baseOrder,
     explicitOrder,
+    hasExplicitOrder,
     repairedFallbackToStoreProfiles,
     subscriptionProfileId,
     pendingKeyOrder,
   } = resolveAuthProfileCandidateOrder(params);
   if (baseOrder.length === 0) {
-    return { profileIds: [], hasExplicitOrder: explicitOrder !== undefined };
+    return { profileIds: [], hasExplicitOrder };
   }
 
   let allProfilesExpired = true;
@@ -360,7 +362,7 @@ export function resolveAuthProfileOrderWithMetadata(
   return prependAuthProfilePin(
     {
       profileIds: ordered,
-      hasExplicitOrder: explicitOrder !== undefined,
+      hasExplicitOrder,
       ...(subscriptionProfileId ? { subscriptionProfileId } : {}),
       ...(pendingKeyOrder ? { pendingKeyOrder } : {}),
       ...(allProfilesExpired ? { unavailableReason: "expired" as const } : {}),
