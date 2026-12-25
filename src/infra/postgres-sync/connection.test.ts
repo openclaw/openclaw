@@ -559,6 +559,18 @@ it("runs the commit authority guard and rolls back when it refuses", () => {
   expect(db.isTransaction).toBe(false);
 });
 
+it("rolls back a held snapshot that outlives its worker operation", async () => {
+  const { db, statements } = transactionFixture();
+  const admission = harness.admission((_request, grant) => grant());
+  const finished = withAdmission({ port: admission.port }, () => {
+    const close = beginPostgresReadOnlyTransaction(db);
+    return Promise.resolve().then(() => close(true));
+  });
+  await expect(finished).rejects.toThrow("PostgreSQL worker operation is no longer active");
+  expect(statements).toEqual(["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", "ROLLBACK"]);
+  expect(db.isTransaction).toBe(false);
+});
+
 it.each(["callback", "held", "stream"] as const)(
   "reports a lost %s read-only COMMIT reply without invalidating write state",
   (lifetime) => {

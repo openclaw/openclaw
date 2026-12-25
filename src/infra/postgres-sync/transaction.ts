@@ -13,6 +13,12 @@ import { currentSqliteWorkerOperationAdmission } from "../sqlite-worker-operatio
 const committingReads = new WeakSet<PostgresSqlConnection>();
 
 export function commitPostgresReadSnapshot(db: PostgresSqlConnection): void {
+  try {
+    assertPostgresOperationCurrent();
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
   committingReads.add(db);
   try {
     db.exec("COMMIT");
@@ -101,10 +107,12 @@ function runTransaction<T>(
         db.exec("RELEASE SAVEPOINT openclaw_tx_nested");
       } else {
         const commit = () => {
-          assertPostgresOperationCurrent();
           if (mode === "snapshot") {
             commitPostgresReadSnapshot(db);
-          } else if (mode === "isolated") {
+            return;
+          }
+          assertPostgresOperationCurrent();
+          if (mode === "isolated") {
             db.exec("ROLLBACK");
           } else {
             prepareSqliteTransactionCommit(db);
