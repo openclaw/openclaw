@@ -11,7 +11,6 @@ import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credential
 import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { openUrlPrivately } from "../infra/browser-handoff.js";
 import { resolveControlUiBrowser } from "../infra/control-ui-browser.js";
-import { isLocalWslSession } from "../infra/remote-env.js";
 import type { SystemPresence } from "../infra/system-presence.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
@@ -241,9 +240,10 @@ export async function runBrowserHatchHandoff(params: {
       env.CODESPACES,
     );
     const directRemoteDisplay = remoteBind && target.tlsConfig?.enabled === true;
-    const localWsl = await isLocalWslSession();
+    // A Windows opener that did not deliver from WSL keeps the no-opener recovery.
+    const noOpener = !canOpenBrowser || !(await detectBrowserOpenSupport()).ok;
     const tunnelHint =
-      !directRemoteDisplay && !localWsl && (!canOpenBrowser || remoteSession)
+      !directRemoteDisplay && (noOpener || remoteSession)
         ? (target.sshHint ??
           (remoteBind
             ? formatControlUiSshHint({

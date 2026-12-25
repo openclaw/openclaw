@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonStatus } from "../cli/daemon-cli/status.gather.js";
 import type { GatewayBindMode } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import * as remoteEnv from "../infra/remote-env.js";
 import { ExitError } from "../runtime.js";
 import { CONTROL_UI_OWNER_BOOTSTRAP_PROFILE } from "../shared/device-bootstrap-profile.js";
 import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
@@ -144,7 +143,6 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_PROFILE", undefined);
   vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   inspectPortUsage.mockReset();
-  vi.spyOn(remoteEnv, "isLocalWslSession").mockResolvedValue(false);
   openUrlPrivately.mockReset().mockResolvedValue(true);
   resolveControlUiBrowser.mockReset().mockResolvedValue({ canOpen: true });
   runtime.exit.mockReset();
@@ -215,24 +213,17 @@ it.each([false, true])(
   },
 );
 
-it.each([true, false])(
-  "points a local WSL session without an opener at the Windows browser (copied=%s)",
-  async (copied) => {
-    vi.spyOn(remoteEnv, "isLocalWslSession").mockResolvedValue(true);
-    copyToClipboard.mockResolvedValue(copied);
-    detectBrowserOpenSupport.mockResolvedValue({ ok: false });
+it("keeps SSH tunnel advice when only the Windows opener was available and it failed", async () => {
+  detectBrowserOpenSupport.mockImplementation(async (options) => ({
+    ok: options?.localFile === true,
+  }));
+  openUrlPrivately.mockResolvedValue(false);
 
-    await dashboardCommand(runtime);
+  await dashboardCommand(runtime);
 
-    expect(formatControlUiSshHint).not.toHaveBeenCalled();
-    expect(output()).toContain(
-      copied
-        ? "Open the copied one-time pairing URL in your Windows browser."
-        : "The dashboard is reachable from your Windows browser.",
-    );
-    expect(output().includes("openclaw dashboard --json --browser-only")).toBe(!copied);
-  },
-);
+  expect(openUrlPrivately).toHaveBeenCalledOnce();
+  expect(formatControlUiSshHint).toHaveBeenCalledOnce();
+});
 
 it("reports opener failure without claiming the host has no GUI", async () => {
   mockSnapshot("shhhh");

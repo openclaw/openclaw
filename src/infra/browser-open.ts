@@ -2,8 +2,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { spawnAndWait } from "../process/spawn-utils.js";
+import { isContainerEnvironment } from "./container-environment.js";
 import { detectBinary } from "./detect-binary.js";
-import { isLocalWslSession } from "./remote-env.js";
+import { isRemoteEnvironment } from "./remote-env.js";
 import { getWindowsSystem32ExePath } from "./windows-install-roots.js";
 import { convertWslPath, isWSL } from "./wsl.js";
 
@@ -18,7 +19,13 @@ const WSL_WINDOWS_RUNDLL32 = "C:\\Windows\\System32\\rundll32.exe";
 // Only the private Control UI handoff uses it: the mounted executable is present even when interop
 // is disabled, so callers that treat detected support as proof of delivery must not see it.
 async function resolveWslWindowsOpener(): Promise<string[] | null> {
-  if (!(await isLocalWslSession())) {
+  // A container on the same machine also sees the WSL kernel.
+  if (
+    process.platform !== "linux" ||
+    !(await isWSL()) ||
+    isContainerEnvironment() ||
+    isRemoteEnvironment({ wsl: true })
+  ) {
     return null;
   }
   const rundll32 = convertWslPath("toLinux", WSL_WINDOWS_RUNDLL32);
