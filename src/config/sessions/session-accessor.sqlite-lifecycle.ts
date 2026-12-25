@@ -101,15 +101,18 @@ type DetachedSessionStates = {
   databaseOptions: OpenClawAgentDatabaseOptions;
   sessionIds: Set<string>;
   background?: boolean;
+  failed?: true;
 };
 
 async function finishDetachedSessionStates(detached: DetachedSessionStates): Promise<void> {
   for (const sessionId of detached.sessionIds) {
     await finishDeletedSessionState(detached.databaseOptions, { sessionId }).catch(
-      (error: unknown) =>
+      (error: unknown) => {
+        detached.failed = true;
         createSubsystemLogger("session-sqlite").warn(
           `deleted session cleanup stopped early; it finishes after the next restart: ${String(error)}`,
-        ),
+        );
+      },
     );
   }
 }
@@ -302,14 +305,14 @@ async function deleteSqliteSessionEntryLifecycleInternal(
 ): Promise<DeleteSessionEntryLifecycleResult> {
   const agentId = params.agentId ?? parseAgentSessionKey(params.target.canonicalKey)?.agentId;
   const target = { agentId, env: params.env, sessionKey: "", storePath: params.storePath };
-  return withPreparedSqliteScope(target, (prepared) => {
+  return withPreparedSqliteScope(target, async (prepared) => {
     const resolved = captureLifecycleDatabaseScope(prepared);
     const detached: DetachedSessionStates = {
       databaseOptions: toDatabaseOptions(resolved),
       sessionIds: new Set(),
       background: params.finishHistoryInBackground,
     };
-    return withCommittedHistoryMaintenance(
+    const result = await withCommittedHistoryMaintenance(
       { ...params, env: resolved.env },
       (recordCommit, markCommitted) => {
         const remove = () =>
@@ -330,6 +333,7 @@ async function deleteSqliteSessionEntryLifecycleInternal(
       },
       { detached },
     );
+    return detached.failed ? { ...result, historyPending: true as const } : result;
   });
 }
 
@@ -650,6 +654,19 @@ async function deleteSqliteSessionEntryLifecycleLocked(
   } finally {
     await execution?.release();
   }
+}
+
+export async function finishSessionPurge(
+  target: { agentId: string; storePath: string },
+  sessionId: string,
+  assertCurrent: () => void,
+): Promise<void> {
+  await withPreparedSqliteScope({ ...target, sessionKey: "" }, (prepared) =>
+    finishDeletedSessionState(toDatabaseOptions(captureLifecycleDatabaseScope(prepared)), {
+      sessionId,
+      assertCurrent,
+    }),
+  );
 }
 
 export async function recoverSessionDeletionArchives(

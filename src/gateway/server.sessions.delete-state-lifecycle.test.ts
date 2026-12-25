@@ -333,12 +333,45 @@ test("deleting a long archived chat replies before its history is gone", async (
   expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(sessionId);
 });
 
+test.each(["absent", "replaced"] as const)(
+  "repeating an interrupted purge removes the rest of a long chat when its key is %s",
+  async (state) => {
+    const { hiddenNodes, purge, remaining, sessionKey, storePath } =
+      await createLongStoredSession();
+    vi.spyOn(deletedSessionState, "finishDeletedSessionState").mockRejectedValueOnce(
+      new Error("interrupted"),
+    );
+    expect(await purge()).toMatchObject({ ok: false });
+    expect(remaining().transcript_events).toBe(1_501);
+    if (state === "replaced") {
+      await upsertSessionEntryCore(
+        { sessionKey, storePath },
+        { sessionId: "replacement", updatedAt: 1 },
+      );
+    }
+
+    expect(await purge()).toMatchObject(
+      state === "absent"
+        ? { ok: true, payload: { purgeStatus: "already-absent" } }
+        : { ok: false, error: { details: { reason: "session-changed" } } },
+    );
+    expect(remaining()).toEqual({});
+    expect(hiddenNodes()).toEqual([]);
+    expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(
+      state === "absent" ? undefined : "replacement",
+    );
+  },
+);
+
 test("Gateway startup finishes an interrupted purge of a long chat", async () => {
   const { databasePath, hiddenNodes, purge, remaining, search } = await createLongStoredSession();
   const interrupted = vi
     .spyOn(deletedSessionState, "finishDeletedSessionState")
     .mockRejectedValueOnce(new Error("interrupted"));
-  expect(await purge()).toMatchObject({ ok: true, payload: { purgeStatus: "purged" } });
+  expect(await purge()).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("Run the same purge again") },
+  });
   expect(interrupted).toHaveBeenCalledOnce();
   expect(remaining().transcript_events).toBe(1_501);
   expect(await search()).toMatchObject({ ok: true, payload: { results: [] } });

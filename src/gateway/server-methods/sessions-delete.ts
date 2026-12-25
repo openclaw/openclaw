@@ -18,7 +18,10 @@ import {
 } from "../../config/sessions.js";
 import { rollbackPluginOwnedSessionEntryLifecycle } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
-import { recoverSessionDeletionArchives } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
+import {
+  finishSessionPurge,
+  recoverSessionDeletionArchives,
+} from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import type { SessionActorStorageBinding } from "../../config/sessions/session-actor-storage-binding.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -230,6 +233,14 @@ async function deleteGatewaySessionInScope(
         return { ok: false, error: targetError };
       }
     }
+    if (
+      purge &&
+      durableSource &&
+      p.expectedSessionId &&
+      initialDeleteEntry?.sessionId !== p.expectedSessionId
+    ) {
+      await finishSessionPurge(target, p.expectedSessionId, assertExternalCurrent);
+    }
     if (purge && !initialDeleteEntry) {
       assertExternalCurrent();
       const result: SessionsDeleteResult = {
@@ -420,7 +431,9 @@ async function deleteGatewaySessionInScope(
         return response;
       }
       published = true;
-      onDeleted?.(response);
+      if (!purge || !deletion.historyPending) {
+        onDeleted?.(response);
+      }
       if (deletion.deleted) {
         emitSessionsChanged(
           context,
@@ -644,6 +657,15 @@ async function deleteGatewaySessionInScope(
       return { ok: false, error: error.error };
     }
     const response = publishDeletion(deletion);
+    if (purge && deletion.historyPending) {
+      return {
+        ok: false,
+        error: errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "The session was deleted, but some of its history is still stored. Run the same purge again to remove the rest.",
+        ),
+      };
+    }
     return { ok: true, result: response };
   } finally {
     durableRead?.release();

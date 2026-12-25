@@ -84,6 +84,7 @@ export type DeleteSessionEntryLifecycleResult = {
   expectedEntryMismatch?: true;
   deletedEntry?: SessionEntry;
   deletedSessionId?: string;
+  historyPending?: true;
 };
 
 export type DeleteSessionEntryLifecycleParams = {
