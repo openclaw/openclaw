@@ -14,9 +14,11 @@ import { resolveGatewayReloadPluginActivationCandidate } from "./plugin-activati
 import { loadGatewayStartupConfigSnapshot } from "./server-startup-config-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const metadata = createPluginMetadataSnapshotFixture({
-  plugins: [{ id: "discord", channels: ["discord"] }],
-});
+function createMetadata() {
+  return createPluginMetadataSnapshotFixture({
+    plugins: [{ id: "discord", channels: ["discord"] }],
+  });
+}
 
 beforeEach(() => {
   const root = tempDirs.make("openclaw-ambient-channels-");
@@ -38,6 +40,7 @@ it.each<[string, AmbientEnvTriggerPolicy, OpenClawConfig["channels"], boolean]>(
 ])(
   "preserves %s through initial config loading and reload",
   async (_name, ambientEnvTriggers, channels, enabled) => {
+    const metadata = createMetadata();
     const sourceConfig: OpenClawConfig = { channels };
     const snapshot = createSnapshot({
       path: process.env.OPENCLAW_CONFIG_PATH!,
@@ -51,10 +54,10 @@ it.each<[string, AmbientEnvTriggerPolicy, OpenClawConfig["channels"], boolean]>(
       log,
       initialSnapshotRead: { snapshot, pluginMetadataSnapshot: metadata },
     });
-    const reload = resolveGatewayReloadPluginActivationCandidate({
+    const reload = await resolveGatewayReloadPluginActivationCandidate({
       sourceConfig: { ...sourceConfig, logging: { level: "debug" } },
       env: process.env,
-      manifestRegistry: metadata.manifestRegistry,
+      metadataSnapshot: metadata,
       ambientEnvTriggers,
     });
 
@@ -80,6 +83,7 @@ it.each<[string, AmbientEnvTriggerPolicy, OpenClawConfig["channels"], boolean]>(
 );
 
 it("does not treat generated channel enablement as authored consent", () => {
+  const metadata = createMetadata();
   const params = {
     config: { channels: { discord: { enabled: true } } },
     activationSourceConfig: { channels: {} },

@@ -5,8 +5,8 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import { loadGatewayStartupConfigSnapshot } from "./server-startup-config.js";
 import { buildTestConfigSnapshot } from "./test-helpers.config-snapshots.js";
 
-const applyPluginAutoEnable = vi.hoisted(() =>
-  vi.fn((params: { config: OpenClawConfig }) => ({
+const applyPluginAutoEnableAsync = vi.hoisted(() =>
+  vi.fn(async (params: { config: OpenClawConfig }) => ({
     config: params.config,
     changes: [] as string[],
     autoEnabledReasons: {} as Record<string, string[]>,
@@ -30,7 +30,7 @@ vi.mock("../config/runtime-overrides.js", () => ({
 }));
 vi.mock("../config/mutate.js", () => ({ replaceConfigFile: vi.fn() }));
 vi.mock("../config/plugin-auto-enable.js", () => ({
-  applyPluginAutoEnable: (params: { config: OpenClawConfig }) => applyPluginAutoEnable(params),
+  applyPluginAutoEnableAsync,
 }));
 
 let configIo: typeof import("../config/io.js");
@@ -67,7 +67,7 @@ function mockSnapshot(value: ConfigFileSnapshot) {
 }
 
 function autoEnable(config: OpenClawConfig) {
-  applyPluginAutoEnable.mockReturnValueOnce({
+  applyPluginAutoEnableAsync.mockResolvedValueOnce({
     config,
     changes: [autoEnableChange],
     autoEnabledReasons: {},
@@ -86,7 +86,7 @@ function loadStartup(
 }
 
 function expectAutoEnableSource(config: OpenClawConfig) {
-  expect(applyPluginAutoEnable).toHaveBeenCalledWith({
+  expect(applyPluginAutoEnableAsync).toHaveBeenCalledWith({
     config,
     env: process.env,
     ambientEnvTriggers: "suppress",
@@ -197,7 +197,7 @@ describe("gateway startup config validation", () => {
     const start = loadStartup();
     await expect(start).rejects.toMatchObject({ code: "CONFIG_READ_FAILED" });
     await expect(start).rejects.not.toThrow("doctor --fix");
-    expect(applyPluginAutoEnable).not.toHaveBeenCalled();
+    expect(applyPluginAutoEnableAsync).not.toHaveBeenCalled();
     expect(configIo.writeConfigFile).not.toHaveBeenCalled();
   });
 

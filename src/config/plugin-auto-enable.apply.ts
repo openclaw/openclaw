@@ -1,13 +1,14 @@
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { registerPluginMetadataProcessMemoLifecycleClear } from "../plugins/plugin-metadata-lifecycle.js";
 import { withPluginSetupPreparation } from "../plugins/plugin-setup-module.js";
+import { resolvePluginSetupRegistryAsync } from "../plugins/setup-registry.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
-import { detectPluginAutoEnableCandidatesWithRegistry } from "./plugin-auto-enable.detect.js";
-import { materializePluginAutoEnableCandidatesInternal } from "./plugin-auto-enable.materialize.js";
 import {
-  preparePluginAutoEnableSetup,
-  resolvePluginAutoEnableManifestRegistry,
-} from "./plugin-auto-enable.shared.js";
+  finishPluginAutoEnableDetection,
+  planPluginAutoEnableCandidates,
+} from "./plugin-auto-enable.detect.js";
+import { materializePluginAutoEnableCandidatesInternal } from "./plugin-auto-enable.materialize.js";
+import { resolvePluginAutoEnableManifestRegistry } from "./plugin-auto-enable.shared.js";
 import type {
   PluginAutoEnableCandidate,
   PluginAutoEnableConfigCache,
@@ -78,10 +79,17 @@ export function materializePluginAutoEnableCandidates(params: {
   });
 }
 
-export function applyPluginAutoEnable(
-  params: Parameters<typeof detectPluginAutoEnableCandidatesWithRegistry>[0] & {
-    runtimePreparation?: PluginAutoEnableRuntimePreparation;
-  },
+type AutoEnableParams = Parameters<typeof planPluginAutoEnableCandidates>[0] & {
+  runtimePreparation?: PluginAutoEnableRuntimePreparation;
+};
+
+export function applyPluginAutoEnable(params: AutoEnableParams): PluginAutoEnableResult {
+  return applyAutoEnablePlan(params);
+}
+
+function applyAutoEnablePlan(
+  params: AutoEnableParams,
+  prepared?: ReturnType<typeof planPluginAutoEnableCandidates>,
 ): PluginAutoEnableResult {
   const config = params.config;
   const ambientEnvTriggers = params.ambientEnvTriggers ?? "allow";
@@ -110,15 +118,12 @@ export function applyPluginAutoEnable(
   }
 
   const preparationConfig = capturedConfig ?? config;
-  const { candidates, manifestRegistry } = detectPluginAutoEnableCandidatesWithRegistry({
-    ...params,
-    config: preparationConfig,
-  });
+  const plan = prepared ?? planPluginAutoEnableCandidates({ ...params, config: preparationConfig });
   const result = materializePluginAutoEnableCandidates({
     config: preparationConfig,
-    candidates,
+    candidates: finishPluginAutoEnableDetection(plan),
     env: params.env,
-    manifestRegistry,
+    manifestRegistry: plan.manifestRegistry,
   });
   if (runtime) {
     if (result.config === capturedConfig) {
@@ -143,11 +148,34 @@ export function applyPluginAutoEnable(
 }
 
 export async function applyPluginAutoEnableAsync(
-  params: Parameters<typeof applyPluginAutoEnable>[0],
+  params: AutoEnableParams & { assertCurrent?: () => void },
 ): Promise<PluginAutoEnableResult> {
-  return withPluginSetupPreparation({}, async ({ assertCurrent }) => {
-    await preparePluginAutoEnableSetup({ ...params, config: params.config ?? {}, assertCurrent });
-    assertCurrent();
-    return applyPluginAutoEnable(params);
-  });
+  return withPluginSetupPreparation(
+    { assertCurrent: params.assertCurrent },
+    async ({ assertCurrent }) => {
+      const config = params.runtimePreparation?.capturedConfig ?? params.config;
+      const plan = planPluginAutoEnableCandidates({ ...params, config });
+      if (plan.setup) {
+        // Prepare just the probes left after manifest matching. Do not carry a same-turn
+        // cache entry across the await or publish this plan against a replacement inventory.
+        const plugins = plan.manifestRegistry?.plugins;
+        const candidates = params.discovery?.candidates;
+        const assertPlanCurrent = () => {
+          assertCurrent();
+          if (
+            plugins !== plan.manifestRegistry?.plugins ||
+            candidates !== params.discovery?.candidates
+          ) {
+            throw new Error("Plugin auto-enable inventory changed during setup");
+          }
+        };
+        plan.setup.prepared = await resolvePluginSetupRegistryAsync({
+          ...plan.setup,
+          assertCurrent: assertPlanCurrent,
+        });
+        assertPlanCurrent();
+      }
+      return applyAutoEnablePlan(params, plan);
+    },
+  );
 }

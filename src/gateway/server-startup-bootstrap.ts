@@ -47,6 +47,7 @@ import {
   selectCurrentPluginMetadataCache,
 } from "../plugins/current-plugin-metadata-state.js";
 import { getPluginMetadataSnapshotCache } from "../plugins/plugin-cache.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import {
   withArtifactPreservingStateReads,
@@ -445,11 +446,15 @@ async function prepareGatewayServerBootstrapSelected(input: {
           auth: startupAuthSecretRefOverride,
         })
       : config;
-  const prepareReloadCandidate = async (params: {
-    runtimeConfig: OpenClawConfig;
-    sourceConfig: OpenClawConfig;
-    previousSourceConfig?: OpenClawConfig;
-  }) => {
+  const prepareReloadCandidate = async (
+    params: {
+      runtimeConfig: OpenClawConfig;
+      sourceConfig: OpenClawConfig;
+      previousSourceConfig?: OpenClawConfig;
+      assertCurrent?: () => void;
+    },
+    metadataSnapshot: PluginMetadataSnapshot | undefined,
+  ) => {
     const previousSourceConfig =
       params.previousSourceConfig ??
       getRuntimeConfigSourceSnapshot() ??
@@ -459,14 +464,13 @@ async function prepareGatewayServerBootstrapSelected(input: {
       previousConfig: previousSourceConfig,
       nextConfig: params.sourceConfig,
     });
-    const metadata = startupConfigLoad.pluginMetadataSnapshot;
     const activationConfig = minimalTestGateway
       ? params.sourceConfig
-      : resolveGatewayReloadPluginActivationCandidate({
+      : await resolveGatewayReloadPluginActivationCandidate({
           sourceConfig: params.sourceConfig,
           env: runtimeEnv.env,
-          ...(metadata?.manifestRegistry ? { manifestRegistry: metadata.manifestRegistry } : {}),
-          discovery: metadata?.discovery,
+          metadataSnapshot,
+          assertCurrent: params.assertCurrent,
           ambientEnvTriggers,
         });
     const applyCandidateOverrides = captureConfigOverrideApplier();

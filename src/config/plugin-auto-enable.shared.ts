@@ -15,10 +15,7 @@ import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/ma
 import { isNativeSessionCatalogOptOutOnly } from "../plugins/native-session-catalog-config.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { resolveOwningPluginIdsForModelRef } from "../plugins/providers.js";
-import {
-  resolvePluginSetupAutoEnableReasons,
-  resolvePluginSetupRegistryAsync,
-} from "../plugins/setup-registry.js";
+import { resolvePluginSetupRegistryAsync } from "../plugins/setup-registry.js";
 import {
   collectConfiguredStorageProviderIds,
   listBundledStorageProviderOwners,
@@ -36,7 +33,6 @@ import {
   needsPluginAllowlistRepair,
   resolveAutoEnablePreferOverIds,
 } from "./plugin-auto-enable.materialize.js";
-import type { PluginAutoEnableCandidate } from "./plugin-auto-enable.types.js";
 import { resolveConfiguredTalkRealtimeProviderId } from "./talk.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
@@ -290,9 +286,7 @@ export function resolvePluginAutoEnableReadiness(
   };
 }
 
-export function resolveConfiguredPluginAutoEnableCandidates(
-  params: ConfiguredPluginAutoEnableParams,
-): PluginAutoEnableCandidate[] {
+export function planConfiguredPluginAutoEnable(params: ConfiguredPluginAutoEnableParams) {
   const changes = resolveConfiguredChannelAutoEnableCandidates(params);
   const findMatchingPluginIds = (
     value: string,
@@ -447,21 +441,19 @@ export function resolveConfiguredPluginAutoEnableCandidates(
       params.registry,
       params.env,
     ).filter((pluginId) => !manifestMatchedPluginIds.has(pluginId));
-    for (const entry of resolvePluginSetupAutoEnableReasons({
-      config: params.config,
-      env: params.env,
-      pluginIds: setupPluginIds,
-      manifestRegistry: params.registry,
-    })) {
-      changes.push({
-        pluginId: entry.pluginId,
-        kind: "setup-auto-enable",
-        reason: entry.reason,
-      });
+    if (setupPluginIds.length > 0) {
+      return {
+        candidates: changes,
+        setup: {
+          config: params.config,
+          env: params.env,
+          pluginIds: setupPluginIds,
+          manifestRegistry: params.registry,
+        },
+      };
     }
   }
-
-  return changes;
+  return { candidates: changes, setup: undefined };
 }
 
 export function resolvePluginAutoEnableManifestRegistry(params: {

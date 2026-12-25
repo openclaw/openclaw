@@ -28,18 +28,22 @@ import type {
 } from "./config-reload.types.js";
 import { resolveGatewayStartupPluginActivationConfig } from "./plugin-activation-runtime-config.js";
 
-async function planGatewayPluginIds(runtimeConfig: OpenClawConfig, sourceConfig: OpenClawConfig) {
+async function planGatewayPluginIds(
+  runtimeConfig: OpenClawConfig,
+  sourceConfig: OpenClawConfig,
+  assertCurrent: () => void,
+) {
   const env = process.env;
   const metadataSnapshot = await resolveConfigWidePluginMetadataSnapshotAsync({
     config: sourceConfig,
     env,
   });
-  const config = resolveGatewayStartupPluginActivationConfig({
+  const config = await resolveGatewayStartupPluginActivationConfig({
     runtimeConfig,
     activationSourceConfig: sourceConfig,
     env,
-    manifestRegistry: metadataSnapshot.manifestRegistry,
-    discovery: metadataSnapshot.discovery,
+    metadataSnapshot,
+    assertCurrent,
   });
   return new Set(
     loadGatewayStartupPluginPlan({
@@ -188,6 +192,7 @@ function projectPluginActivation(
 }
 
 export async function prepareConfigReloadTarget(params: {
+  assertCurrent: () => void;
   opts: Pick<
     GatewayConfigReloaderOptions,
     "prepareConfigCandidate" | "hasOutstandingGatewayRestart"
@@ -245,6 +250,7 @@ export async function prepareConfigReloadTarget(params: {
       runtimeConfig,
       sourceConfig,
       previousSourceConfig: currentRuntimeEnvSourceConfig,
+      assertCurrent: params.assertCurrent,
     });
   const diffCompare = (config: OpenClawConfig) =>
     diffGatewayConfigPaths(currentCompareConfig, config, listConfigReloadRefinementPrefixes());
@@ -315,7 +321,10 @@ export function resolveConfigReloadDelta(
     nextPluginInstallConfig,
   );
   const changedPaths = [...configPaths.changedPaths, ...pluginInstallRecordChangedPaths];
-  const buildPlan = async (pluginLifecycle: GatewayReloadPlan["pluginLifecycle"]) => {
+  const buildPlan = async (
+    pluginLifecycle: GatewayReloadPlan["pluginLifecycle"],
+    assertCurrent: () => void,
+  ) => {
     const plan = buildGatewayReloadPlan(
       [...configPaths.reloadPaths, ...pluginInstallRecordChangedPaths],
       {
@@ -334,8 +343,12 @@ export function resolveConfigReloadDelta(
     if (plan.reloadPlugins || plan.restartGateway || changedPaths.length === 0) {
       return plan;
     }
-    const previousIds = await planGatewayPluginIds(currentConfig, currentCompareConfig);
-    const nextIds = await planGatewayPluginIds(nextConfig, nextCompareConfig);
+    const previousIds = await planGatewayPluginIds(
+      currentConfig,
+      currentCompareConfig,
+      assertCurrent,
+    );
+    const nextIds = await planGatewayPluginIds(nextConfig, nextCompareConfig, assertCurrent);
     const movedIds = [
       ...[...previousIds].filter((id) => !nextIds.has(id)),
       ...[...nextIds].filter((id) => !previousIds.has(id)),

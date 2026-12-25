@@ -1,8 +1,8 @@
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
-import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
+import { applyPluginAutoEnableAsync } from "../config/plugin-auto-enable.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { PluginDiscoveryResult } from "../plugins/discovery.js";
-import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import { getPluginMetadataSnapshotCache, withPluginCache } from "../plugins/plugin-cache.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { isRecord } from "../utils.js";
 
 function mergeEnabledEntries(
@@ -56,38 +56,44 @@ export function mergeActivationSectionsIntoRuntimeConfig(params: {
   };
 }
 
-export function resolveGatewayStartupPluginActivationConfig(params: {
+type GatewayActivationOptions = {
+  env: NodeJS.ProcessEnv;
+  metadataSnapshot?: PluginMetadataSnapshot;
+  ambientEnvTriggers?: AmbientEnvTriggerPolicy;
+  assertCurrent?: () => void;
+};
+
+export async function resolveGatewayStartupPluginActivationConfig({
+  runtimeConfig,
+  activationSourceConfig,
+  ...options
+}: GatewayActivationOptions & {
   runtimeConfig: OpenClawConfig;
   activationSourceConfig: OpenClawConfig;
-  env: NodeJS.ProcessEnv;
-  manifestRegistry?: PluginManifestRegistry;
-  discovery?: PluginDiscoveryResult;
-  ambientEnvTriggers?: AmbientEnvTriggerPolicy;
-}): OpenClawConfig {
+}): Promise<OpenClawConfig> {
   return mergeActivationSectionsIntoRuntimeConfig({
-    runtimeConfig: params.runtimeConfig,
-    activationConfig: resolveGatewayReloadPluginActivationCandidate({
-      sourceConfig: params.activationSourceConfig,
-      env: params.env,
-      manifestRegistry: params.manifestRegistry,
-      discovery: params.discovery,
-      ambientEnvTriggers: params.ambientEnvTriggers,
+    runtimeConfig,
+    activationConfig: await resolveGatewayReloadPluginActivationCandidate({
+      ...options,
+      sourceConfig: activationSourceConfig,
     }),
   });
 }
 
-export function resolveGatewayReloadPluginActivationCandidate(params: {
-  sourceConfig: OpenClawConfig;
-  env: NodeJS.ProcessEnv;
-  manifestRegistry?: PluginManifestRegistry;
-  discovery?: PluginDiscoveryResult;
-  ambientEnvTriggers?: AmbientEnvTriggerPolicy;
-}): OpenClawConfig {
-  return applyPluginAutoEnable({
-    config: params.sourceConfig,
-    env: params.env,
-    ...(params.manifestRegistry ? { manifestRegistry: params.manifestRegistry } : {}),
-    discovery: params.discovery,
-    ambientEnvTriggers: params.ambientEnvTriggers,
-  }).config;
+export async function resolveGatewayReloadPluginActivationCandidate({
+  sourceConfig,
+  metadataSnapshot,
+  ...options
+}: GatewayActivationOptions & { sourceConfig: OpenClawConfig }): Promise<OpenClawConfig> {
+  const apply = () =>
+    applyPluginAutoEnableAsync({
+      ...options,
+      config: sourceConfig,
+      manifestRegistry: metadataSnapshot?.manifestRegistry,
+      discovery: metadataSnapshot?.discovery,
+    });
+  const { config } = await (metadataSnapshot
+    ? withPluginCache(getPluginMetadataSnapshotCache(metadataSnapshot), apply)
+    : apply());
+  return config;
 }

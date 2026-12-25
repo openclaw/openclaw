@@ -708,13 +708,16 @@ export const runPluginSetupConfigMigrations = withPluginSetupCache(async functio
 
 export const resolvePluginSetupAutoEnableReasons = withPluginSetupCache(function (
   params: PluginSetupConfigParams &
-    Pick<PluginSetupRegistryParams, "pluginIds" | "manifestRegistry">,
+    Pick<PluginSetupRegistryParams, "pluginIds" | "manifestRegistry"> & {
+      prepared?: PluginSetupRegistry;
+    },
 ): SetupAutoEnableReason[] {
   const env = params.env ?? process.env;
   const reasons: SetupAutoEnableReason[] = [];
   const seen = new Set<string>();
 
-  for (const entry of resolvePluginSetupRegistry(params).autoEnableProbes) {
+  const registry = params.prepared ?? resolvePluginSetupRegistry(params);
+  for (const entry of registry.autoEnableProbes) {
     const raw = entry.probe({
       config: params.config,
       env,

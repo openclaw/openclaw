@@ -43,8 +43,8 @@ import {
   warnUnregisteredConfiguredMemoryEmbeddingProviders,
 } from "./server-startup-plugins.js";
 
-const applyPluginAutoEnable = vi.hoisted(() =>
-  vi.fn((params: { config?: OpenClawConfig }) => ({
+const applyPluginAutoEnableAsync = vi.hoisted(() =>
+  vi.fn(async (params: { config?: OpenClawConfig }) => ({
     config: params.config ?? {},
     changes: [] as string[],
     autoEnabledReasons: {} as Record<string, string[]>,
@@ -114,7 +114,7 @@ vi.mock(import("../channels/plugins/lifecycle-startup.js"), async (importOrigina
 
 vi.mock(import("../config/plugin-auto-enable.js"), async (importOriginal) => ({
   ...(await importOriginal()),
-  applyPluginAutoEnable,
+  applyPluginAutoEnableAsync,
 }));
 
 vi.mock(import("../infra/openclaw-root.js"), async (importOriginal) => ({

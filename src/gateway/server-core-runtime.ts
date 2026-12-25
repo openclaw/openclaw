@@ -107,6 +107,7 @@ export async function startGatewayCoreRuntime(input: {
     workerEnvironmentStartup,
     activateRuntimeSecrets,
   } = runtime;
+  const getPluginMetadataSnapshot = () => runtime.pluginMetadataSnapshot;
   runtime.registerGatewayLifetimeSidecars({
     name: "computer-and-desktop-sessions",
     preparePluginReload: gatewayComputerService.preparePluginReload,
@@ -164,7 +165,7 @@ export async function startGatewayCoreRuntime(input: {
             nodeRegistry,
             swapDiscovery: kernel.swapDiscovery,
             pluginRegistry: pluginRuntime.registry,
-            getPluginMetadataSnapshot: () => runtime.pluginMetadataSnapshot,
+            getPluginMetadataSnapshot,
             broadcast,
             maintenance: {
               nodeSendToAllSubscribed,
@@ -490,6 +491,10 @@ export async function startGatewayCoreRuntime(input: {
     loadGatewayModelCatalogSnapshot,
     readPreparedGatewayModelCatalog,
     readPreparedGatewayModelCatalogBatch,
-    getPluginMetadataSnapshot: () => runtime.pluginMetadataSnapshot,
+    getPluginMetadataSnapshot,
+    // Reload publishes a new inventory on this runtime. Later config edits must prepare
+    // against that generation, even when the original startup cache has already retired.
+    prepareReloadCandidate: (params: Parameters<typeof runtime.prepareReloadCandidate>[0]) =>
+      runtime.prepareReloadCandidate(params, getPluginMetadataSnapshot()),
   };
 }

@@ -22,6 +22,7 @@ import {
   BASE_GATEWAY_BENCH_CONFIG,
   buildGatewayBenchChildArgs,
   createGatewayBenchEnv,
+  gatewayBenchCpuProfileArgs,
   waitForInitialProbe,
   writeGatewayBenchConfig,
 } from "../lib/gateway-bench-runtime.ts";
@@ -31,6 +32,8 @@ const { values } = parseArgs({
     entry: { type: "string" },
     plugins: { type: "string" },
     output: { type: "string" },
+    "count-directory": { type: "string" },
+    profile: { type: "boolean" },
   },
 });
 if (!values.entry || !path.isAbsolute(values.entry) || !values.plugins || !values.output) {
@@ -158,12 +161,16 @@ const port = await freePort();
 const stopPreload = new URL("../lib/gateway-bench-stop-preload.mjs", import.meta.url);
 stopPreload.searchParams.set("parentPid", String(process.pid));
 stopPreload.searchParams.set("entry", entry);
-const preload = fileURLToPath(new URL("./plugin-preparation-boot-preload.mjs", import.meta.url));
+const preload = new URL("./plugin-preparation-boot-preload.mjs", import.meta.url);
+if (values["count-directory"]) {
+  preload.searchParams.set("directory", realpathSync(values["count-directory"]));
+}
 const args = buildGatewayBenchChildArgs(entry, port, [
+  ...gatewayBenchCpuProfileArgs(values.profile ? path.join(output, "profiles") : undefined),
   "--import",
   fileURLToPath(new URL("./team-shape-stress-loader.mjs", import.meta.url)),
   "--import",
-  preload,
+  preload.href,
   "--import",
   fileURLToPath(new URL("../lib/gateway-bench-profile-preload.ts", import.meta.url)),
   "--import",

@@ -16,7 +16,7 @@ import {
 import { logConfigWarningsOnce } from "../config/io.warnings.js";
 import { renderConfigValidationIssueLines } from "../config/issue-location.js";
 import { isNixMode, resolveIsConfigReadOnly } from "../config/paths.js";
-import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
+import { applyPluginAutoEnableAsync } from "../config/plugin-auto-enable.js";
 import { isPluginPackagingRuntimeOutputInvalidConfigSnapshot } from "../config/recovery-policy.js";
 import {
   copyConfigResolutionFacts,
@@ -121,7 +121,7 @@ export async function loadGatewayStartupConfigSnapshot(params: {
     ? { config: configSnapshot.config, changes: [] as string[] }
     : await measure("config.snapshot.auto-enable", () => {
         const applyAutoEnable = () =>
-          applyPluginAutoEnable({
+          applyPluginAutoEnableAsync({
             config: configSnapshot.sourceConfig,
             env: process.env,
             ambientEnvTriggers: params.ambientEnvTriggers,
