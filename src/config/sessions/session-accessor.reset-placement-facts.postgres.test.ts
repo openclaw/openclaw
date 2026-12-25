@@ -16,9 +16,13 @@ import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-t
 describe.skipIf(!mixedAgentConnection)("PostgreSQL reset after a placed background result", () => {
   useMixedAgentPair("postgres", "postgres");
 
-  it.each(["idle", "daily"] as const)("keeps the recent tail through a %s reset", (reason) => {
+  it.each([
+    ["idle", 0, "ask"],
+    ["daily", 0, "ask"],
+    ["daily", 6, "later-2"],
+  ] as const)("keeps the tail in a %s reset %i messages later", (reason, later, kept) => {
     const options = { agentId: "main", env: process.env };
-    const sessionId = `placed-${reason}`;
+    const sessionId = `placed-${reason}-${later}`;
     const scope = { ...options, sessionKey: `agent:main:${sessionId}`, sessionId };
     const database = admit(() => openOpenClawAgentDatabase(options));
     const at = (seconds: number) => new Date(Date.UTC(2026, 11, 2, 0, 0, seconds)).toISOString();
@@ -32,7 +36,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL reset after a placed backgrou
       stopReason: "stop",
       timestamp: 2,
     });
-    const id = (name: string) => `${reason}-${name}`;
+    const id = (name: string) => `${sessionId}-${name}`;
     const events = [
       {
         type: "message",
@@ -76,6 +80,16 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL reset after a placed backgrou
         timestamp: at(5),
         message: { role: "user", content: "thanks", timestamp: 5 },
       },
+      ...Array.from({ length: later }, (_, index) => ({
+        type: "message",
+        id: id(`later-${index + 1}`),
+        parentId: id(index === 0 ? "thanks" : `later-${index}`),
+        timestamp: at(6 + index),
+        message:
+          index % 2 === 0
+            ? assistant("noted")
+            : { role: "user", content: "next", timestamp: 6 + index },
+      })),
     ];
     admit(() =>
       runOpenClawAgentWriteTransaction((writer) => {
@@ -92,6 +106,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL reset after a placed backgrou
     const boundary = admit(() => loadTranscriptEventsFromDatabase(database, sessionId)).findLast(
       (event) => (event as { type?: unknown }).type === "reset",
     );
-    expect(boundary).toMatchObject({ type: "reset", reason, firstKeptEntryId: `${reason}-ask` });
+    expect(boundary).toMatchObject({ type: "reset", reason, firstKeptEntryId: id(kept) });
   });
 });

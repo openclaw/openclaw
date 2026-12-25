@@ -1,4 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { clearSessionProgressCardForReset } from "../../session-cards/progress-card-store.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import {
@@ -20,16 +22,51 @@ import {
   createSessionResetBoundaryEvent,
 } from "./session-reset-boundary-event.js";
 import { resolveResetBoundaryHeaderCwd } from "./transcript-header.js";
+import {
+  DEFAULT_REPLAY_MAX_MESSAGES,
+  replayableTranscriptRole,
+  selectRecentUserAssistantReplayRecords,
+} from "./transcript-replay.js";
 import type { InternalSessionEntry } from "./types.js";
 
-function createIndexedClearBoundaryEvent(
+const RESET_TAIL_ENTRIES = 64;
+
+function planOrdinaryResetTail(
+  newestFirst: readonly unknown[],
+  reason: SessionResetBoundaryWrite["reason"],
+): { firstKeptEntryId?: string } | undefined {
+  const tail: unknown[] = [];
+  let messages = 0;
+  for (const value of newestFirst) {
+    const entry = asOptionalRecord(value);
+    if (!entry || !readNonBlankString(entry.id)) {
+      return undefined;
+    }
+    const endsSession = entry.type === "reset" && (reason === "idle" || reason === "daily");
+    if (!endsSession) {
+      if (
+        entry.type === "reset" ||
+        entry.type === "compaction" ||
+        entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE
+      ) {
+        return undefined;
+      }
+      tail.unshift(entry);
+      messages += replayableTranscriptRole(entry) ? 1 : 0;
+    }
+    if (endsSession || messages === DEFAULT_REPLAY_MAX_MESSAGES) {
+      const [firstKept] = selectRecentUserAssistantReplayRecords(tail);
+      return { firstKeptEntryId: readNonBlankString(asOptionalRecord(firstKept)?.id) };
+    }
+  }
+  return undefined;
+}
+
+function createIndexedBoundaryEvent(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
   boundary: SessionResetBoundaryWrite,
 ) {
-  if (boundary.context !== "clear") {
-    return undefined;
-  }
   const event = readCurrentProjectionSnapshot(database, scope, (projection) => {
     const { indexedSeq, leafEventId } = projection.state;
     if (
@@ -46,8 +83,22 @@ function createIndexedClearBoundaryEvent(
     if (asOptionalRecord(last)?.id !== leafEventId) {
       return undefined;
     }
+    const kept =
+      boundary.context === "clear"
+        ? {}
+        : planOrdinaryResetTail(
+            loadTranscriptEventsFromDatabase(database, scope.sessionId, {
+              afterEventSeq: indexedSeq - RESET_TAIL_ENTRIES,
+              projection: "reset-tail",
+            }).toReversed(),
+            boundary.reason,
+          );
+    if (!kept) {
+      return undefined;
+    }
     const readIdentity = createTranscriptIdentityReader(database, scope.sessionId);
     return createSessionResetBoundaryEvent({
+      ...kept,
       boundaryId: boundary.boundaryId,
       reason: boundary.reason,
       parentId: leafEventId,
@@ -74,7 +125,7 @@ export function appendSessionResetBoundary(
     projection,
   );
   const event =
-    createIndexedClearBoundaryEvent(database, scope, boundary) ??
+    createIndexedBoundaryEvent(database, scope, boundary) ??
     buildSessionResetBoundaryEvent({
       events: loadTranscriptEventsFromDatabase(database, scope.sessionId, {
         projection: "reset-boundary",

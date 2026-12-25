@@ -233,6 +233,20 @@ function readTranscriptEventsFromDatabase<T>(
             ? transcriptEventResetNavigationSql(database.db).as("event_json")
             : transcriptEventJsonSql(database.db).as("event_json"),
         ])
+        .$if(options.projection === "reset-tail", (query) =>
+          query.select((eb) =>
+            eb
+              .exists(
+                eb
+                  .selectFrom("session_transcript_active_events as active")
+                  .select("active.event_seq")
+                  .whereRef("active.session_id", "=", "transcript_events.session_id")
+                  .whereRef("active.event_seq", "=", "transcript_events.seq")
+                  .where("active.context_eligible", "=", 1),
+              )
+              .as("in_context"),
+          ),
+        )
         .$if(options.projection === "reset-boundary", (query) =>
           query.select(selectResetPlacementFactsSql(database, sessionId).as("placement_json")),
         )
@@ -240,6 +254,10 @@ function readTranscriptEventsFromDatabase<T>(
     );
     const events = (function* () {
       for (const row of rows) {
+        if (options.projection === "reset-tail" && !row.in_context) {
+          yield null;
+          continue;
+        }
         const facts = row.placement_json == null ? undefined : JSON.parse(row.placement_json);
         yield facts?.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE ||
         isPendingBackgroundResultMessage(facts?.message)
