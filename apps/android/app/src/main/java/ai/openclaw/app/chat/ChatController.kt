@@ -2430,14 +2430,17 @@ class ChatController internal constructor(
       if (!isCurrentSessionAction(snapshot)) return null
       if (branchChanged) clearSideAnswers()
     }
-    return runCatchingCancellable {
-      fetchAndApplyHistory(
-        sessionKey = snapshot.sessionKey,
-        generation = generation,
-        purpose = HistoryRefreshPurpose.RestoreSession,
-        mutationReconciliationState = mutationReconciliationState,
-      ) as? HistoryRefreshResult.Applied
-    }.getOrNull()
+    val read =
+      runCatchingCancellable {
+        fetchAndApplyHistory(
+          sessionKey = snapshot.sessionKey,
+          generation = generation,
+          purpose = HistoryRefreshPurpose.RestoreSession,
+          mutationReconciliationState = mutationReconciliationState,
+        ) as? HistoryRefreshResult.Applied
+      }
+    if (_historyLoading.value) endHistoryLoad(snapshot.sessionKey, generation, read.exceptionOrNull())
+    return read.getOrNull()
   }
 
   /**
@@ -4766,26 +4769,34 @@ class ChatController internal constructor(
       } catch (err: CancellationException) {
         throw err
       } catch (err: Throwable) {
-        synchronized(gatewayScopeApplyLock) {
-          if (!isCurrentHistoryLoad(sessionKey, _sessionKey.value, generation, historyLoadGeneration.get())) return@async
-          if (historyWindow?.needsDefaults == true) {
-            historyPagingMutable.value = historyPagingMutable.value.copy(loading = false, failed = true)
-          }
-          if (liveHistoryMarker?.generation != generation) historyAccessMutable.value = if (err is GatewayRequestRejected) ChatHistoryAccess.Refused else ChatHistoryAccess.Unknown
-          updateErrorText(err.message, historyGeneration = generation)
-        }
+        endHistoryLoad(sessionKey, generation, err)
       } finally {
         finishHistoryHealth(healthRefresh, generation)
         synchronized(gatewayScopeApplyLock) {
-          if (isCurrentHistoryLoad(sessionKey, _sessionKey.value, generation, historyLoadGeneration.get())) {
-            _historyLoading.value = false
-            scheduleRecoveryHistoryReconciliation(sessionKey, generation, runIdsToReconcile)
-          }
+          if (endHistoryLoad(sessionKey, generation)) scheduleRecoveryHistoryReconciliation(sessionKey, generation, runIdsToReconcile)
         }
       }
     }.also { hydration ->
       // A disposed controller may cancel a queued bootstrap before its body starts.
       hydration.invokeOnCompletion { cacheReady?.complete(Unit) }
+    }
+
+  private fun endHistoryLoad(
+    sessionKey: String,
+    generation: Long,
+    failure: Throwable? = null,
+  ): Boolean =
+    synchronized(gatewayScopeApplyLock) {
+      if (!isCurrentHistoryLoad(sessionKey, _sessionKey.value, generation, historyLoadGeneration.get())) return false
+      if (failure != null) {
+        if (historyWindow?.needsDefaults == true) {
+          historyPagingMutable.value = historyPagingMutable.value.copy(loading = false, failed = true)
+        }
+        if (liveHistoryMarker?.generation != generation) historyAccessMutable.value = if (failure is GatewayRequestRejected) ChatHistoryAccess.Refused else ChatHistoryAccess.Unknown
+        updateErrorText(failure.message, historyGeneration = generation)
+      }
+      _historyLoading.value = false
+      true
     }
 
   private fun finishHistoryHealth(
@@ -5147,7 +5158,7 @@ class ChatController internal constructor(
                     ?.observedSessionId = sessionId
                 }
                 liveHistoryMarker = LiveHistoryMarker(sessionKey = sessionKey, sessionId = history.sessionId, generation = generation)
-                if (historyLoadErrorGeneration == generation) {
+                if (historyLoadErrorGeneration != null) {
                   updateErrorText(null)
                 }
                 if (reconcileRunState && reportedRun == null) {

@@ -1151,17 +1151,20 @@ class ChatControllerStreamReplayTest {
       gatewayOffline = false,
     )
 
+  private fun refuseHistory(gateway: ScriptedGateway) =
+    gateway.respond("chat.history") {
+      throw GatewayRequestRejected(
+        ErrorShape("UNAVAILABLE", "history refused", GatewayErrorDetails(null, false, null, retryable = true, retryAfterMs = 250), retryable = true),
+      )
+    }
+
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
   fun persistentHistoryRefusalLeavesChatUnloadedUntilRefreshSucceeds() =
     runTest {
       val gateway = ScriptedGateway(json)
       val controller = newController(gateway)
-      gateway.respond("chat.history") {
-        throw GatewayRequestRejected(
-          ErrorShape("UNAVAILABLE", "history refused", GatewayErrorDetails(null, false, null, retryable = true, retryAfterMs = 250), retryable = true),
-        )
-      }
+      refuseHistory(gateway)
       controller.load("main")
       advanceUntilIdle()
 
@@ -1186,6 +1189,31 @@ class ChatControllerStreamReplayTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
+  fun refusedReloadAfterRewindEndsTheLoadItReplaced() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val controller = newController(gateway)
+      val rewind = """{"sessionKey":"main","agentId":"main","reason":"rewind"}"""
+      refuseHistory(gateway)
+      controller.load("main")
+      runCurrent()
+      assertTrue(controller.historyLoading.value)
+      controller.handleGatewayEvent("sessions.changed", rewind)
+      advanceUntilIdle()
+
+      assertFalse(controller.historyLoading.value)
+      assertEquals("UNAVAILABLE: history refused", controller.errorText.value)
+      assertEquals(EmptyChatState.HistoryUnavailable, emptyState(controller))
+
+      gateway.respondWith("chat.history", historyResponse(sessionId = "session-main", messages = listOf(ReplayHistoryMessage("assistant", "kept", 1_000))))
+      controller.handleGatewayEvent("sessions.changed", rewind)
+      advanceUntilIdle()
+      assertEquals(listOf("assistant" to "kept"), transcript(controller))
+      assertNull(controller.errorText.value)
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
   fun refusedRefreshOfAnEmptyChatReplacesItsStarterPrompts() =
     runTest {
       val gateway = ScriptedGateway(json)
@@ -1203,11 +1231,7 @@ class ChatControllerStreamReplayTest {
       assertTrue(gateway.callCount("chat.history") > readsBeforeEvent)
       assertEquals(EmptyChatState.Ready, emptyState(controller))
 
-      gateway.respond("chat.history") {
-        throw GatewayRequestRejected(
-          ErrorShape("UNAVAILABLE", "history refused", GatewayErrorDetails(null, false, null, retryable = true, retryAfterMs = 250), retryable = true),
-        )
-      }
+      refuseHistory(gateway)
       controller.refresh()
       runCurrent()
       assertTrue(controller.historyLoading.value)
