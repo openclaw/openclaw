@@ -20,6 +20,7 @@ import { administratorWarning, grantableRoles } from "../../pages/access/people-
 import { AutomationResetReview } from "../automation-reset-review.tsx";
 import { showConfirmDialog } from "../confirm-dialog.ts";
 import { EnrollmentReview } from "./enrollment-dialog.tsx";
+import { OpenClawAddress } from "./open-claw-address.tsx";
 
 type ReviewMatch = "issued" | "inferred" | { label: string; code: string };
 type Invitation = { inviteId: string; expiresAtMs: number } & (
@@ -100,6 +101,7 @@ function reconcileInvitations(
 }
 
 export function ReconnectPeople(props: {
+  canApprove: boolean;
   people: FormerPeople;
   busy: boolean;
   review: (search: string) => void;
@@ -156,7 +158,12 @@ export function ReconnectPeople(props: {
     const clawId = props.clawId;
     const rows = [...distinguishMembers(props.people.members), ...props.people.nodes];
     const refresh = (forInvite?: string) => readInventory(clawId, rows, forInvite);
-    onSettled(() => void refresh());
+    const { canApprove } = props;
+    onSettled(() => {
+      if (canApprove) {
+        void refresh();
+      }
+    });
     return { rows, refresh };
   });
   const invite = async (person: Person, key: string, selected?: string) => {
@@ -274,20 +281,22 @@ export function ReconnectPeople(props: {
           {copied() ?? t("openclawId.remoteCopy")}
         </button>
       </div>
-      <p>{t("openclawId.remoteDeviceHelp")}</p>
-      <section class="remote-setup__approval">
-        <EnrollmentReview
-          gateway={props.gateway}
-          client={props.client}
-          current={() => props.current()}
-          onRefresh={() => void roster().refresh()}
-          emptyMessage={
-            [...results().values()].some((result) => result.review)
-              ? t("openclawId.remoteJoinPending")
-              : undefined
-          }
-        />
-      </section>
+      <Show when={props.canApprove} fallback={<OpenClawAddress hostname={props.hostname} />}>
+        <p>{t("openclawId.remoteDeviceHelp")}</p>
+        <section class="remote-setup__approval">
+          <EnrollmentReview
+            gateway={props.gateway}
+            client={props.client}
+            current={() => props.current()}
+            onRefresh={() => void roster().refresh()}
+            emptyMessage={
+              [...results().values()].some((result) => result.review)
+                ? t("openclawId.remoteJoinPending")
+                : undefined
+            }
+          />
+        </section>
+      </Show>
       <div class="remote-setup__rows" aria-live="polite">
         <For each={props.people.ownerDevices}>
           {(device) => (
@@ -311,7 +320,8 @@ export function ReconnectPeople(props: {
             const key = () => personKey(person, index());
             const complete = () => person.state === "paired" || person.state === "joined";
             const review = () => !complete() && results().get(key())?.review;
-            const actionable = () => person.state === "not_invited" || person.state === "waiting";
+            const actionable = () =>
+              props.canApprove && (person.state === "not_invited" || person.state === "waiting");
             const unassigned = "accountId" in person && person.role === null;
             const choice = () =>
               "accountId" in person && picker()?.accountId === person.accountId
@@ -423,7 +433,9 @@ export function ReconnectPeople(props: {
         </For>
       </div>
       <Show when={error()}>{(key) => <p role="alert">{t(key())}</p>}</Show>
-      <AutomationResetReview gateway={props.gateway} />
+      <Show when={props.canApprove}>
+        <AutomationResetReview gateway={props.gateway} />
+      </Show>
     </>
   );
 }

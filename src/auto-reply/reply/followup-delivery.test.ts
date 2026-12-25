@@ -243,6 +243,24 @@ describe("resolveFollowupDeliveryDecision", () => {
       text: "Report",
       outcome: "deduped",
     },
+    { name: "only a file", media: ["https://example.com/a.pdf"], outcome: "deduped" },
+    {
+      name: "only a file without proof that it arrived",
+      media: ["https://example.com/a.pdf"],
+      unproven: true,
+      outcome: "missing",
+    },
+    {
+      name: "only several files",
+      media: ["https://example.com/a.pdf", "https://example.com/b.pdf"],
+      outcome: "deduped",
+    },
+    {
+      name: "only the file of a captioned send",
+      media: ["https://example.com/a.pdf"],
+      caption: "Here is the report.",
+      outcome: "deduped",
+    },
     {
       name: "a partly sent album",
       media: ["https://example.com/a.jpg"],
@@ -266,33 +284,79 @@ describe("resolveFollowupDeliveryDecision", () => {
       outcome: "reply",
     },
     { name: "an empty reply after a failed send", failed: true, outcome: "missing" },
+    {
+      name: "nothing after a sent file",
+      media: ["https://example.com/a.pdf"],
+      unanswered: true,
+      outcome: "missing",
+    },
+    {
+      name: "a file with speech that was not sent yet",
+      media: ["https://example.com/a.pdf"],
+      speech: true,
+      outcome: "speech",
+    },
   ] as {
     name: string;
     media?: string[];
     text?: string;
+    caption?: string;
     partial?: true;
+    unproven?: true;
     failed?: true;
+    unanswered?: true;
+    speech?: true;
     steer?: true;
     stateless?: true;
     outcome: string;
   }[])(
     "settles a queued reply that repeats $name as $outcome",
-    async ({ media, text, partial, failed, steer, stateless, outcome }) => {
+    async ({
+      media,
+      text,
+      caption = text,
+      partial,
+      unproven,
+      failed,
+      unanswered,
+      speech,
+      steer,
+      stateless,
+      outcome,
+    }) => {
       const execution = createSettledExecution(text ?? "");
       Object.assign(execution.outcome.result, {
         sourceReplyDeliveryState: stateless ? undefined : "missing",
-        messagingToolSentTexts: failed || !text ? [] : [text],
+        messagingToolSentTexts: failed || !caption ? [] : [caption],
         messagingToolSentMediaUrls: failed ? [] : (media ?? []),
         messagingToolSentTargets: failed
           ? []
-          : [{ ...sourceReplyTarget, text, mediaUrls: media, partialDelivery: partial }],
+          : [
+              {
+                ...sourceReplyTarget,
+                text: caption,
+                mediaUrls: media,
+                partialDelivery: partial,
+                allMediaDelivered: !unproven,
+              },
+            ],
       });
-      const payloads = text || media ? [{ text, mediaUrls: media }] : [];
+      const payload = setReplyPayloadMetadata(
+        { text, mediaUrls: media },
+        speech ? { tts: { tagged: true, text: "Spoken." } } : {},
+      );
+      const payloads = !unanswered && (text || media) ? [payload] : [];
       const turn = createTurn();
       if (steer) {
         noteReplyOperationSteeredUserInput(turn.operation);
       }
       const decision = await decide(turn, execution, createAccounting(payloads));
+      if (outcome === "speech") {
+        const [reply] = decision.kind === "deliver" ? decision.payloads : [];
+        expect(reply?.mediaUrls).toBeUndefined();
+        expect(getReplyPayloadMetadata(reply ?? {})?.tts?.text).toBe("Spoken.");
+        return;
+      }
       expect(decision).toMatchObject(
         outcome === "deduped"
           ? silent

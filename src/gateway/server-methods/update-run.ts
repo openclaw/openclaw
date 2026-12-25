@@ -44,8 +44,9 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   if (!params) {
     return;
   }
-  const refusal = resolveGatewayUpdateRefusal();
+  const refusal = await resolveGatewayUpdateRefusal();
   if (refusal) {
+    context.logGateway?.warn(`update.run refused: ${refusal.message}`);
     respond(true, {
       runId: null,
       ok: false,

@@ -219,6 +219,28 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       return;
     }
     wakeUpdateRunWatcher(trial.runId);
+    if (trial.outcome.status === "succeeded" && process.platform === "win32") {
+      await withCommandProcessScope(async () => {
+        getAsyncWorkSignal()?.throwIfAborted();
+        const [{ resolveGatewayService }, terminal] = await Promise.all([
+          import("../daemon/service.js"),
+          import("../daemon/terminal-cli.js"),
+        ]);
+        const command = await resolveGatewayService().readCommand(process.env, {
+          requireEffective: true,
+        });
+        getAsyncWorkSignal()?.throwIfAborted();
+        if (command) {
+          await terminal.installGatewayTerminalCli({ env: process.env, command, warn: log.warn });
+        } else {
+          log.warn("Terminal command setup skipped: the Gateway command could not be read.");
+        }
+      }, getAsyncWorkSignal()).catch((error: unknown) => {
+        if (!getAsyncWorkSignal()?.aborted) {
+          log.warn(`Terminal command setup failed: ${String(error)}`);
+        }
+      });
+    }
     return;
   }
   if (trial && ["pending", "trial", "restoring"].includes(trial.phase)) {

@@ -3,13 +3,13 @@ import {
   clientRecoveryPublicKey,
   gatewayKeyId,
   issueOwnerKit,
-  nativeRecoveryMlDsa87,
   prepareClawBinding,
   prepareGrantSnapshot,
   proveOwnership,
   sha256,
   utf8,
   type BindingRequest,
+  type RecoveryMlDsa87Provider,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { OpenClawIdStatusResult } from "./types.ts";
@@ -43,16 +43,6 @@ export function distinguishMembers<T extends { accountId: string; label: string 
   });
 }
 
-export async function supportsOwnerKit() {
-  try {
-    const probe = await nativeRecoveryMlDsa87.derive(new Uint8Array(32));
-    await probe.sign(new Uint8Array(1));
-    await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
-    return true;
-  } catch {
-    return false;
-  }
-}
 type Target = {
   accountId: string;
   hostname: string;
@@ -76,6 +66,7 @@ export type RemoteSetupApproval = {
  */
 export async function prepareRemoteSetup(
   client: GatewayBrowserClient,
+  provider: RecoveryMlDsa87Provider,
   expected: Pick<Target, "accountId" | "hostname" | "audience">,
   guard: () => void,
   started: () => void,
@@ -100,8 +91,8 @@ export async function prepareRemoteSetup(
     kit,
     context,
     publicKey: ownerKey,
-  } = await issueOwnerKit(target, target.gatewayKeyId, nativeRecoveryMlDsa87);
-  const recoveryKey = await clientRecoveryPublicKey(kit, context, nativeRecoveryMlDsa87);
+  } = await issueOwnerKit(target, target.gatewayKeyId, provider);
+  const recoveryKey = await clientRecoveryPublicKey(kit, context, provider);
   const { grantId, scopeDigest, hostname } = target;
   const initial = { ...context, hostname };
   const { grantDigest } = await prepareGrantSnapshot(
@@ -153,7 +144,7 @@ export async function prepareRemoteSetup(
       return {
         bindingDigest: plan.bindingDigest,
         expiresAtMs: approval.expiresAtMs,
-        prove: () => proveOwnership(kit, plan.owner, nativeRecoveryMlDsa87),
+        prove: () => proveOwnership(kit, plan.owner, provider),
       };
     },
   };
