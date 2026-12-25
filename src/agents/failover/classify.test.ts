@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { isCloudCodeAssistFormatError } from "./classify-core.js";
 import {
   classifyFailoverReason,
@@ -117,6 +118,12 @@ describe("failover classification", () => {
     },
     { message: `503 ${JSON.stringify({ error: catalogMiss })}` },
     {
+      status: 502,
+      retryAfterMs: 15_000,
+      errorType: catalogMiss.type,
+      message: "502 Model synthetic-model is temporarily unavailable; Retry-After: 15 seconds",
+    },
+    {
       status: 503,
       message: catalogMiss.message,
       details: [JSON.stringify({ error: catalogMiss })],
@@ -127,12 +134,50 @@ describe("failover classification", () => {
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
   });
 
-  it("keeps a 5xx validation code carried only in a detail body terminal", () => {
+  it.each([500, 502, 503])(
+    "counts Retry-After alone as an outage only for a 503 (HTTP %i)",
+    (status) => {
+      const error = {
+        type: validation.errorType,
+        message: "Unrecognized request argument supplied: logprobs",
+      };
+      const projected = projectProviderError({
+        status,
+        message: `${status} ${error.message}`,
+        headers: new Headers({ "retry-after": "15" }),
+        error,
+      });
+      expect(projected).toMatchObject({
+        errorMessage: `${status} ${error.message}; Retry-After: 15 seconds`,
+        errorType: validation.errorType,
+        retryAfterMs: 15_000,
+      });
+      const signal = {
+        status,
+        retryAfterMs: 15_000,
+        errorType: projected.errorType,
+        message: projected.errorMessage,
+        details: projected.errorBody ? [projected.errorBody] : [],
+      };
+      const classification = classifyFailoverSignal(signal, noPlugin);
+      const retried = status === 503;
+      expect(classification).toEqual({
+        kind: "reason",
+        reason: retried ? "server_error" : "format",
+      });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(retried);
+    },
+  );
+
+  it.each([
+    { status: 503, code: undefined },
+    { status: 502, code: catalogMiss.code },
+  ])("keeps a validation code in a detail body terminal despite outage evidence: %j", (outage) => {
     const signal = {
-      status: 502,
+      ...outage,
       retryAfterMs: 15_000,
       errorType: validation.errorType,
-      message: `502 ${rejected.message}; Retry-After: 15 seconds`,
+      message: `${outage.status} ${rejected.message}; Retry-After: 15 seconds`,
       details: [JSON.stringify({ error: { ...validationError, message: rejected.message } })],
     };
     const classification = classifyFailoverSignal(signal, noPlugin);

@@ -391,18 +391,21 @@ const FAILOVER_ERROR_TYPE_REASONS = new Map<string, FailoverReason>([
   ["overloaded_error", "overloaded"],
 ]);
 const TEMPORARILY_UNAVAILABLE_RE = /temporarily[_ ]unavailable/i;
+// Retry timing alone counts only for a 503. A gateway can attach it to a rejected request in any
+// other 5xx, and that rejection must stay terminal (#140987). The provider-error projection also
+// writes the delay into the message, so its text follows the same rule.
 export function hasTemporaryServerOutageEvidence(
   signal: FailoverSignal,
   status: number | undefined,
 ): boolean {
+  if (status === undefined || status < 500 || status >= 600) {
+    return false;
+  }
+  const texts = [signal.code, signal.message, ...(signal.details ?? [])];
   return (
-    status !== undefined &&
-    status >= 500 &&
-    status < 600 &&
-    (signal.retryAfterMs !== undefined ||
-      [signal.code, signal.message, ...(signal.details ?? [])].some((text) =>
-        Boolean(text && (TEMPORARILY_UNAVAILABLE_RE.test(text) || hasExplicitRetryText(text))),
-      ))
+    texts.some((text) => Boolean(text && TEMPORARILY_UNAVAILABLE_RE.test(text))) ||
+    (status === 503 &&
+      (signal.retryAfterMs !== undefined || texts.some((text) => hasExplicitRetryText(text))))
   );
 }
 export function classifyCoreFailoverReasonFromErrorType(
