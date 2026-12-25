@@ -20,6 +20,7 @@ import { resolveSessionTitleSource } from "../../sessions/session-title-source.j
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
   createVisibleAssistantResultEventMatcher,
+  matchesCurrentBranchOnly,
   matchesTranscriptEvent,
 } from "../../sessions/transcript-visible-record.js";
 import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
@@ -519,7 +520,7 @@ export function readSessionActorMemoryHistoryFacts(
     }
     case "session.history.match": {
       const match = query.input.match;
-      if (match.kind === "canvas-widget") {
+      if (matchesCurrentBranchOnly(match)) {
         const row = navigation.active.findLast(({ event }) => matchesTranscriptEvent(event, match));
         return { kind: "transcript-match", result: row ? { event: row.event } : undefined };
       }
