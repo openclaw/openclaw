@@ -53,21 +53,21 @@ struct ChatBlockReaderTests {
 
     @Test func `an open sheet follows its own block, not one that starts the same`() {
         let reader = ChatBlockReader()
-        let opened = ChatBlockReader.Source(reply: .init(row: .live, run: "run", isLatest: true), path: [3])
+        let opened = ChatBlockReader.Source(reply: .init(row: .live, run: "run", isLatest: true), index: 3)
         reader.open(self.block("{\n  \"a\"", isComplete: false), from: opened, isShort: false)
         let other = self.block("{\n  \"a\": 1\n}", isComplete: true)
-        reader.follow(other, from: .init(reply: .init(row: .live, run: "run", isLatest: true), path: [1]))
-        reader.follow(other, from: .init(reply: .init(run: "other", isLatest: true), path: [3]))
-        reader.follow(other, from: .init(reply: .init(row: .row(UUID())), path: [3]))
+        reader.follow(other, from: .init(reply: .init(row: .live, run: "run", isLatest: true), index: 1))
+        reader.follow(other, from: .init(reply: .init(run: "other", isLatest: true), index: 3))
+        reader.follow(other, from: .init(reply: .init(row: .row(UUID())), index: 3))
         #expect(reader.item?.block.isComplete == false)
         let finished = self.block("{\n  \"a\": 2\n}", isComplete: true)
-        reader.follow(finished, from: .init(reply: .init(row: .row(UUID()), run: "run", isLatest: true), path: [3]))
+        reader.follow(finished, from: .init(reply: .init(row: .row(UUID()), run: "run", isLatest: true), index: 3))
         #expect(reader.item?.block == finished)
     }
 
     @Test func `a sheet opened on unfinished diagram source gets the source and its drawing`() {
         let reader = ChatBlockReader()
-        let source = ChatBlockReader.Source(reply: .init(isLatest: true), path: [1])
+        let source = ChatBlockReader.Source(reply: .init(isLatest: true), index: 1)
         reader.open(
             self.block("flowchart LR\n  A", isComplete: false, language: "mermaid"),
             from: source,
@@ -82,12 +82,12 @@ struct ChatBlockReaderTests {
 
     @Test func `a sheet opened on diagram source says why there is no drawing`() {
         let reader = ChatBlockReader()
-        let source = ChatBlockReader.Source(reply: .init(isLatest: true), path: [0, 1])
+        let source = ChatBlockReader.Source(reply: .init(isLatest: true), index: 1)
         let block = self.block("flowchart LR\n  A[", isComplete: true, language: "mermaid")
         reader.open(block, from: source, isShort: false)
         reader.follow(
             block,
-            from: .init(reply: .init(isLatest: true), path: [0, 3]),
+            from: .init(reply: .init(isLatest: true), index: 3),
             drawing: .init(svg: "<svg/>", isDark: false))
         #expect(reader.item?.drawing?.svg == nil)
         reader.follow(block, from: source, failure: .init(text: "Check its syntax."))
@@ -99,17 +99,17 @@ struct ChatBlockReaderTests {
         let earlier = ChatAssistantListCell.ID.row(UUID())
         reader.open(
             self.block("{", isComplete: false),
-            from: .init(reply: .init(row: .live, isLatest: true, previous: earlier), path: [1]),
+            from: .init(reply: .init(row: .live, isLatest: true, previous: earlier), index: 1),
             isShort: false)
         reader.follow(
             self.block("{}", isComplete: true),
-            from: .init(reply: .init(row: earlier, isLatest: true), path: [1]))
+            from: .init(reply: .init(row: earlier, isLatest: true), index: 1))
         #expect(reader.item?.block.code == "{")
     }
 
     @Test func `an open drawing follows the appearance but not a resize`() {
         let reader = ChatBlockReader()
-        let source = ChatBlockReader.Source(reply: .init(row: .live), path: [1])
+        let source = ChatBlockReader.Source(reply: .init(row: .live), index: 1)
         let block = self.block("flowchart LR\n  A", isComplete: true, language: "mermaid")
         reader.open(block, from: source, drawing: .init(svg: "light", isDark: false), isShort: false)
         reader.follow(block, from: source, drawing: .init(svg: "resized", isDark: false))
@@ -120,7 +120,7 @@ struct ChatBlockReaderTests {
 
     @Test func `a failed diagram can be tried again from the sheet`() {
         let reader = ChatBlockReader()
-        let source = ChatBlockReader.Source(reply: .init(row: .live), path: [1])
+        let source = ChatBlockReader.Source(reply: .init(row: .live), index: 1)
         let block = self.block("flowchart LR\n  A", isComplete: true, language: "mermaid")
         var tries = 0
         reader.open(block, from: source, failure: .init(text: "Unavailable") { tries += 1 }, isShort: false)
@@ -172,7 +172,7 @@ struct ChatBlockReaderTests {
     @Test(arguments: ["{\n}\n`", "{\n}\n  ``", "{\n}\n   ", "{\n}"])
     func `whatever the last streamed line held, the finished block completes the sheet`(streamed: String) {
         let reader = ChatBlockReader()
-        let source = ChatBlockReader.Source(reply: .init(row: .live, isLatest: true), path: [1])
+        let source = ChatBlockReader.Source(reply: .init(row: .live, isLatest: true), index: 1)
         reader.open(self.block(streamed, isComplete: false), from: source, isShort: false)
         reader.follow(self.block("{\n}", isComplete: true), from: source)
         #expect(reader.item?.block == self.block("{\n}", isComplete: true))
@@ -180,27 +180,29 @@ struct ChatBlockReaderTests {
 
     @Test func `an indented closing fence still completes the open sheet`() {
         let reader = ChatBlockReader()
-        let source = ChatBlockReader.Source(reply: .init(row: .live, isLatest: true), path: [1])
+        let source = ChatBlockReader.Source(reply: .init(row: .live, isLatest: true), index: 1)
         reader.open(self.block("{}\n  ", isComplete: false), from: source, isShort: false)
         reader.follow(self.block("{}", isComplete: true), from: source)
         #expect(reader.item?.block == self.block("{}", isComplete: true))
     }
 
-    @Test func `blocks in reasoning and in the answer have different paths`() {
-        let reasoning = ChatBlockReader.Source(reply: .init(row: .live), path: [0], section: .init(isReasoning: true))
-        #expect(!reasoning.matches(.init(reply: .init(row: .live), path: [0])))
+    @Test func `blocks in reasoning and in the answer are different blocks`() {
+        let reasoning = ChatBlockReader.Source(reply: .init(row: .live), isReasoning: true, index: 0)
+        #expect(!reasoning.matches(.init(reply: .init(row: .live), index: 0)))
     }
 
-    @Test func `a block keeps its path when an attachment splits the finished reply`() {
-        let first = "Old:\n\n```json\n{}\n```\n\nMore."
-        let live = ChatBlockReader.Source(reply: .init(row: .live, run: "run"), path: [1])
-        let counts = ChatBlockReader.Section.counts(in: first, includesThinking: true)
-        let final = ChatBlockReader.Source(
-            reply: .init(row: .row(UUID()), run: "run"),
-            path: [0],
-            section: .init(offset: counts[.response, default: 0]))
-        #expect(final.matches(live))
-        #expect(ChatBlockReader.Section.counts(in: "No code here.", includesThinking: true).isEmpty)
+    @Test(arguments: [
+        "Old:\n\n```json\n{}\n```",
+        "1. one\n2. two",
+        "1. one\n\n   ```sh\n   ls\n   ```\n2. two\n   - > ~~~\n     > x\n     > ~~~",
+        "> quote\n\n<details><summary>More</summary>\n\n```sh\nls\n```\n\n</details>",
+        "| a |\n| - |\n| b |\n\n```sh\nls\n```\n\n- c",
+    ])
+    func `splitting a reply at an attachment keeps every block's number`(first: String) {
+        let second = "1. new\n\n   ```json\n   {}\n   ```\n\n```sh\nls\n```"
+        let whole = ChatMarkdownBlock.codeCount(in: first + "\n\nAnd:\n\n" + second)
+        let counts = AssistantTextSegment.codeCounts(in: first, includesThinking: true)
+        #expect(counts[.response, default: 0] + ChatMarkdownBlock.codeCount(in: second) == whole)
     }
 
     @Test func `earlier replies without a run never update each other's sheet`() {
@@ -209,12 +211,12 @@ struct ChatBlockReaderTests {
         let block = self.block("flowchart LR\n  A[", isComplete: true, language: "mermaid")
         reader.open(
             block,
-            from: .init(reply: first, path: [1]),
+            from: .init(reply: first, index: 1),
             failure: .init(text: "Check its syntax."),
             isShort: false)
         reader.follow(
             block,
-            from: .init(reply: .init(row: .row(UUID())), path: [1]),
+            from: .init(reply: .init(row: .row(UUID())), index: 1),
             drawing: .init(svg: "<svg/>", isDark: false))
         #expect(reader.item?.drawing?.svg == nil)
         #expect(reader.item?.failure?.text == "Check its syntax.")
@@ -225,13 +227,13 @@ struct ChatBlockReaderTests {
         let final = ChatBlockReader.Reply(row: .row(UUID()), isLatest: true)
         reader.open(
             self.block("{", isComplete: false),
-            from: .init(reply: .init(row: .live, isLatest: true), path: [1]),
+            from: .init(reply: .init(row: .live, isLatest: true), index: 1),
             isShort: false)
-        reader.follow(self.block("{\n  1", isComplete: false), from: .init(reply: final, path: [1]))
+        reader.follow(self.block("{\n  1", isComplete: false), from: .init(reply: final, index: 1))
         #expect(reader.item?.block.code == "{\n  1")
         reader.follow(
             self.block("{\n  1\n}", isComplete: true),
-            from: .init(reply: .init(row: .row(UUID()), isLatest: true), path: [1]))
+            from: .init(reply: .init(row: .row(UUID()), isLatest: true), index: 1))
         #expect(reader.item?.block.isComplete == false)
     }
 }

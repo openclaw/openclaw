@@ -15,8 +15,8 @@ struct ChatCodeBlockView: View {
     #if os(iOS)
     @Environment(\.openClawChatBlockReader) private var reader
     @Environment(\.openClawChatBlockReply) private var reply
-    @Environment(\.openClawChatBlockPath) private var path
-    @Environment(\.openClawChatBlockSection) private var section
+    @Environment(\.openClawChatCodeOffset) private var codeOffset
+    @Environment(\.openClawChatCodeIsReasoning) private var isReasoning
     @Environment(\.openClawChatWrapCodeLines) private var wrapsCodeLines
     @Environment(\.openClawChatColumn) private var column
     @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1
@@ -65,7 +65,7 @@ struct ChatCodeBlockView: View {
     }
 
     private var source: ChatBlockReader.Source {
-        ChatBlockReader.Source(reply: self.reply, path: self.path, section: self.section)
+        ChatBlockReader.Source(reply: self.reply, isReasoning: self.isReasoning, index: self.codeOffset)
     }
 
     private var preview: ChatCodeBlock.Preview? {
@@ -164,12 +164,13 @@ struct ChatClippedSourceTap: ViewModifier {
 #endif
 
 extension EnvironmentValues {
-    @Entry var openClawChatBlockPath: [Int] = []
+    @Entry var openClawChatCodeOffset = 0
+    @Entry var openClawChatCodeIsReasoning = false
 }
 
 extension View {
-    func chatBlockPosition(_ position: Int...) -> some View {
-        self.transformEnvironment(\.openClawChatBlockPath) { $0 += position }
+    func chatCodeOffset(_ offset: Int) -> some View {
+        self.transformEnvironment(\.openClawChatCodeOffset) { $0 += offset }
     }
 }
 
@@ -563,8 +564,20 @@ struct ChatMarkdownListView: View {
     var isStreaming = false
     var depth = 0
 
+    private var codeOffsets: [[Int]] {
+        guard self.list.codeCount > 0 else { return [] }
+        var count = 0
+        return self.list.items.map { item in
+            item.content.map { content in
+                defer { count += content.codeCount }
+                return count
+            }
+        }
+    }
+
     var body: some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 8, verticalSpacing: 7 * self.typography.bodyScale) {
+        let codeOffsets = self.codeOffsets
+        return Grid(alignment: .topLeading, horizontalSpacing: 8, verticalSpacing: 7 * self.typography.bodyScale) {
             ForEach(self.list.items.indices, id: \.self) { index in
                 GridRow(alignment: .top) {
                     self.marker(for: self.list.items[index], at: index)
@@ -579,7 +592,7 @@ struct ChatMarkdownListView: View {
                         } else {
                             ForEach(self.list.items[index].content.indices, id: \.self) { contentIndex in
                                 self.content(self.list.items[index].content[contentIndex])
-                                    .chatBlockPosition(index, contentIndex)
+                                    .chatCodeOffset(codeOffsets.isEmpty ? 0 : codeOffsets[index][contentIndex])
                             }
                         }
                     }

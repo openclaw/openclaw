@@ -8,15 +8,11 @@ import SwiftUI
 final class ChatBlockReader {
     struct Source {
         let reply: Reply
-        let path: [Int]
-
-        init(reply: Reply, path: [Int], section: Section = .init()) {
-            self.reply = reply
-            self.path = [section.isReasoning ? 0 : 1, section.offset + (path.first ?? 0)] + path.dropFirst()
-        }
+        var isReasoning = false
+        let index: Int
 
         func matches(_ other: Self) -> Bool {
-            self.path == other.path && self.reply.matches(other.reply)
+            self.index == other.index && self.isReasoning == other.isReasoning && self.reply.matches(other.reply)
         }
     }
 
@@ -30,19 +26,6 @@ final class ChatBlockReader {
             if let run = self.run, let otherRun = other.run { return run == otherRun }
             if self.row == other.row { return true }
             return other.row == .live && self.isLatest && self.row != other.previous
-        }
-    }
-
-    struct Section: Equatable {
-        var isReasoning = false
-        var offset = 0
-
-        static func counts(in text: String, includesThinking: Bool) -> [AssistantTextSegment.Kind: Int] {
-            guard text.contains("```") || text.contains("~~~") else { return [:] }
-            return AssistantTextParser.segments(from: text, includeThinking: includesThinking).reduce(into: [:]) {
-                $0[$1.kind, default: 0] += ChatMarkdownBlockSegmenter.segments(markdown: $1.text, isComplete: true)
-                    .count(where: \.holdsCode)
-            }
         }
     }
 
@@ -100,8 +83,7 @@ final class ChatBlockReader {
 extension EnvironmentValues {
     @Entry var openClawChatBlockReader: ChatBlockReader?
     @Entry var openClawChatBlockReply = ChatBlockReader.Reply()
-    @Entry var openClawChatBlockSection = ChatBlockReader.Section()
-    @Entry var openClawChatBlockOffsets: [AssistantTextSegment.Kind: Int] = [:]
+    @Entry var openClawChatFragmentCodeOffsets: [AssistantTextSegment.Kind: Int] = [:]
 }
 
 struct ChatBlockReaderPresenter: ViewModifier {

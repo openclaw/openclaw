@@ -16,10 +16,35 @@ enum ChatMarkdownBlock: Equatable {
 }
 
 extension ChatMarkdownBlock {
-    var holdsCode: Bool {
+    var codeCount: Int {
         switch self {
-        case .code, .list, .quote, .disclosure: true
-        default: false
+        case .code: 1
+        case let .list(list): list.codeCount
+        case let .quote(blocks): blocks.reduce(0) { $0 + $1.codeCount }
+        case let .disclosure(disclosure): disclosure.blocks.reduce(0) { $0 + $1.codeCount }
+        default: 0
+        }
+    }
+
+    static func codeCount(in markdown: String) -> Int {
+        guard markdown.contains("```") || markdown.contains("~~~") else { return 0 }
+        return ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: true)
+            .reduce(0) { $0 + $1.codeCount }
+    }
+}
+
+extension ChatMarkdownList {
+    var codeCount: Int {
+        self.items.reduce(0) { $0 + $1.content.reduce(0) { $0 + $1.codeCount } }
+    }
+}
+
+extension ChatMarkdownListItemContent {
+    var codeCount: Int {
+        switch self {
+        case let .markdown(markdown): ChatMarkdownBlock.codeCount(in: markdown)
+        case .code: 1
+        case let .list(list): list.codeCount
         }
     }
 }

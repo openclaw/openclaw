@@ -1187,7 +1187,7 @@ extension ChatMessageBubble {
             defer {
                 if index < parts.count - 1, case let .text(prose) = parts[index] {
                     counts.merge(
-                        ChatBlockReader.Section.counts(
+                        AssistantTextSegment.codeCounts(
                             in: prose, includesThinking: self.displayOptions.contains(.reasoning)),
                         uniquingKeysWith: +)
                 }
@@ -1198,7 +1198,7 @@ extension ChatMessageBubble {
             switch parts[index] {
             case let .text(prose):
                 self.assistantText(prose, color: color)
-                    .environment(\.openClawChatBlockOffsets, offsets[index])
+                    .environment(\.openClawChatFragmentCodeOffsets, offsets[index])
             case let .plugin(id, name):
                 self.pluginTile?(id, name)
             case let .attachments(range):
@@ -2091,6 +2091,15 @@ private struct ChatReasoningDisclosure<Content: View>: View {
 }
 #endif
 
+extension AssistantTextSegment {
+    static func codeCounts(in text: String, includesThinking: Bool) -> [Kind: Int] {
+        guard text.contains("```") || text.contains("~~~") else { return [:] }
+        return AssistantTextParser.segments(from: text, includeThinking: includesThinking).reduce(into: [:]) {
+            $0[$1.kind, default: 0] += ChatMarkdownBlock.codeCount(in: $1.text)
+        }
+    }
+}
+
 extension AssistantTextSegment.Kind {
     @MainActor @ViewBuilder
     fileprivate func render(
@@ -2116,7 +2125,7 @@ private struct ChatAssistantTextBody: View {
     let includesThinking: Bool
     let textColor: Color
     #if os(iOS)
-    @Environment(\.openClawChatBlockOffsets) private var offsets
+    @Environment(\.openClawChatFragmentCodeOffsets) private var offsets
     #endif
 
     var body: some View {
@@ -2135,14 +2144,12 @@ private struct ChatAssistantTextBody: View {
                         .chatMarkdownFileLinks()
                 }
                 #if os(iOS)
-                .environment(\.openClawChatBlockSection, .init(
-                        isReasoning: segment.kind == .thinking,
-                        offset: self.offsets[segment.kind, default: 0] + segments[..<entry.offset]
+                .environment(\.openClawChatCodeIsReasoning, segment.kind == .thinking)
+                    .environment(
+                        \.openClawChatCodeOffset,
+                        self.offsets[segment.kind, default: 0] + segments[..<entry.offset]
                             .filter { $0.kind == segment.kind }
-                            .reduce(0) {
-                                $0 + ChatBlockReader.Section.counts(in: $1.text, includesThinking: false)
-                                    .values.reduce(0, +)
-                            }))
+                            .reduce(0) { $0 + ChatMarkdownBlock.codeCount(in: $1.text) })
                 #endif
             }
         }
@@ -2233,13 +2240,12 @@ struct ChatStreamingAssistantTextBody: View {
                         .chatMarkdownFileLinks()
                 }
                 #if os(iOS)
-                .transformEnvironment(\.openClawChatBlockSection) { section in
-                        guard !self.isListItem else { return }
-                        section.isReasoning = segment.kind == .thinking
-                        section.offset = self.snapshot.segments[..<entry.offset]
-                            .filter { $0.kind == segment.kind }
-                            .reduce(0) { $0 + $1.markdown.blocks.count(where: \.holdsCode) }
+                .transformEnvironment(\.openClawChatCodeIsReasoning) {
+                        if !self.isListItem { $0 = segment.kind == .thinking }
                     }
+                    .chatCodeOffset(self.snapshot.segments[..<entry.offset]
+                        .filter { $0.kind == segment.kind }
+                        .reduce(0) { $0 + $1.markdown.blocks.reduce(0) { $0 + $1.codeCount } })
                 #endif
             }
         }

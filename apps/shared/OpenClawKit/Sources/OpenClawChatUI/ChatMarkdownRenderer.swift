@@ -225,8 +225,8 @@ struct ChatMarkdownRenderer: View {
                 self.blockView(
                     entry.element,
                     index: entry.offset,
-                    position: entry.element.holdsCode
-                        ? snapshot.blocks.prefix(entry.offset).count(where: \.holdsCode) : 0,
+                    codeOffset: entry.element.codeCount == 0
+                        ? 0 : snapshot.blocks.prefix(entry.offset).reduce(0) { $0 + $1.codeCount },
                     isLast: entry.offset == snapshot.blocks.count - 1,
                     fileLabels: fileLabels)
                     #if os(iOS)
@@ -314,7 +314,7 @@ struct ChatMarkdownRenderer: View {
     private func blockView(
         _ block: ChatMarkdownRenderedBlock,
         index: Int,
-        position: Int,
+        codeOffset: Int,
         isLast: Bool,
         fileLabels: [String: String]?) -> some View
     {
@@ -350,7 +350,7 @@ struct ChatMarkdownRenderer: View {
             #endif
         case let .code(code):
             ChatCodeBlockView(block: code, context: self.context, typography: self.typography)
-                .chatBlockPosition(position)
+                .chatCodeOffset(codeOffset)
         case let .math(math):
             ChatMathBlockView(block: math, textColor: self.textColor, bodyScale: self.typography.bodyScale)
         case let .table(table):
@@ -365,7 +365,7 @@ struct ChatMarkdownRenderer: View {
             #endif
         case let .list(list):
             self.listView(list)
-                .chatBlockPosition(position)
+                .chatCodeOffset(codeOffset)
         case let .disclosure(disclosure):
             ChatMarkdownDisclosureView(
                 disclosure: disclosure,
@@ -373,7 +373,7 @@ struct ChatMarkdownRenderer: View {
                 variant: self.variant,
                 typography: self.typography,
                 textColor: self.textColor)
-                .chatBlockPosition(position)
+                .chatCodeOffset(codeOffset)
         case let .quote(blocks):
             // A nested quote repeats the outer rule and ink instead of fading further.
             let ink = self.quoteInk ?? self.textColor.opacity(0.78)
@@ -384,7 +384,7 @@ struct ChatMarkdownRenderer: View {
                 typography: self.typography,
                 textColor: ink)
                 .environment(\.openClawChatMarkdownQuoteInk, ink)
-                .chatBlockPosition(position)
+                .chatCodeOffset(codeOffset)
                 .padding(EdgeInsets(top: 2, leading: self.quoteIndent, bottom: 2, trailing: 10))
                 .overlay(alignment: .leading) {
                     Capsule()
@@ -839,10 +839,13 @@ enum ChatMarkdownRenderedBlock {
     case quote([ChatMarkdownRenderedBlock])
     case thematicBreak
 
-    var holdsCode: Bool {
+    var codeCount: Int {
         switch self {
-        case .code, .list, .quote, .disclosure: true
-        default: false
+        case .code: 1
+        case let .list(list): list.codeCount
+        case let .quote(blocks): blocks.reduce(0) { $0 + $1.codeCount }
+        case let .disclosure(disclosure): disclosure.blocks.reduce(0) { $0 + $1.codeCount }
+        default: 0
         }
     }
 }
