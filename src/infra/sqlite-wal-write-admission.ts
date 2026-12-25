@@ -88,13 +88,6 @@ export function createSqliteWalMaintenanceScheduler(
   let pending: Promise<void> | undefined;
   let requestedPages = 0;
   const run = async () => {
-    if (runWorkerTick && requestedPages === 0 && !admissions.get(database)?.admit) {
-      const request = prepare(0);
-      if (request && !isSqliteWalWorkerMaintained(database)) {
-        await runWorkerTick(request);
-      }
-      return;
-    }
     // A deferred worker must queue before yielding. It checks synchronously
     // when the next write lease flushes the operation.
     const scan = admissions.get(database)?.admit ? undefined : inspect;
@@ -141,6 +134,9 @@ export function createSqliteWalMaintenanceScheduler(
         }
       } else if (admission?.admit) {
         await admission.admit(admitted);
+      } else if (runWorkerTick && remaining === 0 && request.checkpointMode === "PASSIVE") {
+        await runWorkerTick(request);
+        break;
       } else {
         admitted();
       }
