@@ -170,7 +170,7 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
             targetDisposition: "queued",
             runId: expect.any(String),
           });
-          incumbent = waitForProofRun(scenario.bootstrapAccepted?.runId);
+          incumbent = waitForProofRun(scenario.bootstrapAccepted?.runId, signal);
         } else {
           incumbent = runProofIngress({
             ...ingress,
@@ -261,7 +261,7 @@ async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
       await withinTest(scenario.targetStarted.promise, signal);
       scenario.releaseTarget.resolve();
       if (!spec.bootstrap) {
-        const terminal = await waitForProofRun(scenario.accepted?.runId);
+        const terminal = await waitForProofRun(scenario.accepted?.runId, signal);
         expect(terminal).toMatchObject({ status: "ok" });
       }
       await expectProofIdle();
@@ -347,7 +347,7 @@ async function verifyNativeSpawnRequester(signal: AbortSignal, collect: boolean)
     releaseChild.resolve();
     await source;
     expect(parent.result).toMatchObject(acceptedSteer);
-    expect(await waitForProofRun(spawnResult?.runId)).toMatchObject({ status: "ok" });
+    expect(await waitForProofRun(spawnResult?.runId, signal)).toMatchObject({ status: "ok" });
     await expectProofIdle();
     expect(steeringAfterSourceCompletion).toEqual([true]);
   } finally {
@@ -425,7 +425,7 @@ async function verifyQueuedCollectorAdmission(signal: AbortSignal) {
     expectToolAvailability(blocker.requests, "exec", true);
     expect(queuedRequests).toEqual([]);
     await updateSenderPolicies({ [`id:${marker}`]: { deny: ["exec"] } });
-    queuedCompletion = waitForProofRun(parent.result?.runId);
+    queuedCompletion = waitForProofRun(parent.result?.runId, signal);
     releaseBlocker.resolve();
     await waitForProofGate(
       queuedStarted.promise,
@@ -440,7 +440,7 @@ async function verifyQueuedCollectorAdmission(signal: AbortSignal) {
     await source;
     expect(steeringSource.result).toMatchObject(acceptedSteer);
     expect(await queuedCompletion).toMatchObject({ status: "ok" });
-    expect(await waitForProofRun(blockerResult?.runId)).toMatchObject({ status: "ok" });
+    expect(await waitForProofRun(blockerResult?.runId, signal)).toMatchObject({ status: "ok" });
     await expectProofIdle();
     expect(queuedRequests.some((request) => request.prompt.includes(steerInput))).toBe(true);
     expectToolAvailability(queuedRequests, "exec", false);
@@ -483,7 +483,7 @@ async function verifyCompletedChildFollowup(signal: AbortSignal) {
   try {
     await run(spawnPrompt);
     expect(spawn.result).toMatchObject(acceptedSpawn);
-    const initialCompletion = await waitForProofRun(spawn.result?.runId);
+    const initialCompletion = await waitForProofRun(spawn.result?.runId, signal);
     expect(initialCompletion).toMatchObject({ status: "ok" });
     await waitForGatewayActiveWork(30_000);
     expect(initial.requests.length).toBeGreaterThan(0);
@@ -495,7 +495,9 @@ async function verifyCompletedChildFollowup(signal: AbortSignal) {
       status: "accepted",
       targetDisposition: "queued",
     });
-    expect(await waitForProofRun(sourceFollowup.result?.runId)).toMatchObject({ status: "ok" });
+    expect(await waitForProofRun(sourceFollowup.result?.runId, signal)).toMatchObject({
+      status: "ok",
+    });
     await expectProofIdle();
     expect(followup.requests.length).toBeGreaterThan(0);
     expectToolAvailability(followup.requests, "exec", false);

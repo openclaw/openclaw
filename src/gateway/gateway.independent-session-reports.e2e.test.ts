@@ -11,7 +11,9 @@ import {
 } from "./gateway.sessions-send-provenance.test-support.js";
 
 // The HTTP provider scripts tool choices only; creation, sends, turns and history are real.
-it("shows independent session reports while keeping supervised coordination private", async () => {
+it("shows independent session reports while keeping supervised coordination private", async ({
+  signal,
+}) => {
   for (const independent of [false, true]) {
     const marker = `PROVENANCE_SOURCE_report_visibility_${independent}`;
     const parentKey = `agent:main:dashboard:report-visibility-${independent}`;
@@ -80,7 +82,7 @@ it("shows independent session reports while keeping supervised coordination priv
         message,
         idempotencyKey: randomUUID(),
       });
-      const outcome = await waitForProofRun(run.runId);
+      const outcome = await waitForProofRun(run.runId, signal);
       expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
       await expectProofIdle();
     };
