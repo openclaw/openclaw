@@ -33,7 +33,7 @@ import {
 } from "../service/jobs-tool-policy.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "../service/jobs.js";
 import {
-  matchesOpenClawIdJob,
+  selectOpenClawIdJobs,
   requiresCronRecreation,
   suspendedCronProfile,
 } from "../service/openclaw-id-impact.js";
@@ -123,17 +123,9 @@ export function planCronJobMutation(
     return plan;
   }
   if (mutation.kind === "suspend-openclaw-id") {
+    const affected = new Set(selectOpenClawIdJobs(previous.jobs, mutation.profileIds));
     next.jobs = previous.jobs.map((job) => {
-      if (job.openClawIdSuspension) {
-        return job;
-      }
-      const affected = matchesOpenClawIdJob(job, mutation.lineage);
-      if (affected === null) {
-        throw new Error(
-          "Cannot determine automation authority. Reauthorize the missing source before reset.",
-        );
-      }
-      if (!affected) {
+      if (job.openClawIdSuspension || !affected.has(job)) {
         return job;
       }
       const nextJob = cloneCronJobForMutation(job);
@@ -450,16 +442,7 @@ export function planCronJobMutation(
     resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
     const changedOwner =
       previousJob !== undefined && nextJob.ownerProfileId !== previousJob.ownerProfileId;
-    if (options.reauthorizeOpenClawId) {
-      delete nextJob.openClawIdLineage;
-    }
     applyCronSaver({ job: nextJob, previousJob, saver: options.saver });
-    if (
-      previousJob?.openClawIdSuspension &&
-      matchesOpenClawIdJob(nextJob, previousJob.openClawIdSuspension) !== false
-    ) {
-      throw new TypeError("Reauthorize this automation after the OpenClaw ID reset.");
-    }
     if (changedOwner) {
       const accepted = options.saver?.profileId === nextJob.ownerProfileId;
       if (accepted && previousJob?.runtimeAuthority) {

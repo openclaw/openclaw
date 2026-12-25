@@ -22,7 +22,6 @@ it("checks each reviewed definition again inside the recovery transaction", () =
     schedule: { kind: "every", everyMs: 60000 },
     state: {},
     ownerProfileId: "profile-ada",
-    openClawIdLineage: lineage,
     openClawIdSuspension: { ...lineage, wasEnabled: true },
   };
   const jobs: CronStoredJob[] = [

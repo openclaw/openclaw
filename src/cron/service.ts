@@ -8,7 +8,7 @@ import { acceptsCronScriptPayload } from "./service/jobs.js";
 import type { CronListPageOptions } from "./service/list-page-types.js";
 import {
   countOpenClawIdJobs,
-  matchesOpenClawIdJob,
+  selectOpenClawIdJobs,
   type OpenClawIdScheduleLineage,
 } from "./service/openclaw-id-impact.js";
 import * as eventOps from "./service/ops-event.js";
@@ -234,10 +234,14 @@ export class CronService implements CronServiceContract {
     return await mutationOps.suspendOpenClawIdJobs(this.state, lineage, assertCurrent);
   }
 
-  async stopOpenClawIdRuns(lineage: OpenClawIdScheduleLineage) {
+  async stopOpenClawIdRuns() {
     const { stopWorkStartedBy } = await import("../gateway/chat-abort-stop-work.js");
     const { store, stopped } = this.state;
     if (!store || stopped || !hasCurrentCronStore(this.state)) {
+      return undefined;
+    }
+    const scheduledJobs = selectOpenClawIdJobs(store.jobs);
+    if (!scheduledJobs) {
       return undefined;
     }
     const source = captureCronServiceMutationSource(this.state);
@@ -245,15 +249,15 @@ export class CronService implements CronServiceContract {
     return stopWorkStartedBy({
       stateIdentityKey: source.context.admission.identity.key,
       storeKey: source.storeKey,
-      scheduledJobs: store.jobs.filter((job) => matchesOpenClawIdJob(job, lineage) === true),
+      scheduledJobs,
       reason: "OpenClaw ID access removed.",
     });
   }
 
-  openClawIdResetImpact(lineage: OpenClawIdScheduleLineage) {
+  openClawIdResetImpact() {
     const { store, stopped } = this.state;
     return store && !stopped && hasCurrentCronStore(this.state)
-      ? countOpenClawIdJobs(store.jobs, lineage)
+      ? countOpenClawIdJobs(store.jobs)
       : null;
   }
 

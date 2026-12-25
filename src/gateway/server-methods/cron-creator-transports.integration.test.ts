@@ -770,12 +770,6 @@ it.each([
                 expect(converted.sourceConversation?.sessionKey).toBe(SESSION);
                 expect(converted.limitedRights).toBe(true);
               }
-              if (ocid) {
-                expect(jobs[0]?.openClawIdLineage).toEqual({
-                  clawId: "creator-claw",
-                  rootPub: "creator-root",
-                });
-              }
             }),
             original.authority,
           ),

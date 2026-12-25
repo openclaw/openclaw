@@ -1,6 +1,5 @@
 import type { SessionEntryCurrentCheck } from "../../config/sessions/session-entry-current.types.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
-import type { ScheduleLineage } from "../../gateway/openclaw-id/schedule-lineage.js";
 import type { CronRuntimeAuthority } from "../runtime-authority.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import type { CronStreamExecApproval, CronStreamExecPolicy } from "../stream-exec-authority.js";
@@ -14,7 +13,6 @@ import type {
 export type CronSaver = {
   profileId: string;
   limited: boolean;
-  openClawIdLineage?: ScheduleLineage;
 };
 
 export type CronAddOptions = {

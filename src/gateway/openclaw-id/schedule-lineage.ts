@@ -13,9 +13,3 @@ export function sameScheduleLineage(a: ScheduleLineage, b: ScheduleLineage) {
   }
   return a.rootPub === b.rootPub;
 }
-
-export function scheduleLineageOf(source: ScheduleLineage): ScheduleLineage {
-  return "v" in source
-    ? { v: 2, clawId: source.clawId, generation: source.generation }
-    : { clawId: source.clawId, rootPub: source.rootPub };
-}

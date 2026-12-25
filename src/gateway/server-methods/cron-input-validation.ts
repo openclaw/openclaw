@@ -50,7 +50,6 @@ import {
 } from "../../sessions/agent-harness-session-key.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
-import { scheduleLineageOf } from "../openclaw-id/schedule-lineage.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
@@ -311,12 +310,9 @@ function resolveCronSaver(
     return undefined;
   }
   const scopes = admitted?.scopes ?? (callerScope ? undefined : client?.connect?.scopes);
-  const lineage = (authority?.openclawIdPrincipal ?? client?.internal?.openclawIdPrincipal)
-    ?.authority;
   return {
     profileId,
     limited: scopes !== undefined && !operatorScopeSatisfied("operator.admin", scopes),
-    ...(lineage ? { openClawIdLineage: scheduleLineageOf(lineage) } : {}),
   };
 }
 

@@ -63,7 +63,6 @@ export function clientResetImpact(
   }
   const nowMs = Date.now();
   const inventory = source?.resetInventory?.(trust.binding, nowMs);
-  const lineage = scheduleLineageOfBinding(trust.binding);
   return {
     claw_id: trust.binding.clawId,
     hostname: inventory?.hostname ?? null,
@@ -74,7 +73,7 @@ export function clientResetImpact(
     openInvites: inventory?.openInvites ?? null,
     pendingApprovals: inventory?.pendingApprovals ?? null,
     recovery: source ? recoveryCounts(trust, source, nowMs) : null,
-    scheduledWork: scheduler?.openClawIdResetImpact?.(lineage) ?? null,
+    scheduledWork: scheduler?.openClawIdResetImpact?.() ?? null,
   };
 }
 
@@ -102,6 +101,6 @@ export function resetImpact(
       ({ kind }) => kind === "member-join" || kind === "node-join" || kind === "browser-request",
     ).length,
     scheduledWork:
-      scheduledWorkImpact?.({ clawId: state.claw_id, rootPub: state.anchor.root_pub }) ?? null,
+      scheduledWorkImpact?.() ?? null,
   };
 }

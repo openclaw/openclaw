@@ -98,7 +98,6 @@ function cronTaskRevision(job: CronStoredJob, previous: CronStoredJob): string {
     ...job,
     name: previous.payload.kind === "agentTurn" ? job.name : previous.name,
     limitedRights: undefined,
-    openClawIdLineage: undefined,
     ...(isTimeScheduledJob(previous) && isTimeScheduledJob(job)
       ? {
           schedule: previous.schedule,
@@ -123,7 +122,6 @@ export function applyCronSaver(params: {
   const { job, previousJob, saver } = params;
   const transferred = previousJob && previousJob.ownerProfileId !== job.ownerProfileId;
   if (transferred) {
-    delete job.openClawIdLineage;
     if (job.ownerProfileId && job.ownerProfileId !== saver?.profileId) {
       job.limitedRights = true;
       job.ownerTransferPending = true;
@@ -140,11 +138,6 @@ export function applyCronSaver(params: {
   }
   delete job.ownerTransferPending;
   const changed = !previousJob || transferred || cronTaskChanged(previousJob, job);
-  if (saver.openClawIdLineage) {
-    job.openClawIdLineage = saver.openClawIdLineage;
-  } else if (changed) {
-    delete job.openClawIdLineage;
-  }
   if (!saver.limited) {
     delete job.limitedRights;
   } else if (changed) {

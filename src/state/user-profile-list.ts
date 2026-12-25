@@ -158,6 +158,21 @@ export function captureResidentUserProfileAccess(
   };
 }
 
+export function listResidentOpenClawIdProfileIds(
+  options: OpenClawStateDatabaseOptions = {},
+): ReadonlySet<string> | undefined {
+  return readProfileCatalog(
+    options,
+    (rows) =>
+      new Set(
+        [...rows.keys()].filter((id) => {
+          const profile = resolveCatalogProfile(rows, id);
+          return profile?.id === GATEWAY_OWNER_PROFILE_ID || profile?.openclawIdAccountIds?.length;
+        }),
+      ).add(GATEWAY_OWNER_PROFILE_ID),
+  );
+}
+
 /** Reports whether every profile link is still as captured. Pending or uncertain writes count as changes. */
 export function captureResidentProfileLinks(options: OpenClawStateDatabaseOptions = {}) {
   const pathname = profileCatalogPath(options);

@@ -8,7 +8,7 @@ import { admitScheduledOccurrence } from "../../cron/execution-context-admission
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import { readCronRunHistoryPageForTests } from "../../cron/run-history.test-support.js";
 import { CronService } from "../../cron/service.js";
-import { loadCronStore, noteCronJobsStoreCommit, saveCronStore } from "../../cron/store.js";
+import { noteCronJobsStoreCommit } from "../../cron/store.js";
 import { makeCronStreamSandboxTarget } from "../../cron/stream-sandbox.test-support.js";
 import type { CronJobCreate } from "../../cron/types.js";
 import { ensureDeviceToken, revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
@@ -17,6 +17,7 @@ import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
+  ensureCanonicalUserProfileForEmail,
   ensureCanonicalUserProfileForOpenClawIdIdentity,
   setCanonicalUserProfileRole,
 } from "../../state/user-profile-writes.js";
@@ -234,7 +235,7 @@ it.each([
   },
 );
 
-it("previews only jobs bound to the linked claw and root without starting the scheduler", async () => {
+it("previews only jobs owned by OpenClaw ID people without starting the scheduler", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     const claw = await linkedClaw();
     const scheduler = createTestGatewayScheduler();
@@ -248,18 +249,14 @@ it("previews only jobs bound to the linked claw and root without starting the sc
       runIsolatedAgentJob: async () => ({ status: "ok" }),
     });
     const { service } = serviceFor(claw.authority, undefined, undefined, {
-      scheduledWorkImpact: (lineage) => cron.openClawIdResetImpact(lineage),
+      scheduledWorkImpact: () => cron.openClawIdResetImpact(),
     });
     const impact = () => service.resetImpact("local_operator");
-    const rootPub = claw.authority.current()!.authority!.anchor.root_pub;
-    const saver = (clawId: string, root: string) => ({
-      saver: {
-        profileId: "owner",
-        limited: false,
-        openClawIdLineage: { clawId, rootPub: root },
-      },
-    });
-    const current = saver(claw.clawId, rootPub);
+    const owner = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    const person = await ensureCanonicalUserProfileForEmail("local@example.test");
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    const saver = (profileId: string) => ({ saver: { profileId, limited: false } });
+    const current = saver(owner.id);
     const timer: CronJobCreate = {
       name: claw.clawId,
       agentId: "main",
@@ -275,8 +272,7 @@ it("previews only jobs bound to the linked claw and root without starting the sc
       expect(await impact()).toMatchObject({ scheduledWork: null });
       expect(cron.getLoadedJobs()).toBeUndefined();
       await cron.add(timer);
-      await cron.add(timer, saver("other", rootPub));
-      await cron.add(timer, saver(claw.clawId, "old-root"));
+      await cron.add(timer, saver(person.id));
       expect(await impact()).toMatchObject({ scheduledWork: { enabled: 0, disabled: 0 } });
       const affected = await cron.add({ ...timer, name: "unrelated" }, current);
       await cron.add({ ...stream, enabled: false }, current);
@@ -291,12 +287,6 @@ it("previews only jobs bound to the linked claw and root without starting the sc
       expect(await impact()).toMatchObject({ scheduledWork: null });
       await cron.readJob(affected.id);
       expect(await impact()).toMatchObject({ scheduledWork: { enabled: 2, disabled: 2 } });
-      const store = await loadCronStore(cron.getStoreKey());
-      expectDefined(store.jobs[0], "stored automation").openClawIdLineage = "unknown";
-      await saveCronStore(cron.getStoreKey(), store);
-      noteCronJobsStoreCommit(cron.getStoreKey());
-      await cron.readJob(affected.id);
-      expect(await impact()).toMatchObject({ scheduledWork: null });
     } finally {
       cron.stop();
       await scheduler.stop();
@@ -304,7 +294,7 @@ it("previews only jobs bound to the linked claw and root without starting the sc
   });
 });
 
-it("suspends only the reset lineage, revokes grants and requires fresh authority after restart", async () => {
+it("suspends only OpenClaw ID people's jobs, revokes grants and requires fresh authority after restart", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     const config = {
       gateway: { openclawId: { enabled: true }, roles: { definitions: MEMBER_ROLE_PRESETS } },
@@ -371,7 +361,8 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
       payload: { kind: "agentTurn", message: "keep", toolsAllow: [] },
       delivery: { mode: "none" },
     };
-    const saver = { profileId: profile.id, limited: false, openClawIdLineage: lineage };
+    const saver = { profileId: profile.id, limited: false };
+    const person = await ensureCanonicalUserProfileForEmail("local@example.test");
     const stream: CronJobCreate = { ...timer, schedule: { kind: "stream", command: ["echo"] } };
     const mint = async (id: string) => {
       const job = expectDefined(await cron.readJob(id), "stored job");
@@ -401,7 +392,7 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
     try {
       const local = await cron.add(timer);
       const other = await cron.add(timer, {
-        saver: { ...saver, openClawIdLineage: { ...lineage, clawId: "other" } },
+        saver: { ...saver, profileId: person.id },
       });
       const job = await cron.add({ ...timer, declarationKey: "reset-test" }, { saver });
       const disabled = await cron.add({ ...timer, enabled: false }, { saver });
@@ -462,7 +453,6 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
         enabled: false,
         schedule: job.schedule,
         payload: job.payload,
-        openClawIdLineage: lineage,
         openClawIdSuspension: { ...lineage, wasEnabled: true },
       });
       expect(cronJobReadView(suspended)).not.toHaveProperty("openClawIdSuspension");
@@ -598,13 +588,11 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
       });
       expect(await cron.readJob(disabled.id)).toMatchObject({ enabled: false });
       expect(await cron.readJob(disabled.id)).not.toHaveProperty("openClawIdSuspension");
-      expect(await cron.readJob(disabled.id)).not.toHaveProperty("openClawIdLineage");
       expect((await list()).jobs.map((item) => item.id)).toEqual([sandbox.id]);
       const resumed = await cron.readJob(job.id);
       expect(resumed).toMatchObject({
         enabled: true,
         ownerProfileId: profile.id,
-        openClawIdLineage: { ...lineage, generation: "replacement" },
       });
       expect(resumed).not.toHaveProperty("openClawIdSuspension");
       const suspendedStream = expectDefined(await cron.readJob(sandbox.id), "sandbox stream");
@@ -647,7 +635,6 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
         enabled: true,
         ownerProfileId: memberProfile.id,
         limitedRights: true,
-        openClawIdLineage: { ...lineage, generation: "replacement" },
       });
       expect(await cron.readJob(paused.id)).toMatchObject({ enabled: false });
       expect(await listCronStandingGrants()).toEqual(grants);
@@ -665,6 +652,7 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
     const finish = Promise.withResolvers<void>();
     const lineage = { clawId: "claw", rootPub: "retired" };
     const { id: profileId } = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     const cron = new CronService({
       scheduler,
       storePath: path.join(stateDir, "cron", "jobs.json"),
@@ -694,7 +682,7 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
           delivery: { mode: "none" },
         },
         {
-          saver: { profileId, limited: false, openClawIdLineage: lineage },
+          saver: { profileId, limited: false },
         },
       );
       const run = cron.run(job.id, "force");
@@ -705,10 +693,8 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
         }),
       ]);
       if (action === "unlink") {
-        await cron.stopOpenClawIdRuns({ ...lineage, clawId: "other" });
-        expect(signal.aborted).toBe(false);
-        expect(await cron.stopOpenClawIdRuns(lineage)).toEqual({ stopRequested: 1 });
-        expect(await cron.stopOpenClawIdRuns(lineage)).toEqual({ stopRequested: 1 });
+        expect(await cron.stopOpenClawIdRuns()).toEqual({ stopRequested: 1 });
+        expect(await cron.stopOpenClawIdRuns()).toEqual({ stopRequested: 1 });
       } else {
         expect(await cron.suspendOpenClawIdJobs(lineage, () => {})).toEqual({
           enabled: 0,

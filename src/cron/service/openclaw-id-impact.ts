@@ -1,14 +1,11 @@
-import {
-  sameScheduleLineage,
-  type ScheduleLineage,
-} from "../../gateway/openclaw-id/schedule-lineage.js";
+import type { ScheduleLineage } from "../../gateway/openclaw-id/schedule-lineage.js";
+import { listResidentOpenClawIdProfileIds } from "../../state/user-profile-list.js";
+import { resolveScheduledRequester } from "../execution-context.js";
 import type { CronStoredJob } from "../types.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 
 export type OpenClawIdScheduleLineage = ScheduleLineage;
-export type ScheduledWorkImpact = (
-  lineage: OpenClawIdScheduleLineage,
-) => { enabled: number; disabled: number } | null;
+export type ScheduledWorkImpact = () => { enabled: number; disabled: number } | null;
 
 export function requiresCronRecreation(job: CronStoredJob) {
   return Boolean(job.streamSandbox);
@@ -18,9 +15,17 @@ export function suspendedCronProfile(job: CronStoredJob) {
   return job.openClawIdSuspension ? job.ownerProfileId : undefined;
 }
 
-export function matchesOpenClawIdJob(job: CronStoredJob, lineage: OpenClawIdScheduleLineage) {
-  const own = job.openClawIdLineage;
-  return own === "unknown" ? null : own !== undefined && sameScheduleLineage(own, lineage);
+export function selectOpenClawIdJobs(
+  jobs: readonly CronStoredJob[],
+  profileIds = listResidentOpenClawIdProfileIds(),
+) {
+  return (
+    profileIds &&
+    jobs.filter((job) => {
+      const requester = resolveScheduledRequester(job);
+      return requester.kind === "profile" && profileIds.has(requester.profileId);
+    })
+  );
 }
 
 export function blockedByOpenClawIdReset(
@@ -31,27 +36,17 @@ export function blockedByOpenClawIdReset(
   if (current.openClawIdSuspension || queued?.openClawIdSuspension) {
     return true;
   }
-  const lineage = state.deps.retiringOpenClawIdLineage?.();
   return (
-    lineage !== undefined &&
-    (matchesOpenClawIdJob(current, lineage) !== false ||
-      (queued !== undefined && matchesOpenClawIdJob(queued, lineage) !== false))
+    state.deps.retiringOpenClawIdLineage?.() !== undefined &&
+    selectOpenClawIdJobs(queued ? [current, queued] : [current])?.length !== 0
   );
 }
 
-export function countOpenClawIdJobs(
-  jobs: readonly CronStoredJob[],
-  lineage: OpenClawIdScheduleLineage,
-) {
-  const counts = { enabled: 0, disabled: 0 };
-  for (const job of jobs) {
-    const affected = matchesOpenClawIdJob(job, lineage);
-    if (affected === null) {
-      return null;
-    }
-    if (affected) {
-      counts[isJobEnabled(job) ? "enabled" : "disabled"]++;
-    }
+export function countOpenClawIdJobs(jobs: readonly CronStoredJob[]) {
+  const affected = selectOpenClawIdJobs(jobs);
+  if (!affected) {
+    return null;
   }
-  return counts;
+  const enabled = affected.filter(isJobEnabled).length;
+  return { enabled, disabled: affected.length - enabled };
 }

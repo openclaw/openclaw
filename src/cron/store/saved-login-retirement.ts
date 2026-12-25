@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ScheduleLineage } from "../../gateway/openclaw-id/schedule-lineage.js";
 
 const GUEST_JOB_ERROR =
   "This automation was created by a guest. Guests can no longer run automations. An owner can review and enable it.";
@@ -24,24 +23,6 @@ function savedSnapshot(value: unknown): Record<string, unknown> | undefined {
     return savedSnapshot(value.source);
   }
   return isRecord(value.snapshot) ? value.snapshot : value;
-}
-
-function savedLineage(snapshot: Record<string, unknown>): ScheduleLineage | "unknown" | undefined {
-  const principal = snapshot.openclawIdPrincipal;
-  if (isRecord(principal)) {
-    const authority = isRecord(principal.authority) ? principal.authority : {};
-    const clawId = text(authority.clawId);
-    const generation = text(authority.generation);
-    const rootPub = text(authority.rootPub);
-    if (clawId && generation && authority.v === 2) {
-      return { v: 2, clawId, generation };
-    }
-    return clawId && rootPub ? { clawId, rootPub } : "unknown";
-  }
-  const policy = isRecord(snapshot.authPolicy) ? snapshot.authPolicy : undefined;
-  return isRecord(policy?.browserOrigin) && policy.browserOrigin.openclawIdTunnel
-    ? "unknown"
-    : undefined;
 }
 
 export function retireSavedCronLogin(config: Record<string, unknown>): {
@@ -83,7 +64,6 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
     provenance !== undefined &&
     snapshots.some((snapshot) => snapshot.sourceIngress === "control-ui") &&
     (!origin || origin.kind === "unknown" || origin.channel === "webchat");
-  const lineage = snapshots.map(savedLineage).find(Boolean);
   const limited = snapshots.some(
     ({ scopes }) => Array.isArray(scopes) && !scopes.includes("operator.admin"),
   );
@@ -105,7 +85,6 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
       ...(dashboardOrigin
         ? { toolsAllowProvenance: { ...provenance, callerOrigin: { kind: "control-ui" } } }
         : {}),
-      ...(lineage ? { openClawIdLineage: lineage } : {}),
       ...(disabledError ? { enabled: false } : {}),
     },
     ...(disabledError ? { disabledError } : {}),

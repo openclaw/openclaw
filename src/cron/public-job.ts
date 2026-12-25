@@ -4,7 +4,6 @@ import type { CronJob, CronStoredJob } from "./types.js";
 export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
     openClawIdSuspension: _openClawIdSuspension,
-    openClawIdLineage: _openClawIdLineage,
     pluginCommand: _pluginCommand,
     inferenceBinding: _inferenceBinding,
     systemEventAccount: _systemEventAccount,
