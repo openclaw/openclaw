@@ -19,6 +19,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { createSessionTranscriptHistoryPool } from "./session-transcript-read-pools.js";
 import {
+  deferSessionStoreIdleRetirementUntil,
   historyLane,
   sessionStoreLane,
   transcriptSearchLane,
@@ -823,4 +824,88 @@ it("releases pressure subscriptions after native settlement and rearms reopened 
     expect(pressure.hasSubscribers).toBe(true);
   });
   expect(pressure.hasSubscribers).toBe(false);
+});
+
+it("defers only store idle rotation until overlapping observer tails settle, including rejection", async () => {
+  const request = input();
+  observed.run.mockResolvedValue(absent);
+  const first = createDeferredCore();
+  const second = createDeferredCore();
+  markGatewayRestartDraining();
+  beginGatewayShutdownCleanup();
+  try {
+    deferSessionStoreIdleRetirementUntil(first.promise);
+    deferSessionStoreIdleRetirementUntil(second.promise);
+    await request.read(sessionStoreLane);
+    await request.read();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(historyLane.native).toBe(false);
+    expect(sessionStoreLane.native).toBe(true);
+    expect(observed.rotate).toHaveBeenCalledTimes(1);
+    first.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await request.read(sessionStoreLane);
+    expect(sessionStoreLane.native).toBe(true);
+    second.reject(new Error("tail failed"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sessionStoreLane.native).toBe(false);
+    expect(observed.rotate).toHaveBeenCalledTimes(2);
+  } finally {
+    first.resolve();
+    second.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    resetGatewayWorkAdmission();
+  }
+});
+
+it("still revokes a store reader and releases native resources during an observer drain", async () => {
+  const request = input();
+  observed.run.mockResolvedValue(absent);
+  const tail = createDeferredCore();
+  markGatewayRestartDraining();
+  beginGatewayShutdownCleanup();
+  try {
+    deferSessionStoreIdleRetirementUntil(tail.promise);
+    const owner = await withSessionHistoryWorkerDatabase(
+      request.database,
+      async (reader) => {
+        await reader.readEntryPresence(request.scope);
+        return reader;
+      },
+      sessionStoreLane,
+    );
+    const resource = observed.resources[0]!;
+    resource.revoke();
+    expect(owner.assertCurrent).toThrow("revoked");
+    await resource.close();
+    expect(observed.closeResources).toHaveBeenCalledOnce();
+    expect(observed.unregister).toHaveBeenCalledOnce();
+  } finally {
+    tail.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    resetGatewayWorkAdmission();
+  }
+});
+
+it("still honors pressure retirement for an idle store during observer drain", async () => {
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const request = input();
+  observed.run.mockResolvedValue(absent);
+  const tail = createDeferredCore();
+  markGatewayRestartDraining();
+  beginGatewayShutdownCleanup();
+  try {
+    deferSessionStoreIdleRetirementUntil(tail.promise);
+    await request.read(sessionStoreLane);
+    expect(sessionStoreLane.native).toBe(true);
+    clock.mockReturnValue(1000);
+    channel("openclaw.memory.critical").publish(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sessionStoreLane.native).toBe(false);
+    expect(observed.rotate).toHaveBeenCalledOnce();
+  } finally {
+    tail.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    resetGatewayWorkAdmission();
+  }
 });

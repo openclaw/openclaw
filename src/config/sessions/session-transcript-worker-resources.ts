@@ -156,10 +156,36 @@ registerOpenClawStateDatabaseAsyncResource({
   },
 });
 
+// An already accepted serial queue is not idle between its individual reads.
+// Only defer shutdown idle rotation, never revocation, explicit close or pressure.
+const storeDrains = new Map<AbortSignal, number>();
+export function deferSessionStoreIdleRetirementUntil(tail: Promise<void>): void {
+  const signal = getGatewayShutdownCleanupSignal();
+  if (!signal.aborted) {
+    return;
+  }
+  storeDrains.set(signal, (storeDrains.get(signal) ?? 0) + 1);
+  const release = () => {
+    const remaining = (storeDrains.get(signal) ?? 1) - 1;
+    if (remaining > 0) {
+      storeDrains.set(signal, remaining);
+      return;
+    }
+    storeDrains.delete(signal);
+    if (signal === getGatewayShutdownCleanupSignal()) {
+      armDatabaseWorkerIdleRetirement(sessionStoreLane);
+    }
+  };
+  void tail.then(release, release);
+}
+
 function retireIdleDatabaseWorkers(pressure = false, critical = false): void {
   for (const lane of databaseWorkerLanes) {
     if (
       lane.pending > 0 ||
+      (!pressure &&
+        lane === sessionStoreLane &&
+        storeDrains.has(getGatewayShutdownCleanupSignal())) ||
       lane.rotation ||
       !lane.native ||
       (pressure && !isWorkerIdleForPressure(lane.idleSince, critical))
