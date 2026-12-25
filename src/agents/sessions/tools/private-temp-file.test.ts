@@ -1,21 +1,9 @@
 import { randomUUID } from "node:crypto";
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  realpath,
-  rm,
-  stat,
-  symlink,
-  utimes,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
 import { createCoreCodingTools } from "../../core-coding-tools.js";
-import { createEmbeddedRunSessionPromptState } from "../../embedded-agent-runner/run/session-prompt-state.js";
 import {
   resolveOwnSpillFile,
   openPrivateTempFileStream,
@@ -130,42 +118,11 @@ describe("session-owned spill reads", () => {
     const file = await spill(owner);
     await rm(path.dirname(file), { recursive: true });
     await expect(read.execute("expired", { path: file })).rejects.toThrow(
-      `Saved output expired: ${file}.`,
+      `Saved output expired or missing: ${file}.`,
     );
     await expect(
       read.execute("missing", { path: path.join(path.dirname(file), "notes.log") }),
     ).rejects.not.toThrow(/expired/u);
-  });
-
-  it("marks a chat's folder active when a run starts", async () => {
-    const owner = freshOwner();
-    const sessionKey = `agent:${owner.agentId}:${owner.sessionId}`;
-    const folder = path.dirname(await spill(owner));
-    const workspaceDir = await mkdtemp(path.join(tmpdir(), "spill-workspace-"));
-    cleanupPaths.push(workspaceDir);
-    await utimes(folder, 1, 1);
-    await createEmbeddedRunSessionPromptState({
-      runParams: {
-        ...owner,
-        runId: randomUUID(),
-        sessionFile: sessionKey,
-        sessionPersistence: "detached",
-        sessionTarget: {
-          ...owner,
-          sessionKey,
-          storePath: path.join(workspaceDir, "unused.sqlite"),
-        },
-        workspaceDir,
-        config: {},
-        prompt: "continue",
-        timeoutMs: 1_000,
-      },
-      sessionAgentId: owner.agentId,
-      resolvedSessionKey: sessionKey,
-      lifecycleGeneration: getAgentRunLifecycleGeneration(),
-      onInterrupt: () => {},
-    });
-    expect((await stat(folder)).mtimeMs).toBeGreaterThan(1_000);
   });
 
   it("allows aliases of exactly the issued file, not its neighbour", async () => {

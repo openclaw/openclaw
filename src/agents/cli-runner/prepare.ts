@@ -108,7 +108,6 @@ import {
   resolveSessionPromptRoute,
 } from "../runtime-capabilities.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
-import { markSpillOwnerActive } from "../sessions/tools/private-temp-file.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
 import { withSubagentStandingInstructions } from "../subagents/spawn/subagent-session-instructions.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
@@ -322,7 +321,6 @@ async function prepareCliRunContextWithinReadFence(
     config: params.config,
     agentId: sessionOwner,
   });
-  await markSpillOwnerActive({ agentId: sessionAgentId, sessionId: params.sessionId });
   const agentDir = params.agentDir ?? resolveAgentDir(runConfig, sessionAgentId);
   using callerToolAuthorityResources = new DisposableStack();
   const callerToolAuthority = callerToolAuthorityResources.use(

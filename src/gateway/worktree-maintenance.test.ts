@@ -10,7 +10,11 @@ import { addSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
-import { openPrivateTempFileStream } from "../agents/sessions/tools/private-temp-file.js";
+import {
+  openPrivateTempFileStream,
+  spillFolderName,
+  spillRootName,
+} from "../agents/sessions/tools/private-temp-file.js";
 import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
 import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
@@ -21,6 +25,7 @@ import {
   resetConfigRuntimeState,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -33,6 +38,8 @@ import {
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { emitMaintenanceWorktreeArchive } from "../sessions/session-lifecycle-events.js";
+import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -145,19 +152,23 @@ it("reports scratch progress and deferrals before GC and preserves completed rem
 });
 
 it.runIf(process.platform !== "win32")(
-  "expires saved command output after 7 idle days, but never a running command's",
+  "expires saved command output after 7 idle days, but not an active chat's or a running command's",
   async () => {
     const dirs = createTrackedTempDirs();
     try {
       const root = await fs.realpath(await dirs.make("worktree-maintenance-output-"));
       vi.stubEnv("TMPDIR", root);
+      vi.stubEnv("OPENCLAW_STATE_DIR", await dirs.make("worktree-maintenance-state-"));
       const now = 1_800_000_000_000;
       const day = 24 * 60 * 60 * 1000;
       const age = (file: string, days: number) =>
         fs.utimes(file, (now - days * day) / 1000, (now - days * day) / 1000);
-      const output = path.join(root, `openclaw-tool-output-${process.getuid!()}`);
-      const chat = async (id: string, fileDays: number[], folderDays: number) => {
-        const folder = path.join(output, id.repeat(32));
+      const chat = async (sessionId: string, fileDays: number[], folderDays = 8) => {
+        const folder = path.join(
+          root,
+          spillRootName(),
+          spillFolderName({ agentId: "main", sessionId }),
+        );
         await fs.mkdir(folder, { recursive: true, mode: 0o700 });
         for (const [index, days] of fileDays.entries()) {
           const file = path.join(folder, `openclaw-exec-${String(index).padStart(16, "0")}.log`);
@@ -167,36 +178,47 @@ it.runIf(process.platform !== "win32")(
         await age(folder, folderDays);
         return folder;
       };
-      const continued = async (id: string, previous: string) => {
-        const folder = await chat(id, [], 8);
-        const link = path.join(folder, "previous-folder");
-        await fs.writeFile(link, previous.repeat(32));
-        await age(link, 8);
-        await age(folder, 8);
-        return folder;
-      };
       const loose = async (name: string, days: number) => {
         const file = path.join(root, name);
         await fs.writeFile(file, "proof");
         await age(file, days);
         return file;
       };
+      const record = (key: string, days: number, sessionId: string, earlier?: string[]) =>
+        replaceSessionEntry(
+          { agentId: "main", sessionKey: `agent:main:${key}` },
+          { sessionId, updatedAt: now - days * day, usageFamilySessionIds: earlier },
+        );
+      await record("idle", 8, "idle");
+      await record("active", 1, "active");
+      await record("compacted", 1, "compacted", ["before-compaction"]);
+      await record("cron:job", 1, "latest-run", ["earlier-run"]);
       const expired = [
         await chat(
-          "a",
+          "idle",
           Array.from({ length: 300 }, () => 8),
-          8,
         ),
-        await chat("b", [], 8),
-        await continued("e", "9"),
+        await chat("no-record", [8]),
+        await chat("earlier-run", [8]),
+        await chat("empty", []),
       ];
       for (let index = 0; index < 140; index++) {
         expired.push(await loose(`openclaw-exec-${index.toString(16).padStart(16, "a")}.log`, 8));
       }
+      const publicFolder = await chat("public", [8]);
+      await fs.chmod(publicFolder, 0o755);
+      const foreign = path.join(root, "openclaw-exec-0123456789abcdef.log");
+      await fs.mkdir(foreign);
+      await fs.writeFile(path.join(foreign, "notes.txt"), "proof");
+      await age(path.join(foreign, "notes.txt"), 30);
+      await age(foreign, 30);
       const kept = [
-        await chat("c", [8], 1),
-        await chat("d", [8, 6], 8),
-        await continued("f", "d"),
+        path.join(await chat("active", [8]), "openclaw-exec-0000000000000000.log"),
+        path.join(await chat("before-compaction", [8]), "openclaw-exec-0000000000000000.log"),
+        path.join(await chat("other-gateway", [8], 1), "openclaw-exec-0000000000000000.log"),
+        path.join(await chat("newer-file", [6]), "openclaw-exec-0000000000000000.log"),
+        path.join(publicFolder, "openclaw-exec-0000000000000000.log"),
+        path.join(foreign, "notes.txt"),
         await loose("openclaw-exec-fedcba9876543210.log", 6),
         await loose("openclaw-exec-notes.log", 30),
         await loose("another-program.log", 30),
@@ -205,7 +227,9 @@ it.runIf(process.platform !== "win32")(
         const stream = await openPrivateTempFileStream("openclaw-exec", 1024, { owner });
         await stream.close();
         await age(stream.path, 30);
-        await age(path.dirname(stream.path), 30);
+        if (owner) {
+          await age(path.dirname(stream.path), 30);
+        }
         addSession(
           Object.assign(createProcessSessionFixture({ id: stream.path }), { outputFile: stream }),
         );
@@ -223,6 +247,7 @@ it.runIf(process.platform !== "win32")(
         { timeout: 20_000 },
       );
       await running;
+      expect(fixture.onError).not.toHaveBeenCalled();
       for (const file of expired) {
         await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
       }
@@ -230,13 +255,14 @@ it.runIf(process.platform !== "win32")(
         await expect(fs.stat(file)).resolves.toBeDefined();
       }
       expect(fixture.onComplete.mock.calls[0]![0].scratch).toMatchObject({
-        entriesRemoved: 143,
-        filesRemoved: 441,
-        skippedLive: 2,
+        entriesRemoved: 144,
+        filesRemoved: 442,
         errors: [],
       });
     } finally {
       resetProcessRegistryForTests();
+      closeOpenClawAgentDatabasesForTest();
+      closeOpenClawStateDatabaseForTest();
       await dirs.cleanup();
     }
   },
@@ -586,7 +612,10 @@ function templateUse() {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 beforeEach(() => {
-  vi.stubEnv("TMPDIR", tempDirs.make("worktree-maintenance-tmp-"));
+  const root = tempDirs.make("worktree-maintenance-tmp-");
+  for (const name of ["TMPDIR", "TEMP", "TMP"]) {
+    vi.stubEnv(name, root);
+  }
   vi.mocked(prepareScratchMaintenanceTargets).mockReset();
   vi.spyOn(hostIoPressure, "createBtrfsReservationProbe").mockReturnValue(async () => false);
   vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(async () => false);

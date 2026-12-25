@@ -1,37 +1,28 @@
 import {
   existsSync,
   lstatSync,
-  readdirSync,
-  readFileSync,
+  opendirSync,
   rmdirSync,
+  type Stats,
   unlinkSync,
   utimesSync,
-  type Stats,
 } from "node:fs";
-import { opendir } from "node:fs/promises";
 import path from "node:path";
-import {
-  LOOSE_EXEC_OUTPUT,
-  OUTPUT_FOLDER,
-  PREVIOUS_FOLDER_FILE,
-} from "../shared/saved-output-expiry.js";
+import { LOOSE_EXEC_OUTPUT } from "../shared/saved-output-expiry.js";
 import { hasErrnoCode } from "./errno.js";
 import { SCRATCH_DELETE_BATCH_SIZE } from "./scratch-cleanup-tree.js";
 
-export type SavedOutputRequest = { type: "saved-output"; root: string } & (
-  | { operation: "list"; directory: string }
-  | {
-      operation: "expire";
-      names: readonly string[];
-      running: ReadonlySet<string>;
-      cutoff: number;
-    }
-);
+export type SavedOutputOperation =
+  | { operation: "refresh"; active: ReadonlyMap<string, number> }
+  | { operation: "expire"; names: readonly string[]; cutoff: number };
+export type SavedOutputRequest = SavedOutputOperation & {
+  type: "saved-output";
+  root: string;
+  directory: string;
+};
 export type SavedOutputResult = {
   type: "saved-output";
-  names: string[];
   processed: number;
-  skippedLive: number;
   entriesRemoved: number;
   filesRemoved: number;
   bytesRemoved: number;
@@ -41,116 +32,129 @@ export type SavedOutputResult = {
 const isOwn = (stat: Stats) =>
   typeof process.getuid !== "function" || stat.uid === process.getuid();
 
-async function listSavedOutput(root: string, directory: string): Promise<string[]> {
-  const names: string[] = [];
-  for await (const entry of await opendir(root)) {
-    if (LOOSE_EXEC_OUTPUT.test(entry.name)) {
-      names.push(entry.name);
-    }
+const isPrivateDir = (stat: Stats) =>
+  stat.isDirectory() && isOwn(stat) && (process.platform === "win32" || (stat.mode & 0o077) === 0);
+
+function refresh(entry: string, loose: boolean, activeAt: number) {
+  const stat = lstatSync(entry);
+  if ((loose ? stat.isFile() && isOwn(stat) : isPrivateDir(stat)) && stat.mtimeMs < activeAt) {
+    utimesSync(entry, activeAt / 1000, activeAt / 1000);
   }
-  const parent = lstatSync(path.join(root, directory), { throwIfNoEntry: false });
-  if (
-    parent?.isDirectory() &&
-    isOwn(parent) &&
-    (process.platform === "win32" || (parent.mode & 0o077) === 0)
-  ) {
-    for await (const entry of await opendir(path.join(root, directory))) {
-      if (OUTPUT_FOLDER.test(entry.name)) {
-        names.push(path.join(directory, entry.name));
+}
+
+function expireFolder(
+  entry: string,
+  cutoff: number,
+  limit: number,
+  remove: (file: string, size: number) => void,
+): "kept" | "partial" | "removed" {
+  const folder = lstatSync(entry);
+  if (!isPrivateDir(folder) || folder.mtimeMs >= cutoff) {
+    return "kept";
+  }
+  const expired: { file: string; size: number }[] = [];
+  let kept = false;
+  let complete = false;
+  const directory = opendirSync(entry);
+  try {
+    while (expired.length < limit) {
+      const child = directory.readSync();
+      if (!child) {
+        complete = true;
+        break;
+      }
+      const file = path.join(entry, child.name);
+      const stat = lstatSync(file);
+      if (stat.isFile() && stat.mtimeMs < cutoff) {
+        expired.push({ file, size: stat.size });
+      } else {
+        kept = true;
       }
     }
+  } finally {
+    directory.closeSync();
   }
-  return names;
-}
-
-function protectsPreviousFolder(entry: string, link: string): boolean {
-  const previous = readFileSync(link, "utf8");
-  return OUTPUT_FOLDER.test(previous) && existsSync(path.join(path.dirname(entry), previous));
-}
-
-function readExpired(entry: string, cutoff: number) {
-  const stat = lstatSync(entry);
-  if (!isOwn(stat) || stat.mtimeMs >= cutoff) {
-    return undefined;
-  }
-  if (stat.isFile()) {
-    return { files: [{ file: entry, size: stat.size }] };
-  }
-  if (!stat.isDirectory()) {
-    return undefined;
-  }
-  const files: { file: string; size: number }[] = [];
-  for (const name of readdirSync(entry)) {
-    const file = path.join(entry, name);
-    const child = lstatSync(file);
-    if (!child.isFile() || child.mtimeMs >= cutoff) {
-      return undefined;
+  try {
+    for (const { file, size } of expired) {
+      remove(file, size);
     }
-    if (name === PREVIOUS_FOLDER_FILE && protectsPreviousFolder(entry, file)) {
-      return undefined;
+    if (!complete || kept) {
+      return complete ? "kept" : "partial";
     }
-    files.push({ file, size: child.size });
+    rmdirSync(entry);
+    return "removed";
+  } finally {
+    if (existsSync(entry)) {
+      utimesSync(entry, folder.atime, folder.mtime);
+    }
   }
-  return { files, folder: stat };
 }
 
-export async function runSavedOutputRequest(
+export function runSavedOutputRequest(
   request: SavedOutputRequest,
   assertCurrent: () => void,
-): Promise<SavedOutputResult> {
+): SavedOutputResult {
   const result: SavedOutputResult = {
     type: "saved-output",
-    names: [],
     processed: 0,
-    skippedLive: 0,
     entriesRemoved: 0,
     filesRemoved: 0,
     bytesRemoved: 0,
     errors: [],
   };
-  if (request.operation === "list") {
-    result.names = await listSavedOutput(request.root, request.directory);
-    return result;
-  }
-  let removals = 0;
-  const isFull = () => removals >= SCRATCH_DELETE_BATCH_SIZE;
-  for (const name of request.names) {
-    if (isFull()) {
-      break;
-    }
+  const parent = lstatSync(path.join(request.root, request.directory), { throwIfNoEntry: false });
+  const usesFolders = parent !== undefined && isPrivateDir(parent);
+  const visit = (name: string, action: (entry: string, loose: boolean) => void) => {
     assertCurrent();
+    const loose = LOOSE_EXEC_OUTPUT.test(name);
     const entry = path.join(request.root, name);
     try {
-      const expired = readExpired(entry, request.cutoff);
-      if (expired && request.running.has(name)) {
-        result.skippedLive++;
-      } else if (expired) {
-        const { files, folder } = expired;
-        try {
-          for (const { file, size } of files) {
-            if (isFull()) {
-              return result;
-            }
-            unlinkSync(file);
-            removals++;
-            result.filesRemoved++;
-            result.bytesRemoved += size;
-          }
-          if (folder) {
-            rmdirSync(entry);
-            removals++;
-          }
-          result.entriesRemoved++;
-        } finally {
-          if (folder && existsSync(entry)) {
-            utimesSync(entry, folder.atime, folder.mtime);
-          }
-        }
+      if (loose || usesFolders) {
+        action(entry, loose);
       }
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTEMPTY")) {
         result.errors.push(`${entry}: ${String(error)}`);
       }
+    }
+  };
+  if (request.operation === "refresh") {
+    for (const [name, activeAt] of request.active) {
+      visit(name, (entry, loose) => refresh(entry, loose, activeAt));
+    }
+    return result;
+  }
+  const { cutoff } = request;
+  let removals = 0;
+  const remove = (file: string, size: number) => {
+    unlinkSync(file);
+    removals++;
+    result.filesRemoved++;
+    result.bytesRemoved += size;
+  };
+  for (const name of request.names) {
+    if (removals >= SCRATCH_DELETE_BATCH_SIZE) {
+      break;
+    }
+    let partial = false;
+    visit(name, (entry, loose) => {
+      if (loose) {
+        const stat = lstatSync(entry);
+        if (stat.isFile() && isOwn(stat) && stat.mtimeMs < cutoff) {
+          remove(entry, stat.size);
+          result.entriesRemoved++;
+        }
+        return;
+      }
+      const outcome = expireFolder(entry, cutoff, SCRATCH_DELETE_BATCH_SIZE - removals, remove);
+      partial = outcome === "partial";
+      if (outcome === "removed") {
+        removals++;
+        result.entriesRemoved++;
+      }
+    });
+    if (partial) {
+      break;
     }
     result.processed++;
   }

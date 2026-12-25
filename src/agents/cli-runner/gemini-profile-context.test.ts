@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
-import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { execa } from "execa";
-import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { buildContextReply } from "../../auto-reply/reply/commands-context-report.js";
 import { commandFixture } from "../../auto-reply/reply/commands-handler-fixture.test-support.js";
 import { prepareSessionUsageUpdate } from "../../auto-reply/reply/session-usage.js";
@@ -24,7 +22,6 @@ import { buildCommonCommandRunParams } from "../command/attempt-run-params.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
-import { removeSpillFiles, writePrivateTempFile } from "../sessions/tools/private-temp-file.js";
 import { buildCliRunResult, buildCliSessionBinding } from "./cli-run-settlement.js";
 import { executePreparedCliRun } from "./execute.js";
 import {
@@ -163,18 +160,6 @@ async function prepareTurn(
     ...runOverrides,
   });
 }
-
-it("marks the chat's saved output active when a Gemini CLI turn starts", async () => {
-  const { sessionId } = fixture.session.sessionTarget;
-  const owner = { agentId: "main", sessionId };
-  onTestFinished(() => removeSpillFiles(owner));
-  const file = await writePrivateTempFile("openclaw-tool-result", "saved", { owner });
-  const folder = path.dirname(file);
-  await fs.utimes(folder, 1, 1);
-  const context = await prepareTurn(false, caller, { sessionId });
-  await context.preparedBackend.cleanup?.();
-  expect((await fs.stat(folder)).mtimeMs).toBeGreaterThan(1_000);
-});
 
 it.for(["enabled", "never"])(
   "reports the settled CLI profile after reopening the session (%s)",

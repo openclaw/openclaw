@@ -12,7 +12,6 @@ import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { CustomMessage } from "../../sessions/messages.js";
 import { appendSessionTranscriptNote } from "../../sessions/session-manager-write-admission.js";
-import { markSpillOwnerActive } from "../../sessions/tools/private-temp-file.js";
 import {
   persistedUserTurnKey,
   TOOL_FAILURE_INSTRUCTION,
@@ -48,7 +47,6 @@ export async function createEmbeddedRunSessionPromptState(input: {
 }) {
   const { runParams: params, sessionAgentId, resolvedSessionKey, lifecycleGeneration } = input;
   let activeSessionId = params.sessionId;
-  await markSpillOwnerActive({ agentId: sessionAgentId, sessionId: activeSessionId });
   let activeSessionFile = params.sessionFile;
   let activeSessionTarget: ContextEngineSessionTarget | undefined =
     await buildContextEngineCompactionSessionTarget({

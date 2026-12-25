@@ -47,6 +47,7 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { onMaintenanceWorktreeArchive } from "../sessions/session-lifecycle-events.js";
+import { readSavedOutputActivity } from "./saved-output-activity.js";
 import { prepareScratchMaintenanceTargets } from "./scratch-maintenance-custody.js";
 import { sweepLocalWorkspaceManifests } from "./worker-environments/local-workspace-gc.js";
 
@@ -58,14 +59,17 @@ export class WorktreeCleanupRetryConflictError extends Error {
   }
 }
 
-function listRunningOutput(): ReadonlySet<string> {
+function listRunningOutput(): string[] {
   const root = tmpdir();
-  return new Set(
-    listActiveExecOutputPaths().map((file) => {
-      const name = path.relative(root, file);
-      return name.includes(path.sep) ? path.dirname(name) : name;
-    }),
-  );
+  return listActiveExecOutputPaths().flatMap((file) => {
+    const folder = path.dirname(file);
+    if (folder === root) {
+      return path.basename(file);
+    }
+    return path.dirname(folder) === path.join(root, spillRootName())
+      ? path.relative(root, folder)
+      : [];
+  });
 }
 
 type MaintenanceRequest = { jobId?: string; retryDeferred?: boolean };
@@ -423,6 +427,7 @@ export function startWorktreeMaintenance(params: {
                     root: tmpdir(),
                     directory: spillRootName(),
                     listRunning: listRunningOutput,
+                    readChatActivity: (since) => readSavedOutputActivity(config, since),
                     result: current.scratch,
                   });
                 } catch (error) {
