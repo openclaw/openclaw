@@ -774,11 +774,7 @@ export function createWebFetchTool(options?: {
                   const remedy = `Fetch provider ${explicitProvider} credential could not be resolved. ${action}`;
                   unavailableFallbackHint = ` ${remedy}`;
                   deferredCredentialError =
-                    options?.terminal &&
-                    (error instanceof GatewayAccessSecretResolutionError ||
-                      error instanceof UnsupportedGatewaySecretResolutionError)
-                      ? error
-                      : new Error(remedy);
+                    options?.terminal && error instanceof Error ? error : new Error(remedy);
                   throw deferredCredentialError;
                 },
               );

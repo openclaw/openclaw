@@ -424,13 +424,22 @@ it.for([
     "connection refused for the test Gateway",
     /active gateway snapshot.*connection refused for the test Gateway.*Local resolution also failed/is,
   ],
+  [
+    "terminal missing assignment",
+    null,
+    "plugins.entries.firecrawl.config.webFetch.apiKey is unresolved in the active runtime snapshot",
+  ],
 ] as const)(
   "preserves a redacted Gateway remedy for %s when flagless fetch needs its credential",
   async ([kind, detail, remedy], { onTestFinished }) => {
     const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
     setWebTargetDeps(firecrawlFetchPath, "firecrawl", "firecrawl");
     vi.stubEnv("FIRECRAWL_API_KEY", undefined);
-    callGateway.mockRejectedValueOnce(new Error(detail));
+    if (detail === null) {
+      callGateway.mockResolvedValueOnce({ assignments: [], diagnostics: [], inactiveRefPaths: [] });
+    } else {
+      callGateway.mockRejectedValueOnce(new Error(detail));
+    }
     const cfg = { tools: { web: { fetch: { provider: "firecrawl", cacheTtlMinutes: 0 } } } };
     const direct = vi.fn(async () =>
       kind === "terminal empty HTML"
@@ -445,7 +454,7 @@ it.for([
     });
     const tool = createWebFetchTool({
       config: cfg,
-      terminal: kind === "terminal empty HTML",
+      terminal: kind.startsWith("terminal "),
       resolveFallbackConfig: async () =>
         (
           await resolveWeb("firecrawl", "webFetch", "FIRECRAWL_API_KEY", cfg.tools.web, {
