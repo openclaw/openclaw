@@ -187,7 +187,16 @@ it("checks package status through the registry npm is configured to use", async 
   expect(registry?.error).toBeUndefined();
 });
 
-it("asks a failing registry only once for package status", async () => {
+it.each([
+  {
+    name: "package status",
+    lookup: async () => (await checkUpdateStatus({ root: null, includeRegistry: true })).registry,
+  },
+  {
+    name: "Gateway and scheduled checks",
+    lookup: async () => await resolveNpmChannelTag({ channel: "stable" }),
+  },
+])("asks a failing registry once and keeps its address out of $name", async ({ lookup }) => {
   let requests = 0;
   await using mirror = http.createServer((_req, res) => {
     requests += 1;
@@ -200,10 +209,10 @@ it("asks a failing registry only once for package status", async () => {
   const { port } = mirror.address() as AddressInfo;
   vi.stubEnv("npm_config_registry", `http://127.0.0.1:${port}/`);
 
-  const { registry } = await checkUpdateStatus({ root: null, includeRegistry: true });
+  const status = await lookup();
 
-  expect(registry?.latestVersion).toBeNull();
-  expect(registry?.error).toContain("npm view failed");
+  expect(status?.error).toBe("npm view failed: E503");
+  expect(JSON.stringify(status)).not.toContain(String(port));
   expect(requests).toBe(1);
 });
 

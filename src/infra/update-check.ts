@@ -561,6 +561,12 @@ async function checkDepsStatus(params: {
   };
 }
 
+function summarizeNpmViewError(error: string): string {
+  const failure = /npm view (?:failed|returned invalid JSON)/u.exec(error)?.[0];
+  const code = /(?:failed: |\bcode )(E[A-Z0-9]+)\b/u.exec(error)?.[1];
+  return failure ? [failure, code].filter(Boolean).join(": ") : error;
+}
+
 export async function fetchNpmTagVersion(
   params: Omit<Parameters<typeof fetchNpmPackageTargetStatus>[0], "target"> & { tag: string },
 ): Promise<NpmTagStatus> {
@@ -571,9 +577,16 @@ export async function fetchNpmTagVersion(
       : createNpmMetadataCommandRunner();
   const res = await fetchNpmPackageTargetStatus({
     ...options,
-    ...(runCommand && { runCommand, spec: undefined }),
+    ...(runCommand && {
+      runCommand,
+      spec: undefined,
+      env: { ...options.env, npm_config_fetch_retries: "0" },
+    }),
     target: tag,
   });
+  if (runCommand && res.error) {
+    res.error = summarizeNpmViewError(res.error);
+  }
   return {
     tag,
     version: res.version,
@@ -641,7 +654,6 @@ export async function checkUpdateStatus(params: {
       channel: channel ?? "stable",
       timeoutMs,
       signal: params.signal,
-      env: { npm_config_fetch_retries: "0" },
     });
     return {
       latestVersion: result.version,
