@@ -455,20 +455,20 @@ checkouts discovered from visible sessions and managed worktrees.
 
 | Setting                                  | Purpose                                                                                      |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `gateway.controlUi.github.token`         | Gateway clones/default search: SecretRef, else github.com env.                               |
-| `gateway.controlUi.github.host`          | Enterprise host for that credential. Default `github.com`.                                   |
-| `gateway.projects.nativeGitHubSearch`    | Host auth search; sessions: `tools.github` if no token.                                      |
+| `gateway.controlUi.github.token`         | Gateway clones/non-native search: configured token, else github.com env.                     |
+| `gateway.controlUi.github.host`          | Default `github.com`; host mismatch blocks Gateway clones.                                   |
+| `gateway.projects.nativeGitHubSearch`    | Enabled: picker uses cached native host token; session clone: `tools.github` if no token.    |
 | `gateway.github.host`                    | GitHub Enterprise host.                                                                      |
 | `gateway.github.apiBaseUrl`              | Enterprise API base, such as `https://HOSTNAME/api/v3`. GraphQL requests use `/api/graphql`. |
 | `gateway.projects.defaultRepository.url` | Repository preselected on New Session when the user has no saved choice.                     |
 | `gateway.projects.defaultRepository.ref` | Optional ref for that repository.                                                            |
 | `cloudWorkers.projectProfiles`           | Maps a repository to a worker profile.                                                       |
 
-Public search and cloning work anonymously. Private remote checkout uses the shared
-`tools.github` identity. Without a SecretRef, `GH_TOKEN` then `GITHUB_TOKEN` apply
-to `github.com` only. `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN` requires
-`GH_HOST` to match the Enterprise host. A SecretRef does not isolate the token from other
-processes that run as the same OS user.
+Public search and cloning need no token. Unavailable configured tokens block
+Gateway clones. If unset, `GH_TOKEN` then `GITHUB_TOKEN` apply to `github.com`
+only. Remote workers use `tools.github` separately. `GH_ENTERPRISE_TOKEN` or
+`GITHUB_ENTERPRISE_TOKEN` needs matching `GH_HOST`; the initial clone lookup
+ignores them. SecretRefs don't hide tokens from same-user processes.
 
 ```json5
 {
