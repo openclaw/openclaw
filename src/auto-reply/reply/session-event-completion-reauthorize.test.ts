@@ -105,7 +105,7 @@ const channelRevocations = {
     discord: { guilds: { [GUILD]: { channels: { [CHANNEL]: { tools: denyExec } } } } },
   },
 };
-type Revocation = "sender" | "Signal UUID" | keyof typeof channelRevocations;
+type Revocation = "sender" | "sender ID" | "Signal UUID" | keyof typeof channelRevocations;
 
 function policy(
   revoke?: Revocation,
@@ -115,14 +115,18 @@ function policy(
   return {
     ...(commandOwner ? { commands: { ownerAllowFrom: [OWNER] } } : {}),
     channels:
-      revoke && revoke !== "sender" && revoke !== "Signal UUID" ? channelRevocations[revoke] : {},
+      revoke && revoke !== "sender" && revoke !== "sender ID" && revoke !== "Signal UUID"
+        ? channelRevocations[revoke]
+        : {},
     tools: {
       profile: "coding",
       codeMode: false,
       toolSearch: false,
       exec: { host: "gateway", mode: "full" },
       toolsBySender: {
-        [`id:${OWNER}`]: revoke === "sender" ? { deny: ["exec"] } : {},
+        ...(revoke === "sender ID"
+          ? { "username:alice": {} }
+          : { [`id:${OWNER}`]: revoke === "sender" ? denyExec : {} }),
         [`id:${SIGNAL_SENDER}`]: {},
         [`id:${SLACK_USER}`]: {},
         // Matched before the phone-number entry, as on the sender's ordinary turn.
@@ -197,6 +201,33 @@ const rows: Array<{
     wildcard: "allow",
     stored: `telegram:${GUEST}`,
     to: `telegram:${OWNER}`,
+    outcome: "gated",
+  },
+  // A command owner's completion keeps owner authority wherever it goes, so it keeps the owner's
+  // own ID entry too: a deny outranks a permissive wildcard, and an allowance still applies.
+  {
+    label: "command owner, sender revoked, completion routed to another stored DM",
+    requester: OWNER,
+    revoke: "sender",
+    commandOwner: true,
+    wildcard: "allow",
+    stored: `telegram:${GUEST}`,
+    outcome: "gated",
+  },
+  {
+    label: "command owner, completion routed to another stored DM",
+    requester: OWNER,
+    commandOwner: true,
+    stored: `telegram:${GUEST}`,
+    outcome: "ran",
+  },
+  // A username is mutable, so there it grants nothing.
+  {
+    label: "command owner allowed only by username, completion routed to another stored DM",
+    requester: OWNER,
+    revoke: "sender ID",
+    commandOwner: true,
+    stored: `telegram:${GUEST}`,
     outcome: "gated",
   },
   // The stored route has no thread (a Slack DM with replyToMode "off", #212904); the completion

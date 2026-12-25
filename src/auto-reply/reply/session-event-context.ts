@@ -442,6 +442,15 @@ export function buildSessionEventContext(params: {
           },
         },
       });
+      // Owner authority goes wherever the turn goes, so the owner's own sender entry goes with it.
+      // Outside their conversation only the raw ID and number identify them, not a mutable name.
+      if (
+        deliveryContext?.channel === requester.channel &&
+        normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId)
+      ) {
+        ctx.SenderId = requester.senderId;
+        ctx.SenderE164 = requester.senderE164;
+      }
     }
     // A completion continues its requester's own work, owner or not. Restore the requester
     // and the conversation they spoke in so the turn resolves their current sender, DM and
@@ -450,7 +459,8 @@ export function buildSessionEventContext(params: {
     // requester's own channel account, where the raw ID names them, only on a route to the
     // conversation they spoke in (a shared session's stored route can name another chat), and
     // only on a turn of their conversation's type, since a DM restriction applies only to a
-    // direct turn. Otherwise the turn stays senderless and gets the unknown-sender policy.
+    // direct turn. Otherwise a requester who is not a command owner stays senderless and gets the
+    // unknown-sender policy.
     const requester = readSessionEventTargetRetainedRequester(target);
     if (
       requester &&
