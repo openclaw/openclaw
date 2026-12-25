@@ -347,7 +347,7 @@ describe("failover user copy", () => {
     expect(copy).not.toContain("in a moment");
   });
 
-  it("unwraps provider-prefixed allowance errors with Retry-After without admitting generic 429 JSON", () => {
+  it("unwraps provider-prefixed allowance errors and preserves bounded Retry-After waits without raw JSON", () => {
     const allowance =
       '429: Google Interactions API error HTTP 429: {"error":{"message":"You\'ve reached your monthly Google AI Ultra allowance in third-party apps."}}; Retry-After: 30 seconds';
     expect(rate(allowance)).toBe(
@@ -356,6 +356,25 @@ describe("failover user copy", () => {
 
     const generic =
       '429: Google Interactions API error HTTP 429: {"error":{"message":"Too many requests."}}; Retry-After: 30 seconds';
-    expect(rate(generic)).toBe(retryCopy);
+    expect(rate(generic)).toBe("⚠️ The AI service needs a short break. Please try again in ~30s.");
+
+    const typeOnly =
+      '429: Google Interactions API error HTTP 429: {"error":{"type":"rate_limit_error"}}; Retry-After: 30 seconds';
+    expect(rate(typeOnly)).toBe("⚠️ The AI service needs a short break. Please try again in ~30s.");
+
+    const infiniteWait =
+      '429: Google Interactions API error HTTP 429: {"error":{"type":"rate_limit_error"}}; Retry-After: Infinity seconds';
+    expect(rate(infiniteWait)).toBe(retryCopy);
+
+    expect(
+      reply({
+        message: "All models failed (2)",
+        reason: "rate_limit",
+        attempts: [
+          { provider: "stub1", model: "m1", reason: "rate_limit", error: generic },
+          { provider: "stub2", model: "m1", reason: "rate_limit", error: typeOnly },
+        ],
+      }),
+    ).toBe("⚠️ The AI service needs a short break. Please try again in ~30s.");
   });
 });

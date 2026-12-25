@@ -18,6 +18,7 @@ import {
   parseApiErrorPayload,
   parseDisplayApiErrorInfo,
   readGatewayCredentialFailure,
+  stripRetryTiming,
 } from "../../shared/assistant-error-format.js";
 import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
 import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "../../shared/provider-run-failure-shape.js";
@@ -99,11 +100,39 @@ const PROVIDER_PROMPT_SIZE_ERROR_PARSE_MAX_LENGTH = 16_384;
 const NON_ERROR_PROVIDER_PAYLOAD_MAX_LENGTH = 16_384;
 const NON_ERROR_PROVIDER_PAYLOAD_PREFIX_RE = /^codex\s*error(?:\s+\d{3})?[:\s-]+/i;
 
+function parseRetryAfterSuffixSeconds(suffix: string): number | undefined {
+  const match = /^; Retry-After: (\S+) seconds$/i.exec(suffix);
+  if (!match) {
+    return undefined;
+  }
+  const seconds = Number(match[1]);
+  return Number.isFinite(seconds) && seconds > 0 && Number.isSafeInteger(Math.ceil(seconds))
+    ? seconds
+    : undefined;
+}
+
+function readTrailingRetryAfterSeconds(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  const stripped = stripRetryTiming(trimmed);
+  return stripped.length < trimmed.length
+    ? parseRetryAfterSuffixSeconds(trimmed.slice(stripped.length))
+    : undefined;
+}
+
+function renderShortBreakWaitCopy(seconds: number): string {
+  const secsLeft = Math.max(1, Math.ceil(seconds));
+  return secsLeft <= 60
+    ? `⚠️ The AI service needs a short break. Please try again in ~${secsLeft}s.`
+    : `⚠️ The AI service needs a short break. Please try again in ~${Math.ceil(secsLeft / 60)} min.`;
+}
+
 function extractProviderRateLimitMessage(raw: string): string | undefined {
   const withoutPrefix = raw.replace(ERROR_PREFIX_RE, "").trim();
   const info = parseDisplayApiErrorInfo(raw) ?? parseDisplayApiErrorInfo(withoutPrefix);
-  const candidate =
-    info?.message ?? (extractLeadingHttpStatus(withoutPrefix)?.rest || withoutPrefix);
+  const withoutRetryAfter = stripRetryTiming(withoutPrefix);
+  const candidate = info
+    ? info.message
+    : extractLeadingHttpStatus(withoutRetryAfter)?.rest || withoutRetryAfter;
   if (!candidate || !RATE_LIMIT_SPECIFIC_HINT_RE.test(candidate)) {
     return undefined;
   }
@@ -118,7 +147,8 @@ function extractProviderRateLimitMessage(raw: string): string | undefined {
   ) {
     return undefined;
   }
-  return `⚠️ ${trimmed}${info?.retryAfterSuffix ?? ""}`;
+  const retryAfterSuffix = info?.retryAfterSuffix || withoutPrefix.slice(withoutRetryAfter.length);
+  return `⚠️ ${trimmed}${retryAfterSuffix}`;
 }
 
 function renderProviderPromptSizeLimitCopy(raw: string): string | undefined {
@@ -227,13 +257,23 @@ export function renderRateLimitOrOverloadedCopy(
   if (promptSizeCopy) {
     return promptSizeCopy;
   }
-  for (const leg of splitFailoverAggregateLegs(raw)) {
+  const legs = splitFailoverAggregateLegs(raw);
+  for (const leg of legs) {
     const fromLeg = extractProviderRateLimitMessage(leg);
     if (fromLeg) {
       return fromLeg;
     }
   }
-  return extractProviderRateLimitMessage(raw) ?? RATE_LIMIT_ERROR_USER_MESSAGE;
+  const extracted = extractProviderRateLimitMessage(raw);
+  if (extracted) {
+    return extracted;
+  }
+  const retryAfterSeconds =
+    legs.map(readTrailingRetryAfterSeconds).find((value): value is number => value !== undefined) ??
+    readTrailingRetryAfterSeconds(raw);
+  return retryAfterSeconds !== undefined
+    ? renderShortBreakWaitCopy(retryAfterSeconds)
+    : RATE_LIMIT_ERROR_USER_MESSAGE;
 }
 
 export function formatDiskSpaceErrorCopy(raw: string): string | undefined {
@@ -633,10 +673,20 @@ export function renderRateLimitReplyCopy(
   const expiry = params.cooldownExpiry;
   const nowMs = params.nowMs ?? Date.now();
   if (typeof expiry === "number" && expiry > nowMs) {
-    const secsLeft = Math.max(1, Math.ceil((expiry - nowMs) / 1000));
-    return secsLeft <= 60
-      ? `⚠️ The AI service needs a short break. Please try again in ~${secsLeft}s.`
-      : `⚠️ The AI service needs a short break. Please try again in ~${Math.ceil(secsLeft / 60)} min.`;
+    return renderShortBreakWaitCopy((expiry - nowMs) / 1000);
+  }
+  const retryAfterSeconds = hints
+    .filter(
+      (attempt) =>
+        attempt.reason === "rate_limit" &&
+        attempt.code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
+        Boolean(attempt.error) &&
+        !readStandaloneClaudeLimitReset(attempt.error ?? ""),
+    )
+    .map((attempt) => readTrailingRetryAfterSeconds(attempt.error ?? ""))
+    .find((value): value is number => value !== undefined);
+  if (retryAfterSeconds !== undefined) {
+    return renderShortBreakWaitCopy(retryAfterSeconds);
   }
   const attemptedModels = new Set(
     attempts.map((attempt) => `${attempt.provider}/${attempt.model}`),
