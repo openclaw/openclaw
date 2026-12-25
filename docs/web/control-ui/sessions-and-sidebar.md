@@ -463,8 +463,8 @@ checkouts discovered from visible sessions and managed worktrees.
 | `gateway.projects.defaultRepository.ref` | Optional ref for that repository.                                                            |
 | `cloudWorkers.projectProfiles`           | Maps a repository to a worker profile.                                                       |
 
-No Gateway token, native search off: anonymous public first-message clones (text/attachments).
-Private registration/local Talk clones need Gateway tokens.
+No Gateway token, native search off: anonymous public URL clones (text/attachments).
+Private `projects.add` clones (Talk for new repos) need Gateway tokens.
 URL fallback/worker sync: agent/system `tools.github` (PAT/OAuth: github.com),
 else Gateway-native. Invalid credentials fail; absence permits anonymous public
 sync. Prepared repos skip lookup.
