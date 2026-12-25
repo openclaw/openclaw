@@ -158,8 +158,6 @@ export function projectChatTerminalMessage(params: {
   };
 }
 
-export type LiveChatTerminalMessage = ReturnType<typeof projectChatTerminalMessage>;
-
 export function assistantWireProjection(
   payload: AgentEventPayload,
   sessionKey: string | undefined,

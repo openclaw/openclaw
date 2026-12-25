@@ -1,7 +1,6 @@
 import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
-import type { LiveChatTerminalMessage } from "../gateway/server-chat-live-text.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
 import type { Deferred } from "../shared/deferred.js";
@@ -20,12 +19,6 @@ export type RpcSourceTiming = {
   expireQueue: () => void;
 };
 
-export type QueuedChatStopPresentation = {
-  displayMessage?: LiveChatTerminalMessage;
-  errorMessage?: string;
-  localModelMayStillBeFinishing?: true;
-};
-
 export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   timing?: RpcSourceTiming;
   abortedPartialSave?: Promise<string | undefined>;
@@ -37,10 +30,7 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   authProviderId?: string;
   abortStopReason?: string;
   abortDiagnosticReason?: ChatAbortDiagnosticReason;
-  queuedChatAbort?: {
-    ownsTerminal: () => boolean;
-    commitStop: (presentation: QueuedChatStopPresentation) => void;
-  };
+  captureQueuedChatStop?: () => (() => boolean) | undefined;
   sessionLifecycleState?: "queued-behind-writer" | "started" | "cancelled-while-queued";
   toolErrorSummary?: string;
   projectSessionTerminalPersisted?: boolean;

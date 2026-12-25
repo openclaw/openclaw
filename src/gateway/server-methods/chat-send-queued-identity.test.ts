@@ -36,19 +36,19 @@ import {
 import { prepareAgentWaitForTurn } from "../agent-turn/agent-wait.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
-import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { broadcastFor, createBroadcastPeer } from "../server-broadcast.test-support.js";
+import {
+  createDirectChatContext,
+  createHistoryEventHandler,
+  emitAgentEvent,
+} from "../server-chat.agent-events.test-helpers.js";
+import { broadcastChatDelta } from "./chat-broadcast.js";
+import { projectChatCommandDisplay } from "./chat-command-display.js";
 import { TINY_PNG_BASE64 } from "./chat-message.test-fixtures.js";
 import { readChatSendDedupeResponse } from "./chat-send-reservation.js";
 import { createChatSendTurnAdoptionLifecycle } from "./chat-send-turn-adoption.js";
 
-const sessionKey = "agent:main:queued-identity";
-const identity = { sessionKey, sessionId: "session", agentId: "main" };
-const target = captureSessionTarget({
-  storeScope: "/synthetic/queued-identity/sessions",
-  sessionKey,
-  incarnation: "session",
-  agentId: "main",
-});
+const defaultSessionKey = "agent:main:queued-identity";
 const ownedSources: RpcSourceRef[] = [];
 const ownedOperations: ReplyOperation[] = [];
 
@@ -62,7 +62,11 @@ function replyBatch(
 }
 
 afterEach(async () => {
-  clearFollowupQueue(sessionKey, "reset");
+  for (const key of new Set(ownedSources.map(({ input }) => input.target?.sessionKey))) {
+    if (key) {
+      clearFollowupQueue(key, "reset");
+    }
+  }
   ownedOperations.splice(0).forEach((operation) => operation.complete());
   const sources = ownedSources.splice(0);
   for (const source of sources) {
@@ -75,14 +79,22 @@ afterEach(async () => {
   clearRuntimeConfigSnapshot();
 });
 
-function fixture(originatingChannel = "webchat") {
+function fixture(originatingChannel = "webchat", sessionKey = defaultSessionKey) {
+  const identity = { sessionKey, sessionId: "session", agentId: "main" };
+  const target = captureSessionTarget({
+    storeScope: "/synthetic/queued-identity/sessions",
+    sessionKey,
+    incarnation: "session",
+    agentId: "main",
+  });
+
   const cfg = {};
   setRuntimeConfigSnapshot(cfg);
   const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
   async function waitResult(runId: string) {
     return (await prepareAgentWaitForTurn(context, { runId, timeoutMs: 0 }).wait()).result;
   }
-  function enqueue(runId: string, dropPolicy: "old" | "new" = "old", cap = 10) {
+  function register(runId: string) {
     const registration = registerChatAbortController({
       target,
       runId,
@@ -92,8 +104,11 @@ function fixture(originatingChannel = "webchat") {
     if (!registration.registered) {
       throw new Error("Expected a new queued source");
     }
-    const { controller, entry: sourceRef } = registration;
-    ownedSources.push(sourceRef);
+    ownedSources.push(registration.entry);
+    return registration;
+  }
+  function enqueue(runId: string, dropPolicy: "old" | "new" = "old", cap = 10) {
+    const { controller, entry: sourceRef } = register(runId);
     const adoption = createChatSendTurnAdoptionLifecycle({
       accountId: undefined,
       context,
@@ -154,7 +169,7 @@ function fixture(originatingChannel = "webchat") {
     }
     return operation;
   };
-  return { context, enqueue, terminals, execution, waitResult };
+  return { context, register, enqueue, terminals, execution, waitResult };
 }
 
 it("settles failed progress without retiring its transferred recovery delivery", async () => {
@@ -298,6 +313,7 @@ it.each(["text", "tool media", "late provider completion"])(
       const receipt = {
         runId,
         state: "aborted",
+        stopReason: "rpc",
         message: { content: [{ type: "text", text: partial }] },
         ...(progress === "late provider completion" ? { localModelMayStillBeFinishing: true } : {}),
       };
@@ -350,6 +366,231 @@ it.each(["text", "tool media", "late provider completion"])(
         clearAgentRunContext("followup");
       }
       releaseProvider();
+    }
+  },
+);
+
+it.each(["pacer", "transport"] as const)(
+  "discards a native assistant delta pending in the %s on explicit queued Stop",
+  async (pendingAt) => {
+    const { context, enqueue, execution } = fixture();
+    const runId = "queued-native-stop";
+    const source = enqueue(runId);
+    await execution([source]);
+    await admitFollowupRunLifecycle(source.run);
+    const fast = createBroadcastPeer<{
+      runId: string;
+      seq: number;
+      state: string;
+      deltaText?: string;
+    }>("ready", true);
+    const slow = createBroadcastPeer<(typeof fast.frames)[number]["payload"]>("held-write");
+    const transport = broadcastFor([slow, fast]);
+    const retiredAtTerminal: boolean[] = [];
+    context.broadcast = (event, payload, opts) => {
+      if (event === "chat" && (payload as { state?: string }).state === "aborted") {
+        retiredAtTerminal.push(opts?.liveText?.group.aborted === true);
+      }
+      transport.broadcast(event, payload, opts);
+    };
+    const handler = await createHistoryEventHandler(context);
+    const chat = (peer: typeof slow) =>
+      peer.frames
+        .filter((f) => f.event === "chat" && f.payload.runId === runId)
+        .map((f) => f.payload);
+    vi.useFakeTimers();
+    try {
+      const lead = "Previously visible.";
+      const suffix = " Pending native suffix.";
+      const emit = (seq: number, text: string, delta: string) =>
+        emitAgentEvent(
+          handler,
+          runId,
+          "assistant",
+          { text, delta },
+          { sessionKey: defaultSessionKey, agentId: "main", seq },
+        );
+      await emit(1, lead, lead);
+      await emit(2, lead + suffix, suffix);
+      expect(chat(fast)).toMatchObject([{ runId, seq: 1, state: "delta", deltaText: lead }]);
+      expect(context.chatRunState.runs.get(runId)?.pendingTextFlushes).toMatchObject({
+        chat: expect.anything(),
+        agent: expect.anything(),
+      });
+      if (pendingAt === "transport") {
+        vi.advanceTimersByTime(1000);
+        expect(chat(fast).at(-1)).toMatchObject({
+          runId,
+          seq: 2,
+          state: "delta",
+          deltaText: suffix,
+        });
+        expect(transport.getBufferedAmount(slow.client.connId)).toBeGreaterThan(0);
+      }
+      expect(chat(slow)).toMatchObject([{ runId, seq: 1, state: "delta", deltaText: lead }]);
+      const recipient = pendingAt === "pacer" ? fast : slow;
+      const before = chat(recipient).length;
+      const beforeNode = vi.mocked(context.nodeSendToSession).mock.calls.length;
+      const group = expectDefined(
+        context.chatRunState.runs.get(runId)?.liveTextGroup,
+        "native group",
+      );
+      expect(group.signal.aborted).toBe(false);
+      expect(
+        abortChatRunById(createChatAbortOps(context), {
+          runId,
+          diagnosticReason: "user-stop",
+          stopReason: "rpc",
+        }),
+      ).toEqual({ aborted: true });
+      vi.advanceTimersByTime(1000);
+      while (slow.callbacks.length) {
+        slow.complete();
+      }
+      expect(retiredAtTerminal).toEqual([true]);
+      expect(vi.mocked(context.nodeSendToSession).mock.calls.slice(beforeNode)).not.toContainEqual(
+        expect.arrayContaining([
+          "agent",
+          expect.objectContaining({
+            runId,
+            seq: 2,
+            stream: "assistant",
+            data: expect.objectContaining({ delta: suffix }),
+          }),
+        ]),
+      );
+      expect(group.signal.aborted).toBe(true);
+      expect(context.chatRunState.runs.get(runId)?.pendingTextFlushes).toBeUndefined();
+      const after = chat(recipient).slice(before);
+      expect(after).not.toContainEqual(
+        expect.objectContaining({ runId, seq: 2, state: "delta", deltaText: suffix }),
+      );
+      expect(after).toMatchObject([
+        {
+          runId,
+          seq: 3,
+          state: "aborted",
+          stopReason: "rpc",
+          message: { content: [{ type: "text", text: lead + suffix }] },
+        },
+      ]);
+    } finally {
+      await handler.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(["direct", "adopted"] as const)(
+  "uses the same public Stop routing and metadata for %s inputs",
+  async (kind) => {
+    const sessionKey = "global";
+    const runId = "global-stop-" + kind;
+    const { context, register, enqueue, execution } = fixture("webchat", sessionKey);
+    context.getRuntimeConfig = () => ({ agents: { entries: { main: {} } } });
+    const requester = createBroadcastPeer("requester", true, { scopes: ["operator.admin"] });
+    const reader = createBroadcastPeer("reader", true);
+    const denied = createBroadcastPeer("no-read", true, { scopes: [] });
+    const transport = broadcastFor([requester, reader, denied]);
+    context.broadcast = vi.fn(transport.broadcast);
+    context.broadcastToConnIds = transport.broadcastToConnIds;
+    const queued = kind === "adopted" ? enqueue(runId) : undefined;
+    const entry = queued?.sourceRef ?? register(runId).entry;
+    if (queued) {
+      await execution([queued]);
+      await admitFollowupRunLifecycle(queued.run);
+    }
+    const privateText = "Setup code: synthetic-private-stop-code";
+    const projection = projectChatCommandDisplay(
+      { role: "assistant", content: [{ type: "text", text: privateText }] },
+      "/pair",
+      "requester",
+    );
+    const publicText = projection.message?.text;
+    if (typeof publicText !== "string" || !projection.privateDisplay) {
+      throw new Error("missing projected reply");
+    }
+    expect(publicText).not.toContain("synthetic-private-stop-code");
+    broadcastChatDelta({
+      context,
+      runId,
+      sessionKey,
+      agentId: "main",
+      text: publicText,
+      isCurrent: () => true,
+      privateDisplay: { ...projection.privateDisplay, deltaText: privateText },
+    });
+    expect(JSON.stringify(requester.frames)).toContain("synthetic-private-stop-code");
+    expect(JSON.stringify(reader.frames)).not.toContain("synthetic-private-stop-code");
+    const errorMessage = "exec tool validation failed: invalid arguments";
+    entry.adapter.toolErrorSummary = errorMessage;
+    vi.mocked(context.nodeSendToSession).mockClear();
+    expect(
+      abortChatRunById(createChatAbortOps(context), {
+        runId,
+        diagnosticReason: "user-stop",
+        stopReason: "rpc",
+      }),
+    ).toEqual({ aborted: true });
+    const frame = reader.frames.at(-1)?.payload;
+    expect(frame).toMatchObject({
+      runId,
+      sessionKey,
+      agentId: "main",
+      state: "aborted",
+      stopReason: "rpc",
+      errorMessage,
+      seq: 2,
+      message: { role: "assistant", content: [{ type: "text", text: publicText }] },
+    });
+    expect(requester.frames.at(-1)?.payload).toEqual(frame);
+    expect(denied.frames).toEqual([]);
+    expect(vi.mocked(context.broadcast).mock.calls.at(-1)?.[2]?.sessionKeys).toEqual([
+      "agent:main:global",
+      "global",
+    ]);
+    expect(vi.mocked(context.nodeSendToSession).mock.calls).toEqual([
+      ["agent:main:global", "chat", frame],
+      ["global", "chat", frame],
+    ]);
+    expect(JSON.stringify(frame)).not.toContain("synthetic-private-stop-code");
+  },
+);
+
+it.each(["before", "during"])(
+  "does not publish a queued Stop hidden %s cancellation",
+  async (when) => {
+    const { context, enqueue, execution, terminals } = fixture();
+    const runId = "hidden-queued-stop";
+    const source = enqueue(runId);
+    await execution([source]);
+    await admitFollowupRunLifecycle(source.run);
+    const hide = () =>
+      registerAgentRunContext(runId, { isControlUiVisible: false, projectSessionMessages: false });
+    try {
+      if (when === "before") {
+        hide();
+        source.controller.signal.addEventListener("abort", () => clearAgentRunContext(runId), {
+          once: true,
+        });
+      } else {
+        source.controller.signal.addEventListener("abort", hide, { once: true });
+      }
+      expect(
+        abortChatRunById(createChatAbortOps(context), {
+          runId,
+          stopReason: "rpc",
+          diagnosticReason: "user-stop",
+        }),
+      ).toEqual({ aborted: true });
+      expect(terminals()).toEqual([]);
+      expect(context.nodeSendToSession).not.toHaveBeenCalled();
+      expect(readChatSendDedupeResponse(context.dedupe, runId)?.payload).toMatchObject({
+        status: "timeout",
+        summary: "aborted",
+      });
+    } finally {
+      clearAgentRunContext(runId);
     }
   },
 );
