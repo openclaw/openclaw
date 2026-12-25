@@ -523,6 +523,29 @@ it("keeps rendered-code quick replies on final media on the actual LINE HTTP wir
   ]);
 });
 
+it("recovers a rejected card with the bounded postback label sent to LINE", async () => {
+  const label = "x".repeat(5001);
+  const button = { type: "postback", label: "x".repeat(20), data: "pick" };
+  await expect(
+    sendPayload("UtestAutoReplyRecovery", "", {
+      channelData: {
+        line: {
+          flexMessage: { altText: "Card", contents: { type: "bubble" } },
+          quickReplyItems: [{ label, action: { type: "callback", value: "pick" } }],
+        },
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "CHANNEL_PARTIAL_DELIVERY",
+    deliveryResult: { messageIds: ["loopback-0"], visibleReplySent: true },
+  });
+  const quickReply = { items: [{ action: button }] };
+  expect(requests.map((request) => request.body.messages)).toMatchObject([
+    [{ type: "flex", quickReply }],
+    [{ type: "text", text: "Options:\n- " + button.label, quickReply }],
+  ]);
+});
+
 it("does not push a placeholder when the rejected card had no usable buttons", async () => {
   await expect(
     sendPayload("UtestAutoReplyRecovery", "", {

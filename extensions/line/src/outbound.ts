@@ -81,9 +81,6 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       : quickReplies.length
         ? outboundRuntime.createQuickReplyItems(quickReplies)
         : undefined;
-    const quickReplyLabels = quickReplyItems.length
-      ? quickReplyItems.map((item) => item.label)
-      : quickReplies;
 
     const richMessages: messagingApi.Message[] = [];
     if (lineData.flexMessage) {
@@ -157,7 +154,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
         : [...richMessages, ...orderedMessages, ...mediaMessages];
     if (quickReply) {
       if (messages.length === 0 && !mediaError) {
-        messages.push({ type: "text", text: buildLineQuickReplyFallbackText(quickReplyLabels) });
+        messages.push({ type: "text", text: buildLineQuickReplyFallbackText(quickReply) });
       }
       const last = messages.at(-1);
       if (last) {
@@ -176,7 +173,6 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     try {
       result = await deliverLinePushBatches({
         messages: applyLineQuoteToken(messages, quoteToken),
-        quickReplyLabels,
         preparationError: mediaError,
         push: (batch) => outboundRuntime.pushMessagesLine(to, batch, sendOptions),
         onAccepted: (accepted) =>

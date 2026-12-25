@@ -13,10 +13,7 @@ import type { LineSendResult } from "./types.js";
 
 type Message = messagingApi.Message;
 
-export function getLineRecoveryText(
-  candidates: readonly Message[],
-  quickReplyLabels: readonly string[],
-): messagingApi.TextMessage[] {
+export function getLineRecoveryText(candidates: readonly Message[]): messagingApi.TextMessage[] {
   const texts = candidates.filter((message) => message.type === "text");
   const carrier = candidates.find((message) => message.quickReply);
   const quickReply = carrier && normalizeLineMessage(carrier).quickReply;
@@ -27,7 +24,7 @@ export function getLineRecoveryText(
     } else {
       texts.push({
         type: "text",
-        text: buildLineQuickReplyFallbackText(quickReplyLabels),
+        text: buildLineQuickReplyFallbackText(quickReply),
         quickReply,
       });
     }
@@ -37,7 +34,6 @@ export function getLineRecoveryText(
 
 export async function deliverLinePushBatches(params: {
   messages: readonly Message[];
-  quickReplyLabels?: readonly string[];
   preparationError?: Error;
   push: (batch: Message[]) => Promise<LineSendResult>;
   onAccepted?: (result: LineSendResult) => void | Promise<void>;
@@ -77,10 +73,10 @@ export async function deliverLinePushBatches(params: {
     const recovery =
       isDefinitiveLineBadRequest(failed.error) &&
       failedBatch.some((message) => message.type !== "text")
-        ? getLineRecoveryText(
-            [...(withoutLineQuoteTokens(failedBatch) ?? failedBatch), ...unattemptedTail],
-            params.quickReplyLabels ?? [],
-          )
+        ? getLineRecoveryText([
+            ...(withoutLineQuoteTokens(failedBatch) ?? failedBatch),
+            ...unattemptedTail,
+          ])
         : [];
     const { error } = (await pushBatches(recovery)) ?? failed;
     if (accepted.length) {

@@ -68,8 +68,7 @@ export async function deliverLineAutoReply(params: {
         label,
         action: { type: "command", command: label },
       }));
-  const quickReplyLabels = quickReplyItems.map((item) => item.label);
-  const hasQuickReplies = quickReplyItems.length > 0;
+  const quickReply = quickReplyItems.length ? createLineQuickReply(quickReplyItems) : undefined;
 
   if (lineData.flexMessage) {
     richMessages.push(
@@ -124,31 +123,30 @@ export async function deliverLineAutoReply(params: {
     }
   }
 
-  const inlineMarkdown =
-    hasQuickReplies && !markdownMessages.some((message) => message.type === "text");
+  const inlineMarkdown = quickReply && !markdownMessages.some((message) => message.type === "text");
   const textMessages: messagingApi.Message[] = inlineMarkdown ? [] : markdownMessages;
   const richMediaMessages = [
     ...richMessages,
     ...(inlineMarkdown ? markdownMessages : []),
     ...mediaMessages,
   ];
-  if (hasQuickReplies && textMessages.length === 0 && richMediaMessages.length === 0) {
+  if (quickReply && textMessages.length === 0 && richMediaMessages.length === 0) {
     textMessages.push({
       type: "text",
-      text: buildLineQuickReplyFallbackText(quickReplyLabels),
+      text: buildLineQuickReplyFallbackText(quickReply),
     });
   }
-  if (hasQuickReplies) {
+  if (quickReply) {
     const targetMessages = textMessages.length > 0 ? textMessages : richMediaMessages;
     const lastIndex = targetMessages.length - 1;
     const target = expectDefined(targetMessages[lastIndex], "last LINE auto-reply message");
     targetMessages[lastIndex] = {
       ...target,
-      quickReply: createLineQuickReply(quickReplyItems),
+      quickReply,
     };
   }
 
-  const ordered = hasQuickReplies
+  const ordered = quickReply
     ? [...richMediaMessages, ...textMessages]
     : [...textMessages, ...richMediaMessages];
   const replyQuoteToken = resolveLineQuoteToken({
@@ -180,14 +178,13 @@ export async function deliverLineAutoReply(params: {
           pending = [...replyBatch, ...pending];
         } else {
           deliveryError ??= toLineDeliveryError(error);
-          pending = getLineRecoveryText(pending, quickReplyLabels);
+          pending = getLineRecoveryText(pending);
         }
       }
     }
     if (pending.length > 0) {
       const pushed = await deliverLinePushBatches({
         messages: pending,
-        quickReplyLabels,
         push: (batch) => pushMessagesLine(to, batch, options),
       });
       visibleReplySent = true;
