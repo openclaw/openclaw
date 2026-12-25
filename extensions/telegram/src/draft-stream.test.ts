@@ -542,6 +542,17 @@ describe("createTelegramDraftStream", () => {
       expect(live(42)).toBe(false);
     });
 
+    it("ends on a moved message when the run ends before replacing it", async () => {
+      const api = createMockDraftApi();
+      const stream = createDraftStream(api, { stopButtonAccountId: "default" });
+      await updateAndFlush(stream, "Working");
+      stream.rotateToNewMessageDeferringDelete();
+      await stream.discard();
+      await stream.removeStopButton();
+      expect(liveTelegramStopButtons.has("default:123:17")).toBe(false);
+      expect(api.editMessageReplyMarkup.mock.calls).toEqual([[123, 17]]);
+    });
+
     it("stays live until a moved message is replaced, then ends when the draft is deleted", async () => {
       const live = (messageId: number) => liveTelegramStopButtons.has(`default:123:${messageId}`);
       const api = createMockDraftApi();

@@ -401,6 +401,16 @@ export function createTelegramDraftStream(params: {
     }
   };
 
+  const clearStopKeyboard = async (messageId: number) => {
+    liveTelegramStopButtons.delete(stopButtonKey(messageId));
+    try {
+      await params.api.editMessageReplyMarkup(chatId, messageId);
+    } catch (err) {
+      if (!isTelegramMessageNotModifiedError(err) && !isTelegramMessageAlreadyDeletedError(err)) {
+        params.warn?.(`telegram stop button removal failed: ${formatErrorMessage(err)}`);
+      }
+    }
+  };
   const removeStopButton = async () => {
     const messageId = streamMessageId;
     if (!stopButtonShown || messageId === undefined) {
@@ -411,13 +421,7 @@ export function createTelegramDraftStream(params: {
     if (streamMessageId === messageId) {
       setStopButtonShown(false);
     }
-    try {
-      await params.api.editMessageReplyMarkup(chatId, messageId);
-    } catch (err) {
-      if (!isTelegramMessageNotModifiedError(err) && !isTelegramMessageAlreadyDeletedError(err)) {
-        params.warn?.(`telegram stop button removal failed: ${formatErrorMessage(err)}`);
-      }
-    }
+    await clearStopKeyboard(messageId);
   };
 
   const retainCurrentPage = () => {
@@ -811,7 +815,12 @@ export function createTelegramDraftStream(params: {
       observeCurrentProviderMessage();
       await Promise.all(pendingProviderObservations);
     },
-    removeStopButton,
+    removeStopButton: async () => {
+      await removeStopButton();
+      if (params.stopButtonAccountId !== undefined) {
+        await Promise.all(supersededPreviews.map(({ messageId }) => clearStopKeyboard(messageId)));
+      }
+    },
     markButtonsReplaced: () => {
       setStopButtonShown(false);
     },
