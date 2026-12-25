@@ -336,7 +336,8 @@ vi.mock("../../infra/ports-inspect.js", () => ({
   ) => inspectPortUsages(ports, options),
 }));
 
-vi.mock("../../infra/ports-format.js", () => ({
+vi.mock("../../infra/ports-format.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/ports-format.js")>()),
   formatPortDiagnostics: (usage: PortUsageTestSummary) => formatPortDiagnostics(usage),
 }));
 
@@ -1360,7 +1361,7 @@ describe("gatherDaemonStatus", () => {
       pid: 4242,
       ppid: 1,
       command: "node",
-      commandLine: "node /tmp/newer-openclaw/dist/index.js logs --follow",
+      commandLine: "node /tmp/newer-openclaw/dist/index.js logs --token fixture-value --follow",
       address: "TCP 127.0.0.1:50123->127.0.0.1:19001 (ESTABLISHED)",
       direction: "client" as const,
     };
@@ -1376,7 +1377,8 @@ describe("gatherDaemonStatus", () => {
     const output = capturePrintedDaemonStatus(status, { json: false }).logs;
     expect(output).toContain("Established clients: 1");
     expect(output).toContain("pid=4242");
-    expect(output).toContain("newer-openclaw");
+    expect(output).toContain("newer-openclaw/dist/index.js logs --token ***");
+    expect(output).not.toContain("fixture-value");
     expect(output).toContain("client");
     expect(output).toContain("protocol mismatch after rollback");
   });
