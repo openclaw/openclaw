@@ -34,6 +34,7 @@ struct ChatActivityPillRow<ProgressMenu: View>: View {
     @Environment(\.openClawChatComposerPanels) private var panels
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openClawChatColumn) private var column
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var position = ScrollPosition()
     @State private var fadesLeading = false
     @State private var fadesTrailing = false
@@ -51,6 +52,7 @@ struct ChatActivityPillRow<ProgressMenu: View>: View {
                 }
                 if let status = self.status {
                     ChatStatusStripFace(status: status)
+                        .frame(width: self.dynamicTypeSize > .large ? self.column.columnWidth : nil)
                         .frame(maxWidth: self.column.columnWidth)
                         .transition(.opacity)
                 }
