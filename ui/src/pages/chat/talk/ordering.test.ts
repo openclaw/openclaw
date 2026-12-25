@@ -278,9 +278,13 @@ describe("browser Talk provider item ordering", () => {
     expect(call.writes()).toHaveLength(0);
   });
 
-  it.each(["Other question.", ""])(
-    "keeps another turn's final (%j) out of an active readback",
-    async (text) => {
+  it.each([
+    { created: true, text: "Other question." },
+    { created: true, text: "" },
+    { created: false, text: "Other question." },
+  ])(
+    "keeps another turn's final ($text) out of a readback with turn.created=$created",
+    async ({ created, text }) => {
       const call = await start(undefined, "gpt-live-test");
       const itemId = "item_hours";
       const binding = { runId: "consult-run", messageId: "consult-reply" };
@@ -299,7 +303,9 @@ describe("browser Talk provider item ordering", () => {
       });
       emit(call.peer, { type: "delegation.context.appended", delegation_item_id: itemId });
       const turn = { id: "hours", role: "assistant" };
-      emit(call.peer, { type: "turn.created", turn });
+      if (created) {
+        emit(call.peer, { type: "turn.created", turn });
+      }
       emit(call.peer, { type: "output_transcript.added", item: { text: "Open" } });
       const active = call.entryStates()[0]!;
       expect(active.findConsultReply).toBeDefined();
@@ -333,6 +339,27 @@ describe("browser Talk provider item ordering", () => {
       } else {
         expect(other).toBeUndefined();
       }
+    },
+  );
+
+  it.each(["", "Corrected words."])(
+    "retires an unnamed readback on interruption after %j",
+    async (transcript) => {
+      const call = await start(undefined, "gpt-live-test");
+      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: "item_old" });
+      emit(call.peer, { type: "output_transcript.added", item: { text: "Open" } });
+      emit(call.peer, { type: "turn.done", turn: { id: "old", role: "assistant", transcript } });
+      if (!transcript) {
+        expect(call.entryStates()[0]?.isStreaming).toBe(false);
+      }
+      emit(call.peer, { type: "turn.created", turn: { id: "user", role: "user" } });
+      const turn = { id: "new", role: "assistant" };
+      emit(call.peer, { type: "turn.created", turn });
+      emit(call.peer, { type: "output_transcript.added", item: { text: "New reply." } });
+      expect(call.entryStates().at(-1)?.text).toBe("New reply.");
+      emit(call.peer, { type: "turn.done", turn: { ...turn, transcript: "New reply." } });
+      await waitForFast(() => expect(call.saved().at(-1)).toBe("New reply."));
+      expect(call.writes().at(-1)?.params.delegationItemId).toBeUndefined();
     },
   );
 
