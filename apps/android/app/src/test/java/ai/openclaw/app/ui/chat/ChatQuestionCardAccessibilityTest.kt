@@ -2,6 +2,7 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.gateway.Question
+import ai.openclaw.app.gateway.QuestionAnswers
 import ai.openclaw.app.gateway.QuestionOption
 import ai.openclaw.app.gateway.QuestionRecord
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -49,6 +50,56 @@ import org.robolectric.annotation.Config
 class ChatQuestionCardAccessibilityTest {
   @get:Rule
   val composeRule = createComposeRule()
+
+  @Test
+  fun terminalCardKeepsTheQuestionAndAnswerOrExpiry() {
+    val initial = questionPrompt(multiSelect = false, message = "Choose dinner")
+    var prompt by mutableStateOf(
+      initial.copy(
+        answeredLocally = true,
+        record = initial.record.copy(status = "answered", answers = QuestionAnswers(mapOf("meal" to listOf("Tacos")))),
+      ),
+    )
+    composeRule.setContent {
+      ClawDesignTheme {
+        ChatQuestionCard(prompt = prompt, onDraftChanged = { _, _ -> }, onSubmit = { _, _ -> }, onSkip = {})
+      }
+    }
+    val question = composeRule.onNodeWithText("What would you like for dinner?").assertIsDisplayed()
+    val answer = composeRule.onNodeWithText("Tacos").assertIsDisplayed()
+    assertTrue(question.fetchSemanticsNode().boundsInRoot.bottom <= answer.fetchSemanticsNode().boundsInRoot.top)
+
+    composeRule.runOnIdle { prompt = initial.copy(record = initial.record.copy(status = "expired")) }
+    composeRule.onNodeWithText("What would you like for dinner?").assertIsDisplayed()
+    composeRule.onNodeWithText("Expired").assertIsDisplayed()
+  }
+
+  @Test
+  fun terminalSecretQuestionDoesNotRevealTheAnswer() {
+    val initial = questionPrompt(multiSelect = false, message = "Provide a secret")
+    val secretQuestion =
+      initial.record.questions
+        .single()
+        .copy(isSecret = true)
+    val prompt =
+      initial.copy(
+        answeredLocally = true,
+        record =
+          initial.record.copy(
+            status = "answered",
+            questions = listOf(secretQuestion),
+            answers = QuestionAnswers(mapOf("meal" to listOf("synthetic-secret"))),
+          ),
+      )
+    composeRule.setContent {
+      ClawDesignTheme {
+        ChatQuestionCard(prompt = prompt, onDraftChanged = { _, _ -> }, onSubmit = { _, _ -> }, onSkip = {})
+      }
+    }
+    composeRule.onNodeWithText("What would you like for dinner?").assertIsDisplayed()
+    composeRule.onNodeWithText("Answered").assertIsDisplayed()
+    composeRule.onNodeWithText("synthetic-secret").assertDoesNotExist()
+  }
 
   @Test
   fun singleChoiceAnnouncesSelectionThroughChangesAndSubmission() {
