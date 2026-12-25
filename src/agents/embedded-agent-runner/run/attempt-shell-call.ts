@@ -110,9 +110,11 @@ export function createShellCallAdmission(
         resolveFollowupAuthorizationKey,
       },
       { captureOrdinaryOperatorRecoverySource },
+      { withChannelRequesterFacts },
     ] = await Promise.all([
       import("../../../auto-reply/reply/queue/delivery-context.js"),
       import("../../../gateway/operator-run-recovery-source.js"),
+      import("../../../gateway/session-restart-requester-source.js"),
     ]);
     const routeKey = resolveFollowupReplyDeliveryKey(source);
     const authorizationKey = resolveFollowupAuthorizationKey(source);
@@ -128,15 +130,18 @@ export function createShellCallAdmission(
     ) {
       return undefined;
     }
+    const operatorSource = captureOrdinaryOperatorRecoverySource(
+      readRunOperatorAuthority({ admittedRunContext }),
+    );
     return {
       channel,
       to: source.originatingTo,
       accountId: source.originatingAccountId,
       threadId: source.originatingThreadId,
       replyToId: restart ? restart.replyToId : resolveFollowupReplyAnchor(source),
-      operatorSource: captureOrdinaryOperatorRecoverySource(
-        readRunOperatorAuthority({ admittedRunContext }),
-      ),
+      // After a crash no shutdown marker names the requester, so the turn resumes from this record.
+      operatorSource:
+        operatorSource && withChannelRequesterFacts(operatorSource, source.run.requesterOrigin),
     };
   };
   return (callId: string) =>

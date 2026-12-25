@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { boundSessionParticipationSchema } from "../config/sessions/session-participation-source.js";
@@ -224,9 +225,16 @@ export function splitChannelRequesterFacts(source: QueuedOperatorRecoverySource)
   return { requester, facts: { senderAliases, conversationId } };
 }
 
-export function decodeQueuedOperatorRecoverySource(value: unknown): QueuedOperatorRecoverySource {
+function fitsStorageBound(value: unknown): boolean {
   const json = JSON.stringify(value);
-  if (!json || Buffer.byteLength(json, "utf8") > MAX_RECOVERY_SOURCE_BYTES) {
+  return Boolean(json) && Buffer.byteLength(json, "utf8") <= MAX_RECOVERY_SOURCE_BYTES;
+}
+
+export function decodeQueuedOperatorRecoverySource(value: unknown): QueuedOperatorRecoverySource {
+  // The facts are added to a source that was already checked alone, so they get the same bound of
+  // their own: adding them never refuses a requester that fit without them.
+  const { senderAliases, conversationId, ...requester } = asOptionalRecord(value) ?? {};
+  if (!fitsStorageBound(requester) || !fitsStorageBound({ senderAliases, conversationId })) {
     throw new Error("Queued operator recovery source exceeds its storage bound.");
   }
   const parsed = queuedSourceSchema.safeParse(withoutSnapshotRequesterBound(value));

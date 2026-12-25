@@ -2,9 +2,10 @@ import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { readReplyOperationPermissionCeiling } from "../sessions/session-controller.message-injection.js";
-import type {
-  ChannelRequesterFacts,
-  QueuedOperatorRecoverySource,
+import {
+  decodeQueuedOperatorRecoverySource,
+  type ChannelRequesterFacts,
+  type QueuedOperatorRecoverySource,
 } from "./operator-run-recovery-source.codec.js";
 import { captureOrdinaryOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
@@ -20,6 +21,27 @@ function captureChannelRequesterFacts(origin: RequesterOrigin | undefined): Chan
   };
 }
 
+/**
+ * Adds a channel requester's facts to their saved source. Checked as startup will read it, so a
+ * source that could not be restored is recorded as unavailable now.
+ */
+export function withChannelRequesterFacts(
+  source: QueuedOperatorRecoverySource,
+  origin: RequesterOrigin | undefined,
+): QueuedOperatorRecoverySource {
+  if (source.kind !== "channel" && source.kind !== "channel-owner") {
+    return source;
+  }
+  try {
+    return decodeQueuedOperatorRecoverySource({
+      ...source,
+      ...captureChannelRequesterFacts(origin),
+    });
+  } catch {
+    return { kind: "unavailable", reason: "decode-failed" };
+  }
+}
+
 export function captureSessionRestartOperatorSource(
   operation: ReplyOperation | undefined,
 ): QueuedOperatorRecoverySource | undefined {
@@ -33,13 +55,13 @@ export function captureSessionRestartOperatorSource(
       authority: Parameters<typeof captureOrdinaryOperatorRecoverySource>[0],
       requesterOrigin: RequesterOrigin | undefined,
     ) => {
-      const captured: QueuedOperatorRecoverySource = captureOrdinaryOperatorRecoverySource(
-        authority,
-      ) ?? { kind: "unavailable", reason: "no-source" };
-      const source =
-        captured.kind === "channel" || captured.kind === "channel-owner"
-          ? { ...captured, ...captureChannelRequesterFacts(requesterOrigin) }
-          : captured;
+      const source = withChannelRequesterFacts(
+        captureOrdinaryOperatorRecoverySource(authority) ?? {
+          kind: "unavailable",
+          reason: "no-source",
+        },
+        requesterOrigin,
+      );
       return permissionCeiling ? { ...source, permissionCeiling } : source;
     };
     const requester = operation.personalToolParticipants?.resolve(undefined, {

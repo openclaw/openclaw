@@ -32,6 +32,7 @@ import { decideChannelOwnerPrincipal } from "./operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import { withChannelRequesterFacts } from "./session-restart-requester-source.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
@@ -90,6 +91,8 @@ type Row = {
   // The interrupted turn left an exec call unresolved, and a later message in the shared direct
   // session moved its route to another chat, so the turn resumes on the call's saved route.
   movedRoute?: true;
+  // The Gateway crashed, so only that exec call's saved notice names the requester.
+  crashed?: true;
   outcome: "ran" | "gated";
 };
 
@@ -223,7 +226,11 @@ async function runRequesterTurn(
           kind: "fields",
           patch: {
             activeWriterRunId: runId,
-            resumeAfterRestart: { ...saved, sourceRunId: runId },
+            resumeAfterRestart: {
+              ...saved,
+              sourceRunId: runId,
+              ...(row.crashed ? { operatorSource: undefined } : {}),
+            },
             delivery: externalDelivery({ ...route, to: `${channel}:3333` }),
           },
         });
@@ -238,7 +245,13 @@ async function runRequesterTurn(
           notice: {
             ...route,
             replyToId: "101",
-            operatorSource: captureQueuedOperatorRecoverySource(operatorAuthority),
+            operatorSource: withChannelRequesterFacts(
+              expectDefined(
+                captureQueuedOperatorRecoverySource(operatorAuthority),
+                "requester source",
+              ),
+              captureInboundRequesterOrigin(inbound, target.sessionKey),
+            ),
           },
         });
       }
@@ -321,6 +334,15 @@ it.for<Row>([
     channels: telegramDmDeny,
     toolsBySender: senderRules("telegram", TELEGRAM_SENDER),
     movedRoute: true,
+    outcome: "gated",
+  },
+  {
+    label: "Telegram sender exception and DM deny, resumed after a crash",
+    channel: "telegram",
+    channels: telegramDmDeny,
+    toolsBySender: senderRules("telegram", TELEGRAM_SENDER),
+    movedRoute: true,
+    crashed: true,
     outcome: "gated",
   },
 ])(
