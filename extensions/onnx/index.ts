@@ -4,7 +4,7 @@ import {
   createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
-import { findModel } from "./src/catalog.js";
+import { findModel, HS_MODEL } from "./src/catalog.js";
 import { ConfigSchema, resolveOnnxConfig } from "./src/config.js";
 import { createPreparedOnnxProvider } from "./src/decisions.js";
 import { InferenceWorkerClient } from "./src/worker-client.js";
@@ -44,6 +44,21 @@ export default definePluginEntry({
     api.registerDecisionProvider(
       createPreparedOnnxProvider(client, (message) => api.logger.warn(message)),
     );
+    api.registerEmbeddingProvider({
+      id: "onnx",
+      transport: "local",
+      defaultModel: HS_MODEL.id,
+      async create({ model }) {
+        if (
+          model !== HS_MODEL.id ||
+          !api.runtime.config.current().agents?.defaults?.experimental?.localEmbeddings
+        ) {
+          return { provider: null };
+        }
+        const { createEmbeddingProvider } = await import("./src/embeddings.js");
+        return { provider: createEmbeddingProvider(workerUrl, config, api.lifecycle.signal) };
+      },
+    });
     api.registerService({
       id: "onnx-worker",
       async start(context) {

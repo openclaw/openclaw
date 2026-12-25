@@ -43,6 +43,8 @@ These features have left Labs:
 
 ## Find chats by meaning
 
+Turning this on installs or enables [ONNX](/plugins/onnx). If you already use ONNX for decisions, update it in **Plugins** if prompted. Turning off chat search leaves the plugin available for decisions.
+
 If word search finds nothing, **Related chats** can suggest one chat. Leave search open for updates. After the [download](/plugins/sdk-runtime/models#local-embeddings), OpenClaw indexes locally, skipping incognito chats. Restarts rebuild the index.
 
 ## Usage-ranked tool index

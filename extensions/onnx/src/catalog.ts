@@ -45,6 +45,27 @@ const gliner25TokenizerFiles: ModelFile[] = [
   ),
 ];
 
+export const HS_MODEL = {
+  id: "hs-embed-1",
+  source: {
+    kind: "hub",
+    repository: "hindsight-ai/hs-embed-1",
+    revision: "241c31fa81801ed1fedc5370a008b89d8ccba025",
+    files: [
+      file(
+        34363286,
+        "f34b44a6dc8a0eef651bfa10e8325057530152606a69d9c3b6ae02efb1558f0a",
+        "tokenizer.json",
+      ),
+      file(
+        152245964,
+        "ad880bb19889113774d139ca02c20d4eeda936ebefb3e0d647492b20968ce432",
+        "onnx/model.onnx",
+      ),
+    ],
+  },
+} satisfies Pick<ModelPreset, "id" | "source">;
+
 export const MODELS: readonly ModelPreset[] = [
   preset(
     "gliclass-edge-v3.0",

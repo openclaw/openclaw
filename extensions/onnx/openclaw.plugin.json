@@ -17,6 +17,9 @@
     "onStartup": true
   },
   "contracts": {
+    "embeddingProviders": [
+      "onnx"
+    ],
     "decisionProviders": [
       "onnx"
     ]

@@ -765,6 +765,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     () =>
       !disposed &&
       (params.getConfig?.() ?? cfg).agents?.defaults?.experimental?.localEmbeddings === true,
+    params.waitForPostReadyWork,
   );
   const projection = {
     relatedIndex,

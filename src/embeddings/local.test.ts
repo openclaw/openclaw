@@ -1,67 +1,30 @@
-import { createHash } from "node:crypto";
-import { EventEmitter } from "node:events";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import * as hs from "./hs.js";
 import { localEmbeddings } from "./local.js";
 
-const fork = vi.hoisted(() => vi.fn());
-vi.mock("node:child_process", async (original) => ({
-  ...(await original<typeof import("node:child_process")>()),
-  fork,
-}));
+const { create, lookup } = vi.hoisted(() => ({ create: vi.fn(), lookup: vi.fn() }));
+vi.mock("../plugins/embedding-providers.js", () => ({ getRegisteredEmbeddingProvider: lookup }));
+const entry = {
+  ownerPluginId: "onnx",
+  adapter: { create, transport: "local", defaultModel: "hs-embed-1" },
+};
 
-test("concurrent loaders recover an interrupted download and only publish verified bytes", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "hs-"));
-  const data = "verified weights";
-  const digest = createHash("sha256").update(data).digest("hex");
-  const download = vi
-    .fn()
-    .mockResolvedValueOnce(
-      new Response(
-        new ReadableStream({
-          start(controller) {
-            controller.error(new Error("connection reset"));
-          },
-        }),
-      ),
-    )
-    .mockImplementation(async () => new Response(data));
-  vi.stubGlobal("fetch", download);
-  const asset = () => hs.ensureAsset(dir, "model.safetensors", digest, 64);
-  try {
-    await writeFile(join(dir, "model.safetensors.part"), "abandoned");
-    const [a, b] = await Promise.all([asset(), asset()]);
-    expect(await readFile(a, "utf8")).toBe(data);
-    expect(b).toBe(a);
-    expect(download).toHaveBeenCalledTimes(2);
-    await writeFile(a, "corrupt");
-    download.mockImplementation(async () => new Response("wrong weights"));
-    await expect(asset()).rejects.toThrow("digest");
-    expect(await readdir(dir)).toEqual(["model.safetensors"]);
-    expect(await readFile(a, "utf8")).toBe("corrupt");
-  } finally {
-    vi.unstubAllGlobals();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test.each(["storage", "platform"])(
+test.each(["storage", "platform", "plugin"])(
   "reports %s failures to active and queued searches",
   async (reason) => {
     setRuntimeConfigSnapshot({ agents: { defaults: { experimental: { localEmbeddings: true } } } });
-    const prepare = vi.spyOn(hs, "prepareModel");
-    if (reason === "platform") {
-      prepare.mockResolvedValue(null);
-    } else {
-      prepare.mockRejectedValue(Object.assign(new Error(), { code: "ENOSPC" }));
-    }
+    lookup.mockReturnValue(reason === "plugin" ? undefined : entry);
+    create.mockResolvedValue({
+      provider:
+        reason === "platform"
+          ? null
+          : {
+              embedBatch: vi.fn().mockRejectedValue(Object.assign(new Error(), { code: "ENOSPC" })),
+            },
+    });
     const reasons: string[] = [];
     const search = () =>
       localEmbeddings.search({
@@ -72,10 +35,11 @@ test.each(["storage", "platform"])(
       });
     try {
       await Promise.all([search(), search()]);
-      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(lookup).toHaveBeenCalledTimes(1);
       expect(reasons).toEqual([reason, reason]);
     } finally {
-      prepare.mockRestore();
+      lookup.mockClear();
+      create.mockReset();
       setRuntimeConfigSnapshot({});
       clearRuntimeConfigSnapshot();
     }
@@ -86,23 +50,20 @@ test("shares hs across callers, reuses plugin vectors after idle exit and clears
   const batches: string[][] = [];
   const controller = new AbortController();
   vi.useFakeTimers();
-  vi.spyOn(hs, "prepareModel").mockResolvedValue("model");
-  fork.mockImplementation(() => {
-    const child = new EventEmitter();
-    return Object.assign(child, {
-      connected: true,
-      kill: vi.fn(),
-      send(texts: string[]) {
+  const close = vi.fn();
+  lookup.mockReturnValue(entry);
+  create.mockResolvedValue({
+    provider: {
+      model: "hs",
+      close,
+      async embedBatch(texts: string[]) {
         batches.push(texts);
         if (texts.includes("cancel")) {
           controller.abort();
         }
-        return child.emit("message", {
-          model: "hs",
-          vectors: texts.map((text) => Float32Array.of(text === "garden" ? 0.5 : 1)),
-        });
+        return texts.map((text) => [text === "garden" ? 0.5 : 1]);
       },
-    });
+    },
   });
   const enable = () =>
     setRuntimeConfigSnapshot({ agents: { defaults: { experimental: { localEmbeddings: true } } } });
@@ -117,10 +78,11 @@ test("shares hs across callers, reuses plugin vectors after idle exit and clears
     const [vector, hits] = await Promise.all([localEmbeddings.embed("garden"), search()]);
     expect(vector).toEqual({ model: "hs", vector: [0.5] });
     expect(hits?.hits).toEqual([{ index: 1, score: 1 }]);
-    expect(fork).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(2001);
+    expect(close).toHaveBeenCalledOnce();
     await search();
-    expect(fork).toHaveBeenCalledTimes(2);
+    expect(create).toHaveBeenCalledTimes(2);
     setRuntimeConfigSnapshot({});
     expect(await search()).toBeNull();
     enable();
@@ -135,6 +97,9 @@ test("shares hs across callers, reuses plugin vectors after idle exit and clears
     });
     expect(cancelled).toBeNull();
     expect(batches.flat()).not.toContain("page 19");
+    lookup.mockReturnValue({ ...entry, adapter: { ...entry.adapter } });
+    create.mockResolvedValue({ provider: { model: "reloaded", embedBatch: async () => [[1]] } });
+    expect((await localEmbeddings.embed("garden"))?.model).toBe("reloaded");
   } finally {
     setRuntimeConfigSnapshot({});
     clearRuntimeConfigSnapshot();

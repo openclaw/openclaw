@@ -73,6 +73,7 @@ type SessionSearchStatus =
   | "archive"
   | "finding"
   | "related"
+  | "plugin"
   | "model"
   | "platform"
   | "storage"
@@ -629,7 +630,6 @@ export class CommandPaletteState {
   private async searchSessions(
     search: string,
     searchTiming: ControlUiInteractionHandle | null = null,
-    retryMs = 500,
   ) {
     let activeSearchTiming = searchTiming;
     const { sessions, gateway } = this.context;
@@ -764,13 +764,7 @@ export class CommandPaletteState {
           : buildItems();
       if (canFindRelatedChats && !this.sessionItems.length && !this.sessionSearchPartial) {
         if (this.sessionSearchIndexing) {
-          this.sessionSearchTimer = globalThis.setTimeout(() => {
-            this.sessionSearchTimer = null;
-            if (isCurrent() && !this.sessionItems.length) {
-              void this.searchSessions(search, null, Math.min(5000, retryMs * 2));
-            }
-          }, retryMs);
-          return;
+          this.sessionSearchTruncation = "more";
         }
         this.sessionSearchRead = undefined;
         this.sessionSearchStatus = "finding";
@@ -817,6 +811,7 @@ export class CommandPaletteState {
           this.sessionItems = [];
           const reason = asNullableRecord(asNullableRecord(error)?.details)?.relatedChats;
           this.sessionSearchStatus =
+            reason === "plugin" ||
             reason === "model" ||
             reason === "platform" ||
             reason === "storage" ||

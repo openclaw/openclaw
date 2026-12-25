@@ -18,8 +18,9 @@ const enLabs = {
     },
     localEmbeddings: {
       title: "Find chats by meaning",
+      unavailable: "Open Plugins and check that ONNX is up to date and turned on.",
       description:
-        "Suggest one related chat when word search finds nothing. Plugins can also match text by meaning. Runs locally after a 302 MB download. Requires Apple silicon or 64-bit Windows or Linux.",
+        "Suggest one related chat when word search finds nothing. Plugins can also match text by meaning. Installs ONNX if needed and runs locally. Downloads about 303 MB. Requires Apple silicon or 64-bit Windows or Linux.",
     },
     usageRankedToolIndex: {
       title: "Usage-ranked tool index",

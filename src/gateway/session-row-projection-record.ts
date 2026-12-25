@@ -38,6 +38,7 @@ export type { SelectionRow } from "./session-row-selection-facts.js";
 
 export type ProjectionOptions = {
   cfg: OpenClawConfig;
+  waitForPostReadyWork?: () => Promise<void>;
   getConfig?: () => OpenClawConfig;
   getPolicyConfig?: () => OpenClawConfig;
   modelCatalog?: Inputs["modelCatalog"];

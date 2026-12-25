@@ -199,6 +199,8 @@ function PaletteSearch(props: {
         return t("palette.findingRelated");
       case "archive":
         return t("palette.searchFailed");
+      case "plugin":
+        return t("palette.relatedPluginMissing");
       case "model":
         return t("palette.relatedModelFailed");
       case "platform":

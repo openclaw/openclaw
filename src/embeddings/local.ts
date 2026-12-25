@@ -1,17 +1,14 @@
-import { fork, type ChildProcess } from "node:child_process";
 import { hash } from "node:crypto";
-import path from "node:path";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import {
   getRuntimeConfigSnapshot,
   registerRuntimeConfigSnapshotPreparer,
 } from "../config/runtime-snapshot.js";
-import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { LruCache } from "../infra/lru-cache.js";
-import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
-import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
+import type { EmbeddingProvider } from "../plugins/embedding-provider-runtime-types.js";
+import type { EmbeddingProviderAdapter } from "../plugins/embedding-provider-types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createPermitPool } from "../shared/permit-pool.js";
 
@@ -28,9 +25,9 @@ export type LocalEmbeddings = {
   search: (input: Search) => Promise<Ranking | null>;
   embed: (text: string, options?: { signal?: AbortSignal }) => Promise<Vector | null>;
 };
-type Batch = { model: string; vectors: Float32Array[] };
 export type EmbeddingFailure =
   | "busy"
+  | "plugin"
   | "model"
   | "platform"
   | "storage"
@@ -47,7 +44,7 @@ export function localEmbeddingsEnabled(config: OpenClawConfig | null = getRuntim
 }
 
 function createHost() {
-  let worker: ChildProcess | undefined;
+  let active: { adapter: EmbeddingProviderAdapter; provider: EmbeddingProvider } | undefined;
   let idle: NodeJS.Timeout | undefined;
   const vectors = new LruCache<Float32Array>(10_000);
   const queue = createPermitPool(1);
@@ -55,8 +52,8 @@ function createHost() {
   let cooldown: { until: number; reason: EmbeddingFailure } | undefined;
   function retire() {
     clearTimeout(idle);
-    worker?.kill();
-    worker = undefined;
+    void active?.provider.close?.();
+    active = undefined;
   }
   function stop() {
     vectors.clear();
@@ -78,64 +75,50 @@ function createHost() {
     }
   });
   async function encode(texts: string[], epoch: AbortSignal, signal: AbortSignal) {
-    if (!worker?.connected) {
-      const cache = path.join(resolveStateDir(), "cache", "local-embeddings");
-      const { prepareModel } = await import("./hs.js");
-      let dir: string | null;
-      try {
-        dir = await prepareModel(cache, epoch);
-      } catch (error) {
-        const storage = ["ENOSPC", "EDQUOT", "EACCES", "EPERM", "EROFS"].some((code) =>
-          hasErrnoCode(error, code),
-        );
-        return failed(epoch, storage ? "storage" : "model");
-      }
-      if (!dir) {
-        return failed(epoch, "platform");
-      }
-      if (signal.aborted || !localEmbeddingsEnabled()) {
+    clearTimeout(idle);
+    const config = getRuntimeConfigSnapshot();
+    if (!config) {
+      return null;
+    }
+    const { getRegisteredEmbeddingProvider } = await import("../plugins/embedding-providers.js");
+    const entry = getRegisteredEmbeddingProvider("onnx");
+    if (entry?.ownerPluginId !== "onnx" || entry.adapter.transport !== "local") {
+      return failed(epoch, "plugin");
+    }
+    if (active?.adapter !== entry.adapter) {
+      retire();
+      const created = await entry.adapter.create({
+        config,
+        model: entry.adapter.defaultModel ?? "",
+      });
+      if (epoch.aborted) {
+        await created.provider?.close?.();
         return null;
       }
-      const entry = resolveRuntimeProcessEntrypointUrl("localEmbeddings");
-      worker = fork(entry, [dir], {
-        execArgv: [
-          ...resolveRuntimeWorkerArgv(entry).slice(0, -1),
-          ...(process.versions.bun ? [] : ["--expose-gc"]),
-        ],
-        stdio: "ignore",
-        serialization: "advanced",
-        env: resolveRuntimeWorkerEnv(entry, {
-          SYSTEMROOT: process.env.SYSTEMROOT,
-          MALLOC_ARENA_MAX: "2",
-        }),
-      });
-      const started = worker;
-      worker.once("exit", (code) => {
-        if (worker === started && code !== 0) {
-          failed(epoch);
-        }
-      });
+      if (!created.provider) {
+        return failed(epoch, "platform");
+      }
+      active = { adapter: entry.adapter, provider: created.provider };
     }
-    clearTimeout(idle);
-    const child = worker;
-    return new Promise<Batch | null>((resolve, reject) => {
-      function cleanup() {
-        child.off("exit", fail).off("error", fail).off("message", receive);
+    const encoder = active.provider;
+    try {
+      const output = await encoder.embedBatch(texts, { signal: epoch });
+      return signal.aborted
+        ? null
+        : { model: encoder.model, vectors: output.map((v) => Float32Array.from(v)) };
+    } catch (error) {
+      if (hasErrnoCode(error, "dependency-unavailable")) {
+        return failed(epoch, "plugin");
       }
-      function fail() {
-        cleanup();
-        reject(new Error("Local embeddings unavailable"));
+      const storage = ["ENOSPC", "EDQUOT", "EACCES", "EPERM", "EROFS"].some((code) =>
+        hasErrnoCode(error, code),
+      );
+      return failed(epoch, storage ? "storage" : "model");
+    } finally {
+      if (encoder === active?.provider) {
+        idle = setTimeout(retire, 2000);
       }
-      function receive(reply: Batch) {
-        cleanup();
-        if (worker === child) {
-          idle = setTimeout(retire, 2000);
-        }
-        resolve(localEmbeddingsEnabled() && !signal.aborted ? reply : null);
-      }
-      child.once("error", fail).once("exit", fail).once("message", receive);
-      child.send(texts);
-    });
+    }
   }
   async function run(
     texts: string[],

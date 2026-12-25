@@ -55,6 +55,7 @@ export function createRelatedIndex(
   rows: ReadonlyMap<string, Row>,
   byKey: ReadonlyMap<string, ReadonlySet<string>>,
   enabled: () => boolean,
+  waitForPostReadyWork?: () => Promise<void>,
 ) {
   const cache = new Map<string, Indexed>();
   const pending = new Set<string>();
@@ -159,6 +160,8 @@ export function createRelatedIndex(
     failure = undefined;
     unreadable = new Set<string>();
     try {
+      await waitForPostReadyWork?.();
+      signal.throwIfAborted();
       if (full) {
         pending.clear();
         for (const id of cache.keys()) {

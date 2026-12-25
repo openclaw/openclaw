@@ -550,10 +550,11 @@ describe("CommandPalette search", () => {
     const exact = createSessionResult("agent:main:tap", "Dripping tap");
     const stale = createDeferred<typeof exact>();
     const archive = createDeferred<typeof exact>();
-    let indexing = true;
+    let wordReads = 0;
     const extra = vi
       .fn()
       .mockRejectedValueOnce({ details: { relatedChats: "model" } })
+      .mockResolvedValueOnce({ ...exact, sessions: [] })
       .mockResolvedValueOnce({ ...exact, sessions: [], indexing: true })
       .mockResolvedValueOnce({ ...exact, indexing: true })
       .mockReturnValue(stale.promise);
@@ -566,8 +567,8 @@ describe("CommandPalette search", () => {
         if (isRecord(params) && isRecord(params.scope) && params.scope.relatedChats) {
           return extra();
         }
-        if (indexing && isRecord(params) && params.query === "leaky fixture") {
-          indexing = false;
+        if (isRecord(params) && (params.query === "leaky fixture" || params.query === "dry tap")) {
+          wordReads++;
           return { results: [], sessions: [], indexing: true, relatedChatsAvailable: true };
         }
         return { results: [], sessions: [], truncated: true, relatedChatsAvailable: true };
@@ -598,17 +599,20 @@ describe("CommandPalette search", () => {
     await searchPalette(palette, "missing model");
     expect(palette.textContent).toContain("huggingface.co");
     expect(palette.textContent).toContain("No matching messages in recent history.");
+    await searchPalette(palette, "dry tap");
+    expect(palette.textContent).toContain("More matches may exist.");
     await searchPalette(palette, "leaky fixture");
-    await settlePalette(palette, 500);
     expect(findPaletteOption(palette, "Dripping tap")).toBeUndefined();
     await settlePalette(palette, 500);
     expect(query(".cmd-palette__group-label")?.textContent).toContain("Related chats");
     expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
-    expect(extra).toHaveBeenCalledTimes(3);
+    expect(wordReads).toBe(2);
+    expect(extra).toHaveBeenCalledTimes(4);
     expect(palette.textContent).toContain("Keep search open");
     filters()[2]!.click();
     await palette.updateComplete;
     expect(palette.textContent).not.toContain("Keep search open");
+    expect(palette.textContent).toContain("More matches may exist.");
     filters()[1]!.click();
     await palette.updateComplete;
     expect(palette.textContent).toContain("Keep search open");
@@ -616,11 +620,11 @@ describe("CommandPalette search", () => {
     await settlePalette(palette, 1000);
     await searchPalette(palette, "leaking faucet");
     await searchPalette(palette, "leaking faucet repair");
-    expect(extra).toHaveBeenCalledTimes(4);
+    expect(extra).toHaveBeenCalledTimes(5);
     await searchPalette(palette, "dripping tap");
     stale.resolve(createSessionResult("agent:main:old", "Old result"));
     await settlePalette(palette, 0);
-    expect(extra).toHaveBeenCalledTimes(4);
+    expect(extra).toHaveBeenCalledTimes(5);
     expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
     expect(query(".cmd-palette__group-label")?.textContent).not.toContain("Related chats");
     expect(findPaletteOption(palette, "Old result")).toBeUndefined();

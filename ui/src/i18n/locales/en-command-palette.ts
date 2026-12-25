@@ -34,8 +34,9 @@ const enCommandPalette = {
     filters: { all: "All", sessions: "Sessions", messages: "Messages" },
     searchFailed: "OpenClaw couldn’t finish the search. Edit your search to try again.",
     findingRelated: "Looking for related chats. Keep search open to see results.",
+    relatedPluginMissing: "To find related chats, update and enable ONNX in Plugins.",
     relatedModelFailed:
-      "OpenClaw couldn’t prepare the search model. Check access to huggingface.co and registry.npmjs.org on the computer running OpenClaw. Try again in 30 seconds or search for a word from the chat.",
+      "OpenClaw couldn’t prepare the search model. Check access to huggingface.co on the computer running OpenClaw. Try again in 30 seconds or search for a word from the chat.",
     relatedUnsupported:
       "The computer running OpenClaw doesn’t support Related chats. Search for a word from the chat.",
     relatedStorageFailed:
