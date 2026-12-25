@@ -12,7 +12,10 @@ function readMessage(source: UserExcerptSource): AgentMessage {
   return "role" in source ? source : source.transcriptMessage;
 }
 
-export function isQuotableUserMessage(message: AgentMessage): message is PersistedUserTurnMessage {
+export function isQuotableUserMessage(
+  message: AgentMessage,
+  source: "current-turn" | "conversation-history" = "current-turn",
+): message is PersistedUserTurnMessage {
   if (
     message.role !== "user" ||
     message.synthetic ||
@@ -26,6 +29,7 @@ export function isQuotableUserMessage(message: AgentMessage): message is Persist
   return !(
     metadata?.widgetPrompt ||
     (metadata?.mirrorOrigin &&
+      !(source === "conversation-history" && metadata.catalogSource === true) &&
       user.provenance?.kind !== "external_user" &&
       typeof metadata.upstreamUserText !== "string")
   );

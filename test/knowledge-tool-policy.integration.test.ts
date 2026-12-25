@@ -69,6 +69,7 @@ import { prepareAgentToolSurfacePresentation } from "../src/agents/tool-surface-
 import { selectAlwaysLoadedPluginToolNames } from "../src/agents/tool-surface-plan.js";
 import { withGatewayToolCallerIdentity } from "../src/agents/tools/gateway-caller-context.js";
 import * as inProcessGateway from "../src/agents/tools/in-process-gateway.js";
+import { captureUserMessageExcerptResolver } from "../src/agents/tools/user-message-excerpt.js";
 import type { OpenClawConfig } from "../src/config/config.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -1872,7 +1873,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
     role: string;
     timestamp: number;
     content: string;
-    __openclaw?: { widgetPrompt: true };
+    __openclaw?: { widgetPrompt?: true; mirrorOrigin?: string; catalogSource?: true };
     provenance?: { kind: "external_user" };
   }[] = [
     "We chose glass for underwater legibility. The travel plan is open. It is still pending approval.",
@@ -1885,7 +1886,9 @@ it("persists observed listing activity through the plugin-harness tool surface",
     role: content === sent ? "assistant" : "user",
     timestamp: 999 + i,
     content,
-    provenance: i === 0 ? { kind: "external_user" as const } : undefined,
+    __openclaw:
+      i === 0 ? { mirrorOrigin: "sample-catalog-import", catalogSource: true as const } : undefined,
+    provenance: i === 1 ? { kind: "external_user" as const } : undefined,
   }));
   let listedAt = 1046;
   const gateway = vi
@@ -1932,6 +1935,9 @@ it("persists observed listing activity through the plugin-harness tool surface",
       })),
     ),
   };
+  expect(
+    captureUserMessageExcerptResolver([{ ...msgs[0]!, role: "user" }])(lesson.excerpt),
+  ).toBeUndefined();
   const open = async (runId: string, extra?: Record<string, unknown>, deny: string[] = []) => {
     const runBase = { ...base, config: { ...config, tools: { deny } } };
     const { attempt } = await admittedAttempt(runId, {
@@ -1997,13 +2003,20 @@ it("persists observed listing activity through the plugin-harness tool surface",
     await fin(restricted, [{ kind: "preference", text: preference, excerpt: preference }]),
   ).toMatchObject({ state: "published" });
   const originalMessages = msgs.splice(0);
-  for (const origin of ["assistant", "widget"] as const) {
+  for (const origin of ["assistant", "widget", "catalog-widget", "unattributed-mirror"] as const) {
     src = "agent:main:" + origin + "-only";
     msgs.splice(0, msgs.length, {
       role: origin === "assistant" ? "assistant" : "user",
       timestamp: 1004,
       content: lesson.excerpt,
-      ...(origin === "widget" ? { __openclaw: { widgetPrompt: true as const } } : {}),
+      __openclaw:
+        origin === "assistant"
+          ? undefined
+          : {
+              widgetPrompt: origin === "unattributed-mirror" ? undefined : true,
+              mirrorOrigin: origin === "widget" ? undefined : "sample-catalog-import",
+              catalogSource: origin === "catalog-widget" ? true : undefined,
+            },
     });
     const nonUser = await open("codex-scribe-" + origin + "-only");
     await plan(nonUser);

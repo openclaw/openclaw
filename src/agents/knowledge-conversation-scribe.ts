@@ -357,7 +357,10 @@ export class ConversationScribeWork {
               window.sources?.push({
                 user:
                   row.role === "user" &&
-                  isQuotableUserMessage({ ...row, role: "user", content: text, timestamp: stamp }),
+                  isQuotableUserMessage(
+                    { ...row, role: "user", content: text, timestamp: stamp },
+                    "conversation-history",
+                  ),
                 text,
               });
             }
