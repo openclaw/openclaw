@@ -958,6 +958,42 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
+  it.runIf(process.platform === "linux").each([
+    { sidecars: "current", signals: [] },
+    { sidecars: "removed", signals: [[process.pid, "SIGTERM"]] },
+  ])(
+    "handles a generic store replacing its own database file with $sidecars sidecars",
+    async ({ sidecars, signals }) => {
+      const clock = sqliteSchedulerClock();
+      const databasePath = resources.file();
+      const writer = resources.open(databasePath);
+      const maintenance = configureSqliteWalMaintenance(writer, {
+        databasePath,
+        checkpointIntervalMs: 100,
+      });
+      try {
+        writer.exec("CREATE TABLE events (value TEXT);");
+        const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+        vi.spyOn(process, "abort").mockImplementation(() => {
+          throw new Error("process abort intercepted");
+        });
+        fs.copyFileSync(databasePath, `${databasePath}.new`);
+        fs.renameSync(`${databasePath}.new`, databasePath);
+        if (sidecars === "removed") {
+          fs.unlinkSync(`${databasePath}-wal`);
+          fs.unlinkSync(`${databasePath}-shm`);
+        }
+
+        await clock.advanceBy(100);
+
+        expect(kill.mock.calls).toEqual(signals);
+      } finally {
+        await maintenance.stop();
+        maintenance.close();
+      }
+    },
+  );
+
   it.runIf(process.platform === "linux")(
     "empties the old WAL on close so it cannot replay into a restored database",
     () => {

@@ -26,7 +26,6 @@ import {
 import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
 import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
 import { observeSqliteNativeClose } from "./sqlite-native-observer.js";
-import { stopForReplacedSqliteDatabase } from "./sqlite-replaced-database-stop.js";
 import { schemaAdmission } from "./sqlite-schema-admission.js";
 import {
   createSqliteWalCheckpoint,
@@ -46,6 +45,7 @@ import {
   detectSqliteWalSplitBrainSync,
   isSqliteWalProcfsRestricted,
   sameFile,
+  stopForReplacedSqliteDatabase,
   terminateForSqliteWalSplitBrain,
   type SqliteWalSplitBrainEvent,
 } from "./sqlite-wal-split-brain.js";
@@ -370,10 +370,11 @@ export function guardSqliteWalWriteback(
     closing = false,
   ) => {
     if (readDatabaseFileState(databaseFile, openedFile) === "replaced") {
-      if (!closing && !stopRequested) {
+      // Generic stores may swap their own file; only a sidecar mismatch stops them.
+      if (!closing && !stopRequested && (event || inspection === "writeback")) {
         stopRequested = true;
         log.error(
-          "SQLite database file was replaced while open; stopping so a restart can use it",
+          "SQLite database file at this path was swapped while open; stopping. If the Gateway does not come back by itself, start it again.",
           {
             databaseLabel: options.databaseLabel,
             databasePath: databaseFile,

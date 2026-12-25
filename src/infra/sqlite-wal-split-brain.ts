@@ -1,9 +1,11 @@
 import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { BroadcastChannel } from "node:worker_threads";
 import { hasErrnoCode, isErrno } from "./errno.js";
 
 const PROC_SELF_FD_PATH = "/proc/self/fd";
+const REPLACED_DATABASE_STOP_CHANNEL = "openclaw.sqlite-replaced-database-stop";
 const SQLITE_WAL_SPLIT_BRAIN_FATAL_MESSAGE =
   "SQLite WAL sidecar identity mismatch; terminating without SQLite cleanup";
 
@@ -227,4 +229,19 @@ export function terminateForSqliteWalSplitBrain(
   } finally {
     process.abort();
   }
+}
+
+export function stopForReplacedSqliteDatabase(): void {
+  const channel = new BroadcastChannel(REPLACED_DATABASE_STOP_CHANNEL);
+  // oxlint-disable-next-line unicorn/require-post-message-target-origin
+  channel.postMessage(undefined);
+  channel.close();
+  process.kill(process.pid, "SIGTERM");
+}
+
+export function onReplacedSqliteDatabaseStop(listener: () => void): () => void {
+  const channel = new BroadcastChannel(REPLACED_DATABASE_STOP_CHANNEL);
+  channel.addEventListener("message", listener);
+  channel.unref();
+  return () => channel.close();
 }

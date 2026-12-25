@@ -10,7 +10,7 @@ import { createGatewayActiveWorkSnapshot } from "../../infra/gateway-active-work
 import type { GatewayBootLifecycleCompletion } from "../../infra/gateway-boot-lifecycle.js";
 import { consumeGatewaySuspendHandoff } from "../../infra/gateway-suspend-coordinator.js";
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
-import { onReplacedSqliteDatabaseStop } from "../../infra/sqlite-replaced-database-stop.js";
+import { onReplacedSqliteDatabaseStop } from "../../infra/sqlite-wal-split-brain.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { isTailscaleServeAuthenticationRequiredError } from "../../infra/tailscale-backend-ready.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";

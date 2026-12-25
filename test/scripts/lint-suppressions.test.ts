@@ -276,6 +276,7 @@ describe("production lint suppressions", () => {
         "src/infra/postgres-sync/pool.ts|unicorn/require-post-message-target-origin|1",
         "src/infra/sqlite-database-admission.worker.test-support.ts|typescript/unbound-method|1",
         "src/infra/sqlite-native-observer.ts|typescript/unbound-method|2",
+        "src/infra/sqlite-wal-split-brain.ts|unicorn/require-post-message-target-origin|1",
         "src/infra/sqlite-worker-input.bun.test-support.ts|typescript/unbound-method|1",
         "src/infra/sqlite-worker-shared-state-admission.test-support.ts|typescript/unbound-method|1",
         "src/infra/system-presence.ts|unicorn/no-array-sort|2",

@@ -197,7 +197,7 @@ export function registerNaturalExitTests(waitForLoopTurn: () => Promise<void>) {
 
   it("exits nonzero after a clean stop for a replaced database so on-failure supervisors restart it", async () => {
     const { onReplacedSqliteDatabaseStop, stopForReplacedSqliteDatabase } =
-      await import("../../infra/sqlite-replaced-database-stop.js");
+      await import("../../infra/sqlite-wal-split-brain.js");
     const closeGate = createLifecycleGate();
     const delivered = createDeferredCore();
     const release = onReplacedSqliteDatabaseStop(() => delivered.resolve());
