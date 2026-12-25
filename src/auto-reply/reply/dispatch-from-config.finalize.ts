@@ -127,33 +127,243 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const sentFinalPayloadDedupeKeys = new Set<string>();
   const sentMessageIndexes = new Set<number | undefined>();
   const earlierBlockSpeech: Array<{
-    speech: ReplyPayload;
     source: ReplyPayload;
     assistantMessageIndex: number;
     spoken?: boolean;
     outcome?: ReplyDispatchDeliveryOutcome | Promise<ReplyDispatchDeliveryOutcome>;
   }> = [];
-  const readBlockSpeech = (include: (assistantMessageIndex: number | undefined) => boolean) =>
-    state.progressState.blockTtsRanges
-      .filter((range) => !range.spoken && include(range.assistantMessageIndex))
+  const { blockTtsRanges } = state.progressState;
+  type BlockTtsRange = (typeof blockTtsRanges)[number];
+  const readBlockSpeech = (include: (range: BlockTtsRange) => boolean) =>
+    blockTtsRanges
+      .filter(include)
       .map(({ start, end }) => state.progressState.accumulatedBlockTtsText.slice(start, end))
       .join("");
-  const resolveBlockSpeech = (index: number): ReplyPayload | undefined => {
-    const text = readBlockSpeech((candidate) => candidate === index);
-    const tts = state.progressState.blockTtsRanges
-      .filter((range) => !range.spoken && range.assistantMessageIndex === index)
+  const wasSpoken = (range: BlockTtsRange) => range.sends.some((send) => send.spoken);
+  const readPendingBlockSpeech = () =>
+    readBlockSpeech(
+      (range) => !wasSpoken(range) && !sentMessageIndexes.has(range.assistantMessageIndex),
+    );
+  const resolveBlockSpeech = async (index: number) => {
+    const ranges = await Promise.all(
+      blockTtsRanges
+        .filter((range) => range.assistantMessageIndex === index)
+        .map(async (range) => ({
+          range,
+          sends: await runWithDispatchAbortSignal(getDispatchAbortSignal(), () =>
+            Promise.all(
+              range.sends.map(async ({ spoken, outcome }) => ({ spoken, outcome: await outcome })),
+            ),
+          ),
+        })),
+    );
+    throwIfDispatchOperationAborted();
+    const unspoken = ranges
+      .filter(
+        ({ sends }) =>
+          !sends.some(({ spoken, outcome }) => spoken && outcome !== "failed-before-deliver"),
+      )
+      .map(({ range }) => range);
+    const text = readBlockSpeech((range) => unspoken.includes(range));
+    const tts = unspoken
       .map((range) => getReplyPayloadMetadata(range.payload)?.tts)
       .find((facts) => facts?.text?.trim());
-    if (tts) {
-      return setReplyPayloadMetadata({ text: text.trim() ? text : undefined }, { tts });
-    }
-    return text.trim() ? { text } : undefined;
+    const speech: ReplyPayload | undefined = tts
+      ? setReplyPayloadMetadata({ text: text.trim() ? text : undefined }, { tts })
+      : text.trim()
+        ? { text }
+        : undefined;
+    return {
+      speech,
+      targetUsed: ranges.some(({ sends }) =>
+        sends.some(({ outcome }) => outcome !== "failed-before-deliver" && outcome !== "cancelled"),
+      ),
+      unsentText: ranges
+        .filter(
+          ({ range, sends }) =>
+            getReplyPayloadMetadata(range.payload)?.tts &&
+            sends.length > 0 &&
+            sends.every(({ outcome }) => outcome === "failed-before-deliver"),
+        )
+        .flatMap(({ range }) => range.payload.text ?? [])
+        .join("\n"),
+    };
   };
   let deferredTtsTextPending = explicitSilence
     ? ""
-    : state.progressState.blockTtsRanges.some((range) => range.spoken)
-      ? readBlockSpeech(() => true)
+    : blockTtsRanges.some(wasSpoken)
+      ? readPendingBlockSpeech()
       : state.progressState.accumulatedBlockTtsText;
+  type PendingSpeech = {
+    speech: ReplyPayload;
+    source?: ReplyPayload;
+    answerSent: boolean;
+    assistantMessageIndex?: number;
+    targetUsed?: boolean;
+    unsentText?: string;
+  };
+  const deliverPendingSpeech = async ({
+    speech,
+    source,
+    answerSent,
+    assistantMessageIndex,
+    targetUsed,
+    unsentText,
+  }: PendingSpeech) => {
+    const pendingText = speech.text ?? "";
+    const parsedSpeech = hasReplyPayloadSpeechContent(speech);
+    if (suppressDelivery || (!pendingText.trim() && !parsedSpeech)) {
+      return;
+    }
+    const visibleText = parsedSpeech ? pendingText : cleanDeferredFinalText(pendingText);
+    const { autoMode, config: ttsConfig } = await resolveTtsSettingsSnapshotAsync({
+      cfg,
+      preparedTtsPreferences: state.preparedTtsPreferences,
+      sessionAuto: state.sessionTtsAuto,
+      agentId: sessionAgentId,
+      channelId: deliveryChannel,
+      accountId: replyRoute.accountId,
+    });
+    const taggedBlockSpeech =
+      autoMode === "tagged" &&
+      state.cleanBlockTtsDirectiveText &&
+      extractTtsDirectiveFacts(pendingText).facts;
+    if (
+      parsedSpeech ||
+      taggedBlockSpeech ||
+      (!answerSent && ttsConfig.mode === "final" && (replies.length === 0 || deferFinalTtsText))
+    ) {
+      const sendTtsFinal = async (ttsPayload: ReplyPayload) => {
+        let payload = ttsPayload;
+        if (source) {
+          const metadata = getReplyPayloadMetadata(source);
+          const suppressTarget =
+            (answerSent || targetUsed) &&
+            isSingleUseReplyToMode(
+              metadata?.replyDelivery?.replyToMode ??
+                resolveReplyToMode(cfg, deliveryChannel, replyRoute.accountId, replyRoute.chatType),
+            );
+          payload = applyReplyPayloadTargetPolicy(
+            setReplyPayloadMetadata(
+              {
+                ...ttsPayload,
+                replyToId: source.replyToId,
+                replyToTag: source.replyToTag,
+                replyToCurrent: source.replyToCurrent,
+              },
+              {
+                assistantMessageIndex,
+                precedingInputAnswer: true,
+                replyToIdExplicit: metadata?.replyToIdExplicit,
+                replyTargetSuppressed:
+                  metadata?.replyTargetSuppressed || suppressTarget || undefined,
+                replyDelivery: metadata?.replyDelivery,
+                replyDeliverySource: metadata?.replyDeliverySource,
+              },
+            ),
+          );
+        }
+        const finalReply = await state.sendFinalPayload(payload, {
+          abortSignal: getDispatchAbortSignal(),
+          skipTts: true,
+        });
+        if (assistantMessageIndex !== undefined) {
+          return;
+        }
+        queuedFinal ||= finalReply.queuedFinal;
+        routedFinalCount += finalReply.routedFinalCount;
+      };
+      try {
+        await waitForPendingDirectBlockReplyDelivery(getDispatchAbortSignal());
+        throwIfDispatchOperationAborted();
+        const ttsSyntheticReply = await state.maybeApplyTtsWithFinalizationLease(speech, "final");
+        throwIfDispatchOperationAborted();
+        if (ttsSyntheticReply.mediaUrl && (answerSent || !deferFinalTtsText)) {
+          const spokenText = ttsSyntheticReply.spokenText ?? ttsSyntheticReply.text;
+          const audio = {
+            ...(!answerSent && unsentText ? { text: unsentText } : {}),
+            mediaUrl: ttsSyntheticReply.mediaUrl,
+            audioAsVoice: ttsSyntheticReply.audioAsVoice,
+            spokenText,
+            trustedLocalMedia: true,
+          };
+          await sendTtsFinal(
+            answerSent ||
+              (!unsentText &&
+                (turnLedger.resolveTerminalDelivery() === "delivered" ||
+                  (assistantMessageIndex !== undefined && turnLedger.hasObservedDelivery())))
+              ? markReplyPayloadAsTtsSupplement(audio, spokenText, {
+                  visibleTextAlreadyDelivered: true,
+                })
+              : audio,
+          );
+        } else if (
+          !answerSent &&
+          (ttsSyntheticReply.mediaUrl ||
+            unsentText ||
+            (deferFinalTtsText && ttsSyntheticReply.text?.trim()) ||
+            needsTtsFallback(
+              Boolean(state.cleanBlockTtsDirectiveText),
+              visibleText,
+              ttsSyntheticReply.text,
+            ))
+        ) {
+          await sendTtsFinal(
+            unsentText ? { ...ttsSyntheticReply, text: unsentText } : ttsSyntheticReply,
+          );
+        }
+      } catch (err) {
+        if (isDispatchReplyOperationAbortedError(err)) {
+          throw err;
+        }
+        logVerbose(
+          `dispatch-from-config: accumulated block TTS failed: ${formatErrorMessage(err)}`,
+        );
+        const fallbackText = deferFinalTtsText ? visibleText : unsentText;
+        if (!answerSent && fallbackText?.trim()) {
+          await sendTtsFinal({ text: fallbackText });
+        }
+      }
+    }
+  };
+  const deliverEarlierBlockSpeech = async () => {
+    for (const { payload, assistantMessageIndex: index } of blockTtsRanges) {
+      if (
+        index === undefined ||
+        sentMessageIndexes.has(index) ||
+        !getReplyPayloadMetadata(payload)?.precedingInputAnswer
+      ) {
+        continue;
+      }
+      const { speech, targetUsed, unsentText } = await resolveBlockSpeech(index);
+      if (
+        !speech ||
+        !(
+          hasReplyPayloadSpeechContent(speech) ||
+          (!deferFinalTtsText && extractTtsDirectiveFacts(speech.text ?? "").facts)
+        )
+      ) {
+        continue;
+      }
+      const answered = replies.some((reply) => {
+        const metadata = getReplyPayloadMetadata(reply);
+        return metadata?.precedingInputAnswer && metadata.assistantMessageIndex === index;
+      });
+      if (deferFinalTtsText && answered) {
+        continue;
+      }
+      sentMessageIndexes.add(index);
+      deferredTtsTextPending &&= readPendingBlockSpeech();
+      await deliverPendingSpeech({
+        speech,
+        source: payload,
+        assistantMessageIndex: index,
+        answerSent: false,
+        targetUsed,
+        unsentText: answered ? undefined : unsentText,
+      });
+    }
+  };
   let continuationSettlementAttempted = false;
   let continuationSettlementRegistered = false;
   const settleContinuation = async (statusDelivered: boolean) => {
@@ -180,6 +390,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     }
     if (!explicitSilence) {
       await state.flushPendingCommentaryProgress();
+      if (deferFinalTtsText) {
+        await deliverEarlierBlockSpeech();
+      }
     }
     for (const [replyIndex, reply] of replies.entries()) {
       throwIfDispatchOperationAborted();
@@ -216,17 +429,26 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       }
       const terminal = isReplyPayloadTerminalContent(reply);
       const shouldAttachDeferredText = deferFinalTtsText && terminal;
+      const metadata = getReplyPayloadMetadata(reply);
+      const sentIndex = metadata?.precedingInputAnswer ? metadata.assistantMessageIndex : undefined;
+      const deferredTtsText =
+        sentIndex === undefined || explicitSilence
+          ? deferredTtsTextPending
+          : readBlockSpeech(
+              (range) =>
+                range.assistantMessageIndex === sentIndex &&
+                !wasSpoken(range) &&
+                !sentMessageIndexes.has(sentIndex),
+            );
       const finalReply = await state.sendFinalPayload(reply, {
         deliveryId: String(replyIndex),
-        ...(shouldAttachDeferredText ? { deferredTtsText: deferredTtsTextPending } : {}),
+        ...(shouldAttachDeferredText ? { deferredTtsText } : {}),
       });
-      const metadata = getReplyPayloadMetadata(reply);
       const hasSpeech = Boolean(metadata?.tts ?? extractTtsDirectiveFacts(reply.text ?? "").facts);
       if (terminal && !metadata?.precedingInputAnswer && hasSpeech) {
         deferredTtsTextPending = "";
       }
       state.observeDeliveryProgress(finalReply.dispatcherOutcome, "reply:final_delivered");
-      const sentIndex = metadata?.precedingInputAnswer ? metadata.assistantMessageIndex : undefined;
       if (
         sentIndex !== undefined &&
         hasSpeech &&
@@ -235,18 +457,14 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         !sentMessageIndexes.has(sentIndex) &&
         !explicitSilence
       ) {
-        const speech = resolveBlockSpeech(sentIndex);
-        if (speech) {
-          earlierBlockSpeech.push({
-            speech,
-            source: reply,
-            assistantMessageIndex: sentIndex,
-            spoken: finalReply.spoken,
-            outcome: finalReply.dispatcherOutcome ?? finalReply.routedOutcome,
-          });
-        }
+        earlierBlockSpeech.push({
+          source: reply,
+          assistantMessageIndex: sentIndex,
+          spoken: finalReply.spoken,
+          outcome: finalReply.dispatcherOutcome ?? finalReply.routedOutcome,
+        });
         sentMessageIndexes.add(sentIndex);
-        deferredTtsTextPending &&= readBlockSpeech((index) => !sentMessageIndexes.has(index));
+        deferredTtsTextPending &&= readPendingBlockSpeech();
       }
       if (finalReply.suppressionReason) {
         channelTransformSuppressedFinal ||= finalReply.suppressionReason === "channel_transform";
@@ -256,7 +474,12 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       }
       finalDeliveries.push(finalReply);
       if (shouldAttachDeferredText) {
-        deferredTtsTextPending = "";
+        if (sentIndex === undefined) {
+          deferredTtsTextPending = "";
+        } else {
+          sentMessageIndexes.add(sentIndex);
+          deferredTtsTextPending &&= readPendingBlockSpeech();
+        }
       }
       queuedFinal ||= finalReply.queuedFinal;
       routedFinalCount += finalReply.routedFinalCount;
@@ -355,161 +578,29 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     }
     throwIfDispatchOperationAborted();
   }
-  const pendingSpeech: Array<{
-    speech: ReplyPayload;
-    source?: ReplyPayload;
-    answerSent: boolean;
-    assistantMessageIndex?: number;
-  }> = [];
-  for (const { speech, source, assistantMessageIndex, spoken, outcome } of earlierBlockSpeech) {
-    const delivery =
-      (await runWithDispatchAbortSignal(getDispatchAbortSignal(), () => outcome)) ?? "delivered";
-    throwIfDispatchOperationAborted();
-    if (delivery === "failed-before-deliver" || (delivery === "delivered" && !spoken)) {
-      pendingSpeech.push({
-        speech,
-        source,
-        assistantMessageIndex,
-        answerSent: delivery === "delivered",
-      });
-    }
-  }
-  if (!explicitSilence && !deferFinalTtsText) {
-    for (const range of state.progressState.blockTtsRanges) {
-      const index = getReplyPayloadMetadata(range.payload)?.precedingInputAnswer
-        ? range.assistantMessageIndex
-        : undefined;
-      if (index === undefined || sentMessageIndexes.has(index)) {
-        continue;
-      }
-      const speech = resolveBlockSpeech(index);
-      if (
-        speech &&
-        (hasReplyPayloadSpeechContent(speech) || extractTtsDirectiveFacts(speech.text ?? "").facts)
-      ) {
-        sentMessageIndexes.add(index);
-        pendingSpeech.push({
-          speech,
-          source: range.payload,
-          assistantMessageIndex: index,
-          answerSent: false,
-        });
-        deferredTtsTextPending &&= readBlockSpeech(
-          (candidate) => !sentMessageIndexes.has(candidate),
-        );
-      }
-    }
-  }
-  pendingSpeech.push({ speech: { text: deferredTtsTextPending }, answerSent: false });
-  for (const { speech, source, answerSent, assistantMessageIndex } of pendingSpeech) {
-    const pendingText = speech.text ?? "";
-    const parsedSpeech = hasReplyPayloadSpeechContent(speech);
-    if (suppressDelivery || channelTransformSuppressed || (!pendingText.trim() && !parsedSpeech)) {
-      continue;
-    }
-    const visibleText = parsedSpeech ? pendingText : cleanDeferredFinalText(pendingText);
-    const { autoMode, config: ttsConfig } = await resolveTtsSettingsSnapshotAsync({
-      cfg,
-      preparedTtsPreferences: state.preparedTtsPreferences,
-      sessionAuto: state.sessionTtsAuto,
-      agentId: sessionAgentId,
-      channelId: deliveryChannel,
-      accountId: replyRoute.accountId,
-    });
-    const taggedBlockSpeech =
-      autoMode === "tagged" &&
-      state.cleanBlockTtsDirectiveText &&
-      extractTtsDirectiveFacts(pendingText).facts;
-    if (
-      parsedSpeech ||
-      taggedBlockSpeech ||
-      (!answerSent && ttsConfig.mode === "final" && (replies.length === 0 || deferFinalTtsText))
-    ) {
-      const sendTtsFinal = async (ttsPayload: ReplyPayload) => {
-        let payload = ttsPayload;
-        if (source) {
-          const metadata = getReplyPayloadMetadata(source);
-          const targetUsed =
-            (answerSent || Boolean(parsedSpeech && source.text)) &&
-            isSingleUseReplyToMode(
-              metadata?.replyDelivery?.replyToMode ??
-                resolveReplyToMode(cfg, deliveryChannel, replyRoute.accountId, replyRoute.chatType),
-            );
-          payload = applyReplyPayloadTargetPolicy(
-            setReplyPayloadMetadata(
-              {
-                ...ttsPayload,
-                replyToId: source.replyToId,
-                replyToTag: source.replyToTag,
-                replyToCurrent: source.replyToCurrent,
-              },
-              {
-                assistantMessageIndex,
-                precedingInputAnswer: true,
-                replyToIdExplicit: metadata?.replyToIdExplicit,
-                replyTargetSuppressed: metadata?.replyTargetSuppressed || targetUsed || undefined,
-                replyDelivery: metadata?.replyDelivery,
-                replyDeliverySource: metadata?.replyDeliverySource,
-              },
-            ),
-          );
-        }
-        const finalReply = await state.sendFinalPayload(payload, {
-          abortSignal: getDispatchAbortSignal(),
-          skipTts: true,
-        });
-        if (assistantMessageIndex !== undefined) {
-          return;
-        }
-        queuedFinal ||= finalReply.queuedFinal;
-        routedFinalCount += finalReply.routedFinalCount;
-      };
-      try {
-        await waitForPendingDirectBlockReplyDelivery(getDispatchAbortSignal());
-        throwIfDispatchOperationAborted();
-        const ttsSyntheticReply = await state.maybeApplyTtsWithFinalizationLease(speech, "final");
-        throwIfDispatchOperationAborted();
-        if (ttsSyntheticReply.mediaUrl && (answerSent || !deferFinalTtsText)) {
-          const spokenText = ttsSyntheticReply.spokenText ?? ttsSyntheticReply.text;
-          const audio = {
-            mediaUrl: ttsSyntheticReply.mediaUrl,
-            audioAsVoice: ttsSyntheticReply.audioAsVoice,
-            spokenText,
-            trustedLocalMedia: true,
-          };
-          await sendTtsFinal(
-            answerSent ||
-              turnLedger.resolveTerminalDelivery() === "delivered" ||
-              (assistantMessageIndex !== undefined && turnLedger.hasObservedDelivery())
-              ? markReplyPayloadAsTtsSupplement(audio, spokenText, {
-                  visibleTextAlreadyDelivered: true,
-                })
-              : audio,
-          );
-        } else if (
-          !answerSent &&
-          (ttsSyntheticReply.mediaUrl ||
-            (deferFinalTtsText && ttsSyntheticReply.text?.trim()) ||
-            needsTtsFallback(
-              Boolean(state.cleanBlockTtsDirectiveText),
-              visibleText,
-              ttsSyntheticReply.text,
-            ))
-        ) {
-          await sendTtsFinal(ttsSyntheticReply);
-        }
-      } catch (err) {
-        if (isDispatchReplyOperationAbortedError(err)) {
-          throw err;
-        }
-        logVerbose(
-          `dispatch-from-config: accumulated block TTS failed: ${formatErrorMessage(err)}`,
-        );
-        if (!answerSent && deferFinalTtsText && visibleText.trim()) {
-          await sendTtsFinal({ text: visibleText });
+  if (!channelTransformSuppressed) {
+    for (const { source, assistantMessageIndex, spoken, outcome } of earlierBlockSpeech) {
+      const delivery =
+        (await runWithDispatchAbortSignal(getDispatchAbortSignal(), () => outcome)) ?? "delivered";
+      throwIfDispatchOperationAborted();
+      if (delivery === "failed-before-deliver" || (delivery === "delivered" && !spoken)) {
+        const { speech, targetUsed, unsentText } = await resolveBlockSpeech(assistantMessageIndex);
+        if (speech) {
+          await deliverPendingSpeech({
+            speech,
+            source,
+            assistantMessageIndex,
+            answerSent: delivery === "delivered",
+            targetUsed,
+            unsentText,
+          });
         }
       }
     }
+    if (!explicitSilence && !deferFinalTtsText) {
+      await deliverEarlierBlockSpeech();
+    }
+    await deliverPendingSpeech({ speech: { text: deferredTtsTextPending }, answerSent: false });
   }
 
   await waitForPendingDirectBlockReplyDelivery(getDispatchAbortSignal());

@@ -98,6 +98,7 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         ttsRange = {
           assistantMessageIndex: metadata?.assistantMessageIndex,
           payload,
+          sends: [],
           start,
           end: state.progressState.accumulatedBlockTtsText.length,
         };
@@ -166,14 +167,17 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
           terminal || payload.isReasoning === true || payload.isCommentary === true
             ? visiblePayload
             : await maybeApplyTtsWithFinalizationLease(visiblePayload, "block");
+        const synthesized =
+          Boolean(metadata?.tts) && ttsPayload !== visiblePayload && Boolean(ttsPayload.spokenText);
         if (ttsRange && metadata?.tts) {
-          ttsRange.spoken ||= ttsPayload !== visiblePayload && Boolean(ttsPayload.spokenText);
           ttsPayload = setReplyPayloadMetadata(
             copyReplyPayloadMetadata(ttsPayload, { ...ttsPayload }),
             { tts: undefined },
           );
         }
         const normalizedPayload = await normalizeReplyMediaPayload(ttsPayload);
+        const spoken =
+          synthesized && Boolean(normalizedPayload.mediaUrl || normalizedPayload.mediaUrls?.length);
         let deliveryOperation: ReplyDispatchOperation = { kind: "raw", payload: normalizedPayload };
         if (operation.kind === "prepared") {
           const plan = createStructuredOutboundPayloadPlan([normalizedPayload])[0];
@@ -196,12 +200,17 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
             context?.deliveryIntentId,
           );
           const outcome = state.recordRoutedBlockReplyDelivery(normalizedPayload, result);
+          ttsRange?.sends.push({ spoken, outcome: outcome ?? "cancelled" });
           if (outcome === "delivered" && !state.suppressAutomaticSourceDelivery) {
             await params.replyOptions?.onBlockReplyQueued?.(visiblePayload, queuedContext);
           }
         } else {
           markInboundDedupeReplayUnsafe();
           const delivery = state.sendTrackedBlockReply(deliveryOperation);
+          ttsRange?.sends.push({
+            spoken,
+            outcome: delivery.queued ? (delivery.outcome ?? "failed-deliver") : "cancelled",
+          });
           state.observeDeliveryProgress(delivery.outcome, "reply:block_delivered");
           if (delivery.queued) {
             const pending = (delivery.outcome ?? dispatcher.waitForIdle()).then(() => undefined);

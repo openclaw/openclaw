@@ -544,3 +544,190 @@ describe.each(["all", "first"] as const)("recovered speech reply target (mode: %
     expect(getReplyPayloadMetadata(recovered ?? {})?.replyTargetSuppressed === true).toBe(!quoted);
   });
 });
+
+describe("earlier block with parsed speech when voice and text share one message", () => {
+  it.each([
+    { shown: undefined, followUp: true, speechAvailable: true },
+    { shown: undefined, followUp: false, speechAvailable: true },
+    { shown: undefined, followUp: true, speechAvailable: false },
+    { shown: "Done.", followUp: true, speechAvailable: true },
+    { shown: "Done.", followUp: true, speechAvailable: false },
+  ])(
+    "arrives once before the follow-up (caption: $shown, follow-up: $followUp, speech: $speechAvailable)",
+    async ({ shown, followUp, speechAvailable }) => {
+      installCaptionedVoiceTestPlugin("telegram");
+      const synthesize = vi.mocked(ttsSynthesis.textToSpeechCore);
+      if (!speechAvailable) {
+        synthesize.mockResolvedValue({ success: false, error: "speech service failed" });
+      }
+      await dispatchReplyFromConfig({
+        ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram", ChatType: "direct" }),
+        cfg: { tts: { auto: "always", mode: "final", provider: "openai" } },
+        dispatcher,
+        replyResolver: async (_ctx, opts) => {
+          await opts?.onBlockReply?.(
+            setReplyPayloadMetadata(
+              { text: shown, replyToId: "42", replyToCurrent: true },
+              {
+                assistantMessageIndex: 0,
+                precedingInputAnswer: true,
+                replyToIdExplicit: true,
+                replyDelivery: { replyToMode: "first" },
+                tts: { tagged: true, text: speech, visibleText: shown },
+              },
+            ),
+          );
+          return followUp
+            ? setReplyPayloadMetadata({ text: "See you tomorrow." }, { assistantMessageIndex: 1 })
+            : undefined;
+        },
+      });
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+
+      expect(synthesize.mock.calls.map(([request]) => request.text)).toEqual([
+        speech,
+        ...(followUp ? ["See you tomorrow."] : []),
+      ]);
+      const mediaUrl = speechAvailable ? audioPath : undefined;
+      expect(
+        delivered.slice(0, followUp ? 2 : 1).map((payload) => [payload.text, payload.mediaUrl]),
+      ).toEqual([
+        [shown ?? (speechAvailable ? undefined : speech), mediaUrl],
+        ...(followUp ? [["See you tomorrow.", mediaUrl]] : []),
+      ]);
+      expect(delivered[0]?.replyToId).toBe("42");
+      expect(getReplyPayloadMetadata(delivered[0] ?? {})?.replyTargetSuppressed).not.toBe(true);
+    },
+  );
+});
+
+it.each([undefined, "Done."])(
+  "keeps each answer's own caption when voice and text share one message (caption: %s)",
+  async (shown) => {
+    installCaptionedVoiceTestPlugin("telegram");
+    const tts = { tagged: true as const, text: speech, visibleText: shown };
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+      cfg: { tts: { auto: "always", mode: "final", provider: "openai" } },
+      dispatcher,
+      replyResolver: async (_ctx, opts) => {
+        const answers = () => [
+          setReplyPayloadMetadata(
+            { text: shown },
+            { assistantMessageIndex: 0, precedingInputAnswer: true, tts },
+          ),
+          setReplyPayloadMetadata({ text: "See you tomorrow." }, { assistantMessageIndex: 1 }),
+        ];
+        for (const block of answers()) {
+          await opts?.onBlockReply?.(block);
+        }
+        return answers();
+      },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    expect(
+      vi.mocked(ttsSynthesis.textToSpeechCore).mock.calls.map(([request]) => request.text),
+    ).toEqual([speech, "See you tomorrow."]);
+    expect(delivered.map((payload) => [payload.text, payload.mediaUrl])).toEqual([
+      [shown, audioPath],
+      ["See you tomorrow.", audioPath],
+    ]);
+  },
+);
+
+describe.each([false, true])("earlier block send outcome (routed: %s)", (routed) => {
+  it.each([
+    { name: "never sent", mode: "all", error: notSent, recovered: true },
+    { name: "never sent", mode: "final", error: notSent, recovered: true },
+    { name: "never sent", mode: "final", error: notSent, recovered: true, speechFails: true },
+    { name: "possibly sent", mode: "all", error: new Error("?"), recovered: false },
+    { name: "kept by the queue", mode: "all", error: queueOwned, recovered: false },
+    { name: "delivered", mode: "all", error: undefined, recovered: false },
+  ] satisfies Array<{
+    name: string;
+    mode: "all" | "final";
+    error: Error | undefined;
+    recovered: boolean;
+    speechFails?: boolean;
+  }>)(
+    "recovers a $mode mode block that was $name: $recovered (speech fails: $speechFails)",
+    async ({ mode, error, recovered, speechFails }) => {
+      const shown = "Done.";
+      if (speechFails) {
+        vi.mocked(ttsSynthesis.textToSpeechCore).mockResolvedValue({
+          success: false,
+          error: "speech service failed",
+        });
+      }
+      const sent: ReplyPayload[] = [];
+      const send = (payload: ReplyPayload) => {
+        sent.push(payload);
+        return sent.length === 1 ? error : undefined;
+      };
+      dispatcher = createReplyDispatcher({
+        deliver: async (payload) => {
+          const failure = send(payload);
+          if (failure) {
+            throw failure;
+          }
+        },
+      });
+      mocks.routeReply.mockImplementation(async ({ payload }) => {
+        const cause = send(payload);
+        return cause
+          ? {
+              ok: false,
+              delivered: false,
+              error: cause.message,
+              cause,
+              ...(cause === queueOwned ? { queueCustody: "held" as const } : {}),
+            }
+          : { ok: true, delivered: true, messageId: "mock" };
+      });
+      await dispatchReplyFromConfig({
+        ctx: buildTestCtx({
+          Provider: routed ? "slack" : "telegram",
+          Surface: routed ? "slack" : "telegram",
+          ...(routed ? { OriginatingChannel: "telegram", OriginatingTo: "telegram:999" } : {}),
+        }),
+        cfg: { tts: { auto: "tagged", mode, provider: "openai" } },
+        dispatcher,
+        replyResolver: async (_ctx, opts) => {
+          await opts?.onBlockReply?.(
+            setReplyPayloadMetadata(
+              { text: shown, replyToId: "42", replyToCurrent: true },
+              {
+                assistantMessageIndex: 0,
+                precedingInputAnswer: true,
+                replyToIdExplicit: true,
+                replyDelivery: { replyToMode: "first" },
+                tts: { tagged: true, text: speech, visibleText: shown },
+              },
+            ),
+          );
+          return setReplyPayloadMetadata(
+            { text: "See you tomorrow." },
+            { assistantMessageIndex: 1 },
+          );
+        },
+      });
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+
+      const first = [shown, mode === "all" ? audioPath : undefined];
+      expect(sent.map((payload) => [payload.text, payload.mediaUrl])).toEqual([
+        first,
+        ["See you tomorrow.", undefined],
+        ...(recovered ? [[shown, speechFails ? undefined : audioPath]] : []),
+      ]);
+      if (recovered) {
+        expect(sent.at(-1)?.replyToId).toBe("42");
+        expect(sent.at(-1)?.ttsSupplement).toBeUndefined();
+        expect(getReplyPayloadMetadata(sent.at(-1) ?? {})?.replyTargetSuppressed).not.toBe(true);
+      }
+    },
+  );
+});
