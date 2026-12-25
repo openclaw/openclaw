@@ -128,9 +128,12 @@ async function sendLineProviderMessages(
   operation: "push" | "reply",
   token: string,
   request: LineProviderRequest,
+  {
+    authorize,
+    assertDirectAdapterHandoff,
+  }: Pick<LinePushOpts, "authorize" | "assertDirectAdapterHandoff">,
   retryKey?: string,
-  authorize?: LineSendOpts["authorize"],
-  assertDirectAdapterHandoff?: () => void,
+  retryWithoutQuote = true,
 ): Promise<LineProviderResponse> {
   const send = (body: LineProviderRequest) => {
     const post = () =>
@@ -147,9 +150,10 @@ async function sendLineProviderMessages(
   try {
     return await send(request);
   } catch (error) {
-    const unquoted = isDefinitiveLineBadRequest(error)
-      ? withoutLineQuoteTokens(request.messages)
-      : undefined;
+    const unquoted =
+      retryWithoutQuote && isDefinitiveLineBadRequest(error)
+        ? withoutLineQuoteTokens(request.messages)
+        : undefined;
     if (!unquoted) {
       throw error;
     }
@@ -257,6 +261,7 @@ async function pushLineMessages(
   to: string,
   messages: Message[],
   opts: LinePushOpts,
+  retryWithoutQuote = true,
 ): Promise<LineSendResult> {
   if (messages.length === 0) {
     throw new Error("Message must be non-empty for LINE sends");
@@ -273,9 +278,9 @@ async function pushLineMessages(
     "push",
     token,
     { to: chatId, messages: normalizedMessages },
+    opts,
     retryKey,
-    opts.authorize,
-    opts.assertDirectAdapterHandoff,
+    retryWithoutQuote,
   );
   const { messageId, messageIds } = resolveLineProviderMessageIds(response, "push");
   const result: LineSendResult = {
@@ -331,9 +336,7 @@ export async function replyMessageLine(
     "reply",
     token,
     { replyToken, messages: normalizedMessages },
-    undefined,
-    opts.authorize,
-    opts.assertDirectAdapterHandoff,
+    opts,
   );
   const { messageIds } = resolveLineProviderMessageIds(response, "reply");
   recordLineOutboundActivity(account.accountId, { messageIds });
@@ -344,7 +347,9 @@ export async function pushMessagesLine(
   messages: Message[],
   opts: LinePushOpts,
 ): Promise<LineSendResult> {
-  return pushLineMessages(to, messages, opts);
+  const retryWithoutQuote =
+    messages.length === 1 || messages.every((message) => message.type === "text");
+  return pushLineMessages(to, messages, opts, retryWithoutQuote);
 }
 
 export async function pushLocationMessage(

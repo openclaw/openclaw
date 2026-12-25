@@ -563,8 +563,7 @@ it.each(["direct push", "auto-reply"] as const)(
     };
     const card = expect.objectContaining({ type: "flex", altText: "Code", quickReply });
     expect(requests.map((request) => request.body.messages)).toEqual([
-      ...(quoted ? [[{ ...caption, quoteToken: "old-quote" }, card]] : []),
-      [caption, card],
+      [quoted ? { ...caption, quoteToken: "old-quote" } : caption, card],
       [{ ...caption, quickReply }],
     ]);
     expect(recordChannelActivityMock).toHaveBeenCalledOnce();

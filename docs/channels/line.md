@@ -145,7 +145,7 @@ A reply is sent unquoted when:
 - The reply contains only Flex cards, media, or location pins.
 - It answers one of the bot's own messages, a skipped group-history message, or a button tap.
 - The quoted message is older than the last Gateway restart or the 500 most recent per account, or the send comes from a separate process such as `openclaw message send`.
-- LINE rejects the quote with HTTP 400.
+- LINE definitively rejects a quoted send with HTTP 400. If the rejected push batch mixes text and rich content, OpenClaw recovers the text and quick replies without the rejected quote instead of resending the rich content.
 
 ## Block streaming
 

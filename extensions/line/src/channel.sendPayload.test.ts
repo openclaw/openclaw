@@ -228,7 +228,11 @@ it("recovers only the text and controls after the accepted prefix of a rejected 
     .mockRejectedValueOnce(rejected);
   const onDeliveryResult = vi.fn();
   const caught = await send(
-    { text: "answer", mediaUrls: Array(6).fill(imageUrl), line: { quickReplies: ["Continue"] } },
+    {
+      text: "answer\n\n```js\nunattemptedCard()\n```",
+      mediaUrls: Array(6).fill(imageUrl),
+      line: { quickReplies: ["Continue"] },
+    },
     { onDeliveryResult },
   ).catch((error: unknown) => error);
   const image = { type: "image", originalContentUrl: imageUrl, previewImageUrl: imageUrl };

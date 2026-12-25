@@ -97,6 +97,15 @@ describe("LINE send helpers", () => {
   const fixedSentAt = 1_800_000_000_000;
   const pushText = (channelAccessToken?: string) =>
     send.pushMessageLine("U123", "Hello", { ...options, channelAccessToken });
+  function sentMessageBatches() {
+    return fetchLine.mock.calls.map(([, init]) => {
+      const body = (init as RequestInit).body;
+      if (typeof body !== "string") {
+        throw new Error("Expected LINE request JSON");
+      }
+      return (JSON.parse(body) as { messages: unknown[] }).messages;
+    });
+  }
   async function captureError(run: () => Promise<unknown>): Promise<unknown> {
     try {
       await run();
@@ -373,6 +382,7 @@ describe("LINE send helpers", () => {
   it.each([
     ["push", "initial denial", false, false, 0],
     ["push", "revoked quote fallback", true, false, 1],
+    ["push", "allowed quote fallback", true, true, 2],
     ["reply", "allowed quote fallback", true, true, 2],
   ] as const)(
     "authorizes %s at each attempt: %s",
@@ -397,18 +407,31 @@ describe("LINE send helpers", () => {
       expect(fetchLine).toHaveBeenCalledTimes(attempts);
       expect(authorize).toHaveBeenCalledTimes(initiallyAllowed ? 2 : 1);
       if (allowFallback) {
-        const messagesSent = fetchLine.mock.calls.map(([, init]) => {
-          const body = (init as RequestInit).body;
-          if (typeof body !== "string") {
-            throw new Error("Expected LINE request JSON");
-          }
-          return (JSON.parse(body) as { messages: unknown[] }).messages;
-        });
-        expect(messagesSent).toEqual([
+        expect(sentMessageBatches()).toEqual([
           [{ type: "text", text: "answering you", quoteToken: "stale-token" }],
           [{ type: "text", text: "answering you" }],
         ]);
       }
+    },
+  );
+
+  it.each(["standalone media push", "reply"] as const)(
+    "retains the image on an unquoted retry for a %s",
+    async (route) => {
+      const url = "https://example.test/original.jpg";
+      const image = { type: "image" as const, originalContentUrl: url, previewImageUrl: url };
+      const caption = { type: "text" as const, text: "Image caption" };
+      const opts = { ...options, quoteToken: "stale-quote" };
+      fetchLine.mockResolvedValueOnce(new Response("invalid quote", { status: 400 }));
+      if (route === "reply") {
+        await send.replyMessageLine("reply-token", [image, caption], opts);
+      } else {
+        await send.pushMessageLine("U123", caption.text, { ...opts, mediaUrl: url });
+      }
+      expect(sentMessageBatches()).toEqual([
+        [image, { ...caption, quoteToken: "stale-quote" }],
+        [image, caption],
+      ]);
     },
   );
 
