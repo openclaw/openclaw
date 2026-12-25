@@ -13,6 +13,7 @@ import {
   resolveCronDefaultDeliveryDestination,
   resolveCronDeliveryMode,
 } from "../delivery-defaults.js";
+import { normalizeCronCommandArgv, normalizeCronCommandEnv } from "../normalize-payload.js";
 import { parseCronPacingBounds } from "../pacing.js";
 import { parseAbsoluteTimeMs } from "../parse.js";
 import { findCronScriptDefect } from "../script-lint.js";
@@ -151,6 +152,18 @@ export function assertSupportedJobSpec(
     throw new Error(
       'cron sessionTarget "isolated" requires payload.kind="agentTurn", "command", or "script"',
     );
+  }
+}
+
+export function assertCommandPayloadSupport(job: Pick<CronJob, "payload">) {
+  if (job.payload.kind !== "command") {
+    return;
+  }
+  if (!normalizeCronCommandArgv(job.payload.argv)) {
+    throw new Error("command argv must be a non-empty array of non-empty strings");
+  }
+  if (job.payload.env !== undefined && normalizeCronCommandEnv(job.payload.env) === undefined) {
+    throw new Error("command env must be an object with non-blank keys and string values");
   }
 }
 

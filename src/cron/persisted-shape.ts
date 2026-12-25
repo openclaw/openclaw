@@ -5,6 +5,7 @@ import {
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { compileSafeRegex } from "../security/safe-regex.js";
 import { assertCronActiveHours } from "./active-hours.js";
+import { normalizeCronCommandEnv } from "./normalize-payload.js";
 import { parseAbsoluteTimeMs } from "./parse.js";
 import {
   isAutomationLastMeaningfulResult,
@@ -315,6 +316,13 @@ export function getInvalidPersistedCronJobReason(
       !Array.isArray(argv) ||
       argv.length === 0 ||
       argv.some((value) => typeof value !== "string" || value.length === 0)
+    ) {
+      return "invalid-payload";
+    }
+    if (
+      payloadRecord.env !== undefined &&
+      payloadRecord.env !== null &&
+      normalizeCronCommandEnv(payloadRecord.env) === undefined
     ) {
       return "invalid-payload";
     }

@@ -391,15 +391,20 @@ it.each<[UnknownRecord, RegExp]>([
   expect(() => normalizeCronJobCreate(job)).toThrow(match);
 });
 
-it.each([[null], ["bad"], [[]], [{ FOO: 123 }], [{ " ": "x" }]])(
-  "rejects invalid command env %j on create and update",
-  (env) => {
-    const payload = { kind: "command", argv: ["true"], env };
-    const message = "command env must be an object with non-blank keys and string values";
-    expect(() => normalizeCronJobCreate({ payload })).toThrow(message);
-    expect(() => normalizeCronJobPatch({ payload })).toThrow(message);
-  },
-);
+it.each([
+  [null],
+  ["bad"],
+  [[]],
+  [new Map([["FOO", "bar"]])],
+  [new Date(0)],
+  [{ FOO: 123 }],
+  [{ " ": "x" }],
+])("rejects invalid command env %j on create and update", (env) => {
+  const payload = { kind: "command", argv: ["true"], env };
+  const message = "command env must be an object with non-blank keys and string values";
+  expect(() => normalizeCronJobCreate({ payload })).toThrow(message);
+  expect(() => normalizeCronJobPatch({ payload })).toThrow(message);
+});
 
 it("preserves an empty command env and omits an undefined env on create and update", () => {
   const command = { kind: "command", argv: ["true"] };

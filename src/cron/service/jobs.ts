@@ -40,6 +40,7 @@ import {
 import { reconcileToolsAllowAuthority } from "./jobs-tool-policy.js";
 import {
   assertAnnounceDeliveryChannelSupport,
+  assertCommandPayloadSupport,
   assertTimeScheduleSatisfiable,
   assertDeliverySupport,
   assertExecutionPolicy,
@@ -175,6 +176,7 @@ function validateFullJob(
     validateCapabilities();
   }
   assertSupportedJobSpec(job);
+  assertCommandPayloadSupport(job);
   assertPacingSupport(job);
   assertExecutionPolicy(job);
   if (context.kind !== "declarative") {
@@ -248,6 +250,7 @@ export function createJob(
   delete initialState.sourceIdentity;
   delete initialState.streamSourceIdentity;
   assertCronJobStateTimestamps(initialState);
+  assertCommandPayloadSupport({ payload: input.payload });
   const job: CronStoredJob = {
     id,
     ...(input.activationPending ? { requiresOperatorSource: true } : {}),
@@ -630,6 +633,7 @@ export function applyDeclarativeJobSpec(
   } else {
     delete job.idleOnly;
   }
+  assertCommandPayloadSupport({ payload: input.payload });
   job.payload =
     input.payload.kind === "script"
       ? normalizeCronScriptPayload(structuredClone(input.payload))

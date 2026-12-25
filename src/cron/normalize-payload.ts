@@ -25,8 +25,16 @@ function normalizeTrimmedStringArray(value: unknown): string[] | null | undefine
   return value === null ? null : undefined;
 }
 
-function normalizeCommandEnv(value: unknown): Record<string, string> | undefined {
+function isPlainCommandEnvObject(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+export function normalizeCronCommandEnv(value: unknown): Record<string, string> | undefined {
+  if (!isPlainCommandEnvObject(value)) {
     return undefined;
   }
   const entries: Array<[string, string]> = [];
@@ -164,7 +172,7 @@ export function normalizeCronPayload(payload: UnknownRecord, authored = false): 
     }
   }
   if ("env" in next) {
-    const env = normalizeCommandEnv(next.env);
+    const env = normalizeCronCommandEnv(next.env);
     if (env !== undefined) {
       next.env = env;
     } else if (authoredKind === "command" && next.env !== undefined) {

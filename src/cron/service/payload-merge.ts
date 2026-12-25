@@ -1,3 +1,4 @@
+import { normalizeCronCommandArgv, normalizeCronCommandEnv } from "../normalize-payload.js";
 import type { CronPayload, CronPayloadPatch } from "../types.js";
 
 type CronPayloadToolAllow = Pick<CronPayload, "toolsAllow" | "toolsAllowIsDefault">;
@@ -51,14 +52,22 @@ function mergePayloadFields(existing: CronPayload, patch: CronPayloadPatch): Cro
       next.text = patch.text;
     }
   } else if (patch.kind === "command" && next.kind === "command") {
-    if (Array.isArray(patch.argv)) {
-      next.argv = patch.argv;
+    if ("argv" in patch && patch.argv !== undefined) {
+      const argv = normalizeCronCommandArgv(patch.argv);
+      if (!argv) {
+        throw new Error("command argv must be a non-empty array of non-empty strings");
+      }
+      next.argv = argv;
     }
     if (typeof patch.cwd === "string") {
       next.cwd = patch.cwd;
     }
-    if (patch.env && typeof patch.env === "object" && !Array.isArray(patch.env)) {
-      next.env = patch.env;
+    if ("env" in patch && patch.env !== undefined) {
+      const env = normalizeCronCommandEnv(patch.env);
+      if (!env) {
+        throw new Error("command env must be an object with non-blank keys and string values");
+      }
+      next.env = env;
     }
     if (typeof patch.input === "string") {
       next.input = patch.input;

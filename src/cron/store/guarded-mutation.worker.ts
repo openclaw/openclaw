@@ -357,6 +357,14 @@ export function mutateCronJobsInWorker(
             input.jobMutation.kind !== "remove" &&
             restoreLegacyTimedEnds(db, input.storeKey, [expectedCurrent]);
           const plan = planCronJobMutation(previous, input.jobMutation, mutationSnapshot);
+          if (
+            input.jobMutation.kind === "add" &&
+            plan.created &&
+            plan.job &&
+            inventory.rows.some((row) => row.job_id === plan.job!.id.toWellFormed())
+          ) {
+            throw new Error(`cron job already exists: ${plan.job.id}`);
+          }
           const streamSecurity = input.streamSecurity;
           const unchangedDeclaration =
             input.jobMutation.kind === "add" && plan.created === false && plan.updated === false;

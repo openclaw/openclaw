@@ -558,3 +558,43 @@ it("keeps an older explicit account pin until a model or agent edit, or a remind
   expect(update({ agentId: "other" })).toBeUndefined();
   expect(update({}, { inferenceBinding: null })).toBeUndefined();
 });
+
+it("validates command argv and env across create, patch, and declarative mutations", () => {
+  const commandInput = (overrides: Record<string, unknown> = {}) =>
+    input({
+      sessionTarget: "isolated",
+      payload: { kind: "command", argv: ["echo", "ok"], ...overrides } as CronJobCreate["payload"],
+    });
+  class CustomEnv {
+    get MODE() {
+      return "prod";
+    }
+  }
+  for (const badEnv of [{ MODE: 123 }, null, "bad", ["bad"], new CustomEnv(), { " ": "x" }]) {
+    expect(() => createTestJob(commandInput({ env: badEnv }))).toThrow(
+      "command env must be an object with non-blank keys and string values",
+    );
+  }
+  expect(() => createTestJob(commandInput({ argv: [""] }))).toThrow(
+    "command argv must be a non-empty array of non-empty strings",
+  );
+
+  const current = createTestJob(commandInput({ env: { MODE: "test" } }));
+  expect(() =>
+    applyJobPatch(current, { payload: { kind: "command", env: { MODE: 123 } as never } }),
+  ).toThrow("command env must be an object with non-blank keys and string values");
+  expect(() => applyJobPatch(current, { payload: { kind: "command", argv: [] } })).toThrow(
+    "command argv must be a non-empty array of non-empty strings",
+  );
+  expect(current.payload).toMatchObject({ kind: "command", env: { MODE: "test" } });
+  expect(() =>
+    applyDeclarativeJobSpec(
+      structuredClone(current),
+      commandInput({ env: new CustomEnv() }),
+      convergence,
+    ),
+  ).toThrow("command env must be an object with non-blank keys and string values");
+
+  applyJobPatch(current, { payload: { kind: "command", env: undefined } });
+  expect(current.payload).toMatchObject({ kind: "command", env: { MODE: "test" } });
+});

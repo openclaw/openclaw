@@ -4,6 +4,7 @@ import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { pluginCommandSchedule } from "../plugin-command-schedule.test-support.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../plugin-command-schedule.types.js";
+import { CronService } from "../service.js";
 import { setupCronServiceSuite } from "../service.test-harness.js";
 import * as cronStoreModule from "../store.js";
 import { loadCronStore, saveCronStore } from "../store.js";
@@ -146,13 +147,26 @@ describe("cron service store seam coverage", () => {
       id: "stored-command",
       payload: { kind: "command", argv: ["true"] },
     });
+    const validEnvCommand = createReloadCronJob({
+      id: "valid-env-command",
+      payload: { kind: "command", argv: ["true"], env: { MODE: "test" } },
+    });
+    const mixedEnvCommand = { ...command, id: "mixed-env-command" };
     const invalidCommand = { ...command, id: "invalid-argv" };
     const healthy = createReloadCronJob({ id: "healthy" });
-    await writeJobStore(storePath, [agentTurn, command, invalidCommand, healthy]);
+    await writeJobStore(storePath, [
+      agentTurn,
+      command,
+      validEnvCommand,
+      mixedEnvCommand,
+      invalidCommand,
+      healthy,
+    ]);
     const db = openOpenClawStateDatabase().db;
     const setPayload = db.prepare(
       "UPDATE cron_jobs SET job_json = json_set(job_json, '$.payload', json(?)) WHERE job_id = ?",
     );
+    const mixedEnv = { REPORT_DIR: "/srv/reports", RETRIES: 3 };
     setPayload.run(
       JSON.stringify({
         kind: "agentTurn",
@@ -170,20 +184,172 @@ describe("cron service store seam coverage", () => {
       JSON.stringify({ kind: "command", argv: ["true"], cwd: "   ", input: 7, env: null }),
       command.id,
     );
+    setPayload.run(
+      JSON.stringify({ kind: "command", argv: ["true"], env: mixedEnv }),
+      mixedEnvCommand.id,
+    );
     setPayload.run(JSON.stringify({ kind: "command", argv: [] }), invalidCommand.id);
     const state = createStoreTestState(storePath);
-
-    await ensureLoaded(state);
-
-    expect(state.store?.jobs.map((job) => [job.id, job.payload])).toEqual([
+    const expectedActive = [
       [agentTurn.id, { kind: "agentTurn", message: "check" }],
       [command.id, { kind: "command", argv: ["true"] }],
+      [validEnvCommand.id, { kind: "command", argv: ["true"], env: { MODE: "test" } }],
       [healthy.id, healthy.payload],
-    ]);
-    expect(await cronStoreModule.loadCronQuarantinedJobs(storePath)).toMatchObject([
+    ];
+    const expectedQuarantined = [
+      { reason: "invalid-payload", job: { id: mixedEnvCommand.id, payload: { env: mixedEnv } } },
       { reason: "invalid-payload", job: { id: invalidCommand.id, payload: { argv: [] } } },
-    ]);
+    ];
+
+    await ensureLoaded(state);
+    expect(state.store?.jobs.map((job) => [job.id, job.payload])).toEqual(expectedActive);
+    expect(await cronStoreModule.loadCronQuarantinedJobs(storePath)).toMatchObject(
+      expectedQuarantined,
+    );
+
+    await ensureLoaded(state, { forceReload: true });
+    expect(state.store?.jobs.map((job) => [job.id, job.payload])).toEqual(expectedActive);
+    expect(await cronStoreModule.loadCronQuarantinedJobs(storePath)).toMatchObject(
+      expectedQuarantined,
+    );
   });
+
+  it("rejects malformed direct CronService command env edits without clearing saved overrides", async () => {
+    const { storePath } = await makeStorePath();
+    const cron = new CronService({
+      scheduler: createTestGatewayScheduler(),
+      storePath,
+      cronEnabled: false,
+      log: logger,
+      nowMs: () => STORE_TEST_NOW,
+      enqueueSystemEvent: vi.fn(),
+      runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
+    });
+    try {
+      const commandJob = await cron.add({
+        name: "command with env",
+        enabled: false,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "isolated",
+        wakeMode: "next-heartbeat",
+        payload: { kind: "command", argv: ["echo", "ok"], env: { MODE: "test" } },
+      });
+      for (const badEnv of [
+        { MODE: 123 },
+        null,
+        "bad",
+        ["bad"],
+        new Map([["MODE", "prod"]]),
+        new Date(0),
+        { " ": "x" },
+      ]) {
+        await expect(
+          cron.update(commandJob.id, {
+            payload: { kind: "command", env: badEnv as never },
+          }),
+        ).rejects.toThrow("command env must be an object with non-blank keys and string values");
+      }
+      expect((await loadCronStore(storePath)).jobs[0]?.payload).toMatchObject({
+        kind: "command",
+        argv: ["echo", "ok"],
+        env: { MODE: "test" },
+      });
+
+      const agentJob = await cron.add({
+        name: "agent convert",
+        enabled: false,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "isolated",
+        wakeMode: "next-heartbeat",
+        payload: { kind: "agentTurn", message: "before" },
+      });
+      await expect(
+        cron.update(agentJob.id, {
+          payload: { kind: "command", argv: ["echo"], env: null as never },
+        }),
+      ).rejects.toThrow("command env must be an object with non-blank keys and string values");
+      expect(
+        (await loadCronStore(storePath)).jobs.find((job) => job.id === agentJob.id)?.payload,
+      ).toMatchObject({ kind: "agentTurn", message: "before" });
+
+      const converted = await cron.update(agentJob.id, {
+        payload: { kind: "command", argv: ["echo", "ready"], env: undefined },
+      });
+      expect(converted.payload).not.toHaveProperty("env");
+      expect(
+        (await loadCronStore(storePath)).jobs.find((job) => job.id === agentJob.id)?.payload,
+      ).toMatchObject({ kind: "command", argv: ["echo", "ready"] });
+
+      const db = openOpenClawStateDatabase().db;
+      const setPayload = db.prepare(
+        "UPDATE cron_jobs SET job_json = json_set(job_json, '$.payload', json(?)) WHERE job_id = ?",
+      );
+      const mixedEnv = { REPORT_DIR: "/srv/reports", RETRIES: 3 };
+      setPayload.run(
+        JSON.stringify({ kind: "command", argv: ["echo", "ready"], env: mixedEnv }),
+        agentJob.id,
+      );
+      await expect(
+        cron.add({
+          id: agentJob.id,
+          name: "overwrite attempt",
+          enabled: false,
+          schedule: { kind: "every", everyMs: 60_000 },
+          sessionTarget: "isolated",
+          wakeMode: "next-heartbeat",
+          payload: { kind: "command", argv: ["true"] },
+        }),
+      ).rejects.toThrow(`cron job already exists: ${agentJob.id}`);
+      const preservedRow = db
+        .prepare("SELECT job_json FROM cron_jobs WHERE job_id = ?")
+        .get(agentJob.id) as { job_json: string };
+      expect(JSON.parse(preservedRow.job_json).payload).toEqual({
+        kind: "command",
+        argv: ["echo", "ready"],
+        env: mixedEnv,
+      });
+    } finally {
+      cron.stop();
+    }
+  });
+
+  it.each([true, false])(
+    "allows unrelated edits on a standalone stored env:null command (cronEnabled=%s)",
+    async (cronEnabled) => {
+      const { storePath } = await makeStorePath();
+      const job = createReloadCronJob({
+        id: `standalone-null-env-${String(cronEnabled)}`,
+        sessionTarget: "isolated",
+        payload: { kind: "command", argv: ["true"] },
+      });
+      await writeJobStore(storePath, [job]);
+      openOpenClawStateDatabase()
+        .db.prepare(
+          "UPDATE cron_jobs SET job_json = json_set(job_json, '$.payload', json(?)) WHERE job_id = ?",
+        )
+        .run(JSON.stringify({ kind: "command", argv: ["true"], env: null }), job.id);
+      const cron = new CronService({
+        scheduler: createTestGatewayScheduler(),
+        storePath,
+        cronEnabled,
+        log: logger,
+        nowMs: () => STORE_TEST_NOW,
+        enqueueSystemEvent: vi.fn(),
+        runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
+      });
+      try {
+        await cron.update(job.id, { name: "renamed" });
+        await cron.update(job.id, { enabled: false });
+        const updated = await cron.update(job.id, {
+          payload: { kind: "command", env: undefined },
+        });
+        expect(updated).toMatchObject({ name: "renamed", enabled: false });
+        expect(updated.payload).not.toHaveProperty("env");
+      } finally {
+        cron.stop();
+      }
+    },
+  );
 
   it("quarantines unsatisfiable schedules and persisted timestamps outside the Date domain", async () => {
     const { storePath } = await makeStorePath();

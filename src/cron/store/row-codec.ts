@@ -144,7 +144,17 @@ export function rowToCronJob(
     toolsAllowExecTargetRequirement: _rawToolsAllowExecTargetRequirement,
     ...runtimeConfig
   } = decodeRuntimeCronJobConfig(jobJson);
-  const payload = isRecord(runtimeConfig.payload) ? runtimeConfig.payload : undefined;
+  const rawPayload = isRecord(runtimeConfig.payload) ? runtimeConfig.payload : undefined;
+  const payload =
+    rawPayload?.kind === "command" && rawPayload.env === null
+      ? (() => {
+          const { env: _nullEnv, ...rest } = rawPayload;
+          return rest;
+        })()
+      : rawPayload;
+  if (payload && payload !== rawPayload) {
+    runtimeConfig.payload = payload;
+  }
   const toolsAllow = Array.isArray(payload?.toolsAllow)
     ? payload.toolsAllow.filter((tool): tool is string => typeof tool === "string")
     : undefined;
