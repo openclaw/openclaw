@@ -4,6 +4,7 @@ import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   closeActiveMemorySearchManager,
   getActiveMemorySearchManager,
+  isActiveMemoryProviderNative,
 } from "openclaw/plugin-sdk/memory-host-search";
 import type {
   OpenClawPluginApi,
@@ -82,18 +83,24 @@ export function scheduleMemorySearchCleanupAfterTimeout(
       void closeActiveMemorySearchManager({ cfg, agentId })
         .then(() => {
           api.logger.debug?.(`${logPrefix} released memory search managers after timeout`);
-          void getActiveMemorySearchManager({ cfg, agentId }).then(
-            ({ error }) => {
-              if (error) {
-                api.logger.warn?.(`${logPrefix} failed to reopen memory search: ${error}`);
-              }
-            },
-            (error: unknown) => {
-              api.logger.warn?.(
-                `${logPrefix} failed to reopen memory search: ${toSingleLineErrorMessage(error)}`,
-              );
-            },
-          );
+          void isActiveMemoryProviderNative({ cfg, agentId })
+            .then(async (native) =>
+              native ? undefined : await getActiveMemorySearchManager({ cfg, agentId }),
+            )
+            .then(
+              (reopened) => {
+                if (reopened?.error) {
+                  api.logger.warn?.(
+                    `${logPrefix} failed to reopen memory search: ${reopened.error}`,
+                  );
+                }
+              },
+              (error: unknown) => {
+                api.logger.warn?.(
+                  `${logPrefix} failed to reopen memory search: ${toSingleLineErrorMessage(error)}`,
+                );
+              },
+            );
         })
         .catch((error: unknown) => {
           const message = toSingleLineErrorMessage(error);

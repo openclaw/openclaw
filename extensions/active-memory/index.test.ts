@@ -69,6 +69,7 @@ const hoisted = vi.hoisted(() => {
     closeActiveMemorySearchManager: vi.fn(async () => {}),
     getActiveMemorySearchManager: vi.fn(async () => ({ manager: null })),
     getActiveMemoryProvider: vi.fn(async () => ({ provider: null })),
+    isActiveMemoryProviderNative: vi.fn(async () => false),
     cleanupSessionLifecycleArtifacts: vi.fn(),
     prepareSessionEntryPatch: vi.fn(),
     rawDeltaReads: [] as Array<{ maxBytes?: number; maxEvents?: number; sessionId: string }>,
@@ -95,6 +96,7 @@ vi.mock("openclaw/plugin-sdk/memory-host-search", () => ({
   closeActiveMemorySearchManager: hoisted.closeActiveMemorySearchManager,
   getActiveMemorySearchManager: hoisted.getActiveMemorySearchManager,
   getActiveMemoryProvider: hoisted.getActiveMemoryProvider,
+  isActiveMemoryProviderNative: hoisted.isActiveMemoryProviderNative,
 }));
 
 vi.mock("openclaw/plugin-sdk/memory-host-core", async () => {
@@ -996,6 +998,39 @@ describe("active-memory plugin", () => {
       hoisted.closeActiveMemorySearchManager.mock.invocationCallOrder.at(-1) ?? Infinity;
     expect(hoisted.getActiveMemorySearchManager.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
       closed,
+    );
+  });
+
+  it("leaves a native memory provider closed after a recall timeout", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    configureRecallTimeout(250);
+    hoisted.isActiveMemoryProviderNative.mockResolvedValueOnce(true);
+    const started = createDeferred<void>();
+    mockRun(async (params) => {
+      started.resolve();
+      return await waitForAbort(params.abortSignal);
+    });
+    const result = runPromptBuild(
+      { prompt: "what wings should i order?" },
+      { runId: "run-timeout-native", sessionKey: "agent:main:timeout-native" },
+    );
+    await started.promise;
+    hoisted.getActiveMemorySearchManager.mockClear();
+    hoisted.closeActiveMemorySearchManager.mockClear();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(result).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+
+    await vi.waitFor(() =>
+      expect(hoisted.isActiveMemoryProviderNative).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: "main" }),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hoisted.closeActiveMemorySearchManager).toHaveBeenCalled();
+    expect(hoisted.getActiveMemorySearchManager).not.toHaveBeenCalled();
+    expect(api.logger.warn).not.toHaveBeenCalledWith(
+      expect.stringContaining("failed to reopen memory search"),
     );
   });
 
