@@ -1,3 +1,4 @@
+import { extractErrorCode } from "openclaw/plugin-sdk/security-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { ConnectOverCDPTransport } from "playwright-core";
@@ -286,5 +287,25 @@ export class RelayOwnerClient {
       this.closed = true;
       this.ws.close();
     }));
+  }
+}
+
+export async function readServingRelayStatus(port: number, profile: string, token: string) {
+  let client: RelayOwnerClient | undefined;
+  try {
+    client = await RelayOwnerClient.connect({
+      port,
+      profile,
+      token,
+      signal: AbortSignal.timeout(5000),
+    });
+    return await client.status();
+  } catch (error) {
+    if (extractErrorCode(error) === "ECONNREFUSED") {
+      return null;
+    }
+    throw error;
+  } finally {
+    await client?.close();
   }
 }

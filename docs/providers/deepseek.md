@@ -23,9 +23,8 @@ locally, see [ds4](/providers/ds4).
 | Base URL        | `https://api.deepseek.com`                                               |
 | Default model   | `deepseek/deepseek-v4-pro`                                               |
 
-Onboarding keeps your model entries and leaves catalog rows to discovery; with
-`models.mode: "replace"` it also writes the built-in catalog. To inspect the
-static catalog without a running Gateway, run
+With `models.mode: "replace"`, onboarding also writes the built-in catalog. To see it
+without a running Gateway, run
 `openclaw models list --all --provider deepseek`.
 
 ## Models
@@ -43,11 +42,7 @@ DeepSeek retired `deepseek-chat` and `deepseek-reasoner` on July 24, 2026 at
 `deepseek/deepseek-v4-pro` (for example `openclaw models set deepseek/deepseek-flash`).
 </Warning>
 
-DeepSeek routes the legacy aliases `deepseek-v4-flash` and
-`deepseek-v4-flash-vision-exp` to V4.1 Flash and bills them at Flash rates;
-OpenClaw gives them the same prices and image support, and existing selections
-stay valid. Exact older bundled pricing snapshots are refreshed; custom prices
-and token limits are kept. For images, select `deepseek/deepseek-flash` (PNG, JPEG,
+The legacy aliases keep working at Flash rates. For images, use `deepseek/deepseek-flash` (PNG, JPEG,
 GIF, WebP; see [DeepSeek vision](https://api-docs.deepseek.com/guides/vision)).
 
 Local cost estimates use peak rates, per million tokens (off-peak is half):
@@ -62,24 +57,10 @@ page is authoritative for billing.
 
 ## Thinking and tools
 
-- Thinking is on by default. `/think minimal` and `/think low` send `"low"`
-  effort; `medium`, `high`, and `xhigh` send `"high"`; `/think max` sends
-  `"max"`. Disabling thinking (including the UI **None** option) sends
-  `thinking: { type: "disabled" }` and strips replayed `reasoning_content`.
-- V4 thinking sessions need `reasoning_content` on replayed assistant messages.
-  The plugin backfills it on all four models, even when history came from
-  another provider or a plain assistant message, so tool use continues after a
-  mid-session provider switch without `/new`.
-- DeepSeek has no priority service tier for Fast mode; Flash is a model choice,
-  not a speed tier.
-- When a DeepSeek model emits DSML tool markup as text (including through
-  OpenRouter or another OpenAI-compatible provider), OpenClaw recovers valid
-  `calls`, `tool_calls`, `tool_call`, and `function_calls` blocks into tool
-  calls, including doubled fullwidth markers with a separator space. Direct
-  provider calls and tool-free finalization hide these blocks without running
-  tools. Malformed or unfinished blocks are hidden, not run. Tool permissions
-  still apply, and native tool calls in the same response take precedence.
-  OpenRouter routes keep OpenRouter's reasoning request format.
+- Thinking is on by default. `minimal` and `low` send low effort; `medium`, `high`, and
+  `xhigh` send high; `max` sends max. `/think off` disables it.
+- You can switch to DeepSeek in the middle of a session without `/new`.
+- DeepSeek has no Fast mode. Flash is a model choice, not a speed tier.
 
 ## Web search
 
@@ -108,37 +89,24 @@ engine (not a chat completion). Choose **DeepSeek** in **Settings → Search** o
 }
 ```
 
-Credentials, in precedence order: plugin search key, `DEEPSEEK_API_KEY`, then
-`models.providers.deepseek.apiKey`. The provider key is reused only while
-`models.providers.deepseek.baseUrl` and every model `baseUrl` under it are unset
-or on `https://api.deepseek.com` (any path); a key for another base URL is not
-sent and does not enable auto-detection. Only `models.providers` routes count,
-not routes only in an agent's `models.json`, and keys stored only in model auth
-profiles are not reused. The plugin key and provider fallback accept
-SecretRefs. With DeepSeek selected as the search provider, changing its search
-key or SecretRef hot-applies without a plugin reload; plugin enablement and
-explicit reloads still use normal lifecycle settlement.
+OpenClaw uses the first key it finds: the plugin search key, `DEEPSEEK_API_KEY`, then
+`models.providers.deepseek.apiKey`. The last one works only while your DeepSeek base URLs
+are unset or on `https://api.deepseek.com`. A key saved only in a model auth
+profile is not used for search. The plugin and provider keys accept SecretRefs.
 
-With no explicit search provider, auto-detection tries DeepSeek after Parallel
-(order 80), before configured endpoint providers. Set `provider: "deepseek"` to
-prevent fallback to another service.
+With no search provider selected, auto-detection can pick DeepSeek. Set `provider: "deepseek"`
+to prevent fallback to another service.
 
-Search always calls `https://api.deepseek.com/v1/tools/search`; a chat proxy
-base URL does not redirect it. When chat uses a proxy, store the proxy key in a
+Search always calls `api.deepseek.com`, even when chat uses a proxy. In that case, give
+search a real DeepSeek key through the plugin key or `DEEPSEEK_API_KEY`, and store the proxy key in a
 DeepSeek auth profile or in `models.providers.deepseek.apiKey` with
-`auth: "api-key"` (otherwise auth profiles and `DEEPSEEK_API_KEY` win over the
-config key), and give search a real DeepSeek key through the plugin key or
-`DEEPSEEK_API_KEY`. A proxy that forwards a DeepSeek key also needs that key
-set for search.
+`auth: "api-key"`.
 
-- `query`: 1–128 Unicode characters; longer queries are rejected, not
-  truncated.
+- `query`: 1–128 characters; longer queries are rejected.
 - `count`: 1–10, default `tools.web.search.maxResults` or 5.
 - Put operators such as `site:`, `-site:`, `lang:`, `after:`, `before:`, and
   quoted phrases in `query`. Structured filter parameters return an error.
-- Results: titles, URLs, model-oriented summaries (or short snippets),
-  publication dates, site names. URLs and dates are validated and prose is
-  wrapped as untrusted web content. Full page content is not fetched.
+- Results: titles, URLs, summaries, publication dates, and site names. Full pages are not fetched.
 
 ```javascript
 await web_search({
@@ -147,9 +115,6 @@ await web_search({
 });
 ```
 
-Search uses the shared timeout and cache settings; the cache is keyed by query,
-count, and credential. Errors are not cached or retried. DeepSeek limits each
-account to 100 search and 25 fetch requests per second and charges $0.75 per
-1,000 successful non-empty searches (empty and failed requests are free). See
+DeepSeek limits each account to 100 searches per second and charges $0.75 per
+1,000 successful non-empty searches. See
 [DeepSeek Search & Fetch](https://api-docs.deepseek.com/guides/search/).
-`web_fetch` keeps its local extraction and configured fallbacks.

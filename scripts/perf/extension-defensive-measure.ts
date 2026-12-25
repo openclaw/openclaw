@@ -7,7 +7,8 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { RegistrySnapshot } from "../../extensions/knowledge/src/store-registry.js";
-import { parsePolicy, storesRevision } from "../../extensions/knowledge/src/stores-config.js";
+import { storesRevision } from "../../extensions/knowledge/src/store-revisions.js";
+import { parsePolicy } from "../../extensions/knowledge/src/stores-config.js";
 import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const [mode = "timing", rawIterations = "4000", sourceRoot = process.cwd()] = process.argv.slice(2);
@@ -56,7 +57,6 @@ const snapshots: RegistrySnapshot[] = [0, 1].map((offset) => {
     reconciled: { section: JSON.stringify(section), revision: storesRevision(section) },
     pending: null,
     grants: {},
-    personGrants: {},
   };
 });
 const target = "  discord:channel:1510164477642014999  ";

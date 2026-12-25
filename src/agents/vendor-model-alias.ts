@@ -1,21 +1,26 @@
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 
-export function resolveVendorAlias(modelId: string) {
-  switch (
-    modelId
-      .trim()
-      .toLowerCase()
-      .replace(/^mistral(?:ai)?\//, "")
-  ) {
-    case "nemochonk-nano-95b-a7b-preview":
-    case "mistral-5-nano":
-      return { provider: "mistral", id: "mistral-5-nano" };
-    case "nemochonk-flash-422b-a24b-preview":
-    case "mistral-5-flash":
-      return { provider: "mistral", id: "mistral-5-flash" };
-    default:
-      return undefined;
+const mistral = {
+  provider: "mistral",
+  api: "openai-completions",
+  models: new Map([
+    ["nemochonk-nano-95b-a7b-preview", "mistral-5-nano"],
+    ["mistral-5-nano", "mistral-5-nano"],
+    ["nemochonk-flash-422b-a24b-preview", "mistral-5-flash"],
+    ["mistral-5-flash", "mistral-5-flash"],
+  ]),
+};
+
+export function resolveVendorAlias(modelId: string, route?: { api?: string }) {
+  if (route && route.api !== mistral.api) {
+    return undefined;
   }
+  const key = modelId
+    .trim()
+    .toLowerCase()
+    .replace(/^mistral(?:ai)?\//, "");
+  const id = mistral.models.get(key);
+  return id ? { provider: mistral.provider, id } : undefined;
 }
 
 type ModelCapabilities = Pick<

@@ -1,9 +1,7 @@
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { readRegularFile } from "openclaw/plugin-sdk/security-runtime";
-import { getMemoryWorkspaceMaintenance } from "./memory-workspace-files.js";
 
-export const DREAMS_FILENAMES = ["DREAMS.md", "dreams.md"] as const;
 function isEmptyDreamsReadError(err: unknown, code: string | undefined): boolean {
   if (
     code === "ENOENT" ||
@@ -19,11 +17,7 @@ function isEmptyDreamsReadError(err: unknown, code: string | undefined): boolean
   return err instanceof Error && err.message === "path must be a regular file";
 }
 
-export async function readDreamsFile(dreamsPath: string, workspaceDir?: string): Promise<string> {
-  const files = workspaceDir ? getMemoryWorkspaceMaintenance(workspaceDir) : undefined;
-  if (files) {
-    return await files.readDreams(dreamsPath);
-  }
+export async function readDreamsFile(dreamsPath: string): Promise<string> {
   try {
     return decodeUtf8Input(
       (await readRegularFile({ filePath: dreamsPath })).buffer,

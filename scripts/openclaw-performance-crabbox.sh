@@ -518,17 +518,24 @@ native_main() {
   local results="$ISOLATED_RESULTS" status
   run_isolated_performance "$lane" "$openclaw_sha" "$workflow_sha" "$profile" "$repeat" "$fail_on_regression" "$model" "$baseline_source"
   status="$(jq -er '.exitCode' "$results/.artifacts/qa-performance/$lane/workload-execution.json")"
-  local export_status
+  local export_status ownership_status=0 output_was_absent=false
+  if [[ ! -e "$output" && ! -L "$output" ]]; then
+    output_was_absent=true
+  fi
   set +e
   (
     set -e
     copy_artifact_tree "$results/.artifacts/qa-performance/$lane" "$output"
-    chown -R "$(stat -c '%u:%g' "$control_home")" "$output"
   )
   export_status=$?
+  if [[ "$output_was_absent" == true && -d "$output" && ! -L "$output" ]]; then
+    chown -R "$(stat -c '%u:%g' "$control_home")" "$output"
+    ownership_status=$?
+  fi
   set -e
   ((status == 0)) || return "$status"
-  return "$export_status"
+  ((export_status == 0)) || return "$export_status"
+  return "$ownership_status"
 }
 
 require_installed_root_harness() {

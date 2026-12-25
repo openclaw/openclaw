@@ -1,3 +1,4 @@
+import { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { normalizePluginGatewayMethodScope } from "../../shared/gateway-method-policy.js";
 import type { OperatorScope } from "../operator-scopes.js";
@@ -77,7 +78,7 @@ export function createGatewayMethodRegistry(
 ): GatewayMethodRegistry {
   const methodServices = services && Object.freeze({ ...services });
   const isAvailable = (name: string) =>
-    !methodServices || isGatewayMethodAvailable(name, methodServices);
+    isGatewayMethodAvailable(name, gatewaySubsystems, methodServices);
   const descriptors: GatewayMethodDescriptor[] = [];
   const byName = new Map<string, GatewayMethodDescriptor>();
   for (const input of inputs) {

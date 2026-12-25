@@ -13,6 +13,7 @@ import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.tes
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { coreGatewayHandlers } from "./core-handlers.js";
@@ -183,19 +184,12 @@ it.each([
     (config) => {
       const profile = ensureProfileForEmail("native-creator@example.test");
       if (kind === "creator sandbox") {
-        config.gateway = {
-          roles: {
-            default: "restricted",
-            definitions: {
-              restricted: {
-                agents: "*",
-                scopes: ["operator.admin"],
-                sessions: { others: "write" },
-                sandbox: "required",
-              },
-            },
-          },
-        };
+        config.gateway = gatewayWithRole("restricted", {
+          agents: "*",
+          scopes: ["operator.admin"],
+          sessions: { others: "write" },
+          sandbox: "required",
+        });
       } else if (kind === "execution sandbox" || kind === "remote execution") {
         config.tools = {
           ...config.tools,

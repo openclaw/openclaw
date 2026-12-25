@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, expect, it, vi } from "vitest";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import {
   assertOkOrThrowProviderError as assertProviderOk,
   assertOkOrThrowHttpError as assertHttpOk,
@@ -54,10 +55,7 @@ const matcher = (
     ...overrides,
   });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 it.each(["before", "during"])("cancels limited text reads aborted %s reading", async (when) => {
   vi.useFakeTimers();

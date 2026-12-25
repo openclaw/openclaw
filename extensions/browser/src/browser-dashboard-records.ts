@@ -20,7 +20,7 @@ export function emitDashboardChanged(
   authority: BrowserSessionTabAuthority,
 ): void {
   try {
-    authority.runtime?.dashboardEvents?.emit(
+    authority.runtime?.gatewayEvents?.emit(
       "dashboard_changed",
       {
         sessionKey: definition.sessionKey,

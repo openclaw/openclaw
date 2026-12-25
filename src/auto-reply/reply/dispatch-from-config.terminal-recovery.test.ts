@@ -4,6 +4,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import {
   readAgentRunTerminalError,
   readAgentRunTerminalOutcome,
@@ -17,6 +18,7 @@ import {
 } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
+import { exactToolGrant, projectToolGrant } from "../../shared/tool-grant.js";
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -247,7 +249,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     }
     expect(dispatchParams.dispatcher.sendFinalReply).toHaveBeenCalledWith(
       expect.objectContaining({
-        text: expect.stringContaining("Check the conversation before trying again"),
+        text: "OpenClaw couldn’t finish this reply.",
       }),
     );
   });
@@ -263,6 +265,34 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       resolverError,
     );
   });
+
+  it.each([
+    { allow: ["tts"], mode: "automatic", delivered: true },
+    { allow: ["message"], mode: "message_tool_only", delivered: false },
+  ] as const)(
+    "uses $mode for a device notification with an exact grant",
+    async ({ allow, mode, delivered }) => {
+      const replyResolver = vi.fn<ReplyResolver>(async () => ({ text: "Download complete" }));
+      const params = createVisibleDispatchParams(replyResolver, {
+        cfg: { messages: { visibleReplies: "message_tool" } },
+        replyOptions: projectToolGrant(exactToolGrant([...allow])),
+      });
+      params.ctx.InputProvenance = { kind: "internal_system", sourceTool: "device" };
+
+      await dispatchReplyFromConfig(params);
+
+      expect(params.dispatcher.sendFinalReply).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      if (delivered) {
+        expect(params.dispatcher.sendFinalReply).toHaveBeenCalledWith(
+          expect.objectContaining({ text: "Download complete" }),
+        );
+      }
+      expect(replyResolver.mock.calls[0]?.[1]).toMatchObject({
+        sourceReplyDeliveryMode: mode,
+        sessionPromptSourceReplyDeliveryMode: "message_tool_only",
+      });
+    },
+  );
 
   it("records a terminal agent failure before the first visible reply", async () => {
     const resolverError = new Error("provider failed before output");
@@ -288,6 +318,17 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     const replyResolver: ReplyResolver = async (_ctx, options) => {
       options?.onAgentRunStart?.("stopped-run");
       options?.onAgentRunTerminalOutcome?.("aborted");
+      return undefined;
+    };
+
+    const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
+
+    expect(readAgentRunTerminalOutcome(result)).toBe("aborted");
+  });
+
+  it("reports a claimed reply cancelled by reset before the agent starts as aborted", async () => {
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      expect(options?.replyOperation?.abort(createAgentRunDirectAbortError("reset"))).toBe(true);
       return undefined;
     };
 

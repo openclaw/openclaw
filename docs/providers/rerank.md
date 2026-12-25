@@ -31,18 +31,11 @@ Any server that speaks the common `/rerank` API:
 | Jina                  | `https://api.jina.ai/v1`      |
 | Voyage                | `https://api.voyageai.com/v1` |
 
-OpenClaw posts to `<baseUrl>/rerank` with `model`, `query`, and the documents.
-Most servers read the documents from `documents`; TEI reads `texts`. When an
-endpoint rejects the first form, OpenClaw retries once with `texts` and
-remembers the working form for that endpoint.
-
-Responses may use the Cohere shape (`results[].relevance_score`), Voyage's
-`data[]`, or TEI's bare array of `{ index, score }`. Scores must be relevance
-probabilities from 0 to 1. Cohere, Jina and Voyage return them, as does TEI
-with `raw_scores` off; check the score setting of other servers. A response with any score outside that range is
-rejected as `invalid-response`: rescaling a batch from its own values would
-move one page's score with its neighbours, so serve raw-logit models (for
-example llama.cpp's `--reranking`) behind a sigmoid.
+OpenClaw posts to `<baseUrl>/rerank`. Scores must be relevance probabilities
+from 0 to 1. Cohere, Jina, and Voyage return them, as does TEI with `raw_scores`
+off; check the score setting of other servers. OpenClaw rejects a score outside
+that range as `invalid-response`. Put raw-logit models (for example llama.cpp's
+`--reranking`) behind a sigmoid.
 
 ## Configure
 
@@ -67,28 +60,19 @@ it as the Decision model:
 }
 ```
 
-Any reranker your server hosts works; `Alibaba-NLP/gte-reranker-modernbert-base`
-is the recommended model for the Knowledge recall gate (see below).
-
 - The model `id` is sent as `model` in each request. Use the name your server
   expects.
 - A self-hosted server needs no credential. For a hosted API, set
   `models.providers.rerank.apiKey` (a [SecretRef](/gateway/secrets) is
   recommended) or the `RERANK_API_KEY` environment variable. OpenClaw sends it
   as `Authorization: Bearer <key>`.
-- Private and LAN addresses are allowed because you authored the endpoint. Set
+- Private and LAN addresses are allowed. Set
   `models.providers.rerank.request.allowPrivateNetwork: false` to refuse them.
-- The plugin declares the model as Decision-only; it is never offered as a chat
-  model.
-
-The plugin serves one provider entry, `rerank`, so it points at one server. List
-every model that server hosts under `models.providers.rerank.models`. Other
-provider IDs (for example `rerank-home`) are not handled by this plugin.
+- These models work only as Decision models, not as chat models.
+- The plugin supports one server, under the provider id `rerank`. List every
+  model it hosts under `models.providers.rerank.models`.
 
 ## What a reranker can answer
-
-The plugin maps Decision questions onto rerank calls. Questions in one request
-that share a query go to the server in one call.
 
 | Question type | Query                         | Documents                                               | Answer                                             |
 | ------------- | ----------------------------- | ------------------------------------------------------- | -------------------------------------------------- |
@@ -98,23 +82,18 @@ that share a query go to the server in one call.
 
 - Choice probabilities are independent relevance scores, not a distribution
   that sums to 1.
-- `score`, `tags`, and `box` questions and image state are not supported; a
-  request containing one returns `unsupported-input` without a server call.
-- JSON state is sent as its JSON text.
+- `score`, `tags`, and `box` questions and image state are not supported and
+  return `unsupported-input`.
 
-Relevance is not the same as reasoning. A reranker is a good fit for "does
-this text match that one" judgments and a poor fit for rubric scoring or
-multi-step logic. Use a native Decision provider for those.
+A reranker suits "does this text match that one" judgments. For rubric scoring
+or multi-step logic, use a native Decision provider.
 
 ## Recall gate example
 
-The Knowledge [recall gate](/plugins/knowledge/memory-provider#recall-gate)
-asks one `boolean` question per candidate page. By default the candidates come
-from keyword search, the state is the bare user message, and each question
-carries the page title and its best passages, so every question maps onto one
-(query, document) pair in a single rerank call. The recommended model is
+The Knowledge [recall gate](/plugins/knowledge/memory-provider#recall-gate) asks
+whether each candidate page helps answer the message. Use
 [`Alibaba-NLP/gte-reranker-modernbert-base`](https://huggingface.co/Alibaba-NLP/gte-reranker-modernbert-base);
-the gate's defaults were measured with it:
+the gate's default thresholds are tuned for it:
 
 ```json5
 {
@@ -137,9 +116,9 @@ the gate's defaults were measured with it:
 }
 ```
 
-Reranker scores are not calibrated probabilities, and each model scores on its
-own scale. With a different model, run the gate in `shadow` mode first and
-tune `highThreshold` against its logged scores before switching to `live`.
+Each model scores on its own scale. With a different model, run the gate in
+`shadow` mode first and tune `highThreshold` against its logged scores before
+switching to `live`.
 
 ## Privacy
 

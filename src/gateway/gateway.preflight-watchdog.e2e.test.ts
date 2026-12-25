@@ -49,6 +49,7 @@ const configurePreflight =
         compaction: { keepRecentTokens: 1, ...compaction },
       },
     },
+    tools: { profile: "minimal" },
     plugins: {
       allow: ["memory-core"],
       load: { paths: [path.resolve("extensions/memory-core")] },
@@ -65,7 +66,7 @@ it(
     const requests: string[] = [];
     const held: ServerResponse[] = [];
     const chatEvents: Array<Record<string, unknown>> = [];
-    let closedAfterMs: number | undefined;
+    const closedAfterMs: number[] = [];
     const fixture = createChatFixture("preflight-stall", {
       onEvent: ({ event, payload }) => {
         if (event === "chat" && payload && typeof payload === "object") {
@@ -84,7 +85,7 @@ it(
           writeDelta(response, "msg_stall", "Partial");
           const lastOutputAt = performance.now();
           response.once("close", () => {
-            closedAfterMs = performance.now() - lastOutputAt;
+            closedAfterMs.push(performance.now() - lastOutputAt);
           });
           held.push(response);
           return undefined;
@@ -106,9 +107,11 @@ it(
         { timeoutMs: 65_000 },
       );
       const delivered = JSON.stringify(chatEvents.filter((event) => event.runId === runId));
-      await expect.poll(() => closedAfterMs).toBeDefined();
-      expect(closedAfterMs).toBeGreaterThanOrEqual(silenceSeconds * 1000 - 250);
-      expect(closedAfterMs).toBeLessThan(silenceSeconds * 1000 + 15_000);
+      await expect.poll(() => closedAfterMs).toHaveLength(2);
+      for (const elapsed of closedAfterMs) {
+        expect(elapsed).toBeGreaterThanOrEqual(silenceSeconds * 1000 - 250);
+        expect(elapsed).toBeLessThan(silenceSeconds * 1000 + 15_000);
+      }
       expect(delivered).not.toContain("stopped making progress");
       expect(requests).toEqual(["summary", "summary", "reply"]);
       expect(wait.status).toBe("ok");

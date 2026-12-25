@@ -2,6 +2,7 @@ import { classifyUpdateOutcome } from "../shared/update-outcome-classification.j
 import { VERSION } from "../version.js";
 import { extractErrorCode, formatErrorMessage } from "./errors.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "./restart-budget.js";
+import { beginGatewayUpdatePreparation } from "./restart-pending.js";
 import {
   readRestartSentinelSnapshot,
   writeRestartSentinelIfUnchanged,
@@ -88,6 +89,7 @@ export async function runAutoUpdateCommand(
       ...(params.devTarget ? { sha: params.devTarget.upstreamSha } : {}),
       tag: params.packageTargetVersion,
       timeoutMs: params.timeoutMs,
+      signal: params.signal,
     });
     if (outcome.status === "current") {
       if (outcome.pluginsChanged) {
@@ -236,6 +238,7 @@ export async function runCampaignUpdate(params: {
     );
     return "failed";
   }
+  using _ = beginGatewayUpdatePreparation(params.signal);
   const run = await createUpdateRun({
     trigger: "campaign",
     origin: { campaignId },

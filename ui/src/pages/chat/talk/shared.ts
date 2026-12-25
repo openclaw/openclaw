@@ -18,7 +18,7 @@ import type { TalkEvent } from "../../../../../src/talk/talk-events.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../../api/gateway.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import type { RealtimeTalkInputOwner } from "./input.ts";
+import type { RealtimeTalkInputOwner } from "./capture.ts";
 
 export type RealtimeTalkStatus = "idle" | "connecting" | "listening" | "thinking" | "error";
 export type RealtimeTalkEvent = TalkEvent;
@@ -51,7 +51,9 @@ export type RealtimeTalkCallbacks = {
   onTranscript?: (entry: RealtimeTalkTranscript) => void;
   onTranscriptOrder?: (items: ReadonlyArray<{ itemId: string; order: number }>) => void;
   onTranscriptItem?: (item: RealtimeTalkTranscriptItem) => void;
-  onTalkEvent?: (event: { type: "session.ready" | "session.closed" }) => void;
+  onTalkEvent?: (
+    event: { type: "session.ready" } | { type: "session.closed"; outcome?: "completed" },
+  ) => void;
   onVideoStream?: (stream: MediaStream | null) => void;
   onVideoError?: (error: unknown) => void;
 };
@@ -78,6 +80,8 @@ export type RealtimeTalkGatewayRelaySessionResult = Extract<
 export type RealtimeTalkTransportStartResult = "ready" | "cancelled";
 
 export type RealtimeTalkTransport = {
+  /** Stop can deliver final provider transcripts before its promise settles. */
+  drainsTranscriptsOnStop?: boolean;
   start(): Promise<RealtimeTalkTransportStartResult>;
   activate?: () => void;
   stop(options?: RealtimeVoiceCloseOptions & { emitClosed?: boolean }): void | Promise<void>;

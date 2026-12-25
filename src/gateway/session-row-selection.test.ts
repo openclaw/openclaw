@@ -31,6 +31,7 @@ import { create as createSessionRow, selectionRow } from "./session-row-projecti
 import { createSessionRowProjection } from "./session-row-projection.js";
 import { holdSubagentExecution } from "./session-row-projection.read-fixture.test-support.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
+import { selectMatchingSessionRows } from "./session-row-scope.js";
 import { createSessionRowSelection } from "./session-row-selection.js";
 import {
   filterAndSortSessionEntries,
@@ -64,6 +65,62 @@ beforeEach(() => {
 
 afterEach(() => {
   resetPluginRuntimeStateForTest();
+});
+
+it("returns broad selections in insertion order without looking up each row again", () => {
+  const first = { agentId: "main", storeTarget: { agentId: "main", storePath: "primary" } };
+  const second = { agentId: "other", storeTarget: { agentId: "other", storePath: "secondary" } };
+  const rows = new Map([
+    ["z", first],
+    ["a", second],
+  ]);
+  const params = {
+    rows,
+    indexes: {
+      byKey: new Map([["key:one", new Set(["z"])]]),
+      byStore: new Map([["secondary", new Set(["a"])]]),
+      byAgent: new Map([["main", new Set(["z"])]]),
+    },
+    scope: undefined,
+  };
+  using get = vi.spyOn(rows, "get");
+  const all = selectMatchingSessionRows(params, {});
+  expect(all).toEqual([first, second]);
+  expect(get).not.toHaveBeenCalled();
+  all.reverse();
+  expect(selectMatchingSessionRows(params, {})).toEqual([first, second]);
+  expect(selectMatchingSessionRows(params, { key: "one" })).toEqual([first]);
+  expect(selectMatchingSessionRows(params, { storePath: "secondary" })).toEqual([second]);
+  expect(selectMatchingSessionRows(params, { agentId: "main" })).toEqual([first]);
+  expect(selectMatchingSessionRows(params, { key: "missing" })).toEqual([]);
+});
+
+it("keeps configured session selection consistent with legacy agent ID normalization", () => {
+  const agentId = `_${"a".repeat(62)}-`;
+  const storePath = "/synthetic/configured.sqlite";
+  const agents = new Set(["main", agentId]);
+  const selection = createSessionRowSelection(
+    { acp: { allowedAgents: [`${agentId}b`] } },
+    {
+      path: storePath,
+      paths: new Map([[storePath, 0]]),
+      configuredAgentIds: agents,
+      ownerAgentIds: agents,
+    },
+    false,
+    () => buildSessionListRowMetadataContext({ now: 1 }),
+  );
+  for (const key of [`agent:${agentId}:main`, "agent:MAIN:main"]) {
+    const entry = { sessionId: key, updatedAt: 1 };
+    selection.add({
+      ...createSessionRow(
+        { key, agentId: "main", storeTarget: { agentId: "main", storePath } },
+        entry,
+      ),
+      entry,
+    });
+  }
+  expect([...selection.read().entries(false)].map(([key]) => key)).toEqual(["agent:MAIN:main"]);
 });
 
 it("selects canonical participant involvement without reading display fields", () => {
@@ -442,6 +499,61 @@ it("selects an exact row before pagination while retaining discovery filters", a
   });
 });
 
+it("keeps only searchable kinds in the ordered roster as rows change kinds and archives", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    const visible = "agent:main:dashboard:visible";
+    const archived = "agent:main:dashboard:archived";
+    const worker = "agent:main:subagent:worker";
+    const spawned = "agent:main:spawned";
+    writeMain(visible, { label: "selection test", updatedAt: 1 });
+    writeMain(archived, { label: "selection test", updatedAt: 2, archivedAt: 2 });
+    writeMain(worker, { label: "selection test", updatedAt: 3 });
+    writeMain(spawned, { label: "selection test", updatedAt: 4, spawnedBy: visible });
+    const projection = await createSessionRowProjection({ cfg });
+    try {
+      const opts = { search: "selection test", excludeSubagents: true, limit: 1 };
+      const all = { ...opts, archived: "all" } as const;
+      expect(await listRows(projection, all)).toMatchObject({
+        sessions: [{ key: archived }],
+        totalCount: 2,
+        nextOffset: 1,
+        hasMore: true,
+      });
+      const ordered = () =>
+        prepareProjectedSessionList({ projection, opts: all, now: Date.now() })
+          .prepared.entries("all")
+          .map(([key]) => key);
+      expect(ordered()).toEqual([archived, visible]);
+      writeMain(spawned, {
+        label: "selection test",
+        updatedAt: 4,
+        spawnedBy: visible,
+        category: "fixture",
+      });
+      writeMain(visible, { label: "selection test", updatedAt: 5, archivedAt: 5 });
+      expect(await listRows(projection, opts)).toMatchObject({
+        sessions: [{ key: spawned }],
+        totalCount: 1,
+        nextOffset: null,
+        hasMore: false,
+      });
+      expect(await listRows(projection, { ...all, offset: 1 })).toMatchObject({
+        sessions: [{ key: spawned }],
+        totalCount: 3,
+        nextOffset: 2,
+        hasMore: true,
+      });
+      expect(ordered()).toEqual([visible, spawned, archived]);
+      expect(
+        rowKeys(await listRows(projection, { ...all, excludeSubagents: false, limit: 5 })),
+      ).toEqual([visible, spawned, worker, archived]);
+    } finally {
+      projection.dispose();
+    }
+  });
+});
+
 it("filters active sentinels only after selecting their physical store winner", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = { agents: { entries: { main: {}, ops: {} } } };
@@ -524,6 +636,68 @@ it("filters active sentinels only after selecting their physical store winner", 
         registration.release();
         registration.cleanup();
       }
+      projection.dispose();
+    }
+  });
+});
+
+it("selects active lists from running keys without a full-scope build", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    const projection = createSessionRowProjectionFixture({ cfg, store: {} });
+    const rows = Array.from({ length: 50 }, (_, index) => {
+      const key = `agent:main:dashboard:idle-${index}`;
+      const entry = { sessionId: `idle-${index}`, updatedAt: index + 1 };
+      return {
+        ...createSessionRow(
+          { key, agentId: "main", storeTarget: { agentId: "main", storePath: "primary" } },
+          entry,
+        ),
+        entry,
+      };
+    });
+    let fullScans = 0;
+    projection.selectEntries = (query) => {
+      const identities = query?.candidateSessionIdsOrKeys;
+      if (identities) {
+        return rows.filter((row) => identities.has(row.key) || identities.has(row.entry.sessionId));
+      }
+      fullScans++;
+      return rows;
+    };
+    projection.state.scope = () => ({
+      targets: [{ agentId: "main", storePath: "primary" }],
+      paths: new Map([["primary", 0]]),
+      path: "primary",
+      agentId: undefined,
+      configuredAgentIds: new Set(["main"]),
+      ownerAgentIds: new Set(["main"]),
+    });
+    const registration = registerRpcSourceForTest({
+      storeScope: "primary",
+      runId: "idle-7",
+      agentId: "main",
+      sessionId: "idle-7",
+      sessionKey: "agent:main:dashboard:idle-7",
+    });
+    const release = await claimRpcSourceForTest(registration.entry!);
+    const list = (activeOnly: boolean) =>
+      filterAndSortSessionEntries(
+        prepareProjectedSessionList({
+          projection,
+          context: requestContext(cfg),
+          opts: { activeOnly, configuredAgentsOnly: true, limit: 100 },
+          now: Date.now(),
+          metadataPrepared: true,
+        }).filters,
+      ).map(([, entry]) => entry.sessionId);
+    try {
+      expect(list(true)).toEqual(["idle-7"]);
+      expect(fullScans).toBe(0);
+      expect(list(false)).toHaveLength(50);
+    } finally {
+      release();
+      registration.cleanup();
       projection.dispose();
     }
   });

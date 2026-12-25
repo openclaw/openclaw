@@ -106,6 +106,8 @@ it("bounds live projection over idle history through admission, progress, drain,
     const prepareOriginal = projection.prepareSelection.bind(projection);
     const prepare = vi.spyOn(projection, "prepareSelection");
     const inspectors = createGatewayServerActiveWorkInspectors({ ...context, cron: {} });
+    const readChatHolders = vi.spyOn(inspectors, "getChatRunHolders");
+    const readTerminalPersistence = vi.spyOn(inspectors, "getTerminalPersistence");
     const inspectedKeys = new Set<string>();
     const createProjector = activeRuns.createVisibleActiveSessionRunProjector;
     vi.spyOn(activeRuns, "createVisibleActiveSessionRunProjector").mockImplementation((...args) => {
@@ -180,10 +182,14 @@ it("bounds live projection over idle history through admission, progress, drain,
       projected?: number,
     ) => {
       inspectedKeys.clear();
+      readChatHolders.mockClear();
+      readTerminalPersistence.mockClear();
       await vi.runOnlyPendingTimersAsync();
       const snapshot = await withinTest(next.promise, test.signal);
       next = createDeferredCore<GatewayWorkMetricsSnapshot>();
       expect(snapshot).toEqual({ sessions: { running, queued: queuedSessions }, work });
+      expect(readChatHolders).not.toHaveBeenCalled();
+      expect(readTerminalPersistence).not.toHaveBeenCalled();
       expect(metricsRows() - priorMetricsRows).toBeLessThanOrEqual(2);
       priorMetricsRows = metricsRows();
       if (projected !== undefined) {

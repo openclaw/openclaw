@@ -342,21 +342,20 @@ describe("stateless Template Add", () => {
     ).toThrow(`agent ${agentId} is deleted`);
 
     const plan = await buildPlan();
-    const prepareAgentSession = vi.fn(async () => {
-      expect(isAgentDeletionBlocked(agentId)).toBe(false);
-      runOpenClawAgentWriteTransaction(
-        (database) =>
-          writeSessionEntry(database, `agent:${agentId}:main`, {
-            sessionId: "prepared-chat-after-readd",
-            updatedAt: Date.now(),
-          }),
-        { agentId, env: process.env },
-      );
-      return async () => {};
+    const failed = await apply(plan, {
+      commitConfig: undefined,
+      configWriteOptions: {
+        beforeCommit: async () => {
+          throw new Error("Config write refused");
+        },
+      },
     });
-    const result = await apply(plan, { prepareAgentSession, getCurrentConfig: () => config });
+    expect(failed.error).toMatchObject({ code: "add_failed", message: "Config write refused" });
+    expect(readAgentDeletionJournal(agentId, {}, "runtime")?.operationId).toBe(
+      deletion.operationId,
+    );
 
-    expect(prepareAgentSession).toHaveBeenCalledOnce();
+    const result = await apply(plan);
     expect(result.status).toBe("complete");
     expect(readAgentDeletionJournal(agentId, {}, "runtime")).toBeUndefined();
     expect(isAgentDeletionBlocked(agentId)).toBe(false);

@@ -510,11 +510,9 @@ const includeReleaseOnlyUiTests =
     compatibilityTarget ||
     changedPaths === null);
 const compactUiE2e = supportsUiE2eProjects && !includeReleaseOnlyUiTests;
-// Full main coverage needs ten Control UI shards to stay below the step deadline.
+// Full coverage needs ten Control UI shards to stay below the step deadline.
 let uiE2eJobCount = compactUiE2e
-  ? mainValidation
-    ? 11
-    : 10
+  ? 11
   : supportsUiE2eProjects
     ? 13
     : usesHostedRunnerProfile
@@ -575,8 +573,8 @@ const androidBenchmarkChanged =
   );
 const supportsFormatCheck = targetWorkflow.split("pnpm format:check").length - 1 >= 2;
 const runFormatCheck = !frozenTarget || supportsFormatCheck;
-let runRepositoryChecks = runNode && !frozenTarget && !releaseFastLane;
-const checksFastCoreTasks = runRepositoryChecks
+let runBaselineRatchets = runNode && !frozenTarget && !releaseFastLane;
+const checksFastCoreTasks = runBaselineRatchets
   ? ["startup-corpus", "coercion-helpers"].map((task) => ({
       check_name: `checks-fast-${task}`,
       runtime: "node",
@@ -1097,7 +1095,7 @@ const extensionLintRows = compactExtensionLint
   : [1, 2, 3, 4, 5, 6].map((stripe) => ({ stripe }));
 const coreTypeRows = (frozenTarget ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
 if (proposedCheckScope) {
-  runRepositoryChecks &&= proposedCheckScope.repositoryChecks;
+  runBaselineRatchets &&= proposedCheckScope.baselineRatchets;
   for (let index = checksFastCoreTasks.length - 1; index >= 0; index--) {
     if (
       !proposedCheckScope.fastTasks.includes(checksFastCoreTasks[index].task) &&
@@ -1736,7 +1734,8 @@ const nodeTestShards = targetNodeTestShards
           "src/agents/sessions/tools/index.test.ts",
           "src/agents/sessions/tools/grep.byte-path.test.ts",
           "src/agents/filesystem-tools-output-contract.test.ts",
-          "test/scripts/check-database-workers.test.ts",
+          "test/scripts/check-database-worker-ratchet.test.ts",
+          "test/scripts/shrink-ratchet.test.ts",
           "test/scripts/pr-baseline-publication.test.ts",
           "test/scripts/pr-baseline-signing.test.ts",
           "test/scripts/pr-baseline-successor.test.ts",
@@ -2092,7 +2091,7 @@ const manifest = {
   run_discord_component_proof: runDiscordComponentProof,
   run_gateway_watch: runGatewayWatch,
   run_tui_pty: runTuiPty,
-  run_repository_checks: runRepositoryChecks,
+  run_baseline_ratchets: runBaselineRatchets,
   run_checks_fast_core: checksFastCoreTasks.length > 0,
   run_checks_fast: runNodeFull,
   historical_target: historicalTarget,
@@ -2333,7 +2332,7 @@ if (hybridHostedEligible) {
   ).length;
   const hostedPlanner =
     process.env.OPENCLAW_CI_RUNNER_BACKEND === "runson" || nodeRunnerBackend === "runson";
-  const hostedRepositoryChecks =
+  const hostedRatchets =
     hostedPlanner ||
     (workflowEventName === "pull_request" &&
       process.env.OPENCLAW_CI_HEAD_REPOSITORY !== process.env.OPENCLAW_CI_REPOSITORY);
@@ -2358,7 +2357,7 @@ if (hybridHostedEligible) {
     "published-driver-update": count(manifest.run_published_driver_update),
     "native-i18n": count(manifest.run_native_i18n),
     "control-ui-i18n": count(manifest.run_control_ui_i18n && !manifest.reuse_control_ui_i18n_setup),
-    "checks-repository-checks": count(hostedRepositoryChecks && manifest.run_repository_checks),
+    "checks-baseline-ratchets": count(hostedRatchets && manifest.run_baseline_ratchets),
     "checks-fast-core": count(
       manifest.run_checks_fast_core,
       manifest.checks_fast_core_matrix.include.length,
@@ -2518,7 +2517,7 @@ if (releaseFastLane) {
       "### Release fast lane\n\n" +
         "- Admitted by label `release-fast-lane` for release tooling paths.\n" +
         `- Running: ${running}.\n` +
-        "- Skipped: contracts, repository checks, bundled protocol, Bun launcher, additional checks, Control UI, Windows, macOS, iOS, Android, native and Control UI i18n, skills-python.\n" +
+        "- Skipped: contracts, baseline ratchets, bundled protocol, Bun launcher, additional checks, Control UI, Windows, macOS, iOS, Android, native and Control UI i18n, skills-python.\n" +
         (changedNodeTestFallbackReason
           ? `- Node plan: bounded owner selection (${changedNodeTestFallbackReason}).\n`
           : "") +

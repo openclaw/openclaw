@@ -35,6 +35,7 @@ import { unwrapSecretSentinelsForProviderEgress } from "./provider-secret-egress
 import { scopeAuthProfileStoreToPreparedPlan } from "./runtime-plan/resolve-auth.js";
 import { resolveSandboxContext } from "./sandbox/context.js";
 import { resolveSandboxRuntimeStatusAsync } from "./sandbox/runtime-status.js";
+import { SessionForkContextLimitError } from "./session-fork-result.js";
 import {
   forkSessionLatestTurn,
   resolveSessionForkExecutionWorkspace,
@@ -73,7 +74,12 @@ const SIDE_FORK_EMPTY_ANSWER = "The side question produced no answer. Try asking
 export class SideQuestionUnavailableError extends Error {
   override name = "SideQuestionUnavailableError";
   constructor(
-    readonly reason: "no-context" | "tool-policy" | "runtime-unsupported" | "empty-answer",
+    readonly reason:
+      | "no-context"
+      | "context-limit"
+      | "tool-policy"
+      | "runtime-unsupported"
+      | "empty-answer",
     message: string,
   ) {
     super(message);
@@ -183,6 +189,7 @@ export async function runSessionSideFork(
       owner: params.owner,
       session: { key: sessionKey, storePath, sessionId, entry: params.sessionEntry },
       prompt,
+      sideForkHistory: params.sideForkHistory ?? (sideQuestion ? "full" : undefined),
       toolRefusalNote: sideQuestion ? SIDE_QUESTION_TOOL_REFUSAL_NOTE : undefined,
       images: params.images,
       ...blocks.runInput,
@@ -221,6 +228,12 @@ export async function runSessionSideFork(
         };
       },
     }).catch((error: unknown) => {
+      if (sideQuestion && error instanceof SessionForkContextLimitError) {
+        throw new SideQuestionUnavailableError(
+          "context-limit",
+          "This chat is too large for the side question. Run /compact in the source chat, then ask again.",
+        );
+      }
       throw error instanceof SessionForkNoContextError
         ? new SideQuestionUnavailableError(
             "no-context",
@@ -484,8 +497,8 @@ export async function runSessionSideFork(
         params.assertCurrent,
         params.operatorAuthority,
       );
-      const admittedRunContext = await preparedRunAdmission.admit("plugin-harness");
       try {
+        const admittedRunContext = await preparedRunAdmission.admit("plugin-harness");
         const {
           model: _sideModel,
           authorityRunId: _authorityRunId,
@@ -500,8 +513,11 @@ export async function runSessionSideFork(
           explicitModel: _explicitModel,
           ...hostAttempt
         } = params;
+        // Native tools cannot be narrowed to a limited policy, so such a chat gets a tool-free answer.
         const toolCalls =
-          params.readOnly || (params.tools.length === 0 && !params.optionalTools?.length)
+          params.readOnly ||
+          toolsAllow?.length === 0 ||
+          (params.tools.length === 0 && !params.optionalTools?.length)
             ? ("deny" as const)
             : undefined;
         const host = createAgentHarnessHostCapabilities({

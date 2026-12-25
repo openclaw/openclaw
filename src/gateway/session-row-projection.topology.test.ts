@@ -13,6 +13,11 @@ import {
   loadSessionEntry,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
+import { recordSessionParticipant } from "../config/sessions/session-accessor.sqlite-participants.native.js";
+import {
+  addSessionMember,
+  removeSessionMember,
+} from "../config/sessions/session-sharing-store.native.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import * as history from "../config/sessions/session-transcript-worker-runtime.js";
@@ -125,6 +130,51 @@ it("projects cold rows without scheduling reads for missing parent stores", () =
     );
   }));
 
+it("publishes archived membership from the entry even when its legacy category column differs", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const scope = { agentId: "main", sessionKey: "agent:main:legacy-archive" };
+    replaceSessionEntrySync(scope, {
+      sessionId: "legacy-archive",
+      updatedAt: 1,
+      archivedAt: 1,
+      category: "legacy work",
+    });
+    const database = openOpenClawAgentDatabase(scope);
+    database.db
+      .prepare("UPDATE session_nodes SET category = NULL WHERE session_key = ?")
+      .run(scope.sessionKey);
+    addSessionMember(scope, {
+      identityId: "archived-viewer",
+      addedBy: "owner",
+      addedAt: 2,
+      access: "suggest",
+    });
+    recordSessionParticipant(scope, { identity: { type: "agent", id: "main" }, promptedAt: 2 });
+    const repaired = { ...scope, sessionKey: "agent:main:repaired" };
+    replaceSessionEntrySync(repaired, { sessionId: "old", updatedAt: 1, category: "former" });
+    replaceSessionEntrySync(repaired, { sessionId: "repaired", updatedAt: 2, category: "work" });
+
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    const query = { agentId: scope.agentId, key: scope.sessionKey };
+    expect(projection.membershipPublished).toBe(true);
+    expect(projection.sessionGroupTargets().get("legacy work")).toContainEqual({
+      agentId: scope.agentId,
+      sessionKey: scope.sessionKey,
+    });
+    expect(projection.sessionGroupTargets().has("former")).toBe(false);
+    expect(projection.sessionGroupTargets().get("work")).toContainEqual({
+      agentId: repaired.agentId,
+      sessionKey: repaired.sessionKey,
+    });
+    expect(projection.readMembership(query)).toEqual(new Set(["archived-viewer"]));
+    expect(projection.memberAccess(database.path, scope.sessionKey, "archived-viewer")).toBe(
+      "suggest",
+    );
+    expect(projection.hasMembership(database.path, scope.sessionKey, "outside-viewer")).toBe(false);
+  }));
+
 it.for(["publication", "source", "dispose"] as const)(
   "fences cold store admission across a delayed worker reply: %s",
   (change, { signal }) =>
@@ -134,7 +184,13 @@ it.for(["publication", "source", "dispose"] as const)(
       const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
       const { entered, release } = holdStoreRead(true);
       const scope = { agentId: "late", sessionKey: "agent:late:admission" };
-      replaceSessionEntrySync(scope, { sessionId: "admission", updatedAt: 1, label: "Original" });
+      replaceSessionEntrySync(scope, {
+        sessionId: "admission",
+        updatedAt: 1,
+        label: "Original",
+        category: "original",
+      });
+      addSessionMember(scope, { identityId: "previous-viewer", addedBy: "owner", addedAt: 1 });
       const reading = projection.prepareMembership();
       await using _ = settleHeldRead(projection, release, reading);
 
@@ -151,6 +207,14 @@ it.for(["publication", "source", "dispose"] as const)(
           sessionId: "admission",
           updatedAt: 2,
           label: "Current",
+          category: "current",
+        });
+        removeSessionMember(scope, "previous-viewer");
+        addSessionMember(scope, {
+          identityId: "current-viewer",
+          addedBy: "owner",
+          addedAt: 2,
+          access: "suggest",
         });
         replaceSessionEntrySync(
           { ...scope, sessionKey: "agent:late:created-during-admission" },
@@ -173,6 +237,12 @@ it.for(["publication", "source", "dispose"] as const)(
         if (change === "publication") {
           await projection.ensureMaterialized();
           expect(projection.snapshot(query).row?.label).toBe("Current");
+          expect(projection.readMembership(query)).toEqual(new Set(["current-viewer"]));
+          expect(projection.sessionGroupTargets().has("original")).toBe(false);
+          expect(projection.sessionGroupTargets().get("current")).toContainEqual({
+            agentId: scope.agentId,
+            sessionKey: scope.sessionKey,
+          });
           expect(
             projection.capture({ agentId: "late", key: "agent:late:created-during-admission" }),
           ).toBeDefined();

@@ -32,6 +32,7 @@ import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-suppor
 import { type PlacementStore, REQUEST } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import { placementSource } from "./placement-suite.test-support.js";
 import { createWorkerTunnelManager } from "./tunnel.js";
 import { fakeRunner, PWD_COMMAND, startTestTunnel, success } from "./tunnel.test-support.js";
 
@@ -233,11 +234,7 @@ describe("worker placement cancellation and reclaim authority", () => {
       .move(
         {
           ...REQUEST,
-          source: {
-            generation: active.generation,
-            environmentId: active.environmentId,
-            ownerEpoch: active.activeOwnerEpoch,
-          },
+          source: placementSource(active),
           target: { kind: "profile", profileId: "destination" },
         },
         undefined,

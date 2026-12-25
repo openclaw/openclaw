@@ -8,6 +8,7 @@ import { mapResponsesTerminalUsage } from "@openclaw/ai/internal/openai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { deriveSessionTotalTokens, normalizeUsage } from "../usage.js";
 import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
@@ -69,10 +70,7 @@ describe("prompt cache request observer", () => {
   beforeEach(() => {
     currentTestScope = String(++testScope);
   });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it("pairs a drop with the last measured wire request across missing usage and run boundaries", async () => {
     const sessionId = scopedKey("wire-pair");

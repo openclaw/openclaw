@@ -145,6 +145,7 @@ function runtimeProbeOptions(options: { env?: NodeJS.ProcessEnv; cwd?: string } 
     env: options.env ?? { ...process.env, NODE_OPTIONS: undefined },
     timeout: 1_000,
     maxBuffer: 8_192,
+    windowsHide: true,
   };
 }
 
