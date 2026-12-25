@@ -156,42 +156,30 @@ export function renderChatModelAccountControl(
       accountPrefetch(currentInventory, client)?.();
     }
   };
-  const read = () => {
-    const open = currentInventory.open;
-    const error = currentInventory.error;
-    const loading = currentInventory.loading
-      ? currentInventory.loaded
-        ? "more"
-        : "initial"
-      : null;
-    const cursor = currentInventory.nextCursor;
-    return {
-      provider,
-      modelAuthStatusResult: params.modelAuthStatusResult,
-      accounts: currentInventory.accounts,
-      allowAutomatic: Boolean(params.onAutomatic),
-      allowManage: Boolean(params.navigate),
-      disabled: params.disabled,
-      open,
-      error,
-      loading,
-      onToggle: toggleAccounts,
-      onSelect: selectAccount,
-      onNextPage:
-        open && cursor && !loading && !error && !params.disabled
-          ? () => {
-              if (
-                currentInventory.open &&
-                currentInventory.nextCursor === cursor &&
-                !currentInventory.error &&
-                params.ownsSelection?.() !== false
-              ) {
-                void loadAccounts(currentInventory, client, cursor);
-              }
-            }
-          : undefined,
-    };
-  };
+  const inventory: Readonly<
+    Pick<AccountInventory, "accounts" | "open" | "loaded" | "loading" | "error" | "nextCursor">
+  > = currentInventory;
+  const read = () => ({
+    provider,
+    modelAuthStatusResult: params.modelAuthStatusResult,
+    inventory,
+    allowAutomatic: Boolean(params.onAutomatic),
+    allowManage: Boolean(params.navigate),
+    disabled: params.disabled,
+    onToggle: toggleAccounts,
+    onSelect: selectAccount,
+    onNextPage: (cursor: string) => {
+      if (
+        !params.disabled &&
+        currentInventory.open &&
+        currentInventory.nextCursor === cursor &&
+        !currentInventory.error &&
+        params.ownsSelection?.() !== false
+      ) {
+        void loadAccounts(currentInventory, client, cursor);
+      }
+    },
+  });
   return {
     selection,
     prefetch: params.disabled ? undefined : accountPrefetch(currentInventory, client),

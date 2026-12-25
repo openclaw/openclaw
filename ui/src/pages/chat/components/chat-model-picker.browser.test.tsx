@@ -900,19 +900,17 @@ it("opens account choices without covering model choices while closed", async ()
   await page.viewport(1280, 900);
   const { picker, params, update, toggle, trigger } = mountPicker();
   params.accountSection = {
+    selection: { kind: "automatic", label: "Automatic" },
     prefetch: undefined,
     onClose() {},
-    viewProps: (startIndex) => ({
-      selectionKind: "automatic",
+    read: () => ({
+      provider: "example",
+      modelAuthStatusResult: undefined,
+      inventory: { accounts: [], open: false, error: null, loaded: false, loading: false },
+      allowAutomatic: false,
+      allowManage: false,
       disabled: false,
-      selectedIdentity: "Current account",
-      options: [{ value: "current", label: "Current account" }],
-      currentValue: "current",
-      open: false,
-      error: null,
-      loading: null,
-      onNextPage: undefined,
-      startIndex,
+      onNextPage() {},
       onToggle() {},
       onSelect() {},
     }),

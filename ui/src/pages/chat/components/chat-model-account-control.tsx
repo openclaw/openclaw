@@ -13,8 +13,16 @@ import type { ModelPickerRowRenderer } from "./chat-model-picker-window.tsx";
 
 export function prepareChatModelAccountView(section: ChatModelAccountSection, startIndex: number) {
   const { selection } = section;
-  const { provider, modelAuthStatusResult, accounts, allowAutomatic, allowManage, ...controls } =
-    section.read();
+  const {
+    provider,
+    modelAuthStatusResult,
+    inventory,
+    allowAutomatic,
+    allowManage,
+    onNextPage,
+    ...controls
+  } = section.read();
+  const { accounts, open, loaded, loading, error, nextCursor } = inventory;
   const currentId = selection.kind === "automatic" ? undefined : selection.authProfileId;
   const authProvider = canonicalModelAuthProviderId(provider);
   const profiles =
@@ -71,6 +79,13 @@ export function prepareChatModelAccountView(section: ChatModelAccountSection, st
   ];
   return {
     ...controls,
+    open,
+    error,
+    loading: loading ? (loaded ? "more" : "initial") : null,
+    onNextPage:
+      open && nextCursor && !loading && !error && !controls.disabled
+        ? () => onNextPage(nextCursor)
+        : undefined,
     selectionKind: selection.kind,
     selectedIdentity,
     options,

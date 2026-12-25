@@ -22,18 +22,8 @@ export function normalizeChatModelProviderGroupId(provider: string): string {
 }
 
 export function prepareChatModelCatalog(catalog: ModelCatalogEntry[]) {
-  const qualified = new Map<string, ModelCatalogEntry[]>();
-  const ids = new Map<string, ModelCatalogEntry[]>();
-  for (const entry of catalog) {
-    const id = entry.id.trim();
-    const key = chatModelKey(entry);
-    const qualifiedRows = qualified.get(key) ?? [];
-    qualifiedRows.push(entry);
-    qualified.set(key, qualifiedRows);
-    const idRows = ids.get(id) ?? [];
-    idRows.push(entry);
-    ids.set(id, idRows);
-  }
+  const qualified = Map.groupBy(catalog, chatModelKey);
+  const ids = Map.groupBy(catalog, (entry) => entry.id.trim());
   return {
     provider(value: string, providerHint = ""): string {
       const modelRef = value.trim();
@@ -41,15 +31,18 @@ export function prepareChatModelCatalog(catalog: ModelCatalogEntry[]) {
       if (qualifiedCatalogEntry) {
         return normalizeChatModelProviderGroupId(qualifiedCatalogEntry.provider);
       }
-      const idMatches = ids.get(modelRef) ?? [];
+      const idMatches = ids.get(modelRef);
       const normalizedHint = normalizeChatModelProviderId(providerHint);
-      const hintOwnsRawId = idMatches.some(
-        (entry) => normalizeChatModelProviderId(entry.provider) === normalizedHint,
-      );
-      if (normalizedHint && (idMatches.length === 0 || hintOwnsRawId)) {
+      if (
+        normalizedHint &&
+        (!idMatches ||
+          idMatches.some(
+            (entry) => normalizeChatModelProviderId(entry.provider) === normalizedHint,
+          ))
+      ) {
         return normalizeChatModelProviderGroupId(normalizedHint);
       }
-      if (idMatches.length === 1) {
+      if (idMatches?.length === 1) {
         return normalizeChatModelProviderGroupId(idMatches[0]?.provider ?? "");
       }
       const separator = modelRef.indexOf("/");
@@ -63,15 +56,15 @@ export function prepareChatModelCatalog(catalog: ModelCatalogEntry[]) {
       if (!normalizedValue) {
         return undefined;
       }
-      const matches = qualified.get(normalizedValue) ?? [];
-      if (matches.length > 0) {
+      const matches = qualified.get(normalizedValue);
+      if (matches) {
         return (
           matches.find((candidate) => candidate.provider.trim().toLowerCase() === "openai") ??
           matches[0]
         );
       }
-      const idMatches = ids.get(value.trim()) ?? [];
-      return idMatches.length === 1 ? idMatches[0] : undefined;
+      const idMatches = ids.get(value.trim());
+      return idMatches?.length === 1 ? idMatches[0] : undefined;
     },
   };
 }
