@@ -412,8 +412,7 @@ export function advanceMessageActionPrompt(params: {
     capability.promptReactionBinding =
       source &&
       params.recorder &&
-      receipt &&
-      receipt.sessionId === params.sessionId &&
+      (!receipt || receipt.sessionId === params.sessionId) &&
       source.agentId === capability.agentId &&
       source.sessionKey === capability.sessionKey
         ? { source, recorder: params.recorder, react: source.createReaction(params.recorder) }

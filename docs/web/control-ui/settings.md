@@ -101,7 +101,7 @@ The label and color appear in the page, the browser title, and the favicon. They
 | Theme, theme mode, accent, fonts          | Your Gateway profile      |
 | Language, chat display                    | Gateway config            |
 | Text size, Lobster visits, Lobster sounds | This browser              |
-| Open links outside OpenClaw               | This browser, per Gateway |
+| Browser and GitHub link choices           | This browser, per Gateway |
 
 Without a profile, theme, mode, and accent are saved in Gateway config. A read-only connection changes only its own browser. See [Configuration reference](/gateway/configuration-reference#ui).
 
@@ -226,7 +226,7 @@ Drag sessions, pages, plugins, or people into the rail. The order is saved to yo
 
 ## Opening links
 
-**Settings → Appearance → Chat → Open links outside OpenClaw** (off by default) opens web links in the browser or system default browser instead of built-in readers.
+In **Appearance → Chat**, **Open links outside OpenClaw** bypasses built-in readers (default off). An explicit [GitHub choice](/plugins/github) takes precedence for supported links.
 
 ## Session sources
 
@@ -263,7 +263,7 @@ Open a plugin to see its description, skills, tools, MCP servers, README, and re
 | Installed, enabled  | **Ask OpenClaw**, **Disable**, **Uninstall**, **Settings** |
 | Bundled             | **Enable** or **Disable** only                             |
 
-- **Install** accepts the plugin's declared capabilities without changing your hook and model permissions. Install-policy warnings still need acknowledgment. Ready plugins become enabled; missing required configuration keeps them disabled.
+- **Install** accepts the plugin's declared capabilities without changing your hook and model permissions. Install-policy warnings still need acknowledgment. Ready plugins become enabled and [the default for the tools they serve](/plugins/manage-plugins#install-plugins); missing required configuration keeps them disabled.
 - **Settings** opens plugin configuration and **Permissions**.
 - Search covers [ClawHub](https://clawhub.ai/plugins). **Needs setup** means installed but missing configuration.
 - Install, enable, disable, and remove apply without a Gateway restart. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).

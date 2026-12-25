@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { inspectTlsCertificateError } from "../infra/tls-certificate-errors.js";
 import { extractHttpResponseBody } from "./http-error-response.js";
+import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "./provider-run-failure-shape.js";
 const ERROR_PAYLOAD_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|apierror|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error)(?:\s+\d{3})?[:\s-]+/i;
 const HTTP_STATUS_DELIMITER_RE = /(?:\s*:\s*|\s+)/;
@@ -104,6 +105,7 @@ export const PROVIDER_CYBER_POLICY_ERROR_CODE = "cyber_policy";
 export function isPublicProviderFailureCode(code: unknown) {
   return (
     code === PROVIDER_CYBER_POLICY_ERROR_CODE ||
+    code === CLAUDE_FIVE_HOUR_LIMIT_CODE ||
     code === "item_conflict" ||
     code === "persistent_chain_lost"
   );

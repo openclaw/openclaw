@@ -42,6 +42,7 @@ import {
   PluginCatalogSkeleton,
   renderCatalogGridSkeleton,
 } from "./catalog-skeleton.tsx";
+import { pluginDiscoveryFilterCount } from "./discovery-selection.ts";
 import { PluginInstallAction, type PluginInstallActionProps } from "./install-action.tsx";
 import type { PluginInstallProgress } from "./install-progress.ts";
 import {
@@ -50,7 +51,7 @@ import {
   renderPluginOfficialBadge,
   renderPluginStateStatus,
 } from "./plugin-card.tsx";
-import type { PluginDiscoveryIntent, PluginDiscoveryState } from "./plugin-discovery.ts";
+import type { PluginDiscoveryState } from "./plugin-discovery.ts";
 import {
   indexInstalledCatalog,
   installedState,
@@ -78,9 +79,9 @@ export type PluginCatalogResultsProps = PluginDiscoveryState & {
   messages?: Readonly<Record<string, PluginRowMessage>>;
   onContinueInstall?: (id: string, request: PluginInstallRequest) => void;
   entryHref: (id: string) => string;
-  onIntentChange: (intent: PluginDiscoveryIntent) => void;
+  onIntentChange: (intent: "all" | "featured" | "trending") => void;
   onCategoryChange: (category: string | null) => void;
-  onRemoveCapability: (slug: string) => void;
+  onClearFilters: () => void;
   onQueryChange: (query: string) => void;
   onOpenEntry: (id: string) => void;
   client?: GatewayBrowserClient | null;
@@ -428,21 +429,14 @@ function CatalogSection(params: {
 function BuiltinCategoryChips(props: PluginCatalogResultsProps): JSX.Element {
   return (
     <>
-      <For each={props.capabilities?.split(",")}>
-        {(slug) => (
-          <CatalogDiscoveryChip
-            active
-            label={t("common.multiSelect.remove", { value: slug })}
-            onClick={() => props.onRemoveCapability(slug)}
-          >
-            {slug} ×
-          </CatalogDiscoveryChip>
-        )}
-      </For>
       <For each={[["all", "pluginsPage.intentAll", "layoutGrid"], ...PROMOTED_SECTIONS] as const}>
         {([intent, label, icon]) => (
           <CatalogDiscoveryChip
-            active={props.intent === intent && (intent !== "all" || props.category === null)}
+            active={
+              intent === "all"
+                ? (props.intent === "all" || props.intent === "official") && props.category === null
+                : props.intent === intent
+            }
             onClick={() => props.onIntentChange(intent)}
             icon={<Icon name={icon} />}
           >
@@ -550,17 +544,33 @@ function CatalogContinuation(props: CatalogResultsState): JSX.Element {
   );
 }
 
-function renderCatalogEmptyState(allInstalled: boolean, filtered: boolean): JSX.Element {
-  return allInstalled ? (
+function renderClearFilters(onClear: () => void): JSX.Element {
+  return (
+    <button type="button" class="btn btn--sm" onClick={() => onClear()}>
+      {t("pluginsPage.filters.clear")}
+    </button>
+  );
+}
+
+function renderCatalogEmptyState(
+  allInstalled: boolean,
+  filtered: boolean,
+  onClearFilters?: () => void,
+): JSX.Element {
+  return (
     <PanelEmptyState
-      heading={t("pluginsPage.allDiscoveryInstalled")}
-      description={t("pluginsPage.allDiscoveryInstalledHint")}
-    />
-  ) : (
-    <PanelEmptyState
-      icon={<Icon name="search" />}
-      heading={t("pluginsPage.noDiscoveryResults")}
-      description={filtered ? t("pluginsPage.noDiscoveryResultsHint") : undefined}
+      icon={allInstalled ? undefined : <Icon name="search" />}
+      heading={
+        allInstalled ? t("pluginsPage.allDiscoveryInstalled") : t("pluginsPage.noDiscoveryResults")
+      }
+      description={
+        allInstalled
+          ? t("pluginsPage.allDiscoveryInstalledHint")
+          : filtered
+            ? t("pluginsPage.noDiscoveryResultsHint")
+            : undefined
+      }
+      action={onClearFilters ? renderClearFilters(onClearFilters) : undefined}
     />
   );
 }
@@ -574,7 +584,11 @@ function RawResults(props: CatalogResultsState): JSX.Element {
       {items().length === 0 && !props.result?.nextCursor ? (
         !props.remoteError &&
         !props.result?.capabilityFilterIncomplete &&
-        renderCatalogEmptyState(Boolean(props.result?.items.length), true)
+        renderCatalogEmptyState(
+          Boolean(props.result?.items.length),
+          true,
+          pluginDiscoveryFilterCount(props) > 0 ? props.onClearFilters : undefined,
+        )
       ) : (
         <>
           {props.query.trim() && official().length > 0 && community().length > 0 ? (
@@ -791,7 +805,9 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
         {connected() &&
         props.hasCurrentResult &&
         props.result?.capabilityFilterIncomplete === "unsupported" ? (
-          <InlineAlert tone="warning">{t("pluginsPage.capabilityFilterUnsupported")}</InlineAlert>
+          <InlineAlert tone="warning" action={renderClearFilters(props.onClearFilters)}>
+            {t("pluginsPage.capabilityFilterUnsupported")}
+          </InlineAlert>
         ) : undefined}
         <Loading
           on={[

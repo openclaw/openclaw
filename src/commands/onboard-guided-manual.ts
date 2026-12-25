@@ -9,6 +9,7 @@ import type {
   SetupInferenceFailureStatus,
 } from "../system-agent/setup-inference.js";
 import { t } from "../wizard/i18n/index.js";
+import { runWizardStepWithBackFromFirstPrompt } from "../wizard/navigation-prompter.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import type { AuthChoiceGroup } from "./auth-choice-options.static.js";
 
@@ -94,37 +95,48 @@ export async function runManualStage(params: {
               workspaceDir: params.workspace,
             })
             .find((entry) => entry.option.value === choice)?.option.modelTarget;
-    let modelRef = candidate?.modelRef;
-    if (candidate && !candidate.modelTarget && savedRetryKinds.has(candidate.kind)) {
-      const ref = parseProviderModelRef(splitTrailingAuthProfile(candidate.modelRef).model);
-      if (ref) {
-        const modelId = await params.prompter.text({
-          message: t("wizard.guided.savedSignInModel", { provider: ref.provider }),
-          initialValue: ref.model,
-          validate: (value) => {
-            if (!value.trim()) {
-              return t("wizard.customProvider.modelIdRequired");
-            }
-            if (splitTrailingAuthProfile(ref.provider + "/" + value.trim()).profile) {
-              return t("wizard.guided.savedSignInModelNoProfile");
-            }
-            return undefined;
-          },
-        });
-        modelRef = ref.provider + "/" + modelId.trim();
-      }
-    }
-    const result = await withConsoleSubsystemsSuppressed(() =>
-      params.activate({
-        kind: candidate?.kind ?? "provider-auth",
-        ...(modelTarget ? { modelTarget } : {}),
-        ...(candidate ? { modelRef } : { authChoice: choice }),
-        workspace: params.workspace,
-        surface: "cli",
-        runtime: params.runtime,
-        prompter: params.prompter,
-      }),
+    const ref =
+      candidate && !candidate.modelTarget && savedRetryKinds.has(candidate.kind)
+        ? parseProviderModelRef(splitTrailingAuthProfile(candidate.modelRef).model)
+        : undefined;
+    const outcome = await runWizardStepWithBackFromFirstPrompt(
+      params.prompter,
+      async (stepPrompter, lockBack) => {
+        let modelRef = candidate?.modelRef;
+        if (ref) {
+          const modelId = await stepPrompter.text({
+            message: t("wizard.guided.savedSignInModel", { provider: ref.provider }),
+            initialValue: ref.model,
+            validate: (value) => {
+              if (!value.trim()) {
+                return t("wizard.customProvider.modelIdRequired");
+              }
+              if (splitTrailingAuthProfile(ref.provider + "/" + value.trim()).profile) {
+                return t("wizard.guided.savedSignInModelNoProfile");
+              }
+              return undefined;
+            },
+          });
+          modelRef = ref.provider + "/" + modelId.trim();
+        }
+        return await withConsoleSubsystemsSuppressed(() =>
+          params.activate({
+            kind: candidate?.kind ?? "provider-auth",
+            ...(modelTarget ? { modelTarget } : {}),
+            ...(candidate ? { modelRef } : { authChoice: choice }),
+            workspace: params.workspace,
+            surface: "cli",
+            runtime: params.runtime,
+            prompter: stepPrompter,
+            beforePersistentEffect: lockBack,
+          }),
+        );
+      },
     );
+    if (outcome.status === "back") {
+      continue;
+    }
+    const result = outcome.value;
     if (result.ok) {
       return [
         ...result.lines,

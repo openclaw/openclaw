@@ -142,6 +142,23 @@ function makeReachableBlocker(status: OpenClawIdStatusResult): string | undefine
   return status.services.loaderDomain ? undefined : t("openclawId.needsLoaderDomain");
 }
 
+function remoteSetupEntries(status: OpenClawIdStatusResult): MenuEntry[] {
+  const offered =
+    status.protocol?.active === null &&
+    status.protocol.offered === "v2" &&
+    !status.link.linked &&
+    !status.pendingSetup;
+  if (!offered) {
+    return [];
+  }
+  const blocker =
+    status.status.state === "unconfigured"
+      ? t("openclawId.needsLoaderDomain")
+      : ((status.status.state === "failed" ? status.status.reason : undefined) ??
+        makeReachableBlocker(status));
+  return blocker ? [statusRow("remote-setup", t("openclawId.remoteSetup"), "radio", blocker)] : [];
+}
+
 function keyAttentionEntries(
   status: OpenClawIdStatusResult,
   publication: OpenClawIdPublication | null | undefined,
@@ -249,12 +266,20 @@ export function openClawIdMenuEntries(
       : [];
   const standbyWarning = status.channel === "local_operator" ? standbyRow(status) : null;
   if (status.channel !== "tunnel" && !openClawIdAccount()) {
+    const items = remoteSetupEntries(status);
+    const setup: MenuEntry[] = items.length
+      ? [{ kind: "group", id: "openclaw-id-setup", class: "sidebar-openclaw-id__card", items }]
+      : [];
+    if (setup.length && !status.accountSignIn) {
+      return setup;
+    }
     const blocker = !status.accountSignIn
       ? t("openclawId.signInLocalOnly")
       : !status.services.clientId
         ? t("openclawId.signInUnconfigured")
         : undefined;
     return [
+      ...setup,
       ...(standbyWarning
         ? [
             {
@@ -403,6 +428,8 @@ export function openClawIdMenuEntries(
         details: <Icon name="arrowRight" />,
       }),
     );
+  } else {
+    card.push(...remoteSetupEntries(status));
   }
   const entries: MenuEntry[] = [
     {

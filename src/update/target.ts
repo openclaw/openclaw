@@ -313,7 +313,6 @@ export async function resolveTarget(params: {
   if (!fetched.ok) {
     throw new Error(
       steps.at(-1)?.stderrTail ||
-        fetched.reason ||
         (params.tag
           ? `Could not fetch Git release tag ${params.tag}.`
           : "Git target fetch failed."),

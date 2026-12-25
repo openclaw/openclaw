@@ -19,6 +19,7 @@ import {
 } from "../config/sessions/session-source-authority.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
+import { isPendingChatRecovery } from "../infra/operator-authority-error.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
@@ -531,6 +532,11 @@ export async function resolveSessionMutationAuthorizationAsync({
           sessionKey: target.sessionKey,
           owner: params.context.agentDatabaseStartup,
           signal: preparationSignal,
+          rejectWhileAccessUnavailable: true,
+        })?.catch((error: unknown) => {
+          if (!isPendingChatRecovery(error)) {
+            throw error;
+          }
         });
         preparationSignal?.throwIfAborted();
         request.assertInvocationCurrent?.();

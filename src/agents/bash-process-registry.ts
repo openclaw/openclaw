@@ -273,6 +273,16 @@ export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSess
   );
 }
 
+export function listRunningYieldedCommands(
+  chat: ExecChat,
+  matches: (session: ProcessSession) => boolean,
+): ProcessSession[] {
+  return listYieldAwaitableExecs(chat).filter(
+    (session) =>
+      session.resumesYieldedRun === true && !session.independentService && matches(session),
+  );
+}
+
 export function listUnclaimedExecExits(chat: ExecChat, scopeKey: string | undefined) {
   return listFinishedSessions().filter(
     (session) =>

@@ -146,6 +146,7 @@ export function projectChatTranscript(
     projectAutomations,
     guardianNotices: props.guardianNotices,
     liveContextHandoff: props.contextHandoff,
+    fallbackRunError: props.fallbackRunError,
     streamSegments: props.streamSegments,
     get stream() {
       return props.stream ?? null;

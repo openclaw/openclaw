@@ -452,9 +452,10 @@ Set `safeBins`, `safeBinTrustedDirs`, and `safeBinProfiles` under `tools.exec.*`
 
 ## Interpreter/runtime commands
 
-Script approvals require one identifiable local file, including for `python3 script.py`, `pnpm exec`, `pnpm node`,
-`npm exec`, and `npx`. If inline code, package scripts, or multiple files prevent that check, OpenClaw denies
-the run. Use a sandbox, a separate host, or an explicit allowlist or full policy.
+Script approvals require one verifiable local file, including for `python3 script.py`, `pnpm exec`,
+`pnpm node`, `npm exec`, and `npx`. For multiple files, use an explicit allowlist or sandbox.
+The Gateway can approve supported inline code by command text. After changing `PATH`, use absolute
+executable paths.
 
 In `mode=auto`, some commands always go to a human instead of the reviewer:
 
@@ -465,8 +466,7 @@ In `mode=auto`, some commands always go to a human instead of the reviewer:
 
 Interactive shells (`-i`, `--interactive`, `-ic`) are rejected.
 
-During approval, nodes check the main executable and one script for changes.
-Wrappers can hide other programs. If they hide the script, nodes can refuse before prompting.
+Nodes check the executable and script for changes. If a wrapper hides the script, a node can refuse before prompting.
 
 ## MCP tool grants
 

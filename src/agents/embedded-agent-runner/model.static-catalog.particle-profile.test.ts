@@ -34,7 +34,10 @@ import {
   providerConfig,
 } from "../model-catalog-fixtures.test-support.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../model-profile-thinking.test-support.js";
 import { parseModelRef } from "../model-selection-normalize.js";
 import { resolveModelRefWithConfiguredAliases } from "../model-selection-shared.js";
 import {
@@ -52,7 +55,7 @@ import {
   createProfileTransport,
   useProfileCatalog,
 } from "./model.static-catalog.profile.test-support.js";
-import { resolveInitialThinkLevel } from "./run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "./run/runtime-resolution.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
 
 const catalogFetch = vi.hoisted(() => vi.fn<LiveModelCatalogFetchGuard>());
@@ -353,9 +356,11 @@ it("records standalone medium and selected high even when both send high", async
     agentId: "main",
     config: { agents: { defaults, entries: { main: { modelProfile: "auto" } } } },
   });
-  expect(resolveInitialThinkLevel(startup)).toBe("medium");
+  expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(startup))).toBe("medium");
   for (const preparedModelProfile of [prepared, alternate, masked]) {
-    expect(resolveInitialThinkLevel({ ...startup, preparedModelProfile })).toBe("medium");
+    expect(
+      resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...startup, preparedModelProfile })),
+    ).toBe("medium");
   }
   const { host, requests } = createProfileTransport(modelId);
   async function expectRequest(effort: string) {
@@ -397,14 +402,16 @@ it("records standalone medium and selected high even when both send high", async
       preparedModelProfile,
       level,
     }).level;
-  for (const [preparedModelProfile, requested, level, effort] of [
-    [prepared, undefined, "medium", "high"],
-    [named, undefined, "high", "high"],
-    [prepared, select(prepared), "high", "high"],
-    [alternate, select(alternate), "low", "low"],
-    [prepared, select(prepared, "off"), "off", "none"],
+  for (const [preparedModelProfile, admittedLevel, requested, level, effort] of [
+    [prepared, undefined, undefined, "medium", "high"],
+    [named, undefined, undefined, "high", "high"],
+    [prepared, select(prepared), undefined, "high", "high"],
+    [alternate, select(alternate), undefined, "low", "low"],
+    [prepared, undefined, "off", "off", "none"],
   ] as const) {
-    const initial = resolveInitialThinkLevel({ ...startup, requested, preparedModelProfile });
+    const initial = resolveAttemptThinkLevel(
+      prepareThinkingAttemptFixture({ ...startup, admittedLevel, requested, preparedModelProfile }),
+    );
     expect(initial).toBe(level);
     const admitted = resolveSupportedThinkingLevel({
       ...route,
