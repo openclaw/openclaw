@@ -5,7 +5,7 @@ import { OnnxWorkerError, type WorkerReply, type WorkerRequest } from "./protoco
 
 let config: WorkerConfig;
 let cache: ModelCache | undefined;
-let encode: ReturnType<typeof import("./encoder.js").createEncoder> | undefined;
+let encode: Awaited<ReturnType<typeof import("./encoder.js").createEncoder>> | undefined;
 let stopping = false;
 let finalExitCode = 0;
 let activeTask: Promise<void> | undefined;
@@ -73,7 +73,7 @@ async function handle(request: Exclude<WorkerRequest, { kind: "init" }>): Promis
         const { createEncoder } = await import("./encoder.js").catch(() => {
           throw new OnnxWorkerError("dependency-unavailable");
         });
-        encode = createEncoder(config);
+        encode = await createEncoder(config);
       }
       send({ kind: "vectors", vectors: await encode(request.texts) });
       return;

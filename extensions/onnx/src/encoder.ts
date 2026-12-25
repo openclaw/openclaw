@@ -1,12 +1,10 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { Tokenizer } from "@huggingface/tokenizers";
 import { InferenceSession, Tensor } from "onnxruntime-node";
+import { readModelArtifact } from "./artifacts.js";
 import { HS_MODEL } from "./catalog.js";
 import type { WorkerConfig } from "./config.js";
 
-function loadTokens(file: string) {
-  const raw = readFileSync(file);
+function loadTokens(raw: Buffer) {
   const start = raw.indexOf('    "merges": [');
   if (start < 0) {
     throw new Error("Unrecognized vocabulary");
@@ -68,11 +66,16 @@ function loadTokens(file: string) {
   return tokenizer;
 }
 
-export function createEncoder(config: WorkerConfig) {
-  const dir = join(config.modelDir, HS_MODEL.id);
-  const tokenizer = loadTokens(join(dir, "tokenizer.json"));
+export async function createEncoder(config: WorkerConfig) {
+  const read = (name: string) =>
+    readModelArtifact(
+      config.modelDir,
+      HS_MODEL,
+      HS_MODEL.source.files.find((f) => f.name === name)!,
+    );
+  const tokenizer = loadTokens(await read("tokenizer.json"));
   global.gc?.();
-  const session = InferenceSession.create(join(dir, "model.onnx"), {
+  const engine = await InferenceSession.create(await read("model.onnx"), {
     executionProviders: ["cpu"],
     intraOpNumThreads: config.threads,
     interOpNumThreads: 1,
@@ -86,7 +89,6 @@ export function createEncoder(config: WorkerConfig) {
     if (ids.length > 512) {
       ids.splice(511, ids.length - 512);
     }
-    const engine = await session;
     const feeds: Record<string, Tensor> = {};
     const outputs: Tensor[] = [];
     try {

@@ -6,7 +6,10 @@ import {
 import { localEmbeddings } from "./local.js";
 
 const { create, lookup } = vi.hoisted(() => ({ create: vi.fn(), lookup: vi.fn() }));
-vi.mock("../plugins/embedding-providers.js", () => ({ getRegisteredEmbeddingProvider: lookup }));
+vi.mock(import("../plugins/embedding-providers.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  getRegisteredEmbeddingProvider: lookup,
+}));
 const entry = {
   ownerPluginId: "onnx",
   adapter: { create, transport: "local", defaultModel: "hs-embed-1" },

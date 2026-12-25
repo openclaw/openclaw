@@ -10,7 +10,7 @@ read_when:
 
 Experiments can change quickly. Most are off by default. Try them in a small setup first.
 
-All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, but need no Labs switch. Native plugin UI is on for enabled plugins. To turn off user-installed browser code, use the [advanced opt-out](/plugins/feature-plugins#enable-custom-plugin-ui).
+[Plugin APIs](/plugins/sdk-overview#api-stability) are experimental. Enabled plugins include native UI. You can [disable user-installed browser code](/plugins/feature-plugins#enable-custom-plugin-ui).
 
 ## Currently documented flags
 
@@ -43,9 +43,7 @@ These features have left Labs:
 
 ## Find chats by meaning
 
-Turning this on installs or enables [ONNX](/plugins/onnx). If you already use ONNX for decisions, update it in **Plugins** if prompted. Turning off chat search leaves the plugin available for decisions.
-
-If word search finds nothing, **Related chats** can suggest one chat. Leave search open for updates. After the [download](/plugins/sdk-runtime/models#local-embeddings), OpenClaw indexes locally, skipping incognito chats. Restarts rebuild the index.
+Enables [ONNX](/plugins/onnx) and [downloads a local model](/plugins/sdk-runtime/models#local-embeddings). Leave search open for a related chat. Restarts rebuild the index. Incognito chats stay out.
 
 ## Usage-ranked tool index
 

@@ -119,7 +119,7 @@ function modelArtifactByteLimit(file: ModelFile): number {
 
 export async function readModelArtifact(
   root: string,
-  model: ModelPreset,
+  model: Pick<ModelPreset, "id">,
   file: ModelFile,
 ): Promise<Buffer> {
   const data = await readBounded(
