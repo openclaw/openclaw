@@ -214,7 +214,7 @@ export function rotateDeviceTokenInWorker(
             deviceScopes: intersectOperatorScopes(existing.person.deviceScopes, requestedScopes),
           }
         : existing?.person,
-    existing: existing && { ...existing, createdAtMs: now },
+    existing,
     preserveExistingIssuer: true,
     now,
     rotatedAtMs: now,

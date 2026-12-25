@@ -1141,7 +1141,7 @@ test("keeps a personal sign-in when the same browser signs in with the shared to
     const ended = "The sign-in it was started with is no longer valid";
     const browser = { deviceId, role: "operator" };
 
-    const beforeRotation = await saveWork(shared.ws);
+    const beforeReplacement = await saveWork(shared.ws);
     const replaced = expectDefined(
       await ensureDeviceToken({ ...browser, scopes: UPGRADE_SCOPES }),
       "replaced browser token",
@@ -1150,8 +1150,12 @@ test("keeps a personal sign-in when the same browser signs in with the shared to
     expect((await getPairedDevice(deviceId))?.tokens?.operator?.token).toBe(replaced.token);
     const renewed = await tailscale(login, { ...options, prePairDevice: false });
     expect(responseAuth(renewed.connected)?.deviceToken).toMatch(/^person\./);
+    await expect(beforeReplacement()).rejects.toThrow(ended);
+    const beforeRotation = await saveWork((await signInShared()).ws);
     (await beforeRotation()).release();
+    const issuedAt = (await getPairedDevice(deviceId))?.tokens?.operator?.createdAtMs;
     expect(await rotateDeviceToken(browser)).toMatchObject({ ok: true });
+    expect((await getPairedDevice(deviceId))?.tokens?.operator?.createdAtMs).toBe(issuedAt);
     await expect(beforeRotation()).rejects.toThrow(ended);
 
     for (const revokeFirst of [false, true]) {
