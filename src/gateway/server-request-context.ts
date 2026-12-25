@@ -96,7 +96,7 @@ type GatewayRequestContextRuntime = Pick<
   | "startChannel"
   | "stopChannel"
   | "markChannelLoggedOut"
-  | "releaseRemovalStop"
+  | "markChannelRemoval"
   | "wizardRunner"
   | "channelWizardRunner"
   | "broadcastVoiceWakeChanged"
@@ -132,7 +132,10 @@ type GatewayRequestContextRuntime = Pick<
     > & {
       configReloader: Pick<
         GatewayCoreRuntime["runtimeState"]["configReloader"],
-        "getCommittedRuntimeConfig" | "isConfigReloadSettled" | "getDeferredChannelReloads"
+        | "getCommittedRuntimeConfig"
+        | "isConfigReloadSettled"
+        | "getDeferredChannelReloads"
+        | "reconcile"
       >;
     };
     lifecycle: Pick<GatewayCoreRuntime["lifecycle"], "closePreludeStarted">;
@@ -619,7 +622,13 @@ export function createGatewayRequestContext(
     startChannel: runtime.startChannel,
     stopChannel: runtime.stopChannel,
     markChannelLoggedOut: runtime.markChannelLoggedOut,
-    releaseRemovalStop: runtime.releaseRemovalStop,
+    markChannelRemoval: (channelId, accountId, mark) => {
+      const marked = runtime.markChannelRemoval(channelId, accountId, mark);
+      if (marked && mark === "readded") {
+        runtimeState.configReloader.reconcile?.();
+      }
+      return marked;
+    },
     wizardRunner: runtime.wizardRunner,
     channelWizardRunner: runtime.channelWizardRunner,
     broadcastVoiceWakeChanged: runtime.broadcastVoiceWakeChanged,

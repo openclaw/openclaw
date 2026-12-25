@@ -86,7 +86,7 @@ openclaw channels remove --channel telegram
 openclaw channels remove --channel telegram --delete
 ```
 
-`remove` turns the account off and keeps its settings. `--delete` removes the settings without asking. A running Gateway stops the account first. If you add a deleted account back with `channels add`, a running local Gateway starts it again, unless automatic starts are off or paused.
+`remove` turns the account off and keeps its settings. `--delete` removes the settings without asking. A running Gateway stops the account first. If you add a deleted account back with `channels add`, a running local Gateway starts it again once it applies the saved config, unless automatic starts are off or paused.
 
 ### Guided setup
 

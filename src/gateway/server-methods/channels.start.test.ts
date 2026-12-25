@@ -1,9 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import * as readOnly from "../../channels/plugins/read-only.js";
 import { getChannelPlugin as getRegisteredChannelPlugin } from "../../channels/plugins/registry.js";
-import * as runtimeSnapshot from "../../config/runtime-snapshot.js";
+import { CONFIG_PATH } from "../../config/paths.js";
 import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -24,8 +24,7 @@ const mocks = vi.hoisted(() => ({
   getChannelPlugin: vi.fn(),
 }));
 
-vi.mock("../../config/config.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../config/config.js")>()),
+vi.mock("../../config/config.js", () => ({
   getRuntimeConfig: mocks.getRuntimeConfig,
   readConfigFileSnapshot: mocks.readConfigFileSnapshot,
 }));
@@ -37,8 +36,6 @@ vi.mock("../../channels/plugins/index.js", () => ({
 }));
 
 import { channelsHandlers } from "./channels.js";
-
-afterEach(() => vi.unstubAllEnvs());
 
 const selection = { channel: "whatsapp", accountId: "default-account" };
 const accountConfig = {
@@ -189,27 +186,33 @@ it("explains a successful manual start while configuration publication is deferr
 });
 
 it.each([
-  { state: "matching config", same: true, skip: undefined },
-  { state: "different config", same: false, skip: undefined },
-  { state: "startup suppressed", same: true, skip: "1" },
-])("handles a re-added account with $state", async ({ same, skip }) => {
-  const sourceConfig = { channels: { whatsapp: { enabled: true } } };
-  using snapshot = vi.spyOn(runtimeSnapshot, "getRuntimeConfigSourceSnapshot");
-  snapshot.mockReturnValue(same ? { channels: { whatsapp: { enabled: true } } } : {});
-  mocks.readConfigFileSnapshot.mockResolvedValue({ sourceConfig });
-  mocks.getChannelPlugin.mockReturnValue({ ...pluginBase, gateway: { startAccount: vi.fn() } });
-  const releaseRemovalStop = vi.fn(() => true);
-  const options = createOptions({ ...selection, afterRemoval: true }, { releaseRemovalStop });
-  const { channel, accountId } = selection;
-  vi.stubEnv("OPENCLAW_SKIP_CHANNELS", skip);
-  vi.stubEnv("OPENCLAW_SKIP_PROVIDERS", undefined);
-  await invoke("start", options);
-  expect(releaseRemovalStop).toHaveBeenCalledExactlyOnceWith(channel, accountId);
-  expectReply(options.respond, selection);
-  expect(vi.mocked(options.context.startChannel).mock.calls).toStrictEqual(
-    same && !skip ? [[channel, accountId, { preserveManualStop: true }]] : [],
-  );
-});
+  { action: "start", mark: "readded", own: true },
+  { action: "stop", mark: "removed", own: true },
+  { action: "start", mark: "readded", own: false },
+  { action: "stop", mark: "removed", own: false },
+] as const)(
+  "only marks a removal for $action (own config: $own)",
+  async ({ action, mark, own }) => {
+    mocks.getChannelPlugin.mockReturnValue({ ...pluginBase, gateway: { startAccount: vi.fn() } });
+    const removalConfigPath = own ? CONFIG_PATH : `${CONFIG_PATH}.other`;
+    const markChannelRemoval = vi.fn(() => true);
+    const options = createOptions({ ...selection, removalConfigPath }, { markChannelRemoval });
+    await invoke(action, options);
+    expect(options.context.startChannel).not.toHaveBeenCalled();
+    expect(options.context.stopChannel).not.toHaveBeenCalled();
+    if (own) {
+      expect(markChannelRemoval).toHaveBeenCalledExactlyOnceWith(
+        "whatsapp",
+        "default-account",
+        mark,
+      );
+      expectReply(options.respond, selection);
+    } else {
+      expect(markChannelRemoval).not.toHaveBeenCalled();
+      expectFailure(options.respond, expect.stringContaining("config file"));
+    }
+  },
+);
 
 describe("channelsHandlers channels.logout", () => {
   beforeEach(() => {
@@ -382,9 +385,7 @@ it("stops the recorded default account while plugin callbacks are paused", async
     }),
   });
   await invoke("stop", options);
-  expect(stopChannel).toHaveBeenCalledExactlyOnceWith(selection.channel, selection.accountId, {
-    removed: undefined,
-  });
+  expect(stopChannel).toHaveBeenCalledExactlyOnceWith("whatsapp", "default-account");
   expectReply(options.respond, { ...selection, stopped: true });
   expect(refuse).not.toHaveBeenCalled();
 });
@@ -431,7 +432,7 @@ it.each(["start", "stop"] as const)(
       expect(action === "start" ? startChannel : stopChannel).toHaveBeenCalledWith(
         "whatsapp",
         "default-account",
-        action === "start" ? { manual: true } : { removed: undefined },
+        ...(action === "start" ? [{ manual: true }] : []),
       );
       expectReply(
         options.respond,

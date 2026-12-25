@@ -1,9 +1,6 @@
-import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../../test/helpers/wizard-prompter.js";
-import * as configModule from "../../config/config.js";
-import { getRuntimeConfigSourceSnapshot } from "../../config/runtime-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
@@ -59,7 +56,6 @@ vi.mock("./plugin-config-persistence.js", async (importOriginal) => ({
 afterEach(() => {
   hoisted.persisted.length = 0;
   vi.clearAllMocks();
-  vi.unstubAllEnvs();
 });
 
 const runtime = createNonExitingRuntime();
@@ -95,7 +91,7 @@ it.each([
   }
 });
 
-it("starts a hosted WhatsApp account after the Gateway applies the saved config", async () => {
+it("reports a hosted WhatsApp account after the Gateway applies the saved config", async () => {
   const persisted = Promise.withResolvers<void>();
   let apply: (() => void) | undefined;
   hoisted.observeWrite.mockImplementationOnce((writeOptions) => {
@@ -103,10 +99,6 @@ it("starts a hosted WhatsApp account after the Gateway applies the saved config"
     apply = () => claim?.settle("applied");
     persisted.resolve();
   });
-  using read = vi.spyOn(configModule, "readConfigFileSnapshot");
-  read.mockResolvedValue(createTestConfigSnapshot(getRuntimeConfigSourceSnapshot() ?? {}));
-  vi.stubEnv("OPENCLAW_SKIP_CHANNELS", undefined);
-  vi.stubEnv("OPENCLAW_SKIP_PROVIDERS", undefined);
   const channelWizardRunner: GatewayRequestContext["channelWizardRunner"] = (opts, wizardRuntime) =>
     runChannelsAddWizardFlow({
       ...opts,
@@ -117,10 +109,9 @@ it("starts a hosted WhatsApp account after the Gateway applies the saved config"
       initialChannel: "whatsapp",
       deferDeviceLinkToClient: true,
     });
-  const startChannel = vi.fn();
   const context = { ...createWizardSessionTracker(), channelWizardRunner } as GatewayRequestContext;
-  context.startChannel = startChannel;
-  context.releaseRemovalStop = () => true;
+  const mark = vi.fn(() => true);
+  context.markChannelRemoval = mark;
   const flow = expectDefined(
     wizardHandlers["wizard.start"],
     "wizard.start",
@@ -132,13 +123,15 @@ it("starts a hosted WhatsApp account after the Gateway applies the saved config"
     respond: vi.fn(),
     isWebchatConnect: () => false,
   });
+  await persisted.promise;
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
   try {
-    await Promise.race([persisted.promise, flow]);
-    await setImmediate();
-    expect(startChannel).not.toHaveBeenCalled();
+    expect(mark).not.toHaveBeenCalled();
   } finally {
     apply?.();
     await flow;
   }
-  expect(startChannel).toHaveBeenCalledWith("whatsapp", "default", { preserveManualStop: true });
+  expect(mark).toHaveBeenCalledWith("whatsapp", "default", "readded");
 });

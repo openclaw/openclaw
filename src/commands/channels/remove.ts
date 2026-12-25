@@ -21,6 +21,7 @@ import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { withCommandPluginMetadata } from "../config-validation.js";
 import { parseAccountSelector } from "./account-selector.js";
 import { persistChannelPluginConfig } from "./plugin-config-persistence.js";
+import { reportChannelRemoval } from "./report-removal.js";
 import { channelLabel } from "./runtime-label.js";
 import { type ChatChannel, requireValidConfigForWrite } from "./shared.js";
 
@@ -165,17 +166,6 @@ export async function channelsRemoveCommand(
           return;
         }
       }
-      const stopRuntime = (removed?: true) =>
-        callGateway({
-          config: cfg,
-          method: "channels.stop",
-          params: { channel: resolvedChannel, accountId, ...(removed ? { removed } : {}) },
-          mode: GATEWAY_CLIENT_MODES.BACKEND,
-          clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
-          deviceIdentity: null,
-          signal,
-        });
-      let runtimeStopped = false;
       const removal = await applyChannelAccountRemoval({
         cfg,
         plugin,
@@ -190,8 +180,18 @@ export async function channelsRemoveCommand(
             return;
           }
           try {
-            await stopRuntime();
-            runtimeStopped = true;
+            await callGateway({
+              config: cfg,
+              method: "channels.stop",
+              params: {
+                channel: resolvedChannel,
+                accountId,
+              },
+              mode: GATEWAY_CLIENT_MODES.BACKEND,
+              clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
+              deviceIdentity: null,
+              signal,
+            });
           } catch (error) {
             signal?.throwIfAborted();
             runtime.log(
@@ -243,9 +243,9 @@ export async function channelsRemoveCommand(
       } else {
         runtime.log(message);
       }
-      if (deleteConfig && runtimeStopped) {
-        // Only a saved deletion marks the stop. Without the mark, it stays an ordinary stop.
-        await stopRuntime(true).catch(() => undefined);
+      if (deleteConfig) {
+        const account = { channel: resolvedChannel, accountId };
+        await reportChannelRemoval("channels.stop", account, cfg, runtime);
       }
     },
   );

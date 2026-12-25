@@ -23,6 +23,7 @@ export type GatewayConfigReloaderHandle = {
   getCommittedRuntimeConfig?: () => import("../config/types.openclaw.js").OpenClawConfig;
   applyPluginLifecycleChange: import("../plugins/lifecycle.js").PluginLifecycleRuntimeApply;
   isConfigReloadSettled: () => boolean;
+  reconcile?: () => void;
 };
 
 export type GatewayServerMutableState = {

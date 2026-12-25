@@ -138,6 +138,7 @@ async function createReloadFixture(
       channelManager: {
         pruneInactiveChannelAccountState: vi.fn(),
         releaseChannelRouteHandoffs: vi.fn(),
+        startReaddedAccounts: vi.fn(),
       } as never,
       activateRuntimeSecrets: createMockRuntimeSecretsActivator(),
       requestRecoveryRestart: vi.fn(() => ({ status: "emitted" as const })),

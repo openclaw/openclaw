@@ -144,6 +144,41 @@ export function registerGatewaySupersededReloadTests({
   });
 
   it.each([
+    { name: "once the newest file is live", mode: "hot" as const, starts: [0, 1] },
+    { name: "never while reloads are off", mode: "off" as const, starts: [0, 0] },
+  ])("starts re-added channel accounts $name", async ({ mode, starts }) => {
+    const { clock, scheduler } = createConfigReloadTestClock();
+    const initialConfig: OpenClawConfig = { gateway: { reload: { mode } } };
+    const nextConfig: OpenClawConfig = { ...initialConfig, logging: { level: "debug" } };
+    const writer = createDirectConfigWriteFixture(initialConfig);
+    const startReaddedAccounts = vi.fn();
+    const startsPerRun: number[] = [];
+    const reloader = startManagedGatewayConfigReloader({
+      scheduler,
+      initialConfig,
+      readSnapshot: writer.readSnapshot,
+      subscribeToWrites: writer.subscribeToWrites,
+      channelManager: { startReaddedAccounts } as never,
+    });
+    await reloader.ready;
+    try {
+      const applied = publishConfigWrite(
+        writer.ref.current!,
+        createConfigWriteNotification(nextConfig, "write-1", 1, "runtime", "source"),
+      );
+      reloader.reconcile?.();
+      for (const _ of starts) {
+        await clock.wake();
+        startsPerRun.push(startReaddedAccounts.mock.calls.length);
+      }
+      await applied;
+      expect(startsPerRun).toEqual(starts);
+    } finally {
+      await reloader.stop();
+    }
+  });
+
+  it.each([
     { name: "replaced models with current config", superseded: false, replaced: true },
     { name: "replaced models with superseded config", superseded: true, replaced: true },
     { name: "failed superseded publication", superseded: true, replaced: false },

@@ -68,7 +68,8 @@ vi.mock("./channel-setup/plugin-install.js", async () => {
 
 vi.mock("../plugins/registry-refresh.js", () => registryRefreshMocks);
 
-vi.mock("../gateway/call.js", () => ({
+vi.mock("../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/call.js")>()),
   callGateway: gatewayMocks.callGateway,
 }));
 
@@ -496,7 +497,11 @@ describe("channelsRemoveCommand", () => {
     expect(callOrder).toEqual(["delete", "stop", "lifecycle", "persist", "output", "stop"]);
     expect(gatewayMocks.callGateway).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        params: { channel: "external-chat", accountId: "work", removed: true },
+        params: {
+          channel: "external-chat",
+          accountId: "work",
+          removalConfigPath: expect.any(String),
+        },
       }),
     );
     expect(runtime.log).toHaveBeenCalledWith('Deleted external-chat account "work".');

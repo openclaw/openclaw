@@ -197,7 +197,7 @@ async function createLocalGatewayRequestContext(
       throw new Error("Channel stop is unavailable in local embedded agent gateway context.");
     },
     markChannelLoggedOut: () => {},
-    releaseRemovalStop: () => false,
+    markChannelRemoval: () => false,
     wizardRunner: async () => {
       throw new Error("Onboarding wizard is unavailable in local embedded agent gateway context.");
     },

@@ -71,10 +71,11 @@ These methods require operator read access:
 `started` in `channels.start` means the channel is running, not that it is connected. If the
 channel configuration changes during a sign-in, start again.
 
-After `channels remove --delete` saves, it sends `channels.stop` with `removed: true`. That stops
-nothing. If an earlier call stopped the account, it ties that stop to the deletion. After setup
-saves the account again, `channels.start` with `afterRemoval: true` lifts only such a stop, and the
-usual automatic start rules apply. The result is `{ channel, accountId }`.
+After `channels remove --delete` saves, it sends `channels.stop` with `removalConfigPath`, the config
+file it changed. That stops nothing. If an earlier call stopped the account, it ties that stop to the
+deletion. After setup saves the account again, `channels.start` with `removalConfigPath` lifts only
+such a stop: once the saved config is live, the usual automatic start rules apply. A Gateway that
+uses another config file rejects both. The result is `{ channel, accountId }`.
 
 ### Channel DM pairing
 

@@ -31,9 +31,9 @@ import { resolveChannelSetupOwner } from "../channel-setup/owner.js";
 import { withCommandPluginMetadata } from "../config-validation.js";
 import { parseAccountSelector } from "./account-selector.js";
 import { persistChannelPluginConfig } from "./plugin-config-persistence.js";
+import { reportChannelRemoval } from "./report-removal.js";
 import { channelLabel } from "./runtime-label.js";
 import { requireValidConfigForWrite } from "./shared.js";
-import { startReaddedAccounts } from "./start-readded-accounts.js";
 
 const loadOnboardChannels = createLazyPromise(() => import("../../flows/channel-setup.js"));
 
@@ -299,11 +299,8 @@ export async function channelsAddCommand(
           baseHash: writeSnapshot.snapshot.hash,
           runtime,
         });
-        await startReaddedAccounts(
-          cfg,
-          [{ channel: selectedChannel, accountId: applied.accountId }],
-          runtime,
-        );
+        const added = { channel: selectedChannel, accountId: applied.accountId };
+        await reportChannelRemoval("channels.start", added, cfg, runtime);
         runtime.log(
           `Added ${plugin.meta.label ?? channelLabel(selectedChannel)} account "${applied.accountId}".`,
         );

@@ -114,6 +114,7 @@ export function startGatewayConfigReloader(
   let reloadJob: GatewayScheduledJob | null = null;
   let leaseRetryDelayMs = 0;
   let pending = false;
+  let rereadRequested = false;
   let running = false;
   let stopped = false;
   let initialized = false;
@@ -765,8 +766,10 @@ export function startGatewayConfigReloader(
         activeConfigCandidate = pendingWrite;
         missingConfigRetries = 0;
         await applyReload(pendingWrite.snapshot, pendingWrite.epoch, pendingWrite);
+        pending ||= rereadRequested;
         return;
       }
+      rereadRequested = false;
       const transactionEpoch = source.observation.revision;
       const snapshot = await source.readSnapshot();
       attemptedHash = snapshot.hash;
@@ -1302,6 +1305,10 @@ export function startGatewayConfigReloader(
     isReady: () => readyCompleted,
     applyPluginLifecycleChange,
     isReloading: () => activeReloads.size > 0,
+    reconcile: () => {
+      rereadRequested = true;
+      source.observe();
+    },
     stop: async () => {
       stopped = true;
       wakeStartupDrain();

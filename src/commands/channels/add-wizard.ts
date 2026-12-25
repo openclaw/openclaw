@@ -36,7 +36,7 @@ import { resolveChannelSetupOwner } from "../channel-setup/owner.js";
 import { withCommandPluginMetadata } from "../config-validation.js";
 import type { ChannelChoice } from "../onboard-types.js";
 import { persistChannelPluginConfig } from "./plugin-config-persistence.js";
-import { startReaddedAccounts } from "./start-readded-accounts.js";
+import { reportChannelRemoval } from "./report-removal.js";
 
 type InitialWizardChannelTarget =
   | { kind: "omitted" }
@@ -370,19 +370,19 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
     }
   }
 
-  const configuredAccounts = selection.map((channel) => ({
-    channel,
-    accountId: accountIds[channel] ?? DEFAULT_ACCOUNT_ID,
-  }));
   await commitWizardConfig(nextConfig);
-  if (!clientHosted) {
-    await startReaddedAccounts(cfg, configuredAccounts, runtime);
-  }
   if (operatorProfile && operatorIdentity) {
     await linkOperatorAccount(operatorProfile, operatorIdentity, prompter);
   }
-  params.onConfigured?.(configuredAccounts);
+  const accounts = selection.map((channel) => ({
+    channel,
+    accountId: accountIds[channel] ?? DEFAULT_ACCOUNT_ID,
+  }));
+  params.onConfigured?.(accounts);
   if (!clientHosted) {
+    for (const account of accounts) {
+      await reportChannelRemoval("channels.start", account, cfg, runtime);
+    }
     await prompter.outro("Channels updated.");
   }
 }

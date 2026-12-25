@@ -96,6 +96,7 @@ import {
   waitForDeferredAccountStart,
 } from "./server-channel-startup.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
+import { isChannelStartupSuppressedByEnvironment } from "./server-sidecar-startup-mode.js";
 
 const RESTART_POLICY: BackoffPolicy = {
   initialMs: 5_000,
@@ -172,7 +173,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     getLoadedChannelPluginEntryById(channelId, getPluginRegistry())?.plugin;
   const channelStores = new Map<ChannelId, ChannelRuntimeStore>();
   const restarts = new Map<string, RetrySupervisor>();
-  const manuallyStopped = new Map<string, "operator" | "removal">();
+  const manuallyStopped = new Map<string, "operator" | "removed" | "readded">();
   const recoveryStopTimedOut = new Set<string>();
   const pendingAutoRestarts = new Set<string>();
   let autostartSuppression: ChannelAutostartSuppression | null = null;
@@ -927,13 +928,6 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     accountId?: string,
     optsLocal: StopChannelOptions = {},
   ) => {
-    if (optsLocal.removed && accountId) {
-      const key = restartKey(channelId, accountId);
-      if (manuallyStopped.has(key)) {
-        manuallyStopped.set(key, "removal");
-      }
-      return;
-    }
     const manual = optsLocal.manual ?? true;
     const retainCleanupOwner = manual || !optsLocal.routeHandoff;
     const plugin = getLoadedChannelPluginEntryById(channelId, registry)?.plugin;
@@ -1410,9 +1404,29 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     isAmbientAutostartSuppressed: (channelId) =>
       ambientAutostartSuppressedChannelIds.has(channelId),
     markChannelLoggedOut,
-    releaseRemovalStop: (channelId, accountId) => {
+    markChannelRemoval: (channelId, accountId, mark) => {
       const key = restartKey(channelId, accountId);
-      return manuallyStopped.get(key) === "removal" && manuallyStopped.delete(key);
+      const current = manuallyStopped.get(key);
+      if (!current || (mark === "readded" && current !== "removed")) {
+        return false;
+      }
+      manuallyStopped.set(key, mark);
+      return true;
+    },
+    startReaddedAccounts: () => {
+      for (const [key, mark] of manuallyStopped) {
+        if (mark === "readded") {
+          manuallyStopped.delete(key);
+          const [channelId = "", ...accountId] = key.split(":");
+          if (!isChannelStartupSuppressedByEnvironment()) {
+            startChannelInternal(channelId, accountId.join(":"), {
+              preserveManualStop: true,
+            }).catch((error: unknown) =>
+              ensureChannelLog(channelId).error?.(`start failed: ${formatErrorMessage(error)}`),
+            );
+          }
+        }
+      }
     },
     isManuallyStopped: (channelId, accountId) =>
       manuallyStopped.has(restartKey(channelId, accountId)),

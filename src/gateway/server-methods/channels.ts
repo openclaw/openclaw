@@ -1,6 +1,5 @@
 import {
   type ChannelsStartParams,
-  type ChannelsStopParams,
   ErrorCodes,
   validateChannelsStartParams,
   validateChannelsStopParams,
@@ -30,8 +29,10 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import { resolveUnavailableChannelAccountSnapshot } from "../../channels/status/account-state.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
+import { CONFIG_PATH } from "../../config/paths.js";
 import { getChannelActivity } from "../../infra/channel-activity.js";
 import { collectChannelStatusIssues } from "../../infra/channels-status-issues.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/path-existence.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/session-key.js";
 import { isAccountEnabled } from "../../shared/account-enabled.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
@@ -47,7 +48,6 @@ import {
   type ChannelAccountParams,
   resolveRuntimeAccountSnapshot,
 } from "./channels-account.js";
-import { startReaddedChannelAccount } from "./channels-readd.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type {
@@ -58,15 +58,14 @@ import type {
 } from "./types.js";
 import { assertValidParams, type Validator } from "./validation.js";
 
-type ChannelOperationParams = ChannelsStartParams & ChannelsStopParams;
-type ChannelAccountChange = ChannelAccountParams & { request: ChannelOperationParams };
+type ChannelAccountChange = ChannelAccountParams & Pick<ChannelsStartParams, "removalConfigPath">;
 
 function resolveChannelOperationParams(params: {
   method: "channels.start" | "channels.stop" | "channels.logout";
   rawParams: unknown;
   respond: RespondFn;
-  validate: Validator<ChannelOperationParams>;
-}): { params: ChannelOperationParams; channelId: ChannelId; plugin: ChannelPlugin } | null {
+  validate: Validator<ChannelsStartParams>;
+}): { params: ChannelsStartParams; channelId: ChannelId; plugin: ChannelPlugin } | null {
   const rawParams = params.rawParams;
   if (!assertValidParams(rawParams, params.validate, params.method, params.respond)) {
     return null;
@@ -107,7 +106,7 @@ function resolveChannelOperationParams(params: {
 
 function channelAccountOperationHandler(
   method: "channels.start" | "channels.stop",
-  validate: Validator<ChannelOperationParams>,
+  validate: Validator<ChannelsStartParams>,
   run: (params: ChannelAccountChange) => Promise<unknown>,
 ): GatewayRequestHandler {
   return async ({ params, respond, context }) => {
@@ -129,7 +128,7 @@ function channelAccountOperationHandler(
           cfg: context.getRuntimeConfig(),
           context,
           plugin: resolved.plugin,
-          request: resolved.params,
+          removalConfigPath: resolved.params.removalConfigPath,
         }),
         undefined,
       );
@@ -197,16 +196,21 @@ async function changeChannelAccount(params: ChannelAccountChange, action: "start
   const accountId = resolveChannelGatewayAccountId(params, () =>
     params.context.getRuntimeSnapshot({ channelId: params.channelId, inspectAccounts: false }),
   );
-  if (action === "start" && params.request.afterRemoval) {
-    await startReaddedChannelAccount(params.context, params.channelId, accountId);
+  if (params.removalConfigPath) {
+    const [callerPath, ownPath] = [params.removalConfigPath, CONFIG_PATH].map(
+      resolveIdentityPathViaExistingAncestorSync,
+    );
+    if (callerPath !== ownPath) {
+      throw new Error("The caller saved a config file that this Gateway does not use.");
+    }
+    const mark = action === "stop" ? "removed" : "readded";
+    params.context.markChannelRemoval(params.channelId, accountId, mark);
     return { channel: params.channelId, accountId };
   }
   const outcomes =
     action === "start"
       ? await params.context.startChannel(params.channelId, accountId, { manual: true })
-      : await params.context.stopChannel(params.channelId, accountId, {
-          removed: params.request.removed,
-        });
+      : await params.context.stopChannel(params.channelId, accountId);
   const outcome = action === "start" && outcomes ? outcomes.get(accountId) : undefined;
   if (action === "start" && !outcome) {
     throw new Error(`Channel ${params.channelId} did not report a start outcome for ${accountId}`);

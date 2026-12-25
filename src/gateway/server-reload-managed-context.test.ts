@@ -129,6 +129,7 @@ it.each([false, true])(
             channelManager: {
               pruneInactiveChannelAccountState: vi.fn(),
               releaseChannelRouteHandoffs: vi.fn(),
+              startReaddedAccounts: vi.fn(),
             } as never,
             activateRuntimeSecrets: createTestRuntimeSecretsActivator(async ({ config }) =>
               makePreparedSecretsSnapshot(config),

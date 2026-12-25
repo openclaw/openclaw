@@ -628,13 +628,11 @@ export const ChannelsLogoutParamsSchema = closedObject({
 
 export const ChannelsStopParamsSchema = closedObject({
   ...ChannelsLogoutParamsSchema.properties,
-  removed: Type.Optional(Type.Literal(true)),
+  /** Config file in which the caller deleted the account or added it back. */
+  removalConfigPath: Type.Optional(NonEmptyString),
 });
 
-export const ChannelsStartParamsSchema = closedObject({
-  ...ChannelsLogoutParamsSchema.properties,
-  afterRemoval: Type.Optional(Type.Literal(true)),
-});
+export const ChannelsStartParamsSchema = closedObject(ChannelsStopParamsSchema.properties);
 
 export const WebLoginStartParamsSchema = closedObject({
   channel: Type.Optional(NonEmptyString),

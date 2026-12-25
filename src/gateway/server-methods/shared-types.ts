@@ -52,7 +52,6 @@ import type {
   ChannelRuntimeSnapshot,
   ChannelRuntimeSnapshotOptions,
   StartChannelOptions,
-  StopChannelOptions,
 } from "../server-channel-runtime.types.js";
 import type {
   ChatRunEntry,
@@ -422,12 +421,8 @@ type GatewayResidentBridgeContext = {
   stopChannel: (
     channel: import("../../channels/plugins/types.public.js").ChannelId,
     accountId?: string,
-    opts?: Pick<StopChannelOptions, "removed">,
   ) => Promise<void>;
-  releaseRemovalStop: (
-    channel: import("../../channels/plugins/types.public.js").ChannelId,
-    accountId: string,
-  ) => boolean;
+  markChannelRemoval: import("../server-channel-runtime.types.js").ChannelAccountLifecycle["markChannelRemoval"];
   markChannelLoggedOut: (
     channelId: import("../../channels/plugins/types.public.js").ChannelId,
     cleared: boolean,
