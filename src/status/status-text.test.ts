@@ -1078,6 +1078,7 @@ describe("prepared status", () => {
       ...oauth,
       sessionEntry: entry({ agentRuntimeOverride: "openclaw", agentHarnessId: harness }),
     });
+    expect(mocks.usage.mock.calls[0]?.[0].includeResetCreditDetails).toBe(false);
     if (harness === "codex") {
       expect(text).toContain("📊 Usage: 5h 75% left");
     } else {

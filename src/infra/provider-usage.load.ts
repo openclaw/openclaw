@@ -31,6 +31,7 @@ import type {
 export async function loadProviderUsageSummary(
   opts: {
     timeoutMs?: number;
+    includeResetCreditDetails?: boolean;
     providers?: UsageProviderId[];
     auth?: ProviderAuth[];
     requiredAuthProfileId?: string;
@@ -76,6 +77,7 @@ export async function loadProviderUsageSummary(
     opts.authStore ??
     (authStore ??= ensureAuthProfileStoreAsync(opts.agentDir, { allowKeychainPrompt: false }));
   const tasks = descriptors.map(({ provider }) => {
+    let timeoutSnapshot = failureSnapshot(provider, "Timeout");
     return raceUsageTimeout(
       (signal) =>
         trackAsyncWork(async () => {
@@ -124,6 +126,14 @@ export async function loadProviderUsageSummary(
               ? failureSnapshot(provider, INELIGIBLE_PROVIDER_AUTH_LABELS[unavailable.reasonCode])
               : undefined;
           }
+          const withUsageIdentity = (snapshot: ProviderUsageSnapshot): ProviderUsageSnapshot => ({
+            ...snapshot,
+            displayName: resolveProviderDisplayName(snapshot.provider, {
+              config,
+              fallbackName: snapshot.displayName,
+            }),
+            authProfileId: auth.authProfileId,
+          });
           const snapshot = await resolveProviderUsageSnapshotWithPlugin({
             provider: auth.hookProvider ?? auth.provider,
             config,
@@ -144,7 +154,13 @@ export async function loadProviderUsageSummary(
               rateLimitTier: auth.rateLimitTier,
               email: auth.email,
               timeoutMs,
+              includeResetCreditDetails: opts.includeResetCreditDetails,
               signal,
+              onPartialSnapshot: (partial) => {
+                if (!signal.aborted) {
+                  timeoutSnapshot = withUsageIdentity(partial);
+                }
+              },
               fetchFn: (input, init) => {
                 signal.throwIfAborted();
                 const callerSignal =
@@ -159,14 +175,7 @@ export async function loadProviderUsageSummary(
             },
           });
           return snapshot
-            ? {
-                ...snapshot,
-                displayName: resolveProviderDisplayName(snapshot.provider, {
-                  config,
-                  fallbackName: snapshot.displayName,
-                }),
-                authProfileId: auth.authProfileId,
-              }
+            ? withUsageIdentity(snapshot)
             : {
                 provider: auth.provider,
                 displayName: resolveProviderDisplayName(auth.provider, { config }),
@@ -175,7 +184,7 @@ export async function loadProviderUsageSummary(
               };
         }),
       timeoutMs,
-      failureSnapshot(provider, "Timeout"),
+      () => timeoutSnapshot,
     ).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       return failureSnapshot(provider, message.trim() || "Fetch failed");
@@ -189,6 +198,7 @@ export async function loadProviderUsageSummary(
     (entry) =>
       entry.windows.length > 0 ||
       (entry.billing?.length ?? 0) > 0 ||
+      (entry.resetCredits?.availableCount ?? 0) > 0 ||
       entry.costHistory?.daily.length ||
       entry.summary?.trim() ||
       !entry.error ||

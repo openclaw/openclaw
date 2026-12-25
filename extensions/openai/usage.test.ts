@@ -195,4 +195,21 @@ describe("OpenAI provider usage", () => {
     expect(snapshot.accountEmail).toBe("codex@example.com");
     expect(snapshot.windows.length).toBeGreaterThan(0);
   });
+
+  it("skips reset credit details when the usage caller requests a compact summary", async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () =>
+      Response.json({ rate_limit_reset_credits: { available_count: 2 } }),
+    );
+    const snapshot = await fetchOpenAIUsage({
+      config: {},
+      env: {},
+      provider: "openai",
+      token: "test-token",
+      timeoutMs: 5_000,
+      fetchFn,
+      includeResetCreditDetails: false,
+    });
+    expect(snapshot.resetCredits).toEqual({ availableCount: 2 });
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
 });

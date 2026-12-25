@@ -73,9 +73,11 @@ it("merges sparse rolling updates without clearing account metadata", () => {
     limitName: "Other",
     planType: "pro",
   };
+  const rateLimitResetCredits = { availableCount: 1, credits: [{ id: "reset-1" }] };
   rememberCodexRateLimitsRead(client, {
     rateLimits: codexSnapshot,
     rateLimitsByLimitId: { codex: codexSnapshot, codex_other: otherSnapshot },
+    rateLimitResetCredits,
   });
 
   for (const [limitId, usedPercent] of [
@@ -91,9 +93,33 @@ it("merges sparse rolling updates without clearing account metadata", () => {
   const mergedCodexSnapshot = { ...snapshot("codex", 90), ...account };
   expect(readRecentCodexRateLimits(client)).toEqual({
     rateLimits: mergedCodexSnapshot,
+    rateLimitResetCredits,
     rateLimitsByLimitId: {
       codex: mergedCodexSnapshot,
       codex_other: { ...snapshot("codex_other", 75), ...account },
     },
   });
+});
+
+it("expires banked reset credits independently of fresh rolling quota updates", () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
+  const client = clientIdentity();
+  const rateLimitResetCredits = { availableCount: 1 };
+  rememberCodexRateLimitsRead(client, { rateLimits: snapshot("codex", 10), rateLimitResetCredits });
+  now.mockReturnValue(100_500);
+  mergeCodexRateLimitsUpdate(client, { rateLimits: snapshot("codex", 25) });
+  expect(readRecentCodexRateLimits(client, 1_000)).toMatchObject({
+    rateLimits: { primary: { usedPercent: 25 } },
+    rateLimitResetCredits,
+  });
+  now.mockReturnValue(101_000);
+  expect(readRecentCodexRateLimits(client, 1_000)).toMatchObject({
+    rateLimits: { primary: { usedPercent: 25 } },
+  });
+  expect(readRecentCodexRateLimits(client, 1_000)).not.toHaveProperty("rateLimitResetCredits");
+  rememberCodexRateLimitsRead(client, { rateLimits: snapshot("codex", 25), rateLimitResetCredits });
+  expect(readRecentCodexRateLimits(client, 1_000)).toHaveProperty(
+    "rateLimitResetCredits",
+    rateLimitResetCredits,
+  );
 });

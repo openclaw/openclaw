@@ -1,4 +1,4 @@
-import { clampPercent } from "./provider-usage.shared.js";
+import { clampPercent, findEarliestResetCreditExpiry } from "./provider-usage.shared.js";
 import type {
   ProviderUsageBilling,
   ProviderUsageSnapshot,
@@ -61,9 +61,19 @@ export function formatUsageWindowSummary(snapshot: ProviderUsageSnapshot): strin
   if (snapshot.error) {
     return null;
   }
+  const availableCount = snapshot.resetCredits?.availableCount ?? 0;
+  const resetSummary =
+    availableCount > 0
+      ? `${availableCount} banked reset${availableCount === 1 ? "" : "s"}`
+      : undefined;
   if (snapshot.windows.length === 0) {
     const billing = snapshot.billing?.[0];
-    return snapshot.summary?.trim() || (billing ? formatBillingEntry(billing) : null);
+    const summary = snapshot.summary?.trim() || (billing ? formatBillingEntry(billing) : null);
+    return resetSummary
+      ? summary
+        ? `${summary} · ${resetSummary}`
+        : `${resetSummary} available`
+      : summary;
   }
   const windows = snapshot.windows.slice(0, 2);
   const parts = windows.map((window) => {
@@ -72,6 +82,9 @@ export function formatUsageWindowSummary(snapshot: ProviderUsageSnapshot): strin
     const resetSuffix = reset ? ` ⏱${reset}` : "";
     return `${window.label} ${remaining.toFixed(0)}% left${resetSuffix}`;
   });
+  if (resetSummary) {
+    parts.push(resetSummary);
+  }
   return parts.join(" · ");
 }
 
@@ -87,7 +100,9 @@ export function formatUsageReportLines(summary: UsageSummary): string[] {
       lines.push(`  ${entry.displayName}${planSuffix}: ${entry.error}`);
       continue;
     }
-    if (entry.windows.length === 0 && !entry.billing?.length) {
+    const resetCredits = entry.resetCredits;
+    const hasResetCredits = resetCredits !== undefined && resetCredits.availableCount > 0;
+    if (entry.windows.length === 0 && !entry.billing?.length && !hasResetCredits) {
       lines.push(`  ${entry.displayName}${planSuffix}: ${entry.summary?.trim() || "no data"}`);
       continue;
     }
@@ -103,6 +118,14 @@ export function formatUsageReportLines(summary: UsageSummary): string[] {
     }
     for (const billing of entry.billing ?? []) {
       lines.push(`    ${formatBillingEntry(billing)}`);
+    }
+    if (hasResetCredits) {
+      const { availableCount } = resetCredits;
+      const expiry = formatResetRemaining(findEarliestResetCreditExpiry(resetCredits, Date.now()));
+      const expirySuffix = expiry
+        ? ` · ${availableCount === 1 ? "expires" : "earliest expires"} ${expiry}`
+        : "";
+      lines.push(`    Banked resets: ${availableCount} available${expirySuffix}`);
     }
   }
   return lines;

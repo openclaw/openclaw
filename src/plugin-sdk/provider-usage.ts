@@ -273,6 +273,8 @@ export type {
   ProviderUsageCostDaily,
   ProviderUsageModelBreakdown,
   ProviderUsageBilling,
+  ProviderUsageResetCredit,
+  ProviderUsageResetCredits,
   ProviderUsageSnapshot,
   UsageWindow,
 } from "../infra/provider-usage.types.js";
@@ -302,7 +304,11 @@ export const fetchZaiUsage: typeof import("../infra/provider-usage.fetch.zai.js"
     () => import("../infra/provider-usage.fetch.zai.js"),
     (runtime) => runtime.fetchZaiUsage,
   );
-export { clampPercent, PROVIDER_LABELS } from "../infra/provider-usage.shared.js";
+export {
+  clampPercent,
+  findEarliestResetCreditExpiry,
+  PROVIDER_LABELS,
+} from "../infra/provider-usage.shared.js";
 export {
   buildUsageErrorSnapshot,
   buildUsageHttpErrorSnapshot,

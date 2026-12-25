@@ -43,6 +43,36 @@ describe("mergeUsageSummaries", () => {
     expect(merged.providers[0]?.billing).toEqual([{ ...balance, amount: 8 }, spend]);
   });
 
+  it.each([{}, { resetCredits: undefined }])(
+    "does not inherit another account's banked resets when the preferred snapshot has none",
+    (fields) => {
+      const merged = mergeOpenAIUsage(
+        { ...week, resetCredits: { availableCount: 2 } },
+        { ...shortWindow, ...fields },
+      );
+      expect(merged.providers[0]).not.toHaveProperty("resetCredits");
+    },
+  );
+
+  it("uses the preferred snapshot's banked resets", () => {
+    const merged = mergeOpenAIUsage(
+      { ...week, resetCredits: { availableCount: 2 } },
+      { ...shortWindow, resetCredits: { availableCount: 1 } },
+    );
+    expect(merged.providers[0]?.resetCredits).toEqual({ availableCount: 1 });
+  });
+
+  it("ranks a snapshot with only banked resets as usage data", () => {
+    const merged = mergeOpenAIUsage(
+      { windows: [], resetCredits: { availableCount: 1 } },
+      { windows: [], plan: "empty" },
+    );
+    expect(merged.providers[0]).toMatchObject({
+      displayName: "OpenAI",
+      resetCredits: { availableCount: 1 },
+    });
+  });
+
   it.each([
     [
       "billing above errors",

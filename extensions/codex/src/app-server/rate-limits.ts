@@ -4,7 +4,10 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import {
   clampPercent,
+  findEarliestResetCreditExpiry,
   PROVIDER_LABELS,
+  type ProviderUsageResetCredit,
+  type ProviderUsageResetCredits,
   type ProviderUsageSnapshot,
   type UsageWindow,
 } from "openclaw/plugin-sdk/provider-usage";
@@ -62,11 +65,13 @@ const rateLimitSnapshotSchema = z
     primary: rateLimitWindowSchema,
     secondary: rateLimitWindowSchema,
     credits: creditsSchema,
+    spendControlReached: optionalBoolean,
   })
   .transform((snapshot) => ({
     primary: snapshot.primary,
     secondary: snapshot.secondary,
     credits: snapshot.credits,
+    spendControlReached: snapshot.spendControlReached,
     limitId: normalizeOptionalString(snapshot.limitId),
     limitName: normalizeOptionalString(snapshot.limitName),
     planType: normalizeOptionalString(snapshot.planType),
@@ -148,6 +153,30 @@ export function formatCodexUsageLimitErrorMessage(params: {
         parts.push(`Your ${usageSummary.blockingReason}.`);
       }
       parts.push("OpenClaw could not determine a reset time from Codex.");
+    }
+  }
+  const accountBlock =
+    blockingSnapshot ?? usageSnapshot ?? allSnapshots.find(isCodexLimitSnapshot) ?? allSnapshots[0];
+  if (
+    accountBlock?.spendControlReached !== true &&
+    accountBlock?.rateLimitReachedType !== "workspace_owner_credits_depleted" &&
+    accountBlock?.rateLimitReachedType !== "workspace_member_credits_depleted" &&
+    (ordinaryUsageAllowed === false ||
+      (ordinaryUsageAllowed === undefined &&
+        blockingSnapshot &&
+        isCodexLimitSnapshot(blockingSnapshot)))
+  ) {
+    const resetCredits = readResetCredits(params.rateLimits);
+    if (resetCredits) {
+      const { availableCount } = resetCredits;
+      const earliestExpiry = findEarliestResetCreditExpiry(resetCredits, nowMs);
+      const plural = availableCount > 1;
+      const expiry =
+        earliestExpiry === undefined
+          ? ""
+          : ` (${plural ? "earliest expires" : "expires"} ${formatCalendarResetTime(earliestExpiry, nowMs)})`;
+      parts.push(`${availableCount} banked reset${plural ? "s are" : " is"} available${expiry}.`);
+      recoveryAction += ", redeem a banked reset in Codex (/usage) or ChatGPT usage settings";
     }
   }
   parts.push(
@@ -294,12 +323,14 @@ export function buildCodexAppServerUsageSnapshot(
     .map((entry) => readProviderUsageWindow(entry, entries))
     .filter((window): window is UsageWindow => Boolean(window));
   const summary = reserveUsageNotice(snapshots);
+  const resetCredits = readResetCredits(value);
   const result: ProviderUsageSnapshot = {
     ...(summary ? { summary } : {}),
     provider: "openai",
     displayName: PROVIDER_LABELS.openai,
     windows,
     ...(snapshot ? { plan: resolveCodexProviderUsagePlan(snapshot) } : {}),
+    ...(resetCredits ? { resetCredits } : {}),
   };
   if (options.accountDetails && snapshot) {
     result.plan = snapshot.planType;
@@ -322,6 +353,49 @@ export function buildCodexAppServerUsageSnapshot(
     }
   }
   return result;
+}
+
+function readResetCredits(value: unknown): ProviderUsageResetCredits | undefined {
+  if (!isJsonObject(value) || !isJsonObject(value.rateLimitResetCredits)) {
+    return undefined;
+  }
+  const { availableCount, credits } = value.rateLimitResetCredits;
+  if (
+    typeof availableCount !== "number" ||
+    !Number.isInteger(availableCount) ||
+    availableCount <= 0
+  ) {
+    return undefined;
+  }
+  const available = Array.isArray(credits) ? credits.flatMap(readResetCredit) : [];
+  return { availableCount, ...(available.length ? { credits: available } : {}) };
+}
+
+function readResetCredit(value: unknown): ProviderUsageResetCredit[] {
+  if (!isJsonObject(value) || (value.status !== undefined && value.status !== "available")) {
+    return [];
+  }
+  const id = normalizeOptionalString(value.id);
+  if (!id) {
+    return [];
+  }
+  const grantedAt = readResetCreditTimestamp(value.grantedAt);
+  const expiresAt = readResetCreditTimestamp(value.expiresAt);
+  const title = normalizeOptionalString(value.title);
+  return [
+    {
+      id,
+      ...(grantedAt === undefined ? {} : { grantedAt }),
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+      ...(title ? { title } : {}),
+    },
+  ];
+}
+
+function readResetCreditTimestamp(value: unknown): number | undefined {
+  return typeof value === "number"
+    ? resolveExpiresAtMsFromEpochSeconds(value, { maxMs: MAX_DATE_TIMESTAMP_MS })
+    : undefined;
 }
 
 function selectBlockingRateLimitSnapshot(

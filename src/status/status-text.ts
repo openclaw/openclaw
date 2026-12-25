@@ -509,6 +509,7 @@ export async function buildStatusReplyParts(
             const usageSummaryTimeoutMs = useCodexSyntheticUsage ? 8000 : 3500;
             const usageSummary = await loadProviderUsageSummary({
               timeoutMs: usageSummaryTimeoutMs,
+              includeResetCreditDetails: false,
               providers: [currentUsageProvider],
               requiredAuthProfileId,
               agentDir: statusAgentDir,

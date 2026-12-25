@@ -216,6 +216,14 @@ async function failingStatus() {
   }
   return { payload: json.payload, text: text.text };
 }
+
+it("requests compact usage when displaying OAuth status", async () => {
+  mocks.loadProviderUsageSummary.mockResolvedValue({ updatedAt: 0, providers: [] });
+  await textStatus();
+  expect(mocks.loadProviderUsageSummary).toHaveBeenCalledWith(
+    expect.objectContaining({ includeResetCreditDetails: false }),
+  );
+});
 function expectText(text: string, ...parts: string[]) {
   for (const part of parts) {
     expect(text).toContain(part);

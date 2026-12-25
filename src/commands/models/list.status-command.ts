@@ -1328,6 +1328,7 @@ async function runModelsStatusCommand(
               providers: usageProviders,
               agentDir,
               timeoutMs: 3500,
+              includeResetCreditDetails: false,
             });
             for (const snapshot of usageSummary.providers) {
               const formatted = formatUsageWindowSummary(snapshot);

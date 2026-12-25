@@ -61,6 +61,7 @@ function usageSnapshotRank(snapshot: ProviderUsageSnapshot): number {
   if (
     snapshot.windows.length > 0 ||
     Boolean(snapshot.billing?.length) ||
+    Boolean(snapshot.resetCredits && snapshot.resetCredits.availableCount > 0) ||
     Boolean(snapshot.summary?.trim())
   ) {
     return 2;
@@ -91,9 +92,12 @@ function mergeUsageSnapshots(
     entries.set(billingEntryKey(entry), entry);
   }
   const billing = entries.size > 0 ? [...entries.values()] : undefined;
+  const { resetCredits: _resetCredits, ...secondaryWithoutResetCredits } = secondary;
+  const { resetCredits, ...preferredWithoutResetCredits } = preferred;
   return {
-    ...secondary,
-    ...preferred,
+    ...secondaryWithoutResetCredits,
+    ...preferredWithoutResetCredits,
+    ...(resetCredits === undefined ? {} : { resetCredits }),
     windows: preferred.windows.length > 0 ? preferred.windows : secondary.windows,
     ...(billing ? { billing } : {}),
     ...(preferred.summary?.trim()
