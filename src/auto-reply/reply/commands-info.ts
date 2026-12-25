@@ -78,12 +78,21 @@ export const handleCommandsListCommand: CommandHandler = defineAuthorizedTextCom
       currentPage: paginated.currentPage,
       totalPages: paginated.totalPages,
       agentId: params.agentId,
+      cfg: params.cfg,
+      accountId: resolveChannelAccountId(params),
+      isGroup: params.isGroup,
     });
     if (channelData) {
       return commandReply({ text: paginated.text, channelData });
     }
 
-    return commandReply(buildCommandsMessage(params.cfg, skillCommands, { query, surface }));
+    return commandReply(
+      buildCommandsMessage(params.cfg, skillCommands, {
+        query,
+        surface,
+        ...(paginated.totalPages > 1 ? { forcePaginatedList: false } : {}),
+      }),
+    );
   },
 );
 
@@ -111,8 +120,15 @@ export const handleSkillCommandUsage: CommandHandler = defineAuthorizedTextComma
         currentPage: list.currentPage,
         totalPages: list.totalPages,
         agentId: params.agentId,
+        cfg: params.cfg,
+        accountId: resolveChannelAccountId(params),
+        isGroup: params.isGroup,
       });
-      return commandReply({ text: list.text, ...(channelData ? { channelData } : {}) });
+      return commandReply(
+        channelData
+          ? { text: list.text, channelData }
+          : buildSkillsMessagePaginated(skillCommands, { query, buttons: false }).text,
+      );
     }
     const prefix = rawName ? `Unknown skill: ${rawName}\n\n` : "";
     const lines = ["Usage: /skill <name> [input]"];

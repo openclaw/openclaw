@@ -155,15 +155,7 @@ export function buildCappedTelegramMenuCommands(
   customCommands: TelegramMenuCommand[],
   builtinCommands: TelegramMenuCommand[],
 ) {
-  const isSkillPicker = ({ command }: TelegramMenuCommand) => command === "skill";
-  const allCommands =
-    customCommands.length + builtinCommands.length > TELEGRAM_MAX_COMMANDS
-      ? [
-          ...builtinCommands.filter(isSkillPicker),
-          ...customCommands,
-          ...builtinCommands.filter((command) => !isSkillPicker(command)),
-        ]
-      : [...customCommands, ...builtinCommands];
+  const allCommands = [...customCommands, ...builtinCommands];
   const cappedCommands = allCommands.slice(0, TELEGRAM_MAX_COMMANDS);
   const needsFitting =
     cappedCommands.some(
@@ -193,7 +185,6 @@ async function applyTelegramMenuCommandsForScopes(params: {
   bot: Bot;
   runtime: RuntimeEnv;
   commands?: TelegramMenuCommand[];
-  clearPrivateChats?: boolean;
   languageCode?: LanguageCode;
   shouldLog?: (err: unknown) => boolean;
 }): Promise<boolean> {
@@ -201,10 +192,7 @@ async function applyTelegramMenuCommandsForScopes(params: {
   const commands = params.commands?.map(({ command, description }) => ({ command, description }));
   const operation = commands ? "setMyCommands" : "deleteMyCommands";
   let allCleared = true;
-  const scopes = params.clearPrivateChats
-    ? [...TELEGRAM_COMMAND_MENU_SCOPES, "all_private_chats" as const]
-    : TELEGRAM_COMMAND_MENU_SCOPES;
-  for (const scope of scopes) {
+  for (const scope of TELEGRAM_COMMAND_MENU_SCOPES) {
     const options =
       scope || languageCode
         ? {
@@ -264,11 +252,7 @@ export async function syncTelegramMenuCommands(params: {
       ...(ledgerRead?.value?.languageCodes ?? []),
     ]);
 
-    const neutralCleared = await applyTelegramMenuCommandsForScopes({
-      bot,
-      runtime,
-      clearPrivateChats: commandsToRegister.length > 0,
-    });
+    const neutralCleared = await applyTelegramMenuCommandsForScopes({ bot, runtime });
     const unclearedLocales = new Set<LanguageCode>();
     for (const languageCode of [...trackedLocales].toSorted()) {
       const cleared = await applyTelegramMenuCommandsForScopes({

@@ -128,9 +128,10 @@ function formatSearchHeader(kind: string, query: string, matchCount: number): st
 
 export function buildSkillsMessagePaginated(
   skillCommands: SkillCommandSpec[],
-  options?: Pick<CommandsMessageOptions, "page" | "query">,
+  options?: Pick<CommandsMessageOptions, "page" | "query"> & { buttons?: boolean },
 ): SkillsMessageResult {
   const query = options?.query?.trim() ?? "";
+  const buttons = options?.buttons !== false;
   const { items, matchCount, totalPages, currentPage } = selectListItems(
     skillCommands
       .map((command) => {
@@ -138,7 +139,7 @@ export function buildSkillsMessagePaginated(
         return { name: command.name, label, text: `${label} - ${command.description}` };
       })
       .toSorted((left, right) => left.label.localeCompare(right.label, "en")),
-    { page: options?.page, query, paginate: true },
+    { page: options?.page, query, paginate: buttons },
   );
   const lines = [
     matchCount === undefined
@@ -151,7 +152,7 @@ export function buildSkillsMessagePaginated(
     }),
     "",
     items.length > 0
-      ? "Tap a skill to run it, or send /skill <name> <request>."
+      ? `${buttons ? "Tap a skill to run it, or send" : "To run one, send"} /skill <name> <request>.`
       : "Send /skill to see them all.",
     ...(items.length > 0 ? ["Don't know the name? /skill <word> searches."] : []),
   ];
@@ -200,13 +201,13 @@ export function buildCommandsMessagePaginated(
   const query = options?.query?.trim() ?? "";
   const surface = normalizeOptionalLowercaseString(options?.surface);
   const prefersPaginatedList =
-    options?.forcePaginatedList === true ||
+    options?.forcePaginatedList ??
     Boolean(surface && getChannelPlugin(surface)?.commands?.buildCommandsListChannelData);
 
   const commands = cfg
     ? listChatCommandsForConfig(cfg, { skillCommands })
     : listChatCommands({ skillCommands });
-  const pluginCommands = listPluginCommands();
+  const pluginCommands = listPluginCommands(surface);
   const grouped = groupRecords(commands, (command) =>
     command.category === "docks" ? "tools" : (command.category ?? "tools"),
   );

@@ -201,10 +201,7 @@ test("registers short Telegram menus through a real Gateway", async () => {
               timeout: 30_000,
             })
             .toBe(true);
-          expect(names(payload(COUNT_TOKEN))).toEqual([
-            "skill",
-            ...names(countCustom.slice(0, 99)),
-          ]);
+          expect(names(payload(COUNT_TOKEN))).toEqual(names(countCustom.slice(0, 100)));
           const textPayload = payload(TEXT_TOKEN);
           expect(names(textPayload)).toEqual([...names(textCustom), ...MENU]);
           expect(textPayload[0]?.description.length).toBeLessThan(256);

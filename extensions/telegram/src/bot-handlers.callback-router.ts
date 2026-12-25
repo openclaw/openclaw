@@ -67,7 +67,10 @@ import { buildCommandsPaginationKeyboard, buildSkillsKeyboard } from "./command-
 import { escapeTelegramHtml } from "./format-html.js";
 import { markdownToTelegramHtml } from "./format.js";
 import { resolveTelegramGroupPromptSettings } from "./group-config-helpers.js";
-import { resolveTelegramInlineButtonsScope } from "./inline-buttons.js";
+import {
+  isTelegramInlineButtonsAvailableInChat,
+  resolveTelegramInlineButtonsScope,
+} from "./inline-buttons.js";
 import {
   buildModelsKeyboard,
   buildProviderKeyboard,
@@ -172,10 +175,11 @@ export function createTelegramCallbackRouter({
         cfg: authorizationCfg,
         accountId,
       });
-      const inlineButtonsUnavailable =
-        inlineButtonsScope === "off" ||
-        (inlineButtonsScope === "dm" && isGroup) ||
-        (inlineButtonsScope === "group" && !isGroup);
+      const inlineButtonsUnavailable = !isTelegramInlineButtonsAvailableInChat({
+        cfg: authorizationCfg,
+        accountId,
+        isGroup,
+      });
       if (
         !isRuntimeControlCallback &&
         inlineButtonsUnavailable &&

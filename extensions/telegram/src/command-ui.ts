@@ -1,5 +1,7 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { fitsTelegramCallbackData } from "./approval-callback-data.js";
+import { isTelegramInlineButtonsAvailableInChat } from "./inline-buttons.js";
 import {
   buildBrowseProvidersButton,
   buildModelsKeyboard,
@@ -16,6 +18,12 @@ function withTelegramButtons(
   return { telegram: { buttons } };
 }
 
+type TelegramListChat = {
+  cfg: OpenClawConfig;
+  accountId?: string | null;
+  isGroup: boolean;
+};
+
 export function buildCommandsPaginationKeyboard(
   currentPage: number,
   totalPages: number,
@@ -31,12 +39,14 @@ export function buildCommandsPaginationKeyboard(
   ];
 }
 
-export function buildTelegramCommandsListChannelData(params: {
-  currentPage: number;
-  totalPages: number;
-  agentId?: string;
-}): ReplyPayload["channelData"] | null {
-  if (params.totalPages <= 1) {
+export function buildTelegramCommandsListChannelData(
+  params: TelegramListChat & {
+    currentPage: number;
+    totalPages: number;
+    agentId?: string;
+  },
+): ReplyPayload["channelData"] | null {
+  if (params.totalPages <= 1 || !isTelegramInlineButtonsAvailableInChat(params)) {
     return null;
   }
   return withTelegramButtons(
@@ -76,8 +86,11 @@ export function buildSkillsKeyboard(params: TelegramSkillsListParams) {
 }
 
 export function buildTelegramSkillsListChannelData(
-  params: TelegramSkillsListParams,
+  params: TelegramListChat & TelegramSkillsListParams,
 ): ReplyPayload["channelData"] | null {
+  if (!isTelegramInlineButtonsAvailableInChat(params)) {
+    return null;
+  }
   const buttons = buildSkillsKeyboard(params);
   return buttons.length > 0 ? withTelegramButtons(buttons) : null;
 }

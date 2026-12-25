@@ -35,7 +35,7 @@ import {
 
 const { listPluginCommands } = vi.hoisted(() => ({
   listPluginCommands: vi.fn(
-    (): Array<{ name: string; description: string; pluginId: string }> => [],
+    (_channel?: string): Array<{ name: string; description: string; pluginId: string }> => [],
   ),
 }));
 
@@ -365,6 +365,7 @@ it("searches commands by every word and says when nothing matches", () => {
   const search = (query: string) =>
     buildCommandsMessagePaginated(commandConfig, undefined, { surface: "telegram", query });
   const found = search("Plugin CMD");
+  expect(listPluginCommands).toHaveBeenLastCalledWith("telegram");
   expect(found.text).toContain("Commands matching “Plugin CMD” (1)");
   expect(found.text).toContain("/plugin_cmd (demo-plugin) - Plugin command");
   expect(found.text).not.toContain("/stop");

@@ -27,7 +27,9 @@ const buildExportTrajectoryCommandReplyMock = vi.hoisted(() =>
 const buildExportSessionReplyMock = vi.hoisted(() =>
   vi.fn(async () => ({ text: "session exported" })),
 );
-const buildSkillsListChannelData = vi.hoisted(() => vi.fn(() => ({ telegram: { buttons: [] } })));
+const buildSkillsListChannelData = vi.hoisted(() =>
+  vi.fn((): { telegram: { buttons: never[] } } | null => ({ telegram: { buttons: [] } })),
+);
 const prepareSkillCommandsForAgentsMock = vi.hoisted(() => vi.fn(async () => []));
 const buildCommandsMessagePaginatedMock = vi.hoisted(() =>
   vi.fn(() => ({ text: "/commands", currentPage: 1, totalPages: 1 })),
@@ -243,6 +245,25 @@ describe("info command handlers", () => {
     );
     expect(await run("/skill nothing")).toContain("No skills match “nothing”");
     expect(await run("/skill trip_plan to Goa")).toBeUndefined();
+  });
+
+  it("lists every skill as text when the chat cannot use buttons", async () => {
+    buildSkillsListChannelData.mockReturnValueOnce(null);
+    const params = buildInfoParams("/skill", { commands: { text: true } } as OpenClawConfig, {
+      Surface: "skill-buttons",
+    });
+    params.skillCommands = Array.from({ length: 9 }, (_, index) => ({
+      name: `demo_${index}`,
+      skillName: `demo-${index}`,
+      description: "Demo",
+    }));
+
+    const reply = (await handleSkillCommandUsage(params, true))?.reply;
+
+    expect(reply?.text).toContain("Skills (1/1)");
+    expect(reply?.text).toContain("demo-8");
+    expect(reply?.text).not.toContain("Tap a skill");
+    expect(reply?.channelData).toBeUndefined();
   });
 
   it("loads skills when named /skill receives an empty precomputed command list", async () => {

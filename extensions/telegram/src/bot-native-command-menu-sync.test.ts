@@ -91,13 +91,12 @@ afterEach(() => {
 });
 
 describe("bot-native-command-menu sync lifecycle", () => {
-  it("clears menus left in every scope before publishing the DM and group menus", async () => {
+  it("clears only the DM and group menus it publishes", async () => {
     const { deleteMyCommands, setMyCommands, sync } = createMenu();
     await sync(COMMANDS);
     expect(deleteMyCommands.mock.calls.map(([options]) => options)).toEqual([
       undefined,
       { scope: { type: "all_group_chats" } },
-      { scope: { type: "all_private_chats" } },
     ]);
     expect(setMyCommands.mock.calls.map(([payload, options]) => [payload, options])).toEqual([
       [COMMANDS, undefined],
@@ -116,7 +115,7 @@ describe("bot-native-command-menu sync lifecycle", () => {
     await sync(commands.toReversed());
     expect(setMyCommands).toHaveBeenCalledTimes(4);
 
-    expect(deleteMyCommands).toHaveBeenCalledTimes(6);
+    expect(deleteMyCommands).toHaveBeenCalledTimes(4);
   });
 
   it("does not cache empty-menu hash when deleteMyCommands fails", async () => {
