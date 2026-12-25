@@ -278,6 +278,17 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     return { cwd, shell, command, argv: [shell, "--noprofile", "--norc", "-c", command] };
   }
 
+  function expectBashLaunch(shell: string, command: string, cwd: string, managed = false) {
+    const input = spawn.mock.calls[0]?.[0];
+    const noScript = expect.not.stringContaining(command);
+    const wrapper = managed ? ["/bin/sh", "-c", noScript, "openclaw-github-exec"] : [];
+    expect(input).toMatchObject({
+      cwd,
+      argv: [...wrapper, shell, "--noprofile", "--norc", "-c", noScript],
+    });
+    expect(input?.env?.OPENCLAW_EXEC_SCRIPT).toBe(command);
+  }
+
   it.each([
     ["tcsh", "python3 -c 'print(1)'"],
     ["bash", 'handler="node -p 17"; trap "$handler" EXIT'],
@@ -341,12 +352,12 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       expect(spawn).not.toHaveBeenCalled();
       expect((await run(cwd)).details.status).toBe("completed");
       expect(spawn).toHaveBeenCalledOnce();
-      expect(spawn.mock.calls[0]?.[0]).toMatchObject({ argv, cwd });
+      expectBashLaunch(shell, command, cwd);
       expect(callGatewayTool).toHaveBeenCalledTimes(timeout ? 2 : 0);
     },
   );
 
-  it("keeps a custom shell invocation intact through a one-time decision", async () => {
+  it("keeps a one-time approved script out of the custom shell's arguments", async () => {
     const { shell, command } = customShell();
     const tool = makeTool("ask");
     vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
@@ -358,9 +369,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
     expect((await tool.execute("allow", { command })).details.status).toBe("completed");
     expect(spawn).toHaveBeenCalledOnce();
-    expect(spawn.mock.calls[0]?.[0]).toMatchObject({
-      argv: [shell, "--noprofile", "--norc", "-c", command],
-    });
+    expectBashLaunch(shell, command, root);
   });
 
   it.each([
@@ -463,7 +472,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).not.toHaveBeenCalled();
     expect((await tool.execute("outer", { command })).details.status).toBe("completed");
     expect(spawn).toHaveBeenCalledOnce();
-    expect(spawn.mock.calls[0]?.[0]).toMatchObject({ argv, cwd });
+    expectBashLaunch(shell, command, cwd);
   });
 
   it.each(["none", "wildcard", "argument"])(
@@ -544,20 +553,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     vi.stubEnv("SHELL", shell);
     vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
     expect((await tool.execute("unchanged", { command })).details.status).toBe("completed");
-    expect(spawn.mock.calls[0]?.[0]).toMatchObject({
-      cwd,
-      argv: [
-        "/bin/sh",
-        "-c",
-        expect.any(String),
-        "openclaw-github-exec",
-        shell,
-        "--noprofile",
-        "--norc",
-        "-c",
-        command,
-      ],
-    });
+    expectBashLaunch(shell, command, cwd, true);
   });
 
   it("selects the full custom shell grant including the original final newline and directory", async () => {
@@ -591,7 +587,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         });
         spawn.mockClear();
         expect((await run(cwd)).details.status).toBe("completed");
-        expect(spawn.mock.calls[0]?.[0]).toMatchObject({ argv, cwd });
+        expectBashLaunch(shell, command, cwd);
         await expect(run(other)).rejects.toThrow("allowlist miss");
         expect(spawn).toHaveBeenCalledOnce();
       }

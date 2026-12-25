@@ -60,13 +60,7 @@ export async function prepareHostExecSpawn(params: {
       env,
       shellPathBaseline,
     });
-    const shellArgv = [
-      shell,
-      ...shellArgs,
-      params.enforcedShellArgv
-        ? commandWithShellSnapshot
-        : carryShellScript(shell, commandWithShellSnapshot, env),
-    ];
+    const shellArgv = [shell, ...shellArgs, commandWithShellSnapshot];
     const expected = params.enforcedShellArgv;
     if (
       expected &&
@@ -75,6 +69,7 @@ export async function prepareHostExecSpawn(params: {
     ) {
       throw new ExecShellDriftError("shell");
     }
+    shellArgv[shellArgv.length - 1] = carryShellScript(shell, commandWithShellSnapshot, env);
     return {
       mode: params.usePty ? ("pty" as const) : ("child" as const),
       argv: params.githubProfileDir

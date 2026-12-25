@@ -20,6 +20,26 @@ vi.mock("./shell-snapshot.js", async (original) => ({
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(restoreMocksAndEnvs);
 
+it.each([
+  ["flags", "-lc", "printf blue\n"],
+  ["payload", "-c", "printf blue"],
+])("rejects changed shell %s before moving the script out of argv", async (_, flag, approved) => {
+  const { maybeWrapCommandWithShellSnapshot } = await import("./shell-snapshot.js");
+  vi.mocked(maybeWrapCommandWithShellSnapshot).mockImplementationOnce(
+    async ({ command }) => command,
+  );
+  await expect(
+    prepareHostExecSpawn({
+      command: "printf blue\n",
+      execCommand: "printf blue\n",
+      enforcedShellArgv: ["/bin/bash", flag, approved],
+      workdir: "/synthetic/workspace",
+      env: {},
+      usePty: false,
+    }),
+  ).rejects.toMatchObject({ result: { details: { reason: "not-dispatched" } } });
+});
+
 it.skipIf(process.platform === "win32")(
   "keeps naturally present priority paths available during startup capture",
   async () => {
