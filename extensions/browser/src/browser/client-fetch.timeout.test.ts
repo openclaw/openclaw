@@ -13,6 +13,7 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
 });
 
 const { fetchBrowserJson } = await import("./client-fetch.js");
+const { browserAct } = await import("./client-actions.js");
 
 describe("fetchBrowserJson timeout forwarding", () => {
   beforeEach(() => fetchWithSsrFGuardMock.mockReset());
@@ -25,10 +26,47 @@ describe("fetchBrowserJson timeout forwarding", () => {
     const request = fetchBrowserJson(browserControlUrl, { timeoutMs: 1_500 });
 
     await expect(request).rejects.toThrow("Browser control request timed out after 1500ms");
-    await expect(request).rejects.toThrow("the operation may still be running");
+    await expect(request).rejects.toThrow("may still be running or may have finished");
+    await expect(request).rejects.toThrow("Check the page state before repeating it");
+    await expect(request).rejects.toThrow("If every browser request times out:");
     await expect(request).rejects.toThrow("timeoutMs");
-    await expect(request).rejects.toThrow("Retry the browser tool once");
-    await expect(request).rejects.not.toThrow(/Can't reach|sandbox browser|currently unavailable/);
+    await expect(request).rejects.not.toThrow("Retry the browser tool once");
+    await expect(request).rejects.not.toThrow(/Can't reach|currently unavailable/);
+  });
+
+  it("does not advise repeating a click whose outcome is unknown", async () => {
+    const effects: string[] = [];
+    fetchWithSsrFGuardMock.mockImplementationOnce(async ({ init }: { init: RequestInit }) => {
+      if (typeof init.body !== "string") {
+        throw new Error("Expected a serialized click request");
+      }
+      const payload: unknown = JSON.parse(init.body);
+      expect(payload).toMatchObject({ kind: "click" });
+      effects.push("click");
+      throw new DOMException("request deadline", "TimeoutError");
+    });
+
+    const request = browserAct(
+      "http://127.0.0.1:18791",
+      { kind: "click", ref: "fixture" },
+      { timeoutMs: 1500 },
+    );
+
+    await expect(request).rejects.toThrow("may still be running or may have finished");
+    await expect(request).rejects.toThrow("Check the page state before repeating it");
+    await expect(request).rejects.not.toThrow("Retry the browser tool once");
+    expect(effects).toEqual(["click"]);
+    expect(fetchWithSsrFGuardMock).toHaveBeenCalledOnce();
+  });
+
+  it("does not append a retry hint to a relayed deadline notice", async () => {
+    const message =
+      "The operation may still be running or may have finished. Check the page state before repeating it. If the action accepts timeoutMs, increase it to allow a longer wait.";
+    fetchWithSsrFGuardMock.mockResolvedValueOnce({
+      response: Response.json({ error: message }, { status: 500 }),
+      release: async () => {},
+    });
+    await expect(fetchBrowserJson(browserControlUrl)).rejects.toMatchObject({ message });
   });
 
   it("forwards the caller-provided timeout to the guarded fetch", async () => {
