@@ -604,7 +604,7 @@ export async function runConfigOperations(params: {
     } else if (plan.hotReasons.length > 0) {
       hint = "Change will apply without restarting the gateway.";
     } else if (reloadOff && paths.some((path) => path !== "gateway.reload.mode")) {
-      hint = "Automatic reload is off. Restart the gateway to use the saved settings.";
+      hint = "Automatic reload is off. Restart the gateway if it uses the changed settings.";
     }
   }
   if (params.successMode === "set" && operations.length === 1) {

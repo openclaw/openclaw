@@ -137,7 +137,10 @@ vi.mock("../gateway/config-reload-plan.js", () => ({
         changedPath.startsWith("plugins."),
     );
     const noopPaths = changedPaths.filter(
-      (changedPath) => changedPath.startsWith("gateway.reload.") || changedPath === "ui.seamColor",
+      (changedPath) =>
+        changedPath.startsWith("gateway.reload.") ||
+        changedPath.startsWith("gateway.remote.") ||
+        changedPath === "ui.seamColor",
     );
     const restartReasons = changedPaths.filter(
       (changedPath) => !hotReasons.includes(changedPath) && !noopPaths.includes(changedPath),
@@ -1361,6 +1364,13 @@ describe("config cli", () => {
         args: ["unset", "ui.seamColor"],
         includes: ["Removed ui.seamColor. Automatic reload is off."],
         excludes: ["No gateway restart needed."],
+      },
+      {
+        name: "a client setting with reload disabled",
+        config: { gateway: { reload: { mode: "off" as const } } },
+        args: ["set", "gateway.remote.sshIdentity", "work-key"],
+        includes: ["Restart the gateway if it uses the changed settings."],
+        excludes: ["Restart the gateway to use the saved settings."],
       },
       {
         name: "a display change with automatic reload",
