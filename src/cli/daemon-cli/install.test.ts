@@ -772,6 +772,21 @@ describe("runDaemonInstall", () => {
     expect(actionState.emitted.at(-1)).toMatchObject({ result: "already-installed" });
   });
 
+  it("reinstalls an nvm service that saved a Gateway egress proxy CA", async () => {
+    resolveNodeStartupTlsEnvironmentMock.mockReturnValue({
+      NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt",
+      NODE_USE_SYSTEM_CA: undefined,
+    });
+    loadedService({
+      programArguments: ["/home/test/.nvm/versions/node/v22.19.0/bin/node", "dist/entry.js"],
+      environment: {
+        NODE_EXTRA_CA_CERTS: "/state/secret-egress-proxy/gateway-old/trust-bundle.pem",
+      },
+    });
+
+    await expectReinstall();
+  });
+
   it("leaves a system Node service without a CA installed when the shell has one", async () => {
     const actual = await vi.importActual<typeof import("../../bootstrap/node-startup-env.js")>(
       "../../bootstrap/node-startup-env.js",
@@ -780,6 +795,7 @@ describe("runDaemonInstall", () => {
       actual.resolveNodeStartupTlsEnvironment({ ...params, platform: "linux" }),
     );
     vi.stubEnv("NODE_EXTRA_CA_CERTS", "/opt/shell-ca.pem");
+    vi.stubEnv("NVM_DIR", undefined);
     loadedService({ programArguments: ["/usr/bin/node", "dist/entry.js"], environment: {} });
 
     await runDaemonInstall({ json: true });

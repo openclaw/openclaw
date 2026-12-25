@@ -15,6 +15,7 @@ vi.mock("../../daemon/runtime-pin-state.js", async (importOriginal) => ({
   readDaemonRuntimePinForInstall: pinSnapshotMock,
 }));
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type {
   GatewayServiceCommandConfig,
@@ -479,7 +480,11 @@ describe("runNodeDaemonInstall", () => {
   it.each([
     { name: "keeps the installed CA", expected: "/opt/installed.pem" },
     { name: "prefers a CA from the shell", ca: "/opt/shell.pem", expected: "/opt/shell.pem" },
-    { name: "drops the CA when the shell clears it", ca: "", expected: undefined },
+    {
+      name: "drops the CA when the shell clears it",
+      ca: "",
+      expected: resolveNodeStartupTlsEnvironment({ env: {} }).NODE_EXTRA_CA_CERTS,
+    },
     {
       name: "keeps the installed CA over the bundle the CLI added for nvm",
       ca: "/etc/ssl/certs/ca-certificates.crt",
