@@ -456,18 +456,18 @@ Search: `operator.read`; clone: `operator.write`; delete a clone: `operator.admi
 | ---------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `gateway.controlUi.github.token`         | Gateway clones/default search: this token, else `GH_TOKEN` then `GITHUB_TOKEN` (github.com). |
 | `gateway.controlUi.github.host`          | Default `github.com`. Host mismatch or unresolved configured token blocks cloning.           |
-| `gateway.projects.nativeGitHubSearch`    | `true`: native/anonymous search. No token? First-message clones need non-App `tools.github`. |
+| `gateway.projects.nativeGitHubSearch`    | `true`: native/anonymous search; first-message fallback: native or PAT/OAuth `tools.github`. |
 | `gateway.github.host`                    | Enterprise host; managed PAT/OAuth profiles support github.com only.                         |
 | `gateway.github.apiBaseUrl`              | Enterprise API base, such as `https://HOSTNAME/api/v3`. GraphQL requests use `/api/graphql`. |
 | `gateway.projects.defaultRepository.url` | Repository preselected on New Session when the user has no saved choice.                     |
 | `gateway.projects.defaultRepository.ref` | Optional ref for that repository.                                                            |
 | `cloudWorkers.projectProfiles`           | Maps a repository to a worker profile.                                                       |
 
-Direct registration and Talk for unregistered repos need a Gateway token only
-for private clones. Native Enterprise tokens (`GH_ENTERPRISE_TOKEN`,
-`GITHUB_ENTERPRISE_TOKEN`) require matching `GH_HOST`; initial clone lookup ignores
-them. Remote sync receives any Gateway-resolved `tools.github` token; prepared
-repos skip lookup. SecretRefs don't hide tokens from same-user processes.
+Direct registration and Talk for unregistered repos need a Gateway token for
+private clones. Native lookup accepts `GH_ENTERPRISE_TOKEN` or
+`GITHUB_ENTERPRISE_TOKEN` with matching `GH_HOST`; Gateway token lookup doesn't.
+Remote sync uses the agent's `tools.github` or native identity; prepared repos
+skip lookup. SecretRefs don't hide tokens from same-user processes.
 
 ```json5
 {
