@@ -1,4 +1,4 @@
-import { createMemo, untrack } from "solid-js";
+import { createMemo } from "solid-js";
 import { resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
@@ -24,8 +24,7 @@ export function placeTalkAcknowledgements(
   state: ChatThreadState,
 ) {
   const { messages, readRealtimeTalkConversation } = props;
-  // Reconcile at history refresh, not for every speech delta.
-  const captions = readRealtimeTalkConversation && untrack(readRealtimeTalkConversation);
+  const captions = readRealtimeTalkConversation?.();
   // End Talk clears the call owner. Keep only row IDs for this session so
   // the next history update does not undo a placement the user already saw.
   for (const entry of captions ?? []) {

@@ -1,4 +1,4 @@
-import { merge } from "solid-js";
+import { createMemo, merge } from "solid-js";
 import { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
 import { i18n } from "../../../i18n/index.ts";
@@ -131,7 +131,8 @@ export function projectChatTranscript(
     soleActiveRunId: activeRunIds?.length === 1 ? activeRunIds[0] : undefined,
     compactionStatus: props.compactionStatus,
     locale,
-    messages: placeTalkAcknowledgements(props, state),
+    // A caption delta only affects the transcript when it changes the order of saved rows.
+    messages: createMemo(() => placeTalkAcknowledgements(props, state))(),
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,
