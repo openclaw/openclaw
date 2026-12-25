@@ -727,6 +727,10 @@ async function enforceSessionHistoryMaintenanceForDatabase(
         }
         removedEntries += 1;
         deletedSessionEntries += 1;
+        if (deletion.historyPending) {
+          usage = await measureSessionPhysicalDiskUsage(params.storePath);
+          return finish();
+        }
         const pageDiagnostics: SqliteSessionArchivePruningDiagnostics = {
           trigger: "after-eviction",
         };

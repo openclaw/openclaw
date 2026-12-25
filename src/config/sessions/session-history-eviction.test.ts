@@ -70,6 +70,7 @@ import {
   maintenanceConfig as coldStorageMaintenanceConfig,
   setTranscriptActivity,
 } from "./session-cold-storage.test-support.js";
+import * as deletedSessionState from "./session-deleted-state.js";
 import * as archivePruning from "./session-history-archive-pruning.js";
 import { installHistoryBudgetState } from "./session-history-budget-state.test-support.js";
 import { createSessionHistoryBudgetFixture } from "./session-history-budget.test-support.js";
@@ -472,6 +473,34 @@ describe("SQLite historical session disk budget", () => {
       "legacy-69": true,
     });
     expect(readArchiveNames("cap-archived")).toHaveLength(0);
+  });
+
+  it("keeps other archived sessions until an interrupted removal finishes", async () => {
+    for (const [index, sessionId] of ["interrupted", "next"].entries()) {
+      const sessionKey = `agent:main:explicit:${sessionId}`;
+      await entry(sessionKey, {
+        sessionId,
+        updatedAt: index + 1,
+        archivedAt: index + 1,
+        archiveReason: "active-session-cap",
+      });
+      appendSqliteTrajectoryRuntimeEvents({ sessionId, storePath }, [
+        createTrajectoryEvent({ sessionId, seq: 2_000, type: "history.test" }),
+      ]);
+    }
+    const finish = deletedSessionState.finishDeletedSessionState;
+    const removal = vi
+      .spyOn(deletedSessionState, "finishDeletedSessionState")
+      .mockImplementation((options, params) =>
+        params?.sessionId ? Promise.reject(new Error("interrupted")) : finish(options, params),
+      );
+
+    expect((await enforce())?.removedEntries).toBe(1);
+    expectSessions({ interrupted: true, next: true });
+
+    removal.mockRestore();
+    expect((await enforce())?.removedEntries).toBe(1);
+    expectSessions({ interrupted: false, next: false });
   });
 
   it.each(["single store", "shared budget", "full disk"])(

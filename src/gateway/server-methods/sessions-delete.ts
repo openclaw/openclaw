@@ -19,7 +19,7 @@ import {
 import { rollbackPluginOwnedSessionEntryLifecycle } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import {
-  finishSessionPurge,
+  finishInterruptedSessionPurges,
   recoverSessionDeletionArchives,
 } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
@@ -233,13 +233,8 @@ async function deleteGatewaySessionInScope(
         return { ok: false, error: targetError };
       }
     }
-    if (
-      purge &&
-      durableSource &&
-      p.expectedSessionId &&
-      initialDeleteEntry?.sessionId !== p.expectedSessionId
-    ) {
-      await finishSessionPurge(target, p.expectedSessionId, assertExternalCurrent);
+    if (purge && durableSource) {
+      await finishInterruptedSessionPurges(target, assertExternalCurrent);
     }
     if (purge && !initialDeleteEntry) {
       assertExternalCurrent();

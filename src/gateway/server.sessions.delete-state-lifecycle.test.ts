@@ -253,12 +253,8 @@ async function createLongStoredSession() {
     session_transcript_active_events: 1_500,
     transcript_events: 1_501,
   });
-  const purge = () =>
-    directSessionReq("sessions.delete", {
-      key: sessionKey,
-      purge: true,
-      expectedSessionId: sessionId,
-    });
+  const purge = (expectedSessionId = sessionId) =>
+    directSessionReq("sessions.delete", { key: sessionKey, purge: true, expectedSessionId });
   const search = () => directSessionReq("sessions.search", { query });
   return {
     databasePath,
@@ -338,9 +334,9 @@ test.each(["absent", "replaced"] as const)(
   async (state) => {
     const { hiddenNodes, purge, remaining, sessionKey, storePath } =
       await createLongStoredSession();
-    vi.spyOn(deletedSessionState, "finishDeletedSessionState").mockRejectedValueOnce(
-      new Error("interrupted"),
-    );
+    vi.spyOn(deletedSessionState, "finishDeletedSessionState")
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error("interrupted"));
     expect(await purge()).toMatchObject({ ok: false });
     expect(remaining().transcript_events).toBe(1_501);
     if (state === "replaced") {
@@ -363,16 +359,40 @@ test.each(["absent", "replaced"] as const)(
   },
 );
 
+test("repeating an interrupted purge removes a long history from an earlier session", async () => {
+  const { hiddenNodes, purge, remaining, sessionKey, storePath } = await createLongStoredSession();
+  await upsertSessionEntryCore({ sessionKey, storePath }, { sessionId: "current", updatedAt: 1 });
+  vi.spyOn(deletedSessionState, "finishDeletedSessionState").mockImplementation(
+    async (_options, params) => {
+      if (params?.sessionId) {
+        throw new Error("interrupted");
+      }
+      return false;
+    },
+  );
+  expect(await purge("current")).toMatchObject({ ok: false });
+  expect(remaining().transcript_events).toBe(1_501);
+
+  vi.restoreAllMocks();
+  expect(await purge("current")).toMatchObject({
+    ok: true,
+    payload: { purgeStatus: "already-absent" },
+  });
+  expect(remaining()).toEqual({});
+  expect(hiddenNodes()).toEqual([]);
+});
+
 test("Gateway startup finishes an interrupted purge of a long chat", async () => {
   const { databasePath, hiddenNodes, purge, remaining, search } = await createLongStoredSession();
   const interrupted = vi
     .spyOn(deletedSessionState, "finishDeletedSessionState")
+    .mockResolvedValueOnce(false)
     .mockRejectedValueOnce(new Error("interrupted"));
   expect(await purge()).toMatchObject({
     ok: false,
     error: { message: expect.stringContaining("Run the same purge again") },
   });
-  expect(interrupted).toHaveBeenCalledOnce();
+  expect(interrupted).toHaveBeenCalledTimes(2);
   expect(remaining().transcript_events).toBe(1_501);
   expect(await search()).toMatchObject({ ok: true, payload: { results: [] } });
 

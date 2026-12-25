@@ -656,14 +656,12 @@ async function deleteSqliteSessionEntryLifecycleLocked(
   }
 }
 
-export async function finishSessionPurge(
+export async function finishInterruptedSessionPurges(
   target: { agentId: string; storePath: string },
-  sessionId: string,
   assertCurrent: () => void,
 ): Promise<void> {
   await withPreparedSqliteScope({ ...target, sessionKey: "" }, (prepared) =>
     finishDeletedSessionState(toDatabaseOptions(captureLifecycleDatabaseScope(prepared)), {
-      sessionId,
       assertCurrent,
     }),
   );
@@ -726,7 +724,7 @@ export async function deleteDiskBudgetSessionEntryLifecycle(
     databaseOptions: toDatabaseOptions(targetScope),
     sessionIds: new Set(),
   };
-  return await removeDeletedSessionSpillFiles(
+  const result = await removeDeletedSessionSpillFiles(
     params,
     await withCommittedHistoryMaintenance(
       { ...params, env: targetScope.env },
@@ -743,6 +741,7 @@ export async function deleteDiskBudgetSessionEntryLifecycle(
       { scheduleNext: false, detached },
     ),
   );
+  return detached.failed ? { ...result, historyPending: true } : result;
 }
 
 export async function rollbackAgentHarnessSessionEntryLifecycle(
