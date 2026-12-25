@@ -496,6 +496,7 @@ export function createChatComposerContext(
       return;
     }
     clearCompositionEnd(event);
+    state.mentionMenu.cancelPending();
     state.emojiMenu.close();
     // SAFETY: The identity check above requires the current composer textarea.
     const target = event.target as HTMLTextAreaElement;

@@ -57,20 +57,41 @@ function withMentions(
 }
 
 suite.define(() => {
-  it("opens the people picker after reconnecting when @ was typed offline", async () => {
-    await withMentions({}, async ({ page, input, menu, gateway }) => {
-      await input.waitFor();
-      await gateway.setOnline(false);
-      await page.waitForFunction(
-        () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
-      );
-      await input.pressSequentially("@");
-      await gateway.setOnline(true);
-      await gateway.waitForRequest("connect", { after: 1 });
-      await expect.poll(() => menu.getByRole("option").count()).toBe(2);
-      expect(await gateway.getRequests("users.mentionable")).toHaveLength(1);
-    });
-  });
+  it.each(["active", "refocused", "past the mention"] as const)(
+    "restores only an active mention after reconnecting: %s",
+    async (mode) => {
+      await withMentions({}, async ({ page, input, menu, gateway }) => {
+        await input.waitFor();
+        await gateway.setOnline(false);
+        await page.waitForFunction(
+          () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
+        );
+        if (mode === "past the mention") {
+          await input.fill("the project plan");
+          await input.press(process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home");
+        }
+        await input.pressSequentially("@");
+        if (mode === "refocused") {
+          await input.blur();
+          await input.focus();
+        } else if (mode === "past the mention") {
+          await input.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
+        }
+        await gateway.setOnline(true);
+        await page.waitForFunction(
+          () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
+        );
+        if (mode === "active") {
+          await expect.poll(() => menu.getByRole("option").count()).toBe(2);
+          expect(await gateway.getRequests("users.mentionable")).toHaveLength(1);
+        } else {
+          await expectRequestCountStable(gateway, "users.mentionable", 0);
+          expect(await menu.isVisible()).toBe(false);
+          expect(await input.isEditable()).toBe(true);
+        }
+      });
+    },
+  );
 
   for (const route of ["chat", "new"] as const) {
     it(route + " mentions a person after literal backticks in prose", async () => {

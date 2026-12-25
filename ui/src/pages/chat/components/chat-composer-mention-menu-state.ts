@@ -99,7 +99,7 @@ export type MentionMenuState = {
 
 export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => void) {
   let directory: HumanMentionDirectory | undefined;
-  let offline: (MentionScope & { start?: number }) | undefined;
+  let offline: (MentionScope & { target?: MentionTarget }) | undefined;
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const [state, setState] = createStore<MentionMenuState>({
@@ -165,12 +165,15 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     }
     const resume =
       next &&
-      offline?.start !== undefined &&
+      offline?.target &&
       sameMentionScope(offline, next) &&
       latestInput instanceof HTMLTextAreaElement &&
       composerInputHasFocus(latestInput) &&
       latestInput.selectionStart === latestInput.selectionEnd &&
-      findMentionTarget(latestInput.value, latestInput.selectionStart)?.start === offline.start
+      latestInput.value === offline.target.value &&
+      latestInput.selectionEnd <= offline.target.end &&
+      findMentionTarget(latestInput.value, latestInput.selectionStart)?.start ===
+        offline.target.start
         ? latestInput
         : undefined;
     setState(close);
@@ -193,10 +196,14 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     timer = undefined;
   }
 
-  function close(draft: MentionMenuState) {
+  function cancelPending() {
     if (offline) {
-      offline.start = undefined;
+      offline.target = undefined;
     }
+  }
+
+  function close(draft: MentionMenuState) {
+    cancelPending();
     const wasOpen = draft.target !== null;
     cancelSearch();
     latestInput = undefined;
@@ -224,12 +231,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
   ) {
     latestInput = input;
     const { value, selectionStart: caret, selectionEnd } = input;
-    if (offline && (intent === "trigger" || offline.start !== undefined)) {
-      const start = caret === selectionEnd ? findMentionTarget(value, caret)?.start : undefined;
-      offline.start = intent === "trigger" || start === offline.start ? start : undefined;
-      return;
-    }
-    const previous = draft.target;
+    const previous = offline?.target ?? draft.target;
     if (
       intent === "input" &&
       previous &&
@@ -247,7 +249,10 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
         return;
       }
     }
-    const target = directory ? findMentionTarget(value, caret) : null;
+    const target =
+      directory || (offline && (previous || intent === "trigger"))
+        ? findMentionTarget(value, caret)
+        : null;
     const leftTarget =
       intent === "selection" &&
       previous !== null &&
@@ -260,6 +265,10 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     }
     if (previous?.start === target.start && intent !== "trigger") {
       target.end = Math.max(target.end, previous.end + value.length - previous.value.length);
+    }
+    if (offline) {
+      offline.target = target;
+      return;
     }
     if (previous?.start !== target.start) {
       draft.selectedProfileId = undefined;
@@ -332,8 +341,8 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
   }
 
   function handleKeydown(event: KeyboardEvent, host: HumanMentionMenuHost) {
-    if (offline && event.key === "Escape") {
-      offline.start = undefined;
+    if (event.key === "Escape") {
+      cancelPending();
     }
     let handled = false;
     setState((draft) => {
@@ -411,6 +420,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     syncDirectory,
     update: (input: MentionInput, intent: MentionIntent = "selection") =>
       setState((draft) => update(draft, input, intent)),
+    cancelPending,
     close: () => setState(close),
     dispose,
     handleKeydown,
