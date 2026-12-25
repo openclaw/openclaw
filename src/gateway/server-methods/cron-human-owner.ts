@@ -4,6 +4,7 @@ import {
   GATEWAY_CLIENT_CAPS,
   hasGatewayClientCap,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import type { CronGetParams } from "../../../packages/gateway-protocol/src/schema/cron.types.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { captureScheduledOperatorSource } from "../../agents/operator-run-recovery-source.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
@@ -181,7 +182,7 @@ export type HumanCronAccess = ReturnType<typeof captureHumanCronAccess>;
 
 export async function prepareCronAccountViewer(
   options: GatewayRequestHandlerOptions,
-  accountTarget?: Pick<CronJobPatch, "agentId" | "sessionKey" | "sessionTarget">,
+  accountTarget?: CronGetParams["accountTarget"],
 ) {
   const human = captureHumanCronAccess(options.client);
   if (!human.supportsOwnAccount || !human.canSupplyAccount || !options.hasCurrentClientAuthority) {
