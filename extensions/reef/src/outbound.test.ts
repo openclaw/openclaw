@@ -151,6 +151,7 @@ describe("reefOutboundAdapter", () => {
           reefMessageAdapter.send.text({ ...message, preparedMessageId }),
         ).rejects.toMatchObject({
           cause: { reviewOutcome: "pending" },
+          pendingReview: expect.stringMatching(/^[a-f0-9]{64}$/),
           retryable: preparedMessageId !== undefined,
           ...(preparedMessageId ? { retryAfterReview: true } : {}),
         });
@@ -167,6 +168,21 @@ describe("reefOutboundAdapter", () => {
     await expect(
       reefMessageAdapter.send.text({ ...message, preparedMessageId: messageId }),
     ).rejects.toMatchObject({ retryWhenConnected: true });
+  });
+
+  it("stops old queued holds without losing identified turns or unrelated retries", () => {
+    const recover = (failure: string, preparedMessageId?: string) =>
+      reefMessageAdapter.durableFinal.admitDeferredDelivery({
+        cfg: {},
+        channel: "reef",
+        to: "alice",
+        phase: "recovery",
+        priorFailure: { message: failure, preparedMessageId },
+      }).status;
+    const held = "review approval pending | OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED";
+    expect(recover(held)).toBe("permanent_rejection");
+    expect(recover(held, messageId)).toBe("allowed");
+    expect(recover("guard unavailable")).toBe("allowed");
   });
 
   it("keeps guard availability failures retryable before dispatch", async () => {

@@ -5,14 +5,12 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { migrateLegacyConfig } from "../commands/doctor/shared/legacy-config-migrate.js";
 import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { createConfigIO } from "./io.factory.js";
 
 const roots = createSuiteTempRootTracker({ prefix: "openclaw-skill-library-split-" });
 beforeAll(() => roots.setup());
-afterEach(async () => {
-  const { closeOpenClawStateDatabaseForTest } = await import("../state/openclaw-state-db.js");
-  closeOpenClawStateDatabaseForTest();
-});
+afterEach(closeStateDatabaseForTest);
 afterAll(() => roots.cleanup());
 
 it("a fresh config write records the split without repair, and later post-split policy survives Doctor", async () => {

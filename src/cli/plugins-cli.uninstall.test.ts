@@ -1,13 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { installedPluginRoot } from "../plugin-sdk/test-helpers/bundled-plugin-paths.js";
 import { recordInstalledPluginIndexInstallOwner } from "../plugins/installed-plugin-index-install-owner.js";
 import type { PluginRecord } from "../plugins/registry.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { captureEnv } from "../test-utils/env.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import * as cli from "./plugins-cli-test-helpers.js";
 import { expectInstallRecordsWrittenWithLease } from "./plugins-cli.update.test-support.js";
 
@@ -24,7 +23,7 @@ let alphaInstallPath: string;
 let actual: typeof import("../plugins/uninstall.js");
 let readInstallRecords: (typeof import("../plugins/installed-plugin-index-record-reader.js"))["loadInstalledPluginIndexInstallRecordsSync"];
 const originalEnv = captureEnv(["OPENCLAW_NIX_MODE"]);
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 const uninstall = (...args: string[]) => cli.runPluginCli("uninstall", ...args);
 
 function setPluginSnapshot(
@@ -105,7 +104,6 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
   originalEnv.restore();
 });
 

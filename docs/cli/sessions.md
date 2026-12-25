@@ -311,6 +311,9 @@ holds the state directory.
 If usage stays above the target after cleanup, check file permissions and retry.
 Files that could not be deleted are not counted as freed.
 
+With `--all-agents --json`, read each summary from `stores`. When there is one
+store, its summary fields also appear at the top level for existing scripts.
+
 Example `openclaw sessions cleanup --all-agents --dry-run --json` output:
 
 ```json

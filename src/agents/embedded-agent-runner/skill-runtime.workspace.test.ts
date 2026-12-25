@@ -54,7 +54,7 @@ function prepare(
     sandbox: undefined,
     sessionAgentId: "main",
     includeCodeModeSkills,
-    applySkillEnvironment: false,
+    resolveSkillEnvironment: false,
   });
 }
 
