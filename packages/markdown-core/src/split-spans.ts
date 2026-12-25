@@ -18,6 +18,7 @@ export type MarkdownTextEdit = SourceSpan & { text: string };
 export type MarkdownSplitFence = FenceSpan & {
   containers?: ContainerIndent[];
   endsWithContainer?: boolean;
+  ownIndent?: string;
 };
 export type MarkdownSplitSpans = {
   links: Array<[number, number]>;
@@ -136,6 +137,18 @@ function readNestedFence(
     return undefined;
   }
   const indent = blankMarkers(line.containers) + " ".repeat(line.ownIndent);
+  // Moved out of a list, code keeps the indent of its fence if one of its lines
+  // would close the fence without it.
+  const closingLine = new RegExp(`^ {0,3}${marker}+[ \\t]*$`, "m");
+  const ownIndent = closingLine.test(node.value) ? " ".repeat(line.ownIndent) : "";
+  if (ownIndent) {
+    for (let number = start?.line ?? 0; number <= (end?.line ?? 0); number += 1) {
+      const codeLine = lines.get(number);
+      if (codeLine) {
+        codeLine.padding = " ".repeat(codeLine.ownIndent) + codeLine.padding;
+      }
+    }
+  }
   return {
     start: line.start,
     end: contentEnd,
@@ -144,6 +157,7 @@ function readNestedFence(
     indent,
     containers: line.containers,
     endsWithContainer,
+    ownIndent,
   };
 }
 
@@ -151,12 +165,12 @@ export function continueMarkdownFence(
   fence: MarkdownSplitFence,
   start: number,
 ): MarkdownSplitFence {
-  const { containers = [] } = fence;
+  const { containers = [], ownIndent = "" } = fence;
   const open = containers.filter(({ itemStart = start }) => itemStart >= start);
   if (open.length === containers.length) {
     return fence;
   }
-  const indent = blankMarkers(open);
+  const indent = blankMarkers(open) + ownIndent;
   return { ...fence, indent, openLine: indent + fence.openLine.slice(fence.indent.length) };
 }
 

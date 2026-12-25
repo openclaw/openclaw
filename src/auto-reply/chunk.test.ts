@@ -209,6 +209,11 @@ describe("chunkMarkdownText", () => {
       ["- Run:\n", "```py\nif ready:\n  work()\n```", "```py\ndone()\n```\n- Done"],
     ],
     [
+      "a list item with a fence marker in its code",
+      "- Run:\n\n   ```md\n   Example:\n\n      ```\n   Done\n   ```\n- Done",
+      ["- Run:\n", " ```md\n Example:\n\n    ```\n ```", " ```md\n Done\n ```\n- Done"],
+    ],
+    [
       "a list item that ends without a closing fence",
       "10. First run this:\n\n    ```sh\n    echo go\n  Then check.",
       ["10. First run this:\n", "```sh\necho go\n```\n  Then check."],
@@ -232,6 +237,11 @@ describe("chunkMarkdownText", () => {
       "a block quote",
       `> \`\`\`sh\n> ${"x".repeat(36)}\n> \`\`\``,
       [`> \`\`\`sh\n> ${"x".repeat(18)}\n> \`\`\``, `> \`\`\`sh\n> ${"x".repeat(18)}\n> \`\`\``],
+    ],
+    [
+      "a block quote without a space after its marker",
+      `>\`\`\`sh\n> ${"x".repeat(20)}  keep\n>\`\`\``,
+      [`>\`\`\`sh\n> ${"x".repeat(20)}\n>\`\`\``, ">```sh\n>   keep\n>```"],
     ],
   ])("keeps a fence in %s valid in every chunk", (_container, text, expected) => {
     expect(chunkMarkdownText(text, 34)).toEqual(expected);

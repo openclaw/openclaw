@@ -477,12 +477,17 @@ function resolveFenceReopenPrefix(
   if (!reopenLine) {
     return "";
   }
-  return `${reopenLine}\n${midLine && fence.containers ? continued.indent : ""}`;
+  return `${reopenLine}\n${midLine ? resolveCodePrefix(continued) : ""}`;
+}
+
+/** Prefix for the rest of a cut code line. A bare ">" would take the first space of that rest. */
+function resolveCodePrefix({ containers, indent }: MarkdownSplitFence): string {
+  return containers ? indent.replace(/>$/, "> ") : "";
 }
 
 function resolveFenceReopenLine(fence: MarkdownSplitFence, limit: number): string {
   const markerLine = `${fence.indent}${fence.marker}`;
-  const room = limit - markerLine.length - 3 - (fence.containers ? fence.indent.length : 0);
+  const room = limit - markerLine.length - 3 - resolveCodePrefix(fence).length;
   if (fence.openLine.length <= room) {
     return fence.openLine;
   }
