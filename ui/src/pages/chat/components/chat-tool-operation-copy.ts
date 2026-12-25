@@ -266,6 +266,13 @@ export function catalogToolOperation(
     };
   }
   if (name === "sessions_send") {
+    if (outcome === "skipped") {
+      return {
+        hasTarget: true,
+        delivery: true,
+        label: t("chat.toolCards.conversationDelivery.suppressed"),
+      };
+    }
     const action = readSessionSendAction(card, outcome);
     const targetName = normalizeOptionalString(args?.sessionKey)
       ? addressed?.name
@@ -281,7 +288,7 @@ export function catalogToolOperation(
     }
     return {
       hasTarget: true,
-      delivery: action !== "send" || outcome === "skipped",
+      delivery: action !== "send",
       label: t(`chat.toolCards.sessionSend.${action}${targetName ? "Named" : ""}`, {
         name: targetName ?? "",
       }),

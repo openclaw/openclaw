@@ -200,6 +200,8 @@ it("counts confirmed replies and polls with the other sends", () => {
   });
   expectSummary([confirmed("reply"), sends.sent], "Sent 2 messages");
   expectSummary([confirmed("poll"), confirmed("reply"), sends.blocked], "2 sent · 1 failed");
+  const lost = { ...channel({ error: "The connection closed." }), args: { action: "reply" } };
+  expectSummary([{ ...lost, isError: true }, sends.sent], "1 sent · 1 unconfirmed");
 });
 
 it("keeps an explicit channel failure apart from an unconfirmed send", () => {
