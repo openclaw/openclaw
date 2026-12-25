@@ -1144,35 +1144,40 @@ test("keeps a personal sign-in when the same browser signs in with the shared to
     const beforeRotation = await saveWork(shared.ws);
     const replaced = await ensureDeviceToken({ ...browser, scopes: UPGRADE_SCOPES });
     expect(replaced?.token).not.toBe(personalToken);
-    await tailscale(login, { ...options, prePairDevice: false });
+    const renewed = await tailscale(login, { ...options, prePairDevice: false });
+    expect(responseAuth(renewed.connected)?.deviceToken).toMatch(/^person\./);
     (await beforeRotation()).release();
     expect(await rotateDeviceToken(browser)).toMatchObject({ ok: true });
     await expect(beforeRotation()).rejects.toThrow(ended);
 
-    const beforeApproval = await saveWork((await signInShared()).ws);
-    (await beforeApproval()).release();
-    expect(await revokeDeviceToken(browser)).toMatchObject({ ok: true });
-    await expect(beforeApproval()).rejects.toThrow(ended);
-    const paired = expectDefined(await getPairedDevice(deviceId), "revoked browser");
-    const pending = await requestDevicePairing({
-      ...browser,
-      publicKey: paired.publicKey,
-      scopes: UPGRADE_SCOPES,
-      clientId: CONTROL_UI_CLIENT.id,
-      clientMode: CONTROL_UI_CLIENT.mode,
-    });
-    expect(
-      await approveDevicePairing(pending.request.requestId, { callerScopes: ["operator.admin"] }),
-    ).toMatchObject({ status: "approved" });
-    await expect(beforeApproval()).rejects.toThrow(ended);
+    for (const revokeFirst of [false, true]) {
+      const beforeApproval = await saveWork((await signInShared()).ws);
+      (await beforeApproval()).release();
+      if (revokeFirst) {
+        expect(await revokeDeviceToken(browser)).toMatchObject({ ok: true });
+        await expect(beforeApproval()).rejects.toThrow(ended);
+      }
+      const paired = expectDefined(await getPairedDevice(deviceId), "paired browser");
+      const pending = await requestDevicePairing({
+        ...browser,
+        publicKey: paired.publicKey,
+        scopes: UPGRADE_SCOPES,
+        clientId: CONTROL_UI_CLIENT.id,
+        clientMode: CONTROL_UI_CLIENT.mode,
+      });
+      expect(
+        await approveDevicePairing(pending.request.requestId, { callerScopes: ["operator.admin"] }),
+      ).toMatchObject({ status: "approved" });
+      await expect(beforeApproval()).rejects.toThrow(ended);
+    }
 
-    const beforeSecondRevoke = await saveWork((await signInShared()).ws);
-    (await beforeSecondRevoke()).release();
+    const beforeRevoke = await saveWork((await signInShared()).ws);
+    (await beforeRevoke()).release();
     expect(await revokeDeviceToken(browser)).toMatchObject({ ok: true });
     expect(await ensureDeviceToken({ ...browser, scopes: UPGRADE_SCOPES })).toBeTruthy();
-    await expect(beforeSecondRevoke()).rejects.toThrow(ended);
+    await expect(beforeRevoke()).rejects.toThrow(ended);
     expect(await rotateDeviceToken(browser)).toMatchObject({ ok: true });
-    await expect(beforeSecondRevoke()).rejects.toThrow(ended);
+    await expect(beforeRevoke()).rejects.toThrow(ended);
   });
 });
 
