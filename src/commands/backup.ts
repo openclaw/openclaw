@@ -38,6 +38,9 @@ export async function backupCreateCommand(
       "--namespace, --claim-namespace, and retention flags require --to <location>.",
     );
   }
+  if (opts.output !== undefined && !opts.output.trim()) {
+    throwExpectedCliError("--output must not be blank");
+  }
   let archivePath = opts.output ?? (opts.to === undefined ? process.cwd() : `storage://${opts.to}`);
   const releaseCustody = opts.dryRun ? undefined : beginLifecycleWriteCustody("backup");
   const finished = createDeferredCore();

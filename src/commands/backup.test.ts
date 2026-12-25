@@ -282,6 +282,17 @@ describe("backup commands", () => {
     }),
   );
 
+  it.each(["", "   "])(
+    "rejects blank --output %j before writing a default archive",
+    backupCase(async (output) => {
+      await expect(create({ output })).rejects.toMatchObject({
+        name: "ExpectedCliError",
+        message: "--output must not be blank",
+      });
+      expect(backupWalkMock).not.toHaveBeenCalled();
+    }),
+  );
+
   it(
     "backupCreateCommand omits volatile files and keeps notices out of JSON output",
     backupCase(async () => {
