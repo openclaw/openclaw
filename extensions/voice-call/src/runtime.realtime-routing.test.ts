@@ -6,6 +6,7 @@ import type {
   RealtimeVoiceBridgeCreateRequest,
   RealtimeVoiceProviderPlugin,
 } from "openclaw/plugin-sdk/realtime-voice";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -49,10 +50,14 @@ function createOwner(agentId: string, id: string, model: string) {
 let fixtureCleanup: Promise<void> | undefined;
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    await fixtureCleanup;
-    cleanup();
-    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReset();
-    resetPluginStateStoreForTests();
+    try {
+      await fixtureCleanup;
+      await closeOpenClawStateDatabaseAsync();
+      resetPluginStateStoreForTests();
+      cleanup();
+    } finally {
+      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReset();
+    }
   }),
 );
 

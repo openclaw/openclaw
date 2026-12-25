@@ -10,6 +10,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import * as gitExec from "../../infra/git-exec.js";
+import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import { createWorkerProjectPreparation } from "./project-preparation.js";
 import { prepareRepositoryWorkerGitPack } from "./repository-git-pack.js";
 import type { RepositoryWorkerProjectSnapshot } from "./repository-project-source.schema.js";
@@ -23,14 +24,17 @@ export const TOKEN = "synthetic-fixture-token+/";
 export const AUTHORIZATION = `Basic ${Buffer.from(`x-access-token:${TOKEN}`).toString("base64")}`;
 const executeGitCommand = gitExec.executeGitCommand;
 const cleanups: (() => Promise<void>)[] = [];
-afterEach(async () => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  for (const cleanup of cleanups.splice(0)) {
-    await cleanup();
-  }
-});
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker((removeTempDirs) =>
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    for (const cleanup of cleanups.splice(0)) {
+      await cleanup();
+    }
+    await closeOpenClawStateDatabaseAsync();
+    removeTempDirs();
+  }),
+);
 
 export async function assertNoCredentialFiles(root: string) {
   for (const entry of await fs.readdir(root, { withFileTypes: true })) {
