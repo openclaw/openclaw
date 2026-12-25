@@ -13,6 +13,7 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
+import { stageSessionPendingInput } from "../../../config/sessions/session-accessor.pending-inputs.js";
 import type { InternalSessionEntry as SessionEntry } from "../../../config/sessions/types.js";
 import { decideChannelOwnerPrincipal } from "../../../gateway/operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "../../../gateway/operator-run-authority.js";
@@ -43,6 +44,7 @@ import {
   sessionControllerMailboxes,
 } from "../../../sessions/session-controller.mailbox.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
+import { buildAgentRunTerminalOutcome } from "../../agent-run-terminal-outcome.js";
 import { createSubagentRunParams } from "../../subagent-test-fixtures.test-helpers.js";
 import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -209,6 +211,8 @@ export function registerRequesterRestartDeliveryTests<Response>({
     { name: "the chat is still paused", turn: "yielded", wakes: 1 },
     { name: "the newer result waits for a sibling", turn: "later", sibling: true, wakes: 1 },
     { name: "the newer result waits for a nested child", turn: "later", nested: true, wakes: 1 },
+    { name: "the older turn was cancelled", turn: "later", older: "cancelled", wakes: 2 },
+    { name: "the older input was used", turn: "later", older: "consumed", wakes: 1 },
     { name: "nothing was delivered", turn: "later", status: "done", delivery: "pending", wakes: 2 },
   ] as const)("gives saved child results $wakes turns when $name", async (scenario) => {
     const { sessionStore, sessionStorePath } = getFixture();
@@ -225,6 +229,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
       fails?: boolean;
       pile?: boolean;
       unqueued?: boolean;
+      older?: "cancelled" | "consumed";
     } = scenario;
     const hasRunningChild = facts.sibling || facts.nested;
     const olderStarts = hasRunningChild || facts.stopped;
@@ -250,16 +255,18 @@ export function registerRequesterRestartDeliveryTests<Response>({
       ...(facts.resuming ? { resumeAfterRestart: { sourceRunId: turnRunId } } : {}),
     });
     const newestRunId = children.at(-1)!.runId;
-    const savedRunIds = new Map([[children[0]!.runId, "saved-wake"]]);
-    if (facts.pile) {
-      const { runId } = buildRequesterSettleWakeIdentity({
+    const wakeRunId = (runId: string) =>
+      buildRequesterSettleWakeIdentity({
         requesterSessionKey,
         requesterAgentId: "main",
-        batchRunIds: [newestRunId],
+        batchRunIds: [runId],
         rearmGeneration: wake.rearmGeneration,
         retainedWake: wake,
-      });
-      savedRunIds.set(newestRunId, runId);
+      }).runId;
+    const olderRunId = children[0]!.runId;
+    const savedRunIds = new Map([[olderRunId, facts.older ? wakeRunId(olderRunId) : "saved-wake"]]);
+    if (facts.pile) {
+      savedRunIds.set(newestRunId, wakeRunId(newestRunId));
     }
     const queued = [...savedRunIds.values()].map((runId): Owed => ({
       id: `${runId}:user`,
@@ -271,8 +278,36 @@ export function registerRequesterRestartDeliveryTests<Response>({
       kind: "exec",
       text: "Saved wake",
     }));
-    for (const input of facts.unqueued ? [] : queued) {
+    for (const input of facts.unqueued || facts.older ? [] : queued) {
       await owe(input);
+    }
+    if (facts.older === "cancelled") {
+      const runId = savedRunIds.get(olderRunId)!;
+      const receipt = await stageSessionPendingInput(
+        {
+          agentId: "main",
+          sessionKey: requesterSessionKey,
+          sessionId: parent.sessionId,
+          storePath: sessionStorePath,
+        },
+        {
+          runId,
+          trackCompletion: true,
+          assertCurrent: () => {},
+          message: {
+            role: "user",
+            content: "Saved wake",
+            timestamp: at(3),
+            idempotencyKey: `${runId}:user`,
+          },
+        },
+      );
+      await expectDefined(
+        receipt?.completeAsync,
+        "input completion",
+      )(buildAgentRunTerminalOutcome({ status: "error", error: "cancelled", stopReason: "rpc" }));
+      receipt!.finish("cancelled", "failed");
+      await receipt!.settled?.();
     }
     for (const [index, child] of children.entries()) {
       const savedRunId = savedRunIds.get(child.runId);
@@ -292,7 +327,19 @@ export function registerRequesterRestartDeliveryTests<Response>({
         delivery:
           facts.delivery === "pending"
             ? { status: "pending" }
-            : { status: "delivered", deliveredAt: at(2 + index) },
+            : {
+                status: "delivered",
+                deliveredAt: at(2 + index),
+                ...(facts.older === "consumed" && index === 0
+                  ? {
+                      requesterDelivery: {
+                        state: "consumed" as const,
+                        runId: savedRunIds.get(olderRunId)!,
+                        at: at(4),
+                      },
+                    }
+                  : {}),
+              },
         cleanupCompletedAt: at(0),
         requesterSettleWake: {
           ...wake,
@@ -400,13 +447,17 @@ export function registerRequesterRestartDeliveryTests<Response>({
         children.at(olderStarts ? 0 : -1)!.runId,
       );
     }
-    if (scenario.wakes === 1 && !olderStarts) {
+    if (facts.older === "cancelled") {
+      expect(getRequesterWakeCalls()[1]?.params?.idempotencyKey).toBe(savedRunIds.get(olderRunId));
+    }
+    if (facts.older || (scenario.wakes === 1 && !olderStarts)) {
       for (const input of queued) {
         expect(await readPendingOwed(input)).toBeUndefined();
       }
-      for (const child of children) {
-        expect(getRequesterWakeCalls()[0]?.params?.message).toContain(child.runId);
-      }
+      const message = getRequesterWakeCalls()[0]?.params?.message;
+      expect(children.filter((child) => String(message).includes(child.runId))).toEqual(
+        facts.older ? [children[1]] : children,
+      );
     }
     const saved = loadSubagentRegistryFromSqlite();
     for (const [index, child] of children.entries()) {

@@ -185,7 +185,10 @@ export async function withhold(
   }
 }
 
-export async function retireUnusedInput(item: OwedTarget): Promise<boolean> {
+async function withUnusedInput(
+  item: OwedTarget,
+  run?: (opened: OpenOwed) => Promise<void>,
+): Promise<boolean> {
   const opened = await openOwed(item, true);
   if (!opened) {
     return false;
@@ -200,12 +203,17 @@ export async function retireUnusedInput(item: OwedTarget): Promise<boolean> {
     ) {
       return false;
     }
-    await closeQueued(opened, "restart-unrecoverable", "cancelled");
+    await run?.(opened);
     return true;
   } finally {
     await opened.store.release();
   }
 }
+
+export const isUnusedInput = (item: OwedTarget) => withUnusedInput(item);
+
+export const retireUnusedInput = (item: OwedTarget) =>
+  withUnusedInput(item, (opened) => closeQueued(opened, "restart-unrecoverable", "cancelled"));
 
 export async function shouldWake(chat: ChatRef): Promise<boolean> {
   const entry = await readSessionEntryReadOnlyInWorker({ ...chat });

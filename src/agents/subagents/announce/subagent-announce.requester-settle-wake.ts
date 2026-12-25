@@ -6,7 +6,7 @@ import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authorit
 import { getSharedGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
 import { chatRef } from "../../../sessions/chat-ref.js";
-import { retireUnusedInput } from "../../../sessions/owed.js";
+import { isUnusedInput, retireUnusedInput } from "../../../sessions/owed.js";
 import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
   retireSessionControllerInput,
@@ -140,26 +140,28 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     requesterSessionKey,
     pause,
   });
-  const retireSavedInput = async (
-    runId: string,
+  const checkSavedInputs = async (
+    runIds: Iterable<string>,
     { agentId, canonicalKey, storePath }: Awaited<ReturnType<typeof loadRequesterSessionEntry>>,
+    check: typeof isUnusedInput,
   ) => {
     if (!agentId || !storePath) {
       return false;
     }
     const to = chatRef({ agentId, storePath, sessionKey: canonicalKey });
-    return retireUnusedInput({ id: `${runId}:user`, to });
+    let unused = true;
+    for (const runId of runIds) {
+      unused = (await check({ id: `${runId}:user`, to })) && unused;
+    }
+    return unused;
   };
+  const readSavedInputRunIds = (batch: readonly SubagentRunRecord[]) =>
+    new Set(batch.flatMap((entry) => entry.requesterSettleWake?.privateInput?.runId ?? []));
   const settleCoveredBatch = async (
     batch: readonly SubagentRunRecord[],
     requester: Awaited<ReturnType<typeof loadRequesterSessionEntry>>,
   ) => {
-    const inputRunIds = new Set(
-      batch.flatMap((entry) => entry.requesterSettleWake?.privateInput?.runId ?? []),
-    );
-    for (const runId of inputRunIds) {
-      await retireSavedInput(runId, requester);
-    }
+    await checkSavedInputs(readSavedInputRunIds(batch), requester, retireUnusedInput);
     await completeBatch(batch, readSharedBatchState(batch), { delivered: true, path: "direct" });
   };
   if (isCronSessionKey(requesterSessionKey)) {
@@ -441,6 +443,8 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
           const facts = await createDescendantReader(newest, entries, roots)();
           return facts !== undefined && !waitForRequesterDescendants(facts, true);
         },
+        hasUnusedInput: ({ entries }) =>
+          checkSavedInputs(readSavedInputRunIds(entries), requester, isUnusedInput),
         wakeRunIds: [identity.runId, identity.retainedRunId],
       });
       if (!covered || !params.isSourceCurrent() || !refreshBatch()) {
@@ -450,7 +454,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       if (covered.length === 0 || !savedRunId) {
         coveredBatches = covered;
       } else {
-        if (!parentOnly && (await retireSavedInput(savedRunId, requester))) {
+        if (!parentOnly && (await checkSavedInputs([savedRunId], requester, retireUnusedInput))) {
           state = {
             ...state,
             status: "pending",

@@ -14,7 +14,10 @@ import {
   type DeliveryContext,
 } from "../../../utils/delivery-context.shared.js";
 import { hasSubagentControllerInput } from "../registry/subagent-controller-inputs.js";
-import { isSubagentDeliveryClosed } from "../registry/subagent-delivery-state.js";
+import {
+  hasConsumedRequesterInput,
+  isSubagentDeliveryClosed,
+} from "../registry/subagent-delivery-state.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { hasRequesterWakeForRun } from "../registry/subagent-registry-read.js";
 import type {
@@ -22,6 +25,7 @@ import type {
   SubagentRunRecord,
 } from "../registry/subagent-registry.types.js";
 import { isSubagentObligationRetired } from "../registry/subagent-requester-settle-identity.js";
+import { isClaimedByLiveRequesterTurn } from "../registry/subagent-requester-turn-liveness.js";
 import { isSameSubagentRun, isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import { isRequesterSettleMemberReady } from "../registry/subagent-run-liveness.js";
 import { finalizeRequesterFinalAttachment } from "../requester-final-attachment.js";
@@ -128,6 +132,7 @@ export async function resolveSharedYieldWakes(params: {
   requester: Awaited<ReturnType<typeof loadRequesterSessionEntry>>;
   readRequesterRuns: () => readonly SubagentRunRecord[];
   hasSettledDescendants: (batch: DeliveredYieldWake) => Promise<boolean>;
+  hasUnusedInput: (batch: DeliveredYieldWake) => Promise<boolean>;
   wakeRunIds: readonly (string | undefined)[];
 }): Promise<SubagentRunRecord[][] | undefined> {
   const required = params.batch.filter((entry) => entry.expectsCompletionMessage === true);
@@ -170,6 +175,9 @@ export async function resolveSharedYieldWakes(params: {
       canShareWake(older, own) &&
       !isRequestedBy(older.entries, lifecycleRunId) &&
       !older.entries.some(hasSubagentControllerInput) &&
+      !older.entries.some((entry) => isClaimedByLiveRequesterTurn(entry)) &&
+      !older.entries.every(hasConsumedRequesterInput) &&
+      (await params.hasUnusedInput(older)) &&
       (await params.hasSettledDescendants(older))
     ) {
       covered.push(older.entries);
