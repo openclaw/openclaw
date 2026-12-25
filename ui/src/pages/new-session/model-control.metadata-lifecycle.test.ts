@@ -331,6 +331,39 @@ it.each(["agent", "client", "identity", "handshake", "disconnect"])(
   },
 );
 
+it("uses the models the Gateway sends when the same connection returns", async () => {
+  const model = testModel("fixture", "before", { name: "Before", available: true });
+  const agent = { id: "main", model: { primary: "fixture/before" } };
+  const { control, context, request, load, draw } = setupModel([model], agent);
+  load();
+  await vi.waitFor(() => expect(modelOption(draw(), "fixture/before")).not.toBeNull());
+  request.mockClear();
+  const { snapshot } = context.gateway;
+  const observer = createGatewayMetadataObserver(() => true);
+  for (const phase of ["reconnecting", "connected"] as const) {
+    const previous = { ...snapshot };
+    observer.captureTarget({ agentId: "main" });
+    Object.assign(snapshot, { phase, hello: { ...snapshot.hello } });
+    observer.synchronize(previous, snapshot);
+    control.invalidate(false);
+  }
+  load();
+  observer.receive(
+    {
+      type: "event",
+      event: "models.snapshot",
+      payload: {
+        target: { agentId: "main" },
+        scope: { agentId: "main" },
+        catalog: { models: [{ ...model, id: "after", name: "After" }] },
+      },
+    },
+    snapshot,
+  );
+  await vi.waitFor(() => expect(modelOption(draw(), "fixture/after")).not.toBeNull());
+  expect(request).not.toHaveBeenCalled();
+});
+
 it("enables a cooled-down model on reopen without a catalog event", async () => {
   const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
   const model = testModel("example", "model", {

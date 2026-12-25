@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { CyberAccessProgram, GatewayAgentRow, ModelCatalogEntry } from "../../api/types.ts";
+import { invalidateModelCatalogCache } from "../../lib/model-catalog-cache.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { buildSelectedSessionCreateParams } from "./draft-create-params.ts";
@@ -284,6 +285,7 @@ it("does not restore a stale preference when picker-open recovery succeeds", asy
     expect(draw().querySelectorAll("[data-chat-model-option]")).toHaveLength(2),
   );
   request.mockReturnValueOnce(refresh.promise);
+  invalidateModelCatalogCache(context.gateway.snapshot.client!);
   control.invalidate(false);
   control.load(context, "main", true, options);
   expect(find("model-catalog-state")).toBeNull();
