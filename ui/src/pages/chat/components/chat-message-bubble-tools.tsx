@@ -6,7 +6,6 @@ import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
-import { readToolApprovalReviews } from "../../../lib/chat/tool-approval-reviews.ts";
 import { isRoutineWidgetReceipt } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -24,6 +23,7 @@ import {
 import { ChatToolIcon, LoadingToolRow } from "./chat-tool-card-chrome.tsx";
 import { ToolCardRowPlaceholder } from "./chat-tool-card-placeholder.tsx";
 import type { ToolCardOptions, ToolCardProps } from "./chat-tool-card-types.ts";
+import { ToolApprovalReviews } from "./chat-tool-outcome-summary.solid.tsx";
 import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
 
 registerEnglishCatalog(registerChatToolContentEnglish);
@@ -58,8 +58,7 @@ export const LifecycleOperations = activityRow(
   (row) => resolveToolDisplayIdentity(row.operations[0]?.group.card.name).label,
 );
 
-const loadToolCards = () => import("./chat-tool-cards.solid.tsx");
-const Card = lazy(loadToolCards, { export: "ChatToolCard" });
+const Card = lazy(() => import("./chat-tool-cards.solid.tsx"), { export: "ChatToolCard" });
 function toolRecoveryTarget(card: ToolCard, position: number) {
   return `${resolveToolDisplayIdentity(unwrapToolCallForDisplay(card).name).label} (${position})`;
 }
@@ -77,22 +76,6 @@ function ChatToolCard(props: ToolCardProps & { position: number }) {
     >
       <Card {...props} />
     </ChatLazyBoundary>
-  );
-}
-
-const ApprovalReviews = lazy(loadToolCards, { export: "ToolApprovalReviews" });
-function ToolApprovalReviews(props: { card: ToolCard; position: number }) {
-  const reviews = createMemo(() => readToolApprovalReviews(props.card.details));
-  return (
-    <Show when={reviews().length > 0}>
-      <ChatLazyBoundary
-        recoveryTarget={`${toolRecoveryTarget(props.card, props.position)} · ${reviews()
-          .map((review) => review.label)
-          .join(", ")}`}
-      >
-        <ApprovalReviews {...props} />
-      </ChatLazyBoundary>
-    </Show>
   );
 }
 
@@ -277,9 +260,9 @@ function ToolMessageFallback(props: ToolMessageProps) {
         </Show>
       </Show>
       <For each={props.state().toolCards} keyed={(card) => card.callId ?? card}>
-        {(card, index) => (
+        {(card) => (
           <openclaw-chat-tool-reviews style={{ display: "contents" }}>
-            <ToolApprovalReviews card={card()} position={index() + 1} />
+            <ToolApprovalReviews card={card()} />
           </openclaw-chat-tool-reviews>
         )}
       </For>
