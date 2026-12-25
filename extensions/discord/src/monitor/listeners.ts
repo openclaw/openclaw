@@ -42,6 +42,7 @@ import { isThreadArchived } from "./thread-bindings.discord-api.js";
 import { getThreadBindingManager } from "./thread-bindings.manager.js";
 import { resolveFetchedDiscordThreadLikeChannelContext } from "./thread-channel-context.js";
 import { closeDiscordThreadSessions } from "./thread-session-close.js";
+import { renameDiscordThreadSessions } from "./thread-session-rename.js";
 export { DiscordReactionListener, DiscordReactionRemoveListener } from "./listeners.reactions.js";
 
 type Logger = ReturnType<typeof import("openclaw/plugin-sdk/runtime-env").createSubsystemLogger>;
@@ -619,6 +620,10 @@ export class DiscordThreadUpdateListener {
             logger.info("Discord thread archived — reset sessions", { threadId, count });
           }
           return;
+        }
+        const threadName = "name" in data && typeof data.name === "string" ? data.name : undefined;
+        if (threadName) {
+          await renameDiscordThreadSessions({ cfg: this.cfg, threadId, threadName });
         }
         if (this.rejoinClaims.has(threadId)) {
           return;

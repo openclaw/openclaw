@@ -51,6 +51,7 @@ export type DiscordReplyDeliveryPlan = {
 
 export type DiscordAutoThreadContext = {
   createdThreadId: string;
+  createdThreadName?: string;
   From: string;
   To: string;
   OriginatingTo: string;

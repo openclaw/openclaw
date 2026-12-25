@@ -101,7 +101,7 @@ describe("maybeCreateDiscordAutoThread", () => {
         }),
       );
 
-      expect(result).toBe(threadId);
+      expect(result?.threadId).toBe(threadId);
       expect(postMock).not.toHaveBeenCalled();
     },
   );
@@ -118,7 +118,7 @@ describe("maybeCreateDiscordAutoThread", () => {
         channelDescription: "OpenClaw development coordination and release planning",
       }),
     );
-    expect(result).toBe("thread1");
+    expect(result).toEqual({ threadId: "thread1", threadName: "Need help with deploy rollout" });
     expectRestBodyField(postMock, "name", "Need help with deploy rollout");
     expectRestBodyField(postMock, "auto_archive_duration", 10080);
     await flushAsyncWork();
@@ -137,7 +137,7 @@ describe("maybeCreateDiscordAutoThread", () => {
     generateConversationLabelMock.mockReturnValueOnce(title.promise);
 
     const result = await maybeCreateDiscordAutoThread(generatedParams());
-    expect(result).toBe("thread1");
+    expect(result).toEqual({ threadId: "thread1", threadName: "test" });
     expect(patchMock).not.toHaveBeenCalled();
 
     title.resolve("Async summary");
@@ -175,7 +175,7 @@ describe("maybeCreateDiscordAutoThread", () => {
       }),
     );
 
-    expect(result).toBe("thread1");
+    expect(result).toEqual({ threadId: "thread1", threadName: "Need help with deploy rollout" });
     await flushAsyncWork();
     expect(patchMock).not.toHaveBeenCalled();
   });
@@ -238,7 +238,10 @@ describe("generated auto-thread title normalization", () => {
         await maybeCreateDiscordAutoThread(
           generatedParams({ baseText: outcome === "input" ? " " : "Generate title." }),
         ),
-      ).toBe("thread1");
+      ).toEqual({
+        threadId: "thread1",
+        threadName: outcome === "input" ? "Thread 1001" : "Generate title.",
+      });
       await flushAsyncWork();
       expect(patchMock).not.toHaveBeenCalled();
     }

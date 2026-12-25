@@ -11,16 +11,19 @@ export function buildGroupDisplayTitle(params: {
   space?: string;
 }): string | undefined {
   const subject = normalizeOptionalString(params.subject);
+  const topicName = normalizeOptionalString(params.topicName);
   const groupChannel = normalizeOptionalString(params.groupChannel);
   const space = normalizeOptionalString(params.space);
+  if (topicName) {
+    return [subject && !subject.startsWith("#") ? subject : undefined, topicName]
+      .filter(Boolean)
+      .join(" / ");
+  }
   if (groupChannel) {
     const channelLabel = groupChannel.startsWith("#") ? groupChannel : `#${groupChannel}`;
     return space ? `${space} ${channelLabel}` : channelLabel;
   }
-  return (
-    [subject ?? space, normalizeOptionalString(params.topicName)].filter(Boolean).join(" / ") ||
-    undefined
-  );
+  return subject ?? space;
 }
 
 export function buildGroupDisplayName(params: {
@@ -37,9 +40,11 @@ export function buildGroupDisplayName(params: {
   const space = normalizeOptionalString(params.space);
   const subject = buildGroupDisplayTitle({ subject: params.subject, topicName: params.topicName });
   const detail =
-    (groupChannel && space
-      ? `${space}${groupChannel.startsWith("#") ? "" : "#"}${groupChannel}`
-      : groupChannel || subject || space || "") || "";
+    (normalizeOptionalString(params.topicName)
+      ? subject
+      : groupChannel && space
+        ? `${space}${groupChannel.startsWith("#") ? "" : "#"}${groupChannel}`
+        : groupChannel || subject || space || "") || "";
   const fallbackId = normalizeOptionalString(params.id) ?? params.key;
   const rawLabel = detail || fallbackId;
   let token = normalizeHyphenSlug(rawLabel);

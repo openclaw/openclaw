@@ -241,7 +241,7 @@ it("maybeCreateDiscordAutoThread: reuses existing threads and handles creation f
     } as unknown as Client;
 
     const result = await maybeCreateDiscordAutoThread(createAutoThreadParams(client));
-    expect(result, testCase.name).toBe(testCase.expected);
+    expect(result?.threadId, testCase.name).toBe(testCase.expected);
   }
 });
 
