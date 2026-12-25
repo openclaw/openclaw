@@ -113,6 +113,9 @@ and stops the Gateway. In this mode:
 - Service install, start, stop, and uninstall are refused. Use your supervisor.
 - `openclaw update` is refused. The supervisor must stop the Gateway, replace
   OpenClaw, and start it again.
+- Set your supervisor to start the Gateway again after a nonzero exit, not only
+  after a crash signal. On Linux, the Gateway exits with code `1` when it finds
+  that its database was replaced while running.
 
 `OPENCLAW_SERVICE_REPAIR_POLICY=external` is separate: it only tells Doctor not to
 repair the service. Set both if you need both.

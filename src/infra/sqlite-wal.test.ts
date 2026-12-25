@@ -1048,9 +1048,9 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
-  it.runIf(process.platform === "linux")(
-    "empties the old WAL on close so it cannot replay into a restored database",
-    () => {
+  it.runIf(process.platform === "linux").each(["passive close", "native disposal"])(
+    "empties the old WAL on %s so it cannot replay into a restored database",
+    (method) => {
       const { writer, maintenance, databasePath } = resources.wal();
       writer.exec(
         "CREATE TABLE events (value TEXT); INSERT INTO events VALUES ('restored'); PRAGMA wal_checkpoint(TRUNCATE);",
@@ -1064,8 +1064,17 @@ describe("sqlite WAL maintenance", () => {
       fs.unlinkSync(`${databasePath}-shm`);
       fs.renameSync(`${databasePath}.backup`, databasePath);
 
-      expect(maintenance.close()).toBe(true);
-      writer.close();
+      const release = onReplacedSqliteDatabaseStop(() => undefined);
+      try {
+        if (method === "passive close") {
+          expect(maintenance.close({ checkpointMode: "PASSIVE" })).toBe(true);
+          writer.close();
+        } else {
+          writer[Symbol.dispose]();
+        }
+      } finally {
+        release();
+      }
 
       expect(kill).not.toHaveBeenCalled();
       expect(resources.open(databasePath).prepare("SELECT value FROM events").all()).toEqual([

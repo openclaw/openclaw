@@ -6,6 +6,7 @@ import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coerci
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { hasErrnoCode } from "./errno.js";
+import { formatErrorMessage } from "./errors.js";
 import { GatewayScheduler, type GatewayScheduledJob } from "./gateway-scheduler.js";
 import { readProcessMemoryLimitBytes } from "./host-memory.js";
 import { registerNodeSqliteDisposeGuard } from "./kysely-sync-cache-state.js";
@@ -29,6 +30,8 @@ import { observeSqliteNativeClose } from "./sqlite-native-observer.js";
 import { schemaAdmission } from "./sqlite-schema-admission.js";
 import {
   createSqliteWalCheckpoint,
+  SqliteWalCheckpointBusyError,
+  truncateSqliteWal,
   type SqliteWalCheckpointMode,
   type SqliteWalCheckpointOptions,
   type SqliteWalCheckpointSnapshot,
@@ -385,6 +388,23 @@ export function guardSqliteWalWriteback(
       error: error instanceof Error ? error.message : String(error),
     });
   };
+  // SQLite leaves the WAL in place when its main file has left the path. Empty it so
+  // the next start cannot replay old frames into the restored database.
+  const emptyReplacedWal = (databaseFile: string) => {
+    try {
+      runWithSqliteBusyTimeout(db, 0, () => truncateSqliteWal(db, databaseFile));
+    } catch (error) {
+      // Another connection still holds the WAL and empties it when it closes.
+      if (error instanceof SqliteWalCheckpointBusyError) {
+        return;
+      }
+      log.warn("SQLite WAL of a swapped database could not be emptied before close", {
+        databaseLabel: options.databaseLabel,
+        databasePath: databaseFile,
+        error: formatErrorMessage(error),
+      });
+    }
+  };
   const contain = (
     databaseFile: string,
     event: SqliteWalSplitBrainEvent | undefined,
@@ -394,8 +414,14 @@ export function guardSqliteWalWriteback(
     // Outside the Gateway nothing takes the stop request, so a sidecar mismatch still
     // kills the process. OpenClaw commands may swap only the main file themselves.
     if (state === "replaced" && (closing || gatewayStopsForReplacedSqliteDatabase())) {
+      if (closing) {
+        if (gatewayStopsForReplacedSqliteDatabase()) {
+          emptyReplacedWal(databaseFile);
+        }
+        return;
+      }
       // Generic stores may swap their own file; only a sidecar mismatch stops them.
-      if (!closing && !stopRequested && (event || inspection === "writeback")) {
+      if (!stopRequested && (event || inspection === "writeback")) {
         stopRequested = true;
         log.error(
           "SQLite database file at this path was swapped while open; stopping. If the Gateway does not come back by itself, start it again.",
