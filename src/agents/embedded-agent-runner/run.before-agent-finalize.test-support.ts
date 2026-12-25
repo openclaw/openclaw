@@ -1,6 +1,8 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
+  mockedBuildEmbeddedRunPayloads as payloadBuilder,
   mockedGlobalHookRunner as hooks,
   mockedRunEmbeddedAttempt as attempt,
   resetSharedRunIntegrationHarnessMocks,
@@ -176,5 +178,75 @@ describe("runEmbeddedAgent before_agent_finalize", () => {
     await runFinalize("run-before-finalize-timeout");
 
     expect(attempt).toHaveBeenCalledTimes(1);
+  });
+
+  describe.each([
+    ["ACPX", false],
+    ["built-in", true],
+  ] as const)("a rejected draft in an %s attempt result", (_shape, completedAnswer) => {
+    it.each<[string, Partial<EmbeddedRunAttemptResult>, { oneShotCliRun?: boolean }?]>([
+      ["an external abort", { terminal: { kind: "aborted", source: "external" } }],
+      [
+        "a failed prompt after a side effect",
+        {
+          terminal: { kind: "failed", source: "prompt", error: new Error("Provider failed") },
+          replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+        },
+      ],
+      ["a prompt timeout", { terminal: { kind: "timeout", phase: "prompt", source: "runtime" } }],
+      [
+        "a final prompt timeout",
+        {
+          terminal: { kind: "timeout", phase: "prompt", source: "runtime" },
+          promptTimeoutOutcome: { message: "Request timed out.", replayInvalid: true },
+        },
+      ],
+      [
+        "a command timeout in a one-shot CLI run",
+        {
+          terminal: {
+            kind: "timeout",
+            phase: "tool_execution",
+            source: "run_budget",
+            aborted: true,
+          },
+          promptTimeoutOutcome: { replayInvalid: true },
+        },
+        { oneShotCliRun: true },
+      ],
+    ])("stays out of the whole run result after %s", async (_name, overrides, runParams) => {
+      const { buildEmbeddedRunPayloads } =
+        await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+      payloadBuilder.mockImplementation(buildEmbeddedRunPayloads);
+      const draft = "Rejected draft.";
+      const rejected = finalAnswer(draft, {
+        ...overrides,
+        beforeAgentFinalizeRevisionReason: "Rewrite the answer.",
+      });
+      attempt.mockResolvedValueOnce({
+        ...rejected,
+        currentAttemptAssistant: rejected.lastAssistant,
+        ...(completedAnswer
+          ? {
+              currentAttemptCompletedAssistant: rejected.lastAssistant,
+              preparedTerminalReply: prepareAgentRunTerminalReply({ rawText: draft }),
+            }
+          : {}),
+      });
+
+      const result = await runEmbeddedAgent({
+        ...session.runParams,
+        ...runParams,
+        provider: "openai",
+        model: "gpt-5.5",
+        runId: "run-before-finalize-rejected-draft",
+      });
+
+      expect(attempt).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(result)).not.toContain(draft);
+      expect(result.payloads?.map((payload) => payload.isError) ?? []).toEqual(
+        overrides.terminal?.kind === "timeout" ? [true] : [],
+      );
+    });
   });
 });

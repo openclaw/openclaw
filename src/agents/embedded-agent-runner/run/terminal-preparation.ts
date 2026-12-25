@@ -65,6 +65,7 @@ import { buildEmbeddedRunPayloads } from "./payloads.js";
 import { resolveProviderRefusal } from "./provider-refusal.js";
 import { buildTraceToolSummary, resolveSuccessfulToolNames } from "./run-attempt-result.js";
 import {
+  isEmbeddedRunRevisedDraftRejected,
   isEmbeddedRunTerminalInterrupted,
   isEmbeddedRunTerminalTimeout,
   isEmbeddedRunTimeoutFinal,
@@ -130,8 +131,14 @@ export function prepareEmbeddedRunTerminal(input: {
   const effectiveModelRef = { ...reportedModelRef, responseModel };
   const answerAssistant = attempt.keptAnswer?.assistant ?? terminalAssistant;
   const finalAssistantStopReason = (answerAssistant?.stopReason ?? "").trim().toLowerCase();
+  const revisedDraftRejected = isEmbeddedRunRevisedDraftRejected(
+    attempt,
+    input.terminalState.outcome,
+  );
   const terminalAssistantCanOwnFinalText =
-    finalAssistantStopReason !== "error" && finalAssistantStopReason !== "aborted";
+    !revisedDraftRejected &&
+    finalAssistantStopReason !== "error" &&
+    finalAssistantStopReason !== "aborted";
   const costUsd = estimateAggregateUsageCost({
     usage: usageMeta.usage,
   });
@@ -200,7 +207,7 @@ export function prepareEmbeddedRunTerminal(input: {
     ? (resolveFinalAssistantRawText(answerAssistant) ?? attemptFinalText)
     : undefined;
   const preparedTerminalReply =
-    attempt.preparedTerminalReply ??
+    (revisedDraftRejected ? undefined : attempt.preparedTerminalReply) ??
     prepareAgentRunTerminalReply({ rawText: finalAssistantRawText });
   if (
     !attempt.preparedTerminalReply &&
@@ -224,9 +231,10 @@ export function prepareEmbeddedRunTerminal(input: {
     preparedTerminalReply.terminalReply = sanitizeAgentRunTerminalReply(finalAssistantVisibleText);
   }
   const latestModelMessage = attempt.currentAttemptAssistant ?? terminalAssistant;
-  const finalAssistantMessageRawText = latestModelMessage
-    ? (resolveFinalMessageRawText(latestModelMessage) ?? "")
-    : undefined;
+  const finalAssistantMessageRawText =
+    latestModelMessage && !revisedDraftRejected
+      ? (resolveFinalMessageRawText(latestModelMessage) ?? "")
+      : undefined;
   const terminalTurnId = (attempt as { terminalTurnId?: string }).terminalTurnId;
   Object.assign(agentMeta, {
     terminalReceipt: {

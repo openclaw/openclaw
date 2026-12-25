@@ -17,6 +17,7 @@ import {
 } from "./incomplete-turn-resolution.js";
 import { SILENT_MODEL_TEXT } from "./retry-limit.js";
 import {
+  isEmbeddedRunRevisedDraftRejected,
   isEmbeddedRunTerminalTimeout,
   isEmbeddedRunTimeoutFinal,
   type EmbeddedRunTerminalState,
@@ -119,7 +120,8 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
   input.setTerminalLifecycleMeta({ replayInvalid, livenessState, ...timeoutAttribution });
   return {
     payloads: [
-      ...(input.terminalPrepared.hasPartialAssistantTextAfterPromptTimeout && !timeoutFinal
+      ...(isEmbeddedRunRevisedDraftRejected(input.attempt, input.terminalState.outcome) ||
+      (input.terminalPrepared.hasPartialAssistantTextAfterPromptTimeout && !timeoutFinal)
         ? []
         : input.terminalPrepared.payloadsWithToolMedia || []),
       payload,

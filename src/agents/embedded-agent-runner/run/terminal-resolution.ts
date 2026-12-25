@@ -91,6 +91,7 @@ import { resolveSuccessfulToolNames } from "./run-attempt-result.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { createTruncatedReplyNotice, isTruncatedPartialReply } from "./terminal-notices.js";
 import {
+  isEmbeddedRunRevisedDraftRejected,
   isEmbeddedRunTerminalAbort,
   isEmbeddedRunTerminalInterrupted,
   isEmbeddedRunTerminalTimeout,
@@ -628,9 +629,10 @@ async function completeEmbeddedRun(
     input.settledTurnFinalizationOutcome === "not-attempted"
       ? input.attempt.agentTerminal
       : undefined;
-  const revisedDraftRejected =
-    Boolean(input.attempt.beforeAgentFinalizeRevisionReason) &&
-    (terminalAborted || terminalTimedOut || Boolean(promptError));
+  const revisedDraftRejected = isEmbeddedRunRevisedDraftRejected(
+    input.attempt,
+    input.terminalState.outcome,
+  );
   const keptPayloads = revisedDraftRejected ? undefined : input.payloadsForTerminalPath;
   let terminalPayloads = suppressMissingReplyNotice
     ? retainSilentFinalPayloads(input.payloadsForTerminalPath ?? [])
