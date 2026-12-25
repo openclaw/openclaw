@@ -410,7 +410,8 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       state.streamBoundary = null;
       return undefined;
     }
-    return (await sealStream())?.threadTs;
+    const closeChunks = state.streamLedger.openTaskCloseChunks();
+    return (await sealStream(closeChunks.length > 0 ? closeChunks : undefined))?.threadTs;
   };
 
   const deliverNormally = async (params: {

@@ -69,6 +69,7 @@ function appendRichField(current: number, text: string | undefined): number {
 export class SlackStreamMessageLedger {
   readonly taskLimit: number;
   private readonly rows = new Map<string, LedgerRow>();
+  private readonly openRows = new Map<string, string>();
   private planTitle: number | undefined;
   private text = 0;
   private readonly startedAt = Date.now();
@@ -121,6 +122,9 @@ export class SlackStreamMessageLedger {
     for (const [id, row] of this.rows) {
       copy.rows.set(id, { ...row });
     }
+    for (const [id, title] of this.openRows) {
+      copy.openRows.set(id, title);
+    }
     copy.planTitle = this.planTitle;
     copy.text = this.text;
     return copy;
@@ -150,6 +154,20 @@ export class SlackStreamMessageLedger {
     row.details = appendRichField(row.details, chunk.details);
     row.output = appendRichField(row.output, chunk.output);
     this.rows.set(chunk.id, row);
+    if (chunk.status === "complete" || chunk.status === "error") {
+      this.openRows.delete(chunk.id);
+    } else if (chunk.status === "pending" || chunk.status === "in_progress") {
+      this.openRows.set(chunk.id, chunk.title);
+    }
+  }
+
+  openTaskCloseChunks(): AnyChunk[] {
+    return Array.from(this.openRows, ([id, title]) => ({
+      type: "task_update",
+      id,
+      title,
+      status: "complete",
+    }));
   }
 
   record(update: SlackStreamMessageUpdate): void {
