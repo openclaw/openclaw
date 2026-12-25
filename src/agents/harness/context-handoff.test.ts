@@ -7,6 +7,7 @@ import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-f
 import {
   type ContextHandoffRecord,
   mayUseSwitchView,
+  nextRequestView,
   resolveHandoffMaxBytes,
   selectNativeSwitchHistory,
   selectSwitchView as selectView,
@@ -208,6 +209,16 @@ it("keeps one bounded, byte-stable prefix on the switched model's later turns", 
   expect(later.switched).toBe(false);
   expect(later.messages.slice(0, first.messages.length)).toEqual(first.messages);
   expect(later.messages.slice(first.messages.length)).toEqual(next.slice(history.length));
+  // Keep-warm reads this as another model's history, which it only pings.
+  expect(
+    nextRequestView({
+      messages: next,
+      route: B,
+      maxBytes: 20_000,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+    })?.kind,
+  ).toBe("switch");
 });
 
 it("keeps a fallback's pending turn and completed tool call verbatim and stable", () => {
@@ -683,6 +694,66 @@ describe("idle return", () => {
     ]);
     expect(mayUseSwitchView(next, A)).toBe(true);
     expect(mayUseSwitchView(history, A)).toBe(false);
+    // Keep-warm reads the continued view as this route's own, which its idle summary compacts.
+    expect(
+      nextRequestView({
+        messages: next,
+        route: A,
+        maxBytes: 20_000,
+        now: cold + MINUTE,
+        cacheLifetimeMs: lifetime,
+      })?.kind,
+    ).toBe("idle");
+  });
+
+  it.each([
+    ["a final reply sent through the message tool", { final: true }, [], false, true],
+    ["a reply sent beside other finished work", { final: true }, ["exec"], false, true],
+    ["a final reaction", { action: "react", emoji: "👍", final: true }, [], false, true],
+    ["a reaction that is not the whole reply", { action: "react" }, [], false, false],
+    [
+      "a reaction cleared by an empty emoji",
+      { action: "react", emoji: "", final: true },
+      [],
+      false,
+      false,
+    ],
+    ["a removed reaction", { action: "react", remove: true, final: true }, [], false, false],
+    ["a send that was only a preview", { dryRun: true, final: true }, [], false, false],
+    ["a progress update sent through the message tool", { final: false }, [], false, false],
+    ["a reply that failed to send", { final: true }, [], true, false],
+    ["a reply sent while waiting on subagents", { final: true }, ["sessions_yield"], false, false],
+  ] as const)("reads a cold return after %s", (_name, args, siblings, failed, opens) => {
+    const history = session().slice(0, -1);
+    const sent = large(reply(A, "", "send"));
+    Object.assign(sent, {
+      content: [
+        ...siblings.map((name) => ({ type: "toolCall", id: name, name, arguments: {} })),
+        {
+          type: "toolCall",
+          id: "send",
+          name: "message",
+          arguments: { action: "send", message: "Done.", ...args },
+        },
+      ],
+    });
+    const mirror = Object.assign(reply("openclaw/delivery-mirror", "Done."), {
+      api: "openclaw-transcript",
+    });
+    // Replayed history carries no tool-result details.
+    const delivered = Object.assign(toolResult("send", "sent"), {
+      toolName: "message",
+      isError: failed,
+    });
+    history.push(
+      sent,
+      mirror,
+      ...siblings.map((name) => Object.assign(toolResult(name, "ok"), { toolName: name })),
+      delivered,
+    );
+    const cold = clock + 24 * 60 * MINUTE;
+    const view = idleView([...history, userTurn("back")], history.length, cold);
+    expect(view?.idle).toBe(opens ? true : undefined);
   });
 
   it("keeps the full history on a warm return", () => {

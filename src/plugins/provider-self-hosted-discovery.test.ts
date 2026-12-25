@@ -756,4 +756,50 @@ describe("self-hosted model listing outcomes", () => {
       expect(published.providerOutcomes).toEqual([{ provider: id, status: "ready" }]);
     },
   );
+
+  it("preserves advertised audio and explicit audio denials on arbitrary self-hosted deployments", async () => {
+    const provider = await registerSingleProviderPlugin(
+      defineSelfHostedOpenAICompatibleProvider({
+        id: "vllm",
+        label: "vLLM",
+        hint: "fixture",
+        groupHint: "fixture",
+        defaultBaseUrl: "http://127.0.0.1:8000/v1",
+        apiKeyEnvVar: "VLLM_API_KEY",
+        modelPlaceholder: "model",
+      }),
+    );
+    fetchWithSsrFGuardMock.mockResolvedValueOnce(
+      guarded(
+        Response.json({
+          data: [
+            { id: "local-voice", input_modalities: ["text", "audio"] },
+            {
+              id: "local-denied",
+              input_modalities: ["text", "audio"],
+              capabilities: { audio_input: { supported: false } },
+            },
+          ],
+        }),
+      ),
+    );
+    const result = await runProviderCatalog({
+      provider,
+      config: {},
+      env: {},
+      resolveProviderApiKey: () => ({ apiKey: "vllm-local" }),
+      resolveProviderAuth: () => ({
+        apiKey: "vllm-local",
+        discoveryApiKey: undefined,
+        mode: "api_key" as const,
+        source: "env" as const,
+      }),
+    });
+    const models = result && "provider" in result ? (result.provider.models ?? []) : [];
+    const byId = new Map(models.map((model) => [model.id, model]));
+    expect(byId.get("local-voice")?.input).toEqual(["text", "audio"]);
+    expect(byId.get("local-voice")?.inference).toBeUndefined();
+    expect(byId.get("local-denied")?.input).toEqual(["text"]);
+    expect(byId.get("local-denied")?.inference).toEqual({ chat: true, audioInput: false });
+  });
 });

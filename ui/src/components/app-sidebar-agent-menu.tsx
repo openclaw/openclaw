@@ -206,14 +206,19 @@ function renderSidebarAgentMenuSwitcher(
   params: SidebarAgentMenuSwitcherParams,
   controls?: MenuControls,
 ): () => MenuEntry[] {
-  const agents = createMemo(() => {
-    const pending = params.pendingAgent;
-    const roster = pending
-      ? [pending, ...params.agents.filter((agent) => normalizeAgentId(agent.id) !== pending.id)]
-      : [...params.agents];
-    const firstId = pending?.id ?? params.recentlyCreatedAgentId;
-    return roster.toSorted((a, b) => Number(b.id === firstId) - Number(a.id === firstId));
-  });
+  const agents = createMemo(
+    () => {
+      const pending = params.pendingAgent;
+      const roster = pending
+        ? [pending, ...params.agents.filter((agent) => normalizeAgentId(agent.id) !== pending.id)]
+        : params.agents;
+      const firstId = pending?.id ?? params.recentlyCreatedAgentId;
+      return firstId === undefined
+        ? roster
+        : roster.toSorted((a, b) => Number(b.id === firstId) - Number(a.id === firstId));
+    },
+    { equals: (a, b) => a?.length === b.length && a.every((row, i) => row === b[i]) },
+  );
   const autofocusAll = createMemo(
     () => params.openMode === "click" && params.allAgentsScope && agents().length > 1,
   );
@@ -351,8 +356,9 @@ export function renderSidebarAgentMenu(
     }),
     controls,
   );
+  const showAgentsTitle = createMemo(() => params.agents.length > 0);
   const items = createMemo<MenuEntry[]>(() => [
-    ...(params.agents.length > 0
+    ...(showAgentsTitle()
       ? [
           {
             kind: "content" as const,

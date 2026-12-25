@@ -143,6 +143,29 @@ function threadRequest(threadId: string, limit: number, from?: string) {
 }
 
 describe("matrix message actions", () => {
+  it.each([
+    { direction: "older", end: "boundary-token", expected: null },
+    { direction: "newer", end: "boundary-token", expected: "boundary-token" },
+    { direction: "older", end: "next-token", expected: "next-token" },
+  ])(
+    "preserves only usable $direction history cursors ($end)",
+    async ({ direction, end, expected }) => {
+      const { client, doRequest } = createMessagesClient({});
+      doRequest.mockResolvedValueOnce({ chunk: [], start: "boundary-token", end });
+
+      const result = await readHistory({
+        client,
+        ...(direction === "older" ? { before: "boundary-token" } : { after: "boundary-token" }),
+      });
+
+      expect(result).toMatchObject({
+        messages: [],
+        nextBatch: expected,
+        prevBatch: "boundary-token",
+      });
+    },
+  );
+
   it("rejects whitespace-only Matrix edits", async () => {
     await expect(
       editMatrixMessage(ROOM, "$original", "   \n  ", { cfg: MATRIX_ACTION_TEST_CFG }),

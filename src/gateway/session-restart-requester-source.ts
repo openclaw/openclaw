@@ -6,7 +6,7 @@ import type {
   ChannelRequesterFacts,
   QueuedOperatorRecoverySource,
 } from "./operator-run-recovery-source.codec.js";
-import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
 // What the requester's message said beyond its sender id, read from the origin the turn was
 // admitted with, so a resumed turn applies the same sender- and chat-keyed tool policy.
@@ -30,10 +30,10 @@ export function captureSessionRestartOperatorSource(
     // A run started by a restricted session resumes under that session's ceiling.
     const permissionCeiling = readReplyOperationPermissionCeiling(operation);
     const capture = (
-      authority: Parameters<typeof captureQueuedOperatorRecoverySource>[0],
+      authority: Parameters<typeof captureOrdinaryOperatorRecoverySource>[0],
       requesterOrigin: RequesterOrigin | undefined,
     ) => {
-      const captured: QueuedOperatorRecoverySource = captureQueuedOperatorRecoverySource(
+      const captured: QueuedOperatorRecoverySource = captureOrdinaryOperatorRecoverySource(
         authority,
       ) ?? { kind: "unavailable", reason: "no-source" };
       const source =

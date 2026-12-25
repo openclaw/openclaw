@@ -11,6 +11,7 @@ sidebarTitle: "Offline and reconnect"
 What survives a dropped connection, and how the Control UI recovers when it returns.
 
 <a id="connection-loss-and-reconnect" />
+<a id="temporary-disconnections" />
 
 ## Connection status
 
@@ -20,125 +21,78 @@ and retries automatically.
 - The sidebar avatar has a connection dot: green when healthy, amber during
   recovery or suspension, red when disconnected or a refresh is required.
 - The sidebar footer explains the interruption and briefly shows **Connected**
-  after recovery. With the sidebar collapsed, a flag beside the avatar appears
-  for four seconds on status changes. On mobile, status replaces the header
-  breadcrumb and badges the menu button.
-- On desktop, a cached conversation shows a centered indicator below the pane
-  header, for example **Reconnecting… · Saved conversation**.
-- The status counts queued messages and session changes, and offers **Retry**
-  when an immediate attempt is available. Hover or focus it for the redacted
-  connection error and WebSocket close code. **Retry now** is also in the
-  account menu.
-- The first connection has a two-second grace period before status appears. A
-  closed connection shows status immediately.
+  after recovery. On mobile, the status replaces the header breadcrumb.
+- A cached conversation shows a connection notice such as **Reconnecting**.
+- The status counts queued messages and session changes. Hover or focus it for the
+  connection error and WebSocket close code.
+- Choose **Retry** in the status, or **Retry now** in the account menu, to
+  reconnect at once.
 
-Sign-in failures use the sign-in flow, and a required dashboard refresh uses its
-reload flow; **Retry** does not replace either. On first open without usable
-cached state, the UI shows an animated OpenClaw mark while it connects. The
-login gate appears only after the connection fails or the Gateway rejects
-authentication (bad token or password, missing trusted identity, revoked
-pairing).
+The login screen appears only when the connection fails on first open, or when the
+Gateway rejects your sign-in (bad token or password, missing trusted identity,
+revoked pairing). **Retry** does not fix a sign-in failure or a required refresh.
 
 ### Retry timing
 
-| Behavior                     | Timing                                                             |
-| ---------------------------- | ------------------------------------------------------------------ |
-| First automatic retry        | 800–960 ms                                                         |
-| Sustained retry interval     | 12.5–15 s; a longer Gateway retry hint wins                        |
-| Gateway startup retry hints  | 100–2000 ms                                                        |
-| Requests refused at startup  | Wait doubles up to 8 s (or a longer server hint), then load        |
-| Dead-link check, idle        | After two heartbeat intervals of silence (60 s by default)         |
-| Dead-link check, pending ask | About 5 s after a request if nothing has arrived since             |
-| Probe window                 | 10 s or three times the last probe round trip, whichever is longer |
-| First reply                  | 60 s from the earliest unanswered request on this connection       |
+| Behavior                            | Timing                                                |
+| ----------------------------------- | ----------------------------------------------------- |
+| First automatic retry               | About 1 second                                        |
+| Later retries                       | Up to 15 seconds apart, or longer if the Gateway asks |
+| Retries while the Gateway starts    | Up to 8 seconds apart, or longer if the Gateway asks  |
+| Silent connection, nothing pending  | Checked after about 60 seconds                        |
+| Silent connection, request pending  | Checked after about 5 seconds                         |
+| Request with no reply or acceptance | Connection treated as failed after 60 seconds         |
 
-Any event or reply on this connection ends the silence check. The browser sends
-one confirmation halfway through the probe window and reconnects after another
-full window of silence. The window cannot exceed the longer of 10 seconds and
-two heartbeat intervals.
+Hidden tabs do not check the connection. They recover when you return to them or
+when the network comes back.
 
-Incoming data does not confirm delivery. Only a matching reply, error, or
-acceptance clears a request's first-reply deadline. Other traffic, later sends,
-and local timeouts do not restart it. The browser still waits for a final result
-after acceptance. For long operations such as downloads or workspace restores,
-older Gateways use only the silence check. Ordinary chat sends still use the
-60-second limit.
+If a one-time approval command sent during another turn times out, check the
+conversation before you try again. The browser does not resend it.
 
-If the Gateway takes at least five seconds to acknowledge a send and the visible
-chat stays quiet, the chat checks the run status sooner than usual. If the run
-has finished, the chat loads the saved reply without resending your message.
+After a reconnect, the open conversation loads first. Other lists can take up to
+two minutes to refresh. Opening a picker or refreshing a list loads it at once.
 
-The browser does not automatically replay a one-time approval command sent
-during another turn. Its reply deadline is 60 seconds, or five minutes on an
-older Gateway, including when you attach audio. If the command times out, check
-the conversation before trying again.
-
-Hidden tabs do not probe. Returning to a suspended tab or regaining network
-connectivity can recover a stale connection, but does not retry one that needs a
-page reload, corrected credentials, or a new pairing request. A visible tab that is
-reconnecting also checks same-origin reachability, so it recovers even when the
-OS never reports an offline or online change.
-
-When the open conversation has a message ready to send or a reply in progress,
-the browser gives it priority on reconnect. Automatic catalog and background
-list refreshes can wait for that turn to finish, for up to two minutes across
-reconnects. You can still open a picker, refresh a list, approve a request, or
-stop the run without waiting for those refreshes.
-
-Apart from the queues described below, reconnecting never replays requests.
-Reads retry; plugin installs, setup answers, and Usage exports must be repeated
-by hand.
+Reconnecting resends only the queues described below. Repeat plugin installs,
+setup answers, and Usage exports yourself.
 
 ### Incompatible protocol after an update
 
-If an update or rollback leaves a tab on an incompatible protocol, the tab
-reloads the document served by the same Gateway. It reloads once per server
-build and at most once every 60 seconds. If the reloaded page still cannot
-connect, it shows the compatibility error and **Refresh**. Reopen the Gateway's
-dashboard, or update and restart the Gateway so its UI matches its protocol. A
+If an update or rollback leaves a tab on an incompatible protocol, the tab reloads
+once by itself. If it still cannot connect, it shows the compatibility error and
+**Refresh**. Reopen the Gateway's dashboard, or update and restart the Gateway. A
 separately hosted UI must be updated at its own host.
 
 ## Busy initial connection
 
-If the WebSocket upgrade fails but the same-origin Gateway still answers
-`/healthz`, the sign-in screen shows **Gateway busy, retrying…** with a
-countdown. No action is needed. This can happen when many visitors share one IP
-and exhaust the
-[preauth connection budget](/gateway/security/rate-limiting#unauthenticated-websocket-connections).
-Unreachable Gateways show **Gateway unreachable** guidance; cross-origin
-Gateways are not checked.
+If the Gateway is running but refuses new connections, the sign-in screen shows
+**Gateway busy, retrying…** with a countdown. No action is needed. This can happen
+when many visitors share one IP address and use up the
+[connection budget](/gateway/security/rate-limiting#unauthenticated-websocket-connections).
+An unreachable Gateway shows **Gateway unreachable** guidance.
 
 ## Warm reload
 
-After a successful sign-in, the browser can reopen its cached shell, sidebar,
-conversation, and drafts while the Gateway is unreachable. This works for token
-and device-token sign-ins, and for trusted-proxy, Tailscale, and password
-sign-ins when the Gateway supplies a stable recovery identity. One-time bootstrap
-credentials are never kept for offline use, and no password or new bearer
-credential is saved.
+After a successful sign-in, the browser can reopen its cached sidebar,
+conversation, and drafts while the Gateway is unreachable. This works for token,
+device-token, trusted-proxy, Tailscale, and password sign-ins. Passwords are never
+saved.
 
-- You can read, draft, and queue input offline. Sending and synchronization wait
-  until the Gateway revalidates the account.
-- Cached data never authorizes Gateway actions. Agent pickers, sharing menus,
-  **Stop**, and child-session navigation wait for live data.
-- Cached transcripts, roster data, drafts, and queued input are separated by
-  Gateway and account. Switching accounts cannot send the previous account's
-  input.
-- Authentication or pairing rejection, **Forget this browser**, and credential
-  replacement retire cached access. A proxy sign-out outside OpenClaw takes
-  effect when the Gateway is reachable again.
+- You can read, draft, and queue input offline. Everything else waits for the
+  Gateway.
+- Cached data never authorizes Gateway actions.
+- Cached data is separate for each Gateway and account. Switching accounts cannot
+  send the previous account's input.
+- A rejected sign-in or pairing, **Forget this browser**, and a credential change
+  end cached access. A proxy sign-out outside OpenClaw takes effect when the
+  Gateway is reachable again.
 - Anyone with access to the browser profile can read its cached data. Clearing
   site data removes it, including drafts and sign-in state.
 
-| Cached item          | Limit                                                                     |
-| -------------------- | ------------------------------------------------------------------------- |
-| Boot and roster      | 30-day expiry                                                             |
-| Transcript           | 80 most recent rows per conversation; older history loads as you scroll   |
-| Inline thumbnails    | 32 thumbnails, 8 MiB total, 256 KiB each; no animated or full-size images |
-| Link and image facts | 8 links and 8 images per row                                              |
-
-Sessions that are deleted are removed from the cache. If browser storage is
-unavailable, the connection screen appears as usual.
+| Cached item       | Limit                                                                     |
+| ----------------- | ------------------------------------------------------------------------- |
+| Session list      | 30-day expiry                                                             |
+| Transcript        | 80 most recent rows per conversation; older history loads as you scroll   |
+| Inline thumbnails | 32 thumbnails, 8 MiB total, 256 KiB each; no animated or full-size images |
 
 ## Queued session changes
 
@@ -149,13 +103,11 @@ queue for the Gateway:
 - archive, unarchive, and delete (confirmation dialogs still appear)
 - message reactions
 
-The status count includes them. Later changes to the same field replace earlier
-queued ones. They send in order after reconnect with the same credentials. The
-Gateway still checks permissions; rejected changes roll back and show an error.
+They send in order after reconnect. If the Gateway rejects a change, it rolls back
+and shows an error.
 
-The queue is memory-only. Closing or reloading the tab loses it, so the browser
-asks before leaving. Switching Gateway or account, or signing out, discards it
-and shows how many changes were lost.
+Closing or reloading the tab loses the queue, so the browser asks before leaving.
+Switching Gateway or account, or signing out, also discards it.
 
 These actions need a live connection: creating categories, moving sessions
 between projects or workspaces, shared pins, sharing or visibility, approvals,
@@ -164,46 +116,29 @@ Personal sidebar pins work offline.
 
 ## Chat messages while offline
 
-Sending waits during the first connection and account recovery; the draft stays
-in the composer. After that, ordinary text and attachment messages queue in a
-per-tab browser outbox and send automatically after reconnect.
-
-A message queued offline in an open chat can send before history loads when the
-browser saved its conversation and position. A Gateway that supports this check
-accepts the message only while the conversation is idle. Otherwise the browser
-checks the conversation first. Messages without a saved position wait for
-history.
+During the first connection, your draft stays in the composer. After that, text and
+attachment messages queue in the tab and send automatically after reconnect.
 
 | State                     | Meaning                                                                                    |
 | ------------------------- | ------------------------------------------------------------------------------------------ |
-| **Waiting for reconnect** | Not yet acknowledged; resends with its original `runId` and `idempotencyKey`               |
+| **Waiting for reconnect** | Not yet acknowledged; resends automatically                                                |
 | **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
 | **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
 
-- **Retry** on a message with an unknown conversation binds it to the
-  conversation you are viewing. If an older Gateway could not verify an earlier
-  send, **Retry** keeps the original ID.
-- If the Gateway confirms a stop before it accepted a message, only an explicit
-  **Retry** sends it again, with its original ID, conversation, and branch.
-
-- The Gateway recognizes a recorded submission in the same session, so a resend
-  does not start a second turn. Reusing a key with different content is rejected.
+- **Retry** on a message with an unknown conversation sends it to the conversation
+  you are viewing.
+- If the chat was reset, check the current chat before you choose **Retry**.
+- An automatic resend does not start a second turn.
 - **Discard** removes only this browser's copy. It does not cancel work the
   Gateway already accepted.
-- Queued messages keep their original conversation and agent. Edit, reorder, or
-  remove them in the queue above the composer. Messages the Gateway already
-  holds can be removed but not edited.
-- **Stop** can queue a stop for a specific run. A session-wide stop is not
-  queued.
-- If `/steer` or `/redirect` fails to start, the draft is restored when the
-  composer is empty.
-- **Notifications → System** lists local submissions that failed or need
-  recovery. **Review** opens the conversation.
+- Edit, reorder, or remove queued messages above the composer. Messages the
+  Gateway already holds can be removed but not edited.
+- **Stop** can queue a stop for a specific run, but not for the whole session.
+- **Notifications → System** lists messages that failed or need recovery.
+  **Review** opens the conversation.
 
-Attachments are stored in IndexedDB. The outbox holds up to 25 MiB of
-attachments per message and 250 MiB per browser origin. Gateway limits still
-apply. A message is sent only when all of its attachments are readable.
-Incognito chats use a smaller in-tab outbox.
+The browser queues up to 25 MiB of attachments per message and 250 MiB in total.
+Gateway limits still apply. Incognito chats have a smaller limit.
 
 After a graceful Gateway restart, running conversations resume and accepted
 queued messages follow in order. After a crash, queued input becomes a cancelled
@@ -220,28 +155,20 @@ reload without clearing site data.
 
 ## Settings and panels during a disconnect
 
-Model Providers, Plugins, Devices, Skills, Profile, Channels, Cloud Workers,
-GitHub connection editors, Session Storage, and plugin Settings panels keep
-their loaded data and unsaved edits through a temporary disconnect. Reconnect
-refreshes the data without discarding edits. These edits are not persisted;
-reloading or closing the tab can lose them, including entered credentials.
+Settings pages keep their loaded data and unsaved edits through a disconnect.
+Reloading or closing the tab can lose those edits, including entered credentials.
 
-Configuration form edits resume autosave after reconnect only if the
-configuration revision is unchanged. Otherwise autosave pauses for you to
-review. Raw configuration edits stay manual-save-only.
+Configuration form edits resume autosave after reconnect, unless the configuration
+changed in the meantime. Then autosave pauses for you to review. Raw
+configuration edits save only when you choose **Save**.
 
-Inline visualizations keep their frame and local state through a reconnect to
-the same Gateway and account. Slow widgets show a notice after 10 seconds and
-fail after 30 seconds.
-
-If a conversation no longer exists after reconnect, for example an incognito
+If a conversation no longer exists after reconnect, for example an Incognito
 conversation after a Gateway restart, the page shows **Session not found**.
 
 ## Gateway updates and suspended tabs
 
-An open tab checks the UI build when it returns to the foreground, comes back
-online, or is restored from history. After an update, tabs reload automatically
-and keep the current route and saved drafts.
+After an update, open tabs reload automatically and keep the current page and saved
+drafts.
 
 Unsaved work blocks automatic reloads:
 
@@ -252,26 +179,18 @@ Unsaved work blocks automatic reloads:
   **Refresh for full capabilities**.
 - **Side chat comments**: wait while the composer shows **Saving…**.
 
-During startup, slow downloads show **Control UI is still loading**. If the app
-cannot start, it retries up to three times, then offers **Try again**. If a view
-fails to download during an outage, the page retries when the Gateway is
-reachable. Text typed on a failed loading screen stays editable so you can copy
-it before **Reload**.
+If the app cannot start, it retries up to three times, then offers **Try again**.
 
 ## Offline page reload
 
-Production builds install a service worker that caches the app shell, the Chat
-and New Session views, and the signed-out fallback. After that, reloading a
-built-in route can open from cache when the Gateway is unreachable. Navigation
-tries the network first and falls back after 10 seconds; HTTP authentication
-responses are not replaced.
+After your first visit, reloading a built-in page can open it from the browser cache
+when the Gateway is unreachable. The browser tries the network first and falls back
+after 10 seconds.
 
-When the browser is online and idle, the service worker also downloads the rest
-of the built-in interface so offline menus work. It skips this download on
-Save-Data and slow-2g or 2g connections. Non-English language catalogs, the
-Mermaid renderer, and plugin assets are not included. API, download,
-authentication, and `/plugins/` paths always need the network. Keeping a tab open
-is the most reliable way to work through outages.
+While the browser is idle, it also caches the rest of the built-in interface. It
+skips this on Save-Data and 2G connections. It does not cache language files other than
+English, Mermaid diagrams, or plugins. Downloads and sign-in always need the network.
+Keeping a tab open is the most reliable way to work through outages.
 
 ## Fresh visits during Gateway downtime
 
@@ -331,11 +250,9 @@ handle_errors 502 503 504 {
 }
 ```
 
-The marker limits this response to failures after authentication. Caddy's
-[`handle_errors`](https://caddyserver.com/docs/caddyfile/directives/handle_errors)
-handles proxy transport failures only, so Gateway `401`, `403`, and `503`
-responses pass through unchanged. Other requests get JSON `503` with
-`Retry-After: 5` and `Cache-Control: no-store`.
+The `vars` marker limits this response to requests that passed authentication. The
+Gateway's own `401`, `403`, and `503` responses pass through unchanged. Requests
+that are not page loads get a JSON `503`.
 
 If you use `gateway.controlUi.basePath`, prefix each UI path with it. For
 `/openclaw`, include both `/openclaw` and `/openclaw/` for the root page. Do not
@@ -353,16 +270,11 @@ curl -I https://openclaw.example.com/ \
 ```
 
 Expect HTML `503`, JSON `503`, and a bodyless `503`. Unauthenticated requests
-must still follow your proxy's sign-in policy. A retry hint does not make it safe
-to replay writes whose outcome is unknown.
+must still follow your proxy's sign-in policy. A `503` does not prove that a write
+failed, so check its result before you send it again.
 
-## Reloading a session link
+## Related
 
-Authenticated app documents include the presentation config from
-`control-ui-config.json`, so the first render shows the configured assistant
-identity before the WebSocket connects. These documents are private and
-`no-store`. Reconnects refresh the Gateway's config.
-
-<a id="temporary-disconnections" />
-
-During a disconnect, loaded data and page-local drafts stay in memory but may be stale. Reconnecting never replays Gateway actions.
+- [Chat](/web/control-ui/chat)
+- [Sessions and sidebar](/web/control-ui/sessions-and-sidebar)
+- [Restart recovery](/gateway/restart-recovery)

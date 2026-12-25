@@ -5,7 +5,11 @@ import {
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
-import type { ChannelDirectoryEntryKind, ChannelId } from "../../channels/plugins/types.public.js";
+import type {
+  ChannelDirectoryEntryKind,
+  ChannelId,
+  ChannelMessageActionName,
+} from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureChannelReadAuthority } from "../../shared/channel-read-authority.js";
 
@@ -122,6 +126,7 @@ export async function maybeResolvePluginMessagingTarget(params: {
   input: string;
   accountId?: string | null;
   preferredKind?: ChannelDirectoryEntryKind;
+  messageAction?: ChannelMessageActionName;
   requireIdLike?: boolean;
   plugin?: ChannelPlugin;
 }): Promise<ResolvedPluginMessagingTarget | undefined> {
@@ -152,6 +157,7 @@ export async function maybeResolvePluginMessagingTarget(params: {
     input: normalizedInput.raw,
     normalized: normalizedInput.normalized,
     preferredKind: params.preferredKind,
+    ...(params.messageAction ? { messageAction: params.messageAction } : {}),
   });
   if (!resolved) {
     return undefined;

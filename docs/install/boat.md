@@ -12,11 +12,7 @@ with SSH and Docker. There are two different ways to use it with OpenClaw:
 - **Host the Gateway on Boat**: the Gateway, channels, credentials, and workspace
   live on the VM. Follow the hosting steps below.
 - **Keep your Gateway elsewhere and run cloud sessions on Boat**: use the existing
-  [Crabbox cloud worker provider](#cloud-workers-through-crabbox). Do not install
-  another OpenClaw sandbox provider plugin.
-
-Boat owns VM allocation, billing, stop/resume, and snapshots. OpenClaw is not a
-Boat model provider and does not route inference through Boat's integrated agents.
+  [Crabbox cloud worker provider](#cloud-workers-through-crabbox).
 
 ## Host the Gateway on Boat
 
@@ -29,15 +25,13 @@ sign in with `boat login`, and create a sandbox from your local terminal:
 boat new --type default --no-env --no-auto-stop
 ```
 
-Copy the returned sandbox ID and use it explicitly in later commands. The
-examples below use `bx_23456789`; replace it with your own ID.
+Copy the sandbox ID it prints. In the examples below, replace `bx_23456789` with your ID.
 
-- `--no-env` avoids injecting Boat account environments and credentials into the
-  new VM. Configure your OpenClaw connections during onboarding instead.
-- `--no-auto-stop` is for an always-on Gateway and requires an eligible Boat plan.
-  It keeps compute billing active until you stop the sandbox. For a bounded test,
-  omit it and check the auto-stop deadline with `boat info`; the default is one hour.
-  OpenClaw activity does not automatically extend Boat's deadline.
+- `--no-env` keeps your Boat account environment and credentials out of the VM.
+- `--no-auto-stop` keeps the Gateway running, and compute billing active, until you stop
+  the sandbox. It needs an eligible Boat plan. For a short test, leave it out: the sandbox
+  then stops after one hour by default, even while OpenClaw is busy. Check the deadline
+  with `boat info`.
 
 ```bash
 boat ssh bx_23456789
@@ -53,15 +47,10 @@ openclaw onboard --install-daemon
 openclaw gateway status
 ```
 
-For an existing installation, use `openclaw configure` to change connections
-instead of repeating onboarding. The installer checks the Node runtime;
-Boat's preinstalled Node is not a guarantee that it meets OpenClaw's current
-[requirements](/install/node).
-
 Keep the Gateway bound to loopback. If a user service cannot be installed in
 your SSH environment, run `openclaw gateway run` in the foreground for testing,
-or follow [Linux service setup](/platforms/linux). A foreground process ends when
-its terminal closes and does not restart after a Boat stop/resume.
+or follow [Linux service setup](/platforms/linux). A foreground process
+ends when its terminal closes and does not restart after a Boat stop and resume.
 
 ### Open the dashboard privately
 
@@ -80,9 +69,8 @@ and paste the token into the Control UI when prompted:
 openclaw gateway auth-token --show
 ```
 
-The forward is private and does not require `boat host`, a public preview URL,
-relaxed origin checks, or disabled device authentication. Treat Gateway tokens
-and any Boat access URLs as secrets. See [remote access](/gateway/remote).
+The forward is private. You do not need `boat host` or a public preview URL. Treat Gateway
+tokens and Boat access URLs as secrets. See [remote access](/gateway/remote).
 
 ### Stop, resume, and backups
 
@@ -95,31 +83,20 @@ boat info bx_23456789
 boat ssh bx_23456789
 ```
 
-Stopping ends running processes. Boat restores the saved disk on resume, but
-that is not an always-running Gateway or a separate backup. Recheck the auto-stop
-deadline after resume, verify `openclaw gateway status`, and restart your service
-or foreground Gateway if needed. Restart the port forward too. Boat can assign
-a new IP address and SSH host key; `boat ssh` refreshes its own connection data.
+Stopping ends running processes and keeps the disk. After a resume, check
+`openclaw gateway status`, restart the port forward, and check the auto-stop deadline.
 
-Back up your OpenClaw state and workspace independently before deleting a VM or
-relying on a stopped snapshot long term. Boat's stopped-disk retention is bounded;
-see [Boat snapshots](https://docs.boat.dev/snapshots) and
+Boat keeps stopped disks only for a limited time. Back up your state and workspace
+elsewhere; see [Boat snapshots](https://docs.boat.dev/snapshots) and
 [OpenClaw migration and backups](/install/migrating).
 
 ## Cloud workers through Crabbox
 
-For a Gateway running elsewhere, Boat uses the bundled `crabbox` worker provider,
-not a new Boat plugin. Crabbox accepts `boat` as a provider selector while its
-canonical catalog and durable lease identity remain `ascii-box`. OpenClaw resolves
-the aliases advertised by Crabbox for OS and machine discovery; it does not
-maintain a second vendor catalog.
-
-Configure the supported Crabbox CLI and Boat credentials for the OS user running
-the Gateway. Follow the [Crabbox Boat guide](https://github.com/openclaw/crabbox/blob/main/docs/providers/ascii-box.md):
-the adapter retains legacy `ASCII_BOX_API_KEY` / `CRABBOX_ASCII_BOX_API_KEY`,
-`asciiBox` configuration, and endpoint names. A standalone `boat login` or
-`BOAT_API_KEY` alone is not the documented Crabbox authentication contract.
-Keep these credentials out of OpenClaw profile settings and setup commands.
+Boat works through the bundled `crabbox` worker provider. Set up the Crabbox CLI and its
+credentials for the OS user that runs the Gateway; see the
+[Crabbox Boat guide](https://github.com/openclaw/crabbox/blob/main/docs/providers/ascii-box.md).
+Crabbox reads `ASCII_BOX_API_KEY` or `CRABBOX_ASCII_BOX_API_KEY`; `boat login` or
+`BOAT_API_KEY` alone is not enough. Do not put these credentials in the OpenClaw profile.
 
 Merge this profile into your existing configuration:
 
@@ -145,29 +122,20 @@ Merge this profile into your existing configuration:
 }
 ```
 
-This starts cold, without prepared reserves or automatic snapshot capture. Size
-selection is left to Crabbox. Add `settings.class` only after checking your
-installed Crabbox's Boat sizing contract; when its catalog is unmapped, OpenClaw
-does not invent CPU/RAM values or machine choices. Boat's own desktop and saved
-snapshots do not imply support for OpenClaw's `settings.desktop` or warm images.
+Crabbox chooses the machine size. Add `settings.class` only if your Crabbox version
+supports sizes for Boat. Do not count on `settings.desktop` or warm images.
 
-Cloud workers need a Gateway reachable over public TLS and the normal node
-pairing and execution approvals. Validate the profile, then follow the
-[cloud worker verification flow](/gateway/cloud-workers/verify-the-profile) to
-prove allocation, enrollment, a real agent turn, workspace reconciliation, and
-teardown with your account. A catalog lookup is not a live allocation test.
-Crabbox retains the lease and cleanup responsibility across interrupted dispatch;
-keep its state and original account/endpoint available for recovery.
+Cloud workers need a Gateway that is reachable over public TLS, plus the normal node
+pairing and execution approvals. [Verify the profile](/gateway/cloud-workers/verify-the-profile)
+with a real session before you rely on it.
 
 ### Tool sandbox limitation
 
-A cloud worker profile is different from `agents.defaults.sandbox.backend`.
-Do not select Boat for the Crabbox tool sandbox unless
-`crabbox exec --check --provider boat` reports both `execution: true` and
-`currentRepoStop: true`. The Boat adapter checked for this guide reports both
-as false; fixed lease IDs and SSH support alone are insufficient. Use the
-[SSH backend](/gateway/sandboxing/ssh-backend) for an operator-managed running VM,
-or a provider advertising the required [Crabbox sandbox capabilities](/gateway/sandboxing/crabbox-backend).
+Boat does not currently work as a tool sandbox (`agents.defaults.sandbox.backend`). To check
+your version, run `crabbox exec --check --provider boat`; it must report both
+`execution: true` and `currentRepoStop: true`. Otherwise, use the
+[SSH backend](/gateway/sandboxing/ssh-backend) with a running VM, or another
+[Crabbox provider](/gateway/sandboxing/crabbox-backend).
 
 ## Official Boat references
 

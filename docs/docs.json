@@ -3,6 +3,10 @@
   "description": "Self-hosted gateway that connects Discord, Google Chat, iMessage, Matrix, Microsoft Teams, Signal, Slack, Telegram, WhatsApp, Zalo, and more to AI coding agents. Run one Gateway process on your own machine and message your AI assistant from anywhere.",
   "redirects": [
     {
+      "source": "/install/bun-compatibility",
+      "destination": "/install/bun"
+    },
+    {
       "source": "/channels/discord/threads-and-sessions",
       "destination": "/channels/discord/messaging#forum-channels"
     },
@@ -2118,7 +2122,6 @@
                   "install/node",
                   "install/node-compatibility",
                   "install/bun",
-                  "install/bun-compatibility",
                   "install/standalone",
                   "install/nix"
                 ]
@@ -2855,7 +2858,8 @@
                       "tools/parallel-search",
                       "tools/perplexity-search",
                       "tools/searxng-search",
-                      "tools/tavily"
+                      "tools/tavily",
+                      "tools/tinyfish"
                     ]
                   }
                 ]
@@ -3023,6 +3027,7 @@
                       "providers/qianfan",
                       "providers/qwen",
                       "providers/radius",
+                      "providers/stencil",
                       "providers/stepfun",
                       "providers/synthetic",
                       "providers/telnyx",
@@ -3151,6 +3156,7 @@
                     "group": "Runtime",
                     "pages": [
                       "platforms/mac/bundled-gateway",
+                      "platforms/mac/switch-to-npm",
                       "platforms/mac/health",
                       "platforms/mac/logging",
                       "platforms/mac/xpc"
@@ -3953,6 +3959,10 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.12.19",
+                  "releases/2026.12.18",
+                  "releases/2026.12.17",
+                  "releases/2026.12.16",
                   "releases/2026.12.15",
                   "releases/2026.12.14",
                   "releases/2026.12.13",

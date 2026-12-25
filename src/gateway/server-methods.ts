@@ -141,11 +141,19 @@ export async function runWithGatewayRequestEnvelope<T>(
     }
     const params = options.requestParams;
     if (
-      method === "openclawId.reset" &&
+      method === "openclawId.formerPeople" &&
+      !(params && typeof params === "object" && "dismiss" in params && params.dismiss === true)
+    ) {
+      return undefined;
+    }
+    if (
       params &&
       typeof params === "object" &&
       "action" in params &&
-      (params.action === "status" || params.action === "preview")
+      ((method === "openclawId.reset" &&
+        (params.action === "status" || params.action === "preview")) ||
+        (method === "openclawId.membership" &&
+          (params.action === "list" || params.action === "prepare")))
     ) {
       return undefined;
     }
@@ -388,6 +396,7 @@ export async function handleGatewayRequest(
         expectedProfileBinding: profileBinding,
         hasCurrentClientAuthority,
         markSessionSubscribePhase: subscribeDiagnostics?.mark ?? workboardDiagnostics?.mark,
+        traceSessionAccess: () => chatSendDiagnostics?.scope("detail.authority.session_access"),
         assertInvocationCurrent: () => {
           profileBinding?.assertCurrent();
           requestMutationAuthority.assertCurrent();

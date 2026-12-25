@@ -39,15 +39,9 @@ Onboarding writes the provider config, adds the `QIANFAN` alias, and sets
 | `qianfan/deepseek-v3.2`              | text        | 128,000   | 32,768     | No        | Deprecated onboarding compatibility default; replaced by `deepseek-v4-pro` |
 | `qianfan/ernie-5.0-thinking-preview` | text, image | 128,000   | 65,536     | Yes       | Deprecated alias; replaced by `ernie-5.0`                                  |
 
-The catalog is static; there is no live model discovery. Setup saves
-connection settings and aliases without copying catalog rows into your config.
-Explicit `models.mode: "replace"` keeps catalog seeding enabled; custom model
-rows stay intact.
-
-Qianfan uses the OpenAI-compatible transport, not native OpenAI request
-shaping. Standard OpenAI SDK features work, but provider-specific parameters
-may not be forwarded. Override `models.providers.qianfan` only for a custom
-base URL or model metadata:
+The catalog is static; there is no live model discovery. Provider-specific
+request parameters may not be forwarded. Override `models.providers.qianfan`
+only for a custom base URL or model metadata:
 
 ```json5
 {
@@ -80,9 +74,9 @@ base URL or model metadata:
 
 ## Memory embeddings
 
-Select `qianfan` as the memory embedding provider to apply its model-specific
-request limits. Configurations using `openai-compatible` for Qianfan should
-change `memory.search.provider` to `qianfan` and keep their endpoint and key.
+Set `memory.search.provider` to `qianfan`. If you currently use
+`openai-compatible` for Qianfan embeddings, switch to `qianfan` and keep your
+endpoint and key; it applies Baidu's per-model request limits.
 
 ```json5
 {
@@ -95,13 +89,9 @@ change `memory.search.provider` to `qianfan` and keep their endpoint and key.
 }
 ```
 
-The plugin reuses your Qianfan connection and resolves credentials from your
-saved profile or `QIANFAN_API_KEY`. An explicit remote API key or
-Authorization header takes precedence; a different remote endpoint requires
-its own credentials. Each memory embedding request is limited to 16 inputs for
-`bge-large-zh`, `bge-large-en`, and `Embedding-V1`, following
-[Baidu's documented batch limits](https://ai.baidu.com/ai-doc/WENXINWORKSHOP/Ultiovtgu).
-Other models keep the compatible transport's batching behavior.
+The plugin uses your saved Qianfan profile or `QIANFAN_API_KEY`. An explicit
+remote API key or Authorization header takes precedence. A different remote
+endpoint requires its own credentials.
 
 ## Troubleshooting
 

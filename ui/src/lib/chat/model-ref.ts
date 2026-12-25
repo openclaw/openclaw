@@ -1,3 +1,4 @@
+import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { isLegacyCodexProviderId } from "../../../../src/config/legacy-codex-provider.js";
 import { normalizeAgentModelRefForConfig } from "../../../../src/config/model-input.js";
 import type { ModelCatalogEntry } from "../../api/types.ts";
@@ -5,6 +6,14 @@ import type { ModelCatalogEntry } from "../../api/types.ts";
 export function normalizeChatModelProviderId(provider: string): string {
   const normalized = provider.trim().toLowerCase();
   return isLegacyCodexProviderId(normalized) ? "openai" : normalized;
+}
+
+export function chatModelKey(value: string | ModelCatalogEntry): string {
+  if (typeof value !== "string") {
+    return buildQualifiedChatModelValue(value.id, normalizeChatModelProviderId(value.provider));
+  }
+  const ref = parseProviderModelRef(value);
+  return ref ? `${normalizeChatModelProviderId(ref.provider)}/${ref.model}` : value.trim();
 }
 
 export function buildQualifiedChatModelValue(model: string, provider?: string | null): string {
@@ -39,27 +48,17 @@ export function normalizeChatModelOverrideValue(
     : resolveUniqueCatalogValueById(trimmed, catalog) || trimmed;
 }
 
-function hasCatalogQualifiedValue(catalog: ModelCatalogEntry[], value: string): boolean {
-  const normalized = value.trim().toLowerCase();
-  if (!normalized) {
-    return false;
-  }
-  return catalog.some(
-    (entry) => buildQualifiedChatModelValue(entry.id, entry.provider).toLowerCase() === normalized,
-  );
-}
-
 function resolveUniqueCatalogValueById(model: string, catalog: ModelCatalogEntry[]): string {
-  const normalizedModel = model.trim().toLowerCase();
+  const normalizedModel = model.trim();
   if (!normalizedModel) {
     return "";
   }
 
   const values = catalog
-    .filter((entry) => entry.id.trim().toLowerCase() === normalizedModel)
+    .filter((entry) => entry.id.trim() === normalizedModel)
     .map((entry) => buildQualifiedChatModelValue(entry.id, entry.provider));
   const first = values[0] ?? "";
-  return values.every((value) => value.toLowerCase() === first.toLowerCase()) ? first : "";
+  return values.every((value) => chatModelKey(value) === chatModelKey(first)) ? first : "";
 }
 
 export function resolvePreferredServerChatModelValue(
@@ -88,11 +87,10 @@ export function resolvePreferredServerChatModelValue(
       : buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   }
 
-  const normalizedModel = trimmedModel.toLowerCase();
   const normalizedProvider = normalizeChatModelProviderId(trimmedProvider);
   const serverProviderOwnsRawModelId = catalog.some(
     (entry) =>
-      entry.id.trim().toLowerCase() === normalizedModel &&
+      entry.id.trim() === trimmedModel &&
       normalizeChatModelProviderId(entry.provider) === normalizedProvider,
   );
 
@@ -100,7 +98,8 @@ export function resolvePreferredServerChatModelValue(
     return buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   }
 
-  if (hasCatalogQualifiedValue(catalog, trimmedModel)) {
+  const key = chatModelKey(trimmedModel);
+  if (catalog.some((entry) => chatModelKey(entry) === key)) {
     return trimmedModel;
   }
 

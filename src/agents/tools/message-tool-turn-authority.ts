@@ -36,6 +36,10 @@ export function createMessageToolTurnAuthority(params: {
     agentId && sessionKey ? { token, agentId, runId, sessionKey, sessionId } : undefined;
   const resolve = () => lookup && resolveMessageActionTurnAuthorization(lookup);
   return {
+    scheduledDiscordRead: () => {
+      const scheduled = resolve()?.scheduled;
+      return scheduled && scheduled.discordReadAccountFor !== undefined;
+    },
     captureCaller: (
       signal: AbortSignal | undefined,
       capture: () => SessionSourceAssertion | undefined,

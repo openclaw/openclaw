@@ -1,23 +1,31 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, expect, it, vi } from "vitest";
+import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import * as descendants from "../agents/subagents/cancel-descendants.js";
 import * as agentExecution from "../auto-reply/reply/agent-runner-execution.js";
+import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import * as withdrawal from "../config/sessions/session-pending-input-withdrawal.js";
 import type * as TranscriptLease from "../config/sessions/transcript-lease.js";
 import { waitForAbortSignal } from "../infra/abort-signal.js";
+import {
+  getGatewayContextResolver,
+  withPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import {
   getRpcSource,
   getRpcSourceStartedAt,
+  listRpcSourceEntries,
   requestRpcSourceCancellation,
 } from "../sessions/session-controller.rpc-sources.js";
 import { hasReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../shared/transcript-only-openclaw-assistant.js";
 import type * as ChatAbortLifecycle from "./chat-abort-lifecycle-internal.js";
+import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import * as abortMetadata from "./server-methods/chat-aborted-partial.js";
 import * as ChatInject from "./server-methods/chat-inject.js";
@@ -765,6 +773,98 @@ it("stops nothing on an equal access write or a role upgrade, the lowered sessio
       }
     },
     { maxInvitedAccess: "send" },
+  );
+});
+
+it("stops a worker and a woken turn running with a lowered person's rights, and nobody else's", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const reply = fixture.providerReplies.reply!;
+      fixture.providerReplies.reply = (body, response) => {
+        const start = /Start (hold-[a-z-]+) in ([a-z0-9:-]+)/.exec(body);
+        if (!start || body.includes("Generate a concise session title")) {
+          reply(body, response);
+        } else if (body.includes("function_call_output")) {
+          writeOpenAiResponsesText(response, { text: "Done.", messageId: "m", responseId: "r" });
+        } else {
+          writeToolCall(response, "sessions_send", {
+            sessionKey: start[2],
+            message: `Reply to ${start[1]}`,
+            timeoutSeconds: 0,
+          });
+        }
+      };
+      try {
+        for (const [who, name] of [
+          ["invited", "carol"],
+          ["sender", "alice"],
+        ] as const) {
+          const create = async () =>
+            (
+              await fixture[who].request<{ key: string }>(
+                "sessions.create",
+                { agentId: "main" },
+                { signal },
+              )
+            ).key;
+          await fixture[who].request(
+            "chat.send",
+            {
+              agentId: "main",
+              sessionKey: await create(),
+              message: `Start hold-${name}-worker in ${await create()}`,
+              idempotencyKey: `start-${name}`,
+            },
+            { signal },
+          );
+          await until(() => replies.held(`hold-${name}-worker`), `${name}'s worker`);
+          const [source] = listRpcSourceEntries();
+          assert.isDefined(source);
+          const sessionKey = await create();
+          await withPluginRuntimeGatewayRequestScope(
+            {
+              resolveGatewayContext: getGatewayContextResolver(source[1].input),
+              isWebchatConnect: () => false,
+            },
+            async () => {
+              enqueueSessionEventForHost(`Reply to hold-${name}-wake`, {
+                agentId: "main",
+                source: "plugin",
+                sessionKey,
+              });
+            },
+          );
+        }
+        const held = (name: string) =>
+          ["worker", "wake"].map((work) => replies.held(`hold-${name}-${work}`));
+        await until(() => [...held("carol"), ...held("alice")].every(Boolean), "running work");
+
+        await fixture.sender.request(
+          "users.setRole",
+          { profileId: fixture.carol.id, role: "creator" },
+          { signal },
+        );
+        await until(() => !held("carol").some(Boolean), "Carol's work stopped");
+        expect(held("alice")).toEqual([true, true]);
+      } finally {
+        for (const name of ["alice", "carol"]) {
+          replies.release(`hold-${name}-worker`);
+          replies.release(`hold-${name}-wake`);
+        }
+      }
+    },
+    {
+      carolRole: "administrator",
+      tools: {
+        profile: "minimal",
+        alsoAllow: ["sessions_send"],
+        sessions: { visibility: "all" },
+      },
+    },
   );
 });
 

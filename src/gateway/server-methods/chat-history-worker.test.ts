@@ -9,7 +9,7 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { appendTranscriptMessage } from "../../config/sessions/session-accessor.js";
 import * as projectionReads from "../../config/sessions/session-accessor.sqlite-projection-read.js";
 import { searchSessionTranscripts } from "../../config/sessions/session-transcript-search.js";
-import { historyLane } from "../../config/sessions/session-transcript-worker-resources.js";
+import { transcriptSearchLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { SerializedJsonArray, serializeGatewayFrame } from "../serialized-json.js";
@@ -109,20 +109,23 @@ it("serves committed history while transcript searches wait on a stuck writer", 
     let history: ReturnType<typeof request> | undefined;
     try {
       await withinTest(writerGate.entered, test.signal);
-      const readers = Array.from({ length: historyLane.pool.getSnapshot().maxWorkers }, () => {
-        const entered = createTestCheckpoint();
-        const search = searchSessionTranscripts(
-          { ...scope, query: "needle" },
-          undefined,
-          async (keys) => {
-            entered.resolve();
-            await writer;
-            return keys.map((key) => key === scope.sessionKey);
-          },
-        );
-        searches.push(search);
-        return entered.waitBefore(search, "Search finished before filtering");
-      });
+      const readers = Array.from(
+        { length: transcriptSearchLane.pool.getSnapshot().maxWorkers },
+        () => {
+          const entered = createTestCheckpoint();
+          const search = searchSessionTranscripts(
+            { ...scope, query: "needle" },
+            undefined,
+            async (keys) => {
+              entered.resolve();
+              await writer;
+              return keys.map((key) => key === scope.sessionKey);
+            },
+          );
+          searches.push(search);
+          return entered.waitBefore(search, "Search finished before filtering");
+        },
+      );
       await withinTest(Promise.all(readers), test.signal);
       history = request();
       expect(await withinTest(history, test.signal)).toEqual(committed);

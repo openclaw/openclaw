@@ -21,22 +21,16 @@ How Discord threads map to sessions, which events wake an agent, and how OpenCla
     | `channels.discord.dmHistoryLimit`                  |                                        | DM history limit.                                                   |
     | `channels.discord.dms["<user_id>"].historyLimit`   |                                        | Per-DM history limit.                                               |
 
-    Guild turns read their recent history from Discord, also after a Gateway restart. Thread turns read the thread, not its parent. Messages already in the turn, later messages, messages before the session boundary, and the bot's own output are left out, and sender visibility still applies, so you can get fewer messages than the limit. Messages from other bots stay in context even when `allowBots: false`.
+    Recent history comes from Discord on each turn, also after a Gateway restart. Thread turns read the thread, not its parent. Messages before the session started, the bot's own output, and requests already answered are left out, so you can get fewer messages than the limit. Messages from other bots stay in context even when `allowBots: false`.
 
-    Requests that a completed answer already covered are not quoted again. Edits, new discussion, unfinished requests, and attachments stay eligible.
+    A reply carries its parent message. `contextVisibility` controls which reply content is included. If a history read fails, OpenClaw logs it and continues the turn.
 
-    Human replies carry their parent message even with `allowBots: false`. If the parent is deleted or unavailable, its reply ID stays in context. `contextVisibility` controls which reply content is included.
-
-    Discord owns the history: OpenClaw keeps no separate archive, and reads reflect current content, deletions, and permissions. If a history read fails, OpenClaw logs it and continues the turn. Old attachments without local media are marked unavailable.
-
-    `message(action="read")` keeps native pagination and exact message lookup, also after restart or `/new`. It needs the **Read Message History** permission.
+    `message(action="read")` can page through older messages. It needs the **Read Message History** permission.
 
     Thread behavior:
 
-    - Threads route as channel sessions and inherit parent channel config unless overridden.
-    - Threads inherit the parent channel's `/model` selection as a fallback; a thread-local `/model` wins. The parent transcript is not copied unless transcript inheritance is on.
-    - Message-tool reactions can resolve `user:<id>` DM targets.
-    - `guilds.<guild>.channels.<channel>.requireMention: false` is kept during reply-stage activation fallback.
+    - Threads inherit parent channel config unless overridden.
+    - Threads inherit the parent channel's `/model` selection; a `/model` set in the thread wins. The parent transcript is not copied unless `thread.inheritParent` is on.
 
     | Key                                                                       | Default   | Description                                                                                                                          |
     | ------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -78,7 +72,7 @@ How Discord threads map to sessions, which events wake an agent, and how OpenCla
     - `spawnSessions` (default `true`) creates and binds threads for `sessions_spawn({ thread: true })` and ACP thread spawns.
     - `defaultSpawnContext` (default `"fork"`) sets native subagent context for thread-bound spawns.
     - `openclaw doctor --fix` migrates the deprecated `spawnSubagentSessions` and `spawnAcpSessions` keys.
-    - Bindings to ordinary sessions survive reload and restart. Idle and maximum-age expiry still apply.
+    - Bindings survive reload and restart until they expire.
 
     See [Sub-agents](/tools/subagents), [ACP Agents](/tools/acp-agents), and [Configuration Reference](/gateway/configuration-reference).
 
@@ -184,10 +178,9 @@ How Discord threads map to sessions, which events wake an agent, and how OpenCla
     Requirements: an enabled heartbeat for the routed agent, `intents.presence: true`, and the privileged **Presence Intent** on the application's Bot page in the Discord Developer Portal.
 
     - Members must be able to view `channelId` (**View Channel** on the channel or parent; private threads also need membership or **Manage Threads**) and pass the guild or channel `users`/`roles` sender allowlist.
-    - A member counts as newly online on an offline-to-online change, or on the first online signal for a member that was not in the guild snapshot.
-    - Bots and unchanged states are ignored. Each user has an eight-hour cooldown that survives Gateway restarts. A resumed session does not trigger the quiet window.
-    - Discord limits snapshots for guilds above 75,000 members; there, a member must go offline before a greeting can fire.
-    - The system event carries user, guild, and channel IDs, not display names. The agent decides whether to greet.
+    - A member counts as newly online when they go from offline to online. In guilds above 75,000 members, the bot must first see them go offline.
+    - Bots are ignored. Each user has an eight-hour cooldown that survives Gateway restarts.
+    - The agent gets user, guild, and channel IDs, not display names, and decides whether to greet.
 
   </Accordion>
 
@@ -278,7 +271,7 @@ How Discord threads map to sessions, which events wake an agent, and how OpenCla
   </Accordion>
 
   <Accordion title="Gateway proxy">
-    `channels.discord.proxy` routes the Discord gateway WebSocket and startup REST lookups (application ID and allowlist resolution) through an HTTP(S) proxy. The WebSocket does not use proxy environment variables from the Gateway process; set this key explicitly.
+    `channels.discord.proxy` routes the Discord gateway WebSocket and startup REST lookups (application ID and allowlist resolution) through an HTTP(S) proxy. The WebSocket ignores proxy environment variables; set this key explicitly.
 
 ```json5
 {
@@ -326,7 +319,6 @@ How Discord threads map to sessions, which events wake an agent, and how OpenCla
 
     - Allowlists can use `pk:<memberId>`.
     - Member display names match by name or slug only with `channels.discord.dangerouslyAllowNameMatching: true`.
-    - Lookups query the PluralKit API with the original message ID.
     - If lookup fails, proxied messages count as bot messages and are dropped unless `allowBots` allows them.
 
   </Accordion>
@@ -347,4 +339,4 @@ Each Discord bot account is linked and turned on separately. In a multi-account 
 
 Notifications arrive as message components with a bold title that links into the Control UI. A reply the agent already sent to this DM does not also arrive as a notification.
 
-If Discord refuses a notification, nothing retries it. **Settings → Notifications → Chat apps** shows the reason next to the account, such as no shared server or DMs turned off, until a later notification gets through. See [A chat app account says Not delivered](/web/notifications#a-chat-app-account-says-not-delivered).
+If Discord refuses a notification, it is not retried. **Settings → Notifications → Chat apps** shows the reason next to the account, such as no shared server or DMs turned off. See [A chat app account says Not delivered](/web/notifications#a-chat-app-account-says-not-delivered).

@@ -403,9 +403,7 @@ function ChatPaneHeaderChrome(
                           />
                         </Show>
                       </span>
-                      {props.savedConversation
-                        ? t("chat.savedConversation", { status: t(`connection.${kind()}`) })
-                        : t(`connection.${kind()}`)}
+                      {t(`connection.${kind()}`)}
                     </span>
                     <Show when={canRetryGatewayStatus(kind()) && props.gatewayStatus?.onRetry}>
                       <span class="chat-pane__connection-divider" aria-hidden="true" />

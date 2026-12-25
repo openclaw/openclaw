@@ -273,7 +273,11 @@ export function installGatewayDeflateCodec(socket: WebSocket):
     }
     const segments = frame instanceof SerializedGatewayFrame ? frame.segments : undefined;
     const pieces: Buffer[] = [];
-    if (segments?.some((bytes) => bytes.byteLength >= threshold)) {
+    if (
+      segments &&
+      (segments.some((bytes) => bytes.byteLength >= threshold) ||
+        (frame instanceof SerializedGatewayFrame && frame.sharedPrefix && segments.length >= 2))
+    ) {
       let small: Uint8Array[] = [];
       const flushSmall = () => {
         if (small.length > 0) {
@@ -288,8 +292,12 @@ export function installGatewayDeflateCodec(socket: WebSocket):
           small = [];
         }
       };
-      for (const bytes of segments) {
+      for (let index = 0; index < segments.length; index++) {
+        const bytes = segments[index]!;
         if (bytes.byteLength < threshold) {
+          if (index === segments.length - 1 && pieces.length === 0 && small.length > 0) {
+            flushSmall();
+          }
           small.push(bytes);
           continue;
         }

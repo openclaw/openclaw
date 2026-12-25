@@ -1,3 +1,4 @@
+import { ReefReviewSendError } from "./flow.js";
 import { ReefAutonomySchema } from "./friend-types.js";
 import { getActiveReef } from "./runtime.js";
 
@@ -72,19 +73,26 @@ export async function handleReefCommand({
     };
   }
   if (words[0] === "review" && /^(approve|deny)$/.test(words[1] ?? "") && words[2]) {
-    const decided = await active.reviews.decide(
-      words[2],
-      words[1] === "approve",
-      assertOwnerCurrent,
-    );
+    let decided;
+    const approve = words[1] === "approve";
+    try {
+      decided = await active.flow.decideReview(words[2], approve, assertOwnerCurrent);
+    } catch (error) {
+      if (error instanceof ReefReviewSendError) {
+        return { text: error.message };
+      }
+      throw error;
+    }
     if (!decided) {
-      return { text: "Unknown Reef approval digest." };
+      return { text: "This Reef review is no longer pending." };
     }
     return {
       text:
         decided.direction === "inbound"
           ? `Reef review ${words[1]}d. The parked message from ${decided.from} is re-processed from the relay within about 30 seconds.`
-          : `Reef review ${words[1]}d. Retry the identical message to re-run the guard.`,
+          : approve
+            ? "Reef sent the message."
+            : "Review denied. Reef didn’t send the message.",
     };
   }
   return {

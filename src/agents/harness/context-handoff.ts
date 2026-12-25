@@ -16,6 +16,7 @@ import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
 import { isSchedulerNoticeContextMessage } from "../../shared/transcript-model-context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
+import { endsTurnWithFinalSend } from "../embedded-agent-message-tool-source-reply.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
 import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
 
@@ -350,26 +351,37 @@ function recordedRequests(
 }
 
 /**
- * Whether the next request on `route` replays `messages` whole, the decision `selectSwitchView`
- * makes: a history this route read from its start, one it returned to warm, or one that fits.
+ * The view the next request on `route` reads, the decision `selectSwitchView` makes: undefined
+ * when it replays `messages` whole (a history this route read from its start, one it returned to
+ * warm, or one that fits); "idle" inside this route's own idle return view, with the send time
+ * of the run's first row, or "switch" inside a view of another model's history.
  */
-export function replaysWholeHistory(params: {
+export function nextRequestView(params: {
   messages: readonly AgentMessage[];
   route: string;
   maxBytes: number;
   recorded?: readonly AgentMessage[];
   now: number;
   cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
-}): boolean {
-  return (
-    !mayUseSwitchView(params.messages, params.route, params.recorded) ||
-    selectSwitchView({
-      ...params,
-      pendingStart: params.messages.length,
-      pointer: () => ({ sessionKey: "", historyTool: false }),
-      entryId: () => undefined,
-    }) === undefined
-  );
+}): { kind: "idle"; since?: number } | { kind: "switch" } | undefined {
+  if (!mayUseSwitchView(params.messages, params.route, params.recorded)) {
+    return undefined;
+  }
+  const view = selectSwitchView({
+    ...params,
+    pendingStart: params.messages.length,
+    pointer: () => ({ sessionKey: "", historyTool: false }),
+    entryId: () => undefined,
+  });
+  if (!view) {
+    return undefined;
+  }
+  return view.idleRun
+    ? {
+        kind: "idle",
+        ...(view.idleRun.startedAt !== undefined ? { since: view.idleRun.startedAt } : {}),
+      }
+    : { kind: "switch" };
 }
 
 /** The model that wrote the newest answer, as `provider/model`. */
@@ -695,6 +707,12 @@ export function selectSwitchView(params: {
       switched: boolean;
       /** The view opened a cold return of the same route rather than a switch. */
       idle?: true;
+      /**
+       * The view opens or continues this route's own idle run, not another model's history.
+       * `startedAt` is the send time of the run's first row: from it on, the view holds every turn
+       * whole.
+       */
+      idleRun?: { startedAt?: number };
       /** On a switch, what the request's replies record so the run's later turns keep the view. */
       record?: ContextHandoffRecord;
     }
@@ -749,17 +767,24 @@ export function selectSwitchView(params: {
     ) {
       return false;
     }
+    // The model's last reply, before its tool results and OpenClaw's own delivery rows.
     const last = messages.findLastIndex(
-      (message, index) => index < pendingStart && message.role !== "user",
+      (message, index) => index < pendingStart && messageRoute(message) !== undefined,
     );
     const reply = messages[last];
+    const results = messages
+      .slice(last + 1, pendingStart)
+      .filter((message) => message.role === "toolResult");
     // Only after a finished turn: a turn handed off to subagents resumes on their results. A
     // reply kept by a later compaction reports the prompt before it, not the history now sent.
     if (
       reply?.role !== "assistant" ||
       reply.timestamp <= compactedAt ||
       messageRoute(reply) !== route ||
-      reply.stopReason !== "stop"
+      !(
+        (reply.stopReason === "stop" && results.length === 0) ||
+        (reply.stopReason === "toolUse" && endsTurnWithFinalSend(reply, results))
+      )
     ) {
       return false;
     }
@@ -1140,11 +1165,24 @@ export function selectSwitchView(params: {
       return replay;
     }
   }
+  // The first row of this route's own idle run, which the view holds whole from there on.
+  const idleRunStart = idle
+    ? pendingStart
+    : !opened && servedIdleView(current)
+      ? turns[runs[current]!.start]!.start
+      : undefined;
   return {
     messages: viewMessages,
     omitted: selection.omitted,
     switched,
     ...(idle ? { idle: true as const } : {}),
+    ...(idleRunStart !== undefined
+      ? {
+          idleRun: {
+            startedAt: messages[idleRunStart] ? timestampIn(messages, idleRunStart) : undefined,
+          },
+        }
+      : {}),
     ...(opened
       ? {
           record: {

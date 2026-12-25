@@ -595,8 +595,11 @@ it("session Stop ends a native command a finished turn left running so follow-up
     expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(true);
 
     const refused = runCodexAppServerAttempt(paramsFor("follow-up", "Changed operator policy."));
+    await expect(refused).rejects.not.toHaveProperty("code", "NATIVE_THREAD_BUSY");
     await expect(refused).rejects.toMatchObject({
       name: "AgentHarnessPreflightError",
+      userMessage: expect.stringContaining("send /stop"),
+      summaryAsTitle: true,
       message:
         "Codex thread thread-1 still has background work after waiting for cleanup; stop its running work and retry.",
     });

@@ -63,16 +63,20 @@ export function DevicesView(props: DevicesProps) {
             )}
           </InlineAlert>
         ) : undefined}
-        {props.devicesError ? (
-          <InlineAlert tone="danger" role="alert">
-            {props.devicesError}
-          </InlineAlert>
-        ) : undefined}
-        {props.lastError ? (
-          <InlineAlert tone="danger" role="alert">
-            {props.lastError}
-          </InlineAlert>
-        ) : undefined}
+        <For
+          each={[
+            props.devicesError,
+            props.devicesLoadError,
+            props.lastError,
+            props.nodesLoadError,
+          ].filter(Boolean)}
+        >
+          {(error) => (
+            <InlineAlert tone="danger" role="alert">
+              {error}
+            </InlineAlert>
+          )}
+        </For>
         <DeviceInventory {...props} />
         <PolicyRead
           read={props.execApprovalsRead}

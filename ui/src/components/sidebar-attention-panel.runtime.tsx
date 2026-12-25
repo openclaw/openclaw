@@ -21,6 +21,10 @@ import {
   sharedSessionsRevision,
 } from "../lib/reactive/shared-application-projections.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
+import {
+  resolveSessionNavigationAgentId,
+  sessionNavigationTarget,
+} from "../lib/sessions/route-navigation.ts";
 import { showToast } from "../lib/toast.ts";
 import { createApprovalDecisionPresentation } from "./approval-decision-presentation.ts";
 import { registerModalSurface } from "./overlay-registry.ts";
@@ -41,6 +45,7 @@ import {
 } from "./sidebar-attention-focus.ts";
 import "../styles/hub-tabs.css";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
+import { canOpenGatewayHealthChat } from "./sidebar-gateway-health.ts";
 import { createSidebarMentionExit, inboxEntryIdentity } from "./sidebar-inbox-rows.ts";
 import {
   renderSidebarApprovalItem as SidebarApprovalItem,
@@ -117,6 +122,58 @@ export async function openSidebarAttentionItem(
     return;
   }
   try {
+    if (item.action.kind === "gatewayHealth") {
+      const { hello, client } = context.gateway.snapshot;
+      const currentAlert = () => {
+        const snapshot = context.gateway.snapshot;
+        if (
+          !isCurrent() ||
+          snapshot.hello !== hello ||
+          snapshot.client !== client ||
+          !canOpenGatewayHealthChat(snapshot)
+        ) {
+          return undefined;
+        }
+        const alert = context.sidebarAttention.entries.find(
+          (entry) =>
+            entry.type === "attention" &&
+            entry.kind === item.kind &&
+            entry.signature === item.signature,
+        );
+        return alert?.type === "attention" && alert.action.kind === "gatewayHealth"
+          ? { label: alert.label, facts: alert.action.facts }
+          : undefined;
+      };
+      if (!currentAlert()) {
+        return;
+      }
+      const agentId = resolveSessionNavigationAgentId(context);
+      const created = await context.sessions.createResult(
+        { agentId },
+        { reconciliation: "background" },
+      );
+      const alert = currentAlert();
+      if (!created || !alert) {
+        return;
+      }
+      const draft = t(
+        item.action.repair
+          ? "attention.gatewayHealth.repairQuestion"
+          : "attention.gatewayHealth.investigateQuestion",
+        { alert: alert.label, facts: alert.facts.join("\n") },
+      );
+      const { options } = sessionNavigationTarget({
+        context,
+        face: "chat",
+        sessionKey: created.key,
+        agentId,
+        exactKey: true,
+        focusComposer: true,
+        draft,
+      });
+      (onNavigate ?? context.navigate)("chat", options);
+      return;
+    }
     const { custodianAlertStore } = await retryControlUiImport(
       () => import("../pages/custodian/custodian-alert-store.ts"),
     );

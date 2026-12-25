@@ -74,7 +74,10 @@ import {
 } from "./session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
 import { readCommittedSessionManagerReload } from "./session-manager-reload.js";
-import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
+import {
+  sessionManagerReadTranscriptBranch,
+  sessionManagerSealModelContext,
+} from "./session-manager-view-types.js";
 import { SessionManager } from "./session-manager.js";
 import { toolResult } from "./session-message-fixtures.test-support.js";
 
@@ -130,6 +133,63 @@ function toolCall(message: ReturnType<typeof assistantMessage>) {
   assert(call?.type === "toolCall");
   return call;
 }
+
+it.each(["model context", "detached bounded history"] as const)(
+  "shares worker-read %s until the SDK requests a writable entry",
+  (kind) =>
+    withSessionState("owned-model-context", async ({ scope }) => {
+      const { source } = await seedUser(scope);
+      const answerId = await source.appendMessageAsync(assistantText("before SDK edit"));
+      assert(answerId);
+      const manager =
+        kind === "model context"
+          ? await SessionManager.openModelContextAsync(scope, {
+              [sessionManagerSealModelContext]: true,
+            })
+          : await SessionManager.openDetachedBoundedAsync(scope, { compaction: true });
+      const received = manager[sessionManagerReadTranscriptBranch]().find(
+        (entry) => entry.id === answerId,
+      );
+      assert(received?.type === "message");
+      const initial = await manager[sessionManagerReadInitialContext]();
+      const answer = assistantMessage(initial.messages.at(-1));
+      expect(answer).toBe(received.message);
+
+      const writable = manager.getEntry(answerId);
+      assert(writable?.type === "message" && writable.message.role === "assistant");
+      writable.message.content.push({ type: "text", text: "SDK edit" });
+      expect(answer.content).toEqual([{ type: "text", text: "before SDK edit" }]);
+      const after = await manager[sessionManagerReadInitialContext]();
+      expect(assistantMessage(after.messages.at(-1)).content).toEqual(writable.message.content);
+      expect((await readMessages(scope)).at(-1)).toEqual(answer);
+    }),
+);
+
+it.each([false, true])("fences detached rewrites when the SDK edits history: %s", (edit) =>
+  withSessionState("detached-rewrite-sdk-read", async ({ scope }) => {
+    const { source } = await seedUser(scope);
+    const answerId = await source.appendMessageAsync(assistantText("original answer"));
+    assert(answerId);
+    const manager = await SessionManager.openDetachedBoundedAsync(scope, { compaction: true });
+    const rewrite = await manager.prepareTranscriptRewriteAsync();
+    const replacement = await rewrite.sessionManager.appendMessageAsync(
+      userMessage("next turn", 2),
+    );
+    assert(replacement);
+    const answer = manager.getEntry(answerId);
+    assert(answer?.type === "message" && answer.message.role === "assistant");
+    if (edit) {
+      answer.message.content.push({ type: "text", text: "SDK edit" });
+      await expect(rewrite.commit(new Map())).rejects.toThrow(
+        "Session transcript changed before rewrite publication",
+      );
+      expect(manager.getEntry(replacement)).toBeUndefined();
+    } else {
+      await rewrite.commit(new Map());
+      expect(manager.getEntry(replacement)).toMatchObject({ type: "message" });
+    }
+  }),
+);
 
 it("retains the indexed prefix across a foreign append and cohort publication", () =>
   withTranscriptState("append-prefix-reload", async ({ scope: target }) => {
@@ -299,6 +359,57 @@ it("reuses resident transcript bytes for admitted reads outside the actor withou
       } finally {
         admitted.resolve();
         admission.mockRestore();
+        spies.forEach((spy) => spy.mockRestore());
+      }
+    });
+  }));
+
+it("reads history once and keeps its messages while each turn saves a new system prompt entry", () =>
+  withTranscriptState("skipped-prompt-turns", async ({ scope: target }) => {
+    const { source } = await seedUser(target);
+    const saveTurn = async (writer: SessionManager, turn: number) => {
+      await writer.appendCustomEntryAsync("openclaw.system-prompt", {
+        prefix: `stable prefix ${turn}`,
+        restart: false,
+      });
+      await writer.appendMessageAsync(assistantText(`answer ${turn}`));
+      await writer.appendMessageAsync(userMessage(`question ${turn}`, turn + 2));
+    };
+    await saveTurn(source, 0);
+    await saveTurn(source, 1);
+    await withActor(target, async () => {
+      const reads: string[] = [];
+      const spies = [historyLane, sessionStoreLane].map(({ pool }) => {
+        const run = pool.run.bind(pool);
+        return vi.spyOn(pool, "run").mockImplementation((input, options) =>
+          run(async () => {
+            const request = typeof input === "function" ? await input() : input;
+            reads.push(request.kind);
+            return request;
+          }, options),
+        );
+      });
+      try {
+        const turns: Array<{ reads: string[]; newMessages: number }> = [];
+        let known = new Set<unknown>();
+        for (let turn = 2; turn < 5; turn++) {
+          reads.length = 0;
+          const manager = await openCohort(target, 100);
+          const { messages } = await manager[sessionManagerReadInitialContext]();
+          turns.push({
+            reads: [...reads],
+            newMessages: messages.filter((message) => !known.has(message)).length,
+          });
+          known = new Set(messages);
+          expect(messages).toEqual(await readMessages(target));
+          await saveTurn(manager, turn);
+        }
+        expect(turns).toEqual([
+          { reads: ["transcript-hydration"], newMessages: 5 },
+          { reads: [], newMessages: 2 },
+          { reads: [], newMessages: 2 },
+        ]);
+      } finally {
         spies.forEach((spy) => spy.mockRestore());
       }
     });
@@ -581,7 +692,9 @@ it.each(["durable", "admitted", "incognito"] as const)(
           const context = await manager[sessionManagerReadInitialContext]();
           await waitForDiagnosticEventsDrained();
           if (mode === "admitted") {
-            expect(requests).toEqual([{ kind: "sessionTranscript", requestClass: "task" }]);
+            expect(requests).toEqual([
+              { kind: "sessionTranscript", requestClass: "model-context" },
+            ]);
             await expect(
               SessionManager.openModelContextAsync(scope, {
                 limits: { maxBytes: 1, maxEvents: 1 },
@@ -672,6 +785,7 @@ it.each(["durable", "admitted", "incognito"] as const)(
 it.each([
   ["unchanged", 0],
   ["default-selector", 0],
+  ["history-guard", 0],
   ["mutable-message", 0],
   ["native-append", 1],
   ["worker-append", 1],
@@ -769,7 +883,10 @@ it.each([
         }
         const readModel = vi.spyOn(contextWorker, "readSessionTranscriptModelContextInWorker");
         await withRestoredMocks([readModel], async () => {
-          const consume = () => manager[sessionManagerReadInitialContext]();
+          const consume = () =>
+            manager[sessionManagerReadInitialContext](
+              change === "history-guard" ? { historyGuard: true } : undefined,
+            );
           const context =
             change === "retarget" || change === "fork"
               ? await withSelectedTranscriptReader(readTarget, consume)
