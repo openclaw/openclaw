@@ -22,6 +22,7 @@ async function releaseRuns(runs: readonly SubagentRunRecord[]): Promise<void> {
           postimages.set(runId, {
             ...current,
             delivery: { ...current.delivery, status: "not_required", discardedAt: undefined },
+            suppressCompletionDelivery: true,
             cleanupCompletedAt: undefined,
           });
         }

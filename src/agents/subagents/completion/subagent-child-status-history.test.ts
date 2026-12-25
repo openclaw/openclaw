@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { bindReplyAdmissionRelease } from "../../../auto-reply/reply/reply-turn-admission-lifecycle.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
@@ -18,6 +19,7 @@ import { convertToLlm } from "../../sessions/messages.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { killSessionSubagentRuns } from "../registry/subagent-control-kill.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { createSubagentRegistryRestorer } from "../registry/subagent-registry-restore.js";
 import {
@@ -222,6 +224,49 @@ it.each(["delete", "private completion", "private input", "incognito"] as const)
       expect(saved?.content).toContain("PARSER FIXED");
     }),
 );
+
+it("makes Stop wait for a result that is being saved, then leaves it out", () =>
+  withOpenClawTestState({ label: "child-status-stop" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    child.delivery = { status: "pending" };
+    seedSubagentCompletionOwner({ subagent: child });
+    const saving = createDeferred();
+    const releaseSave = createDeferred();
+    const append = sessionAccessor.appendSessionTranscriptReport;
+    using _save = vi
+      .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+      .mockImplementationOnce(async (...args) => {
+        saving.resolve();
+        await releaseSave.promise;
+        return append(...args);
+      });
+    const save = settleSubagentCompletionInHistory({ subagent: child });
+    await saving.promise;
+    let stopped = false;
+    const stopping = killSessionSubagentRuns({
+      cfg: {},
+      sessionKey: scope.sessionKey,
+      agentId: scope.agentId,
+    }).finally(() => {
+      stopped = true;
+    });
+    try {
+      await vi.waitFor(() =>
+        expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("not_required"),
+      );
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 50);
+      });
+      expect(stopped).toBe(false);
+    } finally {
+      releaseSave.resolve();
+    }
+    await expect(save).resolves.toBe(false);
+    await expect(stopping).resolves.toMatchObject({ status: "ok", unaddedResults: 1 });
+    expect(await customRows(scope, "subagent-completion")).toEqual([]);
+  }));
 
 function setPendingGeneration(runId: string, generation: number) {
   return updateCompletionOwner(runId, (current) => ({

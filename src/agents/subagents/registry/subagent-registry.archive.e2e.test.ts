@@ -393,7 +393,6 @@ describe("subagent registry archive behavior", () => {
     setRuntimeConfigSnapshot(currentConfig);
     await addExpiredRun({
       delivery: { status: "not_required", discardedAt: Date.now() },
-      suppressCompletionDelivery: true,
       cleanupCompletedAt: Date.now() - 10 * 60_000,
       archiveAtMs: undefined,
     });
@@ -416,7 +415,6 @@ describe("subagent registry archive behavior", () => {
     await addExpiredRun({
       requesterStorePath: storePath,
       delivery: { status: "not_required", discardedAt: Date.now() },
-      suppressCompletionDelivery: true,
       cleanupCompletedAt: Date.now(),
       archiveAtMs: undefined,
     });
