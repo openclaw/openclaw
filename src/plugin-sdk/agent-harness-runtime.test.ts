@@ -836,6 +836,36 @@ Other: reply with your own answer.`,
     });
   });
 
+  it.each([
+    ["every part is an option", {}, "Forecast check, 1", ["Forecast check", "Packing"]],
+    [
+      "a question starts with an option",
+      {},
+      "Packing, how would that work?",
+      ["Packing, how would that work?"],
+    ],
+    [
+      "a fixed choice is only partly matched",
+      { isOther: false },
+      "Packing, passport",
+      ["Packing, passport"],
+    ],
+    [
+      "each line is its own value",
+      { answerFormat: "lines" as const },
+      "Packing\nmaps, tickets",
+      ["Packing", "maps, tickets"],
+    ],
+  ])("reads typed multi-select text when %s", (_name, overrides, text, expected) => {
+    const lists = question("lists", {
+      multiSelect: true,
+      isOther: true,
+      options: [{ label: "Packing" }, { label: "Forecast check" }],
+      ...overrides,
+    });
+    expect(buildAnswers([lists], text)).toEqual({ answers: { lists: { answers: expected } } });
+  });
+
   it("preserves blank fallback lines so skipped answers stay aligned", () => {
     expect(buildAnswers([question("q1"), question("q2"), question("q3")], "\nyes\nno")).toEqual({
       answers: {
