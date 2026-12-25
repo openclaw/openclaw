@@ -259,7 +259,7 @@ describe("accepted context-engine turn finalization", () => {
       answer.anchor,
       () => ({
         role: "assistant",
-        content: "Revised answer" + "x".repeat(16 * 1024),
+        content: "\u001b[32mRevised answer" + "x".repeat(16 * 1024),
         __openclaw: { runId: "newer" },
       }),
       { active: "sequence" },
@@ -289,6 +289,7 @@ describe("accepted context-engine turn finalization", () => {
       agentId: target.agentId,
       path: admission.storePath,
     });
+    using parses = vi.spyOn(JSON, "parse");
     expect(
       readClosedTranscriptTurnInDatabase(database.db, {
         boundary: completed,
@@ -296,6 +297,7 @@ describe("accepted context-engine turn finalization", () => {
         maxBytes: 8192,
       }).kind,
     ).toBe("ok");
+    expect(parses.mock.calls.some(([json]) => json.includes("Revised answer"))).toBe(false);
     expect(warn).not.toHaveBeenCalled();
     expect(commitTurn.mock.calls.map(([turn]) => turn.messages)).toEqual([
       [

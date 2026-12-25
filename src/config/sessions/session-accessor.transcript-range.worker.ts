@@ -1,7 +1,7 @@
 import { toUSVString } from "node:util";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { sql } from "kysely";
+import { expressionBuilder, sql } from "kysely";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import { jsonLastStringValue } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -18,7 +18,12 @@ import {
 } from "./session-accessor.sqlite-projection-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import type { TranscriptEntryAnchor, TranscriptTurnBoundary } from "./transcript-entry-anchor.js";
-import { transcriptEventJsonSql, transcriptEventNavigationSql } from "./transcript-payload.js";
+import {
+  transcriptEventJsonSql,
+  transcriptEventNavigationSql,
+  transcriptEventRunIdSql,
+  transcriptPredicateSql,
+} from "./transcript-payload.js";
 
 export type ClosedTranscriptTurnReadResult =
   | {
@@ -44,7 +49,6 @@ function validateAnchorRow(
   anchor: TranscriptEntryAnchor,
   row:
     | {
-        event_json: string;
         generation: string;
         message_position: number | null;
         parent_id: string | null;
@@ -198,6 +202,24 @@ export function readClosedTranscriptTurnInDatabase(
       ) {
         return { kind: "projection-unavailable" } as const;
       }
+      const navigation = transcriptEventNavigationSql(connection, "event");
+      const role = transcriptPredicateSql(connection, "message_role", "event");
+      const ownership = [
+        role.as("role"),
+        transcriptEventRunIdSql(connection, "event").as("runId"),
+        expressionBuilder()
+          .case()
+          .when(role, "=", "user")
+          .then(
+            jsonLastStringValue(connection, navigation, [
+              "message",
+              "__openclaw",
+              "steerTargetRunId",
+            ]),
+          )
+          .end()
+          .as("steerTargetRunId"),
+      ] as const;
       const readAnchor = (anchor: TranscriptEntryAnchor) =>
         executeSqliteQueryTakeFirstSync(
           connection,
@@ -215,15 +237,23 @@ export function readClosedTranscriptTurnInDatabase(
               "identity.parent_id",
               "active.message_position",
               "rewrite.generation",
+              ...ownership,
+              transcriptPredicateSql(connection, "navigation_type", "event").as("type"),
               anchor === params.boundary.terminal
                 ? eb
                     .case()
                     .when("event.event_utf8_bytes", ">", params.maxBytes)
-                    .then(eb.val("{}"))
-                    .else(transcriptEventJsonSql(connection, "event"))
+                    .then(eb.val(null))
+                    .else(
+                      jsonLastStringValue(connection, transcriptEventJsonSql(connection, "event"), [
+                        "message",
+                        "openclawDelivery",
+                        "replyToId",
+                      ]),
+                    )
                     .end()
-                    .as("event_json")
-                : transcriptEventNavigationSql(connection, "event").as("event_json"),
+                    .as("replyToId")
+                : eb.val(null).as("replyToId"),
             ])
             .where("identity.session_id", "=", target.sessionId)
             .where("identity.event_id", "=", anchor.entryId)
@@ -237,11 +267,7 @@ export function readClosedTranscriptTurnInDatabase(
       ) {
         return { kind: "stale" } as const;
       }
-      const readMessage = (json: string) => {
-        const event = asOptionalRecord(JSON.parse(json));
-        return event?.type === "message" ? asOptionalRecord(event.message) : undefined;
-      };
-      if (readMessage(admissionRow!.event_json)?.role !== "user") {
+      if (admissionRow?.type !== "message" || admissionRow.role !== "user") {
         return { kind: "stale" } as const;
       }
       const ancestry = validateTerminalAncestry({
@@ -262,21 +288,21 @@ export function readClosedTranscriptTurnInDatabase(
         start,
         endExclusive: end + 1,
       });
-      const terminal = readMessage(terminalRow!.event_json);
-      const writer = readTranscriptInputRunId(terminal);
+      const ownerOf = (row: {
+        role: string | null;
+        runId: string | null;
+        steerTargetRunId: string | null;
+      }) => readTranscriptInputRunId({ role: row.role, __openclaw: row });
+      const writer = ownerOf(terminalRow!);
       if (writer && end > start + 1) {
-        const moved =
-          terminal?.role === "assistant" && asOptionalRecord(terminal.openclawDelivery)?.replyToId;
+        const moved = terminalRow?.role === "assistant" && terminalRow.replyToId;
         const positions = [start];
         const middle = selected
           .where("active.message_position", ">", start)
           .where("active.message_position", "<", end)
-          .select([
-            "active.message_position",
-            transcriptEventNavigationSql(connection, "event").as("navigation"),
-          ]);
+          .select(["active.message_position", ...ownership]);
         for (const row of iterateSqliteQuerySync(connection, middle)) {
-          const owner = readTranscriptInputRunId(readMessage(row.navigation));
+          const owner = ownerOf(row);
           if (row.message_position !== null && (owner ? owner === writer : !moved)) {
             positions.push(row.message_position);
           }
