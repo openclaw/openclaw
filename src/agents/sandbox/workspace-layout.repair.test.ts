@@ -660,8 +660,14 @@ it("checks a legacy registry row added after Files preparation across backend se
   const params = { config, assertCurrent: owner.assertCurrent };
   const selected = await selectSandbox(config);
   const second = await selectSandbox(config, "agent:second:main");
+  const current = await registerRuntime({
+    containerName: "current-private",
+    sessionKey: "agent:private:main",
+    workspaceLayoutVersion: 1,
+  });
   await prepareSharedSandboxWorkspaceFileAccess(params, selected);
   await prepareSharedSandboxWorkspaceFileAccess(params, second);
+  await updateRegistry({ ...current.entry, lastUsedAtMs: 2 });
   await prepareSharedSandboxWorkspaceFileAccess(params, selected);
   await prepareSharedSandboxWorkspaceFileAccess(params, second);
   expect(mocks.retire.mock.calls.map(([runtime]) => runtime.cfg.backend)).toEqual([
@@ -679,6 +685,9 @@ it("checks a legacy registry row added after Files preparation across backend se
   );
   await prepareSharedSandboxWorkspaceFileAccess(params, second);
   expect(mocks.retire).toHaveBeenCalledTimes(4);
+  vi.stubEnv("PODMAN_CONNECTIONS_CONF", path.join(state.root, "connections.json"));
+  await prepareSharedSandboxWorkspaceFileAccess(params, second);
+  expect(mocks.retire).toHaveBeenCalledTimes(5);
 });
 
 it("keeps a failed root pending while preparing another root", async () => {

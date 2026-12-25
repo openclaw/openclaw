@@ -285,12 +285,17 @@ describe("maybePruneSandboxes", () => {
                   containerName: pending.containerName,
                   createdAtMs: pending.createdAtMs,
                   rootDir: "/unavailable-legacy-root",
+                  runtime: { kind: "container", entry: pending },
                 },
                 {
                   kind: "browser",
                   containerName: browser.containerName,
                   createdAtMs: browser.createdAtMs - 1,
                   rootDir: "/unavailable-legacy-root",
+                  runtime: {
+                    kind: "browser",
+                    entry: { ...browser, createdAtMs: browser.createdAtMs - 1 },
+                  },
                 },
               ],
       );

@@ -141,7 +141,7 @@ export function captureSandboxWorkspaceRuntimeAdmission(params: {
     env.CONTAINER_HOST,
     env.CONTAINER_SSHKEY,
     env.CONTAINERS_CONF,
-    env.CONTAINERS_CONNECTION_CONF,
+    env.PODMAN_CONNECTIONS_CONF,
     env.PATH,
   ]);
   const admissions =
