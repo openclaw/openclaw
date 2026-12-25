@@ -76,7 +76,9 @@ export async function cleanSavedOutput(params: {
       const reply = await run({ operation: "expire", names: names.slice(next), cutoff });
       next += reply.processed;
       result.scanned += reply.processed;
-      await params.pause(reply.filesRemoved + reply.entriesRemoved > 0 ? DELETE_BATCH_DELAY_MS : 0);
+      if (reply.filesRemoved + reply.entriesRemoved > 0) {
+        await params.pause(DELETE_BATCH_DELAY_MS);
+      }
     }
   };
   const active = new Map(params.listRunning().map((name) => [name, now]));
