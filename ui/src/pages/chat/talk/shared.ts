@@ -467,6 +467,15 @@ export async function submitRealtimeTalkConsult(params: {
     });
   } finally {
     disposeAbort?.();
+    // Browser-owned consults do not receive the delegation result event that
+    // releases caption placement, even when the run ends without a written reply.
+    if (run) {
+      ctx.callbacks.onTalkEvent?.({
+        type: "tool.result",
+        name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+        runId: run.runId,
+      });
+    }
     if (
       submissionCompleted &&
       !aborted &&

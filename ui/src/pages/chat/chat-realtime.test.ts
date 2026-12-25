@@ -17,7 +17,7 @@ import {
 } from "./chat-realtime.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./talk/capture.ts";
 import { RealtimeTalkSession } from "./talk/session.ts";
-import type { RealtimeTalkCallbacks } from "./talk/shared.ts";
+import { submitRealtimeTalkConsult, type RealtimeTalkCallbacks } from "./talk/shared.ts";
 
 type InspectableRealtimeTalkSession = {
   callbacks: RealtimeTalkCallbacks;
@@ -939,6 +939,52 @@ it.each([null, "stop", "aborted"] as const)(
     expect(entries().at(-1)?.afterMessageId).toBe(terminal ? "answer" : "voice:call:3");
   },
 );
+
+it("keeps new speech below completed tools when a browser consult ends without text", async () => {
+  const { callbacks } = await start();
+  const client = state.client!;
+  const runId = "talk-realtime-consult-42";
+  const submit = vi.fn();
+  vi.spyOn(client, "request")
+    .mockResolvedValueOnce({
+      runId,
+      agentSessionKey: state.sessionKey,
+      agentId: "main",
+      idempotencyKey: runId,
+    })
+    .mockResolvedValueOnce({ runId, status: "ok" });
+  vi.spyOn(client, "addEventListener").mockImplementationOnce((listener) => {
+    window.setTimeout(() => listener(gatewayEventFrame("chat", { runId, state: "final" })), 0);
+    return () => undefined;
+  });
+  vi.useFakeTimers();
+  try {
+    const consult = submitRealtimeTalkConsult({
+      ctx: {
+        client,
+        sessionKey: state.sessionKey,
+        callbacks,
+        input: { stream: null, adopt: vi.fn(), stop: vi.fn() },
+      },
+      args: { question: "Check status." },
+      callId: "call-1",
+      submit,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read().realtimeTalkConsultRunId).toBe(runId);
+    state.chatMessages = [
+      { role: "user", content: "Check status.", __openclaw: { id: "prompt" } },
+      { role: "toolResult", content: "Search", __openclaw: { id: "tool", runId } },
+    ];
+    await vi.advanceTimersByTimeAsync(500);
+    await consult;
+    expect(submit).toHaveBeenCalledWith("call-1", { result: "OpenClaw finished with no text." });
+    callbacks.onTranscript?.({ role: "user", text: "What's next?", final: false });
+    expect(entries().at(-1)?.afterMessageId).toBe("tool");
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("keeps a new voice question below tool activity left by a previous call", async () => {
   const { callbacks } = await start();
