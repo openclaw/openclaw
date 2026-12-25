@@ -119,7 +119,6 @@ export const handleSkillCommandUsage: CommandHandler = defineAuthorizedTextComma
         skills: list.skills,
         currentPage: list.currentPage,
         totalPages: list.totalPages,
-        agentId: params.agentId,
         cfg: params.cfg,
         accountId: resolveChannelAccountId(params),
         isGroup: params.isGroup,

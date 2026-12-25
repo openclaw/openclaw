@@ -142,7 +142,7 @@ export function buildBuiltinChatCommands(
       modelIndependent: "always",
       ...choiceMenu("mode", "compact or verbose", ["compact", "verbose"]),
     }),
-    defineBuiltinCommand("skill", "Browse, search or run a skill.", "tools", "standard", {
+    defineBuiltinCommand("skill", "List or run skills.", "tools", "standard", {
       modelIndependent: "no-args",
       args: [
         defineCommandArgument("name", "Skill name", { required: true }),

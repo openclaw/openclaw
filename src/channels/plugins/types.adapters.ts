@@ -380,7 +380,6 @@ export type ChannelCommandAdapter = {
     skills: ReadonlyArray<{ name: string; label: string }>;
     currentPage: number;
     totalPages: number;
-    agentId?: string;
   }) => ReplyPayload["channelData"] | null;
   buildModelsMenuChannelData?: (params: {
     providers: Array<{ id: string; name?: string; count: number }>;

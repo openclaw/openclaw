@@ -1215,8 +1215,8 @@ describe("createTelegramBot", () => {
           inline_keyboard: [
             [{ text: "demo-9", callback_data: "tgcmd:/skill demo_9" }],
             [
-              { text: "◀ Prev", callback_data: "skills_page_1:main" },
-              { text: "2/2", callback_data: "skills_page_noop:main" },
+              { text: "◀ Prev", callback_data: "skills_page_1" },
+              { text: "2/2", callback_data: "skills_page_noop" },
             ],
           ],
         },

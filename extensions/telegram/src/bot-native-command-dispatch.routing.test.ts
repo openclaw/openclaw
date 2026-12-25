@@ -28,6 +28,7 @@ import {
   createBot,
   from,
   harness,
+  publishTelegramTestConfig,
   settleMenuSyncs,
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { beginTelegramPollRegistration } from "./poll-answer-context.js";
@@ -115,6 +116,68 @@ describe("registered native command routing through the message pipeline", () =>
     expect(harness.replySpy.mock.calls[0]?.[0]).toMatchObject({
       CommandSource: "native",
       CommandBody: "/export_session_2",
+    });
+  });
+
+  it("pages an old skill list with the topic's new agent", async () => {
+    const topics = { "42": { agentId: "alpha" } };
+    const cfg: OpenClawConfig = {
+      commands: { native: true },
+      agents: { entries: { alpha: {}, beta: {} } },
+      channels: {
+        telegram: {
+          groupPolicy: "open",
+          groupAllowFrom: [String(from.id)],
+          groups: { "-42001": { requireMention: false, topics } },
+          streaming: { mode: "off" },
+        },
+      },
+    };
+    harness.prepareSkillCommandsForAgents.mockImplementation(async ({ agentIds }) =>
+      Array.from({ length: 9 }, (_, index) => ({
+        name: `${agentIds?.[0]}_${index + 1}`,
+        skillName: `${agentIds?.[0]}-${index + 1}`,
+        description: "Demo",
+      })),
+    );
+    const bot = await createBot(true, true, cfg);
+    const press = async (updateId: number, data: string) => {
+      apiCalls.mockClear();
+      await bot.handleUpdate({
+        update_id: updateId,
+        callback_query: {
+          id: String(updateId),
+          from,
+          chat_instance: "topic",
+          data,
+          message: {
+            message_id: 500,
+            date: 1736380800,
+            chat: groupChat,
+            from: { id: bot.botInfo.id, is_bot: true, first_name: "OpenClaw" },
+            text: "Skills",
+            message_thread_id: 42,
+            is_topic_message: true,
+            reply_markup: { inline_keyboard: [[{ text: "Button", callback_data: data }]] },
+          },
+        },
+      });
+      return JSON.stringify(apiCalls.mock.calls.filter(([method]) => method === "editMessageText"));
+    };
+    expect(await press(1001, "skills_page_2:alpha")).toContain("tgcmd:/skill alpha_9");
+
+    topics["42"].agentId = "beta";
+    publishTelegramTestConfig(cfg);
+    const page = await press(1002, "skills_page_2:alpha");
+    expect(page).toContain("tgcmd:/skill beta_9");
+    expect(page).not.toContain("alpha");
+
+    harness.replySpy.mockClear();
+    await press(1003, "tgcmd:/skill beta_9");
+    expect(harness.replySpy).toHaveBeenCalledOnce();
+    expect(harness.replySpy.mock.calls[0]?.[0]).toMatchObject({
+      CommandBody: "/skill beta_9",
+      SessionKey: "agent:beta:telegram:group:-42001:topic:42",
     });
   });
 
@@ -361,7 +424,7 @@ describe("registered native command routing through the message pipeline", () =>
           dmPolicy: "open",
           allowFrom: ["*"],
           streaming: { mode: "off" },
-          accounts: { "bot-a": {}, "bot-b": {} },
+          accounts: { "bot-a": { botToken: "424242:native-test-token" }, "bot-b": {} },
         },
       },
     };
@@ -387,9 +450,11 @@ describe("registered native command routing through the message pipeline", () =>
         .map(([ctx]) => ctx)
         .filter(({ CommandSource }) => CommandSource === "native");
     };
-    expect(bound.commands).toContain("skill");
-    expect(bound.commands).not.toContain("beta_skill");
-    expect(fallback.commands).toEqual([]);
+    for (const { commands } of [bound, fallback]) {
+      expect(commands).toContain("skill");
+      expect(commands).not.toContain("alpha_skill");
+      expect(commands).not.toContain("beta_skill");
+    }
     expect(await nativeTurns(bound.bot, 15590, "/beta_skill run")).toEqual([
       expect.objectContaining({ SessionKey: "agent:beta:main" }),
     ]);

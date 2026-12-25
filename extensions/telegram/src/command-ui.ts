@@ -58,7 +58,6 @@ type TelegramSkillsListParams = {
   skills: ReadonlyArray<{ name: string; label: string }>;
   currentPage: number;
   totalPages: number;
-  agentId?: string;
 };
 
 export function buildSkillsKeyboard(params: TelegramSkillsListParams) {
@@ -77,7 +76,7 @@ export function buildSkillsKeyboard(params: TelegramSkillsListParams) {
       ...buildCommandsPaginationKeyboard(
         params.currentPage,
         params.totalPages,
-        params.agentId,
+        undefined,
         "skills",
       ),
     );

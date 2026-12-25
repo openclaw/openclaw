@@ -330,7 +330,7 @@ it("lists commands with aliases and hints", () => {
   expect(text).toContain("Status");
   expect(text).toContain("/demo_skill - Demo skill");
   expect(text).toContain("/commands - List or search all commands.");
-  expect(text).toContain("/skill - Browse, search or run a skill.");
+  expect(text).toContain("/skill - List or run skills.");
   expect(text).toContain("/think (/thinking, /t) - Set thinking level.");
   expect(text).toContain("/compact - Compact the session context.");
   expect(text).toMatch(/\/models - \S/);

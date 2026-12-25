@@ -52,7 +52,7 @@ export function buildHelpMessage(cfg?: OpenClawConfig): string {
     "  /status  |  /whoami  |  /context",
     "",
     "Skills",
-    "  /skill to browse  |  /skill <name> [input]",
+    "  /skill <name> [input]",
     "",
     "More: /commands for full list, /tools for available capabilities",
   ].join("\n");

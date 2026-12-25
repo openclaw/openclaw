@@ -395,7 +395,7 @@ export function createTelegramCallbackRouter({
           return;
         }
         const session = await retryModelAction(resolveSessionState);
-        const agentId = paginationMatch[3]?.trim() || session.agentId;
+        const agentId = (list === "commands" && paginationMatch[3]?.trim()) || session.agentId;
         const { skillFilter } = resolveTelegramGroupPromptSettings(eventAuthContext);
         const result = await retryModelAction(async () => {
           const skillCommands = await prepareSkillCommandsForAgents({
@@ -408,7 +408,7 @@ export function createTelegramCallbackRouter({
           });
           if (list === "skills") {
             const skills = buildSkillsMessagePaginated(skillCommands, { page });
-            return { text: skills.text, buttons: buildSkillsKeyboard({ ...skills, agentId }) };
+            return { text: skills.text, buttons: buildSkillsKeyboard(skills) };
           }
           const commands = buildCommandsMessagePaginated(runtimeCfg, skillCommands, {
             page,
