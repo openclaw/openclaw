@@ -537,6 +537,20 @@ openclaw-pending-session-create {
   white-space: nowrap;
 }
 
+.chat-workspace-conflict-event {
+  & .chat-workspace-conflict-paths li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  & .chat-workspace-conflict-path-actions {
+    flex-wrap: wrap;
+  }
+
+  & .chat-workspace-conflict-path-actions .btn {
+    white-space: normal;
+  }
+}
+
 .chat-workspace-conflict-commands-disclosure > summary {
   color: var(--muted);
   cursor: var(--cursor-action);

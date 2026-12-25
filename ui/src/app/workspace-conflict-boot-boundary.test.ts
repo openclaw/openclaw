@@ -14,6 +14,7 @@ it("keeps composer conflict recovery outside the durable transcript entry", asyn
   const owners = new Set([
     ...Object.values(entries),
     path.join(root, "pages/chat/components/chat-workspace-conflict.tsx"),
+    path.join(root, "pages/chat/components/chat-workspace-conflict-actions.tsx"),
     path.join(root, "pages/chat/workspace-conflict.ts"),
     path.join(root, "i18n/locales/en-chat-session.ts"),
     path.join(root, "i18n/locales/en-chat-session-optional.ts"),

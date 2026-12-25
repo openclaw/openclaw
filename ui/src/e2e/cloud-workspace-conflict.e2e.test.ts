@@ -198,7 +198,10 @@ suite.define(() => {
       await dismiss.click();
       await notice.waitFor({ state: "detached" });
       await historyCard.waitFor();
-      expect(await historyCard.textContent()).toContain(conflict.stagedResultRef);
+      await historyCard.getByRole("button", { name: "Copy cloud inspect command" }).nth(1).click();
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toBe("git show 'refs/openclaw/worker-results/claim-proof:ui/src/app.ts'");
 
       await page.setViewportSize({ width: 1440, height: 900 });
       await gateway.setSessionsListResponse(sessionsList(false));
@@ -207,9 +210,7 @@ suite.define(() => {
       await sessionRow.getByText("Cloud conflict cleared", { exact: true }).waitFor();
       expect(await page.locator(".chat-workspace-conflict-notice").count()).toBe(0);
       expect(await sessionRow.locator(".session-row-badge--cloud").count()).toBe(0);
-      expect(await page.locator(".chat-workspace-conflict-event").textContent()).toContain(
-        conflict.stagedResultRef,
-      );
+      await historyCard.getByRole("button", { name: "Copy take-cloud command" }).nth(1).waitFor();
     });
   });
 
