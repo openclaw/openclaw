@@ -5247,7 +5247,10 @@ class ChatComposerLayoutTest {
       composeRule.onNodeWithContentDescription(nativeString("Dismiss attachment warning")).performClick()
       composeRule.onNodeWithText(warning).assertDoesNotExist()
       pick(supported)
-      composeRule.waitUntil { model.chatComposerState.attachments.value[owner]?.size == 2 }
+      composeRule.waitUntil {
+        model.chatComposerState.attachments.value[owner]
+          ?.size == 2
+      }
       composeRule.onNodeWithText(supported.name).assertIsDisplayed()
       composerEditor().assertTextEquals(caption)
       composeRule.runOnIdle {

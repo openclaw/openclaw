@@ -197,7 +197,11 @@ internal fun sharedAttachmentMimeTypeForAdmission(
       filters.all { ClipDescription.compareMimeTypes(documentType, it) }
     }
   if (extensions.isEmpty()) return null
-  return displayName()?.trim()?.substringAfterLast('.', "")?.lowercase(Locale.US)?.let(extensions::get)
+  return displayName()
+    ?.trim()
+    ?.substringAfterLast('.', "")
+    ?.lowercase(Locale.US)
+    ?.let(extensions::get)
 }
 
 private fun canonicalSharedAttachmentMimeType(mimeType: String?): String? {
