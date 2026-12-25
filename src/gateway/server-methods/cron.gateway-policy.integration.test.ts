@@ -2276,14 +2276,16 @@ it("checks saved sign-ins only for returned rows on cold and shared cron pages",
       operatorAccessAuthority: null,
     };
     client.connect = { ...client.connect, caps: [GATEWAY_CLIENT_CAPS.CRON_ACCOUNT_ELIGIBILITY] };
+    if (snapshot.sourceIngress === "principal" || !snapshot.device) {
+      throw new Error("Expected a paired-device sign-in");
+    }
     const ids = [];
     for (let index = 0; index < 5; index++) {
-      const device = expectDefined(snapshot.device, "paired device");
       const job = await cron.add(
         { ...jobInput, name: "Paged account " + index },
         ownedBy(profileId, {
           ...source,
-          snapshot: { ...snapshot, device: { ...device, deviceId: "ended-" + index } },
+          snapshot: { ...snapshot, device: { ...snapshot.device, deviceId: "ended-" + index } },
         }),
       );
       ids.push(job.id);
