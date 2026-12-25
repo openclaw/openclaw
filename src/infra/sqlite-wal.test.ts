@@ -8,6 +8,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { sha256Hex } from "./crypto-digest.js";
 import {
   assertNodeSqliteDisposalAllowed,
   disposeNodeSqliteDependents,
@@ -24,9 +25,11 @@ import {
 } from "./sqlite-maintenance-fixture.test-support.js";
 import { sqliteMaintenanceEntrypoints } from "./sqlite-maintenance-runtime.test-support.js";
 import { admitSqliteSchema } from "./sqlite-schema-facts.js";
+import { prepareVerifiedSqliteFile } from "./sqlite-snapshot.js";
 import {
   detectSqliteWalSplitBrain,
   detectSqliteWalSplitBrainSync,
+  onReplacedSqliteDatabaseStop,
 } from "./sqlite-wal-split-brain.js";
 import {
   createSqliteWalMaintenanceScheduler,
@@ -932,7 +935,14 @@ describe("sqlite WAL maintenance", () => {
       const before = snapshot();
 
       if (action === "tick") {
-        await clock.advanceBy(100);
+        const requested = createDeferredCore();
+        const release = onReplacedSqliteDatabaseStop(requested.resolve);
+        try {
+          await clock.advanceBy(100);
+          await requested.promise;
+        } finally {
+          release();
+        }
         expect(maintenance.health?.state).toBe("complete");
       } else if (action === "retire") {
         expect(maintenance.close()).toBe(true);
@@ -941,35 +951,65 @@ describe("sqlite WAL maintenance", () => {
         writer[Symbol.dispose]();
       }
 
-      expect(kill.mock.calls).toEqual(action === "tick" ? [[process.pid, "SIGTERM"]] : []);
+      expect(kill).not.toHaveBeenCalled();
       expect(writer.isOpen).toBe(action === "tick");
       expect(snapshot()).toEqual(before);
     },
   );
 
-  it.runIf(process.platform === "linux")(
-    "requests one graceful stop when only the main database file was replaced",
-    async () => {
+  it.runIf(process.platform === "linux").each([
+    { owner: "a Gateway", stops: 1 },
+    { owner: "a command", stops: 0 },
+  ])(
+    "requests $stops stops from $owner when OpenClaw publishes a new main database file",
+    async ({ stops }) => {
       const clock = sqliteSchedulerClock();
       const { writer, databasePath } = resources.wal({ checkpointIntervalMs: 100 });
-      writer.exec("CREATE TABLE events (value TEXT);");
+      writer.exec("CREATE TABLE events (value TEXT); PRAGMA wal_checkpoint(TRUNCATE);");
       const kill = vi.spyOn(process, "kill").mockReturnValue(true);
-      fs.copyFileSync(databasePath, `${databasePath}.backup`);
-      fs.renameSync(`${databasePath}.backup`, databasePath);
+      const requested = createDeferredCore();
+      const onStop = vi.fn(requested.resolve);
+      const release = stops ? onReplacedSqliteDatabaseStop(onStop) : undefined;
+      try {
+        const sourcePath = `${databasePath}.new`;
+        fs.copyFileSync(databasePath, sourcePath);
+        const identity = (file: string) => fs.lstatSync(file, { bigint: true });
+        const bytes = fs.readFileSync(sourcePath);
+        const expectedContent = { sha256: sha256Hex(bytes), sizeBytes: bytes.length };
+        const image = await prepareVerifiedSqliteFile({
+          sourcePath,
+          sourceIdentity: identity(sourcePath),
+          targetPath: databasePath,
+          expectedContent,
+          replaceExisting: {
+            expectedIdentity: identity(databasePath),
+            expectedContent,
+            assertCustody: () => undefined,
+          },
+        });
+        await image.publish();
+        await image.cleanup();
 
-      await clock.advanceBy(100);
-      await clock.advanceBy(100);
+        await clock.advanceBy(100);
+        await clock.advanceBy(100);
+        if (stops) {
+          await requested.promise;
+        }
 
-      expect(kill.mock.calls).toEqual([[process.pid, "SIGTERM"]]);
+        expect(onStop).toHaveBeenCalledTimes(stops);
+        expect(kill).not.toHaveBeenCalled();
+      } finally {
+        release?.();
+      }
     },
   );
 
   it.runIf(process.platform === "linux").each([
-    { sidecars: "current", signals: [] },
-    { sidecars: "removed", signals: [[process.pid, "SIGTERM"]] },
+    { sidecars: "current", stops: 0 },
+    { sidecars: "removed", stops: 1 },
   ])(
     "handles a generic store replacing its own database file with $sidecars sidecars",
-    async ({ sidecars, signals }) => {
+    async ({ sidecars, stops }) => {
       const clock = sqliteSchedulerClock();
       const databasePath = resources.file();
       const writer = resources.open(databasePath);
@@ -977,6 +1017,9 @@ describe("sqlite WAL maintenance", () => {
         databasePath,
         checkpointIntervalMs: 100,
       });
+      const requested = createDeferredCore();
+      const onStop = vi.fn(requested.resolve);
+      const release = onReplacedSqliteDatabaseStop(onStop);
       try {
         writer.exec("CREATE TABLE events (value TEXT);");
         const kill = vi.spyOn(process, "kill").mockReturnValue(true);
@@ -991,9 +1034,14 @@ describe("sqlite WAL maintenance", () => {
         }
 
         await clock.advanceBy(100);
+        if (stops) {
+          await requested.promise;
+        }
 
-        expect(kill.mock.calls).toEqual(signals);
+        expect(onStop).toHaveBeenCalledTimes(stops);
+        expect(kill).not.toHaveBeenCalled();
       } finally {
+        release();
         await maintenance.stop();
         maintenance.close();
       }
@@ -1177,6 +1225,7 @@ describe("sqlite WAL maintenance", () => {
         seed.prepare("INSERT INTO events VALUES (?)").run("base");
         seed.exec("PRAGMA wal_checkpoint(TRUNCATE);");
         seed.close();
+        fs.copyFileSync(databasePath, `${databasePath}.seed`);
       }
 
       const spawnRole = (role: "current" | "stale", readyLine: string) => {
@@ -1234,8 +1283,19 @@ describe("sqlite WAL maintenance", () => {
       let current: ReturnType<typeof spawnRole> | undefined;
       try {
         await stale.ready;
+        const originalIdentity = fs.statSync(databasePath, { bigint: true });
         fs.unlinkSync(`${databasePath}-wal`);
         fs.unlinkSync(`${databasePath}-shm`);
+        // Exercise shutdown before the first scan with the original main database still in place.
+        if (thread !== "main" && action === "tick") {
+          fs.unlinkSync(databasePath);
+          fs.copyFileSync(`${databasePath}.seed`, databasePath);
+          const replacementIdentity = fs.statSync(databasePath, { bigint: true });
+          expect([replacementIdentity.dev, replacementIdentity.ino]).not.toEqual([
+            originalIdentity.dev,
+            originalIdentity.ino,
+          ]);
+        }
         current = spawnRole("current", "current-ready");
         await current.ready;
         if (peer === "exited") {

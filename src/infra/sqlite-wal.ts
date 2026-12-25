@@ -43,6 +43,7 @@ import {
 import {
   detectSqliteWalSplitBrain,
   detectSqliteWalSplitBrainSync,
+  gatewayStopsForReplacedSqliteDatabase,
   isSqliteWalProcfsRestricted,
   sameFile,
   stopForReplacedSqliteDatabase,
@@ -390,7 +391,9 @@ export function guardSqliteWalWriteback(
     state: DatabaseFileState,
     closing = false,
   ) => {
-    if (state === "replaced") {
+    // Outside the Gateway nothing takes the stop request, so a sidecar mismatch still
+    // kills the process. OpenClaw commands may swap only the main file themselves.
+    if (state === "replaced" && (closing || gatewayStopsForReplacedSqliteDatabase())) {
       // Generic stores may swap their own file; only a sidecar mismatch stops them.
       if (!closing && !stopRequested && (event || inspection === "writeback")) {
         stopRequested = true;

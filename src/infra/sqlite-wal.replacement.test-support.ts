@@ -142,10 +142,11 @@ if (role === "worker") {
     scheduled.restore();
   }
   const tick = scheduled.periodic;
-  // sqlite-allow-raw -- The database must retain the canonical schema and a checkpointed row.
+  // sqlite-allow-raw -- The replacement must retain the canonical schema and checkpointed seed.
   stale.exec("PRAGMA wal_autocheckpoint=0; CREATE TABLE events (value TEXT PRIMARY KEY);");
   stale.prepare("INSERT INTO events VALUES (?)").run("base");
   stale.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  fs.copyFileSync(databasePath, `${databasePath}.seed`);
   stale.prepare("INSERT INTO events VALUES (?)").run("stale");
   onSqliteWalCheckpoint((checkpoint) => {
     if (checkpoint.databasePath === databasePath) {

@@ -1,16 +1,12 @@
 import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { BroadcastChannel, isMainThread } from "node:worker_threads";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { BroadcastChannel, getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import { hasErrnoCode, isErrno } from "./errno.js";
 
 const PROC_SELF_FD_PATH = "/proc/self/fd";
 const REPLACED_DATABASE_STOP_CHANNEL = "openclaw.sqlite-replaced-database-stop";
-const gatewayStop = resolveGlobalSingleton(
-  Symbol.for("openclaw.sqliteReplacedDatabaseStop"),
-  () => ({ registered: false }),
-);
+const gatewayListening = shareGatewayListeningFlag();
 const SQLITE_WAL_SPLIT_BRAIN_FATAL_MESSAGE =
   "SQLite WAL sidecar identity mismatch; terminating without SQLite cleanup";
 
@@ -236,13 +232,24 @@ export function terminateForSqliteWalSplitBrain(
   }
 }
 
+// Worker threads inherit the buffer, so every thread sees whether a Gateway listens.
+function shareGatewayListeningFlag(): Int32Array {
+  const inherited: unknown = getEnvironmentData(REPLACED_DATABASE_STOP_CHANNEL);
+  if (inherited instanceof SharedArrayBuffer) {
+    return new Int32Array(inherited);
+  }
+  const buffer = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
+  setEnvironmentData(REPLACED_DATABASE_STOP_CHANNEL, buffer);
+  return new Int32Array(buffer);
+}
+
+export function gatewayStopsForReplacedSqliteDatabase(): boolean {
+  return Atomics.load(gatewayListening, 0) === 1;
+}
+
 // The Gateway takes this request instead of a signal: its SIGTERM handler can
 // commit a restart handoff that belongs to an external controller.
 export function stopForReplacedSqliteDatabase(): void {
-  if (isMainThread && !gatewayStop.registered) {
-    process.kill(process.pid, "SIGTERM");
-    return;
-  }
   const channel = new BroadcastChannel(REPLACED_DATABASE_STOP_CHANNEL);
   // oxlint-disable-next-line unicorn/require-post-message-target-origin
   channel.postMessage(undefined);
@@ -253,9 +260,9 @@ export function onReplacedSqliteDatabaseStop(listener: () => void): () => void {
   const channel = new BroadcastChannel(REPLACED_DATABASE_STOP_CHANNEL);
   channel.addEventListener("message", listener);
   channel.unref();
-  gatewayStop.registered = true;
+  Atomics.store(gatewayListening, 0, 1);
   return () => {
-    gatewayStop.registered = false;
+    Atomics.store(gatewayListening, 0, 0);
     channel.close();
   };
 }
