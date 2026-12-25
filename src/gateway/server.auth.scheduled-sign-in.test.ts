@@ -175,7 +175,11 @@ test.each(SIGN_INS)("runs an automation saved through $name", async (signIn) => 
   } else {
     await configureBrowserAuth({ ...browserProxyAuth({ identityScopes }), ...signIn.auth });
   }
-  const identityPath = path.join(tempDirs.make("scheduled-device-"), "credentials.sqlite");
+  const identityPath = path.join(
+    tempDirs.make("scheduled-device-"),
+    "client",
+    "credentials.sqlite",
+  );
   const client = signIn.client ?? CONTROL_UI_CLIENT;
   const origin = signIn.client ? undefined : BROWSER_ORIGIN;
   const { origin: _origin, ...proxyHeaders } = TRUSTED_BROWSER_HEADERS as Record<string, string>;
