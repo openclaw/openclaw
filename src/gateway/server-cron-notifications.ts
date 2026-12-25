@@ -280,6 +280,12 @@ function cronAlertWithoutProviderDetails(text: string, agentTurn: boolean): stri
 
 function buildCronFinishedWebhookPayload(event: CronEvent, job = event.job) {
   let evt = event;
+  if (evt.job && "skillReferenceSemantics" in evt.job) {
+    const { skillReferenceSemantics: _skillReferenceSemantics, ...publicJob } = evt.job as typeof evt.job & {
+      skillReferenceSemantics?: string;
+    };
+    evt = { ...evt, job: publicJob };
+  }
   if (!isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "cronWebhooks")) {
     const externalError = (text: string) =>
       cronErrorWithoutProviderDetails(text, job?.payload.kind === "agentTurn");

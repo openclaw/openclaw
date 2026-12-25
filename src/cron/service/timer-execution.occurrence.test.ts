@@ -229,3 +229,35 @@ describe("scheduled occurrence admission", () => {
     ).toEqual({ status: "fail", error: "occurrence admission is not configured" });
   });
 });
+
+describe("trigger saved-message wiring", () => {
+  it("passes the saved message separately from condition and stream appends", async () => {
+    const { state } = harness();
+    const saved = "Run $manual-skill on the incoming data.";
+    const captured: Array<{ message?: string; savedMessage?: string }> = [];
+    state.deps.evaluateCronTrigger = vi.fn(async () => ({
+      kind: "evaluated" as const,
+      fire: true,
+      message: "Condition data: $hidden-skill",
+    }));
+    state.deps.runIsolatedAgentJob = vi.fn(async (params: { message: string; savedMessage?: string }) => {
+      captured.push({ message: params.message, savedMessage: params.savedMessage });
+      return { status: "ok" as const };
+    }) as never;
+    const job: CronStoredJob = {
+      ...makeCronJob({ payload: { kind: "agentTurn", message: saved } }),
+      skillReferenceSemantics: "explicit-v1",
+      trigger: { script: "return { fire: true }" },
+    };
+    const result = await executeJobCore(state, job, undefined, {
+      streamBatch: "Stream data: /hidden_skill",
+    });
+    expect(result.status, result.error).toBe("ok");
+    expect(captured).toHaveLength(1);
+    expect(captured[0]?.savedMessage).toBe(saved);
+    expect(captured[0]?.message).toContain(saved);
+    expect(captured[0]?.message).toContain("Condition data: $hidden-skill");
+    expect(captured[0]?.message).toContain("Stream data: /hidden_skill");
+    expect(job.payload).toEqual({ kind: "agentTurn", message: saved });
+  });
+});

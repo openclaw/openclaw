@@ -288,11 +288,14 @@ describe("applyJobPatch failure alert merge", () => {
 });
 
 describe("skill reference semantics marker", () => {
-  const createInput = (message: string): CronJobCreate => ({
+  const createInput = (
+    message: string,
+    sessionTarget: CronJobCreate["sessionTarget"] = "isolated",
+  ): CronJobCreate => ({
     name: "Daily",
     enabled: true,
     schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
-    sessionTarget: "isolated",
+    sessionTarget,
     wakeMode: "now",
     payload: { kind: "agentTurn", message },
   });
@@ -323,10 +326,51 @@ describe("skill reference semantics marker", () => {
     expect(job.skillReferenceSemantics).toBe("explicit-v1");
   });
 
-  it("stamps when the payload becomes an agentTurn", () => {
-    const job = makeMainJob();
+  it("stamps when the payload becomes an agentTurn on a detached job", () => {
+    const job = makeJob({ payload: { kind: "systemEvent", text: "tick" } });
     applyJobPatch(job, { payload: { kind: "agentTurn", message: "Run $manual-skill." } });
     expect(job.skillReferenceSemantics).toBe("explicit-v1");
+  });
+
+  it.each(["main", "session:agent:main:main"] as const)(
+    "does not stamp a newly created %s agentTurn job",
+    (sessionTarget) => {
+      const job = createJob(
+        { deps: { nowMs: () => 1_700_000_000_000, defaultAgentId: "main" } },
+        createInput("Run $manual-skill.", sessionTarget),
+      );
+      expect(job.skillReferenceSemantics).toBeUndefined();
+    },
+  );
+
+  it("stamps a newly created current-target agentTurn job", () => {
+    const job = createJob(
+      { deps: { nowMs: () => 1_700_000_000_000, defaultAgentId: "main" } },
+      createInput("Run $manual-skill.", "current"),
+    );
+    expect(job.skillReferenceSemantics).toBe("explicit-v1");
+  });
+
+  it("retargeting to isolated without a message edit does not stamp", () => {
+    const job = createJob(
+      { deps: { nowMs: () => 1_700_000_000_000, defaultAgentId: "main" } },
+      createInput("Run $manual-skill.", "main"),
+    );
+    applyJobPatch(job, { sessionTarget: "isolated" });
+    expect(job.skillReferenceSemantics).toBeUndefined();
+    applyJobPatch(job, { payload: { kind: "agentTurn", message: "Run $manual-skill now." } });
+    expect(job.skillReferenceSemantics).toBe("explicit-v1");
+  });
+
+  it("message edit on a main job does not stamp, even after later retarget", () => {
+    const job = makeJob({
+      sessionTarget: "main",
+      payload: { kind: "agentTurn", message: "Run $manual-skill." },
+    });
+    applyJobPatch(job, { payload: { kind: "agentTurn", message: "Run $manual-skill now." } });
+    expect(job.skillReferenceSemantics).toBeUndefined();
+    applyJobPatch(job, { sessionTarget: "isolated" });
+    expect(job.skillReferenceSemantics).toBeUndefined();
   });
 
   it("declarative sync stamps only on message change", () => {

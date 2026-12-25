@@ -417,8 +417,6 @@ describe("skill commands", () => {
     expect(hasSkillReferenceCandidate(text, { markdownCodeLiteral: true })).toBe(expected);
   });
 
-  // Baseline oracle (pre-PR interactive syntax): without the detached opt-in,
-  // a reference inside Markdown code still selects/refuses the skill.
   it.each([
     ["single-backtick inline code", "Quote `$hidden-skill` literally"],
     ["backtick fence", "Example:\n```\nRun $hidden-skill\n```\nDone"],

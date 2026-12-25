@@ -6,6 +6,7 @@ import { isExternalHookSession } from "../../security/external-content-source.js
 import { appendCronJobScratchPrompt, buildCronCommandBody } from "../run-prompt.js";
 import { readCronScratchSnapshot } from "../scratch-read.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../store/paths.js";
+import { isDetachedCronSessionTarget } from "../session-target.js";
 import type { CronStoredJob } from "../types.js";
 import { buildCurrentConversationContextBlock } from "./run-current-context.js";
 
@@ -101,6 +102,7 @@ async function resolveCronAutomationMessage(params: {
     : undefined;
   const expandedMessage =
     params.isExternalHook ||
+    !isDetachedCronSessionTarget(job.sessionTarget) ||
     job.payload.kind !== "agentTurn" ||
     job.skillReferenceSemantics !== "explicit-v1" ||
     runtimeSuffix === undefined

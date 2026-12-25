@@ -279,6 +279,26 @@ describe("prepareCronAutomationPrompt explicit skill references", () => {
     expect(prepareSkillCommandsMock).not.toHaveBeenCalled();
   });
 
+  it.each(["main", "session:agent:main:main"] as const)(
+    "keeps %s target messages literal even with the marker",
+    async (sessionTarget) => {
+      const message = "Run $manual-skill and $hidden-skill.";
+      const { commandBody } = await prepare(message, { job: makeJob(message, sessionTarget) });
+      expect(commandBody).toContain(message);
+      expect(commandBody).not.toContain("explicitly referenced skills");
+      expect(prepareSkillCommandsMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("leading slash selects only the slash skill; $ references after it stay literal", async () => {
+    const message = "/manual_skill do $hidden-skill";
+    const { commandBody } = await prepare(message);
+    expect(commandBody).toContain(
+      "- manual-skill (SKILL.md: /workspace/skills/manual-skill/SKILL.md)",
+    );
+    expect(commandBody).toContain(message);
+  });
+
   it("treats an unrecognized semantics marker as literal", async () => {
     const job = {
       ...makeJob("Run $hidden-skill."),

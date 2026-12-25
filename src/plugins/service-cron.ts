@@ -1,4 +1,5 @@
 import { normalizeCronJobCreate, normalizeCronJobPatch } from "../cron/normalize.js";
+import { toPublicCronJob } from "../cron/public-job.js";
 import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
 import type { GatewayCronServiceContract } from "../gateway/server-cron-contract.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
@@ -98,7 +99,7 @@ export function createPluginServiceCronGetter(params: {
         commitGuard();
         const jobs = await cron.list(opts);
         commitGuard();
-        return jobs;
+        return jobs.map((job) => toPublicCronJob(job));
       },
       add: async (input) => {
         commitGuard();

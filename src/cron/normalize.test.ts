@@ -3,7 +3,11 @@ import {
   validateCronAddParams,
   validateCronUpdateParams,
 } from "../../packages/gateway-protocol/src/index.js";
-import { normalizeCronJobCreate, normalizeCronJobPatch } from "./normalize.js";
+import {
+  normalizeCronJobCreate,
+  normalizeCronJobInput,
+  normalizeCronJobPatch,
+} from "./normalize.js";
 import { mergeCronPayload } from "./service/payload-merge.js";
 import type { CronPayload } from "./types.js";
 
@@ -477,4 +481,15 @@ it.each(payloads)("omits a cleared timeout when replacing the payload with $kind
     throw new Error("expected normalized payload patch");
   }
   expect(mergeCronPayload({ kind: "systemEvent", text: "before" }, patch.payload)).toEqual(payload);
+});
+
+it("authored create/patch cannot carry the skill semantics marker; stored load keeps it", () => {
+  const authored = { ...AGENT_JOB, skillReferenceSemantics: "explicit-v1" };
+  expect(normalizeCronJobCreate(authored)).not.toHaveProperty("skillReferenceSemantics");
+  expect(
+    normalizeCronJobPatch({ skillReferenceSemantics: "explicit-v1" }),
+  ).not.toHaveProperty("skillReferenceSemantics");
+  expect(normalizeCronJobInput(authored, { applyDefaults: true })).toMatchObject({
+    skillReferenceSemantics: "explicit-v1",
+  });
 });
