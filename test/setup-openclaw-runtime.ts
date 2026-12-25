@@ -9,9 +9,12 @@ import type { OutboundSendDeps } from "../src/infra/outbound/deliver.js";
 import { createEmptyPluginRegistry } from "../src/plugins/registry-empty.js";
 import type { PluginRegistryGatewayOwner } from "../src/plugins/registry-types.js";
 import type { PluginRegistry } from "../src/plugins/registry.js";
+import { readGlobalSingleton } from "../src/shared/global-singleton.js";
+import { STATE_DATABASE_LIFECYCLE_KEY } from "../src/state/openclaw-state-db-contract.js";
 import { installSharedTestSetup } from "./setup.shared.js";
+import { sqliteTestAgentResources } from "./sqlite-test-close-diagnostic.js";
 
-await installSharedTestSetup();
+const testEnv = await installSharedTestSetup();
 
 const WORKER_RUNTIME_STATE = Symbol.for("openclaw.testSetupRuntimeState");
 const WORKER_CLEANUP_HELPERS = Symbol.for("openclaw.testSetupCleanupHelpers");
@@ -427,19 +430,55 @@ afterEach(async ({ task }) => {
 });
 
 afterAll(async () => {
-  const { clearActivePluginRegistry } = await vi.importActual<
-    typeof import("../src/plugins/runtime.js")
-  >("../src/plugins/runtime.js");
-  await clearActivePluginRegistry();
-  const {
-    clearSessionStoreCacheForTest,
-    drainFileLockStateForTest,
-    drainOpenClawAgentWriteQueuesForTest,
-    drainSessionStoreWriterQueuesForTest,
-  } = await loadWorkerCleanupHelpers();
-  await drainOpenClawAgentWriteQueuesForTest();
-  await drainSessionStoreWriterQueuesForTest();
-  clearSessionStoreCacheForTest();
-  await drainFileLockStateForTest();
-  await settlePluginCacheRetirements();
+  const databaseCleanupOwned =
+    Reflect.get(globalThis, Symbol.for("openclaw.testDatabaseCleanupOwned")) === true;
+  // A hook timeout does not reject its pending promise before the worker exits.
+  const preservePendingHome = () => testEnv.cleanup({ preserveHome: true });
+  if (!databaseCleanupOwned) {
+    process.prependOnceListener("exit", preservePendingHome);
+  }
+  try {
+    const { clearActivePluginRegistry } = await vi.importActual<
+      typeof import("../src/plugins/runtime.js")
+    >("../src/plugins/runtime.js");
+    await clearActivePluginRegistry();
+    const {
+      clearSessionStoreCacheForTest,
+      drainFileLockStateForTest,
+      drainOpenClawAgentWriteQueuesForTest,
+      drainSessionStoreWriterQueuesForTest,
+    } = await loadWorkerCleanupHelpers();
+    await drainOpenClawAgentWriteQueuesForTest();
+    await drainSessionStoreWriterQueuesForTest();
+    clearSessionStoreCacheForTest();
+    await drainFileLockStateForTest();
+    await settlePluginCacheRetirements();
+    if (databaseCleanupOwned) {
+      return;
+    }
+    // Core-only projects isolate files; shared-worker runners own their database teardown.
+    const agentResources = sqliteTestAgentResources();
+    if (
+      readGlobalSingleton(Symbol.for("openclaw.agentDatabaseLifecycle")) ||
+      (agentResources && (agentResources.active.size > 0 || agentResources.closing.size > 0))
+    ) {
+      const { closeOpenClawAgentDatabasesAsync } = await vi.importActual<
+        typeof import("../src/state/openclaw-agent-db-lifecycle.js")
+      >("../src/state/openclaw-agent-db-lifecycle.js");
+      await closeOpenClawAgentDatabasesAsync();
+    }
+    if (readGlobalSingleton(STATE_DATABASE_LIFECYCLE_KEY)) {
+      const { closeOpenClawStateDatabaseAsync } = await vi.importActual<
+        typeof import("../src/state/openclaw-state-db-cache.js")
+      >("../src/state/openclaw-state-db-cache.js");
+      await closeOpenClawStateDatabaseAsync();
+    }
+  } catch (error) {
+    if (!databaseCleanupOwned) {
+      testEnv.cleanup({ preserveHome: true });
+    }
+    throw error;
+  } finally {
+    process.removeListener("exit", preservePendingHome);
+  }
 });

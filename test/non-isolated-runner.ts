@@ -448,6 +448,7 @@ export default class OpenClawNonIsolatedRunner extends TestRunner {
   private reportSqliteCloseWait = false;
 
   override importFile(...args: Parameters<TestRunner["importFile"]>) {
+    Reflect.set(globalThis, Symbol.for("openclaw.testDatabaseCleanupOwned"), true);
     if (!this.config.isolate || this.config.name === "unit" || this.config.name === "ui") {
       installDomResourceTracking();
     }

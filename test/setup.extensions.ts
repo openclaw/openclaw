@@ -2,6 +2,8 @@ import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
 import { useRemovedDatabaseCleanup } from "./setup-removed-databases.js";
 import { installSharedTestSetup } from "./setup.shared.js";
 
+Reflect.set(globalThis, Symbol.for("openclaw.testDatabaseCleanupOwned"), true);
+
 const codexAppServerTestPattern = /\/extensions\/codex\/src\/app-server\/.*\.test\.ts$/;
 if (codexAppServerTestPattern.test(expect.getState().testPath?.replaceAll("\\", "/") ?? "")) {
   await import("../src/test-utils/prepare-compiled-subprocesses.js");
