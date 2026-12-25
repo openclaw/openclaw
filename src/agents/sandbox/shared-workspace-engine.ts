@@ -28,7 +28,7 @@ function assertSupportedDockerEndpoint(endpoint: string): void {
 
 export function bindSharedWorkspaceDockerTarget(
   target: SandboxContainerEngineTarget,
-): SandboxContainerEngine {
+): SandboxContainerEngine & { globalArgs: readonly string[] } {
   const [option, value] = target.globalArgs;
   if (
     !/^docker:[a-zA-Z0-9][a-zA-Z0-9:._-]{0,255}$/u.test(target.key) ||
@@ -49,36 +49,13 @@ export function bindSharedWorkspaceDockerTarget(
   return { ...DOCKER_SANDBOX_ENGINE, globalArgs: [...target.globalArgs], baseEnv };
 }
 
-export async function captureSharedWorkspaceDockerTarget(
-  signal?: AbortSignal,
-): Promise<SandboxContainerEngineTarget> {
+async function runDockerDiscovery<T>(
+  signal: AbortSignal | undefined,
+  operation: (operationSignal: AbortSignal) => Promise<T>,
+): Promise<T> {
   const operationSignal = createSharedWorkspaceProbeSignal(signal);
   try {
-    const context = process.env.DOCKER_CONTEXT?.trim();
-    const host = context ? undefined : process.env.DOCKER_HOST?.trim();
-    const globalArgs = context
-      ? ["--context", context]
-      : host
-        ? ["--host", host]
-        : [
-            "--context",
-            (
-              await execContainer(DOCKER_SANDBOX_ENGINE, ["context", "show"], {
-                signal: operationSignal,
-              })
-            ).stdout.trim(),
-          ];
-    const provisional = { key: "docker:pending", globalArgs };
-    const engine = bindSharedWorkspaceDockerTarget(provisional);
-    if (globalArgs[0] === "--context") {
-      await validateSharedWorkspaceDockerEndpoint(engine, provisional, operationSignal);
-    }
-    const result = await execContainer(engine, ["info", "--format", "{{.ID}}"], {
-      signal: operationSignal,
-    });
-    const target = { key: `docker:${result.stdout.trim()}`, globalArgs };
-    bindSharedWorkspaceDockerTarget(target);
-    return target;
+    return await operation(operationSignal);
   } catch (error) {
     signal?.throwIfAborted();
     if (operationSignal.aborted) {
@@ -89,6 +66,48 @@ export async function captureSharedWorkspaceDockerTarget(
     }
     throw error;
   }
+}
+
+async function resolveConfiguredDockerEngine(signal: AbortSignal) {
+  const context = process.env.DOCKER_CONTEXT?.trim();
+  const host = context ? undefined : process.env.DOCKER_HOST?.trim();
+  const globalArgs = context
+    ? ["--context", context]
+    : host
+      ? ["--host", host]
+      : [
+          "--context",
+          (
+            await execContainer(DOCKER_SANDBOX_ENGINE, ["context", "show"], { signal })
+          ).stdout.trim(),
+        ];
+  const provisional = { key: "docker:pending", globalArgs };
+  const engine = bindSharedWorkspaceDockerTarget(provisional);
+  if (globalArgs[0] === "--context") {
+    await validateSharedWorkspaceDockerEndpoint(engine, provisional, signal);
+  }
+  return engine;
+}
+
+export function selectSharedWorkspaceDockerEngine(signal?: AbortSignal) {
+  return runDockerDiscovery(signal, resolveConfiguredDockerEngine);
+}
+
+export function captureSharedWorkspaceDockerTarget(
+  signal?: AbortSignal,
+  selection?: ReturnType<typeof selectSharedWorkspaceDockerEngine>,
+): Promise<SandboxContainerEngineTarget> {
+  return runDockerDiscovery(signal, async (operationSignal) => {
+    const engine = selection
+      ? await racePromiseWithAbortSignal(selection, operationSignal)
+      : await resolveConfiguredDockerEngine(operationSignal);
+    const result = await execContainer(engine, ["info", "--format", "{{.ID}}"], {
+      signal: operationSignal,
+    });
+    const target = { key: `docker:${result.stdout.trim()}`, globalArgs: [...engine.globalArgs] };
+    bindSharedWorkspaceDockerTarget(target);
+    return target;
+  });
 }
 
 export async function assertSharedWorkspaceDockerTargetSelected(

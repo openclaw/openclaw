@@ -1495,7 +1495,7 @@ it.each(["docker", "podman"] as const)(
     config.agents!.defaults!.sandbox!.backend = backend;
     const execute = vi.mocked(execContainer).getMockImplementation()!;
     vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
-      if (engine.id === backend && args[0] === "info") {
+      if (engine.id === backend && args[0] === "ps") {
         throw new Error("configured engine unavailable");
       }
       return await execute(engine, args, options);
@@ -2074,8 +2074,25 @@ it.each(["docker", "podman"] as const)(
     legacyExists = false;
     config.agents!.defaults!.sandbox!.backend = backend;
     config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
+    if (backend === "docker") {
+      vi.stubEnv("DOCKER_CONTEXT", "selected");
+    }
     const execute = vi.mocked(execContainer).getMockImplementation()!;
     vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (args[0] === "context") {
+        expect(args).toEqual([
+          "context",
+          "inspect",
+          "selected",
+          "--format",
+          "{{json .Endpoints.docker}}",
+        ]);
+        return {
+          code: 0,
+          stdout: JSON.stringify({ Host: dockerTarget.globalArgs[1] }),
+          stderr: "",
+        };
+      }
       if (args[0] === "ps") {
         return {
           code: 0,
@@ -2100,9 +2117,31 @@ it.each(["docker", "podman"] as const)(
     );
     expect(
       vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "info"),
-    ).toHaveLength(backend === "podman" ? 0 : 1);
+    ).toHaveLength(0);
+    expect(
+      vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "context"),
+    ).toHaveLength(backend === "docker" ? 1 : 0);
   },
 );
+
+it("validates the selected Docker context before admitting a current-layout workspace", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  legacyExists = false;
+  vi.stubEnv("DOCKER_CONTEXT", "selected");
+  vi.mocked(execContainer).mockImplementation(async (_engine, args) => {
+    expect(args).toEqual([
+      "context",
+      "inspect",
+      "selected",
+      "--format",
+      "{{json .Endpoints.docker}}",
+    ]);
+    return { code: 0, stdout: JSON.stringify({ Host: "unsupported://endpoint" }), stderr: "" };
+  });
+  await expect(prepare()).rejects.toThrow("supported Docker endpoint");
+  expect(execContainer).toHaveBeenCalledTimes(1);
+});
 
 it.each(["docker", "podman"] as const)(
   "reuses immutable %s layouts while checking each fresh workspace admission",

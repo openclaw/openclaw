@@ -210,6 +210,24 @@ jobs:
           grep -F 'to have a length of' "$RUNNER_TEMP/podman-store-before.log"
           grep -F 'but got 1' "$RUNNER_TEMP/podman-store-before.log"
           node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-migration.test.ts --maxWorkers=1 -t 'uses one .* inventory without inspecting cutover generations|reuses immutable .* layouts while checking each fresh workspace admission|retains recovered Podman work if the native store changes'
+      - name: Prove Docker identity discovery before and after the reduction
+        shell: bash
+        run: |
+          set -euo pipefail
+          sources=(src/agents/sandbox/shared-workspace-engine.ts src/agents/sandbox/shared-workspace-migration.ts)
+          baseline=000e18b581051cfa61f87414b4721febe810b290
+          git cat-file -e "$baseline^{commit}" || git fetch --no-tags --depth=1 origin "$baseline"
+          git restore --source="$baseline" --worktree -- "${sources[@]}"
+          set +e
+          NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-migration.test.ts --maxWorkers=1 -t 'uses one docker inventory without inspecting cutover generations' > "$RUNNER_TEMP/docker-identity-before.log" 2>&1
+          before_status=$?
+          set -e
+          git restore --source=HEAD --worktree -- "${sources[@]}"
+          cat "$RUNNER_TEMP/docker-identity-before.log"
+          test "$before_status" = 1
+          grep -F 'to have a length of' "$RUNNER_TEMP/docker-identity-before.log"
+          grep -F 'but got 1' "$RUNNER_TEMP/docker-identity-before.log"
+          node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-migration.test.ts --maxWorkers=1 -t 'uses one .* inventory without inspecting cutover generations|validates the selected Docker context|keeps an unavailable configured .* backend fail-closed|reuses immutable .* layouts while checking each fresh workspace admission'
       - name: Prove bounded filesystem work and refreshed physical identities
         shell: bash
         run: |
@@ -321,7 +339,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-files.test.ts src/agents/sandbox/shared-workspace-migration.test.ts src/agents/sandbox/workspace-layout.repair.test.ts src/agents/sandbox/host-paths.test.ts src/agents/sandbox/prune.test.ts src/agents/sandbox/validate-sandbox-security.test.ts src/commands/sandbox.test.ts src/commands/sandbox-recreate-targets.test.ts src/commands/doctor-sandbox-workspaces.test.ts src/gateway/server-methods/sessions-files.shared-upgrade.test.ts src/infra/fs-safe-pinned-write-errno.test.ts src/plugin-sdk/fs-safe-compat.test.ts src/plugins/contracts/extension-runtime-dependencies.contract.test.ts src/plugins/contracts/package-manifest.contract.test.ts test/scripts/worker-deploy-build-plugin.test.ts test/scripts/runtime-script-assets.test.ts --maxWorkers=2
+          node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-engine.test.ts src/agents/sandbox/shared-workspace-files.test.ts src/agents/sandbox/shared-workspace-migration.test.ts src/agents/sandbox/workspace-layout.repair.test.ts src/agents/sandbox/host-paths.test.ts src/agents/sandbox/prune.test.ts src/agents/sandbox/validate-sandbox-security.test.ts src/commands/sandbox.test.ts src/commands/sandbox-recreate-targets.test.ts src/commands/doctor-sandbox-workspaces.test.ts src/gateway/server-methods/sessions-files.shared-upgrade.test.ts src/infra/fs-safe-pinned-write-errno.test.ts src/plugin-sdk/fs-safe-compat.test.ts src/plugins/contracts/extension-runtime-dependencies.contract.test.ts src/plugins/contracts/package-manifest.contract.test.ts test/scripts/worker-deploy-build-plugin.test.ts test/scripts/runtime-script-assets.test.ts --maxWorkers=2
           node scripts/run-vitest.mjs src/agents/worktrees/service.gc-performance.test.ts --maxWorkers=1 -t 'defers an oversized fold independently until explicitly retried'
           main=4c83574fef79d7cc472e20962caf8a30545f11cd
           git cat-file -e "$main^{commit}" || git fetch --no-tags --depth=1 origin "$main"

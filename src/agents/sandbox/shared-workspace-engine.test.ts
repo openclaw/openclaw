@@ -37,7 +37,7 @@ it.each([
   });
   const capture = captureSharedWorkspaceDockerTarget(caller.signal);
   expect(timeout).toHaveBeenCalledWith(30_000);
-  expect(vi.mocked(execContainer).mock.calls[0]?.[1][0]).toBe(query);
+  await vi.waitFor(() => expect(vi.mocked(execContainer).mock.calls[0]?.[1][0]).toBe(query));
   expect(vi.mocked(execContainer).mock.calls[0]?.[2]?.signal).toBeInstanceOf(AbortSignal);
   const rejected =
     cause === "caller"
