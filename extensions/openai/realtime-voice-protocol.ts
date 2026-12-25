@@ -361,6 +361,7 @@ export abstract class OpenAIRealtimeProtocol {
       response: {
         conversation: "none",
         output_modalities: ["audio"],
+        tool_choice: "none",
         input: [
           {
             type: "message",
