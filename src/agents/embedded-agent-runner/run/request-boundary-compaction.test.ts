@@ -143,7 +143,8 @@ type Reply =
   | "hang"
   | "slow-summary"
   | "slow-done"
-  | "billing-error";
+  | "billing-error"
+  | "too-long";
 let requests: Payload[];
 let requestUrls: string[];
 let replies: Reply[];
@@ -153,7 +154,7 @@ let slowDeltas: number;
 const anthropicEvents = (
   reply: Exclude<
     Reply,
-    "tool-unless-none" | "hang" | "slow-summary" | "slow-done" | "billing-error"
+    "tool-unless-none" | "hang" | "slow-summary" | "slow-done" | "billing-error" | "too-long"
   >,
 ) => {
   const toolBlock = { type: "tool_use", id: "toolu_fixture", name: "lookup", input: {} };
@@ -256,6 +257,12 @@ beforeEach(() => {
     ) as Payload;
     requests.push(payload);
     const next = replies.shift() ?? "done";
+    if (next === "too-long") {
+      return Response.json(
+        { error: { type: "invalid_request_error", message: "prompt is too long" } },
+        { status: 400 },
+      );
+    }
     if (next === "billing-error") {
       return new Response(
         JSON.stringify({
@@ -1036,12 +1043,20 @@ describe("history guard compaction at the request boundary", () => {
     },
   );
 
-  it.each([
-    { boundary: "safe", safe: true },
-    { boundary: "unsafe", safe: false },
+  it.each<{
+    name: string;
+    safe?: boolean;
+    contextTokens?: number;
+    next?: Reply[];
+    sent: number;
+  }>([
+    { name: "summarizes at a safe boundary", next: ["summary"], sent: 3 },
+    { name: "stops at an unsafe boundary", safe: false, sent: 2 },
+    { name: "stops there over the window too", safe: false, contextTokens: 130_000, sent: 2 },
+    { name: "stops after one refused round", next: ["too-long", "length"], sent: 4 },
   ])(
-    "never passes the history limit after a cut-off summary ($boundary boundary)",
-    async ({ safe }) => {
+    "at the history limit after a cut-off summary: $name",
+    async ({ safe = true, contextTokens = 100, next = [], sent }) => {
       const { scope, writer } = await stored();
       for (let i = 0; i < 14; i++) {
         await appendTurn(writer, i);
@@ -1056,15 +1071,16 @@ describe("history guard compaction at the request boundary", () => {
         await appendTurn(manager, i);
       }
       boundarySafe = safe;
-      replies = ["summary"];
-      if (!safe) {
-        await expect(f.prepareRequest(100)).rejects.toThrow(HISTORY_SUMMARY_FAILED_MESSAGE);
-        expect(requests).toHaveLength(2);
-        return;
+      replies = [...next];
+      const error: unknown = await f.prepareRequest(contextTokens).catch((e: unknown) => e);
+      expect(requests).toHaveLength(sent);
+      expect(requests.every(isSummaryRequest)).toBe(true);
+      if (next[0] === "summary") {
+        expect(error).toBeInstanceOf(RequestBoundaryCompactedSignal);
+        expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+      } else {
+        expect(error).toMatchObject({ message: HISTORY_SUMMARY_FAILED_MESSAGE });
       }
-      await expect(f.prepareRequest(100)).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
-      expect(requests.map(isSummaryRequest)).toEqual([true, true, true]);
-      expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
     },
   );
 

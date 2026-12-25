@@ -862,6 +862,7 @@ describe("checkpoint compaction", () => {
       largerReply?: { maxTokens: number; promptTokens: number };
       onMaxTokens?: (maxTokens: number | undefined) => void;
       replies?: string[];
+      refusal?: string;
     } = {},
   ) {
     const pathEntries = messages.map((message, index) => ({
@@ -875,6 +876,8 @@ describe("checkpoint compaction", () => {
     const streamFn: StreamFn = (model, context, streamOptions) => {
       sent = context.messages as AgentMessage[];
       options.onMaxTokens?.(streamOptions?.maxTokens);
+      const { refusal } = options;
+      options.refusal = undefined;
       const stream = createAssistantMessageEventStream();
       const message = {
         role: "assistant",
@@ -883,7 +886,8 @@ describe("checkpoint compaction", () => {
         provider: model.provider,
         model: model.id,
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
-        stopReason: "stop",
+        stopReason: refusal ? "error" : "stop",
+        ...(refusal ? { errorMessage: refusal } : {}),
         timestamp: 9,
       } as AssistantMessage;
       stream.push({ type: "done", reason: "stop", message });
@@ -1113,6 +1117,45 @@ describe("checkpoint compaction", () => {
     });
     expect(limits).toEqual([expected]);
     expect(sent.slice(0, -1)).toEqual(history.slice(-kept));
+  });
+
+  it.each([
+    "Your input exceeds the context window of this model.",
+    "input length and `max_tokens` exceed context limit: 180000 + 24000 > 200000",
+  ])("returns to the original reply limit after a refusal: %s", async (refusal) => {
+    const limits: Array<number | undefined> = [];
+    const history: AgentMessage[] = [
+      { role: "user", content: "OLD ".repeat(1_000), timestamp: 1 },
+      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+    ];
+    await sendCold(history, {
+      largerReply: { maxTokens: 24_000, promptTokens: 90_000 },
+      onMaxTokens: (maxTokens) => limits.push(maxTokens),
+      refusal,
+    });
+    expect(limits).toEqual([24_000, 16_000]);
+  });
+
+  it("counts the omitted-history marker before using the larger reply", async () => {
+    const history: AgentMessage[] = [
+      makeAgentAssistantMessage({
+        content: [{ type: "text", text: "OLD ".repeat(1_000) }],
+        timestamp: 1,
+      }),
+      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+    ];
+    const full = (await sendCold(history)).reduce(
+      (sum, message) => sum + estimateMessageTokenPressure(message),
+      0,
+    );
+    const limits: Array<number | undefined> = [];
+    const sent = await sendCold(history, {
+      promptTokens: full,
+      largerReply: { maxTokens: 24_000, promptTokens: full - 1 },
+      onMaxTokens: (maxTokens) => limits.push(maxTokens),
+    });
+    expect(limits).toEqual([16_000]);
+    expect(sent.slice(1, -1)).toEqual(history);
   });
 
   it("keeps all history when retry guidance no longer fits beside the larger reply", async () => {

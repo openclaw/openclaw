@@ -529,11 +529,11 @@ export function createRequestBoundaryCompaction(params: {
       }
       return undefined;
     };
-    const canCompact = overWindow || params.isToolBoundarySafe?.() === true;
-    if (failed && !(historyGuard.shouldCompact && canCompact)) {
+    const boundarySafe = params.isToolBoundarySafe?.() === true;
+    if (failed && !(historyGuard.shouldCompact && boundarySafe)) {
       return continueWithoutCompaction();
     }
-    if (!canCompact) {
+    if (!overWindow && !boundarySafe) {
       return undefined;
     }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
@@ -610,12 +610,16 @@ export function createRequestBoundaryCompaction(params: {
               },
       },
     );
+    const alreadyFailed = failed;
     failed = true;
     log.warn(
       historyGuard.shouldCompact
         ? "Request-boundary compaction committed nothing; stopping before the history limit"
         : "Request-boundary compaction committed nothing; continuing without it",
     );
-    return continueWithoutCompaction(compactionError);
+    if (alreadyFailed && compactionError) {
+      log.warn(`Required summary failed: ${formatErrorMessage(compactionError)}`);
+    }
+    return continueWithoutCompaction(alreadyFailed ? undefined : compactionError);
   };
 }

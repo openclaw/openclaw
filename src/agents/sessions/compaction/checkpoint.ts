@@ -765,6 +765,7 @@ export function createColdCheckpointRequest(params: {
         : [];
     },
   );
+  let { largerReply } = params;
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
   let refusedReasoning: ReadonlySet<unknown> | undefined;
   return async (instruction, signal, onProgress) => {
@@ -780,23 +781,16 @@ export function createColdCheckpointRequest(params: {
     const isNative = nativeToolNames(params.model, params.tools, deferred);
     const paired = isNative ? dropSupersededPlaceholders(history, isNative) : history;
     const requestTokens = estimateMessageTokenPressure(request);
-    const historyTokens = paired.reduce(
-      (sum, { message }) => sum + estimateMessageTokenPressure(message),
-      0,
-    );
-    const largerRoom = (params.largerReply?.promptTokens ?? 0) - requestTokens;
-    const larger =
-      params.largerReply &&
-      retryHistoryLimit === Number.POSITIVE_INFINITY &&
-      (historyTokens <= largerRoom ||
-        (historyTokens > params.promptTokens - requestTokens &&
-          fitColdHistory(paired, largerRoom).messages.length > 0))
-        ? params.largerReply
-        : undefined;
-    const { messages: fitted, dropped } = fitColdHistory(
-      paired,
-      Math.min(retryHistoryLimit, (larger?.promptTokens ?? params.promptTokens) - requestTokens),
-    );
+    const fitBeside = (promptTokens: number) => {
+      const fit = fitColdHistory(paired, Math.min(retryHistoryLimit, promptTokens - requestTokens));
+      const kept = fit.messages.slice(-paired.length);
+      return { ...fit, complete: paired.every(({ message }, index) => kept[index] === message) };
+    };
+    const original = fitBeside(params.promptTokens);
+    const larger = largerReply && { ...largerReply, ...fitBeside(largerReply.promptTokens) };
+    const useLarger =
+      larger && (larger.complete || (!original.complete && larger.messages.length > 0));
+    const { messages: fitted, dropped } = useLarger ? larger : original;
     const shortened = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
     const messages = refusedReasoning
       ? shortenSentReasoning(shortened, refusedReasoning)
@@ -808,7 +802,7 @@ export function createColdCheckpointRequest(params: {
     }
     const options = {
       ...params.options,
-      ...(larger ? { maxTokens: larger.maxTokens } : {}),
+      ...(useLarger ? { maxTokens: larger.maxTokens } : {}),
       signal,
       toolChoice: "none" as const,
       ...(deferred ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferred } : {}),
@@ -858,15 +852,17 @@ export function createColdCheckpointRequest(params: {
       !isRateLimitErrorMessage(response.errorMessage ?? "") &&
       (isContextOverflow(response) ||
         isContextOverflowErrorFromTables(response.errorMessage) ||
-        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large")) &&
-      extractObservedOverflowTokenCount(response.errorMessage) === undefined
+        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large"))
     ) {
-      const sentHistory = messages.reduce(
-        (sum, message) => sum + estimateMessageTokenPressure(message),
-        0,
-      );
-      retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
-      refusedReasoning = sentReasoning;
+      largerReply = undefined;
+      if (extractObservedOverflowTokenCount(response.errorMessage) === undefined) {
+        const sentHistory = messages.reduce(
+          (sum, message) => sum + estimateMessageTokenPressure(message),
+          0,
+        );
+        retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
+        refusedReasoning = sentReasoning;
+      }
     }
     const reply = dropped ? { ...response, historyDropped: true } : response;
     return requestKey && response.stopReason === "error" && response.api === requestApi
