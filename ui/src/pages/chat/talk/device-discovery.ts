@@ -1,9 +1,9 @@
 import { t } from "../../../i18n/index.ts";
-import {
-  deviceIssueFromError,
-  type RealtimeTalkDeviceIssue,
-  type RealtimeTalkDeviceKind,
-  type RealtimeTalkInputDevice,
+import { deviceIssueFromError } from "./device-errors.ts";
+import type {
+  RealtimeTalkDeviceIssue,
+  RealtimeTalkDeviceKind,
+  RealtimeTalkInputDevice,
 } from "./input.ts";
 
 type RealtimeTalkDeviceDiscovery = {

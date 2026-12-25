@@ -34,24 +34,6 @@ export type RealtimeTalkDeviceIssue = keyof typeof deviceIssueMessageKeys;
 
 export type RealtimeTalkDeviceKind = "audioinput" | "videoinput";
 
-const deviceIssueByMediaErrorName = new Map<string, RealtimeTalkDeviceIssue>([
-  ["NotAllowedError", "permission-blocked"],
-  ["NotFoundError", "none-found"],
-  ["NotReadableError", "busy"],
-  ["InvalidStateError", "page-inactive"],
-]);
-
-export function mediaDeviceErrorName(error: unknown): string | undefined {
-  if (error instanceof DOMException) {
-    return error.name;
-  }
-  return error instanceof Error && error.name === "OverconstrainedError" ? error.name : undefined;
-}
-
-export function deviceIssueFromError(error: unknown): RealtimeTalkDeviceIssue {
-  return deviceIssueByMediaErrorName.get(mediaDeviceErrorName(error) ?? "") ?? "failed";
-}
-
 export function realtimeTalkDeviceIssueMessage(
   issue: RealtimeTalkDeviceIssue,
   kind: RealtimeTalkDeviceKind,
@@ -72,8 +54,4 @@ export function observeRealtimeTalkDevices(onChange: () => void): () => void {
     return () => undefined;
   }
   return listen(devices, "devicechange", onChange);
-}
-
-export function describeRealtimeTalkInputError(error: unknown): string {
-  return realtimeTalkDeviceIssueMessage(deviceIssueFromError(error), "audioinput");
 }
