@@ -4,7 +4,6 @@ import nodePath from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import {
   applyConfigEnvVars,
@@ -52,6 +51,10 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import {
+  closeAgentAndStateDatabasesForTest,
+  useAgentDatabaseDirectories,
+} from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
@@ -103,7 +106,7 @@ import { GatewayConfigReloadSupersededError } from "./server-reload-contracts.js
 import { createTerminalLaunchPolicy } from "./terminal/launch.js";
 import { configReloadFailureLine } from "./test-helpers.assertions.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories();
 type HarnessOptions = Parameters<typeof createReloaderHarness>[1];
 async function createReadyWriteReloader(...args: Parameters<typeof createWriteReloaderHarness>) {
   const harness = createWriteReloaderHarness(...args);
@@ -714,6 +717,7 @@ describe("startGatewayConfigReloader include files", () => {
       expect(onHotReload).toHaveBeenCalledOnce();
     } finally {
       await reloader.stop();
+      await closeAgentAndStateDatabasesForTest();
       await rm(rootDir, { force: true, recursive: true });
     }
   });
