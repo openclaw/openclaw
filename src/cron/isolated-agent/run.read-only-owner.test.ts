@@ -74,7 +74,7 @@ it.each([
     creatorLineageParentDepth: 2,
   },
   { target: "session:daily", mode: "read-only", expected: "read-only" },
-  { target: "session:daily", mode: "workspace", expected: undefined },
+  { target: "session:daily", mode: "workspace", expected: "workspace" },
   { target: "current", mode: "read-only", expected: "read-only" },
   { target: "isolated", mode: "workspace", expected: undefined },
   { target: "isolated", mode: undefined, expected: undefined },
@@ -150,7 +150,10 @@ it.each([
       wakeMode: "now",
       schedule: { kind: "every", everyMs: 60_000 },
       sessionTarget: target,
-      payload: { kind: "agentTurn", message: "touch proof" },
+      payload: {
+        kind: "agentTurn",
+        message: "Summarize the daily report",
+      },
       delivery: { mode: "none" },
     } satisfies CronJobCreate;
     await inRun("read-only-creator", undefined, async (_identity, admitted) => {
@@ -199,7 +202,8 @@ it.each([
     }
     const grant = readRunExecutionGrant(seen ?? {});
     if (target === "session:daily") {
-      expect(grant?.permissionCeiling).toBe(expected);
+      expect(grant?.permissionMode).toBe(expected);
+      expect(grant?.permissionCeiling).toBeUndefined();
       expect(seen?.sessionKey).toBe(namedKey);
       const saved = await readSessionEntryReadOnlyInWorker({ agentId, sessionKey: namedKey });
       expect(saved?.permissionMode).toBe("workspace");

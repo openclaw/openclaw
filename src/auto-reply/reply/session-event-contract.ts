@@ -176,6 +176,8 @@ export type SessionEventSourcePolicy = Readonly<
 >;
 
 export type ScheduledSessionAutomation = {
+  /** Read once at turn admission, after any wait for the destination. */
+  readOwnerReadOnly?: () => Promise<boolean>;
   job: CronStoredJob;
   occurrence: import("../../cron/scheduled-occurrence.js").ScheduledOccurrence;
   modelFallbackPolicy?: {

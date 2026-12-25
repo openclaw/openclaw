@@ -132,29 +132,8 @@ export async function runCronSessionTurn(
     const delivery =
       job.payload.kind === "agentTurn" ? await resolveCronDeliveryContext(params) : undefined;
     assertCurrent();
-    // Constrain only this event, not subsequent turns in the destination conversation.
     const policy = normalizeCronScheduledToolPolicy(job.scheduledToolPolicy);
-    let ownerReadOnly = false;
-    if (policy?.mode === "account") {
-      const sessionKey = resolveCronAgentSessionKey({
-        sessionKey: policy.ownerSessionKey,
-        agentId: params.agentId,
-        cfg: params.cfg,
-        mainKey: params.cfg.session?.mainKey,
-      });
-      const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? params.agentId;
-      const owner = await readSessionEntryInWorker({
-        agentId,
-        sessionKey,
-        storePath: resolveSessionStorePathCore(params.cfg.session?.store, { agentId }),
-        projection: "list",
-        readConsistency: "latest",
-      });
-      assertCurrent();
-      ownerReadOnly = owner?.permissionMode === "read-only";
-    }
     const expectedTarget = await captureSessionEventTarget(params.agentId, params.sessionKey, {
-      permissionCeiling: ownerReadOnly ? "read-only" : undefined,
       assertCurrent,
     });
     assertCurrent();
@@ -297,6 +276,26 @@ export async function runCronSessionTurn(
       abortSignal: params.abortSignal,
       scheduledAutomation: {
         job,
+        readOwnerReadOnly:
+          policy?.mode === "account"
+            ? async () => {
+                const sessionKey = resolveCronAgentSessionKey({
+                  sessionKey: policy.ownerSessionKey,
+                  agentId: params.agentId,
+                  cfg: params.cfg,
+                  mainKey: params.cfg.session?.mainKey,
+                });
+                const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? params.agentId;
+                const owner = await readSessionEntryInWorker({
+                  agentId,
+                  sessionKey,
+                  storePath: resolveSessionStorePathCore(params.cfg.session?.store, { agentId }),
+                  projection: "list",
+                  readConsistency: "latest",
+                });
+                return owner?.permissionMode === "read-only";
+              }
+            : undefined,
         occurrence: params.occurrence,
         ...admission,
         readmitOperator: admission ? restoreOperator : undefined,
