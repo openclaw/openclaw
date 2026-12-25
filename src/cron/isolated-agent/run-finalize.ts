@@ -27,13 +27,18 @@ import {
 } from "../run-diagnostics.js";
 import type {
   CronDeliveryTrace,
+  CronDeliveryTraceMessageTarget,
   CronFailureNotificationDetail,
   CronRunTelemetry,
 } from "../types.js";
 import { resolveCronChannelOutputPolicy } from "./channel-output-policy.js";
 import type { DispatchCronDeliveryState } from "./delivery-dispatch-types.js";
 import { resolveCronPayloadOutcome } from "./helpers.js";
-import { buildCronDeliveryTrace, loadCronDeliveryRuntime } from "./run-delivery-trace.js";
+import {
+  buildCronDeliveryTrace,
+  collectFinalCronMessageToolTargets,
+  loadCronDeliveryRuntime,
+} from "./run-delivery-trace.js";
 import type { PreparedCronRunContext } from "./run-prepare.js";
 import {
   adoptCronRunSessionMetadata,
@@ -307,7 +312,10 @@ export async function finalizeCronRun(params: {
       : undefined,
   );
   const resolveRunOutcome = (
-    result?: Partial<DispatchCronDeliveryState> & { delivery?: CronDeliveryTrace },
+    result?: Partial<DispatchCronDeliveryState> & {
+      delivery?: CronDeliveryTrace;
+      finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
+    },
   ) => {
     const disposition = result?.disposition;
     const failure =
@@ -370,6 +378,7 @@ export async function finalizeCronRun(params: {
       deliveryError,
       deliverySuppressionReason: result?.deliverySuppressionReason,
       delivery: result?.delivery,
+      finalMessageToolSentTo: result?.finalMessageToolSentTo,
       diagnostics: mergeCronRunDiagnostics(
         runDiagnostics,
         result?.diagnostics,
@@ -408,6 +417,10 @@ export async function finalizeCronRun(params: {
     didSendViaMessageTool: finalRunResult.didSendViaMessagingTool,
     messageToolSentTargets: finalRunResult.messagingToolSentTargets,
   });
+  const finalMessageToolSentTo = collectFinalCronMessageToolTargets({
+    sourceDeliveryOutcome,
+    resolvedDelivery: prepared.resolvedDelivery,
+  });
   const hasIntentionalSilentReply = replyDisposition === "silent";
   if (hasFatalStructuredErrorPayload && prepared.deliveryRequested) {
     await cleanupRunSession("cron-delete-after-run-fatal-error");
@@ -422,6 +435,7 @@ export async function finalizeCronRun(params: {
       delivered: sourceDeliveryOutcome.verifiedMessageToolDelivery,
       deliveryAttempted: sourceDeliveryOutcome.verifiedMessageToolDelivery,
       delivery: deliveryTrace,
+      finalMessageToolSentTo,
     });
   }
   params.markCronRunSessionCleanupHandled();
@@ -491,5 +505,9 @@ export async function finalizeCronRun(params: {
     hasFatalErrorPayload = true;
     embeddedRunError = pendingPresentationWarningError;
   }
-  return resolveRunOutcome({ ...deliveryResult, delivery: deliveryTrace });
+  return resolveRunOutcome({
+    ...deliveryResult,
+    delivery: deliveryTrace,
+    finalMessageToolSentTo,
+  });
 }

@@ -397,6 +397,9 @@ export async function finalizeCompletedCronRunOutcomes(
               completionNotification: {
                 ...(outcome.summary !== undefined ? { summary: outcome.summary } : {}),
                 ...(outcome.replyDisposition ? { replyDisposition: outcome.replyDisposition } : {}),
+                ...(outcome.finalMessageToolSentTo !== undefined
+                  ? { finalMessageToolSentTo: outcome.finalMessageToolSentTo }
+                  : {}),
               },
             };
           }

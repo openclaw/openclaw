@@ -364,6 +364,131 @@ describe("notification intents", () => {
     expect(replyText).not.toContain("ABCD-1234");
   });
 
+  it("redacts sensitive values that straddle the 4,000-character tail boundary before limiting", () => {
+    const tail = "x".repeat(3_990);
+    const intent = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "long-script",
+        runId: "run-long",
+        sessionKey: "agent:ops:cron:long-script:run:sess-long",
+        job: { name: "Long Script", agentId: "ops" },
+      },
+      {
+        agentId: "ops",
+        sessionKeys: ["agent:ops:main"],
+        cronNotification: {
+          summary: [
+            "prefix ".repeat(30),
+            "Visit https://auth.example.com/device and enter code",
+            `API_KEY=boundarySecretValue9876543210\n${tail}`,
+          ].join(" "),
+        },
+      },
+    )!;
+
+    const replyText =
+      intent.summarySource?.kind === "scheduled-task-finished" ? intent.summarySource.reply : "";
+    expect(replyText).not.toContain("boundarySecretValue9876543210");
+    expect(replyText).not.toContain("https://auth.example.com/device");
+  });
+
+  it("matches cron.runs keyless-job visibility under named roles for sessionless commands", () => {
+    const roleCfg = {
+      gateway: {
+        roles: {
+          default: "viewer",
+          definitions: {
+            administrator: {
+              agents: "*",
+              sessions: { others: "write" },
+              scopes: ["operator.admin"],
+            },
+            reader: {
+              agents: "*",
+              sessions: { others: "view" },
+              scopes: ["operator.read"],
+            },
+            suggester: {
+              agents: "*",
+              sessions: { others: "suggest" },
+              scopes: ["operator.read"],
+            },
+            researchOnly: {
+              agents: ["research"],
+              sessions: { others: "view" },
+              scopes: ["operator.read"],
+            },
+            viewer: {
+              agents: "*",
+              sessions: { others: "invited" },
+              scopes: ["operator.read"],
+            },
+            restricted: {
+              agents: "*",
+              sessions: { others: "none" },
+              scopes: ["operator.read"],
+            },
+          },
+        },
+      },
+    } as OpenClawConfig;
+    const intent = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "cli-backup",
+        runId: "run-cli",
+        job: { name: "CLI Backup", agentId: "ops" },
+      },
+      {
+        agentId: "ops",
+        sessionKeys: [],
+        cronNotification: { hasOutput: true },
+      },
+    )!;
+
+    const makeRoleClient = (
+      profileId: string,
+      role: string,
+      scopes: string[] = ["operator.read"],
+    ) =>
+      ({
+        connect: { scopes },
+        authenticatedUserProfile: { profileId, displayName: null, hasAvatar: false, updatedAt: 0 },
+        preparedSessionProfile: { profileId, role, aliases: new Set([profileId]) },
+      }) as unknown as GatewayClient;
+
+    const check = (
+      candidate: GatewayClient,
+      sessionCap?: "write" | "suggest" | "view" | "invited" | "none",
+    ) =>
+      intent.canReceive({
+        cfg: roleCfg,
+        client: candidate,
+        sessionAccess: () => ({
+          sharing: { sessionCap } as never,
+          target: () => null,
+        }),
+      });
+
+    expect(check(makeRoleClient("admin-1", "administrator"), "write")).toBe(true);
+    expect(check(makeRoleClient("reader-1", "reader"), "view")).toBe(true);
+    expect(check(makeRoleClient("suggester-1", "suggester"), "suggest")).toBe(true);
+    expect(check(makeRoleClient("res-1", "researchOnly"), "view")).toBe(false);
+    expect(check(makeRoleClient("viewer-1", "viewer"), "invited")).toBe(false);
+    expect(check(makeRoleClient("none-1", "restricted"), "none")).toBe(false);
+    expect(check(client, undefined)).toBe(false);
+    expect(
+      check({ connect: { scopes: ["operator.admin"] } } as unknown as GatewayClient, undefined),
+    ).toBe(true);
+  });
+
   it.each([
     ["skipped run", { action: "finished", status: "skipped", jobId: "j1" }, undefined],
     [

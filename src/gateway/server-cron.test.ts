@@ -2627,4 +2627,130 @@ describe("buildGatewayCronService", () => {
     expect(finished).toHaveLength(1);
     expect((finished[0]?.opts as { cronNotification?: unknown })?.cronNotification).toBeUndefined();
   });
+
+  it("keeps progress-only message-tool sends out of cronNotification.replyOrigins", async () => {
+    const { progressSendMark } =
+      await import("../agents/embedded-agent-helpers/messaging-dedupe.js");
+    const { collectFinalCronMessageToolTargets } =
+      await import("../cron/isolated-agent/run-delivery-trace.js");
+    const finalTargets = collectFinalCronMessageToolTargets({
+      resolvedDelivery: {
+        ok: true,
+        mode: "explicit",
+        channel: "slack",
+        to: "U1",
+        accountId: "work",
+      },
+      sourceDeliveryOutcome: {
+        visibleDeliveries: [
+          {
+            via: "message_tool",
+            verifiedTarget: false,
+            target: {
+              tool: "message",
+              provider: "telegram",
+              accountId: "default",
+              to: "42",
+              ...progressSendMark("message", { final: false }),
+            },
+          },
+          {
+            via: "message_tool",
+            verifiedTarget: true,
+            target: {
+              tool: "message",
+              provider: "slack",
+              accountId: "work",
+              to: "U1",
+            },
+          },
+        ],
+        verifiedMessageToolDelivery: true,
+        satisfiesSourceDelivery: true,
+        unverifiedMessageToolDelivery: false,
+      },
+    });
+    expect(finalTargets).toEqual([{ channel: "slack", accountId: "work", to: "U1" }]);
+
+    const broadcasts: Array<{ event: string; payload: unknown; opts: unknown }> = [];
+    const cfg = createCronConfig("server-cron-progress-vs-final");
+    const service = loadCronService(cfg, {
+      broadcast: (event, payload, opts) => {
+        broadcasts.push({ event, payload, opts });
+      },
+    });
+    try {
+      await service.cron.start();
+      const job = await addAgentTurnJob(service, "progress-then-slack", "briefing", {
+        agentId: "main",
+        delivery: { mode: "announce", channel: "slack", accountId: "work", to: "U1" },
+      });
+      mocks.runAgent.mockResolvedValueOnce({
+        status: "ok",
+        summary: "Final briefing delivered to Slack.",
+        delivered: true,
+        deliveryAttempted: true,
+        delivery: {
+          intended: { channel: "slack", accountId: "work", to: "U1", source: "explicit" },
+          resolved: {
+            ok: true,
+            channel: "slack",
+            accountId: "work",
+            to: "U1",
+            source: "explicit",
+          },
+          messageToolSentTo: [{ channel: "telegram", accountId: "default", to: "42" }],
+          receipts: [{ channel: "slack", accountId: "work", to: "U1", messageId: "sl-final-1" }],
+          fallbackUsed: true,
+          delivered: true,
+        },
+        finalMessageToolSentTo: [],
+      });
+      await service.cron.run(job.id, "force");
+
+      const progressOnlyJob = await addAgentTurnJob(service, "progress-only-none", "check", {
+        agentId: "main",
+        delivery: { mode: "none" },
+      });
+      mocks.runAgent.mockResolvedValueOnce({
+        status: "ok",
+        summary: "Final summary ready in Automations.",
+        delivered: false,
+        deliveryAttempted: false,
+        delivery: {
+          intended: { channel: "last", to: null, source: "last" },
+          messageToolSentTo: [{ channel: "telegram", accountId: "default", to: "42" }],
+          fallbackUsed: false,
+          delivered: false,
+        },
+        finalMessageToolSentTo: [],
+      });
+      await service.cron.run(progressOnlyJob.id, "force");
+    } finally {
+      await service.cron.stopAndDrain?.();
+    }
+
+    const finished = broadcasts.filter(
+      (entry) =>
+        entry.event === "cron" &&
+        typeof entry.payload === "object" &&
+        entry.payload !== null &&
+        (entry.payload as { action?: string }).action === "finished",
+    );
+    expect(finished).toHaveLength(2);
+    expect(finished[0]?.opts).toMatchObject({
+      cronNotification: {
+        summary: "Final briefing delivered to Slack.",
+        replyOrigins: [{ channel: "slack", accountId: "work", to: "U1" }],
+      },
+    });
+    expect(finished[1]?.opts).toMatchObject({
+      cronNotification: {
+        summary: "Final summary ready in Automations.",
+      },
+    });
+    expect(
+      (finished[1]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("replyOrigins");
+  });
 });

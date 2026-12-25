@@ -191,6 +191,47 @@ describe("notification summaries", () => {
     expect(outboundPrompt).not.toContain("WXYZ-5678");
   });
 
+  it("redacts complete long script output before bounding utility provider input to 4,000 chars", async () => {
+    mocks.run.mockClear();
+    mocks.run.mockResolvedValueOnce({ text: "Long script completed cleanly." });
+    const cfgWithCustomPattern = {
+      ...cfg,
+      logging: { redactPatterns: ["CUSTOM_TOKEN=[A-Z0-9_-]+"] },
+    } as OpenClawConfig;
+    const summarize = createNotificationSummarizer({
+      getRuntimeConfig: () => cfgWithCustomPattern,
+      timeoutMs: 60_000,
+    });
+    const tail = "a".repeat(3_980);
+    const longReply = [
+      "Header line before boundary.",
+      "Visit https://auth.example.com/device and enter code ZXCV-9876",
+      `CUSTOM_TOKEN=customSecretBoundary999 API_KEY=splitSecretBoundary12345\n${tail}`,
+    ].join("\n");
+
+    await expect(
+      summarize({
+        kind: "scheduled-task-finished",
+        sessionKey: "agent:research:cron:script:run:sess-long",
+        agentId: "research",
+        jobId: "script",
+        sessionId: "sess-long",
+        jobName: "Long Script",
+        reply: longReply,
+      }),
+    ).resolves.toBe("Long script completed cleanly.");
+
+    const rawPrompt = mocks.run.mock.calls[0]?.[0]?.prompt;
+    const parsed = JSON.parse(typeof rawPrompt === "string" ? rawPrompt : "{}") as {
+      reply?: string;
+    };
+    expect(parsed.reply?.length).toBeLessThanOrEqual(4_000);
+    expect(parsed.reply).not.toContain("customSecretBoundary999");
+    expect(parsed.reply).not.toContain("splitSecretBoundary12345");
+    expect(parsed.reply).not.toContain("ZXCV-9876");
+    expect(parsed.reply).not.toContain("https://auth.example.com/device");
+  });
+
   it("binds scheduled-task-finished summaries to the recorded or matching retained run session", async () => {
     mocks.run.mockClear();
     mocks.run.mockResolvedValueOnce({ text: "Briefing ready." });

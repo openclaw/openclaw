@@ -19,7 +19,12 @@ import { cronScriptFailureMetadata, formatCronScriptFailure } from "../cron/scri
 import { CronService } from "../cron/service.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import { createCronScriptRuntime } from "../cron/trigger-script.js";
-import type { CronEvent, CronJob, CronStoredJob } from "../cron/types.js";
+import type {
+  CronDeliveryTraceMessageTarget,
+  CronEvent,
+  CronJob,
+  CronStoredJob,
+} from "../cron/types.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -127,7 +132,12 @@ function toNotificationReplyOrigin(target: {
   };
 }
 
-function confirmedCronReplyOrigins(evt: CronEvent): NotificationReplyOrigin[] {
+function confirmedCronReplyOrigins(
+  evt: CronEvent,
+  completion?: {
+    finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
+  },
+): NotificationReplyOrigin[] {
   const destinations: NotificationReplyOrigin[] = [];
   const seen = new Set<string>();
   const add = (origin: NotificationReplyOrigin | undefined) => {
@@ -149,11 +159,21 @@ function confirmedCronReplyOrigins(evt: CronEvent): NotificationReplyOrigin[] {
   for (const receipt of evt.delivery?.receipts ?? []) {
     add(toNotificationReplyOrigin(receipt));
   }
-  for (const sent of evt.delivery?.messageToolSentTo ?? []) {
+  const messageToolTargets =
+    completion?.finalMessageToolSentTo !== undefined
+      ? completion.finalMessageToolSentTo
+      : (evt.delivery?.messageToolSentTo ?? []);
+  for (const sent of messageToolTargets) {
     add(toNotificationReplyOrigin(sent));
   }
+  const progressOnlyMessageTool =
+    completion?.finalMessageToolSentTo !== undefined &&
+    completion.finalMessageToolSentTo.length === 0 &&
+    (evt.delivery?.messageToolSentTo?.length ?? 0) > 0 &&
+    evt.delivery?.fallbackUsed !== true;
   if (
     destinations.length === 0 &&
+    !progressOnlyMessageTool &&
     (evt.delivered === true ||
       evt.deliveryStatus === "delivered" ||
       evt.delivery?.delivered === true) &&
@@ -173,6 +193,7 @@ function buildCronNotificationFacts(
     completionNotification?: {
       summary?: string;
       replyDisposition?: "visible" | "silent" | "empty";
+      finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
     };
   },
 ): CronNotificationFacts | undefined {
@@ -195,7 +216,7 @@ function buildCronNotificationFacts(
     normalizeCronCompletionText(rawSummary) !== undefined
       ? true
       : undefined;
-  const replyOrigins = confirmedCronReplyOrigins(evt);
+  const replyOrigins = confirmedCronReplyOrigins(evt, completion);
   return summary || hasOutput || replyOrigins.length > 0
     ? {
         ...(hasOutput ? { hasOutput } : {}),

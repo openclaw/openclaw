@@ -658,6 +658,7 @@ async function executeDetachedCronJob(
     delivered: res.delivered,
     deliveryAttempted: res.deliveryAttempted,
     delivery: res.delivery,
+    finalMessageToolSentTo: res.finalMessageToolSentTo,
     sessionId: res.sessionId,
     sessionKey: res.sessionKey,
     agentTerminal: res.agentTerminal,

@@ -218,6 +218,7 @@ export type CronRunDeliveryResult = {
   deliverySuppressionReason?: NormalizeReplySkipReason;
   deliveryState?: CronResolvedDeliveryState;
   delivery?: CronDeliveryTrace;
+  finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
 };
 
 export type CronTriggerEvalOutcome = {

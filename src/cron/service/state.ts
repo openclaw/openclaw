@@ -26,6 +26,7 @@ import { cronStoreKey } from "../store/key.js";
 import { resolveCronStoreKeyAsync, resolveDefaultCronStorePath } from "../store/paths.js";
 import type { QuarantinedCronConfigJob } from "../types-shared.js";
 import type {
+  CronDeliveryTraceMessageTarget,
   CronWebhookDeliveryOutcome,
   CronTriggerEvaluationResult,
   CronAgentExecutionPhaseUpdate,
@@ -64,6 +65,7 @@ type CronEventContext = {
   completionNotification?: {
     summary?: string;
     replyDisposition?: AgentRunTerminalReplySnapshot["disposition"];
+    finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
   };
 };
 

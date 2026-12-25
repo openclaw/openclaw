@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
+  NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH,
   redactNotificationSummaryInput,
   sanitizeNotificationDetail,
   type NotificationSummarySource,
@@ -96,7 +97,11 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
     source.kind === "scheduled-task-finished"
       ? redactNotificationSummaryInput(source.reply, cfg.logging)
       : undefined;
-  if (source.kind === "scheduled-task-finished" && !redactedScheduledReply) {
+  const boundedScheduledReply =
+    redactedScheduledReply && redactedScheduledReply.length > NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH
+      ? redactedScheduledReply.slice(-NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH)
+      : redactedScheduledReply;
+  if (source.kind === "scheduled-task-finished" && !boundedScheduledReply) {
     return undefined;
   }
   const redactedAutomation =
@@ -143,7 +148,7 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
           : source.kind === "scheduled-task-finished"
             ? {
                 ...(redactedAutomation ? { automation: redactedAutomation } : {}),
-                reply: redactedScheduledReply,
+                reply: boundedScheduledReply,
               }
             : { question: source.question },
       ),

@@ -7,6 +7,7 @@ import type {
   WebPushDetailLevel,
   WebPushNotificationCategory,
 } from "../../packages/gateway-protocol/src/schema/push.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { stripHeartbeatToken } from "../auto-reply/heartbeat.js";
 import { isSilentReplyText } from "../auto-reply/tokens.js";
 import {
@@ -25,6 +26,11 @@ import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-o
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
 import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
+import {
+  authorizeCurrentOperatorRoleScopes,
+  resolveGatewayOperatorRoleActor,
+  resolveOperatorRoleAgents,
+} from "./operator-role-policy.js";
 import { ADMIN_SCOPE, READ_SCOPE } from "./operator-scopes.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import type {
@@ -32,6 +38,11 @@ import type {
   NotificationRunFacts,
 } from "./server-methods/shared-types.js";
 import type { GatewayClient } from "./server-methods/types.js";
+import {
+  isGatewayAdmin,
+  isSessionSharingOwnerEquivalent,
+  sharingIdentity,
+} from "./session-sharing-policy.js";
 import type { prepareProjectedSessionSharing } from "./session-sharing-read.js";
 import type { SessionSharingTarget } from "./session-sharing-target.types.js";
 import { canReceiveSessionEvent } from "./session-sharing.js";
@@ -95,7 +106,7 @@ export type NotificationSummarySource =
     };
 
 const NOTIFICATION_DETAIL_MAX_LENGTH = 240;
-const NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH = 4_000;
+export const NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH = 4_000;
 const QUESTION_DETAIL_MAX_LENGTH = 160;
 const SUMMARY_SECRET_ASSIGNMENT_RE =
   /\b((?:access|refresh)[_-]?token|api[_-]?key|token|password|passwd|secret)\s*([:=])\s*([^\s;&,"'`]+)/giu;
@@ -288,7 +299,34 @@ function cronRunCompletionVisibility(params: {
     : jobSessionKeys;
   return ({ cfg, client, sessionAccess }) => {
     if (owningSessionKeys.length === 0 && !runSessionKey) {
-      return !isNamedOperatorRoleEnforcementEnabled(cfg);
+      if (!isNamedOperatorRoleEnforcementEnabled(cfg)) {
+        return true;
+      }
+      const operatorActor = resolveGatewayOperatorRoleActor(client);
+      if (operatorActor?.kind === "operator" && authorizeCurrentOperatorRoleScopes(client, cfg)) {
+        return false;
+      }
+      if (
+        isGatewayAdmin(client) ||
+        client.internal?.openclawIdPrincipal?.kind === "owner" ||
+        client.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID
+      ) {
+        return true;
+      }
+      const identity = sharingIdentity(client, operatorActor);
+      if (!identity) {
+        return isSessionSharingOwnerEquivalent(client, operatorActor);
+      }
+      const sharing = sessionAccess().sharing;
+      if (
+        sharing.sessionCap !== "view" &&
+        sharing.sessionCap !== "suggest" &&
+        sharing.sessionCap !== "write"
+      ) {
+        return false;
+      }
+      const allowedAgents = resolveOperatorRoleAgents(client, cfg);
+      return !allowedAgents || !jobAgentId || allowedAgents.includes(jobAgentId);
     }
     const prepared = sessionAccess();
     if (
@@ -497,11 +535,7 @@ export function resolveEventNotificationIntent(
     ];
     const summarySessionKey = runSessionKey ?? sessionKeys[0];
     const summaryAgentId = runSessionKey ? runAgentId : meta.agentId;
-    const truncatedCompletion =
-      completionText && completionText.length > NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH
-        ? completionText.slice(-NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH)
-        : completionText;
-    const summaryReply = redactNotificationSummaryInput(truncatedCompletion);
+    const summaryReply = redactNotificationSummaryInput(completionText);
     const replyOrigins = opts?.cronNotification?.replyOrigins;
     return {
       category: "scheduled-task-finished",

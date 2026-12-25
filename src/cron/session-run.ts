@@ -22,6 +22,7 @@ import { isCronExecutionIdle } from "./execution-idle.js";
 import { requiresExternalCronDelivery } from "./isolated-agent/delivery-target.js";
 import {
   buildCronDeliveryTrace,
+  collectFinalCronMessageToolTargets,
   finalizeCronPromptForResolvedTools,
   resolveCronDeliveryContext,
 } from "./isolated-agent/run-delivery-trace.js";
@@ -452,6 +453,15 @@ export async function runCronSessionTurn(
               },
               fallbackUsed: conversationDelivered,
               delivered,
+            }),
+            finalMessageToolSentTo: collectFinalCronMessageToolTargets({
+              sourceDeliveryOutcome: result.sourceDeliveryOutcome ?? {
+                visibleDeliveries: [],
+                verifiedMessageToolDelivery: false,
+                satisfiesSourceDelivery: delivered === true,
+                unverifiedMessageToolDelivery: false,
+              },
+              resolvedDelivery: delivery.resolvedDelivery,
             }),
           }
         : {}),
