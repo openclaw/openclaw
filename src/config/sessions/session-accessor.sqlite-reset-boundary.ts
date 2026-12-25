@@ -1,5 +1,4 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import { clearSessionProgressCardForReset } from "../../session-cards/progress-card-store.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import {
@@ -11,10 +10,7 @@ import {
   createTranscriptIdentityReader,
   readCurrentProjectionSnapshot,
 } from "./session-accessor.sqlite-projection-read.js";
-import {
-  loadTranscriptEventsFromDatabase,
-  prepareTranscriptEventReadQuery,
-} from "./session-accessor.sqlite-read.js";
+import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { readActiveTranscriptEntryIdentityInSnapshot } from "./session-accessor.sqlite-transcript-anchor.js";
 import { ensureTranscriptHeader } from "./session-accessor.sqlite-transcript-header.js";
@@ -24,7 +20,6 @@ import {
   createSessionResetBoundaryEvent,
 } from "./session-reset-boundary-event.js";
 import { resolveResetBoundaryHeaderCwd } from "./transcript-header.js";
-import { transcriptEventResetNavigationSql } from "./transcript-payload.js";
 import type { InternalSessionEntry } from "./types.js";
 
 function createIndexedClearBoundaryEvent(
@@ -44,13 +39,11 @@ function createIndexedClearBoundaryEvent(
     ) {
       return undefined;
     }
-    const last = executeSqliteQueryTakeFirstSync(
-      database.db,
-      prepareTranscriptEventReadQuery(database, scope.sessionId, {
-        afterEventSeq: indexedSeq - 1,
-      }).select(transcriptEventResetNavigationSql(database.db).as("navigation")),
-    );
-    if (!last || asOptionalRecord(JSON.parse(last.navigation))?.id !== leafEventId) {
+    const [last] = loadTranscriptEventsFromDatabase(database, scope.sessionId, {
+      afterEventSeq: indexedSeq - 1,
+      projection: "reset-navigation",
+    });
+    if (asOptionalRecord(last)?.id !== leafEventId) {
       return undefined;
     }
     const readIdentity = createTranscriptIdentityReader(database, scope.sessionId);
