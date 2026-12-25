@@ -38,6 +38,7 @@ export type ParentForkSourceTranscript = {
   appendParentId: string | null;
   branchEntries: TranscriptEvent[];
   contextOnly?: true;
+  storedFields?: ReadonlyMap<string, Record<string, unknown>>;
   cwd?: string;
   version: number;
   labelsToWrite: Array<{ targetId: string; label: string; timestamp: string }>;
@@ -105,7 +106,7 @@ export function readParentForkUsage(event: { id?: unknown; message?: unknown; us
 }
 
 export function estimateParentForkPromptTokens(
-  source: Pick<ParentForkSourceTranscript, "branchEntries"> | null,
+  source: Pick<ParentForkSourceTranscript, "branchEntries" | "storedFields"> | null,
   readEvent: (event: TranscriptEvent) => TranscriptEvent = (event) => event,
 ): number | undefined {
   if (!source) {
@@ -139,6 +140,9 @@ export function estimateParentForkPromptTokens(
         message = rest;
       }
       contextEvent = { ...event, message: projectModelContextMessages([message])[0] };
+    }
+    if (source.storedFields && isRecord(contextEvent) && typeof contextEvent.id === "string") {
+      contextEvent = { ...contextEvent, ...source.storedFields.get(contextEvent.id) };
     }
     const serializedBytes = Buffer.byteLength(JSON.stringify(contextEvent)) + 1;
     byteEstimate += serializedBytes;
@@ -321,7 +325,7 @@ export function resolveParentForkSourceTranscript(
 
 function readForkContextEvents(
   snapshot: SessionTranscriptBoundedActiveContext,
-): TranscriptEvent[] | null {
+): (Pick<ParentForkSourceTranscript, "storedFields"> & { events: TranscriptEvent[] }) | null {
   const lastBoundary = snapshot.events.findLast(
     (event) => isRecord(event) && (event.type === "compaction" || event.type === "reset"),
   );
@@ -330,12 +334,24 @@ function readForkContextEvents(
       anchorIds.map((id) => [id, entries.filter((entry) => entry.type !== "reset")] as const),
     ),
   );
+  const stalePrompts = new Set(
+    snapshot.events
+      .slice(0, lastBoundary ? snapshot.events.indexOf(lastBoundary) : 0)
+      .filter(
+        (event) =>
+          isRecord(event) &&
+          event.type === "custom" &&
+          event.customType === "openclaw.system-prompt",
+      ),
+  );
   const ids = new Set(
     snapshot.events.flatMap((event) =>
-      isRecord(event) && typeof event.id === "string" ? [event.id] : [],
+      isRecord(event) && typeof event.id === "string" && !stalePrompts.has(event) ? [event.id] : [],
     ),
   );
   const linked: TranscriptEvent[] = [];
+  const storedFields = new Map<string, Record<string, unknown>>();
+  let boundaryCount = 0;
   let parentId: string | null = null;
   const link = (entry: Record<string, unknown>) => {
     const child: Record<string, unknown> = { ...entry, parentId };
@@ -352,7 +368,26 @@ function readForkContextEvents(
     for (const entry of prefixes.get(event.id) ?? []) {
       link(entry);
     }
-    const child = link(event);
+    if (stalePrompts.has(event)) {
+      continue;
+    }
+    const selected = relinkSelectedTranscriptEntry(
+      event,
+      snapshot.parents.get(event.id) ??
+        (typeof event.parentId === "string" ? event.parentId : null),
+    );
+    const child = link(selected);
+    boundaryCount += Number(event.type === "compaction" || event.type === "reset");
+    if (
+      event.type === "custom" &&
+      event.customType === "openclaw.system-prompt" &&
+      isRecord(event.data) &&
+      typeof event.data.boundaryCount === "number" &&
+      isRecord(lastBoundary) &&
+      event.data.historyId === lastBoundary.id
+    ) {
+      child.data = { ...event.data, boundaryCount };
+    }
     if (
       (event.type === "compaction" || event.type === "reset") &&
       typeof event.firstKeptEntryId === "string" &&
@@ -361,22 +396,29 @@ function readForkContextEvents(
       const range = snapshot.firstKeptRanges.get(event.id);
       const firstKept =
         range &&
-        snapshot.events.slice(range.startIndex, range.endIndex).find(isIndexedSessionEntry);
+        snapshot.events
+          .slice(range.startIndex, range.endIndex)
+          .filter(isIndexedSessionEntry)
+          .find((entry) => !stalePrompts.has(entry));
       if (!firstKept && event === lastBoundary) {
         return null;
       }
       child.firstKeptEntryId = firstKept?.id ?? event.id;
     }
+    storedFields.set(
+      event.id,
+      Object.fromEntries(Object.entries(selected).filter(([key, value]) => child[key] !== value)),
+    );
   }
-  return linked;
+  return { events: linked, storedFields };
 }
 
 export function resolveParentForkContextSource(
   snapshot: SessionTranscriptBoundedActiveContext,
 ): ParentForkSourceTranscript | null {
-  const events = snapshot.requiresFullFork ? null : readForkContextEvents(snapshot);
-  const source = events && resolveParentForkSourceTranscript(events);
-  return source && { ...source, contextOnly: true };
+  const context = snapshot.requiresFullFork ? null : readForkContextEvents(snapshot);
+  const source = context && resolveParentForkSourceTranscript(context.events);
+  return source && { ...source, contextOnly: true, storedFields: context.storedFields };
 }
 
 function hasForkHistory(entries: readonly TranscriptEvent[], mode: "current" | "last-completed") {

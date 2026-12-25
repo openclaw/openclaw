@@ -25,7 +25,7 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import {
   hasForkRowsStoredBeforeParents,
-  iterateForkCodeModeStoreRows,
+  iterateForkCustomRows,
   iterateUnindexedForkRows,
   readLastCompletedForkCut,
 } from "./session-accessor.sqlite-parent-fork-read.js";
@@ -207,6 +207,7 @@ function readIndexedLogicalParents(
 
 export type SessionTranscriptActiveContextReadOptions = SessionTranscriptContextSelection & {
   maxMaterializedBytes?: number;
+  carryCustomEntries?: boolean;
   ignoreReadFence?: boolean;
   held?: HeldTranscriptEntries;
   onEntry?: (event: TranscriptEvent, row: { rawSeq: number; serializedBytes: number }) => void;
@@ -600,7 +601,11 @@ export function createSessionTranscriptActiveContextReader(
       }
     }
     if (forkFrom) {
-      for (const row of iterateForkCodeModeStoreRows(projection, fence?.beforeRawSeq)) {
+      for (const row of iterateForkCustomRows(
+        projection,
+        fence?.beforeRawSeq,
+        options.carryCustomEntries,
+      )) {
         settings.push(row);
       }
     }

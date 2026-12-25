@@ -152,6 +152,7 @@ export function planSqliteParentForkSource(
 export function readSqliteParentForkContextSource(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptReadScope,
+  options: { forkFrom?: "last-completed"; carryCustomEntries?: boolean } = {},
 ) {
   try {
     const snapshot = readCurrentProjectionSnapshot(
@@ -160,7 +161,8 @@ export function readSqliteParentForkContextSource(
       createSessionTranscriptActiveContextReader(
         {
           compaction: true,
-          forkFrom: "current",
+          carryCustomEntries: options.carryCustomEntries,
+          forkFrom: options.forkFrom ?? "current",
           ignoreReadFence: true,
           maxMaterializedBytes: MAX_CONTEXT_FORK_BYTES,
         },
