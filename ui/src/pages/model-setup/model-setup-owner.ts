@@ -7,7 +7,7 @@ import type {
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
-import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import { currentSavedConfig } from "../../lib/config/config-state-model.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { subscribeModelCatalogChanges } from "../../lib/model-catalog-store.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
@@ -83,7 +83,7 @@ export function createModelSetup(
   }
 
   let observedConnection: ReturnType<typeof captureModelSetupConnection> | null = null;
-  let optionsOnly = false;
+  let needsDiscovery = false;
   let pendingPrepareOption: ModelSetupPrepareOption | null = null;
   let wizardMutationGeneration = 0;
   let wizardMutationActive = false;
@@ -282,7 +282,7 @@ export function createModelSetup(
       firstRun.connectionChanged(connection);
     }
     state.detectionRequest = null;
-    optionsOnly = false;
+    needsDiscovery = false;
     setDetectionRequest(undefined);
     retireWizardMutation();
     void runDetection([null, null, null]);
@@ -310,8 +310,11 @@ export function createModelSetup(
       if (disposed || observedConnection !== connection || state.detectionRequest) {
         return null;
       }
-      const config = currentConfigObject(context.runtimeConfig.state);
-      if (!props.discoveryOpen && resolveAgentModelPrimary(config, connection.agentId)) {
+      const config = currentSavedConfig(context.runtimeConfig.state);
+      if (
+        !props.discoveryOpen &&
+        (!config || resolveAgentModelPrimary(config, connection.agentId))
+      ) {
         return detect(currentRoute, true);
       }
     }
@@ -342,7 +345,7 @@ export function createModelSetup(
     }
     resetVerify();
     const cold = state.pageState.phase !== "ready";
-    optionsOnly = listOnly;
+    needsDiscovery = listOnly;
     if (cold) {
       state.pageState = { phase: "loading" };
     }
@@ -604,7 +607,7 @@ export function createModelSetup(
       credentialChoices: props.credentialChoices ?? [],
       onClose: closeDiscovery,
       onDiscoveryShown: () => {
-        if (optionsOnly) {
+        if (needsDiscovery) {
           void detect();
         }
         if (state.wizardState.phase === "idle") {
@@ -720,7 +723,9 @@ export function createModelSetup(
     const stopGateway = context.gateway.subscribe(synchronizeCurrentGateway);
     const stopFirstRun = firstRun.subscribe(notify);
     const stopCatalog = subscribeModelCatalogChanges(context.gateway, () => {
-      if (!props.inlineCatalog && !actionsDisabled()) {
+      if (props.inlineCatalog && (!props.discoveryOpen || actionsDisabled())) {
+        needsDiscovery = true;
+      } else if (!actionsDisabled()) {
         void detect();
       }
     });
