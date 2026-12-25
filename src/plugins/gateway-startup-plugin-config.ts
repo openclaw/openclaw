@@ -190,6 +190,26 @@ export function addPluginConfigEntryIds(
   }
 }
 
+export function resolveConfiguredSlotPluginIds(params: {
+  activationSourceConfig: OpenClawConfig;
+  activationSourcePlugins: NormalizedPluginsConfig;
+  normalizePluginId: (pluginId: string) => string;
+  plugins: readonly InstalledPluginIndexRecord[];
+}): { memorySlot?: string; contextEngineSlot?: string } {
+  const memorySlot = resolveMemorySlotStartupPluginId({
+    activationSourceConfig: params.activationSourceConfig,
+    activationSourcePlugins: params.activationSourcePlugins,
+    normalizePluginId: params.normalizePluginId,
+  });
+  const contextEngineSlot = resolveSelectedContextEnginePluginIdFromConfig(
+    params.activationSourcePlugins,
+    params.activationSourcePlugins.slots.contextEngine,
+    params.plugins,
+    params.normalizePluginId,
+  );
+  return { memorySlot, contextEngineSlot };
+}
+
 export function addConfiguredSlotPluginIds(
   target: Set<string>,
   params: {
@@ -199,20 +219,15 @@ export function addConfiguredSlotPluginIds(
     index: InstalledPluginIndex;
   },
 ): void {
-  const memorySlot = resolveMemorySlotStartupPluginId({
+  const { memorySlot, contextEngineSlot } = resolveConfiguredSlotPluginIds({
     activationSourceConfig: params.activationSourceConfig,
     activationSourcePlugins: params.activationSourcePlugins,
     normalizePluginId: params.lookup.normalizePluginId,
+    plugins: params.index.plugins,
   });
   if (memorySlot) {
     target.add(memorySlot);
   }
-  const contextEngineSlot = resolveSelectedContextEnginePluginIdFromConfig(
-    params.activationSourcePlugins,
-    params.activationSourcePlugins.slots.contextEngine,
-    params.index.plugins,
-    params.lookup.normalizePluginId,
-  );
   if (contextEngineSlot) {
     target.add(contextEngineSlot);
   }

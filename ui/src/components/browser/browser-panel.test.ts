@@ -16,7 +16,8 @@ import {
   flushBrowserResponses as flush,
   type BrowserRequestEnvelope,
 } from "./browser-panel-controller-test-support.ts";
-import { browserRequestActions } from "./browser-panel-stream.test-support.ts";
+import { browserRequestActions, minted } from "./browser-panel-stream.test-support.ts";
+import { screencastFrame, TestScreencastSocket } from "./browser-screencast-test-support.ts";
 import {
   bareNameAddress,
   normalizeBrowserUrlDraft,
@@ -162,6 +163,78 @@ describe("Browser panel", () => {
       "Couldn’t load the browser view",
     );
     expect(panel.querySelector(".empty-state button")?.textContent).toContain("Refresh");
+  });
+
+  it("requires release before handback and cancels when the tab disappears", async () => {
+    stubScreenshotMedia();
+    const account = createBrowserPanelTestTab("account", "https://example.test/a", "Account");
+    const other = createBrowserPanelTestTab("other", "https://example.test/b", "Other");
+    const tab = { target: "host" as const, profile: "openclaw", targetId: account.targetId };
+    vi.stubGlobal("WebSocket", function (url: string) {
+      const socket = new TestScreencastSocket(url);
+      queueMicrotask(() => {
+        socket.receive(JSON.stringify({ type: "ready", ...account }));
+        socket.receive(screencastFrame(account.url));
+      });
+      return socket;
+    });
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:private-frame");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    let held = true;
+    let pending = true;
+    let tabs = [account, other];
+    const { client } = createBrowserClient(
+      async ({ method, path, query }) => {
+        if (path === "/tabs") {
+          return { running: true, tabs };
+        }
+        if (path === "/screencast") {
+          return { ...minted, targetId: account.targetId, url: account.url };
+        }
+        if (path === "/control") {
+          if (method === "DELETE") {
+            held = false;
+          }
+          return {
+            available: true,
+            controlled: held,
+            byYou: held,
+            login: pending ? { id: "request", tab } : undefined,
+          };
+        }
+        if (path === "/login" && method === "DELETE") {
+          pending = false;
+          return { ok: true };
+        }
+        const selected = query?.targetId === "other" ? other : account;
+        return path === "/screenshot"
+          ? { path: "/fresh.png", targetId: selected.targetId, url: selected.url }
+          : createBrowserPanelTestMetrics(selected.url);
+      },
+      { screencast: true },
+    );
+    const { panel, mounted } = mountPanel({
+      client,
+      sessionKey: "agent:main:chat",
+      preferredTab: { tab, revision: "1" },
+    });
+    const button = (name: string) => mounted.getByRole("button", { name });
+    const handback = () => button("I’m done");
+    await waitForSolid(() => expect(button("Release control")).toBeTruthy());
+    expect(handback().hasAttribute("disabled")).toBe(true);
+    button("Release control").click();
+    await waitForSolid(() => expect(handback().hasAttribute("disabled")).toBe(false));
+    expect(pending).toBe(true);
+    panel.selectHostedTab("other");
+    await waitForSolid(() => expect(panel.activeHostedTabId).toBe("other"));
+    panel.presented = false;
+    await panel.updateComplete;
+    tabs = [other];
+    panel.presented = true;
+    await waitForSolid(() => expect(button("Cancel")).toBeTruthy());
+    expect(mounted.queryByRole("button", { name: "I’m done" })).toBeNull();
+    button("Cancel").click();
+    await waitForSolid(() => expect(pending).toBe(false));
   });
 
   it("shows an unconfirmed Take control reply in the Browser alert details", async () => {
@@ -457,16 +530,39 @@ describe("Browser panel", () => {
     expect(panel.querySelector<HTMLInputElement>(".bp-url")!.value).toBe(parent.url);
   });
 
-  it("starts a fresh browser tab draft when an embedded panel receives a new-tab request", async () => {
-    const { panel } = mountPanel();
+  it("opens a requested sign-in after leaving a new tab draft in an empty panel", async () => {
+    stubScreenshotMedia();
+    const account = createBrowserPanelTestTab("account", "https://example.test/account", "Account");
+    const tab = { target: "host" as const, profile: "openclaw", targetId: account.targetId };
+    let requested = false;
+    const { client } = createBrowserClient(async ({ path }) => {
+      if (path === "/tabs") {
+        return { running: true, tabs: requested ? [account] : [] };
+      }
+      if (path === "/control" || path === "/login") {
+        return { available: true, login: requested ? { id: "request", tab } : null };
+      }
+      return path === "/screenshot"
+        ? { path: "/fresh.png", targetId: account.targetId, url: account.url }
+        : createBrowserPanelTestMetrics(account.url);
+    });
+    const { panel, mounted } = mountPanel({ client, sessionKey: "agent:main:chat" });
     await panel.updateComplete;
-
+    await flush();
     toggle(panel, { open: true, newTab: true });
     await panel.updateComplete;
     await Promise.resolve();
-
-    expect(document.activeElement).toBe(panel.querySelector(".bp-url"));
+    const address = panel.querySelector<HTMLInputElement>(".bp-url")!;
+    expect(document.activeElement).toBe(address);
+    address.blur();
+    requested = true;
+    toggle(panel, { open: true });
+    await waitForSolid(() =>
+      expect(mounted.getByRole("button", { name: "I’m done" })).toBeTruthy(),
+    );
+    expect(panel.activeHostedTabId).toBe("account");
   });
+
   it("directs disabled element inspection to page annotation", async () => {
     stubScreenshotMedia();
     const { client, request } = createBrowserPageClient("target-1");

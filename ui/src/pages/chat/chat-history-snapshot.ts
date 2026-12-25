@@ -46,7 +46,7 @@ export type ChatHistoryResult = {
   thinkingLevel?: string;
   verboseLevel?: string;
   defaults?: GatewaySessionsDefaults;
-  sessionInfo?: GatewaySessionRow;
+  sessionInfo?: GatewaySessionRow & { silentReplyRunId?: string };
   sessionInfoSnapshotAt?: number;
   metadata?: Partial<ChatMetadataResult>;
   inFlightRun?: {

@@ -82,7 +82,10 @@ function createFixture() {
         options,
         open: () => database,
         admit: (stage, publication, transferList) => admit(stage, publication, transferList),
-        writeTransaction: (_label, _owner, write) => {
+        writeTransaction: (_label, _owner, write, _diagnostics, singleStatement) => {
+          if (!singleStatement) {
+            admit("transaction");
+          }
           const result = runOpenClawAgentWriteTransaction((db) => {
             const value = write(db);
             if (fault.transactionError) {

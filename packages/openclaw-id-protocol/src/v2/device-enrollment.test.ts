@@ -57,6 +57,11 @@ describe("device enrollment", () => {
     expect(await verify(request)).toBe(true);
     const proof = await proveDeviceEnrollment(request, signer);
     expect(await verifyDeviceEnrollment(request, proof, nativeMlDsa87)).toBe(true);
+    const withoutKit = { ...request, role: "member" as const, recoveryKey: "" };
+    const noKitProof = await proveDeviceEnrollment(withoutKit, signer);
+    expect(await verifyDeviceEnrollment(withoutKit, noKitProof, nativeMlDsa87)).toBe(true);
+    expect(() => enrollmentChallengeBytes({ ...withoutKit, method: "kit" })).toThrow();
+    expect(() => enrollmentChallengeBytes({ ...withoutKit, role: "owner" })).toThrow();
     const code = await deviceEnrollmentCode(request);
     expect(code).toMatch(
       /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}$/,

@@ -2,6 +2,12 @@ import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { progressCardStore } from "../../gateway/progress-card-store.js";
+import {
+  readChatHistoryPage,
+  readChatHistoryMessageById,
+} from "../../gateway/server-methods/chat-history-pages.js";
+import { readChatHistoryPendingInputs } from "../../gateway/server-methods/chat-history-pending-inputs.js";
 import { historyParams, messageEvent } from "../../gateway/session-history-events.test-support.js";
 import { readSessionHistoryRequest } from "../../gateway/session-history-worker-reader.js";
 import {
@@ -9,9 +15,25 @@ import {
   withEngineStoreAdmission,
 } from "../../infra/database-engine/admission-scope.js";
 import {
+  getDatabaseEngineSelection,
+  withDatabaseEngineSelection,
+} from "../../infra/database-engine/context.js";
+import {
   mixedAgentConnection,
   useMixedAgentPair,
 } from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
+import {
+  registerDiagnosticExporterListener,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticExporterPrivateData,
+} from "../../infra/diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../../infra/diagnostic-otel-listener-provenance.js";
+import {
+  createDiagnosticTraceContext,
+  formatDiagnosticTraceparent,
+  runWithDiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   OpenClawAgentDatabaseReadOnlyScope,
@@ -22,6 +44,8 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
+import { stageSessionPendingInput } from "./session-accessor.pending-inputs.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import {
   resolveSqliteTranscriptScope,
@@ -32,7 +56,9 @@ import {
   ensureTranscriptSessionRoot,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { createUserPendingInput } from "./session-pending-input.test-support.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
+import { createSessionTranscriptHistoryPool } from "./session-transcript-read-pools.js";
 import { withHistoryDatabase } from "./session-transcript-worker-scopes.js";
 import { createTranscriptEventInserter } from "./transcript-payload.js";
 
@@ -227,6 +253,174 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
     expect(page?.pagination).toMatchObject({ totalMessages: 252, rawPageMessages: 252 });
     expect(begins()).toEqual(["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"]);
     expect(rollbacks()).toHaveLength(1);
+  });
+
+  it("keeps an empty PostgreSQL batch when a cold transcript reader cannot connect", async () => {
+    const agentId = "history-connect";
+    const database = openOpenClawAgentDatabase({ agentId });
+    const sessionId = randomUUID();
+    const sessionKey = `agent:${agentId}:${sessionId}`;
+    const scope = { agentId, sessionId, sessionKey, storePath: database.path };
+    const entry = { sessionId, updatedAt: 1 };
+    replaceSessionEntrySync(scope, entry);
+    const selection = getDatabaseEngineSelection();
+    if (!selection?.postgres) {
+      throw new Error("Expected a PostgreSQL test database");
+    }
+    const missing = new URL(selection.postgres.connection);
+    missing.pathname = "/" + selection.postgres.schemaPrefix + "_missing";
+    const pool = createSessionTranscriptHistoryPool(1);
+    try {
+      const reply = await withDatabaseEngineSelection(
+        { ...selection, postgres: { ...selection.postgres, connection: missing.href } },
+        () =>
+          pool.run(
+            {
+              kind: "history-page",
+              database: { agentId, path: database.path },
+              request: { kind: "rpc", params: historyParams(scope, entry) },
+              target: {
+                transcript: { ...scope, sessionFile: sessionKey },
+                entryValidationKey: sessionKey,
+              },
+              timed: true,
+              postgresTrace: {
+                traceparent: formatDiagnosticTraceparent(createDiagnosticTraceContext())!,
+                comment: false,
+              },
+            },
+            {},
+          ),
+      );
+      expect(reply).toMatchObject({
+        ok: false,
+        error: {
+          kind: "read-error",
+          message: expect.stringContaining("PostgreSQL connection failed"),
+        },
+      });
+      expect(reply.readAt?.postgres).toEqual({ statements: [], dropped: 0 });
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("traces saved and pending history, message lookups and persisted progress cards", async () => {
+    const database = openOpenClawAgentDatabase({ agentId: "main" });
+    const sessionId = randomUUID();
+    const scope = {
+      agentId: "main",
+      storePath: database.path,
+      sessionKey: `agent:main:history-${sessionId}`,
+      sessionId,
+    };
+    const entry = { sessionId, updatedAt: 1 };
+    replaceSessionEntrySync(scope, entry);
+    const resolved = resolveSqliteTranscriptScope(scope);
+    runOpenClawAgentWriteTransaction(
+      (writable) =>
+        replaceSqliteTranscriptEventsInTransaction(writable, resolved, [
+          { type: "session", version: 3, id: sessionId },
+          messageEvent("saved", { role: "user", content: "private saved page" }),
+        ]),
+      toDatabaseOptions(resolved),
+    );
+    const trace = createDiagnosticTraceContext();
+    const exported = createDiagnosticTraceContext();
+    const reads: unknown[] = [];
+    const batches: NonNullable<DiagnosticExporterPrivateData["postgres"]>[] = [];
+    const stop = registerDiagnosticExporterListener(
+      markTrustedOtelDiagnosticListener(
+        (event, _metadata, privateData: DiagnosticExporterPrivateData) => {
+          if (
+            event.type === "diagnostic.phase.completed" &&
+            event.name === "session.history.read" &&
+            privateData.postgres
+          ) {
+            reads.push(event.details?.read);
+            batches.push(privateData.postgres);
+          }
+        },
+      ),
+      { include: ["diagnostic.phase.completed"] },
+    );
+    const unregister = registerDiagnosticTracePropagationBridge({
+      postgresTraceComment: true,
+      resolveTraceContext: () => exported,
+    });
+    setRuntimeConfigSnapshot({});
+    try {
+      const read = () => readChatHistoryPage(historyParams(scope, entry));
+      const page = await runWithDiagnosticTraceContext(trace, read);
+      expect(page.pagination?.totalMessages).toBe(1);
+      const receipt = await stageSessionPendingInput(
+        scope,
+        createUserPendingInput(
+          "pending-history",
+          "private pending message",
+          "pending-history:user",
+        ),
+      );
+      try {
+        const pending = () =>
+          readChatHistoryPendingInputs(scope, {
+            method: "chat.history",
+            isCurrentSession: true,
+            inputRunIds: ["pending-history"],
+            client: null,
+            limit: 10,
+            maxChars: 8000,
+          });
+        const inputs = await runWithDiagnosticTraceContext(trace, pending);
+        expect(inputs.pendingInputs).toMatchObject({ total: 1, items: [{ id: receipt?.inputId }] });
+        expect(inputs.inputReceipts).toEqual([{ runId: "pending-history", state: "pending" }]);
+        expect(JSON.stringify(inputs)).not.toContain(exported.traceId);
+        const untraced = await pending();
+        expect(untraced.pendingInputs).toEqual(inputs.pendingInputs);
+        expect(untraced.inputReceipts).toEqual(inputs.inputReceipts);
+      } finally {
+        receipt?.finish("interrupted", "failed");
+        await receipt?.settled?.();
+      }
+      for (const binding of [undefined, { "claude-cli": { sessionId: "saved-cli" } }]) {
+        const lookup = () =>
+          readChatHistoryMessageById({
+            ...historyParams(scope, { ...entry, cliSessionBindings: binding }),
+            messageId: "saved",
+          });
+        expect(await runWithDiagnosticTraceContext(trace, lookup)).toMatchObject({ found: true });
+        await lookup();
+      }
+      await read();
+      await progressCardStore.put(scope.sessionKey, { markdown: "private card" }, scope.agentId);
+      const readCard = () => progressCardStore.get(scope.sessionKey, scope.agentId);
+      const card = await runWithDiagnosticTraceContext(trace, readCard);
+      expect(card?.markdown).toBe("private card");
+      expect(card).toEqual(await readCard());
+      await waitForDiagnosticEventsDrained();
+      expect(reads).toEqual([
+        "rpc",
+        "pending-input",
+        "pending-input-receipts",
+        "message-by-id",
+        "rpc-message",
+        "session-progress-card",
+      ]);
+      for (const batch of batches) {
+        expect(batch.traceparent).toBe(formatDiagnosticTraceparent(exported));
+        expect(batch.statements).toContainEqual(
+          expect.objectContaining({ operation: "SELECT", store: "agent", outcome: "ok" }),
+        );
+      }
+      expect(JSON.stringify(batches)).not.toMatch(
+        /private saved page|private pending message|private card/,
+      );
+      expect(JSON.stringify(page)).not.toContain(exported.traceId);
+    } finally {
+      clearRuntimeConfigSnapshot();
+      unregister();
+      stop();
+    }
   });
 
   it("rolls back a held snapshot after a failed read and opens a fresh one", async () => {

@@ -93,6 +93,17 @@ describe("buildSubagentPromptGuidance", () => {
     expect(render(true)).toContain("only when available this turn");
     expect(render(true)).toBe(render(false));
   });
+
+  it("omits session routing and suggest_task when no delegation or task-suggestion tools exist", () => {
+    const guidance = buildSubagentPromptGuidance({
+      mode: "suggest",
+      isMinimal: false,
+      availableTools: new Set(["read", "write", "edit", "exec", "process"]),
+      resolveToolName: (name) => name,
+    });
+
+    expect(guidance.delegationSection).toEqual([]);
+  });
 });
 
 describe("buildDelegationGuidanceSection", () => {

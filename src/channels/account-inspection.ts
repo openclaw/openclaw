@@ -25,7 +25,7 @@ export type ChannelAccountInspectionResult = {
 };
 
 export async function inspectChannelAccount(params: {
-  plugin: ChannelPlugin;
+  plugin: Pick<ChannelPlugin, "id" | "config">;
   cfg: OpenClawConfig;
   accountId: string;
 }): Promise<unknown> {

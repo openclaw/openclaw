@@ -229,6 +229,37 @@ describe("extractDeliveryInfoBatch", () => {
     expect(inventories).toBe(1);
   });
 
+  it("reads another agent's store before a slow one settles", async () => {
+    const workerKey = "agent:worker:telegram:dm:worker";
+    const mainKey = "agent:main:telegram:dm:main";
+    const workerDelivery = { channel: "telegram", to: "telegram:worker" };
+    storeState.stores["/tmp/worker-sessions.json"] = { [workerKey]: buildEntry(workerDelivery) };
+    storeState.stores["/tmp/sessions.json"] = { [mainKey]: buildEntry(telegramDelivery) };
+    const slowStore = Promise.withResolvers<void>();
+    const read = storeState.readSessionEntriesFromStoreInWorker.getMockImplementation()!;
+    storeState.readSessionEntriesFromStoreInWorker.mockImplementationOnce(async (scope) => {
+      await slowStore.promise;
+      return read(scope);
+    });
+
+    const batch = expectBatch([
+      [workerKey, workerDelivery],
+      [mainKey, telegramDelivery],
+    ]);
+    try {
+      await vi.waitFor(() =>
+        expect(
+          storeState.readSessionEntriesFromStoreInWorker.mock.calls.map(
+            ([scope]) => scope.storePath,
+          ),
+        ).toEqual(["/tmp/worker-sessions.json", "/tmp/sessions.json"]),
+      );
+    } finally {
+      slowStore.resolve();
+      await batch;
+    }
+  });
+
   it("keeps unreadable targets separate from healthy exact routes in the same store", async () => {
     const healthyKey = "agent:main:telegram:dm:healthy";
     const brokenKey = "agent:main:telegram:dm:broken";

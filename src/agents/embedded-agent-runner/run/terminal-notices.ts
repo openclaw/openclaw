@@ -1,12 +1,10 @@
 import { type ReplyPayload, setReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../../utils/message-channel-constants.js";
+import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "../../reply-completion.js";
 import { hasAttemptTerminalState, type TerminalAttemptState } from "./attempt-terminal-evidence.js";
 import { resolveFinalAssistantVisibleText } from "./helpers.js";
-import {
-  CUT_OFF_SUMMARY_NOTICE_TEXT,
-  TRUNCATED_REPLY_NOTICE_TEXT,
-} from "./incomplete-turn-resolution.js";
+import { TRUNCATED_REPLY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
 
 /**
  * Label only partial assistant prose: terminal tool output already completes

@@ -23,6 +23,7 @@ import { appendTranscriptMessage } from "../config/sessions/session-accessor.js"
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { publishSystemEventStoreResolver } from "../infra/system-event-ownership.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { settleUnstartedGatewayParentResume } from "./agent-turn/agent-run-subagent.js";
 import {
   createContext,
@@ -242,13 +243,11 @@ it.each(["identity", "revision"] as const)(
       outcome: { status: "ok" },
     });
     expect(announce).toHaveBeenCalledTimes(1);
-    expect(announce).toHaveBeenCalledWith(
-      expect.objectContaining({
-        childRunId: nextRunId,
-        requesterSessionKey: parent,
-        terminalReply,
-      }),
-    );
+    expectPartialCall(announce, {
+      childRunId: nextRunId,
+      requesterSessionKey: parent,
+      terminalReply,
+    });
     const completed = subagentRuns.get(nextRunId)!;
     const prepared = await readSubagentRunAnnounceResult(completed);
     expect(prepared.text).toBe(text);
@@ -424,13 +423,11 @@ it("delivers a result once after the former synchronous wait window, through the
   });
   await fixture.settle();
   expect(announce).toHaveBeenCalledTimes(1);
-  expect(announce).toHaveBeenCalledWith(
-    expect.objectContaining({
-      childRunId: nextRunId,
-      requesterSessionKey: parent,
-      terminalReply,
-    }),
-  );
+  expectPartialCall(announce, {
+    childRunId: nextRunId,
+    requesterSessionKey: parent,
+    terminalReply,
+  });
   const prepared = await readSubagentRunAnnounceResult(subagentRuns.get(nextRunId)!);
   expect(prepared.text).toBe(text);
   expect(prepared.isCurrent()).toBe(true);

@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { seedCanonicalAcpSessionMeta } from "../../acp/runtime/session-meta-fixture.test-support.js";
 import * as acpMetadata from "../../acp/runtime/session-meta-readonly.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import { assertNoRetainedSessionSharingReads } from "../../config/sessions/session-accessor.sqlite-diagnostics.test-support.js";
@@ -433,8 +430,8 @@ it.for([
           }
         },
       );
-      const firstPreparation = createDeferred<"ACP" | "writer admission">();
-      const orderedRequested = createDeferred();
+      const firstPreparation = createTestCheckpoint<"ACP" | "writer admission">();
+      const orderedRequested = createTestCheckpoint();
       const metadataBindings: Array<{
         lifecycleRevision: string | undefined;
         hasMetadata: boolean;
@@ -476,24 +473,10 @@ it.for([
             }
           },
         }).then((result) => (admitted = result));
-        expect(
-          await withinTest(
-            awaitGateBeforeSettlement(
-              firstPreparation.promise,
-              pending,
-              "chat skipped preparation",
-            ),
-            signal,
-          ),
-        ).toBe("ACP");
-        await withinTest(
-          awaitGateBeforeSettlement(
-            orderedRequested.promise,
-            pending,
-            "chat skipped final ordering",
-          ),
-          signal,
+        expect(await firstPreparation.waitBefore(pending, "chat skipped preparation", signal)).toBe(
+          "ACP",
         );
+        await orderedRequested.waitBefore(pending, "chat skipped final ordering", signal);
         expect(metadataBindings).toEqual([
           { lifecycleRevision: "original-lifecycle", hasMetadata: false },
         ]);

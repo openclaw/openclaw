@@ -411,6 +411,10 @@ describe("SQLite active transcript event projection", () => {
     const reads = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
     try {
       const page = readTailPage(scope, options);
+      expect(eventIds(page.events)).toEqual(["small"]);
+      expect(
+        reads.queries.some((query) => query.includes('from "transcript_events" as "event"')),
+      ).toBe(false);
       const withoutOmissionCheck = reads.queries.length;
       reads.queries.length = 0;
       expect(
@@ -439,6 +443,10 @@ describe("SQLite active transcript event projection", () => {
     expect(
       readTailPage(scope, { ...options, oversizedMessageCheck: { roles: ["user"] } }),
     ).toMatchObject({ hasOversizedMessages: false });
+    expect(eventIds(readTailPage(scope, { ...options, maxBytes: 20_000 }).events)).toEqual([
+      "small",
+      "oversized",
+    ]);
     expect(
       readTailPage(scope, {
         ...options,

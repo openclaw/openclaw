@@ -20,7 +20,10 @@ import type {
   ThreadRecovery,
 } from "./native-subagent-monitor-types.js";
 import { isNoFinalCompletion } from "./native-subagent-notification.js";
-import type { CodexNativeSubagentPendingAssignment } from "./native-subagent-pending-assignments.js";
+import {
+  sameRunId,
+  type CodexNativeSubagentPendingAssignment,
+} from "./native-subagent-pending-assignments.js";
 import { logRecoveryFailure } from "./native-subagent-recovery-coordinator.js";
 import type { CodexServerNotification, CodexThread, CodexTurn, JsonObject } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
@@ -154,8 +157,6 @@ export class CodexNativeSubagentHistoryRecovery {
       known?.terminal && options.restoreParentThreadId ? known.nativeTurnId : undefined;
     const saved = options.savedAssignments ?? [];
     const needsOrder = saved.length > 1;
-    const replacesRecorded =
-      currentId && saved.some((row) => row.runId === known?.runId && row.recordedCompletion);
     const paginated = thread.historyMode === "paginated";
     const forkedFromId = readString(thread, "forkedFromId");
     const lookup = [predecessorNativeTurnId, currentId, ...pendingTurnIds];
@@ -163,7 +164,12 @@ export class CodexNativeSubagentHistoryRecovery {
       lookup.push(assignment.nativeTurnId);
     }
     const savedTurnIds = new Set<string>();
+    let replacesRecorded = false;
+    let hasUnbound = false;
     for (const row of saved) {
+      if (currentId && known && row.recordedCompletion && sameRunId(row, known)) {
+        replacesRecorded = true;
+      }
       const prior = row.submission?.predecessorNativeTurnId;
       if (prior) {
         savedTurnIds.add(prior);
@@ -174,6 +180,8 @@ export class CodexNativeSubagentHistoryRecovery {
         if (!prior || row.recordedCompletion) {
           lookup.push(row.nativeTurnId);
         }
+      } else if (!row.recordedCompletion) {
+        hasUnbound = true;
       }
     }
     const {
@@ -181,11 +189,7 @@ export class CodexNativeSubagentHistoryRecovery {
       reachedStart,
       older,
     } = await history.turns(thread, lookup, {
-      needFirst:
-        needFirst ||
-        (!forkedFromId &&
-          (options.pendingInitialReceipt ||
-            saved.some((row) => !row.nativeTurnId && !row.recordedCompletion))),
+      needFirst: needFirst || (!forkedFromId && (options.pendingInitialReceipt || hasUnbound)),
       activeTurnId:
         options.restoreParentThreadId &&
         !predecessorNativeTurnId &&
@@ -397,7 +401,9 @@ export class CodexNativeSubagentHistoryRecovery {
       }
       const current = !latestTurn ? this.knownChildren.get(childThreadId)?.assignment : undefined;
       const unresolvedCurrentAssignment =
-        current?.runId === assignment.runId && !awaitsTurnDetails(this.children.get(current.runId));
+        current &&
+        sameRunId(current, assignment) &&
+        !awaitsTurnDetails(this.children.get(current.runId));
       if (latestTurnStatus === "inprogress" && matchesAssignment) {
         selected = latestTurn;
         threadState = "active";

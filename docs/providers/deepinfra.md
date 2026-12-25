@@ -34,20 +34,12 @@ and config; DeepInfra-specific values are below.
 | Video generation         | `Pixverse/Pixverse-T2V`            | `video_generate`, `agents.defaults.mediaModels.video` |
 | Memory embeddings        | `BAAI/bge-m3`                      | `memory.search.provider: "deepinfra"`                 |
 
-With `DEEPINFRA_API_KEY` set, chat, image, and video catalogs refresh live from
-`https://api.deepinfra.com/v1/openai/models?sort_by=openclaw&filter=with_meta`
-(cached five minutes). Discovery adds selectable models (`image-gen` and
-`video-gen` types for media); per-surface defaults stay as above. Other
-surfaces use static catalogs. Reranking, classification, object detection, and
-other DeepInfra model types are not registered.
+With `DEEPINFRA_API_KEY` set, the chat, image, and video lists refresh from DeepInfra
+(cached five minutes). The defaults above do not change. Reranking, classification, and
+object detection models are not supported.
 
-Video generation uses the async endpoint
-`https://api.deepinfra.com/v1/openai/videos` (submit, then poll) and honors a
-configured `baseUrl`. `openclaw doctor --fix` migrates `nativeBaseUrl` or
-`/v1/inference` values on `api.deepinfra.com` to `baseUrl`; custom native
-endpoints get a doctor notice and need a manual OpenAI-compatible `baseUrl`.
-Video generation fails with an actionable error, before sending a request,
-while `baseUrl` targets `/v1/inference`.
+If video generation fails because `baseUrl` targets `/v1/inference`, or your config still has
+`nativeBaseUrl`, run `openclaw doctor --fix`. For a custom endpoint, set an OpenAI-compatible `baseUrl` yourself.
 
 ## Models
 
@@ -59,46 +51,28 @@ Any model on deepinfra.com works as `deepinfra/<provider>/<model>`, for example
 `deepinfra/Qwen/Qwen3-Max`. Use `/models deepinfra` or
 `openclaw models list --provider deepinfra` for the current list.
 
-Without credentials, the bundled catalog is used without fetching. With
-credentials, live discovery does not append bundled models missing from the
-response, and a successful empty response clears discovered chat models. A
-failed request marks chat discovery unavailable and keeps the last successful
-catalog for the same configuration and credentials. (The plugin's public
-`buildDeepInfraProvider` API keeps an advisory default that retains bundled
-choices on failure; OpenClaw's registered catalog hook uses
-`discoveryMode: "strict"`.)
+Without credentials, OpenClaw shows its bundled list. If a refresh fails, the last
+list stays.
 
 ## Thinking
 
-For `deepinfra/nvidia/NVIDIA-Nemotron-3.5-Super-VL`, thinking `off` sends
-`reasoning: { enabled: false }`
-([DeepInfra off control](https://docs.deepinfra.com/chat/reasoning)). Enabled
-levels use nested `reasoning.effort`; unset thinking keeps the provider default.
-Off support is model-specific.
+For `deepinfra/nvidia/NVIDIA-Nemotron-3.5-Super-VL`, `/think off` turns
+[reasoning off](https://docs.deepinfra.com/chat/reasoning). Not every
+model supports that.
 
 ## Prompt caching
 
-On `https://api.deepinfra.com/v1/openai`, OpenClaw sends a stable
-`prompt_cache_key` (an explicit request cache key, else the session ID) to
-improve automatic prefix cache reuse. `cacheRetention: "none"` suppresses the
-hint but does not disable DeepInfra's automatic cache. Custom endpoints keep
-their configured behavior. OpenClaw does not enable paid cache retention. See
+DeepInfra caches prompts automatically, and OpenClaw sends a hint to improve reuse.
+`cacheRetention: "none"` stops the hint but not the cache. OpenClaw does not enable
+paid cache retention. See
 [DeepInfra prompt caching](https://docs.deepinfra.com/chat/prompt-caching).
 
 ## Price estimates
 
-Chat prices come from the anonymous native
-[`/models/list`](https://docs.deepinfra.com/api-reference/models/models-list)
-catalog, converted from cents per token to USD per million tokens, with the
-advertised numeric discount applied once and the native cached-input ratio.
-Image and video discovery do not fetch prices.
+Chat price estimates come from DeepInfra's public model list. Costs you configure win.
 
-- Not estimated: schedules qualified by pricing prose, a nonempty pricing
-  table, or a scheduled discount expiry; generic cache-write rates; explicit
-  5-minute/1-hour retention; priority/flex rates. See
-  [cache retention](https://docs.deepinfra.com/chat/prompt-cache-retention).
-- A missing or unsupported schedule shows zero cost, which means unknown, not
-  free.
-- Explicitly configured models and costs win; onboarding does not pin prices.
-- Hosted catalog updates follow the
-  [hosted catalog publication lifecycle](/concepts/models#hosted-catalog-updates).
+- A zero cost means unknown, not free.
+- Not estimated: conditional pricing, cache-write rates,
+  [cache retention](https://docs.deepinfra.com/chat/prompt-cache-retention), and
+  priority or flex rates.
+- Image and video models have no price estimate.

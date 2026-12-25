@@ -112,7 +112,7 @@ describe("worker placement authority retained boundaries", () => {
     const coordinator = createNodeWorkspaceRetainCoordinator({
       gatewayNamespace: "gateway-retention",
       placements,
-      environments: { listForNode: () => [] },
+      environments: { listForNode: () => [], listSessionAttachmentRecords: () => [] },
       warn,
       bundleRetention: {
         currentBuild: async () => {
@@ -122,7 +122,7 @@ describe("worker placement authority retained boundaries", () => {
           }
           return build;
         },
-        isEnvironmentOwnedNode: () => false,
+        isEnvironmentOwnedNode: () => true,
       },
     });
     coordinator.bindTransport(retentionTransport(node, invoke));
@@ -146,7 +146,7 @@ describe("worker placement authority retained boundaries", () => {
       expect(invoke).toHaveBeenCalledOnce();
       expect(invoke.mock.calls[0]?.[0].params).toMatchObject({
         retain: [],
-        bundleHashes: [build.bundleHash],
+        bundleHashes: [],
       });
     } finally {
       prepared.resolve(build);
@@ -443,7 +443,10 @@ describe("worker placement authority retained boundaries", () => {
     const coordinator = createNodeWorkspaceRetainCoordinator({
       gatewayNamespace: "gateway-retention",
       placements: store,
-      environments: { listForNode: () => [nodeEnvironment] },
+      environments: {
+        listForNode: () => [nodeEnvironment],
+        listSessionAttachmentRecords: () => [],
+      },
       warn,
     });
     coordinator.bindTransport(

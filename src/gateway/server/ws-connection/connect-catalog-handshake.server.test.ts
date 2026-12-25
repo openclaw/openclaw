@@ -63,6 +63,7 @@ vi.mock("../../../config/runtime-snapshot.js", async (importOriginal) => ({
   readRuntimeConfig: () => GATEWAY_CONFIG,
 }));
 
+// mock-isolation: Importing system presence registers the host in the process-wide presence map.
 vi.mock("../../../infra/system-presence.js", () => ({
   commitPresence: vi.fn(),
   upsertPresence: vi.fn(),

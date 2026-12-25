@@ -55,6 +55,7 @@ export function captureChatHistoryRun(
 
 export const CHAT_HISTORY_OLDER_PAGE_LIMIT = 1000;
 const CHAT_HISTORY_OLDER_PAGE_MAX_BYTES = 3 * 1024 * 1024;
+const COMPACT_FILL_TIMEOUT_MS = 18_000;
 
 type SharedChatHistoryResponse = ChatHistoryResponse & {
   observation?: Omit<ChatHistoryObservation, "run">;
@@ -289,7 +290,7 @@ export async function requestOlderChatHistoryPage(
       method: "chat.history",
       controller: new AbortController(),
       signal,
-      timeoutMs: compactFill ? 2_000 : undefined,
+      timeoutMs: compactFill ? COMPACT_FILL_TIMEOUT_MS : undefined,
       isCurrent,
       request: (readSignal) =>
         client.request<ChatHistoryResult>(

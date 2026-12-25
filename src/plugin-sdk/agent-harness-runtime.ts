@@ -43,11 +43,13 @@ import {
   prepareWatchedSessionsPrompt,
   prepareWatchedSessionsPromptAsync,
 } from "../agents/watched-sessions-prompt.js";
+import { matchesSessionSteeringTarget } from "../config/sessions/session-active-steer.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage as formatError } from "../infra/errors.js";
 import { resolveExecModePolicy } from "../infra/exec-approvals-core.js";
 import { maxAsk, minSecurity } from "../infra/exec-approvals-policy.js";
 import type { ImageContent } from "../llm/types.js";
+import { hasPromptImageInput } from "../media/prompt-image-input.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import {
@@ -483,13 +485,17 @@ export type {
 } from "../agents/codex-mcp-config.types.js";
 export { normalizeProviderToolSchemas } from "../agents/embedded-agent-runner/tool-schema-runtime.js";
 
+type SteerImageSession = { agentId: string; sessionKey: string; sessionId: string };
+
 type SteerImageFileParams = {
+  session?: SteerImageSession;
   delivery: "steer-files";
   options: EmbeddedAgentQueueMessageOptions;
   signal?: AbortSignal;
 };
 
 type HarnessPromptImageParams = {
+  session?: SteerImageSession;
   prompt: string;
   delivery?: "steer";
   signal?: AbortSignal;
@@ -507,20 +513,50 @@ type HarnessPromptImageParams = {
   sandbox?: { root: string; bridge: SandboxFsBridge };
 };
 
-export function detectAndLoadAgentHarnessPromptImages(
-  params: SteerImageFileParams,
-): Promise<Array<{ reference: string; physicalPath: string }> | undefined>;
-export function detectAndLoadAgentHarnessPromptImages(params: HarnessPromptImageParams): Promise<{
+type SteerImageFiles = Array<{ reference: string; physicalPath: string }> | undefined;
+type HarnessPromptImageResult = {
   images: ImageContent[];
   imageFactIndexes: Array<number | null>;
   detectedRefs: Array<{ raw: string; resolved: string; type: "path" | "media-uri" }>;
   loadedCount: number;
   skippedCount: number;
   failedMediaCount: number;
-}>;
+};
+
+export function detectAndLoadAgentHarnessPromptImages(
+  params: SteerImageFileParams & { session?: undefined },
+): Promise<SteerImageFiles>;
+export function detectAndLoadAgentHarnessPromptImages(
+  params: SteerImageFileParams,
+): Promise<SteerImageFiles | null>;
+export function detectAndLoadAgentHarnessPromptImages(
+  params: HarnessPromptImageParams & { session?: undefined },
+): Promise<HarnessPromptImageResult>;
+export function detectAndLoadAgentHarnessPromptImages(
+  params: HarnessPromptImageParams,
+): Promise<HarnessPromptImageResult | null>;
 export async function detectAndLoadAgentHarnessPromptImages(
   params: SteerImageFileParams | HarnessPromptImageParams,
 ) {
+  const { session } = params;
+  if (session) {
+    const source =
+      params.delivery === "steer-files"
+        ? params.options
+        : { ...params, images: params.existingImages };
+    const admission = source.userTurnTranscriptRecorder?.getAdmissionReceipt();
+    if (
+      admission &&
+      (!matchesSessionSteeringTarget(admission, session.sessionId) ||
+        admission.sessionKey !== session.sessionKey ||
+        admission.agentId !== session.agentId)
+    ) {
+      throw new Error("ACP image input belongs to a different session");
+    }
+    if (!hasPromptImageInput(source)) {
+      return null;
+    }
+  }
   if (params.delivery === "steer-files") {
     const { resolveInboundPromptImageFiles } =
       await import("../agents/embedded-agent-runner/run/images.js");

@@ -1,3 +1,4 @@
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   assertCompactionRequestCanFitFromTokens,
@@ -28,7 +29,86 @@ it("reads history pressure only at the public budget's original estimation point
   );
 });
 
+it("never spends a verified reply allowance to keep one more message", () => {
+  const budget = {
+    contextWindow: 8_000,
+    reserveTokens: 2_000,
+    fixedTokens: 20,
+    pendingTokens: 5,
+    replyTokens: 4_000,
+  };
+  const retention = resolveCompactionRetentionBudgetFromTokens(budget, 12_000);
+  expect(retention.replacementLimit(500)).toBe(4_000);
+  expect(retention.replacementLimit(4_000)).toBe(4_000);
+  expect(() => retention.replacementLimit(4_001)).toThrow("No complete recent message fits");
+  assertCompactionRequestCanFitFromTokens(3_975, budget, false);
+  expect(() => assertCompactionRequestCanFitFromTokens(3_976, budget, false)).toThrow(
+    "retained history: 3976",
+  );
+});
+
+it("fits every retained history and reserved reply at the same boundary", () => {
+  const tokens = fc.integer({ min: 1, max: 32_768 });
+  fc.assert(
+    fc.property(
+      tokens,
+      tokens,
+      tokens,
+      tokens,
+      tokens,
+      (fixedTokens, pendingTokens, replyTokens, reserveTokens, history) => {
+        const contextWindow = fixedTokens + pendingTokens + replyTokens + history;
+        const budget = { contextWindow, fixedTokens, pendingTokens, replyTokens, reserveTokens };
+        const retention = resolveCompactionRetentionBudgetFromTokens(budget, history + 1);
+        expect(retention.maxTokens).toBe(history);
+        expect(
+          retention.replacementLimit(fixedTokens + pendingTokens) + replyTokens,
+        ).toBeLessThanOrEqual(contextWindow);
+        assertCompactionRequestCanFitFromTokens(history, budget, false);
+        expect(() => assertCompactionRequestCanFitFromTokens(history + 1, budget, false)).toThrow(
+          "reserved reply",
+        );
+      },
+    ),
+  );
+});
+
 describe("createCompactionRequestBudget", () => {
+  it("charges hosted tools once without changing the pending turn", () => {
+    const params = {
+      contextWindow: 8_000,
+      reserveTokens: 2_000,
+      pendingPrompt: "wait",
+      systemPrompt: "answer",
+    };
+    const base = createCompactionRequestBudget(params);
+    expect(createCompactionRequestBudget({ ...params, additionalInputTokens: 53 })).toEqual({
+      ...base,
+      fixedTokens: base.fixedTokens + 53,
+    });
+  });
+
+  it("trusts a smaller output only inside the window where the encoder can enforce it", () => {
+    const outputClamp = { contextWindow: 9_999, minimumTokens: 1_250 };
+    const reserve = (contextWindow: number, replyTokens?: number) =>
+      createCompactionRequestBudget({ contextWindow, replyTokens, reserveTokens: 512, outputClamp })
+        .replyTokens;
+    expect(reserve(9_999, 10_000)).toBe(1_250);
+    expect(reserve(9_999, 512)).toBe(512);
+    expect(reserve(9_999)).toBeUndefined();
+    expect(reserve(8_000, 6_000)).toBe(6_000);
+    const fixed = (contextWindow: number) =>
+      createCompactionRequestBudget({
+        contextWindow,
+        replyTokens: 8_000,
+        reserveTokens: 512,
+        outputClamp: { ...outputClamp, fixedTokens: 512 },
+      }).replyTokens;
+    expect(fixed(9_999)).toBe(1_250);
+    expect(fixed(9_899)).toBe(1_150);
+    expect(fixed(8_000)).toBe(512);
+  });
+
   it.each([
     { pendingPrompt: undefined, pendingImageCount: 0, pendingTokens: 0 },
     { pendingPrompt: "𠀀", pendingImageCount: 0, pendingTokens: 5 },

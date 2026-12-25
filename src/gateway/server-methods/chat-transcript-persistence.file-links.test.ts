@@ -57,6 +57,22 @@ async function display(
   );
 }
 
+it("keeps a snapshot caption around its file exactly once", () => {
+  const authored = `Intro\n\n[Data](${data})\n\nEnd`;
+  const caption = splitMediaFromOutput(authored, { preserveTrailingWhitespace: true }).text;
+  const rewritten = buildAssistantDisplayRewrite({
+    message: { role: "assistant", content: [{ type: "text", text: authored }] },
+    displayContent: [{ type: "text", text: caption }, sentData],
+    mediaBySource: new Map([[normalizeMediaReferenceForComparison(data), [sentData]]]),
+    retainOriginalText: true,
+  });
+  expect(readAssistantDisplayContent(rewritten)).toEqual([
+    { type: "text", text: "Intro\n" },
+    sentData,
+    { type: "text", text: "End" },
+  ]);
+});
+
 it("keeps inline file citations as authored text without attachment work", async () => {
   const authored = `Created [\`hello.html\`](${page}) — see [Data](${data}).`;
   expect(splitMediaFromOutput(authored).mediaUrls).toBeUndefined();

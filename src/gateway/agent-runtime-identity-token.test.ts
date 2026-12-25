@@ -16,6 +16,10 @@ import { runClientCredentialOperation } from "../infra/client-credential-store.j
 import { readExecApprovalsSnapshot } from "../infra/exec-approvals-store.js";
 import { testing as execApprovalsStoreTesting } from "../infra/exec-approvals-store.test-support.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import {
+  closeDatabaseTestCohorts,
+  closeStateDatabaseForTest,
+} from "../test-utils/database-cleanup.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import {
   readAgentRuntimeExecutionLineage,
@@ -30,7 +34,7 @@ import type {
 const envSnapshot = captureEnv(["HOME", "OPENCLAW_HOME", "OPENCLAW_STATE_DIR"]);
 
 const tempHomes: string[] = [];
-const reloadedStateDatabaseClosers = new Set<() => void>();
+const reloadedStateDatabaseClosers = new Set<() => Promise<void>>();
 
 function operationalRun(runId = "run-1") {
   const operationalRunInstance = { instanceId: `instance-${runId}`, runId } as const;
@@ -64,7 +68,7 @@ function withPrivateLineage(context: AgentRuntimeSessionSpawnContext) {
   });
 }
 
-function useTempHome(): string {
+function useTempHome(): void {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-agent-runtime-"));
   tempHomes.push(home);
   setTestEnvValue("HOME", home);
@@ -72,7 +76,6 @@ function useTempHome(): string {
   setTestEnvValue("OPENCLAW_STATE_DIR", path.join(home, ".openclaw"));
   closeOpenClawStateDatabaseForTest();
   execApprovalsStoreTesting.reset();
-  return home;
 }
 
 function readSocketToken(): string | undefined {
@@ -110,8 +113,9 @@ function rewriteSignedPayload(
 
 async function importRuntimeTokenModule() {
   const runtimeToken = await import("./agent-runtime-identity-token.js");
-  const stateDb = await import("../state/openclaw-state-db.js");
-  reloadedStateDatabaseClosers.add(stateDb.closeOpenClawStateDatabaseForTest);
+  const { closeStateDatabaseForTest: closeReloadedState } =
+    await import("../test-utils/database-cleanup.js");
+  reloadedStateDatabaseClosers.add(closeReloadedState);
   return {
     mint: runtimeToken.mintAgentRuntimeIdentityToken,
     verify: runtimeToken.verifyAgentRuntimeIdentityToken,
@@ -119,13 +123,12 @@ async function importRuntimeTokenModule() {
   };
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   resetAgentRunRegistryForTest();
-  closeOpenClawStateDatabaseForTest();
-  for (const closeDatabase of reloadedStateDatabaseClosers) {
-    closeDatabase();
-  }
+  await closeDatabaseTestCohorts(
+    new Set([closeStateDatabaseForTest, ...reloadedStateDatabaseClosers]),
+  );
   reloadedStateDatabaseClosers.clear();
   execApprovalsStoreTesting.reset();
   envSnapshot.restore();
@@ -376,7 +379,11 @@ it.each(["run-1", "run-other"])(
       completionOwnerSessionKey: "agent:main:discord:direct:alice",
       createdIndependently: true,
       resolvedModel: { provider: "custom", model: "custom/model" },
-      spawnModelAutoSelection: { model: "custom/custom/model", hasFallbackOrigin: true },
+      spawnModelAutoSelection: {
+        model: "custom/custom/model@custom:backup",
+        hasFallbackOrigin: true,
+        authProfileOverrideSource: "auto",
+      },
     };
     let token = "";
     const permissionModes =

@@ -7,7 +7,10 @@ import {
   resolveOpenClawIdSignInRoute,
 } from "../openclaw-id/channel.js";
 import type { GatewayClient } from "./client-types.js";
-import { preparePersonalProfileAction } from "./personal-profile-authorization.js";
+import {
+  currentPersonalProfileClient,
+  preparePersonalProfileAction,
+} from "./personal-profile-authorization.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 export type RemoteAccessSetupRoute = "local" | "personal_admin";
@@ -58,6 +61,7 @@ export async function prepareRemoteAccessSetup(
     const client = opts.client;
     const assertCurrent = () => {
       action.assertCurrent();
+      currentPersonalProfileClient(opts, "operator.admin", action.owner);
       if (
         !isLabsOn(opts) ||
         resolveRemoteAccessSetupRoute(client) !== "personal_admin" ||

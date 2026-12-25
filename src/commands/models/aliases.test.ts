@@ -135,6 +135,35 @@ it.each(["json", "plain", "text"] as const)(
   },
 );
 
+it("removes a configured slash-form alias while preserving model settings", async () => {
+  const params = { temperature: 0.2 };
+  configureModels({
+    "openai/fixture": { alias: "team/fast", params },
+    "openai/other": { alias: "steady" },
+  });
+  await modelsAliasesRemoveCommand(" Team/Fast ", runtime);
+  expect(writtenConfig().agents?.defaults?.models).toEqual({
+    "openai/fixture": { params },
+    "openai/other": { alias: "steady" },
+  });
+});
+
+it("rejects blank removal before opening a config write", async () => {
+  configureModels({ "openai/gpt-5.4": { alias: "" } });
+  await expect(modelsAliasesRemoveCommand("  ", runtime)).rejects.toThrow("Alias cannot be empty");
+  expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
+  expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+});
+
+it("rejects unmatched out-of-syntax removal before opening a config write", async () => {
+  configureModels({ "openai/fixture": { alias: "team/fast" } });
+  await expect(modelsAliasesRemoveCommand("team/missing", runtime)).rejects.toThrow(
+    "Alias must use letters, numbers, dots, underscores, colons, or dashes.",
+  );
+  expect(mocks.readConfigFileSnapshot).toHaveBeenCalledOnce();
+  expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+});
+
 it("removes every case-colliding user alias even when it shadows a built-in", async () => {
   configureModels({
     "openai/gpt-5.4-mini": { alias: "Gpt-Mini" },

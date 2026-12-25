@@ -365,7 +365,7 @@ describe("session transcript reader facade", () => {
         .db.prepare(
           `UPDATE transcript_events
              SET event_utf8_bytes = coalesce(event_utf8_bytes, octet_length(event_json)),
-                 event_json = '{malformed'
+                 event_json = '{malformed' || printf('%*s', coalesce(event_utf8_bytes, octet_length(event_json)) - 10, '')
            WHERE session_id = ? AND seq = (
              SELECT seq FROM transcript_event_identities WHERE session_id = ? AND event_id = 'huge'
            )`,
@@ -424,9 +424,13 @@ describe("session transcript reader facade", () => {
       (await readAround(scope, { messageId: "large-1", maxMessages: 3 })).messages,
     ).toMatchObject([{ __openclaw: { id: "large-0" } }, { __openclaw: { id: "large-1" } }]);
     const db = database();
+    // Preserve the neighbor's byte size when poisoning its payload.
     db.db
       .prepare(
-        "UPDATE transcript_events SET event_json = '{malformed', event_zstd = NULL WHERE session_id = ? AND seq = 1",
+        `UPDATE transcript_events
+           SET event_json = '{malformed' || printf('%*s', coalesce(event_utf8_bytes, octet_length(event_json)) - 10, ''),
+               event_zstd = NULL
+         WHERE session_id = ? AND seq = 1`,
       )
       .run(sessionId);
     const page = await readAround(scope, {

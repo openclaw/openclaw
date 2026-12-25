@@ -9,6 +9,8 @@ import {
   useNodeFakeTimers,
   wsInstances,
 } from "../api/gateway-socket.test-support.ts";
+import { readInitialChatDraft } from "../lib/chat/composer-draft-store.ts";
+import * as composerDatabase from "../lib/chat/control-ui-database.runtime.ts";
 import type { startControlUi } from "../main.runtime.ts";
 import {
   discardPrewarmedChatSnapshot,
@@ -285,6 +287,39 @@ async function connectWarmGateway() {
   await vi.advanceTimersByTimeAsync(0);
   return socket;
 }
+
+it("honors a draft cleared in another tab while the shell loads", async () => {
+  const gatewayOwner = loadSettings().gatewayUrl;
+  const recoveryScope = "account-a";
+  const scopeKey = "chat:v3:agent:main:warm\u0000agent:main";
+  const key = JSON.stringify([gatewayOwner, recoveryScope, scopeKey]);
+  const record = {
+    gatewayOwner,
+    recoveryScope,
+    scopeKey,
+    key,
+    ownerKey: JSON.stringify([gatewayOwner, recoveryScope]),
+    updatedAt: Date.now(),
+    attachments: [],
+    text: "Visit the market",
+    revision: 1,
+    writeId: "saved",
+  };
+  const read = vi.spyOn(composerDatabase, "readStoredComposerRecord").mockResolvedValue(record);
+  document.documentElement.setAttribute("data-openclaw-boot-chat", "");
+  try {
+    const warm = prepareWarmSnapshot();
+    read.mockResolvedValue({ ...record, text: "", revision: 2, writeId: "cleared" });
+    await warm.resolve();
+    expect(await readInitialChatDraft(key)).toEqual({
+      status: "not-found",
+      revision: 2,
+      writeId: "cleared",
+    });
+  } finally {
+    document.documentElement.removeAttribute("data-openclaw-boot-chat");
+  }
+});
 
 it.each(["before", "after"])(
   "requests warm cursor history prepared %s hello before mounting the pane",

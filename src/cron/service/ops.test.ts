@@ -35,7 +35,7 @@ beforeEach(async () => {
 });
 
 type RegressionParams = Parameters<typeof createCronRegressionState>[0];
-function createCronServiceState(now: number, params: Partial<RegressionParams> = {}) {
+function createCronServiceState(now: number, params: Partial<RegressionParams>) {
   return createCronRegressionState({
     log: logger,
     storePath,

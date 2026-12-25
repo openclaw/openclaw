@@ -165,6 +165,7 @@ internal data class WearTranscript(
   val completedRunId: String? = null,
   val abortedRunId: String? = null,
   val failedRunId: String? = null,
+  val resolvedInputRunId: String? = null,
 )
 
 internal data class WearChatEvent(
@@ -500,6 +501,7 @@ internal class WearGatewayRepository(
     sessionKey: String,
     expectedNodeId: String,
     gatewayRoute: String? = null,
+    inputRunId: String? = null,
   ): WearTranscript {
     val response =
       request(WearRpcMethod.ChatHistory, expectedNodeId, requirePreferredNode = false) {
@@ -507,6 +509,7 @@ internal class WearGatewayRepository(
         put("sessionKey", sessionKey)
         put("limit", 20)
         put("maxChars", 2_000)
+        inputRunId?.let { put("inputRunId", it) }
       }
     val result = response.payload.asObject("chat.history")
     val inFlight = result["inFlightRun"] as? JsonObject
@@ -518,6 +521,7 @@ internal class WearGatewayRepository(
       completedRunId = result.string("completedRunId"),
       abortedRunId = result.string("abortedRunId"),
       failedRunId = result.string("failedRunId"),
+      resolvedInputRunId = result.string("resolvedInputRunId"),
       selectedModelRef = result.string("selectedModelRef"),
       eventStreamId = response.eventStreamId,
       eventSequence = response.eventSequence,

@@ -132,6 +132,22 @@ describe("plugins cli inspect", () => {
     expect((all ? unavailable[0] : unavailable).gatewayRuntime).toBeNull();
   });
 
+  it("shows the Gateway's loaded version when it differs from the saved install", async () => {
+    mockInspection(
+      createPluginRecord({ id: "kept-old", version: "0.14.0", packageVersion: "0.13.0" }),
+    );
+    const query = vi.fn().mockResolvedValue({
+      plugins: [{ id: "kept-old", runtime: { state: "active", version: "0.14.0" } }],
+    });
+    resolvePluginLifecycleGatewayMock.mockResolvedValue(query);
+    await plugins("inspect", "kept-old", "--runtime");
+    expect(query).toHaveBeenCalledWith("plugins.list", { runtimeVersion: true });
+    const output = stripVTControlCharacters(logs.at(-1) ?? "");
+    expect(output).toContain("Version: 0.13.0");
+    expect(output).toContain("Gateway version: 0.14.0");
+    expect(output).toContain("Update not active");
+  });
+
   it("preserves the runtime inspection in the file and JSON, and masks the complete console report", async () => {
     const secret = "abc\u2028de99";
     registerSecretValueForRedaction(secret);

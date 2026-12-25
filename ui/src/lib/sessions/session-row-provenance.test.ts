@@ -31,6 +31,28 @@ describe("session row provenance", () => {
     expect(provenance.rowRevision(observed)).toBe(2);
   });
 
+  it.each(["current", "offered"] as const)(
+    "rechecks an unchanged pair when the %s row is read again",
+    (reread) => {
+      const provenance = createSessionRowProvenance();
+      const current = row({ label: "Current" });
+      const offered = row({ label: "Offered" });
+      provenance.observeReadRow(offered, 1);
+      provenance.observeReadRow(current, 2);
+      expect(provenance.mergeRow(current, offered)).toBe(current);
+      expect(provenance.mergeRow(current, offered)).toBe(current);
+
+      if (reread === "current") {
+        provenance.observeReadRow(current, 0);
+      } else {
+        provenance.observeReadRow(offered, 3);
+      }
+      const merged = provenance.mergeRow(current, offered);
+      expect(merged.label).toBe("Offered");
+      expect(provenance.rowRevision(merged)).toBe(reread === "current" ? 1 : 3);
+    },
+  );
+
   it("skips copying the current row when the offer adds nothing", () => {
     const provenance = createSessionRowProvenance();
     const offered = row({ snapshotAt: 10, label: "Earlier" });

@@ -16,7 +16,10 @@ import {
   serializeConversation,
   shouldCompact,
 } from "openclaw/plugin-sdk/agent-core";
-import { buildCurrentInboundPrompt } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
+  buildCurrentInboundPrompt,
+  createAgentHarnessAttemptLifecycle,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
   awaitAgentEndSideEffects,
@@ -61,10 +64,7 @@ import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metad
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
-import {
-  appendSessionTranscriptMessageByIdentityStrict,
-  hasPromptImageInput,
-} from "openclaw/plugin-sdk/session-transcript-runtime";
+import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
@@ -108,6 +108,25 @@ type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEve
 type ActiveRunInjection = NonNullable<
   Parameters<typeof setActiveEmbeddedRun>[1]["messageInjectionV2"]
 >;
+
+const ACP_TOOL_NARRATION =
+  'Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").';
+
+// Gemini-based ACP agents sometimes close their silent reply with Liquid tags
+// ("NO_REPLY{% endraw %}"). Read that line as the plain token; core rules do the rest.
+const LIQUID_ENDRAW = "{% ENDRAW %}";
+const TAGGED_SILENT_LINE = /^(\s*NO_REPLY)[ \t]*\{% endraw %\}(?=[ \t]*(?:\n|$))/iu;
+const plainSilentLine = (text: string) => text.replace(TAGGED_SILENT_LINE, "$1");
+function mayBecomeAcpSilentText(text: string): boolean {
+  const candidate = plainSilentLine(text).trimStart().toUpperCase();
+  if (candidate.length <= SILENT_REPLY_TOKEN.length) {
+    return SILENT_REPLY_TOKEN.startsWith(candidate);
+  }
+  const tail = candidate.slice(SILENT_REPLY_TOKEN.length).replace(/^[ \t]+/u, "");
+  return (
+    candidate.startsWith(SILENT_REPLY_TOKEN) && (!tail.trim() || LIQUID_ENDRAW.startsWith(tail))
+  );
+}
 
 const log = createSubsystemLogger("acpx");
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
@@ -420,6 +439,19 @@ async function assembleHandoffContext(params: {
   return { promptParts, images };
 }
 
+/** Same rule as the host's findAcpRequest, for entries this turn already read. */
+function isAcpRequest(entry: SessionEntry, requestId?: string) {
+  if (entry.type !== "message") {
+    return false;
+  }
+  const key: unknown = Reflect.get(entry.message, "idempotencyKey");
+  return requestId === undefined
+    ? typeof key === "string" && key.includes(":acp:")
+    : key === `${requestId}:acp:assistant` ||
+        (entry.message.role === "user" &&
+          (entry.id === requestId || requestId.startsWith(`${entry.id}:acp:`)));
+}
+
 function isSteeredInput(entry: SessionEntry) {
   if (entry.type !== "message" || entry.message.role !== "user") {
     return false;
@@ -581,9 +613,9 @@ export async function runAcpHarnessAttempt(params: {
   let antigravity = false;
   const joinedText = () => {
     if (!text) {
-      return segmentText;
+      return plainSilentLine(segmentText);
     }
-    const reply = segmentText.replace(/^\r?\n\r?\n/u, "");
+    const reply = plainSilentLine(segmentText.replace(/^\r?\n\r?\n/u, ""));
     const control = `${SILENT_REPLY_TOKEN}\n`;
     return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
@@ -600,7 +632,7 @@ export async function runAcpHarnessAttempt(params: {
     return isSilentReplyText(visible) ? "" : visible;
   };
   const finishSegment = () => {
-    if (isSilentReplyText(segmentText)) {
+    if (isSilentReplyText(plainSilentLine(segmentText))) {
       sawSilentSegment = true;
     } else if (segmentText.trim()) {
       text = joinedText();
@@ -710,16 +742,7 @@ export async function runAcpHarnessAttempt(params: {
       const { requestId } = steerTurn;
       let fileNote = "";
       let images: AgentHarnessAttemptParamsV2["images"];
-      if (options && hasPromptImageInput(options)) {
-        const admission = options.userTurnTranscriptRecorder?.getAdmissionReceipt();
-        if (
-          admission &&
-          (admission.sessionId !== input.sessionId ||
-            admission.sessionKey !== sessionKey ||
-            admission.agentId !== agentId)
-        ) {
-          throw new Error("ACP image input belongs to a different session");
-        }
+      if (options) {
         const imageSignal = AbortSignal.any([
           steerClosed.signal,
           ...(options.abortSignal ? [options.abortSignal] : []),
@@ -729,6 +752,7 @@ export async function runAcpHarnessAttempt(params: {
           const loading = detectAndLoadAgentHarnessPromptImages({
             prompt: "",
             delivery: "steer",
+            session: transcript,
             signal: imageSignal,
             workspaceDir: input.workspaceDir,
             agentId,
@@ -745,27 +769,32 @@ export async function runAcpHarnessAttempt(params: {
             userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
           });
           const loaded = await racePromiseWithAbortSignal(loading, imageSignal);
-          if (loaded.failedMediaCount || !loaded.images.length) {
+          if (loaded && (loaded.failedMediaCount || !loaded.images.length)) {
             throw new Error("Could not load ACP steering images");
           }
-          images = loaded.images;
+          images = loaded?.images;
         } else {
           const files = await racePromiseWithAbortSignal(
             detectAndLoadAgentHarnessPromptImages({
               delivery: "steer-files",
+              session: transcript,
               options,
               signal: imageSignal,
             }),
             imageSignal,
           );
-          if (!files?.length) {
+          if (files !== null && !files?.length) {
             throw new Error(
               "this ACP agent does not accept inline images and the attachment has no inbound media reference",
             );
           }
-          fileNote =
-            "\nOpen these images with read or view_image using path:\n" +
-            JSON.stringify(files.map(({ reference, physicalPath: path }) => ({ reference, path })));
+          if (files) {
+            fileNote =
+              "\nOpen these images with read or view_image using path:\n" +
+              JSON.stringify(
+                files.map(({ reference, physicalPath: path }) => ({ reference, path })),
+              );
+          }
         }
         imageSignal.throwIfAborted();
       }
@@ -1080,11 +1109,33 @@ export async function runAcpHarnessAttempt(params: {
       controller.abort();
     }, input.timeoutMs);
     timer.unref();
-    const sessionContext = await SessionManager.openModelContextAsync(transcript, {
-      cwd: input.workspaceDir,
-      signal,
-    });
-    const entries = sessionContext.getBranch();
+    const { findAcpRequest } = input.hostCapabilities;
+    const readHistory = (forkRead?: "history") =>
+      SessionManager.openModelContextAsync(transcript, {
+        cwd: input.workspaceDir,
+        signal,
+        forkRead,
+      });
+    const sessionContext = await readHistory(findAcpRequest && "history");
+    let entries = sessionContext.getBranch();
+    let partial = entries.some((entry) => entry.type === "compaction" || entry.type === "reset");
+    const findRequest = async (requestId?: string) => {
+      const find = () => entries.findLast((entry) => isAcpRequest(entry, requestId));
+      const kept = find();
+      if (kept || !partial) {
+        return kept;
+      }
+      try {
+        // SAFETY: the host returns the stored transcript entry unchanged.
+        return (await findAcpRequest?.(requestId, signal)) as SessionEntry | undefined;
+      } catch (error) {
+        signal.throwIfAborted();
+        log.warn(`ACP lookup failed (${toErrorObject(error, "").name}); reading full history`);
+        entries = (await readHistory()).getBranch();
+        partial = false;
+        return find();
+      }
+    };
     messages = sessionContext.buildSessionContext().messages;
     assertActive();
     const contained =
@@ -1106,11 +1157,7 @@ export async function runAcpHarnessAttempt(params: {
         runKind: input.bootstrapContextRunKind,
       });
     const sessionBootstrap =
-      params.agent === "antigravity" &&
-      !entries.some((entry) => {
-        const key = entry.type === "message" ? Reflect.get(entry.message, "idempotencyKey") : null;
-        return typeof key === "string" && key.includes(":acp:");
-      })
+      params.agent === "antigravity" && !(await findRequest())
         ? await resolveBootstrap()
         : undefined;
     assertActive();
@@ -1130,30 +1177,16 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     const { lastRequestId } = prepared;
     const resumed = !lastRequestId && prepared.status.sessionOrigin === "resume";
-    let previousIndex = -1;
-    let interrupted = false;
-    if (lastRequestId) {
-      const assistantKey = `${lastRequestId}:acp:assistant`;
-      previousIndex = entries.findLastIndex(
-        (entry) =>
-          entry.type === "message" &&
-          "idempotencyKey" in entry.message &&
-          entry.message.idempotencyKey === assistantKey,
+    const previousEntry = lastRequestId ? await findRequest(lastRequestId) : undefined;
+    if (lastRequestId && !previousEntry) {
+      throw new Error(
+        "ACP conversation history cannot be reconciled; reset this session before continuing",
       );
-      if (previousIndex < 0) {
-        previousIndex = entries.findLastIndex(
-          (entry) =>
-            entry.type === "message" &&
-            entry.message.role === "user" &&
-            (entry.id === lastRequestId || lastRequestId.startsWith(`${entry.id}:acp:`)),
-        );
-        if (previousIndex < 0) {
-          throw new Error(
-            "ACP conversation history cannot be reconciled; reset this session before continuing",
-          );
-        }
-        interrupted = true;
-      }
+    }
+    const interrupted = previousEntry?.type === "message" && previousEntry.message.role === "user";
+    if (interrupted && !entries.includes(previousEntry) && entries.some(isSteeredInput)) {
+      // Whether that request received these steers depends on the entries between them.
+      entries = (await readHistory()).getBranch();
     }
     await recorder?.persistApproved({ expectedSessionId: input.sessionId });
     assertActive();
@@ -1161,10 +1194,13 @@ export async function runAcpHarnessAttempt(params: {
     if (recorder && (recorder.isBlocked() || !recorder.hasPersisted() || !admission)) {
       throw new Error("ACP input was not admitted to its transcript");
     }
-    const requestAnchor =
-      admission?.entryId ??
-      entries.findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id ??
-      input.runId;
+    const findLastInput = () =>
+      entries.findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id;
+    if (partial && !admission && !findLastInput()) {
+      entries = (await readHistory()).getBranch();
+    }
+    const previousIndex = entries.findIndex((entry) => entry.id === previousEntry?.id);
+    const requestAnchor = admission?.entryId ?? findLastInput() ?? input.runId;
     const bootstrapAppended =
       systemPromptAppend !== undefined &&
       !lastRequestId &&
@@ -1196,6 +1232,9 @@ export async function runAcpHarnessAttempt(params: {
           })
         : undefined,
       contained ? buildAgyContainedToolGuidance(toolNames.length > 0) : undefined,
+      // Other runtimes get this from the core tool-call style section; ACP agents bring
+      // native tools unless contained, so ask for the same pre-tool commentary.
+      contained && !toolNames.length ? undefined : ACP_TOOL_NARRATION,
       input.extraSystemPrompt,
     ]
       .filter(Boolean)
@@ -1248,7 +1287,6 @@ export async function runAcpHarnessAttempt(params: {
       (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) -
       (bootstrapAppended && systemPromptAppend ? estimateTextTokens(systemPromptAppend) : 0);
     const separatorBytes = Buffer.byteLength(PART_SEPARATOR);
-    const previousEntry = entries[previousIndex];
     const measured =
       previousEntry?.type === "message" && previousEntry.message.role === "assistant"
         ? previousEntry.message.usage?.contextUsage
@@ -1549,7 +1587,29 @@ export async function runAcpHarnessAttempt(params: {
       }
     }
     assertActive();
+    const emit = (
+      update: AgentEvent,
+      assistantProjection?: { itemId: string; text: string; replace: boolean },
+    ) => {
+      const event = { runId: input.runId, sessionKey, sessionId: input.sessionId, ...update };
+      if (assistantProjection) {
+        emitAgentEventWithAssistantSourceIfCurrent(event, undefined, assistantProjection);
+      } else {
+        emitAgentEvent(event);
+      }
+      return input.onAgentEvent?.(update);
+    };
+    const { emitExecutionPhaseOnce } = createAgentHarnessAttemptLifecycle({
+      attempt: input,
+      backend: "acpx",
+      startedAtMs,
+      state: { lifecycleStarted: false, lifecycleTerminalEmitted: false },
+      emitEvent: async (event) => {
+        await emit(event);
+      },
+    });
     const promptText = promptParts.join(PART_SEPARATOR);
+    emitExecutionPhaseOnce("context_assembled", { phase: "context_assembled" });
     if (
       prepared.status.availableCommands?.some((command) => command.name === "compact") &&
       sameNativeContext &&
@@ -1651,19 +1711,8 @@ export async function runAcpHarnessAttempt(params: {
       delivery: input,
       isActive: () => !signal.aborted,
     });
-    const emit = (
-      update: AgentEvent,
-      assistantProjection?: { itemId: string; text: string; replace: boolean },
-    ) => {
-      const event = { runId: input.runId, sessionKey, sessionId: input.sessionId, ...update };
-      if (assistantProjection) {
-        emitAgentEventWithAssistantSourceIfCurrent(event, undefined, assistantProjection);
-      } else {
-        emitAgentEvent(event);
-      }
-      return input.onAgentEvent?.(update);
-    };
     let textBeforeTool = false;
+    let anonymousToolIndex = 0;
     const publishText = async (next: string) => {
       let replace = false;
       if (pendingNewAssistantStream) {
@@ -1704,6 +1753,9 @@ export async function runAcpHarnessAttempt(params: {
       publishedLength = next.length;
       hasPublishedAssistantText = true;
       textBeforeTool ||= Boolean((replace ? next : delta).trim());
+      if (next.trim()) {
+        emitExecutionPhaseOnce("assistant_output_started", { phase: "assistant_output_started" });
+      }
       await emit({
         stream: "assistant",
         data: {
@@ -1726,6 +1778,18 @@ export async function runAcpHarnessAttempt(params: {
         return follows;
       },
       emit: async (update) => {
+        if (update.stream === "tool" && update.data.phase === "start") {
+          const toolCallId =
+            typeof update.data.toolCallId === "string" ? update.data.toolCallId : undefined;
+          const itemId = typeof update.data.itemId === "string" ? update.data.itemId : toolCallId;
+          const tool = typeof update.data.name === "string" ? update.data.name : undefined;
+          emitExecutionPhaseOnce(`tool:id:${toolCallId ?? itemId ?? toolUpdates.size}`, {
+            phase: "tool_execution_started",
+            ...(tool ? { tool } : {}),
+            ...(toolCallId ? { toolCallId } : {}),
+            ...(itemId ? { itemId } : {}),
+          });
+        }
         await emit(update);
         assertActive();
       },
@@ -1812,6 +1876,9 @@ export async function runAcpHarnessAttempt(params: {
             record: handoffRecord,
           });
         }
+        if (!signal.aborted) {
+          emitExecutionPhaseOnce("turn_accepted", { phase: "turn_accepted" });
+        }
         input.onExecutionStarted?.();
       },
       onOutputEvent: async (
@@ -1863,11 +1930,7 @@ export async function runAcpHarnessAttempt(params: {
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += event.text;
             if (segmentMayBeSilent) {
-              const candidate = segmentText.trimStart();
-              segmentMayBeSilent =
-                (candidate.length <= SILENT_REPLY_TOKEN.length &&
-                  SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
-                isSilentReplyText(segmentText);
+              segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
             }
             if (!segmentMayBeSilent) {
               await publishText(visibleText());
@@ -1912,6 +1975,13 @@ export async function runAcpHarnessAttempt(params: {
             meta: event.text,
             isError: event.status === "failed",
           });
+          if (!event.toolCallId) {
+            anonymousToolIndex += 1;
+            emitExecutionPhaseOnce(`tool:anonymous:${anonymousToolIndex}`, {
+              phase: "tool_execution_started",
+              tool: event.title ?? event.kind ?? "tool",
+            });
+          }
           await toolCalls.observe(event);
           await input.onToolResult?.({ text: event.text });
         }
@@ -1932,7 +2002,7 @@ export async function runAcpHarnessAttempt(params: {
         return undefined;
       }
       text = text.slice(0, notice.index).trimEnd();
-      if (isSilentReplyText(text)) {
+      if (isSilentReplyText(plainSilentLine(text))) {
         sawSilentSegment = true;
         text = "";
       }
@@ -2185,6 +2255,7 @@ export async function runAcpHarnessAttempt(params: {
       await SessionManager.openModelContextAsync(transcript, {
         cwd: input.workspaceDir,
         through: terminalAnchor,
+        forkRead: "history",
       })
     ).buildSessionContext().messages;
   } catch (error) {

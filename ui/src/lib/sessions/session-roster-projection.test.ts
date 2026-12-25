@@ -108,6 +108,58 @@ it("converges overlapping views before listeners run without refetching", async 
   expect(request).toHaveBeenCalledTimes(queries.length + 2);
 });
 
+it("compares only rows whose observation changed when an event reaches overlapping lists", async () => {
+  const measure = async (count: number) => {
+    const rows = Array.from({ length: count }, (_, index) => ({
+      ...makeRow(`shared-${index}`, `Shared ${index}`),
+      lastMessagePreview: "Before",
+      createdActor: { type: "human" as const, id: "profile-ada" },
+    }));
+    const [target, untouched, refreshed] = rows;
+    const query = makeQuery(count);
+    let fresh = false;
+    const { sessions, emitEvent, request, subscribe } = makeHarness((params) =>
+      sessionsResult(
+        rows.map((row) =>
+          Object.assign(structuredClone(row), {
+            lastMessagePreview:
+              fresh && row === refreshed && asNullableRecord(params)?.search === query.search
+                ? "After"
+                : "Before",
+          }),
+        ),
+        fresh ? 10 : 1,
+      ),
+    );
+    subscribe(query, () => {});
+    await sessions.refresh({ agentId: "main", force: true });
+    await sessions.refreshList({ ...query, force: true });
+    const held = (row: Row) =>
+      [sessions.state.result, sessions.listSnapshot(query).result].map((result) =>
+        result?.sessions.find((candidate) => candidate.key === row.key),
+      );
+    emitEvent(changed(target!, "update", target!.label, 2));
+    emitEvent(changed(target!, "update", target!.label, 3));
+    const before = held(untouched!);
+    const stringify = vi.spyOn(JSON, "stringify");
+    emitEvent(changed(target!, "update", target!.label, 4));
+    const comparisons = stringify.mock.calls.length;
+    stringify.mockRestore();
+    expect(held(target!).map((row) => row?.updatedAt)).toEqual([4, 4]);
+    held(untouched!).forEach((row, index) => expect(row).toBe(before[index]));
+
+    fresh = true;
+    await sessions.refreshList({ ...query, force: true });
+    emitEvent(changed(target!, "update", target!.label, 11));
+    expect(held(refreshed!).map((row) => row?.lastMessagePreview)).toEqual(["After", "After"]);
+    expect(held(target!).map((row) => row?.updatedAt)).toEqual([11, 11]);
+    expect(request).toHaveBeenCalledTimes(3);
+    return comparisons;
+  };
+
+  expect(await measure(200)).toBe(await measure(20));
+});
+
 const ownerId = "profile-ada";
 const ownerRow = (name: string, updatedAt: number, id = ownerId) => ({
   key: `agent:main:${name}`,
@@ -247,6 +299,28 @@ it("checks later views for normalized overlap after a matching first view", () =
   decorate.mockClear();
   stageList([first, { ...last, key: "global" }]);
   expect(decorate).toHaveBeenCalledTimes(3);
+});
+
+it("indexes each held identity once while preserving details from overlapping views", () => {
+  const { list, observations } = observationFixture();
+  const row = makeRow("shared", "Shared");
+  const first = { ...row, derivedTitle: "First" };
+  list("first", [first]);
+  for (let index = 1; index < 7; index++) {
+    list(String(index), [{ ...row, derivedTitle: "Later" }]);
+  }
+  list("last", [{ ...row, lastMessagePreview: "Preview" }]);
+
+  using writes = vi.spyOn(Map.prototype, "set");
+  const projection = observations.prepareProjection([row]);
+  const inserts = writes.mock.calls.filter(([, rows]) => Array.isArray(rows) && rows[0] === first);
+  expect(inserts).toHaveLength(1);
+  expect(projection.projectFields({ ...row, updatedAt: 2 })).toEqual({
+    ...row,
+    updatedAt: 2,
+    derivedTitle: "First",
+    lastMessagePreview: "Preview",
+  });
 });
 
 it("merges an adjacent warm copy of the primary row once", () => {

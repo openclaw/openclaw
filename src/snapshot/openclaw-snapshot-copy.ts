@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { resolveStateDir } from "../config/paths.js";
 import { prepareSessionArchiveSnapshot } from "../config/sessions/session-cold-storage-backup.js";
@@ -70,19 +71,23 @@ export async function createOpenClawSnapshotCopy(params: {
 }): Promise<{ identity: SnapshotDatabaseIdentity; path: string; userVersion: number }> {
   assertNotUpdateCapturePath(params.database.path, resolveStateDir());
   const identity = normalizeSnapshotIdentity(params.database.identity);
-  const embed = await prepareSessionArchiveSnapshot(params.database.path);
+  await using embed = await prepareSessionArchiveSnapshot(
+    params.database.path,
+    path.dirname(params.targetPath),
+  );
   const result = await withSessionColdBackupCustody(() =>
     createVerifiedSqliteSnapshot({
       sourcePath: params.database.path,
       targetPath: params.targetPath,
       requireNonEmptySource: identity.role !== "generic",
+      captureSource: embed,
       transform: async (database) => {
         if (identity.role === "global") {
           sanitizeOpenClawGlobalStateSnapshot(database);
         } else if (identity.role === "agent") {
           sanitizeOpenClawStateLeaseRows(database);
         }
-        await embed(database);
+        await embed.embed(database);
       },
       validate:
         identity.role === "global"

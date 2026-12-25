@@ -3,7 +3,7 @@ import type { CronJob, CronRunResult } from "../../api/types.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { formatUiError } from "../format-error.ts";
 import { canCallGatewayMethod } from "../gateway-methods.ts";
-import { canManageCronJob } from "./human-owner.ts";
+import { canManageCronJob, canExecuteCronJob } from "./human-owner.ts";
 import {
   getCronInventory,
   isCronInventoryInvalidation,
@@ -31,6 +31,8 @@ function rememberCardJob(jobs: Map<string, CardJob>, job: CronJob) {
     configRevision,
     ownerProfileId,
     updatedAtMs,
+    payload: { kind: job.payload.kind },
+    streamExecutionHost: job.streamExecutionHost,
     payloadSource: job.payloadSource && { kind: job.payloadSource.kind },
   });
   if (jobs.size > 128) {
@@ -42,6 +44,7 @@ export type CronJobObservation = {
   job?: CardJob;
   loading: boolean;
   writable: boolean;
+  runnable?: boolean;
   saving?: boolean;
   running?: boolean;
   error?: string;
@@ -77,8 +80,11 @@ export function watchCronJobDefinition(
       }),
     );
   function update(next: CronJobObservation) {
-    state = next;
-    publish(next);
+    state = {
+      ...next,
+      runnable: Boolean(next.writable && next.job && canExecuteCronJob(gateway, next.job)),
+    };
+    publish(state);
   }
   async function read(debounced = false) {
     reader?.abort();
@@ -113,7 +119,11 @@ export function watchCronJobDefinition(
         return;
       }
       awaitingWriteReconciliation = false;
-      if (jobs) {
+      if (
+        jobs &&
+        (job.canManage === undefined ||
+          job.canManage === canManageCronJob(gateway, { ownerProfileId: job.ownerProfileId }))
+      ) {
         rememberCardJob(jobs, job);
       }
       update({ job, loading: false, writable: writable(job), error: state.error });
@@ -168,7 +178,8 @@ export function watchCronJobDefinition(
         !client ||
         client !== clientForRead() ||
         !state.writable ||
-        !writable(job)
+        !writable(job) ||
+        (enabled && !state.runnable)
       ) {
         return false;
       }
@@ -196,7 +207,7 @@ export function watchCronJobDefinition(
         !state.job ||
         !source ||
         source !== clientForRead() ||
-        !state.writable ||
+        !state.runnable ||
         state.running
       ) {
         return undefined;

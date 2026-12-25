@@ -47,7 +47,10 @@ const probeTransportCache = new Map<string, TelegramTransport>();
 const MAX_PROBE_TRANSPORT_CACHE_SIZE = 64;
 const TELEGRAM_BOT_API_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
-function resolveProbeTransport(token: string, options?: TelegramProbeOptions): TelegramTransport {
+export function resolveProbeTransport(
+  token: string,
+  options?: TelegramProbeOptions,
+): TelegramTransport {
   const cacheIdentity = options?.accountId?.trim() || token;
   const cacheIdentityKind = options?.accountId?.trim() ? "account" : "token";
   const proxyKey = options?.proxyUrl?.trim() ?? "";
@@ -80,7 +83,10 @@ function resolveProbeTransport(token: string, options?: TelegramProbeOptions): T
   return transport;
 }
 
-async function readTelegramDiagnosticJson(response: Response, timeoutMs: number): Promise<unknown> {
+export async function readTelegramDiagnosticJson(
+  response: Response,
+  timeoutMs: number,
+): Promise<unknown> {
   const body = await readResponseWithLimit(response, TELEGRAM_BOT_API_MAX_RESPONSE_BYTES, {
     timeoutMs,
     chunkTimeoutMs: timeoutMs / 2,
