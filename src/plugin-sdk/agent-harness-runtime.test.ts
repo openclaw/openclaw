@@ -885,6 +885,28 @@ Other: reply with your own answer.`,
       "unit, Lint",
       ["Unit (Recommended)", "Lint"],
     ],
+    [
+      "a recommended option is named like a list of the others",
+      {
+        options: [
+          { label: "Packing, Forecast check (Recommended)" },
+          { label: "Packing" },
+          { label: "Forecast check" },
+        ],
+      },
+      "Packing, Forecast check",
+      ["Packing", "Forecast check"],
+    ],
+    [
+      "a form choice is titled as recommended",
+      {
+        presentation: "form" as const,
+        isOther: false,
+        options: [{ label: "Standard (Recommended)", value: "standard_v2" }],
+      },
+      "Standard",
+      [],
+    ],
     ["no options are listed", { options: [] }, "Lisbon, Porto", ["Lisbon", "Porto"]],
   ])("reads typed multi-select text when %s", (_name, overrides, text, expected) => {
     const lists = question("lists", {

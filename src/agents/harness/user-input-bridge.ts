@@ -299,10 +299,13 @@ function normalizeAgentHarnessUserInputAnswers(
     const matched = parts.filter(
       (part) =>
         normalizeAgentHarnessUserInputOption(part, question) ||
+        matchRecommendedOption(part, question) ||
         question.options?.some((option) => option.label === part),
     ).length;
     if (matched < parts.length) {
-      const custom = matched > 0 ? answer : normalizeAgentHarnessUserInputAnswer(answer, question);
+      const custom =
+        normalizeAgentHarnessUserInputAnswer(answer, question) ??
+        (matched > 0 ? answer : undefined);
       return custom ? [custom] : [];
     }
   }
@@ -318,7 +321,9 @@ export function normalizeAgentHarnessUserInputAnswer(
   question: AgentHarnessUserInputQuestion,
 ): string | undefined {
   const trimmed = question.presentation === "form" ? answer : answer.trim();
-  const declaredAnswer = normalizeAgentHarnessUserInputOption(trimmed, question);
+  const declaredAnswer =
+    normalizeAgentHarnessUserInputOption(trimmed, question) ??
+    matchRecommendedOption(trimmed, question);
   if (declaredAnswer) {
     return declaredAnswer;
   }
@@ -333,19 +338,36 @@ function normalizeAgentHarnessUserInputOption(
   question: AgentHarnessUserInputQuestion,
 ): string | undefined {
   const trimmed = answer.trim();
-  const typed = trimmed.toLowerCase();
   const options = question.options ?? [];
   const optionIndex = /^\d+$/.test(trimmed) ? Number(trimmed) - 1 : -1;
   const indexed = optionIndex >= 0 ? options[optionIndex] : undefined;
-  const labelled = options.filter((option) => !question.isOther || option.value === undefined);
   const selected =
     indexed ||
-    options.find((option) => option.value === answer) ||
-    labelled.find((option) => option.label.toLowerCase() === typed) ||
-    labelled.find(
-      (option) => option.label.toLowerCase().replace(/\s*\(recommended\)$/u, "") === typed,
+    options.find(
+      (option) =>
+        option.value === answer ||
+        ((!question.isOther || option.value === undefined) &&
+          option.label.toLowerCase() === trimmed.toLowerCase()),
     );
   return selected ? (selected.value ?? selected.label) : undefined;
+}
+
+function matchRecommendedOption(
+  answer: string,
+  question: AgentHarnessUserInputQuestion,
+): string | undefined {
+  const typed = answer.trim().toLowerCase();
+  const options = question.options ?? [];
+  if (
+    !typed ||
+    question.presentation === "form" ||
+    options.some((option) => option.value !== undefined)
+  ) {
+    return undefined;
+  }
+  return options.find(
+    (option) => option.label.toLowerCase().replace(/\s*\(recommended\)$/u, "") === typed,
+  )?.label;
 }
 
 function parseKeyedAnswers(inputText: string): Map<string, string> {
