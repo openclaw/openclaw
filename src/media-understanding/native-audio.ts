@@ -92,6 +92,7 @@ export async function attachNativeAudio(params: {
           sizeBytes: clip.buffer.length,
           nativeAudio: true,
           audioUpload: true,
+          audioTurnOnly: true,
         };
       } catch (error) {
         signal?.throwIfAborted();

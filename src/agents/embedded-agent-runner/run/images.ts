@@ -613,6 +613,9 @@ async function materializeAudioFact(
   budget: { remaining: number },
   current: boolean,
 ): Promise<ModelInputContent> {
+  if (fact.audioTurnOnly && !current) {
+    return { type: "text", text: audioUploadText(fact) ?? "" };
+  }
   if (!options.supportsNativeAudio) {
     const upload = audioUploadText(fact);
     if (upload) {
