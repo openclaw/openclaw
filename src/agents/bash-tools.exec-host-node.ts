@@ -185,11 +185,7 @@ async function reviewNodeHostCommand(
   }
   const registerNodeApproval = async (
     approvalId: string,
-    options: {
-      requireDeliveryRoute?: boolean;
-      suppressDelivery?: boolean;
-      approvalDetails?: ExecuteNodeHostCommandParams["approvalDetails"];
-    } = {},
+    options: { requireDeliveryRoute?: boolean; suppressDelivery?: boolean } = {},
   ) =>
     await registerExecApprovalRequestForHostOrThrow({
       approvalId,
@@ -408,10 +404,7 @@ async function reviewNodeHostCommand(
         createApprovalSlug,
         turnSourceChannel: params.turnSourceChannel,
         turnSourceAccountId: params.turnSourceAccountId,
-        register: (id, surface) =>
-          registerNodeApproval(id, {
-            approvalDetails: surface.kind === "enabled" ? params.approvalDetails : undefined,
-          }),
+        register: registerNodeApproval,
         ...approvalDecisionPolicy,
       });
       const {
@@ -446,7 +439,6 @@ async function reviewNodeHostCommand(
         inlineApprovalId = approvalId;
       } else if (unavailableReason === null && params.approvalFollowupMode === undefined) {
         const outcome = await execHostShared.resolveExecApprovalWaitOutcome({
-          approvalDetails: params.approvalDetails,
           approvalId,
           expiresAtMs,
           preResolvedDecision,
@@ -461,11 +453,9 @@ async function reviewNodeHostCommand(
         }
         if (outcome.state.deniedReason || !outcome.state.approvedByAsk) {
           const reason = outcome.state.deniedReason ?? "approval-required";
-          const message = `exec denied: ${reason}\n${formatExecDeniedReasonMessage(reason)}`;
-          if (params.approvalDetails?.approvalNote) {
-            return buildExecApprovalDeniedToolResult(message, prepared.cwd, "approval_required");
-          }
-          throw execHostShared.execDeniedError(message);
+          throw execHostShared.execDeniedError(
+            `exec denied: ${reason}\n${formatExecDeniedReasonMessage(reason)}`,
+          );
         }
         inlineApprovedByAsk = true;
         inlineApprovalId = approvalId;

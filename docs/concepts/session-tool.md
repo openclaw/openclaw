@@ -54,8 +54,7 @@ created it.
 | `message`   | First message. Omit it to create an idle session.                         |
 | `label`     | Session name.                                                             |
 | `agentId`   | Agent to run. Defaults to the requesting agent.                           |
-| `cwd`       | Working directory.                                                        |
-| `projectId` | [Project](/tools/session-project) for a new worktree.                     |
+| `projectId` | [Project](/tools/session-project) for a new worktree. Optional.           |
 | `group`     | Sidebar group.                                                            |
 | `model`     | Model for the session.                                                    |
 | `user`      | Person to act for. Ignored for a channel sender without a linked profile. |

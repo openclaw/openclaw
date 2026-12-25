@@ -296,7 +296,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
   const scope =
     creation?.scope ??
     admission ??
-    (isMainThread ? await prepareSqliteScope(target) : resolveSqliteScope(target));
+    (isMainThread ? await prepareSqliteScope(target, params.signal) : resolveSqliteScope(target));
   scope.path ??= resolveOpenClawAgentSqlitePath(toDatabaseOptions(scope));
   // A label claim must serialize with both its chat and competitors for that label.
   const selected = uniqueStrings(params.sessionKeys ?? []);
@@ -606,8 +606,9 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
     },
     "session.entry-replacements",
     params.withCommit,
-    admission ? () => prepareSqliteScope(target) : undefined,
+    admission ? () => prepareSqliteScope(target, params.signal) : undefined,
     params.fieldPatch ? "worker" : "foreground",
+    params.signal,
     chatKeys,
   );
   const committed = preparedWrite.result;
@@ -678,6 +679,7 @@ export async function applySessionEntryExactReplacements<T>(params: {
 
 export async function settleSessionEntryExactReplacements(params: {
   agentId: string;
+  signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   storePath: string;
   sessionKeys: readonly string[];
@@ -694,7 +696,10 @@ export async function settleSessionEntryExactReplacements(params: {
           committed.add(key);
         }
       },
-      update: (entries) => ({ result: undefined, replacements: params.update(entries) }),
+      update: (entries) => {
+        params.signal?.throwIfAborted();
+        return { result: undefined, replacements: params.update(entries) };
+      },
     },
     (replacements) =>
       [...(replacements ?? [])].map(({ entry, sessionKey }) => ({

@@ -9,7 +9,7 @@ import {
 } from "../../tools/sessions-helpers.js";
 import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
 import { isSubagentRunVisibleToSession } from "./subagent-control-scope.js";
-import { isSubagentDeliveryWithheld } from "./subagent-delivery-state.js";
+import { hasOutstandingSubagentCompletion } from "./subagent-delivery-state.js";
 import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import { buildSubagentList, captureSubagentListReadContext } from "./subagent-list.js";
 import { withSubagentSessionListRead } from "./subagent-registry-read-index.js";
@@ -34,27 +34,6 @@ export const SUBAGENT_SNAPSHOT_HEADINGS = [
 ] as const;
 const [ACTIVE_HEADING, RECENT_HEADING, PENDING_HEADING, MIXED_RECENT_HEADING] =
   SUBAGENT_SNAPSHOT_HEADINGS;
-
-function hasOutstandingCompletion(entry: SubagentRunRecord): boolean {
-  if (
-    entry.execution.status !== "terminal" ||
-    !Number.isFinite(entry.execution.endedAt) ||
-    isSubagentDeliveryWithheld(entry) ||
-    isSubagentPausedByYield(entry)
-  ) {
-    return false;
-  }
-  if (entry.requesterSettleWake) {
-    return true;
-  }
-  if (entry.delivery?.status === "failed" && typeof entry.cleanupCompletedAt === "number") {
-    return false;
-  }
-  return (
-    entry.completion?.required === true &&
-    ["pending", "in_progress", "failed", "suspended"].includes(entry.delivery?.status ?? "pending")
-  );
-}
 
 function formatPendingResult(entry: SubagentRunRecord): string {
   const result = resolveSubagentCompletionResultText(entry) ?? "";
@@ -121,7 +100,7 @@ export async function buildActiveSubagentRuntimeContext(params: {
         runsById: snapshot,
       });
       const pending = visible
-        .filter(hasOutstandingCompletion)
+        .filter(hasOutstandingSubagentCompletion)
         .filter(
           (entry) =>
             !(

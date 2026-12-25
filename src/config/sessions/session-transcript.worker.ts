@@ -10,6 +10,7 @@ import type {
   UsageCostWorkerInput,
   UsageCostWorkerReply,
 } from "../../infra/session-cost-usage-worker.types.js";
+import type { PostgresOperationTrace } from "../../infra/sqlite-reader-lifecycle.js";
 import { serveOwnedWorkerTasks } from "../../infra/worker-task-server.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import type { SessionIdentityEvidenceResult } from "./session-accessor.sqlite-entry-availability.js";
@@ -55,12 +56,22 @@ export const startHostedWorker = serveOwnedWorkerTasks(
   async (input, channel, control): Promise<TranscriptReply | UsageCostWorkerReply> => {
     // SAFETY: The paired runtime constructs this request; the SQLite snapshot validates admission.
     const request = input as SessionTranscriptWorkerRequest | UsageCostWorkerInput;
-    const readStartedAt =
-      request.kind === "history-page" && request.timed ? readSharedClockMs() : undefined;
+    const history = "database" in request ? request : undefined;
+    const readStartedAt = history?.timed ? readSharedClockMs() : undefined;
+    const postgres: PostgresOperationTrace | undefined = history?.postgresTrace
+      ? { trace: history.postgresTrace, batch: { statements: [], dropped: 0 } }
+      : undefined;
     const stampReply = (reply: TranscriptReply): TranscriptReply =>
       readStartedAt === undefined
         ? reply
-        : { ...reply, readAt: { startedAt: readStartedAt, endedAt: readSharedClockMs() } };
+        : {
+            ...reply,
+            readAt: {
+              startedAt: readStartedAt,
+              endedAt: readSharedClockMs(),
+              ...(postgres?.used ? { postgres: postgres.batch } : {}),
+            },
+          };
     const heap = process.versions.bun ? undefined : getHeapStatistics();
     if (heap && heap.used_heap_size >= heap.heap_size_limit * 0.8) {
       memoryPressure.publish(undefined);
@@ -525,6 +536,20 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           ? result.value
           : { kind: "session-membership-facts" as const, facts: [] };
       }
+      if (request.kind === "projection-scan") {
+        const { withOpenClawAgentDatabaseReadOnly } =
+          await import("../../state/openclaw-agent-db-readonly.js");
+        const { scanTranscriptIndexPages } =
+          await import("./session-transcript-index-scan.worker.js");
+        const result = withOpenClawAgentDatabaseReadOnly(
+          ({ db }) => scanTranscriptIndexPages(db, request.after),
+          { ...request.database, env: request.env },
+        );
+        if (!result.found) {
+          throw new Error(`Transcript index scan unavailable: ${result.reason}`);
+        }
+        return { kind: "projection-scan" as const, page: result.value };
+      }
       if (request.kind === "projection-status") {
         const { withOpenClawAgentDatabaseReadOnly } =
           await import("../../state/openclaw-agent-db-readonly.js");
@@ -725,6 +750,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
                     assertCurrent: () => control.throwIfCancelled(),
                   }
                 : undefined,
+              postgres,
             )
           : { ok: true, value: await readRequest() },
       );

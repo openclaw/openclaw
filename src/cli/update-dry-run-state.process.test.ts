@@ -4,9 +4,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { bundledModuleRegions } from "../../scripts/lib/bundled-module-regions.mjs";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import type { LegacyStateMigrationPlan } from "../infra/state-migrations.types.js";
@@ -21,11 +20,12 @@ import {
 } from "../state/openclaw-state-db.js";
 import { claimOpenClawStateOwnership } from "../state/openclaw-state-ownership-operations.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
 import { formatCliProcessFailure, runCliProcessChild } from "./cli-process-child.test-helpers.js";
 import { updateExecutorNativeEntrypoints } from "./update-cli/update-command-executor-native-runtime.test-support.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 const blockedStep = { outcome: "deferred", refusal: { code: "blocked-by-prior-refusal" } };
 const clearedChildEnv = Object.fromEntries(
   (
@@ -75,11 +75,20 @@ function runMigrationPlan(
   );
 }
 
-function runPreview(root: string, command = "update") {
+async function createPrivateTempEnv(root: string) {
+  const cache = path.join(root, "cache");
+  const temporary = path.join(root, "tmp");
+  // A group-writable umask would make the CLI refuse both roots before inspecting the database.
+  await fs.mkdir(cache, { mode: 0o700 });
+  await fs.mkdir(temporary, { mode: 0o700 });
+  return { XDG_CACHE_HOME: cache, TMPDIR: temporary };
+}
+
+function runPreview(root: string, env: NodeJS.ProcessEnv) {
   return runUpdateProcess(
     root,
-    [command, "--dry-run", "--no-restart", "--timeout", "1", "--json"],
-    { XDG_CACHE_HOME: path.join(root, "cache"), TMPDIR: path.join(root, "tmp") },
+    ["--update", "--dry-run", "--no-restart", "--timeout", "1", "--json"],
+    env,
   );
 }
 
@@ -264,8 +273,7 @@ process.stdin.resume();
       const root = tempDirs.make("openclaw-cleanup-process-");
       const config = path.join(root, "config", "openclaw.json");
       const runs = path.join(root, "state", "session-sqlite-migration-runs");
-      const cache = path.join(root, "cache");
-      const temporary = path.join(root, "tmp");
+      const tempEnv = await createPrivateTempEnv(root);
       const logs = tempDirs.make("openclaw-cleanup-logs-");
       const loggingPreload = path.join(logs, "logging.mjs");
       await fs.writeFile(
@@ -276,15 +284,13 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
 `,
       );
       await fs.mkdir(runs, { recursive: true });
-      await fs.mkdir(cache);
-      await fs.mkdir(temporary);
       await writeFixture(config, "{ invalid-config");
       await fs.writeFile(path.join(runs, "unknown.json"), "{ invalid-manifest");
       const before = await snapshotTree(root);
       const result = await runUpdateProcess(
         root,
         dryRun ? ["update", "--json", "--dry-run", "cleanup"] : ["update", "cleanup", "--json"],
-        { XDG_CACHE_HOME: cache, TMPDIR: temporary },
+        tempEnv,
         loggingPreload,
       );
       expect(result.code, result.stderr).toBe(dryRun ? 0 : 1);
@@ -405,8 +411,7 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
         "openclaw-update-malformed-",
         "{ definitely-not-json\n",
       );
-      await fs.mkdir(path.join(root, "cache"));
-      await fs.mkdir(path.join(root, "tmp"));
+      const tempEnv = await createPrivateTempEnv(root);
       if (initialized) {
         openOpenClawStateDatabase({ env: { ...process.env, OPENCLAW_STATE_DIR: stateDir } });
         await closeOpenClawStateDatabaseAsync();
@@ -434,7 +439,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
           ...(json ? ["--json"] : []),
           ...(channel ? ["--channel", channel] : []),
         ],
-        { XDG_CACHE_HOME: path.join(root, "cache"), TMPDIR: path.join(root, "tmp") },
+        tempEnv,
         preload,
       );
       expect(result.code, result.stderr).toBe(0);
@@ -465,8 +470,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
 
   it("previews the refusal the real update would hit for a malformed agent store", async () => {
     const { root, stateDir } = await createStateFixture("openclaw-update-malformed-agent-");
-    await fs.mkdir(path.join(root, "cache"));
-    await fs.mkdir(path.join(root, "tmp"));
+    const tempEnv = await createPrivateTempEnv(root);
     const beta = path.join(stateDir, "agents", "beta", "agent", "openclaw-agent.sqlite");
     await fs.mkdir(path.dirname(beta), { recursive: true });
     {
@@ -477,7 +481,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
     await file.write(Buffer.alloc(400, 0xff), 0, 400, 100);
     await file.close();
     const before = await snapshotTree(root, true);
-    const result = await runPreview(root, "--update");
+    const result = await runPreview(root, tempEnv);
     expect(result.code, result.stderr).toBe(0);
     const notes: string[] = JSON.parse(result.stdout).notes;
     expect(notes).toContainEqual(
@@ -493,8 +497,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
     ["dry-run", ["update", "--dry-run", "--no-restart", "--timeout", "1", "--json"]],
   ])("names a malformed shared state database on %s", async (_name, args) => {
     const { root, stateDir } = await createStateFixture("openclaw-update-malformed-state-");
-    await fs.mkdir(path.join(root, "cache"));
-    await fs.mkdir(path.join(root, "tmp"));
+    const tempEnv = await createPrivateTempEnv(root);
     const state = path.join(stateDir, "state", "openclaw.sqlite");
     await fs.mkdir(path.dirname(state), { recursive: true });
     {
@@ -505,10 +508,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
     await file.write(Buffer.alloc(400, 0xff), 0, 400, 100);
     await file.close();
     const before = await snapshotTree(path.dirname(state), true);
-    const result = await runUpdateProcess(root, args, {
-      XDG_CACHE_HOME: path.join(root, "cache"),
-      TMPDIR: path.join(root, "tmp"),
-    });
+    const result = await runUpdateProcess(root, args, tempEnv);
     const output = `${result.stdout}\n${result.stderr}`;
     expect(output, output).toContain(state);
     expect(output).toMatch(/openclaw doctor/u);
@@ -521,13 +521,12 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       "openclaw-update-migration-pending-",
       '{ "heartbeat": { "model": "anthropic/claude-3-5-haiku-20241022", "every": "30m" } }\n',
     );
-    await fs.mkdir(path.join(root, "cache"));
-    await fs.mkdir(path.join(root, "tmp"));
+    const tempEnv = await createPrivateTempEnv(root);
     const legacyStore = path.join(stateDir, "tasks", "runs.sqlite");
     await writeFixture(`${legacyStore}.migrated`, "legacy migration marker\n");
     await writeFixture(`${legacyStore}-wal`, "legacy WAL marker\n");
     const treeBefore = await snapshotTree(root, true);
-    const result = await runPreview(root, "--update");
+    const result = await runPreview(root, tempEnv);
     expect(result.code, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
       runId: expect.any(String),

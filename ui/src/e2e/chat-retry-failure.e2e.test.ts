@@ -47,11 +47,15 @@ function chat(gateway: Gateway, runId: string, state: string, payload: Payload) 
 function paragraph(page: Page, text: string) {
   return page.locator(".chat-thread").getByRole("paragraph").filter({ hasText: text });
 }
-async function openRun(page: Page, installedGateway?: Gateway) {
+async function openRun(
+  page: Page,
+  installedGateway?: Gateway,
+  activation: "click" | "tap" = "click",
+) {
   const gateway = installedGateway ?? (await installMockGateway(page, { sessionKey }));
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
   await page.locator(".agent-chat__input textarea").fill(prompt);
-  await page.getByRole("button", { name: "Send message" }).click();
+  await page.getByRole("button", { name: "Send message" })[activation]();
   const send = await gateway.waitForRequest("chat.send");
   assert(isRecord(send.params) && typeof send.params.idempotencyKey === "string");
   return { gateway, runId: send.params.idempotencyKey };
@@ -1395,7 +1399,11 @@ suite.define(() => {
             },
           ],
         });
-        const { runId } = await openRun(page, gateway);
+        const { runId } = await openRun(
+          page,
+          gateway,
+          finish === "Claude late receipt" ? "tap" : "click",
+        );
         await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
         const cause = {
           provider: claude ? "claude-cli" : limited.modelProvider,

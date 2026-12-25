@@ -134,6 +134,11 @@ const enOpenClawId = {
     makeReachableAdminOnly: "Only an admin can turn on remote access for this claw.",
     needsLoaderDomain:
       "Remote access is not set up for this claw. Ask the person who manages it to finish setup.",
+    needsSettings: "An admin needs to add these OpenClaw ID settings first: {settings}.",
+    settingIssuerUrl: "issuer URL",
+    settingDiscoveryUrl: "discovery URL",
+    settingLoaderDomain: "loader domain",
+    settingRelayUrl: "relay URL",
     makeReachable: "Turn on remote access",
     roleOperator: "Operator",
     roleViewer: "Viewer",
