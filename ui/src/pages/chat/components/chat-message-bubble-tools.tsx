@@ -21,30 +21,24 @@ import {
   ToolPreview,
 } from "./chat-message-deferred.tsx";
 import { ChatToolIcon, LoadingToolRow } from "./chat-tool-card-chrome.tsx";
-import { ToolCardRowPlaceholder } from "./chat-tool-card-placeholder.tsx";
-import type { ToolCardOptions, ToolCardProps } from "./chat-tool-card-types.ts";
+import type { ToolCardOptions } from "./chat-tool-card-types.ts";
+import { ActivityOperation, ChatToolCard } from "./chat-tool-cards.solid.tsx";
 import { ToolApprovalReviews } from "./chat-tool-outcome-summary.solid.tsx";
 import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
+
+export { ActivityOperation };
 
 registerEnglishCatalog(registerChatToolContentEnglish);
 
 // Isolate row loading so a slow import cannot hide the live activity headline or its siblings.
-function activityRow<P extends object>(
-  Row: Component<P>,
-  title: (props: P) => string,
-  placeholder?: (props: P) => JSX.Element,
-) {
+function activityRow<P extends object>(Row: Component<P>, title: (props: P) => string) {
   return (props: P & { position: number }) => (
     <ChatLazyBoundary
       recoveryTarget={`${title(props)} (${props.position})`}
       fallback={
-        placeholder ? (
-          placeholder(props)
-        ) : (
-          <LoadingToolRow icon={null} running={false}>
-            {title(props)}
-          </LoadingToolRow>
-        )
+        <LoadingToolRow icon={null} running={false}>
+          {title(props)}
+        </LoadingToolRow>
       }
     >
       <Row {...props} />
@@ -53,11 +47,6 @@ function activityRow<P extends object>(
 }
 
 const loadActivity = () => import("./chat-message-activity-operation.tsx");
-export const ActivityOperation = activityRow(
-  lazy(loadActivity, { export: "ActivityOperation" }),
-  (row) => resolveToolDisplayIdentity(row.group.card.name).label,
-  (row) => <ToolCardRowPlaceholder card={row.group.card} options={row.options} />,
-);
 export const PreparedActivityRow = activityRow(
   lazy(loadActivity, { export: "PreparedActivityRow" }),
   (row) => row.activity.title || resolveToolDisplayIdentity(row.activity.name).label,
@@ -66,34 +55,6 @@ export const LifecycleOperations = activityRow(
   lazy(loadActivity, { export: "LifecycleOperations" }),
   (row) => resolveToolDisplayIdentity(row.operations[0]?.group.card.name).label,
 );
-
-const Card = lazy(() => import("./chat-tool-cards.solid.tsx"), { export: "ChatToolCard" });
-function toolRecoveryTarget(card: ToolCard, position: number) {
-  return `${resolveToolDisplayIdentity(unwrapToolCallForDisplay(card).name).label} (${position})`;
-}
-
-function ChatToolCard(props: ToolCardProps & { position: number }) {
-  const reviews = () => (
-    <Show when={props.options.showApprovalReviews !== false}>
-      <ToolApprovalReviews card={props.card} />
-    </Show>
-  );
-  return (
-    <ChatLazyBoundary
-      recoveryTarget={toolRecoveryTarget(props.card, props.position)}
-      hideError={isRoutineWidgetReceipt(props.card)}
-      errorContent={reviews()}
-      fallback={
-        <Show when={!isRoutineWidgetReceipt(props.card)}>
-          <ToolCardRowPlaceholder {...props} />
-          {reviews()}
-        </Show>
-      }
-    >
-      <Card {...props} />
-    </ChatLazyBoundary>
-  );
-}
 
 const StandaloneToolRow = lazy(() => import("./chat-tool-card-row.solid.tsx"), {
   export: "StandaloneToolRow",

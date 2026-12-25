@@ -1871,6 +1871,7 @@
   "ui/src/pages/chat/components/chat-thread-view.tsx",
   "ui/src/pages/chat/components/chat-tool-card-chrome.tsx",
   "ui/src/pages/chat/components/chat-tool-card-placeholder.tsx",
+  "ui/src/pages/chat/components/chat-tool-cards.solid.tsx",
   "ui/src/pages/chat/components/chat-tool-operation-copy-loader.ts",
   "ui/src/pages/chat/components/chat-tool-outcome-summary.solid.tsx",
   "ui/src/pages/chat/components/chat-tool-render-model.ts",

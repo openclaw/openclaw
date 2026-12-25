@@ -2238,7 +2238,8 @@ button.chat-reply-attribution__target:disabled {
   overflow-wrap: anywhere;
 
   > span.chat-text {
-    white-space: pre-wrap;
+    display: block;
+    white-space: pre-line;
   }
 }
 

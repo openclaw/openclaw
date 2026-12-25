@@ -312,7 +312,7 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
   const content =
     "**Local news**\n\n- [River trail](https://example.org/trail) reopens Saturday.\n- [Library](https://example.org/library) adds Sunday hours.";
   const spokenResponse =
-    "The trail opens again this Saturday, and you can now visit the library cafe\u0301 on Sundays.";
+    "The trail opens again       this Saturday,     and you can now       visit the library cafe\u0301 on Sundays.";
   const question = {
     role: "user",
     content: "What’s in the local news?",
@@ -426,6 +426,10 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
   setEntries(conversation.entries);
   await expect.poll(() => speech()[0]?.textContent).toContain(spokenResponse);
   expect(speech()[0]).toBe(refreshed);
+  const liveHeight = refreshed.getBoundingClientRect().height;
+  const liveWhitespace = getComputedStyle(
+    refreshed.querySelector(".agent-chat__voice-turn-text")!,
+  ).whiteSpace;
   const liveGap = refreshed.getBoundingClientRect().top - written().getBoundingClientRect().bottom;
   props.messages = [
     ...history,
@@ -443,6 +447,8 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
   const bubble = written();
   expect(speech()).toHaveLength(1);
   const saved = speech()[0]!;
+  expect(saved.getBoundingClientRect().height).toBe(liveHeight);
+  expect(getComputedStyle(saved.querySelector(".chat-text")!).whiteSpace).toBe(liveWhitespace);
   expect(getComputedStyle(saved).borderTopStyle).toBe("dashed");
   expect(getComputedStyle(bubble).borderTopStyle).not.toBe("dashed");
   expect(saved.getBoundingClientRect().top - bubble.getBoundingClientRect().bottom).toBe(liveGap);
