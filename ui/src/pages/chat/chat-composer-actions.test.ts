@@ -290,11 +290,9 @@ describe("renderChatComposer controls", () => {
     );
     const stop = primaryButton(container);
     expect(stop).toBe(query(container, ".chat-send-btn--stop"));
-    // Pointer click (detail > 0), as in the reported double-click.
     stop.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
     expect(onAbort).toHaveBeenCalledOnce();
 
-    // Cancellation settles: Stop leaves the primary slot and idle Talk takes its place.
     props.canAbort = false;
     renderComposerInto(container, props);
     const talk = await vi.waitFor(
@@ -309,7 +307,6 @@ describe("renderChatComposer controls", () => {
     talk?.click();
     expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
 
-    // A typed follow-up can still be sent immediately during the guard.
     props.draft = "follow up";
     renderComposerInto(container, props);
     const send = primaryButton(container);
@@ -320,7 +317,6 @@ describe("renderChatComposer controls", () => {
     renderComposerInto(container, props);
     expect(query(container, ".chat-send-btn--talk-idle")?.disabled).toBe(true);
 
-    // After the brief guard, Talk works again.
     await vi.waitFor(
       () => expect(query(container, ".chat-send-btn--talk-idle")?.disabled).toBe(false),
       { timeout: 4_000, interval: 50 },
