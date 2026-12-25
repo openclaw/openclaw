@@ -24,11 +24,7 @@ This is the recommended recall setting for a personal agent. For targeting, mode
 | ----------------------------- | --------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | `rememberAcrossConversations` | `boolean` | On for personal installs; off with configured DM isolation | Use relevant context from this agent's other recognized private conversations. |
 
-By default it is on only when global `session.dmScope` is unset or `"main"` and no binding overrides `session.dmScope`.
-
-Recall also needs the Active Memory plugin, which is off by default. OpenClaw indexes session transcripts for this setting only while a feature that reads them is on: Active Memory, or [Voice Call](/plugins/voice-call) fast context with the `sessions` source. When you turn one on, indexing starts the next time the agent uses memory, or right away if it already has since the Gateway started. The first recall can wait for the index.
-
-When no feature reads transcripts, OpenClaw keeps what it already indexed but adds no new messages. A chat you delete leaves the index within about five minutes if the agent has used memory since the Gateway started. Otherwise it leaves the next time the agent uses memory. A full rebuild leaves transcripts out. To remove them all, set `rememberAcrossConversations: false` and run `openclaw memory index --force`.
+By default it is on only when global `session.dmScope` is unset or `"main"` and no binding overrides `session.dmScope`. Transcripts are indexed only while [a feature reads them](/concepts/memory-builtin#how-indexing-works).
 
 To enable it for one trusted agent:
 
@@ -535,7 +531,7 @@ Index session transcripts and return them from `memory_search`:
 | `experimental.sessionMemory`  | `boolean`  | `false`                                     | Allow `"sessions"` in `sources`                  |
 | `sources`                     | `string[]` | `["memory"]`                                | Add `"sessions"` to index and search transcripts |
 
-To search transcripts with `memory_search`, add `"sessions"` to `sources` and set `experimental.sessionMemory: true` or `rememberAcrossConversations: true`. `openclaw memory status` and `openclaw doctor` report a `"sessions"` source that is not enabled.
+`sources` alone is not enough. Also set `experimental.sessionMemory: true` or `rememberAcrossConversations: true`. `openclaw memory status` and `openclaw doctor` report a `"sessions"` source that is not enabled.
 
 This example also limits transcript recall to the same agent:
 

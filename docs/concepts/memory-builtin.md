@@ -116,11 +116,22 @@ chunks of 400 tokens with an 80-token overlap by default.
 | Memory files        | About 1.5 seconds after a change, by default                                                     |
 | Session transcripts | After the agent has been idle for 30 seconds, or between turns if it is busy for about 5 minutes |
 
-After a Gateway start, this begins when the agent first uses memory. Session transcripts are
-indexed only while [a feature that reads them](/reference/memory-config#remember-across-conversations) is on.
+After a Gateway start, this begins when the agent first uses memory.
 
 If results are out of date, search returns a warning. OpenClaw also checks for missed
 changes every five minutes. `openclaw memory search` updates the index before it returns.
+
+**When transcripts are indexed**
+
+OpenClaw indexes session transcripts only while something reads them: Active Memory (off by
+default), [Voice Call](/plugins/voice-call) fast context with the `sessions` source, or
+`memory_search` with [`sessions` in `sources`](/reference/memory-config#session-memory-search).
+After you turn one on, the first recall can wait for the index.
+
+When nothing reads them, OpenClaw keeps the existing index but adds no new messages. A deleted
+chat leaves it within about five minutes if the agent has used memory since the Gateway
+started, or else soon after it next does. A rebuild leaves transcripts out. To remove them all,
+set `rememberAcrossConversations: false` and rebuild.
 
 **When you must rebuild**
 

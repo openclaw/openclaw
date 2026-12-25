@@ -238,6 +238,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
       if (this.reindexProgress || this.closing || this.closed) {
         return;
       }
+      await this.ensureVectorReady();
       const entries = await this.listSessionCorpusEntries();
       const retainedPaths = new Set(entries.map((entry) => this.sessionPathForCorpusEntry(entry)));
       await this.deleteStaleSourceFiles("sessions", rows, retainedPaths);

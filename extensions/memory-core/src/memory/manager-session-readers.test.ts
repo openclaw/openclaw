@@ -11,11 +11,11 @@ import {
 
 const fixture = createManagerIndexFixture(await import("./index.js"));
 
-const recallConfig = (activeMemory: boolean): OpenClawConfig => ({
+const recallConfig = (activeMemory: boolean, vectors = false): OpenClawConfig => ({
   ...fixture.createConfig({
-    provider: "none",
+    ...(vectors ? {} : { provider: "none" }),
     rememberAcrossConversations: true,
-    vectorEnabled: false,
+    vectorEnabled: vectors,
     minScore: 0,
   }),
   plugins: { entries: { "active-memory": { enabled: activeMemory } } },
@@ -72,11 +72,11 @@ it("indexes chats on the first request when notes were indexed without them", as
   expect(searchable.status().custom).toMatchObject({ indexIdentity: { status: "valid" } });
 });
 
-it("removes deleted chats from an index nothing reads", async () => {
+it("removes only deleted chats from an index nothing reads", async () => {
   await seedChat("deleted-while-closed", "The first canary is NEBULA-47.");
   await seedChat("deleted-while-open", "The second canary is QUASAR-52.");
   await seedChat("kept", "The third canary is PULSAR-63.");
-  const reading = await fixture.getFreshManager(recallConfig(true));
+  const reading = await fixture.getFreshManager(recallConfig(true, true));
   await reading.sync({ reason: "test", force: true });
   const databasePath = reading.status().dbPath!;
   const indexed = () =>
@@ -96,8 +96,9 @@ it("removes deleted chats from an index nothing reads", async () => {
     });
   await seedChat("never-indexed", "The fourth canary is COMET-74.");
   await expect(deleteChat("deleted-while-closed", false)).resolves.toBe(true);
-  const paused = await fixture.getFreshManager(recallConfig(false));
+  const paused = await fixture.getFreshManager(recallConfig(false, true));
   await vi.waitFor(() => expect(indexed()).toEqual(["QUASAR-52", "PULSAR-63"]));
+  expect(paused.status().vector).toMatchObject({ index: { state: "complete" } });
 
   await expect(deleteChat("deleted-while-open", true)).resolves.toBe(true);
   await paused.sync({ reason: "cli" });
@@ -105,7 +106,7 @@ it("removes deleted chats from an index nothing reads", async () => {
   await paused.close();
 
   await expect(deleteChat("kept", false)).resolves.toBe(true);
-  const optedOut = recallConfig(false);
+  const optedOut = recallConfig(false, true);
   optedOut.memory!.search!.rememberAcrossConversations = false;
   await fixture.getFreshManager(optedOut);
   await vi.waitFor(() => expect(indexed()).toEqual([]));
