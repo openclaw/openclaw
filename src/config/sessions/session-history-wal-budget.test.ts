@@ -543,13 +543,19 @@ it("shares the checkpoint retry allowance between reclamation calls", async () =
 it("waits for a checkpoint running on another connection instead of giving up", async () => {
   const { options, database } = await fixture();
   traffic(database).run(Buffer.of(1), 1);
-  const complete = database.walMaintenance.reclaimFreePages();
+  const complete = {
+    ...database.walMaintenance.reclaimFreePages(),
+    freePagesBefore: 2,
+    remainingFreePages: 1,
+  };
   assert(complete.checkpoint);
   const running = {
     ...complete,
     checkpointCompleted: false,
+    freePagesBefore: null,
+    remainingFreePages: null,
     checkpoint: {
-      observedAtNs: complete.checkpoint.observedAtNs,
+      ...complete.checkpoint,
       health: {
         ...complete.checkpoint.health,
         state: "blocked" as const,
@@ -558,10 +564,20 @@ it("waits for a checkpoint running on another connection instead of giving up", 
       },
     },
   };
-  let attempts = 0;
-  const reclaimPages = async () => (++attempts <= 6 ? running : complete);
+  const last = { ...complete, freePagesBefore: 1, remainingFreePages: 0 };
+  const results = [complete, ...Array.from({ length: 6 }, () => running), last];
+  const reclaimPages = vi.fn(async () => results.shift() ?? last);
   await expect(reclaimSqliteFreePages(options, undefined, { reclaimPages })).resolves.toBe(true);
-  expect(attempts).toBe(7);
+  expect(reclaimPages).toHaveBeenCalledTimes(8);
+
+  const diagnostics: SqliteSessionArchivePruningDiagnostics = { trigger: "initial" };
+  await expect(
+    reclaimSqliteFreePages(options, diagnostics, {
+      reclaimPages: async () => running,
+      maxElapsedMs: 250,
+    }),
+  ).resolves.toBe(false);
+  expect(diagnostics.checkpointIncomplete).toBe(1);
 });
 
 it.each(["brief", "held"] as const)(

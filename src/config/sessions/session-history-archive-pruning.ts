@@ -109,7 +109,11 @@ export async function reclaimSqliteFreePages(
     if (completedAtNs > gate.completedAtNs) {
       gate.completedAtNs = completedAtNs;
     }
-    const checkpointCompleted = result.checkpointCompleted || gate.completedAtNs >= gate.afterNs;
+    // SQLite reports -1 frames when another connection is running a checkpoint.
+    const checkpointRunning =
+      !result.checkpointCompleted && result.checkpoint?.health.logFrames === -1;
+    const checkpointCompleted =
+      result.checkpointCompleted || (!checkpointRunning && gate.completedAtNs >= gate.afterNs);
     if (diagnostics) {
       for (const key of [
         "checkpointCalls",
@@ -128,15 +132,19 @@ export async function reclaimSqliteFreePages(
       diagnostics.checkpoint = result.checkpoint?.health;
       diagnostics.checkpointIncomplete ??= 0;
     }
-    if (!checkpointCompleted) {
-      // SQLite reports -1 frames when another connection is running a checkpoint.
-      if (result.checkpoint?.health.logFrames === -1) {
-        runningCheckpointSince ??= performance.now();
-        if (performance.now() - runningCheckpointSince < RUNNING_CHECKPOINT_WAIT_MS) {
-          await delay(RUNNING_CHECKPOINT_RETRY_MS);
-          continue;
-        }
+    if (checkpointRunning) {
+      const now = performance.now();
+      runningCheckpointSince ??= now;
+      const waitUntil = Math.min(
+        runningCheckpointSince + RUNNING_CHECKPOINT_WAIT_MS,
+        deadline ?? Infinity,
+      );
+      if (now + RUNNING_CHECKPOINT_RETRY_MS < waitUntil) {
+        await delay(RUNNING_CHECKPOINT_RETRY_MS);
+        continue;
       }
+    }
+    if (!checkpointCompleted) {
       const budget = limits?.checkpointRetry;
       const waitMs = CHECKPOINT_RETRY_DELAYS_MS[retries];
       if (
