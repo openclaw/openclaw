@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultRuntime } from "../../runtime.js";
 import { captureEnv } from "../../test-utils/env.js";
 import { applyParentDefaultHelpAction, isParentDefaultHelpAction } from "./parent-default-help.js";
 
@@ -12,12 +13,13 @@ describe("applyParentDefaultHelpAction (#73077)", () => {
     process.exitCode = undefined;
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     process.exitCode = originalExitCode;
     originalEnv.restore();
   });
 
   function buildParent(): Command {
-    const program = new Command();
+    const program = new Command().enablePositionalOptions();
     program.exitOverride();
     const parent = program.command("parent").description("test parent");
     parent.exitOverride();
@@ -50,5 +52,27 @@ describe("applyParentDefaultHelpAction (#73077)", () => {
     await parent.parent!.parseAsync(["node", "test", "parent", "list"]);
     expect(listAction).toHaveBeenCalledTimes(1);
     expect(helpSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["parent", ["parent", "--json"], "openclaw parent --help"],
+    ["nested inherited", ["parent", "--json", "nested"], "openclaw parent nested --help"],
+    ["nested local", ["parent", "nested", "--json"], "openclaw parent nested --help"],
+  ])("emits JSON error instead of help for %s --json", async (_label, argv, helpCmd) => {
+    const parent = buildParent().option("--json", "Output JSON", false);
+    const nested = parent.command("nested").option("--json", "Output JSON", false).exitOverride();
+    const target = argv.includes("nested") ? nested : parent;
+    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    const helpSpy = vi.spyOn(target, "outputHelp").mockImplementation(() => {});
+    applyParentDefaultHelpAction(target);
+    await parent.parent!.parseAsync(["node", "test", ...argv]);
+    expect(helpSpy).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(writeJson).toHaveBeenCalledWith(
+      { ok: false, error: { type: "cli_error", message: `Missing subcommand. Try: ${helpCmd}` } },
+      2,
+    );
+    expect(process.exitCode).toBe(1);
   });
 });
