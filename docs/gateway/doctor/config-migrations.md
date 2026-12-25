@@ -410,7 +410,7 @@ Doctor also removes `plugins.load.paths` entries that alias a bundled plugin, ke
 
 ### Google removed `adaptive` thinking migration
 
-Google models other than Gemini 2.5 do not support `adaptive` (or `auto`) thinking. Doctor and `openclaw update` change saved settings and sessions for those models to the fixed level they used before: `high`, `medium`, or `minimal`, depending on the model. If `agents.defaults.thinkingDefault` is `"adaptive"`, that default stays, and Doctor sets `params.thinking` on the affected models only. If a session database is in a directory with a former agent name, the Gateway leaves the setting unchanged at startup. Run `openclaw doctor --fix` to check that database and finish the change.
+Google models other than Gemini 2.5 do not support `adaptive` (or `auto`) thinking. Doctor and `openclaw update` change saved settings and sessions for those models to the fixed level they used before: `high`, `medium`, or `minimal`, depending on the model. If `agents.defaults.thinkingDefault` is `"adaptive"`, that default stays, and Doctor sets `params.thinking` on the affected models only. If a session database is in a directory with a former agent name, the Gateway at startup and `openclaw update` leave the setting unchanged. Run `openclaw doctor --fix` to check that database and finish the change.
 
 ### Session settings
 

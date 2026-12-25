@@ -14,6 +14,7 @@ import {
   type GoogleAdaptiveRouteResolver,
 } from "./google-adaptive-route.js";
 import { resolveDoctorModelSessionTargets } from "./model-session-targets.js";
+import { isPostCoreConvergencePass, isUpdatePackageSwapInProgress } from "./update-phase.js";
 
 type GoogleModelRef = {
   provider: string;
@@ -814,7 +815,11 @@ export async function repairGoogleAdaptiveConfig(
   if (migration.changes.length === 0) {
     return migration;
   }
-  if (options?.deferForFormerStores) {
+  if (
+    options?.deferForFormerStores ||
+    isUpdatePackageSwapInProgress(env) ||
+    isPostCoreConvergencePass(env)
+  ) {
     const formerStores = resolveDoctorModelSessionTargets(cfg, env)
       .filter((target) => target.formerDirectory && fs.existsSync(target.storePath))
       .map((target) => target.storePath);

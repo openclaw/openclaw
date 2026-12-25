@@ -680,6 +680,17 @@ describe("google adaptive session and persisted config migration", () => {
       const before = await readSnapshot(state, configPath);
       const scanSessions = vi.spyOn(sessionAccessor, "scanDoctorSessionEntriesStrict");
       const plan = await planAutomaticConfigRepair(before, undefined, state.env);
+      for (const updateEnv of [
+        { OPENCLAW_UPDATE_IN_PROGRESS: "1" },
+        { OPENCLAW_UPDATE_IN_PROGRESS: "1", OPENCLAW_UPDATE_POST_CORE_CONVERGENCE: "1" },
+      ]) {
+        const duringUpdate = await repairGoogleAdaptiveConfig(cfg, {
+          env: { ...state.env, ...updateEnv },
+        });
+        expect(duringUpdate.changes).toEqual([]);
+        expect(duringUpdate.warnings).toEqual([expect.stringContaining(former)]);
+        expect(thinking(duringUpdate.config)).toBe("adaptive");
+      }
       expect(scanSessions).not.toHaveBeenCalled();
       scanSessions.mockRestore();
       expect(
