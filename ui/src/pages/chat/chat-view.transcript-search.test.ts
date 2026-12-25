@@ -2,8 +2,10 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { registerModalSurface } from "../../components/overlay-registry.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
+import { createTestChatPane, type TestChatPane } from "./chat-pane.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { getComposerTextarea, renderChatInto } from "./chat-view.test-helpers.ts";
 import {
@@ -193,5 +195,99 @@ describe("per-pane chat presentation state", () => {
     renderPane(paneB, "pane-b");
     expect(paneA.querySelector(selector)).toBeNull();
     expect(paneB.querySelector(selector)).not.toBeNull();
+  });
+});
+
+describe("Mac app search shortcut outside the chat", () => {
+  const setMacApp = () => {
+    Object.assign(window, { __OPENCLAW_NATIVE_WEB_CHROME__: true });
+    document.documentElement.classList.add("openclaw-native-macos");
+  };
+  const mountPane = async () => {
+    const { pane } = createTestChatPane();
+    pane.active = true;
+    document.body.append(pane.element);
+    await pane.updateComplete;
+    return pane;
+  };
+  const pressSearch = async (
+    target: EventTarget,
+    event = key("f", { code: "KeyF", metaKey: true }),
+  ) => {
+    target.dispatchEvent(event);
+    flush();
+    await vi.dynamicImportSettled();
+    return event;
+  };
+  const searchInput = (pane: HTMLElement) =>
+    pane.querySelector('.agent-chat__search-bar input[type="text"]');
+
+  beforeEach(() => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_WEB_CHROME__");
+    document.documentElement.classList.remove("openclaw-native-macos");
+  });
+
+  it("opens the chat search on Cmd+F from outside the chat in the Mac app", async () => {
+    setMacApp();
+    const pane = await mountPane();
+    const sidebarItem = document.body.appendChild(document.createElement("button"));
+    sidebarItem.focus();
+
+    const event = await pressSearch(sidebarItem);
+
+    expect(event.defaultPrevented).toBe(true);
+    await waitForSolid(() => expect(document.activeElement).toBe(searchInput(pane)));
+  });
+
+  it("leaves Cmd+F from outside the chat to the browser outside the Mac app", async () => {
+    const pane = await mountPane();
+
+    const event = await pressSearch(document.body);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(pane.querySelector(".agent-chat__search-bar")).toBeNull();
+  });
+
+  it("toggles the search only once when Cmd+F comes from inside the chat", async () => {
+    setMacApp();
+    const pane = await mountPane();
+    const composer = getComposerTextarea(pane);
+    composer.focus();
+
+    await pressSearch(composer);
+    await waitForSolid(() => expect(document.activeElement).toBe(searchInput(pane)));
+    await pressSearch(document.activeElement!);
+
+    await waitForSolid(() => {
+      expect(pane.querySelector(".agent-chat__search-bar")).toBeNull();
+      expect(document.activeElement).toBe(composer);
+    });
+  });
+
+  it.each<[string, (pane: TestChatPane, event: KeyboardEvent) => void]>([
+    ["the pane is inactive", (pane) => (pane.active = false)],
+    ["the pane is hidden", (pane) => (pane.presented = false)],
+    ["another control already handled the key", (_pane, event) => event.preventDefault()],
+    [
+      "a modal is open",
+      () => {
+        const modal = document.body.appendChild(document.createElement("div"));
+        modal.setAttribute("aria-modal", "true");
+        registerModalSurface(modal);
+      },
+    ],
+  ])("does not open the chat search from outside the chat when %s", async (_name, prepare) => {
+    setMacApp();
+    const pane = await mountPane();
+    const event = key("f", { code: "KeyF", metaKey: true });
+    prepare(pane, event);
+
+    await pressSearch(document.body, event);
+
+    expect(pane.querySelector(".agent-chat__search-bar")).toBeNull();
   });
 });

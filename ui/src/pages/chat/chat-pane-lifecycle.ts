@@ -6,6 +6,7 @@ import type {
 import { isConversationConfigChange } from "../../../../src/config/read-dependencies.js";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
+import { isNativeMacWebChromeHost } from "../../app/native-web-chrome.ts";
 import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import {
@@ -17,6 +18,10 @@ import { BROWSER_ANNOTATION_EVENT } from "../../components/browser/browser-annot
 import { hasModalSurface } from "../../components/overlay-registry.ts";
 import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
+import {
+  KEYBOARD_SHORTCUT_COMBOS,
+  matchesShortcutCombo,
+} from "../../lib/keyboard-shortcut-contract.ts";
 import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
 import { isSessionReactionEvent } from "../../lib/protocol-validators.generated/activity.js";
 import { listen } from "../../lib/reactive/listener.ts";
@@ -79,6 +84,7 @@ import { openSessionWorkspaceFile } from "./components/chat-session-workspace.ts
 import {
   getTranscriptState,
   resetThreadPresentation,
+  toggleTranscriptSearch,
 } from "./components/chat-thread-interactions.ts";
 import { retainCreatedIncognitoComposerScope } from "./composer-persistence-state.ts";
 import {
@@ -331,6 +337,31 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     }
   };
 
+  private readonly handleUnclaimedTranscriptSearch = (event: KeyboardEvent) => {
+    if (
+      !isNativeMacWebChromeHost() ||
+      !this.state ||
+      !this.active ||
+      !this.presented ||
+      event.defaultPrevented ||
+      hasModalSurface(this.element.ownerDocument) ||
+      !matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.transcriptSearch, event)
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const origin = event.target;
+    toggleTranscriptSearch(this.presentationId, () => {
+      if (!(origin instanceof HTMLElement) || !origin.isConnected) {
+        this.focusComposerInput();
+      } else if (origin instanceof HTMLTextAreaElement) {
+        focusComposerInput(origin, { preventScroll: true });
+      } else {
+        origin.focus({ preventScroll: true });
+      }
+    });
+  };
+
   override start(
     inlineCommandPresentation?: InlineCommandPresentation,
     inlineCommandPreparationError?: string,
@@ -354,6 +385,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     chatState.addCleanup(listen(this.element, "focusin", this.handlePaneFocus));
     chatState.addCleanup(listen(document, "keydown", this.handleDocumentKeydown, true));
     chatState.addCleanup(listen(window, "keydown", this.handleUnclaimedEscape));
+    chatState.addCleanup(listen(window, "keydown", this.handleUnclaimedTranscriptSearch));
     const pageState = createPageState(
       this.context,
       chatState.createRenderLifecycle(),
