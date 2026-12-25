@@ -13,6 +13,7 @@ export async function resolveAllAgentSessionStoreTargetsAsync(
     excludeAgentIds?: ReadonlySet<string>;
     excludeDatabasePaths?: ReadonlySet<string>;
     assertCurrent?: () => void;
+    requireComplete?: boolean;
   } = {},
 ): Promise<Readonly<SessionStoreTarget>[]> {
   const exclusions =
@@ -29,6 +30,7 @@ export async function resolveAllAgentSessionStoreTargetsAsync(
     "recovery",
     "write",
     exclusions,
+    options.requireComplete,
   );
   return prepareSessionStoreTargetInventoryRead(
     request,

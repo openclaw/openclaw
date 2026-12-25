@@ -398,6 +398,7 @@ export function createSessionStoreRegistryMutationFilter(params: {
 
 function qualifySessionStoreTargetInventory(
   captured: CapturedSessionStoreTargetInventory,
+  requireComplete = false,
 ): Omit<SessionStoreTargetInventoryRequest, "registeredDatabases"> {
   const { selection, config, agentIds, env, paths, recoveryExclusions, roots } = captured;
   const excludedAgentIds = new Set(recoveryExclusions?.agentIds);
@@ -417,7 +418,7 @@ function qualifySessionStoreTargetInventory(
           logicalPaths.add(path.join(sessionsDir, "sessions.json"));
         }
       } catch (error) {
-        if (!shouldSkipDiscoveryError(error)) {
+        if (!shouldSkipDiscoveryError(error, requireComplete)) {
           throw error;
         }
       }
@@ -451,6 +452,7 @@ function qualifySessionStoreTargetInventory(
     }
   }
   return {
+    ...(requireComplete ? { requireComplete } : {}),
     ...(captured.preserveSourceArtifacts ? { preserveSourceArtifacts: true as const } : {}),
     selection,
     config,
@@ -479,6 +481,7 @@ export function prepareSessionStoreTargetInventory(
   selection?: SessionStoreTargetInventoryRequest["selection"],
   admission: "read" | "write" = "write",
   exclusions?: SessionStoreInventoryExclusions,
+  requireComplete?: boolean,
 ): Omit<SessionStoreTargetInventoryRequest, "registeredDatabases"> {
   return qualifySessionStoreTargetInventory(
     captureSessionStoreTargetInventory(
@@ -489,6 +492,7 @@ export function prepareSessionStoreTargetInventory(
       admission,
       exclusions,
     ),
+    requireComplete,
   );
 }
 
@@ -613,6 +617,7 @@ export function readSessionStoreTargetInventory(
         resolveAllAgentSessionStoreTargetsSync(config, {
           ...options,
           fixedStoreAgentIds: new Set(request.agentIds),
+          requireComplete: request.requireComplete,
         });
       } else {
         dedupeSessionStoreTargetsBySqliteTarget(
