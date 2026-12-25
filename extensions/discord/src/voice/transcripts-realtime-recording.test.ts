@@ -238,6 +238,57 @@ defineDiscordVoiceTests((harness) => {
     );
   });
 
+  it.each(["fallback", "batch"])(
+    "publishes the first %s reply while the second input is blocked",
+    async (kind) => {
+      const f = await fixture("bidi");
+      const first = createDeferred<void>();
+      const second = createDeferred<void>();
+      transcribeAudioFileMock
+        .mockImplementationOnce(async () => {
+          await first.promise;
+          return kind === "fallback" ? unavailable : { text: "First question?" };
+        })
+        .mockImplementationOnce(async () => {
+          await second.promise;
+          return kind === "fallback" ? unavailable : { text: "Second question?" };
+        });
+      await startTranscripts(f.manager, f.sink);
+      const send = async (marker: number) => {
+        const previous = f.streams.get(OWNER);
+        const receiving = f.begin(OWNER);
+        await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+        f.streams.get(OWNER)!.end(Buffer.alloc(96_000, marker));
+        await receiving;
+      };
+      try {
+        await send(1);
+        await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledOnce());
+        const provider = lastRealtimeBridgeParams();
+        if (kind === "batch") {
+          first.resolve();
+          await vi.waitFor(() => expect(f.sink).toHaveBeenCalledOnce());
+        }
+        provider.onTranscript?.("user", "First question?", true);
+        await send(2);
+        first.resolve();
+        await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+        provider.onTranscript?.("user", "Second question?", true);
+        provider.onTranscript?.("assistant", "First answer.", true);
+        await vi.waitFor(() =>
+          expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual([
+            "First question?",
+            "First answer.",
+          ]),
+        );
+      } finally {
+        first.resolve();
+        second.resolve();
+        await f.entry.processingQueue;
+      }
+    },
+  );
+
   it("orders a late realtime question before the answer", async () => {
     const f = await fixture("bidi");
     transcribeAudioFileMock.mockResolvedValue(unavailable);

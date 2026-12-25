@@ -93,7 +93,8 @@ export class DiscordRealtimeRecordingInput {
 }
 
 export class DiscordRealtimeRecording {
-  private readonly inputs = new Set<DiscordRealtimeRecordingInput>();
+  private readonly inputs = new Map<DiscordRealtimeRecordingInput, number>();
+  private nextInput = 0;
   private capture: Capture;
   private speaker: { id: string; label: string } | undefined;
   private firstStartedAt: number | undefined;
@@ -107,6 +108,7 @@ export class DiscordRealtimeRecording {
     text: string;
     bytes: number;
     startedAt?: number;
+    throughInput: number;
     stored: ReturnType<typeof createDeferred<void>>;
   }> = [];
 
@@ -150,7 +152,7 @@ export class DiscordRealtimeRecording {
       }
       void this.publish();
     };
-    this.inputs.add(input);
+    this.inputs.set(input, ++this.nextInput);
     input.onChange = changed;
     changed();
   }
@@ -174,6 +176,7 @@ export class DiscordRealtimeRecording {
     const stored = createDeferred<void>();
     this.finals.push({
       stored,
+      throughInput: this.nextInput,
       text,
       bytes,
       ...(this.inputCount < 2 ? { startedAt: this.firstStartedAt } : {}),
@@ -196,7 +199,7 @@ export class DiscordRealtimeRecording {
 
   close(): void {
     this.stopped = true;
-    for (const input of this.inputs) {
+    for (const input of this.inputs.keys()) {
       input.onChange = undefined;
     }
     this.inputs.clear();
@@ -211,12 +214,16 @@ export class DiscordRealtimeRecording {
   }
 
   private async publish(): Promise<void> {
-    if (this.publishing || this.stopped || this.inputs.size > 0 || !this.unavailable) {
+    if (this.publishing || this.stopped || !this.unavailable) {
       return;
     }
     this.publishing = true;
     try {
-      while (this.finals.length > 0 && !this.stopped && this.inputs.size === 0) {
+      while (this.finals.length > 0 && !this.stopped) {
+        const oldest = this.inputs.values().next();
+        if (!oldest.done && oldest.value <= this.finals[0]!.throughInput) {
+          break;
+        }
         const capture = this.capture;
         const speaker = this.speaker;
         if (!capture?.isCurrent() || !speaker || !this.params.isCurrent()) {

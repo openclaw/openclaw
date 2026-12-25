@@ -6,6 +6,7 @@ import {
   createRealtimeVoiceSessionHarness,
   isRealtimeVoiceWakeNameRequired,
   matchRealtimeVoiceConsultQuestions,
+  matchRealtimeVoiceActivationName,
   REALTIME_VOICE_AGENT_CONTROL_TOOL,
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
   resolveRealtimeVoiceAgentConsultTools,
@@ -72,6 +73,7 @@ export class DiscordRealtimeSpeakerSession {
     ReturnType<typeof createDeferred<void>>
   >();
   private readonly questionWrites = new WeakMap<DiscordRealtimeRecordingInput, Promise<void>>();
+  private readonly addressedInputs = new WeakSet<DiscordRealtimeRecordingInput>();
   private lastReplyInput: DiscordRealtimeRecordingInput | undefined;
   private assistantTail: Promise<void> | undefined;
   private assistantPending = 0;
@@ -627,10 +629,17 @@ export class DiscordRealtimeSpeakerSession {
     if (input) {
       if (stored) {
         this.questionWrites.set(input, stored);
-      } else {
-        const current = this.replyInputs.indexOf(input);
-        if (current > 0) {
-          this.replyInputs.splice(0, current);
+      }
+      const names = this.realtimeConfig?.wakeNames ?? ["openclaw"];
+      const activation = matchRealtimeVoiceActivationName(text, names);
+      if (
+        this.replyInputs.includes(input) &&
+        activation?.edge === "leading" &&
+        activation.match === "exact"
+      ) {
+        this.addressedInputs.add(input);
+        while (this.replyInputs.length && !this.addressedInputs.has(this.replyInputs[0]!)) {
+          this.replyInputs.shift();
         }
       }
       this.questionReady.get(input)?.resolve();
