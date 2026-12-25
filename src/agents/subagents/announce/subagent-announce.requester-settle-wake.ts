@@ -249,6 +249,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     await preparation;
   }
   const batchRunIds = settledBatch.map((entry) => entry.runId).toSorted();
+  const closedRunIds = (frozenBatchRunIds ?? []).filter(
+    (runId) => !batchRunIds.includes(runId) && !readRequesterRuns([runId])[0]?.requesterSettleWake,
+  );
   const batchSessionKeys = [...new Set(settledBatch.map((run) => run.childSessionKey))].toSorted();
   const currentCompletionRows = (rows: readonly SubagentRunRecord[]) =>
     selectCurrentRequesterCompletionRows({
@@ -549,9 +552,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       yieldedFinalDeliverable: admissionMarker.yieldedFinalDeliverable,
       descendantsUnsettled: !pauseNotice && currentDescendants.unsettled,
       children: [...wakeRows, ...readEarlier],
-      hasRemovedChildren: wakeRunIds.some(
-        (runId) => !wakeMembers.some((entry) => entry.runId === runId),
-      ),
+      hasRemovedChildren: wakeMembers.length < wakeRunIds.length,
       pendingMembers,
       requesterIsSubagent: requesterDepth >= 1,
       completionChannel: directOrigin?.channel,
@@ -695,7 +696,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
                 settledBatch,
                 {
                   ...dispatchState,
-                  batchRunIds: pauseNotice ? dispatchState.batchRunIds : batchRunIds,
+                  batchRunIds: pauseNotice
+                    ? dispatchState.batchRunIds
+                    : batchRunIds.concat(closedRunIds).toSorted(),
                   status: "dispatching",
                   attemptCount,
                   nextAttemptAt: undefined,

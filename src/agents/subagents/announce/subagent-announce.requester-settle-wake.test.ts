@@ -312,6 +312,34 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
     },
   );
 
+  it("still names a result read earlier when a restart rebuilds the queued turn", async () => {
+    const batch = ["run-a", "run-b"];
+    const [first, last] = batch.map((runId) =>
+      makeSettledChild({
+        runId,
+        task: `Task of ${runId}`,
+        delivery: { status: "delivered", deliveredAt: 4_000 },
+        requesterSettleWake: runId === "run-b" ? wakeState(batch) : undefined,
+      }),
+    ) as [Child, Child];
+    setChildren([first, last]);
+    registryRuntimeMock.listSubagentRunsForRequester.mockImplementation(
+      (_key, _options, runIds = batch) =>
+        [first, last].filter((entry) => runIds.includes(entry.runId)),
+    );
+    deliverSpy.mockImplementationOnce(async (params) => {
+      await prepareDispatch(params);
+      return { delivered: false, path: "direct", reason: "gateway_restarting" };
+    });
+    expect(await wake({ settledEntry: last })).toBe(false);
+
+    last.requesterSettleWake!.privateInput = undefined;
+    expect(await wake({ settledEntry: last })).toBe(true);
+    expect(String(deliverSpy.mock.calls[1]![0].triggerMessage)).toContain(
+      "- run-a: Task of run-a\n- run-b: Task of run-b\n",
+    );
+  });
+
   it.each([
     [false, true],
     [true, false],
