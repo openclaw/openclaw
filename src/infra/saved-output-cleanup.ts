@@ -12,16 +12,23 @@ import {
   scratchCleanupPool,
 } from "./scratch-cleanup.js";
 
-async function* listNames(root: string, directory: string, pattern: RegExp) {
+async function* listNames(
+  root: string,
+  directory: string,
+  pattern: RegExp,
+  pause: (milliseconds: number) => Promise<void>,
+) {
   let names: string[] = [];
+  let visited = 0;
   try {
     for await (const { name } of await opendir(path.join(root, directory))) {
       if (pattern.test(name)) {
         names.push(path.join(directory, name));
       }
-      if (names.length === SCRATCH_INSPECT_BATCH_SIZE) {
+      if (++visited % SCRATCH_INSPECT_BATCH_SIZE === 0) {
         yield names;
         names = [];
+        await pause(0);
       }
     }
   } catch (error) {
@@ -83,11 +90,11 @@ export async function cleanSavedOutput(params: {
   };
   const active = new Map(params.listRunning().map((name) => [name, now]));
   await run({ operation: "refresh", active });
-  for await (const names of listNames(root, "", LOOSE_EXEC_OUTPUT)) {
+  for await (const names of listNames(root, "", LOOSE_EXEC_OUTPUT, params.pause)) {
     await expire(names);
   }
   let chatsRefreshed = false;
-  for await (const names of listNames(root, directory, OUTPUT_FOLDER)) {
+  for await (const names of listNames(root, directory, OUTPUT_FOLDER, params.pause)) {
     if (!chatsRefreshed) {
       await run({ operation: "refresh", active: await params.readChatActivity(cutoff) });
       chatsRefreshed = true;

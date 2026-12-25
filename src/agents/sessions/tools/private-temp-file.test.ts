@@ -128,6 +128,9 @@ describe("session-owned spill reads", () => {
       await expect(
         read.execute("outside", { path: path.join(outside, path.basename(file)) }),
       ).rejects.toThrow(/(root|workspace)/iu);
+    } else {
+      const copy = path.join(tmpdir(), "copies", "openclaw-exec-0123456789abcdef.log");
+      await expect(read.execute("copy", { path: copy })).rejects.toThrow("File not found");
     }
   });
 

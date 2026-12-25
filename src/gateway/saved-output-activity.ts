@@ -4,7 +4,7 @@ import { spillFolderName, spillRootName } from "../agents/sessions/tools/private
 import { listMemorySessionStoreTargets } from "../config/sessions/combined-store-gateway.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { readSessionEntrySummariesInWorker } from "../config/sessions/session-entry-read-runtime.js";
-import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { getSessionMaintenanceActivityAt } from "../config/sessions/store-maintenance-activity.js";
 import type { SessionStoreTarget } from "../config/sessions/targets-collision.js";
 import {
@@ -13,7 +13,11 @@ import {
 } from "../config/sessions/targets-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
-import { isCronSessionKey, parseAgentSessionKey } from "../sessions/session-key-utils.js";
+import {
+  isCronRunSessionKey,
+  isCronSessionKey,
+  parseAgentSessionKey,
+} from "../sessions/session-key-utils.js";
 
 const databasePath = (storePath: string) =>
   resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath).path;
@@ -54,8 +58,9 @@ export async function readSavedOutputActivity(
         continue;
       }
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
-      // Each scheduled run is a conversation of its own, so its predecessors are not kept.
-      const earlier = isCronSessionKey(sessionKey) ? [] : (entry.usageFamilySessionIds ?? []);
+      // A scheduled job's own row lists the sessions of all its runs, which expire separately.
+      const isJob = isCronSessionKey(sessionKey) && !isCronRunSessionKey(sessionKey);
+      const earlier = isJob ? [] : (entry.usageFamilySessionIds ?? []);
       for (const sessionId of [entry.sessionId, ...earlier]) {
         const name = path.join(spillRootName(), spillFolderName({ agentId, sessionId }));
         active.set(name, Math.max(active.get(name) ?? 0, activeAt));

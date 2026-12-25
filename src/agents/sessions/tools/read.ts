@@ -17,7 +17,6 @@ import {
 } from "../../../media/media-reference.js";
 import { normalizeNativePathSeparators } from "../../../shared/ignore-rules.js";
 import { levenshteinDistance } from "../../../shared/levenshtein-distance.js";
-import { savedOutputExpiredMessage } from "../../../shared/saved-output-expiry.js";
 import { openSkillReadRoot, type SkillReadPath } from "../../../skills/runtime/resource-root.js";
 import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
 import { memoryReadSourceCapture } from "../../knowledge-memory-scribe.js";
@@ -49,6 +48,7 @@ import {
   resolveLocalPathToCwd,
   resolveToCwd,
 } from "./path-utils.js";
+import { savedOutputExpiredMessage } from "./private-temp-file.js";
 import { captureLocalReadFile, readLocalFile } from "./read-file.js";
 import { createBoundedReadTextPage } from "./read-page.js";
 import {
@@ -350,7 +350,7 @@ async function resolveReadToolPathFromAbsolute(
     };
   }
   const message =
-    savedOutputExpiredMessage(absolutePath) ??
+    (ops === defaultReadOperations ? savedOutputExpiredMessage(absolutePath) : undefined) ??
     `File not found: ${absolutePath}.${suggestPaths ? await suggestLocalReadPaths(absolutePath) : ""}`;
   throw Object.assign(new Error(message, { cause: selected.error }), {
     code: "ENOENT",

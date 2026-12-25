@@ -6,7 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
 import { resolveStateDir } from "../../../config/state-dir.js";
 import { hasErrnoCode } from "../../../infra/errno.js";
-import { savedOutputExpiredMessage } from "../../../shared/saved-output-expiry.js";
+import { LOOSE_EXEC_OUTPUT, OUTPUT_FOLDER } from "../../../shared/saved-output-expiry.js";
 import type { SandboxFsBridge } from "../../sandbox/fs-bridge.types.js";
 import { getSandboxInputStager } from "../../sandbox/input-staging.js";
 
@@ -53,6 +53,20 @@ export async function ensureDurableLogDir(owner?: SpillOwner): Promise<string> {
   }
   await mkdir(root, { recursive: true, mode: 0o700 });
   return root;
+}
+
+export function savedOutputExpiredMessage(file: string): string | undefined {
+  const dir = dirname(file);
+  const name = basename(file);
+  const expires =
+    dir === tmpdir()
+      ? LOOSE_EXEC_OUTPUT.test(name)
+      : dirname(dir) === join(tmpdir(), spillRootName()) &&
+        OUTPUT_FOLDER.test(basename(dir)) &&
+        /^[a-z-]+-[0-9a-f]{16}\.log$/.test(name);
+  return expires
+    ? `Saved output expired or missing: ${file}. OpenClaw removes saved output after 7 days without activity in the chat, so it has most likely expired. If you still need it and the step that produced it is safe to repeat, run that step again.`
+    : undefined;
 }
 
 export async function readOwnSpillExpiry(

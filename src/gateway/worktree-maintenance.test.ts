@@ -200,6 +200,7 @@ it.runIf(process.platform !== "win32")(
       await record("active", 1, "active");
       await record("compacted", 1, "compacted", ["before-compaction"]);
       await record("cron:job", 1, "latest-run", ["earlier-run"]);
+      await record("cron:job:run:resumed", 1, "resumed", ["before-resume"]);
       const expired = [
         await chat(
           "idle",
@@ -222,6 +223,7 @@ it.runIf(process.platform !== "win32")(
       const kept = [
         path.join(await chat("active", [8]), "openclaw-exec-0000000000000000.log"),
         path.join(await chat("before-compaction", [8]), "openclaw-exec-0000000000000000.log"),
+        path.join(await chat("before-resume", [8]), "openclaw-exec-0000000000000000.log"),
         path.join(await chat("other-gateway", [8], 1), "openclaw-exec-0000000000000000.log"),
         path.join(await chat("newer-file", [6]), "openclaw-exec-0000000000000000.log"),
         path.join(publicFolder, "openclaw-exec-0000000000000000.log"),
