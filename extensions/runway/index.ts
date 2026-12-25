@@ -56,7 +56,7 @@ const VEO_MODELS = new Set([...VEO_31_MODELS, "veo3"]);
 const VEO_31_DURATION_SECONDS = new Set([4, 6, 8]);
 const TURBO_MODEL = "gen4_turbo";
 const VIDEO_EDIT_MODEL = "aleph2";
-const VEO_IMAGE_SIZES = new Set(["1280:720", "720:1280", "1080:1920", "1920:1080"]);
+const VEO_SIZES = new Set(["1280:720", "720:1280", "1080:1920", "1920:1080"]);
 const RUNWAY_EDIT_ASPECT_RATIOS = ["1:1", "16:9", "9:16", "3:4", "4:3", "21:9"] as const;
 
 const GENERATE_CAPABILITIES = {
@@ -80,6 +80,8 @@ function resolveVeoCapabilities(model: string) {
     ...GENERATE_CAPABILITIES,
     maxDurationSeconds: Math.max(...VEO_31_DURATION_SECONDS),
     supportsAudio: VEO_31_MODELS.has(model),
+    sizes: Array.from(VEO_SIZES, (size) => size.replace(":", "x")),
+    supportsSize: true,
   };
   return {
     generate,
@@ -257,16 +259,20 @@ async function buildCreateBody(
     }
     duration = normalizedDuration ?? 4;
   }
-  const ratio =
-    normalizeOptionalString(req.size) ||
-    RUNWAY_RATIO_SIZES.get(normalizeOptionalString(req.aspectRatio) ?? "") ||
-    "1280:720";
-  if (endpoint === "/v1/text_to_video" && ratio !== "1280:720" && ratio !== "720:1280") {
-    throw new Error("Runway text-to-video currently supports only 16:9 or 9:16 output ratios.");
+  const aspectRatio = normalizeOptionalString(req.aspectRatio) ?? "";
+  let size = normalizeOptionalString(req.size)?.replace("x", ":");
+  if (size && VEO_MODELS.has(model) && (aspectRatio === "16:9" || aspectRatio === "9:16")) {
+    const [short, long] = size.split(":").toSorted((a, b) => Number(a) - Number(b));
+    size = aspectRatio === "9:16" ? `${short}:${long}` : `${long}:${short}`;
   }
+  const ratio = size || RUNWAY_RATIO_SIZES.get(aspectRatio) || "1280:720";
   const imageToVideo = endpoint === "/v1/image_to_video";
-  if (imageToVideo && VEO_MODELS.has(model) && !VEO_IMAGE_SIZES.has(ratio)) {
-    throw new Error(`Runway ${model} image-to-video supports only 16:9 or 9:16 output ratios.`);
+  if (VEO_MODELS.has(model)) {
+    if (!VEO_SIZES.has(ratio)) {
+      throw new Error(`Runway ${model} supports only 16:9 or 9:16 output ratios.`);
+    }
+  } else if (!imageToVideo && ratio !== "1280:720" && ratio !== "720:1280") {
+    throw new Error("Runway text-to-video currently supports only 16:9 or 9:16 output ratios.");
   }
   const promptImage = imageToVideo
     ? await resolveSourceUri(req.inputImages?.[0], "image/png", upload)
@@ -458,6 +464,11 @@ export default definePluginEntry({
             status: normalizeOptionalString(completed.status),
             endpoint,
             outputUrls,
+            ...(req.size &&
+            typeof requestBody.ratio === "string" &&
+            requestBody.ratio !== req.size.replace("x", ":")
+              ? { normalizedSize: requestBody.ratio.replace(":", "x") }
+              : {}),
             ...(req.durationSeconds !== undefined &&
             typeof requestBody.duration === "number" &&
             requestBody.duration !== req.durationSeconds

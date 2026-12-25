@@ -770,9 +770,11 @@ export function handleTranscriptContextMenu(
       tooltip: working ? t("chat.messages.rewindUnavailable") : t("chat.messages.rewindToHere"),
       className: "chat-confirm-wrap chat-rewind-wrap",
       onClick: (rewindEvent) => {
-        // SAFETY: Menu actions bind directly to their native button.
+        if (!(rewindEvent.currentTarget instanceof HTMLElement)) {
+          return;
+        }
         openChatRewindConfirmation(
-          rewindEvent.currentTarget as HTMLButtonElement,
+          rewindEvent.currentTarget,
           () => {
             removeReplyContextMenu();
             rewindTranscriptMessage(props, entryId);

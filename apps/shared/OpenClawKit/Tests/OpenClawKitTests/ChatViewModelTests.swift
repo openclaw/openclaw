@@ -2420,15 +2420,18 @@ struct ChatViewModelTests {
     @Test @MainActor func `Swarm preserves partial children and rechecks capability before paging`() async {
         let script = SwarmCapabilityScript([.value(true), .value(false)])
         var child = sessionEntry(key: "agent:main:child", updatedAt: 1)
-        child.parentSessionKey = "main"
+        child.parentSessionKey = "agent:main:main"
         child.status = "running"
-        child.swarmGroupId = "swarm:main:turn-1"
+        child.swarmGroupId = "swarm:agent:main:main:turn-1"
         let swarmChild = child
         let transport = TestChatTransport(
             historyResponses: [],
             swarmEnabledHook: { _ in try await script.next() },
-            listChildSessionsHook: { _ in OpenClawChatChildSessionsResult(rows: [swarmChild], isComplete: false) })
-        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+            listChildSessionsHook: { parentKey in
+                OpenClawChatChildSessionsResult(
+                    rows: parentKey == "agent:main:main" ? [swarmChild] : [], isComplete: false)
+            })
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport, activeAgentId: "main")
 
         await viewModel.refreshSwarmCapability()
         #expect(viewModel.swarmEnabled)

@@ -2,6 +2,7 @@ import type { ProviderPrepareRuntimeAuthContextV2 } from "openclaw/plugin-sdk/pl
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { MINIMAX_DEFAULT_MODEL_ID, MINIMAX_TEXT_MODEL_CATALOG } from "./provider-models.js";
 import {
+  DEEPSEEK_FLASH_MODEL_ID,
   MINIMAX_M31_MODEL_ID,
   MINIMAX_M31_PREVIEW_MODEL_ID,
   MINIMAX_M4_MODEL_ID,
@@ -39,9 +40,19 @@ type MinimaxTextModelDefinition = Omit<ModelDefinitionConfig, "input"> & {
   input: Array<"text" | "image">;
 };
 
+const MINIMAX_UNPRICED_COST: ModelDefinitionConfig["cost"] = {
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  unpriced: ["input", "output", "cacheRead", "cacheWrite"],
+};
+
 const MINIMAX_API_COSTS = new Map<string, ModelDefinitionConfig["cost"]>([
   [MINIMAX_M31_MODEL_ID, { input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0 }],
   [MINIMAX_M31_PREVIEW_MODEL_ID, MINIMAX_HOSTED_COST],
+  // MiniMax bills peak and off-peak rates, which one flat rate cannot represent.
+  [DEEPSEEK_FLASH_MODEL_ID, MINIMAX_UNPRICED_COST],
 ]);
 
 export function buildMinimaxModelDefinition(params: {
@@ -65,14 +76,6 @@ export function buildMinimaxModelDefinition(params: {
     ...(compat ? { compat: { ...compat } } : {}),
   };
 }
-
-const M4_UNPRICED: ModelDefinitionConfig["cost"] = {
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  unpriced: ["input", "output", "cacheRead", "cacheWrite"],
-};
 
 /** A plan key and a pay-as-you-go key can use the same endpoint and auth mode. */
 export function applyMinimaxRequestPricing({
@@ -116,17 +119,14 @@ export function applyMinimaxRequestPricing({
 }
 
 export function buildMinimaxApiModelDefinition(modelId: string): MinimaxTextModelDefinition {
+  const catalog = MINIMAX_TEXT_MODEL_CATALOG[modelId as MinimaxCatalogId];
   return buildMinimaxModelDefinition({
     id: modelId,
     cost: /^minimax-m4(?:$|[.-])/iu.test(modelId.trim())
-      ? M4_UNPRICED
+      ? MINIMAX_UNPRICED_COST
       : (MINIMAX_API_COSTS.get(modelId) ?? MINIMAX_API_COST),
-    contextWindow:
-      MINIMAX_TEXT_MODEL_CATALOG[modelId as MinimaxCatalogId]?.contextWindow ??
-      DEFAULT_MINIMAX_CONTEXT_WINDOW,
+    contextWindow: catalog?.contextWindow ?? DEFAULT_MINIMAX_CONTEXT_WINDOW,
     maxTokens:
-      modelId === MINIMAX_M4_MODEL_ID
-        ? MINIMAX_TEXT_MODEL_CATALOG[MINIMAX_M4_MODEL_ID].maxTokens
-        : MINIMAX_RECOMMENDED_MAX_TOKENS,
+      catalog && "maxTokens" in catalog ? catalog.maxTokens : MINIMAX_RECOMMENDED_MAX_TOKENS,
   });
 }

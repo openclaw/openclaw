@@ -662,7 +662,7 @@ beforeEach(() => {
   fs.mkdirSync(path.join(tempStateDir, "credentials"), { recursive: true });
 });
 
-afterEach(() => {
+afterEach(async () => {
   setDoctorStdinTty(originalIsTTY);
   if (originalStateDir === undefined) {
     delete process.env.OPENCLAW_STATE_DIR;
@@ -675,6 +675,8 @@ afterEach(() => {
     process.env.OPENCLAW_UPDATE_IN_PROGRESS = originalUpdateInProgress;
   }
   if (tempStateDir) {
+    const { closeStateDatabaseInDirForTest } = await import("../test-utils/database-cleanup.js");
+    await closeStateDatabaseInDirForTest(tempStateDir);
     fs.rmSync(tempStateDir, { recursive: true, force: true });
     tempStateDir = undefined;
   }

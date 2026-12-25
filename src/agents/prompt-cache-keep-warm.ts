@@ -57,6 +57,7 @@ import { resolveContextWindowInfo } from "./context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
 import { dropStaleOpenAIReasoning } from "./embedded-agent-helpers/openai.js";
 import { shouldMergeConsecutiveTurns } from "./embedded-agent-helpers/turns.js";
+import { endsTurnWithFinalSend } from "./embedded-agent-message-tool-source-reply.js";
 import {
   resolvePromptCacheLifetimeMs,
   resolveReplayCacheLifetimeMs,
@@ -498,7 +499,7 @@ async function readPlan(
   let view = await nextView(contextMessages);
   if (!view && (copiedChat || (!interactive && summaryCandidate))) {
     sourceMessages = (
-      await SessionManager.openModelContextAsync(scope, { signal })
+      await SessionManager.openModelContextAsync(scope, { signal, forkRead: "history" })
     ).buildSessionContext().messages;
     view = await nextView(sourceMessages);
   }
@@ -644,6 +645,9 @@ function readSettledReply(
   if (batch.results.length === 0 && !batch.withdrawnMail) {
     return reply.stopReason === "stop" ? { reply, index, handoff: false } : undefined;
   }
+  if (reply.stopReason === "toolUse" && endsTurnWithFinalSend(reply, batch.results)) {
+    return { reply, index, handoff: false };
+  }
   const yielded = batch.results.some(
     (result) =>
       result.toolName === "sessions_yield" &&
@@ -747,7 +751,11 @@ async function summarizeIdleSession(params: {
   signal: AbortSignal;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
-  const manager = await SessionManager.openModelContextAsync(source, { through: source, signal });
+  const manager = await SessionManager.openModelContextAsync(source, {
+    through: source,
+    signal,
+    forkRead: "history",
+  });
   const limits = resolveEmbeddedSessionContextLimits({
     contextTokenBudget: compaction.contextWindow,
   });
@@ -1077,8 +1085,9 @@ async function processCandidate(
     foreignHeld &&
     series.compaction &&
     !(await series.nextView(
-      (await SessionManager.openModelContextAsync(target, { signal })).buildSessionContext()
-        .messages,
+      (
+        await SessionManager.openModelContextAsync(target, { signal, forkRead: "history" })
+      ).buildSessionContext().messages,
     ))
   ) {
     state.held.discard(key, held);

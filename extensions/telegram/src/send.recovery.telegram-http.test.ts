@@ -2,8 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   createMessageReceiptFromOutboundResults,
+  sendDurableMessageBatch,
   type MessageReceiptPart,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { createOutboundTestPlugin } from "openclaw/plugin-sdk/channel-test-helpers";
 import {
   formatErrorMessage,
   PlatformMessageNotDispatchedError,
@@ -12,12 +14,18 @@ import * as mediaRuntime from "openclaw/plugin-sdk/media-runtime";
 import {
   addTestHook,
   createEmptyPluginRegistry,
+  createTestRegistry,
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import * as webMedia from "openclaw/plugin-sdk/web-media";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { deliverReplies } from "./bot/delivery.js";
+import { sendTelegramPayloadMessages, telegramOutbound } from "./outbound-adapter.js";
 import { createTelegramPromptContextProjectionSequence } from "./prompt-context-projection.js";
 import type { TelegramSendResult } from "./send-message-types.js";
 import { editMessageTelegram, sendLocationTelegram, sendMessageTelegram } from "./send.js";
@@ -25,6 +33,9 @@ import {
   resolveTelegramTestUpload,
   useTelegramHttpFixture,
 } from "./send.telegram-http.test-support.js";
+
+const voiceForbidden = "Bad Request: VOICE_MESSAGES_FORBIDDEN";
+const documentInvalid = "Bad Request: DOCUMENT_INVALID";
 
 function createOggPage(flags: number, sequence: number, granule: number, packet: Buffer): Buffer {
   const header = Buffer.alloc(28);
@@ -158,6 +169,24 @@ describe("Telegram send recovery conformance over HTTP", () => {
     resetGlobalHookRunner();
     vi.restoreAllMocks();
   });
+  const deliverThroughCore = async (payload: ReplyPayload) => {
+    const plugin = createOutboundTestPlugin({ id: "telegram", outbound: telegramOutbound });
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]));
+    try {
+      const result = await sendDurableMessageBatch({
+        cfg,
+        channel: "telegram",
+        to: "123",
+        skipQueue: true,
+        mediaAccess: { localRoots: [fixture.mediaDir] },
+        deps: { telegram: sendMessageTelegram },
+        payloads: [payload],
+      });
+      expect(result).toMatchObject({ status: "sent" });
+    } finally {
+      resetPluginRuntimeStateForTest();
+    }
+  };
   const deliver = (
     replies: Parameters<typeof deliverReplies>[0]["replies"],
     options: Partial<Parameters<typeof deliverReplies>[0]> = {},
@@ -621,7 +650,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
     expect(outcome).toContain(
       "Delivered: note.ogg (only its text). Not delivered: report.txt (rejected by Telegram).",
     );
-    expectMethods("sendVoice", "sendMessage", "sendDocument", "sendDocument");
+    expectMethods("sendVoice", "sendDocument", "sendMessage", "sendDocument", "sendDocument");
   });
 
   it.each(["reply", "message tool"] as const)(
@@ -719,7 +748,9 @@ describe("Telegram send recovery conformance over HTTP", () => {
         rejections.push(
           ...(outcome === "unrelated"
             ? Array<string>(3).fill(writeForbidden)
-            : Array<string>(missingFallback ? 2 : 1).fill("VOICE_MESSAGES_FORBIDDEN")),
+            : missingFallback
+              ? [voiceForbidden, documentInvalid, voiceForbidden, documentInvalid]
+              : [voiceForbidden]),
         );
       }
       const mirror = vi.fn();
@@ -760,7 +791,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
           mediaUrls: outcome === "forbidden" || missingFallback ? undefined : [voicePath],
         });
       }
-      expect(recordingAt).toEqual(failure || missingFallback ? [0, 1] : [0]);
+      expect(recordingAt).toEqual(failure ? [0, 1] : missingFallback ? [0, 2] : [0]);
       expectMethods(
         ...(overlong
           ? ["sendVoice", "sendVoice", "sendMessage", "sendMessage"]
@@ -768,7 +799,9 @@ describe("Telegram send recovery conformance over HTTP", () => {
             ? ["sendVoice", "sendMessage"]
             : outcome === "accepted"
               ? ["sendVoice"]
-              : ["sendVoice", "sendVoice", "sendMessage"]),
+              : missingFallback
+                ? ["sendVoice", "sendDocument", "sendVoice", "sendDocument", "sendMessage"]
+                : ["sendVoice", "sendVoice", "sendMessage"]),
       );
       expect(requests[overlong ? 1 : 0]!.fields.caption).toBeUndefined();
       if (outcome === "forbidden") {
@@ -980,6 +1013,283 @@ describe("Telegram send recovery conformance over HTTP", () => {
     expectMethods("sendVenue");
   });
 
+  it.each(["message tool", "streamed reply"] as const)(
+    "sends a refused voice file from a %s as a document",
+    async (entry) => {
+      rejections.push(voiceForbidden);
+      const result =
+        entry === "message tool"
+          ? await sendMessageTelegram("123:topic:77", "Caption", {
+              ...mediaOptions(),
+              mediaUrl: voicePath,
+              asVoice: true,
+              replyToMessageId: 7,
+              silent: true,
+              buttons,
+            })
+          : await deliver([{ mediaUrl: voicePath, audioAsVoice: true }]);
+      expectMethods("sendVoice", "sendDocument");
+      expect(requests[1]!.fields.disable_content_type_detection).toBe("true");
+      expect(resolveTelegramTestUpload(requests[1]!.fields, "document").name).toBe("note.ogg");
+      if (entry === "message tool") {
+        for (const key of [
+          "caption",
+          "message_thread_id",
+          "reply_to_message_id",
+          "reply_markup",
+          "disable_notification",
+        ]) {
+          expect(requests[1]!.fields[key], key).toBeDefined();
+          expect(requests[1]!.fields[key], key).toEqual(requests[0]!.fields[key]);
+        }
+      } else {
+        expect(result).toMatchObject({ delivered: true });
+      }
+    },
+  );
+
+  it.each(["accepted", "rejected"] as const)(
+    "reports a refused voice file only when its document is %s",
+    async (outcome) => {
+      rejections.push(voiceForbidden, ...(outcome === "rejected" ? [documentInvalid] : []));
+      const result = await sendMessageTelegram("123:topic:77", "Caption", {
+        ...mediaOptions(),
+        mediaUrl: voicePath,
+        asVoice: true,
+      });
+      expect(result.receipt?.parts.map(({ kind }) => kind)).toEqual([
+        outcome === "accepted" ? "media" : "text",
+      ]);
+    },
+  );
+
+  it("keeps the voice error when the document is refused and there is no text", async () => {
+    rejections.push(voiceForbidden, documentInvalid, voiceForbidden, documentInvalid);
+    await expect(
+      sendMessageTelegram("123", "", { ...mediaOptions(), mediaUrl: voicePath, asVoice: true }),
+    ).rejects.toMatchObject({
+      cause: expect.objectContaining({ message: expect.stringContaining(voiceForbidden) }),
+    });
+    expectMethods("sendVoice", "sendDocument", "sendVoice", "sendDocument");
+  });
+
+  it.each(["message tool", "message tool without text", "reply"] as const)(
+    "sends nothing twice when the connection drops during the document of a %s",
+    async (entry) => {
+      rejections.push(voiceForbidden, { resetConnection: true });
+      const text = entry === "message tool without text" ? "" : "Caption";
+      const error = await (
+        entry === "reply"
+          ? deliver([{ text, mediaUrl: voicePath, audioAsVoice: true }])
+          : sendMessageTelegram("123", text, {
+              ...mediaOptions(),
+              mediaUrl: voicePath,
+              asVoice: true,
+            })
+      ).then(
+        () => undefined,
+        (sendError: unknown) => sendError,
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).not.toContain("VOICE_MESSAGES_FORBIDDEN");
+      expectMethods("sendVoice", "sendDocument");
+    },
+  );
+
+  it.each([
+    [403, { error_code: 403, description: "Forbidden: bot was blocked by the user" }],
+    [
+      429,
+      {
+        error_code: 429,
+        description: "Too Many Requests: retry after 0",
+        parameters: { retry_after: 0 },
+      },
+    ],
+  ] as const)(
+    "handles a %s on the document of a refused voice file like on any document",
+    async (_code, rejection) => {
+      const report = path.join(fixture.mediaDir, "ordinary.txt");
+      await fs.writeFile(report, "report");
+      const send = async (options: { mediaUrl: string; asVoice?: boolean }) => {
+        requests.length = 0;
+        const outcome = await sendMessageTelegram("123", "Caption", {
+          ...mediaOptions(),
+          ...options,
+        }).then(
+          () => "sent",
+          (error: unknown) => String(error),
+        );
+        rejections.length = 0;
+        return { outcome, methods: requests.map(({ method }) => method) };
+      };
+      rejections.push(...Array<typeof rejection>(8).fill(rejection));
+      const ordinary = await send({ mediaUrl: report });
+      rejections.push(voiceForbidden, ...Array<typeof rejection>(8).fill(rejection));
+      const refused = await send({ mediaUrl: voicePath, asVoice: true });
+      expect(ordinary.outcome).toContain(rejection.description);
+      expect(refused).toEqual({ ...ordinary, methods: ["sendVoice", ...ordinary.methods] });
+    },
+  );
+
+  it.each(["core delivery", "reply"] as const)(
+    "keeps a chosen voice file next to a speech block on %s",
+    async (entry) => {
+      rejections.push(voiceForbidden);
+      const payload = setReplyPayloadMetadata(
+        { text: "Caption", mediaUrl: voicePath, audioAsVoice: true },
+        { tts: { tagged: true, text: "Spoken aside" } },
+      );
+      await (entry === "reply"
+        ? deliver([payload])
+        : sendTelegramPayloadMessages({
+            send: sendMessageTelegram,
+            sendLocation: vi.fn(),
+            react: vi.fn(),
+            to: "123",
+            payload,
+            baseOpts: mediaOptions(),
+          }));
+      expectMethods("sendVoice", "sendDocument");
+      expect(requests[1]!.fields.caption).toBe("Caption");
+    },
+  );
+
+  it("never shows spoken-only text of a refused answer read aloud", async () => {
+    rejections.push(voiceForbidden, voiceForbidden);
+    const spokenText = "Only spoken";
+    await expect(
+      sendTelegramPayloadMessages({
+        send: sendMessageTelegram,
+        sendLocation: vi.fn(),
+        react: vi.fn(),
+        to: "123",
+        payload: {
+          mediaUrl: voicePath,
+          audioAsVoice: true,
+          spokenText,
+        },
+        baseOpts: mediaOptions(),
+      }),
+    ).rejects.toThrow("Not delivered: note.ogg");
+    expectMethods("sendVoice", "sendVoice");
+  });
+
+  it.each(["core delivery", "reply"] as const)(
+    "keeps an answer read aloud as text on %s",
+    async (entry) => {
+      rejections.push(voiceForbidden);
+      const spokenText = "Spoken answer";
+      const voice = { mediaUrl: voicePath, audioAsVoice: true, spokenText };
+      if (entry === "core delivery") {
+        await sendTelegramPayloadMessages({
+          send: sendMessageTelegram,
+          sendLocation: vi.fn(),
+          react: vi.fn(),
+          to: "123",
+          payload: { ...voice, text: spokenText },
+          baseOpts: mediaOptions(),
+        });
+      } else {
+        await deliver([voice]);
+      }
+      expectMethods("sendVoice", "sendMessage");
+      expect(requests[1]!.fields.text).toBe(spokenText);
+    },
+  );
+
+  const button = { label: "Retry", value: "retry" };
+  const visibleExtras = {
+    "presentation buttons": { presentation: { blocks: [{ type: "buttons", buttons: [button] }] } },
+    "presentation text": { presentation: { blocks: [{ type: "text", text: "Block text" }] } },
+    "presentation title": {
+      presentation: { title: "Title", blocks: [{ type: "buttons", buttons: [button] }] },
+    },
+    "interactive buttons": { interactive: { blocks: [{ type: "buttons", buttons: [button] }] } },
+    "interactive text": { interactive: { blocks: [{ type: "text", text: "Block text" }] } },
+    "interactive select": {
+      interactive: { blocks: [{ type: "select", placeholder: "Pick", options: [button] }] },
+    },
+    "channel buttons": { channelData: { telegram: { buttons } } },
+  } satisfies Record<string, ReplyPayload>;
+
+  it.each(
+    Object.entries(visibleExtras).flatMap(([name, extra]) => [
+      [name, "core delivery", extra] as const,
+      [name, "reply", extra] as const,
+    ]),
+  )("sends text, never the audio, for a refused spoken answer with %s on %s", async (...row) => {
+    const [, entry, extra] = row;
+    rejections.push(voiceForbidden);
+    const payload = {
+      mediaUrl: voicePath,
+      audioAsVoice: true,
+      spokenText: "Only spoken",
+      ...extra,
+    };
+    await (entry === "reply" ? deliver([payload]) : deliverThroughCore(payload));
+    expectMethods("sendVoice", "sendMessage");
+  });
+
+  it("sends the rewritten text instead of the original audio when voice messages are blocked", async () => {
+    hooks({ hookName: "message_sending", handler: () => ({ content: "Rewritten" }) });
+    rejections.push(voiceForbidden);
+    const spokenText = "Only spoken";
+    await deliver([
+      setReplyPayloadMetadata(
+        { mediaUrl: voicePath, audioAsVoice: true, spokenText },
+        { tts: { tagged: true, text: spokenText } },
+      ),
+    ]);
+    expectMethods("sendVoice", "sendMessage");
+    expect(requests[1]!.fields.text).toBe("Rewritten");
+  });
+
+  it.each(["core delivery", "reply"] as const)(
+    "keeps the audio back when speech is only marked on %s",
+    async (entry) => {
+      rejections.push(voiceForbidden);
+      const payload = {
+        text: "Choose an option.",
+        mediaUrl: voicePath,
+        audioAsVoice: true,
+        spokenText: "",
+      };
+      await (entry === "reply" ? deliver([payload]) : deliverThroughCore(payload));
+      expectMethods("sendVoice", "sendMessage");
+      expect(requests[1]!.fields.text).toBe("Choose an option.");
+    },
+  );
+
+  it.each([
+    { entry: "core delivery", methods: ["sendVoice", "sendVoice"] },
+    { entry: "reply", methods: ["sendVoice", "sendVoice", "sendMessage"] },
+  ])(
+    "keeps the audio back when a plugin empties a refused spoken answer on $entry",
+    async ({ entry, methods }) => {
+      hooks({ hookName: "message_sending", handler: () => ({ content: "" }) });
+      rejections.push(voiceForbidden, voiceForbidden);
+      const payload = { mediaUrl: voicePath, audioAsVoice: true, spokenText: "Only spoken" };
+      await Promise.allSettled([
+        entry === "reply" ? deliver([payload]) : deliverThroughCore(payload),
+      ]);
+      expectMethods(...methods);
+      expect(requests[2]?.fields.text).toBe(
+        entry === "reply" ? "⚠️ note.ogg: Delivery failed. Try again." : undefined,
+      );
+    },
+  );
+
+  it("still sends an oversized photo of an answer read aloud as a document", async () => {
+    rejections.push("Bad Request: PHOTO_INVALID_DIMENSIONS");
+    await sendMessageTelegram("123", "Caption", {
+      ...photoOptions(),
+      asVoice: true,
+      isSpeech: true,
+    });
+    expectMethods("sendPhoto", "sendDocument");
+  });
+
   it("keeps durable voice privacy fallback context on a rich account", async () => {
     rejections.push("Bad Request: VOICE_MESSAGES_FORBIDDEN");
     await sendMessageTelegram("123:topic:77", "Hello **there**", {
@@ -987,6 +1297,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
       cfg: configWith({ richMessages: true }),
       mediaUrl: voicePath,
       asVoice: true,
+      isSpeech: true,
       replyToMessageId: 7,
       silent: true,
       buttons,

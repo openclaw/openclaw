@@ -28,7 +28,7 @@ import { completionChunk, completionContext } from "../simple-completion.test-su
 import { buildInlineProviderModels, completeInlineProviderModel } from "./model.inline-provider.js";
 import { createBundledStaticCatalogModelResolver } from "./model.static-catalog.js";
 import { resolveAttemptThinkLevel } from "./run/runtime-resolution.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider, type ThinkLevel } from "./utils.js";
+import { prepareEmbeddedThinking, type ThinkLevel } from "./utils.js";
 
 const catalogFetch = vi.hoisted(() => vi.fn<LiveModelCatalogFetchGuard>());
 vi.mock("../../plugin-sdk/ssrf-runtime.js", async (importOriginal) => ({
@@ -79,7 +79,10 @@ async function expectCompletion(
   level: ThinkLevel,
   effort: string,
 ) {
-  const thinkingLevel = mapThinkingLevelForProvider(level, model);
+  const { providerThinkingLevel: thinkingLevel, agentCoreThinkingLevel } = prepareEmbeddedThinking(
+    level,
+    model,
+  );
   const wrapped = owner.wrapStreamFn?.({
     provider: owner.id,
     modelId: model.id,
@@ -100,7 +103,7 @@ async function expectCompletion(
   const result = await runWithAiTransportHost(host, async () => {
     const stream = await wrapped(model, completionContext(), {
       apiKey: "synthetic-key",
-      reasoning: mapThinkingLevel(thinkingLevel),
+      reasoning: agentCoreThinkingLevel,
     });
     return stream.result();
   });

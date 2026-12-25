@@ -579,7 +579,8 @@ describe.skipIf(!configuredConnection)("agent database port", () => {
       INSERT INTO standing_intents (id, description, trigger_keywords, creator_sender, status, expires_at, max_fires, fire_count, cooldown_seconds, created_at) VALUES ('retained-intent', 'Remember turquoise', '["turquoise"]', 'synthetic-owner', 'armed', 9999999999999, 3, 0, 1, 1);
       INSERT INTO memory_entry_origins VALUES ('retained-memory', 'main', 'session', 'agent:main:main', 'owner', 1);
       INSERT INTO memory_session_tombstones VALUES ('forgotten-session', 'main', 'deleted', 1);
-      INSERT INTO cache_entries VALUES ('retained', 'binary', NULL, X'00ff80', NULL, 1);`);
+      INSERT INTO cache_entries VALUES ('retained', 'binary', NULL, X'00ff80', NULL, 1),
+        ('talk-client-voice-sessions', 'voice', '{"status":"open","agentId":"main","sessionKey":"voice-chat","origin":"client"}', NULL, NULL, 17);`);
     const cachedEmbedding = Buffer.from("000000000000f03f0000000000000080", "hex");
     for (const providerKey of ["current-provider-settings", "retained-provider-settings"]) {
       source
@@ -959,6 +960,19 @@ describe.skipIf(!configuredConnection)("agent database port", () => {
         {
           storage: profile === "exact" ? "file" : "sqlite",
           archive_blob: profile === "exact" ? null : cold,
+        },
+      ]);
+      expect(
+        await rows(
+          `SELECT open_voice_agent_id, open_voice_session_key, open_voice_origin, open_voice_updated_at
+         FROM "${restored.namespace}".cache_entries WHERE key = 'voice'`,
+        ),
+      ).toEqual([
+        {
+          open_voice_agent_id: "main",
+          open_voice_session_key: "voice-chat",
+          open_voice_origin: "client",
+          open_voice_updated_at: "17",
         },
       ]);
       expect(

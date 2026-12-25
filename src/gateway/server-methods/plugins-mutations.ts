@@ -34,6 +34,7 @@ import {
 } from "../../plugins/management-mutations.js";
 import { uninstallManagedPlugin } from "../../plugins/management-uninstall.js";
 import { withPluginLifecycleLeaseAsync } from "../../plugins/plugin-lifecycle-lease.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isFirstRunWelcomeSessionKey } from "../first-run-welcome-session.js";
 import { pluginLifecycleError } from "./plugins-lifecycle-error.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
@@ -85,8 +86,10 @@ function lifecycleHandler<T>(
       if (!applyRuntime) {
         throw new Error("Plugin lifecycle changes require a running Gateway.");
       }
+      const workSignal = getAsyncWorkSignal();
       const beforePersistentApply = () => {
         signal?.throwIfAborted();
+        workSignal?.throwIfAborted();
         sessionMutationCommitGuard?.();
       };
       const connId = client?.connId;

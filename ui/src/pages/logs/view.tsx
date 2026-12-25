@@ -116,6 +116,11 @@ function formatLogTime(value: string | null | undefined, formatter: Intl.DateTim
   return Number.isNaN(date.getTime()) ? value : formatter.format(date.getTime());
 }
 
+function matchesLog(entry: LogRow, query: string) {
+  const text = logSearchKey([entry.message, entry.subsystem, entry.raw].filter(Boolean).join(" "));
+  return text.includes(query) || text.normalize("NFKC").includes(query.normalize("NFKC"));
+}
+
 function logSearchKey(value: string) {
   return foldSearchCase(value.trim()).normalize("NFC");
 }
@@ -156,10 +161,7 @@ export function LogsView(props: LogsProps) {
         ? null
         : (entry: LogRow) =>
             (!entry.level || props.levelFilters[entry.level]) &&
-            (!query ||
-              logSearchKey(
-                [entry.message, entry.subsystem, entry.raw].filter(Boolean).join(" "),
-              ).includes(query));
+            (!query || matchesLog(entry, query));
     const filter = `${levels.join(",")}|${query}`;
     const entries = props.entries;
     const firstId = entries.at(0)?.id ?? 0;
