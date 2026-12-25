@@ -30,6 +30,7 @@ import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadat
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { closeAgentAndStateDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { observeMediaGenerationSettlement } from "../media-generation-activity.observer.test-support.js";
@@ -255,7 +256,10 @@ afterEach(() => {
   clearPluginMetadataLifecycleCaches();
   resetPluginLoaderTestStateForTest();
 });
-afterAll(cleanupPluginLoaderFixturesForTest);
+afterAll(async () => {
+  await closeAgentAndStateDatabasesForTest();
+  cleanupPluginLoaderFixturesForTest();
+});
 
 it("requires durable review custody before buying an image", async () => {
   const fixture = createNativeFixture("image");

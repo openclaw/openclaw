@@ -441,6 +441,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.9b28890f90ccb221","source":"Deselect"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.2280ce315aa04127","source":"Error details"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.17cb3e8f007d643a","source":"Files"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.e53e87707ad5f1aa","source":"Learned skill — archive in Workshop to hide"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.5e7fea8b4f14b930","source":"No access to Photos"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.7646ed004bed0197","source":"No connectors set up"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.622eeaec642ce68f","source":"No recent photos"},
