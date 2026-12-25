@@ -416,7 +416,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             params.entry?.tools || params.entry?.sandbox || params.entry?.newSessionPermissionMode;
           if (params.accessPreset && (notNew || authored)) {
             throw new AgentCreationAccessError(
-              "Access presets apply only to new agents without their own tools, sandbox or permission settings.",
+              "Access presets apply only to new agents without their own tools, sandbox or permission settings. Retry with Default access, or change the existing agent's settings.",
             );
           }
           if (params.bootstrapFirstAgent && hasAuthoredRoster) {
@@ -579,6 +579,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             dir: workspaceDir,
             guard: { assertHost, recoveryHoldPredicate: recoveryHoldPredicate() },
             ensureBootstrapFiles: !skipBootstrap && !params.deferInitialization,
+            ...(params.accessPreset === "restricted" ? { skipSetupRitual: true } : {}),
             purpose: params.purpose,
             ...(template
               ? {

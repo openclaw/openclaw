@@ -400,6 +400,7 @@ export async function isWorkspaceBootstrapPending(dir: string): Promise<boolean>
 type EnsureAgentWorkspaceParams = {
   dir?: string;
   ensureBootstrapFiles?: boolean;
+  skipSetupRitual?: boolean;
   purpose?: string;
   templates?: Partial<Record<"AGENTS.md" | "SOUL.md" | "IDENTITY.md", string>>;
   guard?: WorkspaceStateGuard;
@@ -687,10 +688,11 @@ async function ensureAgentWorkspaceOwned(
 
   if (!state.bootstrapSeededAt && !state.setupCompletedAt && !bootstrapExists) {
     if (
-      await workspaceProfileLooksConfigured({
+      params.skipSetupRitual ||
+      (await workspaceProfileLooksConfigured({
         dir,
         includeGitEvidence: !reseedingExpiredWorkspaceState,
-      })
+      }))
     ) {
       markState({ setupCompletedAt: nowIso() });
     } else {

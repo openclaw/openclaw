@@ -85,6 +85,7 @@ describe("custodian role creation through persisted configuration", () => {
   };
   it.each([
     [undefined, undefined, "Default access", {}],
+    [undefined, "restricted", "Restricted: no OpenClaw command or file tools", restricted],
     ["writer", undefined, "Default access", {}],
     ["writer", "restricted", "Restricted: no OpenClaw command or file tools", restricted],
     ["writer", "inherit-main", "Same as Main: may include saved credentials", main],
@@ -137,6 +138,19 @@ describe("custodian role creation through persisted configuration", () => {
         if (!role) {
           expect(await readText(workspace, "AGENTS.md")).toContain(purpose);
           expect(description).toContain(`purpose: ${JSON.stringify(purpose)}`);
+          if (accessPreset === "restricted") {
+            expect(result).toMatchObject({ bootstrapPending: false });
+            const identity = await readText(workspace, "IDENTITY.md");
+            expect(identity).toContain("QA Writer");
+            const bootstrap = path.join(workspace, "BOOTSTRAP.md");
+            await expectAbsent(bootstrap);
+            await expect(
+              ensureAgentWorkspace({ dir: workspace, ensureBootstrapFiles: true }),
+            ).resolves.toMatchObject({ bootstrapPending: false });
+            await expectAbsent(bootstrap);
+            expect(await readText(workspace, "IDENTITY.md")).toBe(identity);
+            return;
+          }
           expect(result).toMatchObject({ bootstrapPending: true });
           expect(await readText(workspace, "BOOTSTRAP.md")).not.toHaveLength(0);
           expect(await readText(workspace, "IDENTITY.md")).not.toContain("QA Writer");
@@ -155,6 +169,30 @@ describe("custodian role creation through persisted configuration", () => {
         }
       }),
   );
+
+  it("keeps user-authored bootstrap and identity files for a Restricted agent", () =>
+    withState(async ({ root, runtime }) => {
+      const workspace = path.join(root, "scout");
+      await fs.mkdir(workspace);
+      const bootstrap = "Ask me about the map.\n";
+      const identity = "# Identity\n\n- **Name:** Cartographer\n";
+      await writeText(workspace, "BOOTSTRAP.md", bootstrap);
+      await writeText(workspace, "IDENTITY.md", identity);
+      const result = await executeSystemAgentOperation(
+        {
+          kind: "create-agent",
+          agentId: "scout",
+          name: "Scout",
+          workspace,
+          accessPreset: "restricted",
+        },
+        runtime,
+        { approved: true },
+      );
+      expect(result).toMatchObject({ applied: true, bootstrapPending: true });
+      expect(await readText(workspace, "BOOTSTRAP.md")).toBe(bootstrap);
+      expect(await readText(workspace, "IDENTITY.md")).toBe(identity);
+    }));
 
   it("requires exact approval to copy Main's access without Full access consent", () => {
     const op = { kind: "create-agent", agentId: "writer", accessPreset: "inherit-main" } as const;

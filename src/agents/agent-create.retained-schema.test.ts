@@ -140,7 +140,7 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
       const configBefore = await state.readConfig();
       await expect(createAgent({ ...params, accessPreset: "restricted" })).rejects.toThrow(
         new AgentCreationAccessError(
-          "Access presets apply only to new agents without their own tools, sandbox or permission settings.",
+          "Access presets apply only to new agents without their own tools, sandbox or permission settings. Retry with Default access, or change the existing agent's settings.",
         ),
       );
       expect(await state.readConfig()).toBe(configBefore);
