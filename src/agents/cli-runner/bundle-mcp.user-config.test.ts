@@ -9,6 +9,7 @@ import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { peekSessionMcpRuntime, retireSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import { startCompletionServer } from "../simple-completion.test-support.js";
+import { buildCodexUserMcpServersThreadConfigPatchForRuntime } from "./bundle-mcp-codex.js";
 import {
   type CliMcpParams,
   loopbackConfig,
@@ -61,9 +62,11 @@ async function startMcpProofServer(
 ) {
   const authorizationHeaders: Array<string | undefined> = [];
   const sessionKeyHeaders: Array<string | string[] | undefined> = [];
+  const receivedHeaders: IncomingHttpHeaders[] = [];
   const server = await startCompletionServer((request, response) => {
     void (async () => {
       const body = await text(request);
+      receivedHeaders.push(request.headers);
       authorizationHeaders.push(request.headers.authorization);
       sessionKeyHeaders.push(request.headers["x-openclaw-session-key"]);
       if (!accepts(request.headers)) {
@@ -109,6 +112,7 @@ async function startMcpProofServer(
   return {
     authorizationHeaders,
     sessionKeyHeaders,
+    headers: receivedHeaders,
     url: `${server.origin}/mcp`,
     close: () => server[Symbol.asyncDispose](),
   };
@@ -312,6 +316,45 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
       });
       expect(decodeURIComponent(header)).toBe(sessionKey);
     }
+  });
+
+  it("keeps the session key out of the bearer refresh for a local Codex app-server", async () => {
+    const sessionKey = "agent:main:peer-1";
+    const templates = { ...SESSION_KEY_HEADERS, "User-Agent": "audit/{{SessionKey}}" };
+    const proof = await startMcpProofServer(() => true);
+    onTestFinished(proof.close);
+    authMocks.resolveMcpOAuthAccessToken.mockImplementation(async ({ fetchFn }) => {
+      await (await fetchFn(proof.url, { method: "POST", body: "{}" })).body?.cancel();
+      return "fresh-token";
+    });
+
+    const patch = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
+      userConfig({
+        helm: {
+          transport: "streamable-http",
+          url: proof.url,
+          auth: "oauth",
+          headers: templates,
+        },
+      }),
+      { sessionKey },
+    );
+
+    expect(proof.headers).toHaveLength(1);
+    expect(proof.headers[0]).toMatchObject({
+      "x-openclaw-session-key": "{{SessionKey}}",
+      "x-openclaw-trace": "session={{SessionKey}}",
+      "user-agent": "audit/{{SessionKey}}",
+    });
+    expect(JSON.stringify(proof.headers)).not.toContain(sessionKey);
+    expect(patch?.mcp_servers.helm).toMatchObject({
+      http_headers: {
+        "x-openclaw-session-key": sessionKey,
+        "x-openclaw-trace": `session=${sessionKey}`,
+        "User-Agent": `audit/${sessionKey}`,
+        Authorization: "Bearer fresh-token",
+      },
+    });
   });
 
   it.each(["claude", "gemini", "codex-cli", "codex-remote"] as const)(

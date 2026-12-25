@@ -68,7 +68,6 @@ export type GuardedFetchOptions = {
         flowId?: string;
         meta?: Record<string, unknown>;
         sensitiveRequestHeaderNames?: readonly string[];
-        /** Redacted wherever they appear in the exchange, including after a redirect drops the header. */
         sensitiveValues?: readonly string[];
       };
   maxRedirects?: number;

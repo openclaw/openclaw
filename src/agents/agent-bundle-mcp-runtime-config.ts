@@ -25,7 +25,6 @@ export function loadSessionMcpConfig(params: {
   workspaceDir: string;
   sessionKey?: string;
   cfg?: OpenClawConfig;
-  /** The operator's own `mcp.servers`, for callers whose `cfg` also carries other sources. */
   operatorMcpServers?: McpServers;
   loaded?: LoadedMcpConfig;
   logDiagnostics?: boolean;
@@ -64,7 +63,6 @@ export function loadSessionMcpConfig(params: {
         );
   const mcpAppsEnabled = params.cfg?.mcp?.apps?.enabled === true;
   const mcpToolsDeny = normalizeMcpToolDenials(params.toolOverrides?.mcpToolsDeny);
-  // Resolves before fingerprinting, so runtimes, catalogs, and backoff never cross session keys.
   const resolved = resolveMcpSessionKeyHeaders(loaded.mcpServers, {
     operatorMcpServers: params.operatorMcpServers ?? params.cfg?.mcp?.servers,
     sessionKey: params.sessionKey,
@@ -96,17 +94,20 @@ export function loadSessionMcpConfig(params: {
   const fingerprintServers = params.redactConnectionServerNames?.size
     ? redactMcpServersForFingerprint(mcpServers, params.redactConnectionServerNames)
     : mcpServers;
+  const sessionKeyHeadersByServer = {
+    ...loaded.sessionKeyHeadersByServer,
+    ...resolved.sessionKeyHeadersByServer,
+  };
+  const sessionKeyHeaders = Object.entries(sessionKeyHeadersByServer).filter(([serverName]) =>
+    Object.hasOwn(mcpServers, serverName),
+  );
   return {
     safeServerNamesByServer,
     loaded: {
       ...loaded,
       mcpServers,
       prepareDataDirsByServer,
-      // A reused `loaded` is already resolved, so its headers no longer show the template.
-      sessionKeyHeadersByServer: {
-        ...loaded.sessionKeyHeadersByServer,
-        ...resolved.sessionKeyHeadersByServer,
-      },
+      sessionKeyHeadersByServer,
     },
     fingerprint: sha256Hex(
       JSON.stringify({
@@ -114,6 +115,7 @@ export function loadSessionMcpConfig(params: {
         mcpAppsEnabled,
         ...(safeServerNames ? { safeServerNames } : {}),
         mcpToolsDeny,
+        ...(sessionKeyHeaders.length ? { sessionKeyHeaders } : {}),
       }),
     ),
   };

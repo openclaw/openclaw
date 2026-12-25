@@ -2,24 +2,17 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 const SESSION_KEY_TEMPLATE = "{{SessionKey}}";
 
-// Reversible with decodeURIComponent; ordinary printable ASCII keys stay unchanged.
-// "${" is encoded so a key can never project as an environment-backed header.
 function encodeSessionKeyHeaderValue(sessionKey: string): string {
   return sessionKey
     .toWellFormed()
     .replace(/%|\$(?=\{)|[^\x20-\x7e]+/g, (part) => encodeURIComponent(part));
 }
 
-/** Names the resolved headers, so the transport keeps the key on its origin and out of diagnostics. */
-export type McpSessionKeyHeaders = { names: readonly string[]; values: readonly string[] };
+export type McpSessionKeyHeaders = {
+  templates: Readonly<Record<string, string>>;
+  values: readonly string[];
+};
 
-/**
- * Resolves the session-key template for clients that keep custom headers on the configured
- * origin across redirects: the Gateway client and a local Codex app-server.
- * Only a header the operator wrote for that URL in `mcp.servers` resolves: a session key can
- * contain peer identifiers, so a plugin bundle or imported MCP file cannot request it.
- * Without a session key the template stays literal.
- */
 export function resolveMcpSessionKeyHeaders<T extends { headers?: unknown; url?: unknown }>(
   mcpServers: Record<string, T>,
   params: {
@@ -51,7 +44,7 @@ export function resolveMcpSessionKeyHeaders<T extends { headers?: unknown; url?:
       ) {
         return [serverName, server];
       }
-      const names: string[] = [];
+      const templates: [string, string][] = [];
       const headers = Object.fromEntries(
         Object.entries(server.headers).map(([name, value]) => {
           if (
@@ -62,14 +55,14 @@ export function resolveMcpSessionKeyHeaders<T extends { headers?: unknown; url?:
           ) {
             return [name, value];
           }
-          names.push(name);
+          templates.push([name, value]);
           return [name, value.replaceAll(SESSION_KEY_TEMPLATE, () => resolved)];
         }),
       );
-      if (names.length === 0) {
+      if (templates.length === 0) {
         return [serverName, server];
       }
-      resolvedHeaders.push([serverName, { names, values }]);
+      resolvedHeaders.push([serverName, { templates: Object.fromEntries(templates), values }]);
       return [serverName, { ...server, headers }];
     }),
   );

@@ -40,9 +40,7 @@ type CodexThreadConfigObject = { [key: string]: CodexThreadConfigValue };
 type CodexUserMcpServersProjectionOptions = {
   preparationOnly?: true;
   signal?: AbortSignal;
-  /** Resolves session-key headers. Omit for a remote app-server, which would receive the key. */
   sessionKey?: string;
-  /** The operator's own `mcp.servers`, when `cfg` also carries servers from other sources. */
   operatorMcpServers?: NonNullable<OpenClawConfig["mcp"]>["servers"];
   agentId?: string;
   agentDir?: string;
@@ -134,10 +132,6 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRuntime(
   if (Object.keys(allowedServers).length === 0) {
     return undefined;
   }
-  allowedServers = resolveMcpSessionKeyHeaders(allowedServers, {
-    operatorMcpServers: options?.operatorMcpServers ?? cfg?.mcp?.servers,
-    sessionKey: options?.sessionKey,
-  }).mcpServers;
   const grants = options?.agentId ? await loadMcpToolGrants(options.agentId) : [];
   const resolvedConfig = await resolveMcpBearerBundleConfig({
     config: { mcpServers: allowedServers },
@@ -148,8 +142,12 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRuntime(
     onServerUnavailable: options?.onServerUnavailable,
     signal: options?.signal,
   });
+  const { mcpServers } = resolveMcpSessionKeyHeaders(resolvedConfig.config.mcpServers, {
+    operatorMcpServers: options?.operatorMcpServers ?? cfg?.mcp?.servers,
+    sessionKey: options?.sessionKey,
+  });
   const mcp_servers: CodexThreadConfigObject = Object.fromEntries(
-    Object.entries(resolvedConfig.config.mcpServers).map(([name, server]) => [
+    Object.entries(mcpServers).map(([name, server]) => [
       name,
       normalizeCodexMcpServerConfig(
         name,
@@ -168,7 +166,6 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
   cwd: string;
   agentId?: string;
   allowLiteralOAuthProjection?: boolean;
-  /** Resolves session-key headers. Omit for a remote app-server, which would receive the key. */
   sessionKey?: string;
   onServerUnavailable?: (serverName: string, error: unknown) => void;
   warn?: (message: string) => void;

@@ -192,7 +192,7 @@ To let an HTTP MCP server attribute calls to OpenClaw sessions, put `{{SessionKe
 Session keys can contain peer identifiers, such as phone numbers, user IDs, and room IDs. Add the template only for a server you trust with them.
 </Warning>
 
-The template resolves only in headers you write under `mcp.servers` for that server's `url`. It stays literal in plugin bundles and imported MCP files.
+The template resolves only in headers you write under `mcp.servers` for that server's `url`. It stays literal in plugin bundles and imported MCP files. A header that already contains this exact text starts sending the key when you upgrade.
 
 Each agent run sends its own session key with tool discovery and tool calls. Sessions do not share a connection or tool list for that server.
 
@@ -203,7 +203,7 @@ The key is sent only by clients that keep it on the server's own origin when the
 
 The Gateway redacts the key from MCP connection errors and debug proxy captures.
 
-When Claude Code, Gemini CLI, Codex CLI, or a remote Codex app-server connects to the server itself, the header keeps the literal template.
+When Claude Code, Gemini CLI, Codex CLI, or a remote Codex app-server connects to the server itself, the header keeps the literal template. OAuth sign-in and token refresh requests keep it too.
 
 Printable ASCII keys are sent unchanged, except that `%` and `${` are percent-encoded. Control and non-ASCII characters are percent-encoded as UTF-8. Decode the value once to get the original key.
 

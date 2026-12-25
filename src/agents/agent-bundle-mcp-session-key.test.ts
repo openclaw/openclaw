@@ -18,7 +18,6 @@ const HOOK = "agent:main:hook:ticket-1";
 
 type Seen = { method: string; key: string | undefined; tool?: string };
 
-// Lists one tool per caller, so a catalog that crosses sessions is visible by name.
 const toolFor = (key: string | undefined) => `tool_${(key ?? "none").replaceAll(/\W+/g, "_")}`;
 
 async function startSessionKeyServer(seen: Seen[], echoes: () => string | undefined) {
@@ -95,8 +94,12 @@ describe("session key header template", () => {
     },
   });
 
-  const runTurn = async (sessionId: string, sessionKey?: string) => {
-    const { runtime, releaseLease } = await manager.acquire({ ...config(), sessionId, sessionKey });
+  const runTurn = async (sessionId: string, sessionKey?: string, header?: string) => {
+    const { runtime, releaseLease } = await manager.acquire({
+      ...config(header),
+      sessionId,
+      sessionKey,
+    });
     try {
       const { tools } = await runtime.getCatalog();
       const result = await runtime.callTool("audit", toolFor(sessionKey ?? TEMPLATE), {});
@@ -170,7 +173,7 @@ describe("session key header template", () => {
     const params = { ...config(`trace=${TEMPLATE}`), sessionKey: CHAT };
     const first = loadSessionMcpConfig(params);
     const reused = loadSessionMcpConfig({ ...params, loaded: first.loaded });
-    const audit = { names: ["x-session-key"], values: [CHAT] };
+    const audit = { templates: { "x-session-key": `trace=${TEMPLATE}` }, values: [CHAT] };
 
     expect(first.loaded.sessionKeyHeadersByServer).toEqual({ audit });
     expect(reused.loaded.sessionKeyHeadersByServer).toEqual({ audit });
@@ -196,6 +199,17 @@ describe("session key header template", () => {
 
     expect(seen.filter(({ method }) => method === "initialize")).toHaveLength(1);
     expect(seen.filter(({ method }) => method === "tools/call")).toHaveLength(2);
+  });
+
+  it.each([
+    ["a literal header becomes the template", CHAT, TEMPLATE],
+    ["the template becomes a literal header", TEMPLATE, CHAT],
+  ])("replaces a warm connection when %s with the same value", async (_, before, after) => {
+    await runTurn("rewritten", CHAT, before);
+    await runTurn("rewritten", CHAT, after);
+
+    expect(new Set(seen.map(({ key }) => key))).toEqual(new Set([CHAT]));
+    expect(seen.filter(({ method }) => method === "initialize")).toHaveLength(2);
   });
 
   it("leaves the template unresolved without a session key", async () => {

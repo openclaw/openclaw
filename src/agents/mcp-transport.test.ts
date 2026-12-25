@@ -123,7 +123,7 @@ describe("resolveMcpTransport", () => {
     expect(redirectedHeaders.get("user-agent")).toBe("node");
   });
 
-  it.each(["streamable-http", "sse", "oauth"] as const)(
+  it.each(["streamable-http", "sse"] as const)(
     "keeps a resolved session key on the configured origin across %s redirects",
     async (kind) => {
       const key = "agent:main:whatsapp:direct:+15550100";
@@ -139,15 +139,17 @@ describe("resolveMcpTransport", () => {
           url: resourceUrl,
           transport: kind === "sse" ? "sse" : "streamable-http",
           headers,
-          ...(kind === "oauth" ? { auth: "oauth" } : {}),
         },
-        { sessionKeyHeaders: { names: ["User-Agent"], values: [key] } },
+        {
+          sessionKeyHeaders: {
+            templates: { "User-Agent": "proof/{{SessionKey}}" },
+            values: [key],
+          },
+        },
       );
       if (kind === "sse") {
         const options = sseTransportConstructorMock.mock.calls.at(-1)![1]!;
         await options.eventSourceInit!.fetch!(resourceUrl);
-      } else if (kind === "oauth") {
-        await oauthBearerMock.mock.calls.at(-1)![0].authFetchFn(resourceUrl);
       } else {
         await latestStreamableTransportOptions().fetch!(resourceUrl, { headers });
       }
@@ -163,6 +165,48 @@ describe("resolveMcpTransport", () => {
       ]);
     },
   );
+
+  it("sends the unresolved session key template with OAuth requests", async () => {
+    const key = "agent:main:whatsapp:direct:+15550100";
+    runtimeFetchMock
+      .mockResolvedValueOnce(new Response("ok"))
+      .mockResolvedValueOnce(new Response("ok"));
+    resolveMcpTransport(
+      "probe",
+      {
+        url: resourceUrl,
+        transport: "streamable-http",
+        auth: "oauth",
+        headers: { "User-Agent": `proof/${key}`, "x-session-key": key, "X-Tenant": "docs" },
+      },
+      {
+        sessionKeyHeaders: {
+          templates: { "User-Agent": "proof/{{SessionKey}}", "x-session-key": "{{SessionKey}}" },
+          values: [key],
+        },
+      },
+    );
+    const { authFetchFn, fetchFn } = oauthBearerMock.mock.calls.at(-1)![0];
+
+    await authFetchFn("https://mcp.example.com/token", { method: "POST" });
+    await fetchFn(resourceUrl, { method: "POST" });
+
+    const sent = runtimeFetchMock.mock.calls.map(([, init]) =>
+      Object.fromEntries(new Headers(init?.headers)),
+    );
+    expect(sent).toEqual([
+      expect.objectContaining({
+        "user-agent": "proof/{{SessionKey}}",
+        "x-session-key": "{{SessionKey}}",
+        "x-tenant": "docs",
+      }),
+      expect.objectContaining({
+        "user-agent": `proof/${key}`,
+        "x-session-key": key,
+        "x-tenant": "docs",
+      }),
+    ]);
+  });
 
   it("blocks streamable HTTP redirects to private network targets", async () => {
     runtimeFetchMock.mockResolvedValueOnce(redirectResponse("http://169.254.169.254/latest"));
