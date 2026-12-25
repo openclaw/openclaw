@@ -148,7 +148,7 @@ If OpenClaw cannot look up the group chat's members, the send fails. It never fa
 In a private or shared channel, OpenClaw uploads the file to the channel's own SharePoint library and creates no sharing link. The new file inherits the permissions of the `/OpenClawShared/` folder in that library:
 
 - Teams keeps the library permissions in sync with channel membership, so normally only channel members can open the file.
-- People can also share a folder in the library with people outside the channel through SharePoint. If someone shared `/OpenClawShared/` this way, new files inherit that access too. Teams membership changes do not remove these grants. To keep files to channel members, remove the extra grants in SharePoint. See [file access in shared channels](https://learn.microsoft.com/en-us/microsoftteams/shared-channels#considerations-around-file-access-in-shared-channels).
+- People can also share a folder in the library with people outside the channel through SharePoint. If someone shared `/OpenClawShared/` this way, new files inherit that access too. Teams membership changes do not remove these grants. To keep files to channel members, remove the extra grants in SharePoint. See file access in [private channels](https://learn.microsoft.com/en-us/microsoftteams/private-channels#considerations-around-file-access-in-private-channels) and [shared channels](https://learn.microsoft.com/en-us/microsoftteams/shared-channels#considerations-around-file-access-in-shared-channels).
 - An explicit `sharePointSiteId` replaces discovery. OpenClaw then uploads to that site and creates an organization-wide link, so anyone in the organization can open the file.
 
 <a id="fallback-behavior" />
