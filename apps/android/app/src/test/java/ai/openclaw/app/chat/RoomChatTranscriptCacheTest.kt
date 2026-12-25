@@ -399,15 +399,16 @@ class RoomChatTranscriptCacheTest {
     }
 
   @Test
-  fun canonicalInboundPhotoSurvivesOfflineTranscriptReopen() =
+  fun sentPhotoAndDocumentSurviveOfflineTranscriptReopen() =
     runTest {
       val source = "media://inbound/photo---af3c4068.jpg"
       val photo = ChatMessageContent(type = "image", mimeType = "image/jpeg", fileName = "photo.jpg", url = source)
-      saveTranscript(messages = listOf(message("See attached.", role = "user", timestampMs = 10, extraParts = listOf(photo))))
+      val document = ChatMessageContent(type = "file", mimeType = "application/pdf", fileName = "plan.pdf", url = "media://inbound/plan.pdf", sizeBytes = 812)
+      saveTranscript(messages = listOf(message("See attached.", role = "user", timestampMs = 10, extraParts = listOf(photo, document))))
 
       val content = loadTranscript().single().content
-      assertEquals(listOf(ChatMessageContent(type = "text", text = "See attached."), photo), content)
-      assertEquals(source, content.last().imageLoadKey())
+      assertEquals(listOf(ChatMessageContent(type = "text", text = "See attached."), photo, document), content)
+      assertEquals(listOf(source, document.url), content.drop(1).map { it.imageLoadKey() })
     }
 
   @Test

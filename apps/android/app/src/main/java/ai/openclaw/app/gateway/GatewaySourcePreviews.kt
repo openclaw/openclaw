@@ -106,6 +106,7 @@ internal class GatewayImageLoader(
     gatewayUrl: String,
     basePath: String,
     source: String,
+    kind: GatewayMediaKind,
     sessionKey: String,
     agentId: String?,
     headers: Map<String, String>,
@@ -126,8 +127,8 @@ internal class GatewayImageLoader(
         ?.addQueryParameter("sessionKey", sessionKey)
         ?.apply { agentId?.trim()?.takeIf(String::isNotEmpty)?.let { addQueryParameter("agentId", it) } }
         ?.build() ?: return null
-    return load(url, headers, credentials, dedicatedHeaderAvailable, preserveProxyAuthorization, GatewayMediaKind.Image.maximumBufferedBytes, 20, withEnqueue) { mime ->
-      mime.startsWith("image/") && mime != "image/svg+xml"
+    return load(url, headers, credentials, dedicatedHeaderAvailable, preserveProxyAuthorization, kind.maximumBufferedBytes, 20, withEnqueue, kind.acceptHeader) { mime ->
+      kind.acceptsMimeType(mime) && (kind != GatewayMediaKind.Image || mime != "image/svg+xml")
     }
   }
 
@@ -140,13 +141,14 @@ internal class GatewayImageLoader(
     maximumBytes: Long,
     timeoutSeconds: Long,
     withEnqueue: (() -> Unit) -> Unit,
+    acceptHeader: String = "image/*",
     acceptsMimeType: (String) -> Boolean,
   ): GatewayLoadedImage? {
     val baseRequest =
       Request
         .Builder()
         .url(url)
-        .header("Accept", "image/*")
+        .header("Accept", acceptHeader)
         .apply {
           headers.forEach { (name, value) -> header(name, value) }
         }.build()

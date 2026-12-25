@@ -7,6 +7,8 @@ import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
+import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.OutgoingAttachment
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -51,6 +53,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -77,9 +82,14 @@ import java.util.concurrent.atomic.AtomicReference
 private const val FILE_CHAT = "agent:main:file-proof"
 private const val PDF_NAME = "release-report.pdf"
 private const val CSV_NAME = "release-metrics.csv"
+private const val SENT_NAME = "my-plan.csv"
 private const val FILE_READY_TIMEOUT_MS = 15_000L
 private const val DOWNLOAD_FAILURE = "Could not download. Try again or reconnect. If the file was removed or expired, ask for it to be sent again."
 private const val VIEWER_FAILURE = "No app can open this file. Use Share to send it to another app."
+private const val SENT_HISTORY_MESSAGE =
+  """,{"role":"user","content":"Here is my plan.","idempotencyKey":"sent-file:user","__openclaw":{"id":"sent-file","media":[
+    {"url":"media://inbound/my-plan.csv","kind":"document","contentType":"text/csv","fileName":"$SENT_NAME"}
+  ]}}"""
 private val CSV_BYTES = "check,status\nbuild,passed\ntests,passed\n".toByteArray()
 
 /** Real ChatScreen actions and runtime/RPC parsing; Android launches are observed, not simulated UI. */
@@ -233,16 +243,56 @@ class ChatFileAttachmentLayoutTest {
     capture("recovered")
   }
 
-  private fun awaitText(text: String) {
+  @Test
+  fun sentDocumentStaysUsableBeforeAndAfterHistoryReplacesIt() {
+    val unavailable = "File unavailable. Ask for it to be sent again."
+    val sent =
+      runBlocking {
+        runtime.sendChatForOwnerAwaitAcceptance(
+          owner = ChatComposerOwner(gateway.endpoint.stableId, "main", FILE_CHAT),
+          message = "Here is my plan.",
+          thinking = "off",
+          attachments = listOf(OutgoingAttachment("file", "text/csv", SENT_NAME, Base64.getEncoder().encodeToString(CSV_BYTES))),
+          idempotencyKey = "sent-file",
+        )
+      }
+    assertTrue(sent)
+    awaitText(SENT_NAME, useUnmergedTree = true)
+    composeRule.onNodeWithText(unavailable).assertDoesNotExist()
+    composeRule.onNodeWithContentDescription("Share $SENT_NAME").assertIsEnabled().performClick()
+    val ownCopy = shareIntent(awaitLaunch())
+    checkExport(ownCopy, stream(ownCopy), "text/csv", CSV_BYTES)
+    assertTrue("The sender's own copy needs no download", gateway.inboundRequests.isEmpty())
+
+    gateway.sentFileInHistory.set(true)
+    composeRule.runOnIdle { model.refreshChat() }
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      model.chatMessages.value.any { it.entryId == "sent-file" }
+    }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText(SENT_NAME, useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithText(unavailable).assertDoesNotExist()
+    composeRule.onNodeWithContentDescription("Open $SENT_NAME").assertIsEnabled().performClick()
+    val opened = awaitLaunch()
+    checkExport(opened, checkNotNull(opened.data), "text/csv", CSV_BYTES)
+    assertEquals(listOf("media://inbound/my-plan.csv"), gateway.inboundRequests.map { it.requestUrl?.queryParameter("source") })
+  }
+
+  private fun awaitText(
+    text: String,
+    useUnmergedTree: Boolean = false,
+  ) {
     composeRule.waitUntil(FILE_READY_TIMEOUT_MS) {
       composeRule
         .onAllNodes(
           androidx.compose.ui.test
             .hasText(text),
+          useUnmergedTree = useUnmergedTree,
         ).fetchSemanticsNodes()
         .isNotEmpty()
     }
-    composeRule.onNodeWithText(text).assertIsDisplayed()
+    composeRule.onNodeWithText(text, useUnmergedTree = useUnmergedTree).assertIsDisplayed()
   }
 
   private fun awaitLaunch(): Intent {
@@ -324,7 +374,20 @@ private class FileAttachmentGateway : AutoCloseable {
   val failNext = AtomicBoolean(false)
   val downloads = CopyOnWriteArrayList<JsonObject>()
   val pdfBytes = syntheticPdf()
-  private val server = GatewayWireTestServer(prepareResponse = ::response)
+  val sentFileInHistory = AtomicBoolean(false)
+  val inboundRequests = CopyOnWriteArrayList<RecordedRequest>()
+  private val server =
+    GatewayWireTestServer(
+      httpResponse = { request ->
+        if (request.requestUrl?.encodedPath?.endsWith("/__openclaw__/assistant-media") == true) {
+          inboundRequests += request
+          MockResponse().setHeader("Content-Type", "text/csv").setBody(Buffer().write(CSV_BYTES))
+        } else {
+          MockResponse().setResponseCode(404)
+        }
+      },
+      prepareResponse = ::response,
+    )
   val endpoint get() = server.endpoint
 
   fun hasHeldDownload(): Boolean = heldDownload.get() != null
@@ -398,10 +461,17 @@ private class FileAttachmentGateway : AutoCloseable {
           {"type":"file","artifactId":"report","fileName":"$PDF_NAME","mimeType":"application/pdf"},
           {"type":"file","artifactId":"metrics","fileName":"$CSV_NAME","mimeType":"text/csv"},
           {"type":"text","text":"The PDF summarizes the checks; the CSV contains the results."}
-        ],"__openclaw":{"id":"file-answer"}}
+        ],"__openclaw":{"id":"file-answer"}}${if (sentFileInHistory.get()) SENT_HISTORY_MESSAGE else ""}
       ]""",
               ) as JsonArray,
             )
+          }
+        }
+
+        "chat.send" -> {
+          buildJsonObject {
+            put("runId", params.getValue("idempotencyKey"))
+            put("status", JsonPrimitive("started"))
           }
         }
 

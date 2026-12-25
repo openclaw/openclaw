@@ -695,7 +695,7 @@ class ChatMessageContentParsingTest {
         {"url":"media://inbound/..","kind":"image","contentType":"image/png"},
         {"url":"media://inbound/%2e%2e","kind":"image","contentType":"image/png"},
         {"url":"https://example.com/photo.png","kind":"image","contentType":"image/png"},
-        {"url":"media://inbound/diagram.svg","kind":"image","contentType":"image/svg+xml"}
+        {"url":"media://inbound/diagram.svg","kind":"image","contentType":"image/svg+xml; charset=utf-8"}
       ]}}""",
         ).jsonObject
     val parsed = parseChatMessageContents(message)
@@ -704,10 +704,51 @@ class ChatMessageContentParsingTest {
         ChatMessageContent(type = "text", text = "See attached."),
         ChatMessageContent(type = "image", mimeType = "image/jpeg", fileName = "photo.jpg", url = source),
         ChatMessageContent(type = "image", mimeType = "image/png", fileName = "path-photo.jpg", url = pathSource),
+        ChatMessageContent(type = "file", mimeType = "image/svg+xml; charset=utf-8", url = "media://inbound/diagram.svg"),
       ),
       parsed,
     )
-    assertEquals(listOf(source, pathSource), parsed.drop(1).map { it.imageLoadKey() })
+    assertEquals(listOf(source, pathSource, "media://inbound/diagram.svg"), parsed.drop(1).map { it.imageLoadKey() })
+  }
+
+  @Test
+  fun sentDocumentsAndVideosSurviveHistoryOnceEach() {
+    val managedId = "11111111-1111-4111-8111-111111111111"
+    val managedUrl = "/api/chat/media/outgoing/agent%3Amain%3Amain/$managedId/full"
+    val message =
+      Json
+        .parseToJsonElement(
+          """{"role":"user","content":[
+            {"type":"text","text":"See attached."},
+            {"type":"file","fileName":"listed.pdf","url":"media://inbound/listed.pdf"}
+          ],"__openclaw":{"media":[
+            {"url":"media://inbound/plan.pdf","kind":"document","contentType":"application/pdf","fileName":"plan.pdf","sizeBytes":812},
+            {"path":"media://inbound/budget.csv","contentType":"text/csv","fileName":"budget.csv"},
+            {"url":"media://inbound/unknown.bin","kind":"unknown","fileName":"unknown.bin"},
+            {"url":"media://inbound/clip.mp4","kind":"video","contentType":"video/mp4","fileName":"clip.mp4"},
+            {"url":"$managedUrl","kind":"document","contentType":"application/pdf","fileName":"managed.pdf"},
+            {"url":"media://inbound/listed.pdf","kind":"document","contentType":"application/pdf","fileName":"listed.pdf"},
+            {"url":"/home/me/private.pdf","kind":"document","contentType":"application/pdf","fileName":"private.pdf"}
+          ]}}""",
+        ).jsonObject
+
+    val parsed = parseChatMessageContents(message)
+
+    assertEquals(
+      listOf(
+        "file" to "media://inbound/listed.pdf",
+        "file" to "media://inbound/plan.pdf",
+        "file" to "media://inbound/budget.csv",
+        "file" to "media://inbound/unknown.bin",
+        "video" to "media://inbound/clip.mp4",
+        "file" to "artifact_managed_media_$managedId",
+      ),
+      parsed.drop(1).map { it.type to it.imageLoadKey() },
+    )
+    assertEquals(
+      ChatMessageContent(type = "file", mimeType = "application/pdf", fileName = "plan.pdf", url = "media://inbound/plan.pdf", sizeBytes = 812),
+      parsed[2],
+    )
   }
 
   @Test

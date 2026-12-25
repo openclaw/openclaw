@@ -829,9 +829,10 @@ class GatewaySession(
     sessionKey: String,
     agentId: String?,
     source: String,
+    kind: GatewayMediaKind = GatewayMediaKind.Image,
   ): GatewayLoadedImage? {
     val conn = readyConnection(expectedEndpointStableId) ?: return null
-    val image = conn.loadInboundImage(basePath, sessionKey, agentId, source, guardRequestEnqueue(conn) { it() })
+    val image = conn.loadInboundImage(basePath, sessionKey, agentId, source, kind, guardRequestEnqueue(conn) { it() })
     return synchronized(lifecycleLock) { image.takeIf { currentConnection === conn && conn.isReady() } }
   }
 
@@ -1331,12 +1332,14 @@ class GatewaySession(
       sessionKey: String,
       agentId: String?,
       source: String,
+      kind: GatewayMediaKind,
       withEnqueue: (() -> Unit) -> Unit,
     ): GatewayLoadedImage? =
       imageLoader.loadInboundImage(
         gatewayUrl = "${if (tlsConfig != null) "https" else "http"}://${formatGatewayAuthority(target.endpoint.host, target.endpoint.port)}",
         basePath = basePath ?: target.endpoint.contextPath,
         source = source,
+        kind = kind,
         sessionKey = sessionKey,
         agentId = agentId,
         headers = mediaTransportHeaders(),

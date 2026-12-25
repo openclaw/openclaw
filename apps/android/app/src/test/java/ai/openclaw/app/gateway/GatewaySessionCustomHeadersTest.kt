@@ -583,6 +583,8 @@ class GatewaySessionCustomHeadersTest {
                 if (request.getHeader("Authorization") != "Bearer issued-device-token") return MockResponse().setResponseCode(401)
                 return when (request.requestUrl?.queryParameter("source")) {
                   "media://inbound/large.jpg" -> MockResponse().setHeader("Content-Type", "image/jpeg").setChunkedBody(Buffer().write(ByteArray(12 * 1024 * 1024 + 1)), 65_536)
+                  "media://inbound/export.csv" -> MockResponse().setHeader("Content-Type", "text/csv; charset=utf-8").setChunkedBody(Buffer().write(ByteArray(12 * 1024 * 1024 + 1)), 65_536)
+                  "media://inbound/notes.csv" -> MockResponse().setHeader("Content-Type", "text/csv").setBody("a,b")
                   "media://inbound/redirect.jpg" -> MockResponse().setResponseCode(302).setHeader("Location", trap.url("/must-not-load"))
                   else -> MockResponse().setHeader("Content-Type", "image/jpeg").setBody(Buffer().write(imageBytes))
                 }
@@ -635,6 +637,12 @@ class GatewaySessionCustomHeadersTest {
         assertEquals("/ui/__openclaw__/assistant-media", requests.last().requestUrl?.encodedPath)
         assertNull(session.loadInboundImage(endpoint.stableId, null, "main", null, "media://inbound/large.jpg"))
         assertNull(session.loadInboundImage(endpoint.stableId, null, "main", null, "media://inbound/redirect.jpg"))
+        assertNull("A picture must not load a document", session.loadInboundImage(endpoint.stableId, null, "main", null, "media://inbound/notes.csv"))
+        val document = session.loadInboundImage(endpoint.stableId, null, "main", null, "media://inbound/export.csv", GatewayMediaKind.File)
+        assertEquals("text/csv", document?.mimeType)
+        assertEquals("Documents are not held to the picture size limit", 12 * 1024 * 1024 + 1, document?.bytes?.size)
+        assertEquals("*/*", requests.last().getHeader("Accept"))
+        assertNull(session.loadInboundImage(endpoint.stableId, null, "main", null, "media://inbound/redirect.jpg", GatewayMediaKind.File))
         assertEquals(0, trap.requestCount)
         val before = requests.size
         assertNull(session.loadInboundImage(endpoint.stableId, null, "main", null, "media://inbound/.."))
