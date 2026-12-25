@@ -39,4 +39,21 @@ describe("llama.cpp embedding setup policy", () => {
       inspectEmbeddingProviderSetup({ config: {}, env: {}, agentId: "main", provider: "openai" }),
     ).toBeNull();
   });
+
+  it.each([
+    [{ OPENCLAW_PROFILE: "default" }, "--profile default"],
+    [{ OPENCLAW_PROFILE: "work" }, "--profile work"],
+    [{ OPENCLAW_CONTAINER_HINT: "demo" }, "--container demo"],
+  ])("keeps the selected CLI context in the managed setup fixHint for %j", (env, selector) => {
+    expect(
+      inspectEmbeddingProviderSetup({ config: {}, env, agentId: "main", provider: "local" }),
+    ).toEqual({
+      provider: "local",
+      reason: expect.stringMatching(/llama-server.*node-llama-cpp.*degraded/),
+      requirement: "managed-llama-cpp-setup",
+      fixHint:
+        `Run \`openclaw ${selector} models --agent main auth login --provider llama-cpp --method local\` ` +
+        "in an interactive terminal, then rerun this check.",
+    });
+  });
 });

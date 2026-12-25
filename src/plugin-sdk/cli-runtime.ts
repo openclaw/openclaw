@@ -3,7 +3,7 @@
  * avoid adding new imports here.
  */
 
-export { formatCliCommand } from "../cli/command-format.js";
+export { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 export { inheritOptionFromParent } from "../cli/command-options.js";
 export { runCommandWithRuntime } from "../cli/cli-utils.js";
 export { formatHelpExamples } from "../cli/help-format.js";

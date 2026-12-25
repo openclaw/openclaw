@@ -720,6 +720,39 @@ it.each([
       `openclaw ${selector} memory status --deep`,
     );
     expectFirstNoteExcludes("openclaw config set plugins.enabled");
+
+    note.mockClear();
+    loadProviderPolicyArtifactsAsync.mockReturnValueOnce({
+      owner: { id: "llama-cpp" },
+      surface: null,
+    });
+    await runMemorySearchHealth("local", {
+      ...failedGatewayOptions("legacy llama.cpp server is unavailable"),
+      env: contextEnv,
+    });
+    expectFirstNoteContains(
+      `openclaw ${selector} plugins update llama-cpp`,
+      `openclaw ${selector} memory status --deep`,
+    );
+    expectFirstNoteExcludes("openclaw plugins update llama-cpp");
+
+    note.mockClear();
+    inspectConfiguredEmbeddingProviderSetup.mockResolvedValueOnce({
+      provider: "local",
+      reason: "Selected provider needs setup.",
+      requirement: "selected-provider-setup",
+      fixHint: "Configure the selected provider.",
+    });
+    await runMemorySearchHealth("local", {
+      ...failedGatewayOptions("local provider is unavailable"),
+      env: contextEnv,
+    });
+    expect(inspectConfiguredEmbeddingProviderSetup).toHaveBeenLastCalledWith({
+      config: expect.any(Object),
+      env: contextEnv,
+      agentId: "agent-default",
+      provider: "local",
+    });
   },
 );
 

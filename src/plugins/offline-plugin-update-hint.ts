@@ -1,4 +1,4 @@
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 
 /**
@@ -10,5 +10,5 @@ export function formatOfflinePluginUpdateHint(
   { purpose, env }: { purpose?: string; env?: NodeJS.ProcessEnv } = {},
 ): string {
   const update = ["openclaw plugins update", ...targets.map(quoteCliArg)].join(" ");
-  return `Stop the Gateway, run \`${formatCliCommand(update, env)}\`${purpose ? ` ${purpose}` : ""}, then start the Gateway again, even if the update fails.`;
+  return `Stop the Gateway, run \`${formatRecoveryCommand(update, env)}\`${purpose ? ` ${purpose}` : ""}, then start the Gateway again, even if the update fails.`;
 }
