@@ -505,6 +505,7 @@ it("re-stages host attachments to the moved worktree and preserves status=moved 
       status: "moved",
       projectId: project.id,
       attachmentError: expect.stringContaining("Attach any missing files again"),
+      failedAttachments: ["note.txt"],
     });
     expect(expired.moved.attachments).toBeUndefined();
 
@@ -529,6 +530,7 @@ it("re-stages host attachments to the moved worktree and preserves status=moved 
       status: "moved",
       projectId: project.id,
       attachmentError: expect.stringContaining("Attach any missing files again"),
+      failedAttachments: ["notes.txt"],
     });
     expect(mixed.moved.attachments).toHaveLength(1);
     const [kept] = mixed.moved.attachments ?? [];

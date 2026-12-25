@@ -158,6 +158,7 @@ export function createSessionProjectTool(
             inputs,
             channel: caller.turnSourceChannel,
             accountId: caller.turnSourceAccountId,
+            operatorAuthority: currentOperator(),
             carrySource: carrySandbox
               ? async ({ assertCurrent: assertCarryCurrent, skillsSnapshot }) => {
                   const { resolveSandboxContext } = await import("../sandbox/context.js");
@@ -206,9 +207,17 @@ export function createSessionProjectTool(
           if (result?.status === "moved") {
             const continuation =
               "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.";
-            return typeof result.attachmentError === "string"
-              ? `The conversation moved to the project, but one or more attachments from your message couldn’t be transferred into the new workspace. Attach any missing files again if they are still needed. ${continuation}`
-              : continuation;
+            if (typeof result.attachmentError === "string") {
+              const failed = (result.failedAttachments ?? [])
+                .filter((name): name is string => typeof name === "string" && name.length > 0)
+                .join(", ");
+              return (
+                "The conversation moved to the project, but attachments from your message" +
+                (failed ? ` (${failed})` : "") +
+                ` couldn’t be transferred into the new workspace. Attach any missing files again if they are still needed. ${continuation}`
+              );
+            }
+            return continuation;
           }
           if (workError instanceof ProjectMoveDeclinedError) {
             if (workError.reason === "project-unavailable") {

@@ -1,4 +1,6 @@
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operator-authority.types.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { resolveSessionPermissionCoreToolPolicy } from "../agents/session-permission-exec-mode.js";
 import type { WorktreeCapacityRefusal } from "../agents/worktrees/errors.js";
 import { publishTranscriptUpdate } from "../config/sessions/session-accessor.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.sqlite-transcript-reports.js";
@@ -55,12 +57,19 @@ export class ProjectMoveDeclinedError extends Error {
   }
 }
 
+function attachmentDisplayName(fact: MediaFact): string {
+  const candidate = (fact.fileName ?? fact.path ?? "").split(/[\\/]/u).pop()?.trim();
+  return candidate ? candidate.slice(0, 120) : "attachment";
+}
+
 export async function moveSessionIntoProject(params: {
   context: GatewayRequestContext;
   session: { agentId: string; sessionKey: string };
   inputs?: readonly MediaFact[];
   channel?: string;
   accountId?: string;
+  /** The admitted operator ceiling from the current turn; restricts staging inside the workspace. */
+  operatorAuthority?: Pick<AdmittedRunOperatorAuthority, "participationCeiling">;
   carrySource:
     | CarrySource
     | ((scope: {
@@ -260,66 +269,83 @@ export async function moveSessionIntoProject(params: {
           "The conversation moved to the project, but one or more attachments from the current request could not be transferred into the new workspace (any listed under attachments were). Attach any missing files again if they are still needed.";
         const transferInputs =
           params.inputs?.filter((fact) => fact.url?.startsWith("media://inbound/")) ?? [];
+        const failedNames: string[] = [];
+        for (const fact of params.inputs ?? []) {
+          if (!fact.url?.startsWith("media://inbound/")) {
+            failedNames.push(attachmentDisplayName(fact));
+          }
+        }
         let attachments: { fileName?: string; path: string; previousPath?: string }[] | undefined;
-        let attachmentError =
-          params.inputs && transferInputs.length < params.inputs.length
-            ? attachmentErrorText
-            : undefined;
         const nextWorkspaceDir = spawnedCwd ?? sessionRoot;
-        if (transferInputs.length > 0 && nextWorkspaceDir) {
+        if (transferInputs.length > 0) {
           const next: { fileName?: string; path: string; previousPath?: string }[] = [];
           let failed = false;
-          try {
-            const [{ stageSandboxMedia }, { prepareSandboxWorkspaceForSession }] =
-              await Promise.all([
-                import("../auto-reply/reply/stage-sandbox-media.js"),
-                import("../agents/sandbox/context.js"),
-              ]);
-            using preparedWorkspace = await prepareSandboxWorkspaceForSession({
-              config: cfg,
-              agentId: target.agentId,
-              sessionKey: target.sessionKey,
-              workspaceDir: nextWorkspaceDir,
-              abortSignal: signal,
-            });
-            for (const fact of transferInputs) {
-              if (signal?.aborted) {
-                failed = true;
-                break;
-              }
-              try {
-                const ctx = {
-                  media: [{ ...fact, path: fact.url }],
-                  Provider: params.channel,
-                  Surface: params.channel,
-                  AccountId: params.accountId,
-                };
-                const { staged } = await stageSandboxMedia({
-                  ctx,
-                  sessionCtx: ctx,
-                  cfg,
-                  agentId: target.agentId,
-                  sessionKey: target.sessionKey,
-                  workspaceDir: nextWorkspaceDir,
-                  ...(preparedWorkspace ? { preparedWorkspace } : {}),
-                  abortSignal: signal,
-                  assertCurrent,
-                });
-                const stagedPath = staged.get(0);
-                if (stagedPath) {
-                  next.push({
-                    fileName: fact.fileName,
-                    path: stagedPath,
-                    previousPath: fact.path,
+          if (nextWorkspaceDir) {
+            try {
+              const [{ stageSandboxMedia }, { prepareSandboxWorkspaceForSession }] =
+                await Promise.all([
+                  import("../auto-reply/reply/stage-sandbox-media.js"),
+                  import("../agents/sandbox/context.js"),
+                ]);
+              using preparedWorkspace = await prepareSandboxWorkspaceForSession({
+                config: cfg,
+                agentId: target.agentId,
+                sessionKey: target.sessionKey,
+                workspaceDir: nextWorkspaceDir,
+                abortSignal: signal,
+              });
+              const requireWorkspaceOnly =
+                params.operatorAuthority?.participationCeiling !== undefined ||
+                (entry.permissionMode !== undefined &&
+                  resolveSessionPermissionCoreToolPolicy({ mode: entry.permissionMode })
+                    .workspaceOnly);
+              for (const fact of transferInputs) {
+                if (signal?.aborted) {
+                  failedNames.push(attachmentDisplayName(fact));
+                  failed = true;
+                  break;
+                }
+                try {
+                  const ctx = {
+                    media: [{ ...fact, path: fact.url }],
+                    Provider: params.channel,
+                    Surface: params.channel,
+                    AccountId: params.accountId,
+                  };
+                  const { staged } = await stageSandboxMedia({
+                    ctx,
+                    sessionCtx: ctx,
+                    cfg,
+                    agentId: target.agentId,
+                    sessionKey: target.sessionKey,
+                    workspaceDir: nextWorkspaceDir,
+                    requireWorkspaceOnly,
+                    ...(preparedWorkspace ? { preparedWorkspace } : {}),
+                    abortSignal: signal,
+                    assertCurrent,
                   });
-                } else {
+                  const stagedPath = staged.get(0);
+                  if (stagedPath) {
+                    next.push({
+                      fileName: fact.fileName,
+                      path: stagedPath,
+                      previousPath: fact.path,
+                    });
+                  } else {
+                    failedNames.push(attachmentDisplayName(fact));
+                    failed = true;
+                  }
+                } catch {
+                  failedNames.push(attachmentDisplayName(fact));
                   failed = true;
                 }
-              } catch {
-                failed = true;
               }
+            } catch {
+              failedNames.push(...transferInputs.map(attachmentDisplayName));
+              failed = true;
             }
-          } catch {
+          } else {
+            failedNames.push(...transferInputs.map(attachmentDisplayName));
             failed = true;
           }
           if (next.length > 0) {
@@ -327,16 +353,16 @@ export async function moveSessionIntoProject(params: {
           }
           if (failed) {
             log.warn("project move attachment staging failed");
-            attachmentError = attachmentErrorText;
           }
         }
+        const attachmentError = failedNames.length > 0 ? attachmentErrorText : undefined;
         return {
           status: "moved" as const,
           projectId: project.id,
           projectName: project.displayName,
           branch: worktree.branch,
           ...(attachments ? { attachments } : {}),
-          ...(attachmentError ? { attachmentError } : {}),
+          ...(attachmentError ? { attachmentError, failedAttachments: failedNames } : {}),
           ...(carried
             ? { carried: { commit: carried.commit, unsavedFiles: carried.unsavedFiles } }
             : {}),

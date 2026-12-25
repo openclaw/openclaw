@@ -83,7 +83,6 @@ export type OpenClawSharedToolsOptions = {
   fixedToolListing?: boolean;
   githubPublicationAvailable?: boolean;
   sessionProjectMoveEligible?: boolean;
-  projectMoveMedia?: readonly MediaFact[];
   cronCreatorAuthorityUnavailableReason?: CronToolOptions["creatorAuthorityUnavailableReason"];
   computerContextEpoch?: { value: number };
   computerExecutionId?: string;
@@ -146,6 +145,8 @@ export type OpenClawToolsOptions = {
   sandboxReadOnlyResourceMounts?: readonly { hostPath: string; containerPath: string }[];
   sandboxWorkspaceMediaReadAllowed?: boolean;
   mediaHostReadAllowed?: boolean;
+  /** Current-request attachment facts, captured internally for the session_project move owner. */
+  projectMoveMedia?: readonly MediaFact[];
   fsPolicy?: ToolFsPolicy;
   sandboxed?: boolean;
   sandboxWorkspace?: "session" | Pick<SandboxContext, "enabled" | "required" | "workspaceAccess">;
