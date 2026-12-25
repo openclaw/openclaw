@@ -8,13 +8,13 @@ import {
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import type { SessionResetBoundaryWrite } from "./session-accessor.lifecycle-types.js";
+import { readActiveTranscriptCoordinate } from "./session-accessor.sqlite-history-projection.js";
 import {
   createTranscriptIdentityReader,
   readCurrentProjectionSnapshot,
 } from "./session-accessor.sqlite-projection-read.js";
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
-import { readActiveTranscriptEntryIdentityInSnapshot } from "./session-accessor.sqlite-transcript-anchor.js";
 import { ensureTranscriptHeader } from "./session-accessor.sqlite-transcript-header.js";
 import { appendTranscriptEventInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import {
@@ -27,6 +27,7 @@ import {
   replayableTranscriptRole,
   selectRecentUserAssistantReplayRecords,
 } from "./transcript-replay.js";
+import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
 import type { InternalSessionEntry } from "./types.js";
 
 const RESET_TAIL_ENTRIES = 64;
@@ -39,7 +40,11 @@ function planOrdinaryResetTail(
   let messages = 0;
   for (const value of newestFirst) {
     const entry = asOptionalRecord(value);
-    if (!entry || !readNonBlankString(entry.id)) {
+    if (
+      !entry ||
+      !readNonBlankString(entry.id) ||
+      (Object.hasOwn(entry, "parentId") && !parseSessionTranscriptTreeEntry(entry))
+    ) {
       return undefined;
     }
     const endsSession = entry.type === "reset" && (reason === "idle" || reason === "daily");
@@ -68,11 +73,12 @@ function createIndexedBoundaryEvent(
   boundary: SessionResetBoundaryWrite,
 ) {
   const event = readCurrentProjectionSnapshot(database, scope, (projection) => {
-    const { indexedSeq, leafEventId } = projection.state;
+    const { activeEventCount, indexedSeq, leafEventId } = projection.state;
     if (
       projection.hasUnindexedPrefix ||
       !leafEventId ||
-      readActiveTranscriptEntryIdentityInSnapshot(projection, leafEventId)?.seq !== indexedSeq
+      readActiveTranscriptCoordinate(projection, { activePosition: activeEventCount - 1 })
+        ?.event_seq !== indexedSeq
     ) {
       return undefined;
     }

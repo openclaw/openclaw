@@ -183,6 +183,16 @@ it.each([
     " last ",
     500,
   ],
+  [
+    "under the end of the conversation when that was stored earlier",
+    [
+      { type: "custom", id: "end", parentId: "late", appendMode: "side", customType: "note" },
+      { type: "leaf", id: "select", parentId: "m399", targetId: "end" },
+      { type: "custom", id: "late", parentId: "m399", appendMode: "side", customType: "note" },
+    ],
+    "end",
+    500,
+  ],
 ])("writes the /reset marker for a long chat %s", async (_name, last, parentId, maxRowsRead) => {
   const sessionId = "long-chat";
   const sessionKey = "agent:main:long-chat";
@@ -315,16 +325,34 @@ it.each([
     false,
   ],
   [
-    "a placed background result",
+    "messages stored after the end of the conversation",
+    "daily",
+    [
+      { ...tailMessage("end", "u4", "assistant"), appendMode: "side" },
+      { type: "leaf", id: "pick", parentId: "m399", targetId: "end" },
+      ...["u1", "a1", "u2", "a2", "u3", "u4"].map((id, index, ids) =>
+        Object.assign(
+          tailMessage(id, ids[index - 1] ?? "m399", id.startsWith("a") ? "assistant" : "user"),
+          { appendMode: "side" },
+        ),
+      ),
+    ],
+    false,
+  ],
+  [
+    "a background result placed six messages later",
     "daily",
     [
       waitingResult,
+      ...["u1", "a1", "u2", "a2", "u3", "a3"].map((id, index, ids) =>
+        tailMessage(id, ids[index - 1] ?? "result", id.startsWith("a") ? "assistant" : "user"),
+      ),
       {
         type: "custom",
         id: "placement",
-        parentId: "result",
+        parentId: "a3",
         customType: "openclaw.background-result-placement",
-        data: { afterEntryId: "result", resultEntryIds: ["result"] },
+        data: { afterEntryId: "a3", resultEntryIds: ["result"] },
       },
     ],
     false,
