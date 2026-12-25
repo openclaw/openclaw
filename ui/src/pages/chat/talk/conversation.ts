@@ -1,5 +1,10 @@
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  carryTalkPlacements,
+  endedTalkPlacements,
+  MAX_CONVERSATION_ENTRIES,
+} from "./conversation-state.ts";
 import type {
   RealtimeTalkConversationEntry,
   RealtimeTalkConversationRole,
@@ -13,11 +18,32 @@ type RealtimeTalkTranscriptUpdate = RealtimeTalkTranscript & {
   afterMessageId?: string | null;
 };
 
-const MAX_CONVERSATION_ENTRIES = 60;
 const MAX_CONVERSATION_ENTRY_CHARS = 8_000;
 const CONVERSATION_ENTRY_PREFIX_CHARS = 256;
 const CONVERSATION_ENTRY_TRUNCATION_MARKER = "\n…\n";
 const USER_FINAL_REWRITE_GRACE_MS = 1_500;
+
+// A Duplex final can arrive after another call has reused its item ID.
+export function bindEndedTalkPlacement(
+  state: RealtimeTalkConversationState,
+  sessionKey: string,
+  pendingCall: symbol,
+  itemId: string,
+  transcriptId: string,
+) {
+  const ended = endedTalkPlacements(state.entries, sessionKey);
+  if (!ended) {
+    return undefined;
+  }
+  const index = ended.findIndex(
+    (row) => row.pendingCall === pendingCall && row.id === `item-${itemId}`,
+  );
+  if (index === -1) {
+    return undefined;
+  }
+  const rows = ended.with(index, { ...ended[index]!, pendingCall: undefined, transcriptId });
+  return carryTalkPlacements(state, { ...state, entries: state.entries.slice() }, rows);
+}
 
 export function updateRealtimeTalkConversation(
   state: RealtimeTalkConversationState,

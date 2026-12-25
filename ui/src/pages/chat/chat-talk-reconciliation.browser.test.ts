@@ -545,6 +545,7 @@ it.each([
   "trailing heartbeat",
   "repeated fallback",
   "End Talk",
+  "Talk restart",
 ] as const)(
   "keeps a recorded tool at its dispatch position when a voice caption saves after %s",
   async (later) => {
@@ -569,6 +570,7 @@ it.each([
           },
         },
       });
+    const ends = later === "End Talk" || later === "Talk restart";
     const repeated = later === "repeated fallback";
     const hasLinks = later === "typed" || later === "heartbeat" || later === "activity";
     const earlier = [
@@ -603,7 +605,7 @@ it.each([
     onTranscript?.({
       ...caption,
       transcriptId: repeated ? undefined : caption.transcriptId,
-      final: later === "End Talk",
+      final: ends,
     });
     const props = createChatProps({
       transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
@@ -611,6 +613,7 @@ it.each([
       realtimeTalkActive: true,
       showToolCalls: true,
       messages: earlier,
+      sessionKey: state.sessionKey,
       readRealtimeTalkConversation: () =>
         state.realtimeTalk.snapshot.realtimeTalkConversationState.entries,
     });
@@ -639,11 +642,17 @@ it.each([
     await expect.poll(() => order().length).toBe(expected.length + 1);
     const live = order();
     state.chatMessages = props.messages;
-    if (later === "End Talk") {
+    if (ends) {
       await state.toggleRealtimeTalk();
       props.realtimeTalkActive = state.realtimeTalk.snapshot.realtimeTalkActive;
       renderChatPropsInto(fixture, props);
       await expect.poll(order).toEqual([...expected.slice(0, -1), "Summarize it."]);
+      if (later === "Talk restart") {
+        await state.toggleRealtimeTalk();
+        props.realtimeTalkActive = state.realtimeTalk.snapshot.realtimeTalkActive;
+        renderChatPropsInto(fixture, props);
+        expect(props.realtimeTalkActive).toBe(true);
+      }
     } else {
       onTranscript?.({ ...caption, final: true });
       renderChatPropsInto(fixture, props);

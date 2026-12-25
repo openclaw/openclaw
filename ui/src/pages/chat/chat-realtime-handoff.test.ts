@@ -12,6 +12,8 @@ import {
   stopChatRealtimeTalk,
   type ChatRealtimeState,
 } from "./chat-realtime.ts";
+import { placeTalkCaptions } from "./components/chat-realtime-controls.ts";
+import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import {
   audioFixture,
   stubMedia,
@@ -276,6 +278,75 @@ describe("browser voice handoff history", () => {
       } else {
         expect(entries()).toEqual([]);
       }
+    },
+  );
+
+  it.each(["end", "restart", "reset", "other session"] as const)(
+    "retains only the original Duplex caption position while the writer drains (%s)",
+    async (mode) => {
+      transports.drainsOnStop = true;
+      const prompt = { role: "assistant", content: "Headlines.", __openclaw: { id: "reply" } };
+      const typed = { role: "user", content: "Summarize it.", __openclaw: { id: "typed" } };
+      const voice = {
+        role: "user",
+        content: "Which story?",
+        __openclaw: { id: "voice:voice-1:1" },
+      };
+      const pane = getTranscriptState("shutdown-" + mode);
+      const readRealtimeTalkConversation = () => f.current().realtimeTalkConversationState.entries;
+      const render = () =>
+        placeTalkCaptions(
+          {
+            sessionKey: f.state.sessionKey,
+            messages: f.state.chatMessages,
+            readRealtimeTalkConversation,
+          },
+          pane,
+        ).messages;
+      f.state.chatMessages = [prompt];
+      const call = await f.start();
+      const { callbacks } = expectDefined(transports.contexts[0], "Duplex transport");
+      const item = { itemId: "u", role: "user", textMode: "snapshot" } as const;
+      callbacks.onTranscriptItem?.({ type: "created", ...item, previousItemId: null });
+      callbacks.onTranscript?.({ ...item, text: "Which", final: false });
+      f.state.chatMessages = [prompt, typed];
+      expect(readRealtimeTalkConversation()[0]?.afterMessageId).toBe("reply");
+      render();
+      const drain = createDeferred();
+      transports.stop.mockImplementationOnce(() => drain.promise);
+      await f.state.toggleRealtimeTalk();
+      expect(readRealtimeTalkConversation()).toEqual([]);
+      render();
+      if (mode === "reset") {
+        f.state.resetRealtimeTalkConversation();
+      } else if (mode === "other session") {
+        f.state.sessionKey = "different";
+      } else if (mode === "restart") {
+        await f.start();
+        const next = expectDefined(transports.contexts[1], "replacement transport").callbacks;
+        next.onTranscriptItem?.({ type: "created", ...item, previousItemId: null });
+        next.onTranscript?.({ ...item, text: "New question", final: false });
+      }
+      callbacks.onTranscript?.({ ...item, text: voice.content, final: true });
+      drain.resolve();
+      f.transcript.resolve();
+      f.close.resolve();
+      await call.stop();
+      expect(f.request).toHaveBeenCalledWith(
+        "talk.client.transcript",
+        expect.objectContaining({ text: voice.content }),
+        expect.anything(),
+      );
+      expect(readRealtimeTalkConversation().map((entry) => entry.text)).toEqual(
+        mode === "restart" ? ["New question"] : [],
+      );
+      if (mode === "restart") {
+        transports.contexts[1]!.callbacks.onTranscript?.({ ...item, text: "", final: true });
+      }
+      f.state.chatMessages = [prompt, typed, voice];
+      expect(render()).toEqual(
+        mode === "end" || mode === "restart" ? [prompt, voice, typed] : [prompt, typed, voice],
+      );
     },
   );
 

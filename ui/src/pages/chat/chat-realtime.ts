@@ -142,7 +142,7 @@ export function stopChatRealtimeTalk(
     retire(
       options.preserveConversation
         ? continueRealtimeTalkConversation(conversation)
-        : createRealtimeTalkConversationState(conversation.entries),
+        : createRealtimeTalkConversationState(conversation.entries, state.sessionKey),
     );
   }
   playback?.stop();
@@ -272,7 +272,12 @@ export function attachChatRealtimePageActions(
     });
     state.realtimeTalk.snapshot.realtimeTalkInputLevel.set(0);
     if (!voiceChange) {
-      state.resetRealtimeTalkConversation();
+      state.realtimeTalk.update({
+        realtimeTalkConversationState: createRealtimeTalkConversationState(
+          state.realtimeTalk.snapshot.realtimeTalkConversationState.entries,
+          sessionKey,
+        ),
+      });
     }
     let split: SplitTalkOptions | undefined;
     try {
