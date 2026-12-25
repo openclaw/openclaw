@@ -149,6 +149,7 @@ class ProcessObservation {
           : null;
   }
   readonly stopping = new Set<string>();
+  private readonly acceptedStops = new Set<string>();
   private sessionId: string | null = null;
   private scope: SessionConnectionScope | null = null;
   private generation = 0;
@@ -270,6 +271,7 @@ class ProcessObservation {
     this.refreshAgain = false;
     this.clearTimer();
     this.loading = true;
+    const acceptedStops = new Set(this.acceptedStops);
     const pending = scope.client
       .request<SessionsProcessesListResult>("sessions.processes.list", this.target())
       .then((result) => {
@@ -288,8 +290,10 @@ class ProcessObservation {
           this.actionInstanceId = null;
         }
         for (const id of this.stopping) {
-          if (!this.rows.some((row) => row.instanceId === id && row.status === "running")) {
+          const row = this.rows.find((item) => item.instanceId === id);
+          if (row?.status !== "running" || (row.canStop && acceptedStops.has(id))) {
             this.stopping.delete(id);
+            this.acceptedStops.delete(id);
           }
         }
       })
@@ -305,6 +309,7 @@ class ProcessObservation {
           this.actionError = null;
           this.actionInstanceId = null;
           this.stopping.clear();
+          this.acceptedStops.clear();
           this.hasResult = false;
           this.truncated = false;
         }
@@ -377,6 +382,9 @@ class ProcessObservation {
         this.changed();
         return;
       }
+      if (this.stopping.has(row.instanceId)) {
+        this.acceptedStops.add(row.instanceId);
+      }
       await this.pending;
       if (this.current(generation)) {
         await this.refresh();
@@ -429,6 +437,7 @@ class ProcessObservation {
     this.rows = [];
     this.sessionId = null;
     this.stopping.clear();
+    this.acceptedStops.clear();
     this.loading = false;
     this.hasResult = false;
     this.truncated = false;

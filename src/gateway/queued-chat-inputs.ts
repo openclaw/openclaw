@@ -405,7 +405,10 @@ export async function continueSessionQueuedInputs(
           to: chatRef(target),
           kind: owedKind,
           text: owedText,
-          originFacts: { sourceRunId: normalizeOptionalString(originFacts?.sourceRunId) },
+          originFacts: {
+            sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
+            mcpTask: originFacts?.mcpTask === true || undefined,
+          },
         };
         await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
           const requester = await captureOwedRequesterTarget(

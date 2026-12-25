@@ -9,7 +9,7 @@ import {
   closeSubagentPersistenceFixtureDatabases,
   resetSubagentPersistenceGatewayCalls,
 } from "./subagent-registry.persistence-fixture.test-support.js";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/config.js";
 import "./subagent-registry.mocks.shared.js";
@@ -170,7 +170,7 @@ describe("subagent registry metadata hydration", () => {
     });
   });
 
-  it("starts two restored requester wakes at a time after Gateway activation", async () => {
+  it("starts two restored requester wakes at a time after Gateway activation", async (context) => {
     await withRegistryState(async () => {
       const endedAt = Date.now();
       const runs = ["first", "second", "third"].map((name) =>
@@ -193,9 +193,12 @@ describe("subagent registry metadata hydration", () => {
       saveRuns(...runs);
       const started: string[] = [];
       const gates = runs.map(() => createDeferred());
+      const startedSignals = runs.map(() => createDeferred());
       vi.spyOn(requesterWakeModule, "maybeWakeRequesterAfterAllChildrenSettled").mockImplementation(
         async ({ settledEntry, completeBatch }) => {
-          const gate = gates[started.push(settledEntry.runId) - 1];
+          const index = started.push(settledEntry.runId) - 1;
+          startedSignals[index]?.resolve();
+          const gate = gates[index];
           await gate?.promise;
           await completeBatch([settledEntry], settledEntry.requesterSettleWake?.rearmGeneration);
           return true;
@@ -206,11 +209,15 @@ describe("subagent registry metadata hydration", () => {
         for (const { runId } of runs) {
           mod.resumeSubagentRun(runId);
         }
-        await vi.waitFor(() => expect(started.length).toBeGreaterThanOrEqual(2));
+        await withinTest(
+          Promise.all(startedSignals.slice(0, 2).map(({ promise }) => promise)),
+          context.signal,
+        );
         await nextTask();
         expect(started).toEqual(["run-first", "run-second"]);
         gates[0]!.resolve();
-        await vi.waitFor(() => expect(started).toEqual(["run-first", "run-second", "run-third"]));
+        await withinTest(startedSignals[2]!.promise, context.signal);
+        expect(started).toEqual(["run-first", "run-second", "run-third"]);
       } finally {
         for (const gate of gates) {
           gate.resolve();

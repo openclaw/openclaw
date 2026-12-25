@@ -9,7 +9,11 @@ title: "Panels and docks"
 sidebarTitle: "Panels and docks"
 ---
 
-Panels open beside the current page instead of replacing it.
+On iPad, **Home**, **Ask OpenClaw**, and plugin conversations open over the
+current page, even in landscape or Split View. Tap **X** to return to your draft
+and any open files. If you saved a split chat layout, only the active chat appears.
+Saved desktop docks stay closed on iPad. **Add to Home agent** opens the full
+Home chat with your quote. Use **Back** to return from that page.
 
 ## Chat side panel
 
@@ -19,6 +23,7 @@ panel docks right or bottom and can expand over the chat. Drag tabs to reorder
 them. Each session remembers its own layout in this browser. For shortcuts, see
 [Side panel keyboard shortcuts](/web/control-ui/settings#side-panel-keyboard-shortcuts).
 
+On iPad, **Panels** opens a drawer below the chat in either orientation.
 On phones, use the **Panels** button. The selected tool fills the conversation area.
 
 - **Details** shows task progress, pull requests, and automations. **Pause all**
@@ -65,16 +70,16 @@ suggestion. Click it to ask OpenClaw for a diagnosis, or dismiss it.
 ## Home dock
 
 Select **Home** in the sidebar footer, or in the toolbar when the sidebar is
-collapsed. The selected agent's main conversation opens beside your current page.
+collapsed. The selected agent's main conversation opens in the dock.
 Select the agent's name to open the full chat page.
 
-In chat windows wider than 640 pixels and narrower than 840 pixels, **Home**
+In desktop chat windows wider than 640 pixels and narrower than 840 pixels, **Home**
 opens full screen. To quote another chat, highlight text there and choose
 **Add to Home agent**. Home opens with the quote attached to your draft.
 Your other draft stays in the original chat.
 
 - Drag the dock's left edge, or focus it and use the arrow keys, to resize it from
-  360 to 480 pixels. On phones it opens as a full-width sheet.
+  360 to 480 pixels. On phones and iPads it opens as a full-width sheet.
 - When a panel leaves too little room for the page, the sidebar collapses. It
   returns when there is space, unless you collapsed it yourself.
 - With read-only access, the dock opens in view-only mode.
@@ -88,8 +93,8 @@ next message. The dock never attaches the current page by itself.
 
 ## Plugin conversation docks
 
-A plugin page can open its conversation beside the page. It uses the same chat,
-drafts, and permissions as Home, and can dock right or bottom. Opening it replaces
+A plugin can open a conversation in the dock. It uses the same chat, drafts, and
+permissions as Home. On desktop it can dock right or bottom. Opening it replaces
 Home, Ask OpenClaw, or another conversation dock.
 
 An attached reference shows its title below your sent message, or **Context attached**

@@ -89,6 +89,14 @@ Config keys win over environment variables. A signal-specific variable wins over
 | `OTEL_SEMCONV_STABILITY_OPT_IN`                                                                                                                                                                                                   | `gen_ai_latest_experimental` uses the latest GenAI span names, `CLIENT` span kind, and `gen_ai.provider.name` instead of `gen_ai.system`.                |
 | `OPENCLAW_OTEL_PRELOADED`                                                                                                                                                                                                         | `1` when another preload or host process already registered OpenTelemetry. The plugin then uses those trace and metric providers and never changes them. |
 
+When several Gateways share a collector, use `service.instance.id` to match Gateway and Control UI spans. By default it identifies the running Gateway process, and `service.version` is the OpenClaw version. For a stable label across restarts, set a unique ID for each Gateway:
+
+```bash
+export OTEL_RESOURCE_ATTRIBUTES=service.instance.id=gateway-blue,deployment.environment.name=production
+```
+
+`OTEL_RESOURCE_ATTRIBUTES` requires the `env` detector, which is enabled by default. If you customize `OTEL_NODE_RESOURCE_DETECTORS`, keep `env` in the list. Put it after `serviceinstance` if you use both, so your configured ID takes precedence.
+
 ### Migrate from Jaeger propagation
 
 Services that read only W3C headers cannot read Jaeger's `uber-trace-id` or `uberctx-*` headers. Switching some services but not others breaks traces.
@@ -127,7 +135,7 @@ Set `diagnostics.otel.controlUi: true` to follow a Control UI click through the 
 
 - **Who is traced.** Only Control UI clients with `operator.write`. Reload the page to resume tracing after a client switches Gateway, reconnects without that scope, or the option was off.
 - **Not available** with `OPENCLAW_OTEL_PRELOADED=1` or `OTEL_SDK_DISABLED=true`.
-- **Collector access.** The browser sends its data to the Gateway, which exports it as `<serviceName>-control-ui`. Browsers never see the collector endpoint.
+- **Collector access.** The browser sends its data to the Gateway, which exports it as `<serviceName>-control-ui`. Browser spans inherit the Gateway’s service instance ID, version, namespace, deployment environment name, host name and process ID when available. They do not inherit the machine ID, command arguments or other resource attributes. Browsers never see the collector endpoint.
 - **Sampling.** `sampleRate` applies to whole browser sessions. A changed rate applies to new sessions. A sampler that keeps nothing also turns Control UI tracing off.
 - **Logs.** With `logs` on and `logsExporter` `otlp` or `both`, JS errors, web vitals and session events become log records with `openclaw.source=control-ui`. Error messages need `captureContent`. See [privacy](/gateway/opentelemetry/privacy-and-trace-context#control-ui-browser-telemetry).
 
