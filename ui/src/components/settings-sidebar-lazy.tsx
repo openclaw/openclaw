@@ -19,7 +19,6 @@ export type SettingsSidebarFallbackProps = Pick<
   | "pluginTabs"
   | "activePluginTab"
   | "embeddedPluginTitle"
-  | "settingsAgentSelection"
   | "connectionStatus"
   | "footerStatus"
   | "onExit"

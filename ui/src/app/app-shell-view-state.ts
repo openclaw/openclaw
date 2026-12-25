@@ -387,8 +387,6 @@ export function readShellView(host: ShellViewHost) {
       return nativeEmbed && activeRoute === "plugin" ? registeredPluginTitle() : undefined;
     },
     presentation: nativeEmbed ? (embedSettingsRoot ? "embed-list" : "embed-page") : "sidebar",
-    settingsAgentSelection:
-      settingsRoute || embedSettingsRoot ? context.settingsAgentSelection : context.agentSelection,
     activeRouteId: activeRoute,
     pluginTabs: gatewaySnapshot.hello?.controlUiTabs?.filter((tab) => tab.placement === "settings"),
     activePluginTab:
