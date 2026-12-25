@@ -205,7 +205,7 @@ describe("Gateway core reload policy", () => {
         "plugins.entries.active-memory.enabled",
         "plugins.entries.voice-call.config.realtime.enabled",
       ]) {
-        expect(buildGatewayReloadPlan([path]).restartServices.has("memory-core-index"), path).toBe(
+        expect(buildGatewayReloadPlan([path]).restartServices?.has("memory-core-index"), path).toBe(
           memorySlot === "memory-core",
         );
       }
