@@ -9,7 +9,11 @@ import {
   resolveRuntimeWorkerThreadExecArgv,
   resolveRuntimeWorkerUrl,
 } from "./runtime-worker-url.js";
-import { readDatabasePathIdentity, type DatabasePathIdentity } from "./sqlite-worker-identity.js";
+import {
+  readDatabasePathIdentity,
+  type DatabaseFileIdentity,
+  type DatabasePathIdentity,
+} from "./sqlite-worker-identity.js";
 
 const SQLITE_WAL_FLUSH_MIN_BYTES = 4 * 1024 * 1024;
 const WAL_HEADER_BYTES = 32;
@@ -69,16 +73,25 @@ function reportFlushFailure(error: unknown): undefined {
 
 async function findLargeWalDatabase(
   databasePath: string,
+  expected: DatabaseFileIdentity | undefined,
 ): Promise<DatabasePathIdentity | undefined> {
   const database = await readDatabasePathIdentity(databasePath);
+  if (
+    expected &&
+    (database.key !== expected.key ||
+      (expected.birthtime !== undefined && database.birthtime !== expected.birthtime))
+  ) {
+    return undefined;
+  }
   return (await isSqliteWalLarge(`${database.canonicalPath}-wal`)) ? database : undefined;
 }
 
 export async function flushLargeSqliteWal(
   databasePath: string,
+  expected?: DatabaseFileIdentity,
   admit?: () => (() => void) | undefined,
 ): Promise<void> {
-  const database = await findLargeWalDatabase(databasePath).catch(reportFlushFailure);
+  const database = await findLargeWalDatabase(databasePath, expected).catch(reportFlushFailure);
   if (!database) {
     return;
   }

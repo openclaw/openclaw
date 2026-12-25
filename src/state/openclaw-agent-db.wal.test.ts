@@ -1,14 +1,19 @@
 import fs from "node:fs";
+import { setImmediate } from "node:timers/promises";
 import type { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { sqliteSchedulerClock } from "../infra/sqlite-maintenance-fixture.test-support.js";
 import * as walFlush from "../infra/sqlite-wal-flush.js";
 import * as walWriteAdmission from "../infra/sqlite-wal-write-admission.js";
 import { EMERGENCY_SQLITE_WAL_BYTES } from "../infra/sqlite-wal.js";
+import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { agentDatabaseBorrowers } from "./openclaw-agent-db-borrower.js";
 import { useAgentDatabaseDirectories } from "./openclaw-agent-db-lifecycle.test-support.js";
+import { hasOpenClawAgentDatabaseAsyncResources } from "./openclaw-agent-db-resources.js";
 import {
+  closeOpenClawAgentDatabaseByPath,
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "./openclaw-agent-db.js";
@@ -99,25 +104,55 @@ it("settles when a log flush fails so the checkpoint tick can continue", async (
 it("does not copy the log once maintenance stops during the size check", async () => {
   const clock = sqliteSchedulerClock();
   const env = { OPENCLAW_STATE_DIR: roots.make("agent-wal-flush-stop-") };
-  const { db, walMaintenance } = openOpenClawAgentDatabase({ agentId: "main", env });
+  const { db, path, walMaintenance } = openOpenClawAgentDatabase({ agentId: "main", env });
   const admissions: boolean[] = [];
   let stopping: Promise<void> | undefined;
-  vi.spyOn(walFlush, "flushLargeSqliteWal").mockImplementationOnce(async (_path, admit) => {
-    for (const stop of [false, true]) {
-      if (stop) {
-        stopping = walMaintenance.stop();
+  vi.spyOn(walFlush, "flushLargeSqliteWal").mockImplementationOnce(
+    async (_path, expected, admit) => {
+      expect(expected?.key).toBe(readDatabasePathIdentitySync(path).key);
+      for (const stop of [false, true]) {
+        if (stop) {
+          stopping = walMaintenance.stop();
+        }
+        const release = admit?.();
+        admissions.push(release !== undefined);
+        release?.();
       }
-      const release = admit?.();
-      admissions.push(release !== undefined);
-      release?.();
-    }
-  });
+    },
+  );
   db.exec("INSERT INTO cache_entries(scope, key, updated_at) VALUES ('flush', 'stop', 1)");
 
   await clock.advanceBy(10_000);
   await stopping;
   expect(db.isOpen).toBe(true);
   expect(admissions).toEqual([true, false]);
+});
+
+it("keeps a log copy registered through a synchronous close until it ends", async () => {
+  const clock = sqliteSchedulerClock();
+  const env = { OPENCLAW_STATE_DIR: roots.make("agent-wal-flush-close-") };
+  const { db, path } = openOpenClawAgentDatabase({ agentId: "main", env });
+  const gate = createEnteredGate();
+  vi.spyOn(walFlush, "flushLargeSqliteWal").mockImplementationOnce(
+    async (_path, _expected, admit) => {
+      const release = admit?.();
+      await gate.wait();
+      release?.();
+    },
+  );
+  db.exec("INSERT INTO cache_entries(scope, key, updated_at) VALUES ('flush', 'close', 1)");
+  const tick = clock.advanceBy(10_000);
+  await gate.entered;
+  try {
+    closeOpenClawAgentDatabaseByPath(path);
+    expect(db.isOpen).toBe(false);
+    expect(hasOpenClawAgentDatabaseAsyncResources({ path })).toBe(true);
+  } finally {
+    gate.release();
+  }
+  await tick;
+  await setImmediate();
+  expect(hasOpenClawAgentDatabaseAsyncResources({ path })).toBe(false);
 });
 
 it("refuses to copy when another file replaces the database after the size check", async () => {
@@ -134,11 +169,14 @@ it("refuses to copy when another file replaces the database after the size check
   fs.copyFileSync(`${path}-wal`, `${copy}-wal`);
   const size = fs.statSync(path).size;
 
-  await walFlush.flushLargeSqliteWal(copy, () => {
+  const expected = readDatabasePathIdentitySync(copy);
+  await walFlush.flushLargeSqliteWal(copy, expected, () => {
     fs.renameSync(copy, `${path}.original`);
     fs.renameSync(replacement, copy);
     return () => {};
   });
+  expect(fs.statSync(copy).size).toBe(size);
+  await walFlush.flushLargeSqliteWal(copy, expected);
   expect(fs.statSync(copy).size).toBe(size);
 });
 

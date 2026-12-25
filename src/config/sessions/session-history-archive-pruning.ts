@@ -9,6 +9,7 @@ import type {
   SqliteWalHealth,
 } from "../../infra/sqlite-wal-checkpoint.js";
 import { flushLargeSqliteWal } from "../../infra/sqlite-wal-flush.js";
+import type { DatabaseFileIdentity } from "../../infra/sqlite-worker-identity.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import {
@@ -34,6 +35,7 @@ const RUNNING_CHECKPOINT_RETRY_MS = 100;
 
 type PageReclamation = {
   reclaimPages?: SqliteSessionPageReclaimer;
+  databaseIdentity?: DatabaseFileIdentity;
   onCheckpointIncomplete?: (checkpoint: SqliteWalCheckpointSnapshot | undefined) => void;
   assertCurrent?: () => void;
   checkpointGate?: SessionHistoryCheckpointGate;
@@ -53,6 +55,7 @@ type ArchivePruningParams = Pick<
 
 type OwnedArchivePruningParams = ArchivePruningParams & {
   reclaimPages: NonNullable<PageReclamation["reclaimPages"]>;
+  databaseIdentity: DatabaseFileIdentity;
   assertCurrent: () => void;
   archives: SessionArchivePruningOperations;
 };
@@ -73,10 +76,11 @@ export async function reclaimSqliteFreePages(
   if (!reclaimPages) {
     return withSqliteSessionPageReclamation(
       databaseOptions,
-      (reclaim, assertCurrent, preparedOptions) =>
+      (reclaim, assertCurrent, preparedOptions, _archives, databaseIdentity) =>
         reclaimSqliteFreePages(preparedOptions, diagnostics, {
           ...limits,
           reclaimPages: reclaim,
+          databaseIdentity,
           assertCurrent: () => {
             limits?.assertCurrent?.();
             assertCurrent();
@@ -89,10 +93,14 @@ export async function reclaimSqliteFreePages(
   let runningCheckpointSince: number | undefined;
   let checkpointPending = false;
   if (remaining === undefined || remaining > 0) {
-    await flushLargeSqliteWal(resolveOpenClawAgentSqlitePath(databaseOptions), () => {
-      limits?.assertCurrent?.();
-      return () => {};
-    });
+    await flushLargeSqliteWal(
+      resolveOpenClawAgentSqlitePath(databaseOptions),
+      limits?.databaseIdentity,
+      () => {
+        limits?.assertCurrent?.();
+        return () => {};
+      },
+    );
   }
   const deadline =
     limits?.maxElapsedMs === undefined ? undefined : performance.now() + limits.maxElapsedMs;
@@ -266,11 +274,12 @@ export function pruneAllSessionTranscriptArchivesToHighWater(
   return observeSessionArchivePruning(diagnostics, () =>
     withSqliteSessionPageReclamation(
       input.databaseOptions,
-      (reclaimPages, assertCurrent, databaseOptions, archives) =>
+      (reclaimPages, assertCurrent, databaseOptions, archives, databaseIdentity) =>
         pruneSessionArchivesWithOwner({
           ...input,
           diagnostics,
           reclaimPages,
+          databaseIdentity,
           assertCurrent,
           databaseOptions,
           archives,

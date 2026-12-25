@@ -165,22 +165,28 @@ it.runIf(process.platform !== "win32").each(["alias", "canonical"])(
         <T>(...args: Parameters<typeof withPages<T>>) =>
           withPages(
             args[0],
-            (reclaim, assertCurrent, prepared, archives) =>
-              args[1](reclaim, assertCurrent, prepared, {
-                ...archives,
-                async read() {
-                  const row = await archives.read();
-                  expect(row).not.toBeNull();
-                  if (kind === "canonical") {
-                    fs.renameSync(original.path, detached);
-                  } else {
-                    fs.unlinkSync(alias);
-                  }
-                  fs.symlinkSync(replacement.path, alias);
-                  retargeted = true;
-                  return row;
+            (reclaim, assertCurrent, prepared, archives, identity) =>
+              args[1](
+                reclaim,
+                assertCurrent,
+                prepared,
+                {
+                  ...archives,
+                  async read() {
+                    const row = await archives.read();
+                    expect(row).not.toBeNull();
+                    if (kind === "canonical") {
+                      fs.renameSync(original.path, detached);
+                    } else {
+                      fs.unlinkSync(alias);
+                    }
+                    fs.symlinkSync(replacement.path, alias);
+                    retargeted = true;
+                    return row;
+                  },
                 },
-              }),
+                identity,
+              ),
             args[2],
             args[3],
           ),

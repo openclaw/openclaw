@@ -29,7 +29,6 @@ import {
   readSqliteWriterAppVersion,
 } from "../infra/sqlite-user-version.js";
 import { prepareSqliteDatabaseDirectory } from "../infra/sqlite-wal-filesystem.js";
-import { flushLargeSqliteWal } from "../infra/sqlite-wal-flush.js";
 import { createSqliteWalReclamationResult } from "../infra/sqlite-wal-reclamation.js";
 import {
   configureStateSqliteConnectionPragmas,
@@ -126,7 +125,10 @@ import {
   setOpenClawAgentDatabaseValidation,
 } from "./openclaw-agent-db-validation-cache.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
-import { registerOpenClawAgentWalMaintenance } from "./openclaw-agent-db.wal.js";
+import {
+  flushAgentDatabaseWal,
+  registerOpenClawAgentWalMaintenance,
+} from "./openclaw-agent-db.wal.js";
 import {
   clearOpenClawDatabaseQuarantine,
   readOpenClawDatabaseQuarantineFailure,
@@ -434,10 +436,7 @@ function* openOpenClawAgentDatabaseSteps(
         walMaintenance = configureStateSqliteConnectionPragmas(db, {
           busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
           autoCheckpointPages: 0,
-          flushLargeWal: (isCurrent) =>
-            flushLargeSqliteWal(pathname, () =>
-              db.isOpen && isCurrent() ? retainAgentDatabase(db) : undefined,
-            ),
+          flushLargeWal: (isCurrent) => flushAgentDatabaseWal(agentId, pathname, db, isCurrent),
           databaseLabel: `openclaw-agent:${agentId}`,
           databasePath: pathname,
           foreignKeys: true,

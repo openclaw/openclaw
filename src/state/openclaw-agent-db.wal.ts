@@ -1,11 +1,17 @@
 import fs from "node:fs";
 import { createSessionWorkerExecutionSource } from "../config/sessions/session-worker-execution-source.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
+import { flushLargeSqliteWal } from "../infra/sqlite-wal-flush.js";
 import { registerSqliteWalWorkerMaintenance } from "../infra/sqlite-wal-write-admission.js";
 import { EMERGENCY_SQLITE_WAL_BYTES } from "../infra/sqlite-wal.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { AgentDatabaseExecutionAdmissionClosedError } from "./agent-database-admission-error.js";
 import { retainAgentDatabase } from "./openclaw-agent-db-borrower.js";
 import type { OpenClawAgentDatabase } from "./openclaw-agent-db-contract.js";
-import { readOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-identity.js";
+import {
+  findOpenClawAgentDatabaseIdentity,
+  readOpenClawAgentDatabaseIdentity,
+} from "./openclaw-agent-db-identity.js";
 import { agentDatabaseLifecycle } from "./openclaw-agent-db-lifecycle.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "./openclaw-agent-db-resources.js";
 import { runOpenClawAgentWorkerWrite } from "./openclaw-agent-write-admission.js";
@@ -16,6 +22,46 @@ async function readWalFileBytes(databasePath: string): Promise<number> {
   } catch {
     return 0;
   }
+}
+
+export async function flushAgentDatabaseWal(
+  agentId: string,
+  pathname: string,
+  db: OpenClawAgentDatabase["db"],
+  isCurrent: () => boolean,
+): Promise<void> {
+  const owner = findOpenClawAgentDatabaseIdentity({ db });
+  if (!owner) {
+    return;
+  }
+  const expected = { key: `file:${owner.identity}`, birthtime: owner.birthtime };
+  await flushLargeSqliteWal(pathname, expected, () => {
+    if (!db.isOpen || !isCurrent()) {
+      return undefined;
+    }
+    const copied = createDeferredCore();
+    const release = retainAgentDatabase(db);
+    let unregister: () => void;
+    try {
+      unregister = registerOpenClawAgentDatabaseAsyncResource({
+        agentId,
+        path: pathname,
+        revoke() {},
+        close: () => copied.promise,
+      });
+    } catch (error) {
+      release();
+      if (error instanceof AgentDatabaseExecutionAdmissionClosedError) {
+        return undefined;
+      }
+      throw error;
+    }
+    return () => {
+      copied.resolve();
+      unregister();
+      release();
+    };
+  });
 }
 
 export function registerOpenClawAgentWalMaintenance(
