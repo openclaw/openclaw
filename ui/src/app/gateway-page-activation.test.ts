@@ -289,6 +289,34 @@ it("keeps the full deadline for a one-time command sent during the wake check", 
   expect(wsInstances).toHaveLength(2);
 });
 
+it("keeps the full deadline while an accepted install awaits its result", async () => {
+  const { socket, snapshot } = await connectRecovery();
+  const install = snapshot.client.request("plugins.install", {});
+  const { id } = JSON.parse(socket.sent.findLast((frame) => frame.includes("plugins.install"))!);
+  socket.emitMessage({ type: "res", id, ok: true, payload: { status: "accepted" } });
+  window.dispatchEvent(new FocusEvent("focus"));
+  await vi.advanceTimersByTimeAsync(600);
+  wsInstances[1]?.emitOpen();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(socket.lastClose).toBeNull();
+  socket.emitMessage({ type: "res", id, ok: true, payload: { ok: true } });
+  await expect(install).resolves.toEqual({ ok: true });
+});
+
+it("drops the wake check when the tab is hidden before it ends", async () => {
+  const { socket, visibility } = await connectRecovery();
+  await vi.advanceTimersByTimeAsync(300);
+  window.dispatchEvent(new FocusEvent("focus"));
+  await vi.advanceTimersByTimeAsync(800);
+  wsInstances[1]!.emitOpen();
+  await vi.advanceTimersByTimeAsync(0);
+  visibility.mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(socket.lastClose).toBeNull();
+  expect(wsInstances).toHaveLength(2);
+});
+
 it("keeps the full deadline when a stalled page still has a request uploading", async () => {
   const { socket, snapshot } = await connectRecovery();
   void snapshot.client.request("chat.send", {}).catch(() => {});

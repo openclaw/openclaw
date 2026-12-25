@@ -76,6 +76,10 @@ const WAKE_DIAL_TIMEOUT_MS = 1_500;
 const SLEEP_LOSES_REQUESTS_MS = 15_000;
 const STALE_OPENING_MS = 8_000;
 
+function isPageHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState !== "visible";
+}
+
 function watchTime() {
   return { wall: Date.now(), monotonic: Math.floor(performance.now()) };
 }
@@ -107,7 +111,7 @@ export class GatewayBrowserClient {
   #lastInboundActivityAt = watchTime();
   #silenceCheckedAt = watchTime();
   #silentSendAt: WatchTime | null = null;
-  #detachedCommandSentAt: WatchTime | null = null;
+  readonly #unrepeatable = new Set<Promise<unknown>>();
   readonly #awaitingReply = new Map<string, WatchTime>();
   #firstReplyTimer?: ReturnType<typeof setTimeout>;
   #lastProbeRoundTripMs = 0;
@@ -574,7 +578,7 @@ export class GatewayBrowserClient {
     if (!this.connected || this.#maxInboundSilenceMs === null) {
       return;
     }
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+    if (isPageHidden()) {
       this.#clearInboundSilenceProbe();
       return;
     }
@@ -653,12 +657,10 @@ export class GatewayBrowserClient {
   }
 
   #mayReplaceEarly(probe: SilenceProbe): boolean {
-    const command = this.#detachedCommandSentAt;
-    return (
-      this.#inboundSilenceProbe === probe &&
-      (command === null ||
-        elapsedMs(command) > elapsedMs(probe.started) + INBOUND_SILENCE_CHECK_INTERVAL_MS)
-    );
+    if (this.#inboundSilenceProbe === probe && isPageHidden()) {
+      this.#clearInboundSilenceProbe();
+    }
+    return this.#inboundSilenceProbe === probe && this.#unrepeatable.size === 0;
   }
 
   async #replaceSilentSocket(probe: SilenceProbe): Promise<void> {
@@ -888,9 +890,6 @@ export class GatewayBrowserClient {
       onSent: (requestId) => {
         const now = watchTime();
         this.#silentSendAt ??= now;
-        if (options?.detachedCommand) {
-          this.#detachedCommandSentAt = now;
-        }
         if ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts) {
           this.#awaitingReply.set(requestId, now);
           if (this.#awaitingReply.size === 1) {
@@ -909,6 +908,11 @@ export class GatewayBrowserClient {
             requestOptions,
           )
         : this.#chatEvents.request<T>(this.#client, method, params, requestOptions);
+    if (longOperation || options?.detachedCommand) {
+      const settle = () => this.#unrepeatable.delete(request);
+      this.#unrepeatable.add(request);
+      void request.then(settle, settle);
+    }
     return trackForegroundActivity(request);
   }
 
