@@ -594,6 +594,7 @@ export async function runAcpHarnessAttempt(params: {
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
   let toolStartedSinceText = false;
+  let segmentAfterToolStart = false;
   let silentAfterToolStartWins = false;
   let fallbackBoundary = false;
   let toolBoundaryPending = false;
@@ -628,8 +629,12 @@ export async function runAcpHarnessAttempt(params: {
   const finishSegment = () => {
     if (isSilentReplyText(plainSilentLine(segmentText))) {
       sawSilentSegment = true;
+      silentAfterToolStartWins = segmentAfterToolStart;
     } else if (segmentText.trim()) {
       text = joinedText();
+      if (segmentAfterToolStart) {
+        toolStartedSinceText = false;
+      }
     }
     segmentText = "";
     segmentMessageId = undefined;
@@ -1850,20 +1855,23 @@ export async function runAcpHarnessAttempt(params: {
                   preToolFallbackText = text;
                   text = "";
                   sawSilentSegment = false;
-                  silentAfterToolStartWins = toolStartedSinceText;
+                  silentAfterToolStartWins = false;
                   requestTextStart = 0;
                   pendingNewAssistantStream = true;
                 }
               }
             }
             fallbackBoundary = false;
-            toolStartedSinceText = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
+            if (!segmentText) {
+              segmentAfterToolStart = toolStartedSinceText;
+            }
             segmentText += event.text;
             if (segmentMayBeSilent) {
               segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
             }
             if (!segmentMayBeSilent) {
+              toolStartedSinceText = false;
               await publishText(visibleText());
             }
           }
@@ -1874,6 +1882,8 @@ export async function runAcpHarnessAttempt(params: {
           }
           if (event.tag !== "tool_call_update") {
             toolStartedSinceText = true;
+            segmentAfterToolStart = false;
+            silentAfterToolStartWins = false;
           }
           const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
           if (commentary && !preToolEmitted && !delivered?.aborted && !input.silentExpected) {

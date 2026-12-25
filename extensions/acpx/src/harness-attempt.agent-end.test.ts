@@ -1600,6 +1600,9 @@ describe("runAcpHarnessAttempt assistant segments", () => {
   const thought: AcpRuntimeEvent = { type: "text_delta", stream: "thought", text: "Thinking." };
   const usage: AcpRuntimeEvent = usageUpdate(10_000);
   const taskDone: AcpRuntimeEvent = { ...tool, tag: "tool_call_update", toolCallId: "task-1" };
+  const toolStart: AcpRuntimeEvent = { ...tool, tag: "tool_call", status: "in_progress" };
+  const toolDone: AcpRuntimeEvent = { ...tool, tag: "tool_call_update" };
+  const taskStart: AcpRuntimeEvent = { ...toolStart, toolCallId: "task-1" };
   it.each([
     {
       name: "one visible message split into chunks",
@@ -1746,6 +1749,43 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       events: [chunk("Visible."), tool, chunk("NO_REPLY")],
       text: "NO_REPLY",
       visible: "Visible.",
+    },
+    {
+      name: "mixed text before a token after a tagged tool start",
+      events: [chunk("Visible."), toolStart, toolDone, chunk("NO_REPLY")],
+      text: "NO_REPLY",
+      visible: "Visible.",
+    },
+    {
+      name: "mixed text before a token after a blank chunk and a new tool",
+      events: [chunk("Visible."), taskDone, chunk(" "), toolStart, toolDone, chunk("NO_REPLY")],
+      text: "NO_REPLY",
+      visible: "Visible.",
+    },
+    {
+      name: "mixed text before a token after a silent wake-up and a new tool",
+      events: [
+        chunk("Visible."),
+        taskDone,
+        chunk("NO_REPLY"),
+        toolStart,
+        toolDone,
+        chunk("NO_REPLY"),
+      ],
+      text: "NO_REPLY",
+      visible: "Visible.",
+    },
+    {
+      name: "a token followed by another tool",
+      events: [chunk("Visible."), toolStart, toolDone, chunk("NO_REPLY"), taskStart, taskDone],
+      text: "Visible.",
+      visible: "Visible.",
+    },
+    {
+      name: "a short answer after a tool before a silent wake-up",
+      events: [toolStart, toolDone, chunk("No"), taskDone, chunk("NO_REPLY")],
+      text: "No",
+      visible: "No",
     },
     {
       name: "punctuation after an anonymous interleaved tool update",
