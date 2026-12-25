@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { finalizeAgentToolAvailability } from "../../agents/agent-tool-availability.js";
@@ -19,7 +19,7 @@ import { loadWorkspaceSkills } from "../../skills/loading/workspace-skill-loader
 import { buildSkillSnapshot } from "../../skills/loading/workspace-skill-prompt.js";
 import { readWorkspaceSkillSources } from "../../skills/loading/workspace-skill-source-reader.js";
 import { resolveWorkspaceSkillSourcePlan } from "../../skills/loading/workspace-skill-sources.js";
-import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
+import { resolveSkillEnvFromSnapshot } from "../../skills/runtime/env-overrides.js";
 import {
   readSkillResourceFiles,
   resolveExplicitSkillResource,
@@ -211,7 +211,6 @@ async function createStaleSource(sameNamedNode = false) {
       baseDir: "node://worker/skills/stale",
     });
   } else {
-    // The producer advertised the stale skill; the worker catalog must drop its whole entry.
     snapshot.prompt = formatSkillsCompactForPrompt(snapshot.resolvedSkills!);
   }
   await fs.rm(staleBaseDir, { recursive: true });
@@ -224,7 +223,6 @@ async function expectRejectedResourceRequest(
   mutate: (input: string) => string,
   message = "Skill resource transfer failed",
 ) {
-  // Keep malformed field tests below the independent transport-size boundary.
   const { snapshot } = await createSource(16);
   const transport = await createCarrier(carrier);
   let injected = false;
@@ -280,7 +278,6 @@ it.each(["prompt", "discovery"])(
     await fs.writeFile(filePath, "Changed host instructions after transfer");
     try {
       await withSessionSkillResources(resources!, async () => {
-        // Paired-node placement deliberately has no host filesystem bridge.
         const { sandbox, catalogOptions, getCatalog } = resourceCatalog(
           resources!,
           carrier.workspace,
@@ -565,7 +562,6 @@ it("preserves a replacement turn's resources when an old SSH command arrives lat
         dispatched.resolve();
         await executeReceiver.promise;
       }
-      // SSH already accepted this request; its receiver cannot call back into the Gateway.
       const { assertCurrent: _assertCurrent, ...received } = command;
       return received;
     },
@@ -618,7 +614,6 @@ it("keeps node resources private across a project path collision and partial cle
       let dispatched = command;
       if (op === "cleanup" && failCleanup) {
         failCleanup = false;
-        // Fail after deleting one payload, as when another resource is still open.
         const partialCleanup = `{
                 const fs = require('node:fs'), remove = fs.rmSync;
                 fs.rmSync = (entry, options) => {
@@ -658,7 +653,6 @@ it("rejects remote directory identities that collide when rounded to numbers", a
     transfer(carrier, snapshot, {
       before: (command, op) => {
         const initializing = op === "init";
-        // Model adjacent Windows file indexes while retaining the real filesystem flow.
         const identityShim = `{
                 const fs = require('node:fs');
                 for (const method of ['lstatSync', 'statSync']) {
@@ -806,15 +800,12 @@ it.runIf(process.platform !== "win32").each([false, true])(
       expect(resources.mounts).toHaveLength(1);
       expect(resources.snapshot.prompt).not.toContain("stale");
       const entries = { stale: { apiKey: "must-not-apply" } }; // pragma: allowlist secret
-      const restoreEnv = applySkillEnvOverridesFromSnapshot({
-        snapshot: resources.snapshot,
-        config: { skills: { entries } },
-      });
-      try {
-        expect(process.env.STALE_SKILL_API_KEY).toBeUndefined();
-      } finally {
-        restoreEnv();
-      }
+      expect(
+        resolveSkillEnvFromSnapshot({
+          snapshot: resources.snapshot,
+          config: { skills: { entries } },
+        }),
+      ).toEqual({});
     });
   },
 );
@@ -845,4 +836,73 @@ it.each(
   ).rejects.toMatchObject({ name: "AbortError" });
   expect(transport.allocated).toBeDefined();
   await expectMissing(transport.allocated!);
+});
+
+it("sizes batched uploads incrementally for Unicode, empty, metadata-heavy, and exact-limit chunks", async () => {
+  const { snapshot, filePath, carrier } = await fixture("ssh", 0);
+  const base = path.dirname(filePath);
+  const cjkDir = "日".repeat(80);
+  const cjkStem = "本".repeat(75);
+  const expected = new Map<string, Buffer>();
+  for (let index = 0; index < 245; index += 1) {
+    expected.set(`metadata/${cjkDir}/${cjkStem}-${index}-🦞.txt`, Buffer.alloc(0));
+  }
+  const exactLimitPayload = Buffer.alloc(110_000, 0xab);
+  expected.set("z-exact-limit.bin", exactLimitPayload);
+  expected.set("z-trailing-empty.txt", Buffer.alloc(0));
+  expected.set("z-trailing-unicode-日本語.txt", Buffer.from("trailing utf8 🦞\n"));
+
+  for (const [name, content] of expected) {
+    await writeFile(base, name, content);
+  }
+
+  const writeSizes: number[] = [];
+  let writeEnvelopeStringifies = 0;
+  const origStringify = JSON.stringify;
+  const stringifySpy = vi.spyOn(JSON, "stringify").mockImplementation((value, replacer, space) => {
+    const out = origStringify.call(
+      JSON,
+      value,
+      replacer as Parameters<typeof JSON.stringify>[1],
+      space as Parameters<typeof JSON.stringify>[2],
+    );
+    if (
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      (value as { op?: unknown }).op === "write" &&
+      Array.isArray((value as { files?: unknown }).files) &&
+      (value as { files: unknown[] }).files.length > 0
+    ) {
+      writeEnvelopeStringifies += 1;
+    }
+    return out;
+  });
+
+  let resources: Awaited<ReturnType<typeof transferSkillResources>>;
+  try {
+    resources = await transfer(carrier, snapshot, {
+      before: (command, op) => {
+        if (op === "write") {
+          writeSizes.push(Buffer.byteLength(command.input!));
+        }
+        return command;
+      },
+    });
+  } finally {
+    stringifySpy.mockRestore();
+  }
+
+  await withResources(resources, async (_resources, remote) => {
+    for (const [name, content] of expected) {
+      expect(await fs.readFile(path.join(remote, name))).toEqual(content);
+    }
+  });
+
+  expect(carrier.writes).toBeGreaterThanOrEqual(3);
+  expect(writeSizes).toHaveLength(carrier.writes);
+  const largestRequest = Math.max(...writeSizes);
+  expect(largestRequest).toBeLessThanOrEqual(INPUT_LIMIT);
+  expect(INPUT_LIMIT - largestRequest).toBeLessThan(4);
+  expect(writeEnvelopeStringifies).toBe(carrier.writes);
 });

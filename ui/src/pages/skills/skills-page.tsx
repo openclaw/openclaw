@@ -76,7 +76,6 @@ export function createSkillsRenderer(surface: "discovery" | "settings") {
 export function SkillsPage(props: SkillsPageProps) {
   const context = useApplication();
   const surface = () => props.surface ?? "settings";
-  // The synchronous request owner admits live surface props at the effect boundary.
   let admittedSurface: ReturnType<typeof surface> | undefined;
   let lastSearchScope:
     | readonly [GatewayBrowserClient | null, boolean, number, ReturnType<typeof surface>]
@@ -108,7 +107,6 @@ export function SkillsPage(props: SkillsPageProps) {
   const runtimeConfig = projectOwner(context.runtimeConfig, (owner) => owner.state);
   const verdictCompletion = createMemo(() => skills.read().clawhubVerdictsRead);
   const acceptedVerdicts = createMemo(() => skills.read().clawhubVerdicts);
-  // Optional verdict enrichment must not hold independent inventory or detail selection.
   const readClawHubVerdicts = createDeferred(() => {
     const receipt = verdictCompletion();
     const value = acceptedVerdicts();
@@ -164,10 +162,8 @@ export function SkillsPage(props: SkillsPageProps) {
       }
     },
   });
-  // Unrelated skill publications must not re-arm the detail boundary.
   const detailClient = createMemo(() => gateway.client);
   const detailEpoch = createMemo(() => gateway.epoch);
-  // Taxonomy is optional: it never holds the ordinary feed or installed inventory.
   const categoryClient = createMemo(() =>
     surface() === "discovery" &&
     canCallGatewayMethod(gateway.snapshot, "skills.categories", "operator.read")
@@ -177,7 +173,6 @@ export function SkillsPage(props: SkillsPageProps) {
   const categoryDirectory = createMemo(() => {
     detailEpoch();
     const client = categoryClient();
-    // Each registry starts with unknown grouping, without holding route and search admission.
     return createDeferred<SkillCategoryDirectory | null>(
       () => (client ? loadSkillCategories(client) : { categories: [] }),
       { loadingValue: null },
@@ -257,7 +252,6 @@ export function SkillsPage(props: SkillsPageProps) {
       ensureInitialData();
     }
   };
-  // The address owns which skill page is open; the list stays mounted behind it.
   const pageRoute = createSkillPages({
     context,
     surface,
@@ -270,7 +264,6 @@ export function SkillsPage(props: SkillsPageProps) {
     openClawHub: openClawHubDetail,
     closeClawHub: closeDetail,
   });
-  // Route receipts admit loader data; changing surface only retargets its selection owner.
   createEffect(
     () => ({
       route: props.routeData,
@@ -307,7 +300,6 @@ export function SkillsPage(props: SkillsPageProps) {
     let location = context.router.getState().location;
     const stopNavigation = context.router.subscribe((state) => {
       if (state.location !== location) {
-        // Moving between the list and a skill's page stays inside this page's presentation.
         if (state.location.pathname !== location.pathname) {
           retirePresentation();
         }
@@ -315,13 +307,11 @@ export function SkillsPage(props: SkillsPageProps) {
         pageRoute.setLocation(location);
       }
     });
-    // Roster receipts reconcile the request target before admitting missing skill reads.
     const stopAgents = agents.subscribe(() => {
       reconcileAgentState();
       ensureInitialData();
     });
     const selections = new Set([context.settingsAgentSelection, context.agentSelection]);
-    // Retained surfaces have separate selection owners; only the admitted owner retargets.
     const stopSelections = Array.from(selections, (selection) =>
       selection.subscribe(() => {
         if (selection === agentSelection()) {
@@ -353,7 +343,6 @@ export function SkillsPage(props: SkillsPageProps) {
     };
     const changes = createSkillsChangeReloader(data);
     const stopChanges = context.gateway.subscribeEvents(changes.onEvent);
-    // Icon reconciliation waits for result/detail publication to settle.
     const stopState = skills.subscribe(() => {
       onSettled(syncIcons);
       changes.onStateChange();
@@ -379,9 +368,7 @@ export function SkillsPage(props: SkillsPageProps) {
       return;
     }
     lastSearchScope = scope;
-    // A category and its cursor belong to the registry on the previous connection.
     setLocal((state) => void (state.clawhubCategory = null));
-    // The raw gateway may be connected before this page has admitted that connection.
     if (!scope[0] || !scope[1]) {
       search.reset();
       return;
@@ -418,7 +405,6 @@ export function SkillsPage(props: SkillsPageProps) {
       reconcileSkillsAgentId(data, agentState.agentsList, retirePresentation);
     }
     if (previousAgentId !== data.skillsAgentId) {
-      // The open page reads again for the new agent once its scope settles.
       pageRoute.reset();
       closeDetail();
     }
@@ -459,13 +445,11 @@ export function SkillsPage(props: SkillsPageProps) {
       return;
     }
     const selection = agentSelection().state;
-    // A preload may finish after another explicit choice, including an A→B→A switch.
     if (agentSelection().intentRevision !== route.selectionIntentRevision) {
       reconcileAgentState();
       return;
     }
     if (route.gatewaySnapshot.phase !== "connected") {
-      // A cold address can commit before hello. Keep its target until the roster can resolve it.
       if (route.requestedAgentId) {
         pendingAgentRoute = route;
         setSkillsAgentId(data, null, retirePresentation);
@@ -594,7 +578,6 @@ export function SkillsPage(props: SkillsPageProps) {
   }
 
   function canInstallFromClawHub(): boolean {
-    // The library owns the destination; a pending or failed first load is not workspace consent.
     const current = library.state;
     return (
       current.list !== null &&
@@ -610,6 +593,9 @@ export function SkillsPage(props: SkillsPageProps) {
     onWorkshop: () => context.navigate("skill-workshop"),
   };
   const libraryPageMenu = () => {
+    if (pageRoute.page()) {
+      return null;
+    }
     const menu = () => <SkillLibraryPageMenu library={library} {...libraryNavigation} />;
     return <FloatingHeaderActions fallback={menu()}>{menu()}</FloatingHeaderActions>;
   };
@@ -624,7 +610,6 @@ export function SkillsPage(props: SkillsPageProps) {
       </Show>
       <SettingsWorkspace>
         <div
-          // Bound layout work for the large installed inventory without containing discovery.
           style={{ contain: surface() === "settings" ? "layout" : undefined }}
           {...(surface() === "discovery" ? pluginsHubPanel("skills") : {})}
         >
@@ -708,7 +693,6 @@ export function SkillsPage(props: SkillsPageProps) {
             }}
             onSaveKey={(key, replaceable) => {
               if (canUpdateSkills()) {
-                // Read at save and again at dispatch, from the owner's current snapshot.
                 const current = () => replaceable(context.runtimeConfig.state.configSnapshot, key);
                 void mutations.run(() => saveSkillApiKey(data, key, current, canUpdateSkills));
               }
@@ -725,6 +709,7 @@ export function SkillsPage(props: SkillsPageProps) {
             onDetailClose={pageRoute.close}
             onSkillCardRetry={(skillKey) => void loadSkillCard(data, skillKey)}
             onClawHubQueryChange={changeClawHubQuery}
+            onClawHubQuerySubmit={search.submit}
             onClawHubDetailOpen={pageRoute.openClawHub}
             onClawHubInstall={(ref, version) => {
               if (!canInstallFromClawHub()) {

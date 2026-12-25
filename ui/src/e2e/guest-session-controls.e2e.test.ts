@@ -125,7 +125,6 @@ suite.define(() => {
             page.locator('.chat-pane-cache__pane[aria-hidden="false"] .chat-thread').count(),
           )
           .toBe(1);
-        // Parked panes retain geometry; aria-hidden, inert, and opacity own their presentation.
         await expect
           .poll(() =>
             page.locator('openclaw-chat-pane[aria-hidden="true"]').evaluateAll((panes) =>
@@ -149,7 +148,6 @@ suite.define(() => {
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         const listCount = (await gateway.getRequests("sessions.list")).length;
         await gateway.deferNext("sessions.list");
-        // Creation must preserve its first turn while an earlier roster read is still pending.
         await evaluateControlUiContext(page, (application) => {
           void application.sessions.refreshList({ force: true });
         });
@@ -237,8 +235,6 @@ suite.define(() => {
         const effort = pane.locator("[data-chat-thinking-select]");
         await expect.poll(() => effort.getAttribute("aria-disabled")).toBe("true");
         await gateway.resolveDeferred("sessions.patch");
-        // Request capture precedes settlement; Playwright does not gate native
-        // summary clicks on aria-disabled, so wait for the model owner.
         await expect
           .poll(() => model.getAttribute("data-chat-select-value"))
           .toBe("openai/model-b");
@@ -283,6 +279,7 @@ suite.define(() => {
         expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
         await navigate(otherAgentSession);
         await gateway.deferNext("sessions.describe", { key });
+        await gateway.deferNext("sessions.list", { source: "agent-roster" });
         await gateway.setOnline(true);
         await gateway.waitForRequest("sessions.list", {
           after: researchListCount,
@@ -301,6 +298,9 @@ suite.define(() => {
           runId,
         });
         expect(await gateway.getRequests("chat.abort")).toHaveLength(1);
+        await gateway.resolveDeferred("sessions.list", roster, {
+          match: { source: "agent-roster" },
+        });
         await gateway.emitGatewayEvent("chat", { sessionKey: key, runId, state: "aborted" });
         await navigate(own);
         await expect.poll(() => composer.isEditable()).toBe(true);

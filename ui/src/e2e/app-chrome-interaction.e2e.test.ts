@@ -103,7 +103,6 @@ suite.define(() => {
         });
 
       await page.setViewportSize({ height: 650, width: 1440 });
-      // Appearance overflows at 650px even with the tiny mock config.
       await page.goto(`${suite.server.baseUrl}settings/appearance`);
       const { search: settingsSearch, sidebar: settingsSidebar } =
         await waitForControlUiSettingsTakeover(page);

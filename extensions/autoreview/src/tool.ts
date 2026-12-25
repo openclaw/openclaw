@@ -63,8 +63,24 @@ type PreparedPass = {
 
 const PYTHON = "/usr/bin/python3";
 const MAX_RESULT_BYTES = 2_000_000;
-// Code Mode receives details alone; reserve headroom below its default 10 MiB inbox.
 const MAX_REPORT_BYTES = 8 * 1024 * 1024;
+const selectGuest = `set -eu
+if [ -e "$1/skill.json" ] || [ -L "$1/skill.json" ]; then
+  [ ! -L "$1/skill.json" ] && [ ! -L "$1/scripts" ] && [ ! -L "$2" ] && [ -x "$2" ] || exit 1
+  [ "$("$2" guest verify "$1")" = "autoreview-exec-v1" ] || exit 1
+  printf native
+elif [ -f "$2" ]; then
+  [ -x "$3" ] && "$3" -I -S -c '
+import os,sys
+root,script=map(os.path.realpath,sys.argv[1:])
+if os.path.commonpath([root,script])!=root: sys.exit(1)
+header=b"#!/usr/bin/env python3\\n"
+with open(script,"rb") as f: sys.exit(f.read(len(header))!=header)
+' "$1" "$2" || exit 2
+  printf python
+else
+  exit 1
+fi`;
 const waitForRequest = `import pathlib,sys,time
 p=pathlib.Path(sys.argv[1])
 while not p.exists(): time.sleep(0.25)
@@ -79,7 +95,6 @@ assert len(data)<=2000000
 with os.fdopen(os.open(sys.argv[-1],os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),'wb') as f: f.write(data)
 sys.argv=sys.argv[2:]
 runpy.run_path(script,run_name='__main__')`;
-// This process owns the exchange directory through normal exit and cooperative cancellation.
 const runReview = `import contextlib,json,os,pathlib,runpy,shutil,signal,sys
 root=os.path.realpath(sys.argv[1]); script=os.path.realpath(sys.argv[2]); directory=sys.argv[3]
 assert os.path.commonpath([root,script])==root
@@ -109,17 +124,8 @@ finally:
  shutil.rmtree(directory)
 `;
 
-function helperArgs(params: ReviewParams, directory: string): string[] {
-  const args = [
-    "--engine",
-    "openclaw",
-    "--native-handoff",
-    `${directory}/handoff`,
-    "--json-output",
-    `${directory}/report.json`,
-    "--status-output",
-    `${directory}/status.json`,
-  ];
+function helperArgs(params: ReviewParams): string[] {
+  const args: string[] = [];
   for (const [flag, value] of [
     ["--model", params.model],
     ["--thinking", params.thinking],
@@ -151,7 +157,6 @@ function helperArgs(params: ReviewParams, directory: string): string[] {
   return args;
 }
 
-/** Exchange validation binds execution identity; canonical helper alone interprets reviewer output. */
 function readPreparedPass(
   raw: string,
   params: ReviewParams,
@@ -175,7 +180,6 @@ function readPreparedPass(
     typeof request.run_id !== "string" ||
     !/^[a-zA-Z0-9_-]+$/.test(request.run_id) ||
     !(request.model === null || typeof request.model === "string") ||
-    // Thinking is a host CLI argument: admit a level name, never an option-shaped token.
     !(
       request.thinking === null ||
       (typeof request.thinking === "string" && /^[a-z][a-z0-9 _-]*$/i.test(request.thinking))
@@ -254,11 +258,6 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
       }
       const params = input;
       const operation = new AbortController();
-      // The caller's timeoutSeconds bounds the whole call: helper capture, pass
-      // admission, reviewer passes, and delivery. Helper subprocesses cannot
-      // outlive it (a blocked Git read kept the call pending
-      // past its budget with no error). An omitted timeout keeps the parent
-      // lifetime plus the helper's per-pass timer exactly as before.
       const budget = new AbortController();
       const budgetSeconds = params.timeoutSeconds;
       let budgetTimer: ReturnType<typeof setTimeout> | undefined;
@@ -268,9 +267,6 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
         callerSignals.push(budget.signal);
       }
       const callerSignal = AbortSignal.any(callerSignals);
-      // The budget promise settles first only through rejection; a completed
-      // call wins the race below. Cleanup keeps running behind an abandoned
-      // work promise, so a stalled sandbox kill cannot extend the caller's wait.
       const budgetExceeded =
         budgetSeconds === undefined
           ? null
@@ -290,6 +286,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           path.join(resolvePreferredOpenClawTmpDir(), "autoreview-"),
         );
         let helperRun: ReturnType<typeof python> | undefined;
+        let nativeGuest: boolean;
         const helperSettled = new AbortController();
         const finishHelper = async () => {
           if (!helperSettled.signal.aborted) {
@@ -328,11 +325,21 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           activeSignal: AbortSignal,
           plan?: PreparedPass,
         ) => {
-          const read = await python(
-            waitForRequest,
-            [`${directory}/handoff/${pass}.request.json`],
-            AbortSignal.any([activeSignal, helperSettled.signal]),
-          ).catch((error: unknown) => {
+          const requestSignal = AbortSignal.any([activeSignal, helperSettled.signal]);
+          const reading = nativeGuest
+            ? sandbox.run({
+                argv: [helper, "guest", "request", directory, String(pass)],
+                signal: requestSignal,
+                maxOutputBytes: 4_000_000,
+              })
+            : python(
+                waitForRequest,
+                [`${directory}/handoff/${pass}.request.json`],
+                requestSignal,
+                undefined,
+                4_000_000,
+              );
+          const read = await reading.catch((error: unknown) => {
             if (!activeSignal.aborted && isAbort(error, helperSettled.signal)) {
               return undefined;
             }
@@ -348,14 +355,57 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
         };
         try {
           context.assertInvocationCurrent();
+          const selected = await sandbox.run({
+            argv: ["/bin/sh", "-c", selectGuest, "autoreview", skillRoot, helper, PYTHON],
+            signal: callerSignal,
+            maxOutputBytes: 4_096,
+          });
+          if (selected.code === 2) {
+            throw new Error(
+              "Auto Review is missing skill.json and could not verify the released Python helper. Reinstall the complete native skill for the sandbox OS and architecture, or install the released Python skill with /usr/bin/python3.",
+            );
+          }
+          if (selected.code !== 0 || !["native", "python"].includes(selected.stdout)) {
+            throw new Error(
+              "Auto Review could not verify its installed guest helper. Install the skill for the sandbox OS and architecture.",
+            );
+          }
+          nativeGuest = selected.stdout === "native";
+          context.assertInvocationCurrent();
           stalledPhase = "capturing review changes in the sandbox helper";
-          helperRun = python(
-            runReview,
-            [skillRoot, helper, directory, ...helperArgs(params, directory)],
-            callerSignal,
-            undefined,
-            MAX_REPORT_BYTES,
-          );
+          const settings = helperArgs(params);
+          const captureArgs = nativeGuest
+            ? [helper, "guest", "run", directory, ...settings]
+            : [
+                PYTHON,
+                "-I",
+                "-c",
+                runReview,
+                skillRoot,
+                helper,
+                directory,
+                "--engine",
+                "openclaw",
+                "--native-handoff",
+                `${directory}/handoff`,
+                "--json-output",
+                `${directory}/report.json`,
+                "--status-output",
+                `${directory}/status.json`,
+                ...settings,
+              ];
+          helperRun = sandbox.run({
+            argv: [
+              "/bin/sh",
+              "-c",
+              'export TMPDIR="$1" TMP="$1" TEMP="$1"; shift; exec "$@"',
+              "autoreview-capture",
+              directory,
+              ...captureArgs,
+            ],
+            signal: callerSignal,
+            maxOutputBytes: MAX_REPORT_BYTES,
+          });
           void helperRun.then(
             () => {
               helperSettled.abort();
@@ -385,7 +435,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                 scope.assertCurrent();
                 const config =
                   context.getRuntimeConfig?.() ?? context.runtimeConfig ?? context.config ?? {};
-                // A sandbox caller never supplies host configuration or grants host tool access.
+                const callerTools = resolveAgentConfig(config, scope.agentId)?.tools;
                 const callerOverride = {
                   agents: {
                     defaults: { systemAgent: { agentId: scope.agentId } },
@@ -395,9 +445,10 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                         contextInjection: "never",
                         nativeRuntimeConsent: [],
                         model: { primary: scope.model, fallbacks: [] },
-                        tools: clearToolAllowances(
-                          resolveAgentConfig(config, scope.agentId)?.tools?.byProvider,
-                        ),
+                        tools: {
+                          ...clearToolAllowances(callerTools?.byProvider),
+                          ...(callerTools?.toolSearch ? { toolSearch: false } : {}),
+                        },
                       },
                     },
                   },
@@ -434,8 +485,6 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     "--cwd",
                     cwd,
                   ];
-                  // One token per value: the CLI scans every argument for root options
-                  // such as --container, so a value must never stand alone.
                   if (params.model !== undefined) {
                     argv.push(`--model=${scope.model}`);
                   }
@@ -443,8 +492,6 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     argv.push(`--thinking=${first.thinking}`);
                   }
                   if (timeoutSeconds !== null) {
-                    // Updated helpers delegate this limit to the process runner. Preserve
-                    // the native attempt timer for older helpers instead of refusing them.
                     argv.push(
                       "--timeout",
                       first.timeout_owner === "host" ? "0" : String(Math.ceil(timeoutSeconds)),
@@ -465,7 +512,6 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     maxOutputBytes: { stdout: MAX_RESULT_BYTES, stderr: 64_000 },
                     terminateOnOutputLimit: true,
                     killProcessTree: true,
-                    // Native startup must finish its abort cleanup before forced termination.
                     killGraceMs: 5_000,
                     beforeInput: () => {
                       scope.assertCurrent();
@@ -517,19 +563,24 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                   const spool = `${directory}/handoff.${request.run_id}.${pass}.response.json`;
                   stalledPhase = `delivering the response for reviewer pass ${pass}`;
                   try {
-                    const submitted = await python(
-                      submitResponse,
-                      [skillRoot, helper, "--native-submit", `${directory}/handoff`, spool],
-                      scope.signal,
-                      response,
-                    );
+                    const submitted = nativeGuest
+                      ? await sandbox.run({
+                          argv: [helper, "guest", "respond", directory, String(pass)],
+                          signal: scope.signal,
+                          input: response,
+                        })
+                      : await python(
+                          submitResponse,
+                          [skillRoot, helper, "--native-submit", `${directory}/handoff`, spool],
+                          scope.signal,
+                          response,
+                        );
                     if (submitted.code !== 0) {
                       throw new Error(
                         submitted.stderr || "Auto Review rejected the response submission.",
                       );
                     }
                   } catch (error) {
-                    // The helper owns the outcome; retiring its exchange can reject a late submit.
                     if (!scope.signal.aborted && helperSettled.signal.aborted) {
                       return completeResult(await helperRun!, engineFailure);
                     }

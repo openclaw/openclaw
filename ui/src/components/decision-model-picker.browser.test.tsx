@@ -75,9 +75,9 @@ describe("decision model provider groups", () => {
     expect(p.params.onChange).not.toHaveBeenCalled();
     expect(p.group("alpha").querySelectorAll('[role="option"]')).toHaveLength(0);
     await p.key("ArrowDown");
-    expect(p.rows().find((row) => row.hasAttribute("data-active"))?.dataset.value).toBe(
-      "beta/middle",
-    );
+    await expect
+      .poll(() => p.rows().find((row) => row.hasAttribute("data-active"))?.dataset.value)
+      .toBe("beta/middle");
     await p.search("ALPHA");
     expect(p.rows().map((row) => row.dataset.value)).toEqual(["alpha/first", "alpha/last"]);
     expect(p.group("alpha").querySelector("button")!.getAttribute("aria-expanded")).toBe("true");
@@ -126,9 +126,12 @@ describe("decision model provider groups", () => {
         expect(p.picker.querySelector("input")!.getAttribute("placeholder")).toBe("Search models");
         await p.key("ArrowDown");
         const input = p.picker.querySelector("input")!;
-        expect(
-          document.getElementById(input.getAttribute("aria-activedescendant")!)?.dataset.value,
-        ).toBe("alpha/last");
+        await expect
+          .poll(
+            () =>
+              document.getElementById(input.getAttribute("aria-activedescendant")!)?.dataset.value,
+          )
+          .toBe("alpha/last");
         await p.key("Enter");
         expect(p.params.onChange).toHaveBeenCalledExactlyOnceWith("alpha/last");
       }
@@ -153,6 +156,9 @@ describe("decision model provider groups", () => {
     await p.key("Enter");
     expect(p.params.onChange).not.toHaveBeenCalled();
     expect(p.trigger.textContent).toContain("alpha/first");
+    expect(p.trigger.querySelector(".picker-select__description")?.textContent).toBe(
+      "This decision model isn’t available. If you can edit this setting, choose another decision model or select Disabled.",
+    );
     expect(p.rows()[0]!.getAttribute("aria-disabled")).toBe("true");
     await p.update({ disabled: true });
     expect(p.trigger.disabled).toBe(true);

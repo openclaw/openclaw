@@ -39,9 +39,11 @@ describe("Codex catalog refresh deadline", () => {
     modelRequestStarted = Promise.withResolvers<void>();
     transport.release.mockClear();
     transport.request.mockReset().mockImplementation(async (method: string) => {
+      if (method === "config/read") {
+        return { config: {}, origins: {}, layers: [] };
+      }
       if (method === "model/list") {
         modelRequestStarted.resolve();
-        // Native refresh fallback takes five seconds, plus response transit.
         await new Promise((resolve) => {
           setTimeout(resolve, 5_100);
         });
@@ -67,7 +69,7 @@ describe("Codex catalog refresh deadline", () => {
     await advance();
     await result;
     expect(owner.read(readParams, pluginConfig)).toEqual({ accountType: "chatgpt" });
-    expectReleasedAfter("account/read", "model/list", "account/read");
+    expectReleasedAfter("account/read", "config/read", "model/list", "account/read");
   });
 
   it("allows the same native fallback for standalone listing", async () => {
@@ -87,6 +89,6 @@ describe("Codex catalog refresh deadline", () => {
     await rejected;
     await vi.advanceTimersByTimeAsync(5_100);
     expect(owner.read(readParams, configured)).toBeUndefined();
-    expectReleasedAfter("account/read", "model/list");
+    expectReleasedAfter("account/read", "config/read", "model/list");
   });
 });

@@ -22,7 +22,6 @@ import {
   buildProviderReplayFamilyHooks,
   normalizeModelCompat,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
   streamWithPayloadPatch,
   wrapProviderPayloadHook,
@@ -41,15 +40,21 @@ import {
 import { buildMinimaxImageGenerationProvider } from "./image-generation-provider.js";
 import { buildMinimaxModelDiscovery } from "./live-model-discovery.js";
 import {
+  applyMinimaxRequestPricing,
   buildMinimaxApiModelDefinition,
   MINIMAX_API_BASE_URL,
   MINIMAX_CN_API_BASE_URL,
+  MINIMAX_RECOMMENDED_MAX_TOKENS,
 } from "./model-definitions.js";
 import { buildMinimaxMusicGenerationProvider } from "./music-generation-provider.js";
 import { resolveMiniMaxRefreshRegion } from "./oauth-region.js";
 import type { MiniMaxRegion } from "./oauth.js";
 import { applyMinimaxApiConfig, applyMinimaxApiConfigCn } from "./onboard.js";
-import { buildMinimaxProvider, resolveMinimaxCatalogBaseUrl } from "./provider-catalog.js";
+import {
+  buildMinimaxDiscoveryProvider,
+  buildMinimaxProvider,
+  resolveMinimaxCatalogBaseUrl,
+} from "./provider-catalog.js";
 import {
   createMinimaxPortalProvider,
   createMinimaxProvider,
@@ -58,31 +63,44 @@ import {
 import { buildMinimaxSpeechProvider } from "./speech-provider-factory.js";
 import { createMiniMaxWebSearchProvider } from "./src/minimax-web-search-provider.js";
 import {
-  isMinimaxM31ModelId,
+  isMinimaxEffortModel,
   isMinimaxLegacyThinkingModel,
-  MINIMAX_M31_MODEL_ID,
-  MINIMAX_M31_THINKING_LEVELS,
+  isMinimaxM4ModelId,
+  resolveMinimaxEffort,
 } from "./thinking.js";
 import { buildMinimaxVideoGenerationProvider } from "./video-generation-provider.js";
 
-const FAST_MODE_HOOKS = buildProviderStreamFamilyHooks("minimax-fast-mode");
-const M31_MAX_TOKENS = buildMinimaxApiModelDefinition(MINIMAX_M31_MODEL_ID).maxTokens;
-
 function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
-  const underlying = FAST_MODE_HOOKS.wrapStreamFn?.(ctx) ?? ctx.streamFn ?? streamSimple;
+  const underlying = ctx.streamFn ?? streamSimple;
   return (model, context, options) => {
+    const isM4 = isMinimaxM4ModelId(model.id);
+    const rowDefault = asOptionalRecord(model.compat)?.defaultThinkingLevel;
     if ((ctx.sourceApi ?? model.api) !== "anthropic-messages") {
-      return underlying(model, context, options);
+      // The shared transport falls back to high; use the model row's default instead.
+      const defaultEffort =
+        isM4 && model.reasoning && options?.reasoning === undefined
+          ? { reasoning: resolveMinimaxEffort(model.id, ctx.thinkingLevel, rowDefault) }
+          : undefined;
+      return underlying(model, context, defaultEffort ? { ...options, ...defaultEffort } : options);
+    }
+    const effortModel = isMinimaxEffortModel(model.id);
+    if (isM4 && !model.reasoning) {
+      // An account can list M4 without reasoning controls. Let the server choose;
+      // sending either an effort or an explicit disabled field would be wrong.
+      return underlying(model, context, {
+        ...options,
+        reasoning: undefined,
+        maxTokens: Math.min(options?.maxTokens ?? MINIMAX_RECOMMENDED_MAX_TOKENS, model.maxTokens),
+      });
     }
     if (
+      !effortModel &&
       !isMinimaxLegacyThinkingModel(model.id) &&
       ((ctx.thinkingLevel === undefined && options?.reasoning === undefined) ||
         (ctx.thinkingLevel === "adaptive" &&
-          asOptionalRecord(model.compat)?.defaultThinkingLevel === "adaptive" &&
+          rowDefault === "adaptive" &&
           (options?.reasoning === undefined || options.reasoning === "high")))
     ) {
-      // The host lowers adaptive to high; this provider default means no wire control.
-      // Remove the SDK's implicit disabled field before explicit caller payload hooks.
       return underlying(model, context, {
         ...options,
         reasoning: undefined,
@@ -98,34 +116,32 @@ function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
         ),
       });
     }
-    if (!isMinimaxM31ModelId(model.id)) {
+    if (!effortModel) {
       return underlying(model, context, options);
     }
     const requested = options?.reasoning ?? ctx.thinkingLevel;
-    // Runtime streams cap reasoning at "high"; keep the session's xhigh/max for M3.1.
     const thinkingLevel =
       requested === "high" && (ctx.thinkingLevel === "xhigh" || ctx.thinkingLevel === "max")
         ? ctx.thinkingLevel
         : requested;
-    const effort = MINIMAX_M31_THINKING_LEVELS.find((level) => level === thinkingLevel) ?? "max";
-    // The Anthropic client uses a manual budget for non-Claude models. Give that
-    // calculation room to retain signed history; the payload keeps the real cap below.
+    const effort = resolveMinimaxEffort(model.id, thinkingLevel, rowDefault);
     const resolvedModel =
-      model.maxTokens < M31_MAX_TOKENS ? { ...model, maxTokens: M31_MAX_TOKENS } : model;
-    // Resolve mandatory thinking before the client converts prior assistant messages.
+      model.maxTokens < MINIMAX_RECOMMENDED_MAX_TOKENS
+        ? { ...model, maxTokens: MINIMAX_RECOMMENDED_MAX_TOKENS }
+        : model;
     return streamWithPayloadPatch(
       underlying,
       resolvedModel,
       context,
       { ...options, reasoning: effort, thinkingBudgets: undefined },
       (payload) => {
-        // M3.1 requires adaptive thinking and uses effort instead of a token budget.
         payload.thinking = { type: "adaptive" };
         payload.output_config = {
           ...(isRecord(payload.output_config) ? payload.output_config : {}),
           effort,
         };
-        const maxTokens = options?.maxTokens ?? payload.max_tokens;
+        const maxTokens =
+          options?.maxTokens ?? (isM4 ? MINIMAX_RECOMMENDED_MAX_TOKENS : payload.max_tokens);
         if (typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens > 0) {
           payload.max_tokens = Math.min(Math.floor(maxTokens), model.maxTokens);
         }
@@ -189,7 +205,7 @@ async function resolveApiCatalog(ctx: ProviderCatalogContext): Promise<ProviderC
       outcomes: [{ provider: API_PROVIDER_ID, profileId: auth.profileId, status: "unavailable" }],
     };
   }
-  const defaults = buildMinimaxProvider(ctx.env);
+  const defaults = buildMinimaxDiscoveryProvider(ctx.env);
   const providerConfig = {
     ...defaults,
     baseUrl: getProviderBaseUrl(ctx.config, API_PROVIDER_ID) ?? defaults.baseUrl,
@@ -224,7 +240,6 @@ async function resolvePortalCatalog(ctx: ProviderCatalogContext): Promise<Provid
     return null;
   }
   if (!normalizeOptionalString(auth.discoveryApiKey) && isNonSecretApiKeyMarker(apiKey)) {
-    // Legacy callbacks may omit material; only matching selection facts can complete it.
     if (
       auth.profileId &&
       profileAuth.source === "profile" &&
@@ -253,7 +268,7 @@ async function resolvePortalCatalog(ctx: ProviderCatalogContext): Promise<Provid
   const explicitBaseUrl = normalizeOptionalString(explicitProvider?.baseUrl);
 
   const providerConfig = {
-    ...buildMinimaxProvider(ctx.env),
+    ...buildMinimaxDiscoveryProvider(ctx.env),
     ...(explicitBaseUrl ? { baseUrl: explicitBaseUrl } : {}),
     apiKey,
   };
@@ -373,6 +388,7 @@ export default definePluginEntry({
       );
     api.registerProvider({
       ...createMinimaxProvider(),
+      prepareRuntimeAuthV2: async (ctx) => applyMinimaxRequestPricing(ctx),
       auth: [createMinimaxApiKeyMethod("global"), createMinimaxApiKeyMethod("cn")],
       catalog: {
         order: "simple",

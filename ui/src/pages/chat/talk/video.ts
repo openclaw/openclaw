@@ -12,6 +12,7 @@ export async function captureRealtimeTalkVideoFrame(
   video: HTMLVideoElement | null,
   maxMessageSize: number,
   buildMessage: (frame: RealtimeTalkVideoFrame) => unknown,
+  bounds = { width: 1280, height: 720 },
 ): Promise<RealtimeTalkVideoFrame> {
   if (!video?.srcObject) {
     throw new Error("Camera preview is unavailable");
@@ -26,7 +27,7 @@ export async function captureRealtimeTalkVideoFrame(
   ) {
     throw new Error("Camera frame has no image data");
   }
-  let scale = Math.min(1, 1280 / video.videoWidth, 720 / video.videoHeight);
+  let scale = Math.min(1, bounds.width / video.videoWidth, bounds.height / video.videoHeight);
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d");
   if (!context) {
@@ -56,7 +57,6 @@ export async function captureRealtimeTalkVideoFrame(
 async function waitForRealtimeTalkVideoData(video: HTMLVideoElement): Promise<void> {
   const ready = Promise.withResolvers<void>();
   const removeListener = listen(video, "loadeddata", () => ready.resolve());
-  // If a native readiness event is missed, the deadline reports the failure.
   try {
     await raceWithTimeout(ready.promise, 5_000, () => {
       throw new Error("Camera preview did not become ready");

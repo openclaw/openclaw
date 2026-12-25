@@ -1,4 +1,3 @@
-// Preserve the real registry fixture before importing its runtime consumers.
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation, useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { existsSync } from "node:fs";
@@ -18,13 +17,19 @@ import * as sqlite from "../../../../test/helpers/sqlite-parent-observer.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../../config/config.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import * as sessions from "../../../config/sessions/session-accessor.js";
+import { withOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import { registerChatAbortController } from "../../../gateway/chat-abort.js";
+import { armAbortedPartialFallback } from "../../../gateway/server-methods/chat-aborted-partial.js";
+import { createAbortTestRunState } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { resetSystemEventsForTest } from "../../../infra/system-events.js";
+import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import * as pluginHooks from "../../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import * as lifecycle from "../../../sessions/session-controller.lifecycle.js";
+import { trackAsyncWork } from "../../../shared/async-work-scope.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { observeMainThreadSql } from "../../../test-utils/main-thread-sql-spies.test-support.js";
@@ -63,7 +68,111 @@ import { testing as registryTesting } from "./subagent-registry.test-helpers.js"
 
 const fixture = useSubagentControlFixture();
 beforeEach(() => captureRuntimeConfigAsyncReader()());
-function seedSession(sessionKey: string, entry: Partial<SessionEntry> = {}, agentId = "main") {
+
+async function stopVisibleChildren(turns: string[], beforeWrite: (runIds: string[]) => void) {
+  const runs = turns.map((requesterTurnRunId, index) =>
+    records.createSubagentRunRecord({
+      runId: `visible-${index}`,
+      childSessionKey: `agent:main:dashboard:child-${index}`,
+      childSessionIdentity: { sessionId: `child-${index}`, lifecycleRevision: "original" },
+      childAgentId: "main",
+      requesterAgentId: "main",
+      requesterTurnRunId,
+      requesterTurnYielded: true,
+      expectsCompletionMessage: true,
+    }),
+  );
+  const rows = new Map(runs.map((run) => [run.runId, run]));
+  await persistence.mutateSubagentRuns([...rows.keys()], () => ({
+    value: undefined,
+    postimages: rows,
+  }));
+  let inFlight = 0;
+  let peak = 0;
+  fixture.worker.mockImplementation((context, operation, options) =>
+    runSubagentStateWorkerOperation(
+      context,
+      (scope) =>
+        operation({
+          execute: (command, commandOptions) => {
+            let tracked = false;
+            if (records.isSubagentRegistryWriteCommand(command)) {
+              beforeWrite(command.input.values.map((row) => row.run_id));
+              peak = Math.max(peak, ++inFlight);
+              tracked = true;
+            }
+            const pending = scope.execute(command, commandOptions);
+            return tracked
+              ? pending.finally(() => {
+                  inFlight--;
+                })
+              : pending;
+          },
+        }),
+      options,
+    ),
+  );
+  const result = await abortControlledSubagents({
+    cfg: getRuntimeConfig(),
+    sessionKey: "agent:main:main",
+    agentId: "main",
+    sessionId: "parent",
+    stopSource: "client-session",
+  });
+  return { runs, result, peak, saved: loadSubagentRegistryFromSqlite() };
+}
+
+it("bounds retirement writes and reports one stopped turn across visible children", async () => {
+  const sizes: number[] = [];
+  const { runs, result, peak, saved } = await stopVisibleChildren(
+    Array.from({ length: 512 }, () => "parked"),
+    (ids) => sizes.push(ids.length),
+  );
+  expect(result).toMatchObject({ status: "ok", killed: 0, continuationRetired: true });
+  expect(sizes).toEqual(Array.from({ length: 32 }, () => 16));
+  expect(peak).toBe(1);
+  expect(result?.cancelledRequesters).toEqual([
+    expect.objectContaining({ requesterTurnRunId: "parked" }),
+  ]);
+  for (const { runId } of runs) {
+    expect(saved.get(runId)).toMatchObject({
+      execution: { status: "running" },
+      expectsCompletionMessage: false,
+    });
+  }
+});
+
+it("retires the healthy sibling when a visible child is superseded before batch commit", async () => {
+  const writes: string[][] = [];
+  const { result, saved } = await stopVisibleChildren(["stale", "healthy"], (ids) => {
+    writes.push(ids.toSorted());
+    if (writes.length === 1) {
+      const stale = subagentRuns.get("visible-0")!;
+      subagentRuns.set("successor", { ...stale, runId: "successor", generation: 2 });
+    }
+  });
+  expect(writes[0]).toEqual(["visible-0", "visible-1"]);
+  expect(result).toMatchObject({
+    status: "error",
+    failed: 1,
+    error: expect.stringContaining("ownership changed"),
+    continuationRetired: true,
+    cancelledRequesters: [expect.objectContaining({ requesterTurnRunId: "healthy" })],
+  });
+  expect(writes.slice(1)).toEqual([["visible-1"]]);
+  expect(saved.get("visible-0")).toMatchObject({
+    expectsCompletionMessage: true,
+    completion: { required: true },
+  });
+  expect(saved.get("visible-1")).toMatchObject({
+    execution: { status: "running" },
+    expectsCompletionMessage: false,
+    completion: { required: false },
+    delivery: { status: "not_required" },
+  });
+});
+
+function seedSession(sessionKey: string, entry: Partial<SessionEntry>, agentId = "main") {
   sessions.replaceSessionEntrySync(
     { agentId, sessionKey },
     { sessionId: `${sessionKey.split(":").at(-1)}-session`, updatedAt: Date.now(), ...entry },
@@ -118,7 +227,6 @@ async function subagentsTool(config = getRuntimeConfig(), agentSessionKey = "age
   return tool;
 }
 
-// Native fixture handles must remain attached to their admitted controller turn until cleanup.
 async function admitNativeRun(runId: string, sessionKey: string, detachOnAbort = true) {
   const sessionId = `${runId}-session`;
   const admitted = sync.createDeferred();
@@ -155,6 +263,98 @@ async function admitNativeRun(runId: string, sessionKey: string, detachOnAbort =
   return { id: runId, abort, finish };
 }
 
+it("keeps the child's streamed partial when its parent cancels it through subagents", async () => {
+  const runId = "child-partial";
+  const sessionKey = `agent:main:subagent:${runId}`;
+  const sessionId = `${runId}-session`;
+  const parent = { agentId: "main", sessionKey: "agent:main:main", sessionId: "parent-session" };
+  seedSession(parent.sessionKey, { sessionId: parent.sessionId });
+  seedSession(sessionKey, { sessionId, lifecycleRevision: "original" });
+  await registerSubagentRun(registration(runId, sessionKey));
+  const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
+    agentId: "main",
+  });
+  const target = lifecycle.captureSessionTarget({
+    storeScope: storePath,
+    sessionKey,
+    agentId: "main",
+    incarnation: sessionId,
+  });
+  const registered = registerChatAbortController({
+    target,
+    runId,
+    sessionKey,
+    sessionId,
+    agentId: "main",
+    timeoutMs: 30_000,
+  });
+  assert(registered.registered);
+  const ready = sync.createDeferred();
+  const producer = sync.createDeferred<unknown>();
+  const text = "Work completed before cancellation";
+  const warn = vi.fn();
+  const execution = withSessionTurn(
+    { target, sessionKey, sessionId, agentId: "main", controllerInput: registered.entry.input },
+    async (operation, signal) => {
+      assert(operation);
+      registered.markExecutionStarted();
+      armAbortedPartialFallback({
+        context: {
+          chatRunState: createAbortTestRunState([[runId, { buffer: text }]]),
+          trackExecution: trackAsyncWork,
+          logGateway: { ...createSubsystemLogger("test/abort-partial"), warn },
+          broadcast: vi.fn(),
+          nodeSendToSession: vi.fn(),
+          agentRunSeq: new Map(),
+          getRuntimeConfig,
+        },
+        runId,
+        entry: registered.entry,
+        producer: { abortSignal: operation.abortSignal, completed: producer.promise },
+      });
+      ready.resolve();
+      await new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      producer.resolve(undefined);
+    },
+  );
+  await Promise.race([ready.promise, execution]);
+  const beforeParent = await sessions.loadTranscriptEvents(parent);
+  try {
+    const tool = await subagentsTool();
+    const result = await withOwnedSessionTranscriptWrites(
+      {
+        sessionTarget: { ...parent, storePath },
+        assertCommitAllowed: () => {},
+        withTranscriptWrite: trackAsyncWork,
+      },
+      () => tool.execute("stop", { action: "cancel", runId }),
+    );
+    expect(result.details).toMatchObject({ found: true, killed: true });
+    await execution;
+    await expect(registered.entry.adapter.abortedPartialSave).resolves.toBeUndefined();
+    expect(await sessions.loadTranscriptEvents({ agentId: "main", sessionKey, sessionId })).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message: expect.objectContaining({
+            openclawDisplayContent: [{ type: "text", text }],
+            openclawAbort: { aborted: true, origin: "rpc", runId },
+          }),
+        }),
+      ]),
+    );
+    expect(await sessions.loadTranscriptEvents(parent)).toEqual(beforeParent);
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    registered.controller.abort();
+    producer.resolve(undefined);
+    await execution;
+    await registered.entry.adapter.abortedPartialSave;
+    registered.cleanup();
+  }
+});
+
 it.each(["caller admission", "session generation", "session rotation"] as const)(
   "after an acknowledged native claim, %s retirement keeps the admitted Stop's outcome",
   async (retirement) => {
@@ -182,13 +382,11 @@ it.each(["caller admission", "session generation", "session rotation"] as const)
       },
     });
     const tool = await subagentsTool();
-    // The session-rotation cell deliberately writes through the native fixture owner.
     const sql = retirement === "caller admission" ? observeMainThreadSql() : undefined;
     sql?.calibrate();
     let counts: number[] | undefined;
     try {
       const cancellation = tool.execute("stop", { action: "cancel", runId }, caller.signal);
-      // The durable claim retains the original target across caller or session retirement.
       expect((await cancellation).details).toMatchObject({ found: true, killed: true });
       expect((await cancellation).details).not.toHaveProperty("error");
       await fixture.settle();
@@ -249,7 +447,6 @@ it.each(["same-ID replacement", "cold hydration"] as const)(
         if (kind === "same-ID replacement") {
           await registerSubagentRun({ ...params, task: "successor" });
         } else {
-          // The existing startup owner hydrates the persisted row; this is not an absence witness.
           expect(
             await persistence.restoreSubagentRunsFromDisk({ runs: subagentRuns }),
           ).toBeGreaterThan(0);
@@ -431,7 +628,6 @@ it.each([
     }
     await fixture.settle();
     registryState.clearSubagentRunsReadCacheForTest();
-    // Observe host APIs through Stop settlement; restore before independent durable readbacks.
     const sql = sqlite.observeParentSqlite();
     let counts: ReturnType<typeof sqlite.emptySqliteCounts>;
     let unexpectedHold: ReturnType<typeof holdQueuedSwarmRun>;
@@ -569,7 +765,6 @@ describe("subagent progress drafts", () => {
     await fixture.settle();
   }
 
-  /** Each requester wake turn answers with the next reply; `onWake` runs inside that turn. */
   function answerWakes(
     draft: TestDraft,
     replies: readonly string[],
@@ -654,7 +849,6 @@ describe("subagent progress drafts", () => {
     const draft = await adoptCohort(["a", "b"], requesterOrigin);
     const wakes = answerWakes(draft, [reply, reply]);
 
-    // Each result wakes the requester; the card stays while a sibling still owes one.
     await endRun("a");
     expect(wakes).toEqual([{ runId: expect.any(String), retiredBefore: 0 }]);
     expect(draft.retire).not.toHaveBeenCalled();
@@ -706,7 +900,6 @@ describe("subagent progress drafts", () => {
     "retires the card only when %s commits stop of a completed and a %s child (%s)",
     async (stop, sibling, write) => {
       const draft = await adoptCohort();
-      // Completed children still owe their pending requester wake when Stop arrives.
       fixture.wake.mockResolvedValue(false);
       await endRun("a");
       if (sibling === "completed") {

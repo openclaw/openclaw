@@ -24,7 +24,6 @@ export function buildMatrixMessageRelation(params: {
     rel_type: RelationType.Thread,
     event_id: threadId,
     ...reply,
-    // Only compatibility fallback is hidden by threaded clients; selected replies remain replies.
     ...(relatedId && !replyToId ? { is_falling_back: true } : {}),
   };
 }

@@ -1,6 +1,5 @@
 import type { TLocalizedValidationError } from "typebox/error";
 import { Errors, Pointer } from "typebox/schema";
-/** Validation for authored and generated model registry catalogs. */
 import { ModelRegistryConfigSchema } from "./model-registry-schema-definition.js";
 import { isModelsConfig } from "./model-registry-validator.generated.js";
 
@@ -11,7 +10,6 @@ export const validateModelsConfig = {
   Errors: (value: unknown) => Errors(ModelRegistryConfigSchema, value)[1],
 };
 
-/** Omit malformed pricing, retaining the rows for semantic validation before exclusion. */
 export function omitInvalidModelCosts(value: unknown): Set<unknown> {
   const paths = new Set<string>();
   for (const error of validateModelsConfig.Errors(value)) {

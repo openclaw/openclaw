@@ -1,14 +1,17 @@
-// Agent Core tests cover agent loop behavior.
+import { setImmediate } from "node:timers/promises";
+import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { runAgentLoop, runAgentLoopContinue } from "./agent-loop.js";
 import {
+  captureAgent,
   captureAgentLoop,
   collectEvents,
   config,
   createTurnSequenceStream,
+  finishMessageStream,
   makeAssistantMessage,
   makeCall,
   makeTool,
@@ -263,8 +266,6 @@ describe("agentLoop tool termination", () => {
           resolveDeferredTool: async ({ toolCall }) => {
             resolverCalls.push(toolCall.name);
             if (toolCall.name === "d_first_tool") {
-              // The run is cancelled while the first async resolver is in
-              // flight; later resolvers must never be awaited.
               controller.abort(new Error("user aborted"));
             }
             return makeTool(toolCall.name, executed);
@@ -985,5 +986,221 @@ describe("agentLoop tool termination", () => {
       "agent_end",
     ]);
     expect(events.at(-1)).toMatchObject({ type: "agent_end" });
+  });
+});
+
+describe("steering waiting before a parallel batch", () => {
+  const names = ["first", "second", "third"];
+  const steer = { role: "user" as const, content: "wait", timestamp: 2 };
+  const systemUpdate = {
+    role: "custom" as const,
+    customType: "openclaw.system-update",
+    content: "runtime fact",
+    display: false,
+    timestamp: 2,
+  };
+  const parallelStart = ["first:start", "second:start"];
+  const expectedResults = (ran: string[]) =>
+    names.map((id) =>
+      ran.includes(id)
+        ? { toolCallId: id, isError: false }
+        : {
+            toolCallId: id,
+            isError: true,
+            details: { status: "skipped", deniedReason: "steering" },
+          },
+    );
+
+  function trackedTools(log: string[]) {
+    return names.map((name) => ({
+      ...makeTool(name),
+      execute: async () => {
+        log.push(`${name}:start`);
+        await Promise.resolve();
+        log.push(`${name}:end`);
+        return { content: [{ type: "text" as const, text: `${name} result` }], details: {} };
+      },
+    }));
+  }
+
+  it.each([
+    { when: "during the model response", input: steer, ran: ["first"], last: steer },
+    { when: "after the batch launched", input: steer, ran: names, last: steer },
+    {
+      when: "as a system update only",
+      input: systemUpdate,
+      ran: names,
+      last: { role: "toolResult", toolCallId: "third" },
+    },
+  ])("runs the right calls when input arrives $when", async ({ when, input, ran, last }) => {
+    const log: string[] = [];
+    const steerDuringTool = when === "after the batch launched";
+    const tools = trackedTools(log);
+    const requests: Message[][] = [];
+    const { agent } = captureAgent(tools, {
+      streamFn: createTurnSequenceStream(
+        [names.map((name) => makeCall(name)), [{ type: "text", text: "ok" }]],
+        requests,
+        (_context, turn) => {
+          if (turn === 1 && !steerDuringTool) {
+            agent.steer(input);
+          }
+        },
+      ),
+    });
+    const [first] = tools;
+    if (first && steerDuringTool) {
+      const execute = first.execute;
+      first.execute = async (...args) => {
+        agent.steer(input);
+        return execute(...args);
+      };
+    }
+    await agent.prompt("read three files");
+
+    expect(log.slice(0, 2)).toEqual(
+      ran.length === 1 ? ["first:start", "first:end"] : parallelStart,
+    );
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.filter((message) => message.role === "toolResult")).toMatchObject(
+      expectedResults(ran),
+    );
+    expect(requests[1]?.at(-1)).toMatchObject(last);
+  });
+
+  it.each([
+    { name: "alone", queued: [] },
+    { name: "with a later queued steer", queued: [steer] },
+  ])("keeps a plan parallel after a live response took the steer $name", async ({ queued }) => {
+    const log: string[] = [];
+    const live = { role: "user" as const, content: "seen live", timestamp: 1 };
+    const turns = [names.map((name) => makeCall(name)), [{ type: "text" as const, text: "ok" }]];
+    const { agent } = captureAgent(trackedTools(log), {
+      streamFn: (_model, _context, options) => {
+        const stream = createAssistantMessageEventStream();
+        const content = turns.shift() ?? [];
+        void Promise.resolve().then(async () => {
+          if (content.length === names.length) {
+            options?.onActiveResponse?.({
+              steer: async () => true,
+              needsContinuation: () => false,
+            });
+            agent.steer(live);
+            await Promise.resolve();
+            await Promise.resolve();
+            queued.forEach((message) => agent.steer(message));
+          }
+          finishMessageStream(stream, makeAssistantMessage(content));
+        });
+        return stream;
+      },
+    });
+    await agent.prompt("read three files");
+
+    expect(log.slice(0, 2)).toEqual(parallelStart);
+    expect(agent.state.messages.filter((message) => message.role === "toolResult")).toMatchObject(
+      expectedResults(names),
+    );
+  });
+
+  it("does not let an older steer interrupt a tool when delayed input arrives", async () => {
+    const tool = makeTool("first");
+    const execute = tool.execute;
+    tool.interruptible = true;
+    tool.execute = async (...args) => {
+      agent.admitSteeringMessage({ ...steer, content: "later" }, "after-tool")();
+      return execute(...args);
+    };
+    const { agent, requests } = captureAgent([tool], {
+      steeringMode: "all",
+      streamFn: createTurnSequenceStream(
+        [[makeCall("first")], [{ type: "text", text: "ok" }]],
+        [],
+        (_, turn) => {
+          if (turn === 1) {
+            agent.steer(steer);
+          }
+        },
+      ),
+    });
+    await agent.prompt("read a file");
+    expect(requests[1]?.slice(-3)).toMatchObject([
+      { role: "toolResult", isError: false },
+      steer,
+      { role: "user", content: "later" },
+    ]);
+  });
+
+  it.each([
+    { held: "a live-taken steer", liveTaken: true, ran: names },
+    { held: "an undelivered steer", liveTaken: false, ran: [] as string[] },
+    {
+      held: "a steer waiting for the tool",
+      liveTaken: false,
+      ran: [] as string[],
+      afterTool: true,
+    },
+  ])("decides a later batch with $held", async ({ liveTaken, ran, afterTool = false }) => {
+    const log: string[] = [];
+    const live = { role: "user" as const, content: "held steer", timestamp: 1 };
+    const later = { role: "user" as const, content: "arrived later", timestamp: 3 };
+    const early = { ...makeCall("early"), async: true as const };
+    const calls = [early, ...names.map((name) => makeCall(name))];
+    const earlySettled = createDeferred();
+    const turns = [
+      [{ type: "text" as const, text: "ok" }],
+      [{ type: "text" as const, text: "done" }],
+    ];
+    const requests: Message[][] = [];
+    const { agent } = captureAgent([makeTool("early"), ...trackedTools(log)], {
+      streamFn: (_model, context, options) => {
+        requests.push(context.messages.slice());
+        const stream = createAssistantMessageEventStream();
+        if (requests.length > 1) {
+          finishMessageStream(stream, makeAssistantMessage(turns.shift() ?? []));
+          return stream;
+        }
+        void Promise.resolve().then(async () => {
+          if (liveTaken || afterTool) {
+            options?.onActiveResponse?.({
+              steer: async () => true,
+              needsContinuation: () => false,
+            });
+          }
+          agent.admitSteeringMessage(live, afterTool ? "after-tool" : undefined)();
+          await Promise.resolve();
+          await Promise.resolve();
+          stream.push({ type: "start", partial: makeAssistantMessage([]) });
+          stream.push({
+            type: "toolcall_end",
+            contentIndex: 0,
+            toolCall: early,
+            partial: makeAssistantMessage([early]),
+          });
+          await earlySettled.promise;
+          await setImmediate();
+          agent.steer(later);
+          finishMessageStream(stream, makeAssistantMessage(calls));
+        });
+        return stream;
+      },
+    });
+    agent.subscribe((event) => {
+      if (
+        event.type === "message_end" &&
+        event.message.role === "toolResult" &&
+        event.message.toolCallId === "early"
+      ) {
+        earlySettled.resolve();
+      }
+    });
+    await agent.prompt("read three files");
+
+    expect(log.slice(0, 2)).toEqual(liveTaken ? parallelStart : []);
+    const results = agent.state.messages.filter((message) => message.role === "toolResult");
+    expect(results.slice(1)).toMatchObject(expectedResults(ran));
+    expect(requests).toHaveLength(3);
+    expect(requests[1]?.at(-1)).toMatchObject({ content: "held steer" });
+    expect(requests[2]?.at(-1)).toMatchObject({ content: "arrived later" });
   });
 });

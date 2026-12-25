@@ -9,6 +9,7 @@ import { restorePropertyDescriptor } from "../../../test-helpers/property-descri
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import { ChatActivityPills } from "./chat-activity-pills.tsx";
+import { publication } from "./chat-pull-requests.test-support.ts";
 
 const goal = createSessionGoalFixture("release-goal", "Verify the release");
 const fontsDescriptor = Object.getOwnPropertyDescriptor(document, "fonts");
@@ -48,34 +49,30 @@ function mountPills(initial: Partial<ChatActivityPillsProps>) {
   };
 }
 
-it("reports a pursuing goal only after execution is confirmed and opens its current destination", () => {
+it("follows live goal state across a yield and opens the same goal", () => {
   const onOpen = vi.fn();
-  const initial = { value: goal, executionConfirmed: false, onOpen };
-  const view = mountPills({ goal: initial });
-  expect(view.button("Goal active: Verify the release")).toBeTruthy();
-  expect(view.queryByRole("button", { name: /Pursuing goal/ })).toBeNull();
-
-  view.update({ goal: { ...initial, executionConfirmed: true } });
-  const button = view.button("Pursuing goal: Verify the release");
+  const initial = { value: goal, onOpen };
+  const view = mountPills({ goal: { ...initial, goalRunState: "continuing" } });
+  const button = view.button("Continuing: Verify the release");
+  expect(button.querySelector(".text-shimmer")).not.toBeNull();
   button.click();
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(button);
-
-  view.update({ goal: initial });
-  expect(view.button("Goal active: Verify the release")).toBeTruthy();
-  expect(view.queryByRole("button", { name: /Pursuing goal/ })).toBeNull();
+  view.update({ goal: { ...initial, goalRunState: "waiting" } });
+  expect(view.button("Waiting: Verify the release").querySelector(".text-shimmer")).toBeNull();
+  view.update({ goal: { ...initial, goalRunState: "idle" } });
+  expect(view.button("Paused until next reply: Verify the release")).toBeTruthy();
 });
 
-it("keeps an unconfirmed goal resume openable", () => {
+it("keeps a pending goal resume openable", () => {
   const onOpen = vi.fn();
   const view = mountPills({
     goal: {
       value: goal,
-      executionConfirmed: false,
-      recovery: { pending: false, goalId: goal.id, action: "resume", onCheck: async () => false },
+      pending: { goalId: goal.id, action: "resume" },
       onOpen,
     },
   });
-  const button = view.button("Couldn’t confirm the goal resumed: Verify the release");
+  const button = view.button("Resuming goal…: Verify the release");
   button.click();
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(button);
 });
@@ -119,7 +116,7 @@ it("preserves Markdown-only progress refresh outcomes and clears them after reco
     const status =
       refresh === "pending"
         ? "Updating saved progress"
-        : "Couldn’t update progress. Try again; your last plan is saved.";
+        : "Couldn’t update progress. Your last plan is saved. Try again.";
     expect(view.button(`Task progress, ${status}`)).toBeTruthy();
   }
   view.update({ progress });
@@ -133,7 +130,7 @@ it("retains the goal action while approval hides subagent activity, then restore
   const onGoal = vi.fn();
   const onSubagents = vi.fn();
   const view = mountPills({
-    goal: { value: goal, executionConfirmed: false, onOpen: onGoal },
+    goal: { value: goal, onOpen: onGoal },
     subagents: {
       activities: [
         {
@@ -159,6 +156,47 @@ it("retains the goal action while approval hides subagent activity, then restore
   const subagentButton = view.button("1 working");
   subagentButton.click();
   expect(onSubagents).toHaveBeenCalledExactlyOnceWith(subagentButton);
+});
+
+it("names a failed publication options read in the pill’s accessible badge", () => {
+  const view = mountPills({
+    publication: {
+      view: publication({
+        error: "Options response unavailable",
+        optionsUnavailable: true,
+        selection: null,
+        onPublish: undefined,
+      }),
+      onOpen: vi.fn(),
+    },
+  });
+  const button = view.button("Publication unavailable, Couldn’t load publishing options");
+  expect(button.textContent?.trim()).toBe("Publication unavailable");
+});
+
+it("names the last known PR details when an update fails", () => {
+  const view = mountPills({
+    pullRequests: {
+      items: [
+        {
+          owner: "example",
+          repo: "project",
+          number: 42,
+          branch: "change-42",
+          title: "Review change",
+          url: "https://github.com/example/project/pull/42",
+          state: "open",
+        },
+      ],
+      status: "unavailable",
+      onOpen: vi.fn(),
+    },
+  });
+  const name =
+    "example/project #42, Review change, open, showing the last known details because the update failed";
+  const button = view.button(name);
+  expect(button.title).toBe(name);
+  expect(button.textContent?.trim()).toBe("#42");
 });
 
 it("follows the current pill order after pull requests move or leave the strip", () => {

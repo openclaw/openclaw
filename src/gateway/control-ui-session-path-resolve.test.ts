@@ -175,11 +175,9 @@ it("opens the main route before its first message without telling absent from hi
           id: owner.authenticatedUserProfile!.profileId,
         },
       });
-      // The draft is visible to its creator and hidden from the others.
       expect(await resolve(owner, "/chat/main/main")).toMatchObject(main);
       expect(await resolve(viewer, "/chat/main/main")).toBeNull();
       expect(await resolve(denied, "/chat/main/main")).toBeNull();
-      // The row appearing keeps a selection that was made without one.
       expect(absent?.isCurrent()).toBe(true);
       for (const client of [owner, viewer, denied]) {
         expect(await resolve(client)).toMatchObject(main);
@@ -211,7 +209,6 @@ it("refuses allowed readers retryably, never as denied, when cold membership out
       });
       const projection = await create({ cfg, modelCatalog: [] });
       const resolve = resolver(projection);
-      // Membership never published and its preparation never settles.
       vi.spyOn(projection, "sharingTargetState").mockReturnValue({ status: "pending" });
       vi.spyOn(projection, "membershipPublished", "get").mockReturnValue(false);
       vi.spyOn(projection, "needsMembershipPreparation").mockReturnValue(true);

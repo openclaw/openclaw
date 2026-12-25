@@ -1,5 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { beforeEach, expect, it, vi } from "vitest";
 import { pageExecutionDecisionFactsForContextInDatabase } from "../../audit/execution-decision-facts.js";
 import { configureExecutionDecisionWorkSink } from "../../audit/execution-decision-work.js";
 import {
@@ -11,16 +10,14 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
 import {
   createAgentToAgentPolicy,
+  createSessionHistoryVisibilityGuard,
   createSessionVisibilityChecker,
   createSessionVisibilityGuard,
   createSessionVisibilityRowChecker,
   resolveSessionToolsVisibility,
 } from "../../plugin-sdk/session-visibility.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-  openOpenClawStateDatabase,
-} from "../../state/openclaw-state-db.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   formatSessionToolAccessDenial,
@@ -43,12 +40,7 @@ beforeEach(() => {
   gatewayMocks.callGateway.mockReset();
 });
 
-afterEach(async () => {
-  await closeOpenClawStateDatabaseAsync();
-  closeOpenClawStateDatabaseForTest();
-});
-
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 const AUDIT_REF_RE = /^hmac-sha256:v1:[a-f0-9]{32}:[a-f0-9]{64}$/u;
 const requesterSessionKey = "agent:main:main";
 const ownershipEvidence = {
@@ -102,6 +94,123 @@ function resolveAccess(overrides: Partial<Parameters<typeof resolveSessionToolAc
     ...overrides,
   });
 }
+
+it("keeps filtered history rows out of direct-request audit receipts", async () => {
+  const decisionWork: unknown[] = [];
+  const clear = configureExecutionDecisionWorkSink((work) => {
+    decisionWork.push(work);
+    return true;
+  });
+  const token = createExecutionIdentityAdmissionToken("session-projection-run", {
+    contextId: "session-projection-context",
+    executionId: "session-projection-execution",
+  });
+  const requester = "agent:main:subagent:parent";
+  try {
+    await withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey: requester,
+        executionIdentityToken: token,
+        receiptAuthority: () => {},
+      },
+      async () => {
+        const guard = await createSessionHistoryVisibilityGuard({
+          config: { tools: { sessions: { visibility: "self" } } },
+          requesterAgentId: "main",
+          requesterSessionKey: requester,
+        });
+        const rows = [requester, ...Array.from({ length: 20 }, (_, i) => `agent:main:hidden-${i}`)];
+        const decisions = await Promise.all(
+          rows.map((key) =>
+            guard.checkRow({ key, agentId: "main", sessionId: key, archived: false }),
+          ),
+        );
+        expect(rows.filter((_, index) => decisions[index]?.allowed)).toEqual([requester]);
+        expect(decisionWork).toEqual([]);
+        expect(
+          await resolveAccess({
+            requesterSessionKey: requester,
+            targetSessionKey: "agent:main:hidden-0",
+            visibility: "self",
+          }),
+        ).toMatchObject({ allowed: false, reasonCode: "self_visibility_restricted" });
+        expect(decisionWork).toHaveLength(1);
+        expect(decisionWork[0]).toMatchObject({
+          receipt: {
+            action: { family: "session", operation: "history" },
+            decision: { outcome: "denied", reasonCode: "self_visibility_restricted" },
+          },
+        });
+      },
+    );
+  } finally {
+    clear();
+  }
+});
+
+it.each(["tree", "all"] as const)(
+  "prepares history row checks without fetching the %s roster",
+  async (visibility) => {
+    await createSessionHistoryVisibilityGuard({
+      config: { tools: { sessions: { visibility } } },
+      requesterAgentId: "main",
+      requesterSessionKey: "agent:main:subagent:parent",
+    });
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["parentSessionKey", "spawnedBy"] as const)(
+  "retains exact history lineage through %s when the projected roster is empty",
+  async (lineageField) => {
+    const parentKey = "agent:main:subagent:parent";
+    const targetSessionKey = "agent:main:subagent:old-child";
+    const config: OpenClawConfig = { tools: { sessions: { visibility: "tree" } } };
+    let described = {
+      key: targetSessionKey,
+      agentId: "main",
+      sessionId: "retained-child",
+      childOwnerSessionKeys: [] as string[],
+      [lineageField]: parentKey,
+    };
+    gatewayMocks.callGateway.mockImplementation(async (request: { method?: string }) =>
+      request.method === "sessions.describe" ? { session: described } : { sessions: [] },
+    );
+    const guard = await createSessionHistoryVisibilityGuard({
+      config,
+      requesterAgentId: "main",
+      requesterSessionKey: parentKey,
+    });
+    const row = {
+      key: targetSessionKey,
+      agentId: "main",
+      sessionId: "retained-child",
+      archived: false,
+    };
+    expect(
+      await resolveAccess({
+        requesterSessionKey: parentKey,
+        targetSessionKey,
+        callGateway: gatewayMocks.callGateway,
+      }),
+    ).toEqual({ allowed: true, expectedSessionId: row.sessionId });
+    expect(await guard.checkRow(row)).toEqual({ allowed: true });
+    expect(await guard.checkRow({ ...row, sessionId: "replacement" })).toMatchObject({
+      allowed: false,
+    });
+    expect(await guard.checkRow({ ...row, archived: true })).toMatchObject({ allowed: false });
+    expect(await guard.checkRow({ ...row, archived: undefined })).toMatchObject({
+      allowed: false,
+    });
+    expect(await guard.checkRow({ ...row, key: "current" })).toMatchObject({ allowed: false });
+    described = { ...described, childOwnerSessionKeys: ["agent:main:subagent:other"] };
+    expect(await guard.checkRow(row)).toMatchObject({ allowed: false });
+    described = { ...described, childOwnerSessionKeys: [] };
+    described = { ...described, [lineageField]: "agent:main:subagent:other" };
+    expect(await guard.checkRow(row)).toMatchObject({ allowed: false });
+  },
+);
 
 it("resolveSessionToolsVisibility defaults to all when unset or invalid", () => {
   expect(resolveSessionToolsVisibility({})).toBe("all");
@@ -160,7 +269,6 @@ it.each([
 it("handles multiple wildcards without polynomial backtracking", () => {
   const policy = allowAgents(["*a*b*c*d*e*"]);
   expect(policy.matchesAllow("xaxbxcxdxe")).toBe(true);
-  // The former greedy regex has polynomial backtracking on this negative input.
   const adversarial = "a".repeat(200) + "b".repeat(200) + "c".repeat(200) + "d".repeat(200);
   const start = performance.now();
   expect(policy.matchesAllow(adversarial)).toBe(false);

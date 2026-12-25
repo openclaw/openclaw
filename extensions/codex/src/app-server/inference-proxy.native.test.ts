@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import {
   type ClientOptions,
@@ -107,7 +108,12 @@ vi.mock("openclaw/plugin-sdk/websocket-runtime", async (original) => {
 });
 
 async function prepareNative(context: TestContext, prefix: string) {
-  const tempDirs = useAutoCleanupTempDirTracker(context.onTestFinished);
+  const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+    context.onTestFinished(async () => {
+      await closeOpenClawStateDatabaseAsync();
+      cleanup();
+    }),
+  );
   const root = await fs.realpath(tempDirs.make(prefix));
   const native = await createCodexNativeTestState(root);
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -235,14 +241,11 @@ function observeTurns(client: CodexAppServerClient, changed = new EventEmitter()
 
 const nativeInput = (text: string): CodexUserInput[] => [{ type: "text", text, text_elements: [] }];
 
-// One real app-server complements the deterministic admission/clock tests.
-// It never reaches a provider or the operator's HOME.
 describe.skipIf(process.platform === "win32")("native inference admission", () => {
   it.skipIf(process.env.OPENCLAW_LIVE_CODEX_INFERENCE === "1")(
     "loads a remote model catalog through the relay with native client version and auth",
     async (context) => {
       const native = await prepareNative(context, "codex-catalog-relay-");
-      // Synthetic external ChatGPT auth: no real credentials or provider calls.
       const accessToken =
         [
           { alg: "none", typ: "JWT" },
@@ -478,7 +481,6 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
       await waitFor(() => (held.has(cancelled.threadId) ? true : undefined));
       expect(held.size).toBe(17);
       expect(roots.every((rootTurn) => held.has(rootTurn.threadId))).toBe(true);
-      // Native prewarm can open the socket before turn/started establishes the active turn.
       await waitFor(() =>
         started.get(cancelled.threadId) === cancelled.turnId ? true : undefined,
       );
@@ -487,7 +489,6 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
         turnId: cancelled.turnId,
       });
       await settled(cancelled.threadId, "interrupted");
-      // The host releases the admitted generation when native interruption settles.
       cancelled.controller.abort();
       await waitFor(() => (transport.closedThreads.has(cancelled.threadId) ? true : undefined));
       expect(transport.rejected.some((entry) => entry.threadId === cancelled.threadId)).toBe(false);
@@ -595,7 +596,6 @@ describe.skipIf(process.platform === "win32")("native inference admission", () =
         return { thread, registration };
       };
       const old = await begin();
-      // The native history, not the small current request, crosses the real 32 MiB relay cap.
       for (let index = 0; index < 34; index++) {
         await client.request("thread/inject_items", {
           threadId: old.thread.id,

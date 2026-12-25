@@ -1,4 +1,3 @@
-// Imessage tests cover monitor.plugin payload plugin behavior.
 import path from "node:path";
 import * as channelInbound from "openclaw/plugin-sdk/channel-inbound";
 import {
@@ -119,11 +118,29 @@ describe("iMessage plugin payload attachments", () => {
   });
 
   it.each([
-    { kind: "final", text: "provider-visible ordinary final", visible: true },
-    { kind: "tool", text: "<thinking>private reasoning</thinking>", visible: false },
+    { kind: "final", text: "provider-visible ordinary final", visible: true, groupReply: false },
+    {
+      kind: "tool",
+      text: "<thinking>private reasoning</thinking>",
+      visible: false,
+      groupReply: false,
+    },
+    { kind: "final", text: "group answer", visible: true, groupReply: "answer" },
+    { kind: "final", text: "group error", visible: true, groupReply: "error" },
+    { kind: "final", text: "explicit reply", visible: false, groupReply: "cross-chat" },
   ] as const)(
-    "settles rich-link $kind delivery through actual provider, hooks, and SQLite ($visible)",
-    async ({ kind, text, visible }) => {
+    "settles rich-link $kind delivery through the provider, hooks, and SQLite ($groupReply)",
+    async ({ kind, text, visible, groupReply }) => {
+      const guid = `monitor-${kind}-${groupReply || visible}-guid`;
+      if (groupReply === "cross-chat") {
+        const { rememberIMessageReplyCache } = await import("./monitor-reply-cache.js");
+        await rememberIMessageReplyCache({
+          accountId: "default",
+          chatId: 456,
+          messageId: "other-chat-guid",
+          timestamp: Date.now(),
+        });
+      }
       directDeliveryProof.flush = true;
       const flushed = Promise.withResolvers<void>();
       directDeliveryProof.onFlushed = flushed.resolve;
@@ -151,15 +168,15 @@ describe("iMessage plugin payload attachments", () => {
 
       const dispatch = vi.fn<typeof dispatchReplyWithBufferedBlockDispatcher>(async (params) => {
         if (kind === "final") {
-          // Only model output is injected: preparation, final dispatch, durable sending,
-          // native RPC, receipts, message_sent, and echo persistence stay production-owned.
           return await dispatchReplyWithBufferedBlockDispatcher({
             ...params,
             replyResolver: async () => {
               const prepared = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
               expect(prepared).toBeDefined();
               expect(prepared).not.toBe(registry);
-              return { text };
+              return groupReply === "cross-chat"
+                ? { text, replyToId: "other-chat-guid" }
+                : { text, isError: groupReply === "error" };
             },
           });
         }
@@ -225,7 +242,15 @@ describe("iMessage plugin payload attachments", () => {
             params: {
               message: {
                 id: 91,
-                guid: `monitor-${kind}-${visible}-guid`,
+                guid,
+                ...(groupReply
+                  ? {
+                      chat_guid: "iMessage;+;chat123",
+                      reply_to_guid: "uncached-parent-guid",
+                      reply_to_text: "previous message",
+                      reply_to_sender: "+15550001111",
+                    }
+                  : {}),
                 chat_id: 123,
                 sender: "+15550001111",
                 is_from_me: false,
@@ -240,7 +265,7 @@ describe("iMessage plugin payload attachments", () => {
                     uti: "com.apple.messages.pluginPayloadAttachment",
                   },
                 ],
-                is_group: false,
+                is_group: Boolean(groupReply),
                 created_at: new Date().toISOString(),
               },
             },
@@ -256,7 +281,6 @@ describe("iMessage plugin payload attachments", () => {
         }
         return nativeClient as never;
       });
-      // Only the host context builder comes from the plugin runtime; delivery stays real.
       const pluginRuntime = createPluginRuntimeMock().channel;
       const channelRuntime = {
         runtimeContexts: pluginRuntime.runtimeContexts,
@@ -272,6 +296,14 @@ describe("iMessage plugin payload attachments", () => {
               plugins: { slots: { memory: "none" } },
               channels: {
                 imessage: {
+                  ...(groupReply
+                    ? {
+                        remoteHost: "test@example.invalid",
+                        groups: { "123": { requireMention: false } },
+                        groupPolicy: "allowlist",
+                        groupAllowFrom: ["+15550001111"],
+                      }
+                    : {}),
                   dmPolicy: "allowlist",
                   allowFrom: ["+15550001111"],
                   includeAttachments: true,
@@ -289,6 +321,22 @@ describe("iMessage plugin payload attachments", () => {
         await owner.close();
       }
 
+      if (groupReply === "cross-chat") {
+        expect(errors.mock.calls).toEqual([
+          [expect.stringContaining("belongs to a different chat")],
+        ]);
+        expect(nativeClient.request.mock.calls).toEqual([
+          [
+            "send",
+            expect.objectContaining({
+              chat_id: 123,
+              text: "Part of my reply may be missing. Please ask again.",
+            }),
+            expect.any(Object),
+          ],
+        ]);
+        return;
+      }
       expect(errors.mock.calls).toEqual([]);
       expect(shouldDebounceTextInboundMock).toHaveBeenCalledWith(
         expect.objectContaining({ text: "https://example.com/article", hasMedia: false }),
@@ -299,10 +347,17 @@ describe("iMessage plugin payload attachments", () => {
         return;
       }
       expect(dispatch).toHaveBeenCalledOnce();
-      // Destination-history routing resolves chat_id selectors after the confirmed send.
       expect(nativeClient.request.mock.calls).toEqual([
-        ["send", expect.objectContaining({ chat_id: 123, text }), expect.any(Object)],
-        ["chats.list", { limit: 1000 }, expect.any(Object)],
+        [
+          "send",
+          expect.objectContaining({
+            chat_id: 123,
+            text,
+            ...(groupReply ? { reply_to: guid } : {}),
+          }),
+          expect.any(Object),
+        ],
+        ...(groupReply ? [] : [["chats.list", { limit: 1000 }, expect.any(Object)]]),
       ]);
       expect(messageSent).toHaveBeenCalledOnce();
       expect(messageSent).toHaveBeenCalledWith(

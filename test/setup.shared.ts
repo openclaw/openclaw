@@ -1,4 +1,3 @@
-// Native-loader projects replace execArgv, so their setup also owns SQLite admission.
 import "./vitest/vitest.sqlite-preload.mts";
 import { vi } from "vitest";
 import { installProcessWarningFilter } from "../src/infra/warning-filter.js";
@@ -48,21 +47,12 @@ vi.mock("@mariozechner/clipboard", () => ({
   callThreadsafeFunction: () => {},
 }));
 
-// Ensure Vitest environment is properly set.
 process.env.VITEST = "true";
-// Every request in a session must extend the previous one byte for byte outside the allowed
-// rebuild points. Tests that exercise the production warning path set this to "0".
 process.env.OPENCLAW_PROMPT_CACHE_ASSERT ??= "1";
-// Tests frequently point bundled plugin discovery at temp fixture roots. Production still rejects
-// arbitrary OPENCLAW_BUNDLED_PLUGINS_DIR overrides unless this Vitest-only opt-in is present.
 process.env.OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR ??= "1";
-// The Codex plugin selects a newer PATH-installed Codex once per process. Tests
-// must not probe the developer's own install; selection tests reset this slot.
 (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.codexInstalledAppServer")] = {
   selection: Promise.resolve(undefined),
 };
-// Vitest fork workers can load transitive lockfile helpers many times per worker.
-// Raise listener budget to avoid noisy MaxListeners warnings and warning-stack overhead.
 const TEST_PROCESS_MAX_LISTENERS = 256;
 if (process.getMaxListeners() > 0 && process.getMaxListeners() < TEST_PROCESS_MAX_LISTENERS) {
   process.setMaxListeners(TEST_PROCESS_MAX_LISTENERS);
@@ -74,15 +64,11 @@ type SharedTestSetupOptions = {
 
 const SHARED_TEST_SETUP = Symbol.for("openclaw.sharedTestSetup");
 
-type SharedTestSetupHandle = {
-  cleanup: () => void;
-  tempHome: string;
-};
+type SharedTestSetupHandle = Awaited<ReturnType<typeof withIsolatedTestHome>>;
 
-export async function installSharedTestSetup(options?: SharedTestSetupOptions): Promise<{
-  cleanup: () => void;
-  tempHome: string;
-}> {
+export async function installSharedTestSetup(
+  options?: SharedTestSetupOptions,
+): Promise<SharedTestSetupHandle> {
   const globalState = globalThis as typeof globalThis & {
     [SHARED_TEST_SETUP]?: SharedTestSetupHandle;
   };
@@ -97,19 +83,23 @@ export async function installSharedTestSetup(options?: SharedTestSetupOptions): 
   installProcessWarningFilter();
 
   let cleaned = false;
+  const onExit = () => handle.cleanup();
   const handle: SharedTestSetupHandle = {
     tempHome: testEnv.tempHome,
-    cleanup: () => {
+    cleanup: (cleanupOptions) => {
       if (cleaned) {
         return;
       }
       cleaned = true;
-      process.removeListener("exit", handle.cleanup);
-      testEnv.cleanup();
-      delete globalState[SHARED_TEST_SETUP];
+      process.removeListener("exit", onExit);
+      try {
+        testEnv.cleanup(cleanupOptions);
+      } finally {
+        delete globalState[SHARED_TEST_SETUP];
+      }
     },
   };
-  process.once("exit", handle.cleanup);
+  process.once("exit", onExit);
   globalState[SHARED_TEST_SETUP] = handle;
   return handle;
 }

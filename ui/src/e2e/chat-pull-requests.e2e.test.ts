@@ -140,8 +140,6 @@ suite.define(() => {
     await emitPullRequests(gateway, watchedKey, empty);
     await pollCount(pill).toBe(0);
 
-    // Branch discovery already establishes publishable work, including binary-only
-    // changes whose text addition/deletion counts are zero or unavailable.
     await emitPullRequests(
       gateway,
       watchedKey,
@@ -188,11 +186,9 @@ suite.define(() => {
     await publication.click();
     await page.getByRole("button", { name: "Publish PR", exact: true }).click();
     await closeChatDetails(page);
-    // Until the PR snapshot lists it, the receipt bridges as that PR's number.
     await pollText(publication).toContain("#4321");
     await pollCount(pills).toBe(1);
 
-    // The Gateway omits branch facts once the checkout has a live PR.
     const listed = pullRequest(4321, {
       branch: "openclaw/lifecycle",
       state: "open",
@@ -208,7 +204,6 @@ suite.define(() => {
     await pollCount(pullRequestPill).toBe(1);
     await pollCount(pills).toBe(1);
     await pollAttr(pullRequestPill, "data-tone").toBe("ok");
-    // Details continues the publication as the PR row, not a second entry.
     const group = await openDetailsPullRequests(page);
     await pollCount(group.locator('[data-details-destination="publication"]')).toBe(0);
     await closeChatDetails(page);
@@ -221,7 +216,6 @@ suite.define(() => {
     await pollAttr(pullRequestPill, "data-tone").toBe("purple");
     await pollCount(pills).toBe(1);
 
-    // Another session PR still gets its own pill.
     await emitPullRequests(gateway, watchedKey, {
       pullRequests: [{ ...listed, state: "merged" }, pullRequest(4400, { state: "draft" })],
       rateLimited: false,
@@ -230,7 +224,6 @@ suite.define(() => {
     await pollCount(pullRequestPill).toBe(2);
     await pollCount(publication).toBe(0);
 
-    // New work after the merge starts the next PR's lifecycle beside the merged one.
     await emitPullRequests(gateway, watchedKey, {
       ...publicationState("openclaw/lifecycle"),
       pullRequests: [{ ...listed, state: "merged" }],
@@ -365,6 +358,48 @@ suite.define(() => {
     await pollAttr(chips.first().locator(".chat-pr__link"), "href").toContain("/103469");
   });
 
+  it("keeps a long repository name clear of the mobile PR row chevron", async () => {
+    const { page, gateway, watchedKey } = await openPublicationChat(
+      {},
+      {},
+      { viewport: { width: 390, height: 844 }, hasTouch: true },
+    );
+    const repo = "W".repeat(100);
+    await emitPullRequests(gateway, watchedKey, {
+      pullRequests: [
+        pullRequest(1, { repo, url: `https://github.com/openclaw/${repo}/pull/1` }),
+        pullRequest(2),
+        pullRequest(3),
+        pullRequest(4),
+      ],
+      rateLimited: false,
+      status: "ready",
+    });
+
+    const expectRepositoryToFit = async (surface: Locator) => {
+      const row = surface.getByRole("button", { name: /Example 1/ });
+      await row.waitFor();
+      const { textRight, chevronLeft } = await row
+        .getByText(repo, { exact: true })
+        .evaluate((label) => {
+          const range = document.createRange();
+          range.selectNodeContents(label);
+          const chevron = label.closest("button")!.querySelector(".chat-pr-mobile__chevron")!;
+          return {
+            textRight: range.getBoundingClientRect().right,
+            chevronLeft: chevron.getBoundingClientRect().left,
+          };
+        });
+      expect(textRight).toBeLessThanOrEqual(chevronLeft);
+    };
+    const root = await openDetailsPullRequests(page);
+    await expectRepositoryToFit(root);
+    await root.locator('[data-details-destination="pull-requests"]').tap();
+    await expectRepositoryToFit(
+      page.locator('.chat-mobile-details-page[data-details-page="pull-requests"]:visible'),
+    );
+  });
+
   it.each([
     { width: 1440, theme: "light" },
     { width: 390, theme: "dark" },
@@ -396,7 +431,6 @@ suite.define(() => {
             '.chat-mobile-details-page[data-details-page="root"]:visible [data-details-group="pull-requests"] .chat-details-mobile-root__group',
           )
         : page.locator(".chat-prs");
-      // Loading placeholders also use .chat-pr; wait for the actionable rows.
       const chips = stack.locator(mobile ? ".chat-pr-mobile__row" : ".chat-pr:has(.chat-pr__link)");
       for (const count of [1, 2, 3]) {
         await emitPullRequests(gateway, watchedKey, {
@@ -449,7 +483,6 @@ suite.define(() => {
           expect(row.bottom).toBeLessThanOrEqual(bounds.detailsBottom);
           expect(row.left).toBeGreaterThanOrEqual(bounds.detailsLeft);
           expect(row.right).toBeLessThanOrEqual(bounds.detailsRight);
-          // Desktop hover surfaces extend into padding; their content stays on the heading axis.
           expect(mobile ? row.left : row.contentLeft).toBeCloseTo(bounds.stackLeft, 1);
           expect(mobile ? row.width : row.contentWidth).toBeCloseTo(bounds.stackWidth, 1);
           if (!mobile) {
@@ -555,7 +588,7 @@ suite.define(() => {
         const group = await openDetailsPullRequests(page);
         await expect
           .poll(() => group.locator(".chat-pr-mobile__recovery").textContent())
-          .toContain("Couldn’t update");
+          .toContain("Couldn’t refresh pull request statuses");
         await openChatPublication(page);
       } else {
         await pollCount(row.locator(".chat-pr__warning")).toBe(1);
@@ -660,7 +693,6 @@ suite.define(() => {
     expect(request.params).not.toHaveProperty("title");
     expect(JSON.stringify(request.params)).not.toContain("token");
     expect(request.params).not.toHaveProperty("repository");
-    // Admission moves the action into a menu that can close during the handoff.
     await openChatPublication(page);
     await page.keyboard.press("Escape");
     await expect.poll(() => page.locator(".chat-pr-branch-menu").isVisible()).toBe(false);
@@ -721,7 +753,6 @@ suite.define(() => {
     await pollCount(page.getByRole("button", { name: "Create PR" })).toBe(0);
     await pollCount(page.getByRole("link", { name: "Open PR" })).toBe(0);
 
-    // Once that PR is merged, remaining branch changes are a new publication opportunity.
     await emitPullRequests(gateway, watchedKey, {
       pullRequests: [
         pullRequest(125200, {

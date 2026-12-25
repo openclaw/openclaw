@@ -1,6 +1,6 @@
 import tls from "node:tls";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { hasEnvHttpProxyConfigured } from "../infra/net/proxy-env.js";
@@ -19,7 +19,6 @@ type ProxyEnvSource = {
   label: "doctor process" | "installed Gateway service";
 };
 
-/** Emits a managed-loopback failure or the web_fetch proxy diagnostic when relevant. */
 export async function noteWebFetchProxyDiagnostic(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -38,19 +37,19 @@ export async function noteWebFetchProxyDiagnostic(params: {
       loopbackMode === "proxy" || loopbackMode === "block"
         ? [
             `- proxy.loopbackMode=${loopbackMode} prevents direct local routing. Restore it with:`,
-            `  ${formatCliCommand("openclaw config set proxy.loopbackMode gateway-only")}`,
+            `  ${formatRecoveryCommand("openclaw config set proxy.loopbackMode gateway-only", env)}`,
           ]
         : [
             "- Temporarily disable managed routing to recover local connections:",
-            `  ${formatCliCommand("openclaw config set proxy.enabled false")}`,
+            `  ${formatRecoveryCommand("openclaw config set proxy.enabled false", env)}`,
             "- If external traffic requires a proxy, keep HTTP_PROXY/HTTPS_PROXY and set NO_PROXY=127.0.0.1,localhost,::1 in the Gateway service environment.",
           ];
     note(
       [
         "- Managed proxy routing (proxy.enabled) is active, but a request to this process's loopback listener failed. This can cause WebChat/Codex handshake errors or 502 responses.",
-        `- Inspect the proxy configuration: ${formatCliCommand("openclaw config get proxy")}`,
+        `- Inspect the proxy configuration: ${formatRecoveryCommand("openclaw config get proxy", env)}`,
         ...repair,
-        `- Apply the change: ${formatCliCommand("openclaw gateway restart")}`,
+        `- Apply the change: ${formatRecoveryCommand("openclaw gateway restart", env)}`,
       ].join("\n"),
       "Managed proxy loopback",
     );
@@ -105,7 +104,7 @@ export async function noteWebFetchProxyDiagnostic(params: {
       "- web_fetch still uses direct connections because tools.web.fetch.useTrustedEnvProxy is not enabled.",
       `- Direct TLS connectivity to ${DIRECT_PROBE_HOST}:${DIRECT_PROBE_PORT} ${directConnectivity === "reachable" ? "succeeded" : "failed"}.`,
       "- If direct web_fetch requests time out and the proxy is operator-controlled, enable the explicit opt-in:",
-      `  ${formatCliCommand("openclaw config set tools.web.fetch.useTrustedEnvProxy true")}`,
+      `  ${formatRecoveryCommand("openclaw config set tools.web.fetch.useTrustedEnvProxy true", env)}`,
       "- Keep the opt-in disabled for untrusted proxies; enabling it lets the proxy resolve DNS after OpenClaw's hostname checks.",
     ].join("\n"),
     "Web fetch proxy",

@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import type { Context } from "grammy";
 import { resolveAgentDir, resolveDefaultModelForAgent } from "openclaw/plugin-sdk/agent-runtime";
 import { parseExecApprovalCommandText } from "openclaw/plugin-sdk/approval-reply-runtime";
-import { buildCommandsMessagePaginated } from "openclaw/plugin-sdk/command-status";
+import {
+  buildCommandsMessagePaginated,
+  buildSkillsMessagePaginated,
+} from "openclaw/plugin-sdk/command-status";
+import { isUsageCostCommand } from "openclaw/plugin-sdk/command-surface";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import { applySessionModelSelection } from "openclaw/plugin-sdk/model-session-runtime";
 import {
@@ -58,10 +63,14 @@ import {
   getTelegramCallbackQueryAnswerPromise,
   startTelegramCallbackQueryAnswer,
 } from "./callback-query-answer-state.js";
-import { buildCommandsPaginationKeyboard } from "./command-ui.js";
+import { buildCommandsPaginationKeyboard, buildSkillsKeyboard } from "./command-ui.js";
 import { escapeTelegramHtml } from "./format-html.js";
 import { markdownToTelegramHtml } from "./format.js";
-import { resolveTelegramInlineButtonsScope } from "./inline-buttons.js";
+import { resolveTelegramGroupPromptSettings } from "./group-config-helpers.js";
+import {
+  isTelegramInlineButtonsAvailableInChat,
+  resolveTelegramInlineButtonsScope,
+} from "./inline-buttons.js";
 import {
   buildModelsKeyboard,
   buildProviderKeyboard,
@@ -128,8 +137,6 @@ export function createTelegramCallbackRouter({
     }
 
     try {
-      // A channel post's buttons belong to that channel's conversation, as its posts do
-      // (bot-handlers.inbound-pipeline.ts treats channel posts as supergroup messages).
       const callbackMessage =
         callback.message?.chat.type === "channel"
           ? {
@@ -147,8 +154,6 @@ export function createTelegramCallbackRouter({
       const hasReservedModelPrefix = data.startsWith("mdl1~");
       const hasReservedOpaquePrefix = hasTelegramOpaqueCallbackPrefix(data);
       const opaqueCallbackData = parseTelegramOpaqueCallbackData(callback.data?.trimStart());
-      // Agent-authored values stay data even when slash-prefixed; commands use action.type "command".
-      // Agent buttons already delivered by v2026.11.5 continue as their marked value.
       const agentCallbackData = parseTelegramAgentCallbackData(data) ?? data;
       const agentCallbackText = agentControlText(agentCallbackData);
       const hasReservedTypedPrefix = hasReservedOpaquePrefix || agentCallbackText !== undefined;
@@ -170,12 +175,11 @@ export function createTelegramCallbackRouter({
         cfg: authorizationCfg,
         accountId,
       });
-      const inlineButtonsUnavailable =
-        inlineButtonsScope === "off" ||
-        (inlineButtonsScope === "dm" && isGroup) ||
-        (inlineButtonsScope === "group" && !isGroup);
-      // Runtime controls retain their authorization after inline-button capability changes.
-      // Stale typed controls cross this gate only to render their terminal result.
+      const inlineButtonsUnavailable = !isTelegramInlineButtonsAvailableInChat({
+        cfg: authorizationCfg,
+        accountId,
+        isGroup,
+      });
       if (
         !isRuntimeControlCallback &&
         inlineButtonsUnavailable &&
@@ -229,8 +233,6 @@ export function createTelegramCallbackRouter({
           }
         }
       };
-      // Callback data comes from the client and need not belong to the pressed message. A message
-      // whose keyboard lacks the data keeps its buttons and gets no notice.
       const callbackKeyboard = callbackMessage.reply_markup?.inline_keyboard ?? [];
       const callbackDataOnMessage = callbackKeyboard.some((row) =>
         row.some((button) => "callback_data" in button && button.callback_data === callback.data),
@@ -381,9 +383,10 @@ export function createTelegramCallbackRouter({
         }
       };
 
-      const paginationMatch = data.match(/^commands_page_(\d+|noop)(?::(.+))?$/);
+      const paginationMatch = data.match(/^(commands|skills)_page_(\d+|noop)(?::(.+))?$/);
       if (paginationMatch) {
-        const pageValue = paginationMatch[1];
+        const list = paginationMatch[1];
+        const pageValue = paginationMatch[2];
         if (pageValue === "noop") {
           return;
         }
@@ -391,24 +394,41 @@ export function createTelegramCallbackRouter({
         if (page === undefined) {
           return;
         }
-        const agentId = paginationMatch[2]?.trim() || (await resolveSessionState()).agentId;
+        const session = await retryModelAction(resolveSessionState);
+        const agentId = (list === "commands" && paginationMatch[3]?.trim()) || session.agentId;
+        const { skillFilter } = resolveTelegramGroupPromptSettings(eventAuthContext);
         const result = await retryModelAction(async () => {
           const skillCommands = await prepareSkillCommandsForAgents({
             cfg: runtimeCfg,
             agentIds: [agentId],
+            skillFilter,
+            ...(agentId === session.agentId
+              ? { sessionEntry: session.sessionEntry, sessionKey: session.sessionKey }
+              : {}),
           });
-          return buildCommandsMessagePaginated(runtimeCfg, skillCommands, {
+          if (list === "skills") {
+            const skills = buildSkillsMessagePaginated(skillCommands, { page });
+            return { text: skills.text, buttons: buildSkillsKeyboard(skills) };
+          }
+          const commands = buildCommandsMessagePaginated(runtimeCfg, skillCommands, {
             page,
             forcePaginatedList: true,
             surface: "telegram",
           });
+          return {
+            text: commands.text,
+            buttons:
+              commands.totalPages > 1
+                ? buildCommandsPaginationKeyboard(
+                    commands.currentPage,
+                    commands.totalPages,
+                    agentId,
+                  )
+                : [],
+          };
         });
         const keyboard =
-          result.totalPages > 1
-            ? buildInlineKeyboard(
-                buildCommandsPaginationKeyboard(result.currentPage, result.totalPages, agentId),
-              )
-            : undefined;
+          result.buttons.length > 0 ? buildInlineKeyboard(result.buttons) : undefined;
         try {
           await editCallbackMessage(markdownToTelegramHtml(result.text), {
             parse_mode: "HTML",
@@ -419,13 +439,12 @@ export function createTelegramCallbackRouter({
             throw new TelegramRetryableCallbackError(editErr);
           }
         }
-        const session = await resolveSessionState();
         await recordDeliveredCommandExchange({
           config: runtimeCfg,
           agentId: session.agentId,
           sessionKey: session.sessionKey,
           expectedSessionId: session.sessionEntry?.sessionId,
-          commandText: `/commands ${page}`,
+          commandText: list === "skills" ? "/skill" : "/commands",
           commandId: `telegram:${accountId}:${callback.id}`,
           replyId: String(callbackMessage.message_id),
           replyText: result.text,
@@ -559,7 +578,7 @@ export function createTelegramCallbackRouter({
             cfg: runtimeCfg,
             agentId: sessionState.agentId,
           });
-          const isDefaultSelection =
+          const matchesAgentDefault =
             selection.provider === resolvedDefault?.provider &&
             selection.model === resolvedDefault?.model;
           const persistedSessionEntry = sessionState.sessionEntry;
@@ -597,8 +616,8 @@ export function createTelegramCallbackRouter({
               request: {
                 provider: selection.provider,
                 model: selection.model,
-                isDefault: isDefaultSelection,
-                runtime: isDefaultSelection ? { kind: "clear" } : { kind: "unchanged" },
+                isDefault: matchesAgentDefault,
+                runtime: matchesAgentDefault ? { kind: "clear" } : { kind: "unchanged" },
               },
               markLiveSwitchPending: true,
             }),
@@ -607,6 +626,7 @@ export function createTelegramCallbackRouter({
             await showModelReply(`❌ ${applied.message}`, []);
             return;
           }
+          const isDefaultSelection = sessionEntry.modelOverrideSource === "default";
           const defaultAuthProfileNotice =
             isDefaultSelection && previousAuthProfileId
               ? sessionStore[sessionState.sessionKey]?.authProfileOverride?.trim() ===
@@ -647,7 +667,13 @@ export function createTelegramCallbackRouter({
         date: resolveTelegramUpdateReceivedAtSeconds(ctx.update),
       });
       const syntheticCtx = buildSyntheticContext(ctx, syntheticMessage);
-      await processMessageWithReplyChain({
+      const released =
+        isTelegramSpooledReplayUpdate(ctx.update) &&
+        isUsageCostCommand(callbackCommandText, ctx.me?.username)
+          ? createDeferred()
+          : undefined;
+      const processing = processMessageWithReplyChain({
+        onTurnDeferred: released?.resolve,
         ctx: syntheticCtx,
         msg: syntheticMessage,
         allMedia: [],
@@ -660,6 +686,7 @@ export function createTelegramCallbackRouter({
           channelIngressResolvers: [senderIngress],
         },
       });
+      await (released ? Promise.race([processing, released.promise]) : processing);
     } catch (err) {
       if (err instanceof TelegramRetryableCallbackError) {
         if (isPermanentTelegramCallbackEditError(err.cause)) {

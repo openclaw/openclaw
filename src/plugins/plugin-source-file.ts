@@ -25,8 +25,6 @@ import {
   markPluginSourceAcquisitionError,
 } from "./plugin-instance-error.js";
 
-// Git rollback trees retain links relative to their final location. Only explicit
-// dependency selection may own them; incidental plugin walks must leave them alone.
 export const isPluginSourceEntry = (name: string): boolean =>
   name !== "node_modules" && name !== ".git" && !isGitRuntimeStagingName(name);
 
@@ -34,7 +32,6 @@ export function readPluginCapturedCode(filename: string, capturedDirectory = fal
   try {
     return fs.readFileSync(filename, "utf8");
   } catch (error) {
-    // Only a recorded directory selection is source validation; changed private type loses custody.
     throw capturedDirectory && hasErrnoCode(error, "EISDIR")
       ? markPluginSourceAcquisitionError(error)
       : clearPluginSourceAcquisitionError(error);
@@ -65,7 +62,6 @@ export function inspectPluginCaptureSource(
   return { real, directory: acquirePluginSource(() => fs.statSync(real), !prepared).isDirectory() };
 }
 
-/** Selected directory traversal shares cycle detection with synchronous and cooperative capture. */
 export function createPluginSourceDirectoryCapture(
   captureFile: (source: string, ancestors: Set<string>) => Generator<void, void, void>,
 ) {
@@ -101,7 +97,6 @@ export function createPluginSourceDirectoryCapture(
   };
 }
 
-// Capture and native module hooks are synchronous; no read retains this scratch buffer.
 const scratch = Buffer.allocUnsafe(64 * 1024);
 const SMALL_SOURCE_COPY_BYTES = 64 * 1024;
 
@@ -116,6 +111,15 @@ export const pluginSourceIdentityChangedOnlyByCtime = (
   current: string,
 ): boolean =>
   previous.slice(0, previous.lastIndexOf(":")) === current.slice(0, current.lastIndexOf(":"));
+
+// Records the copy's identity only when it held across hashing, so a concurrent write cannot
+// pair a stale digest with a fresh identity.
+function hashCopiedDescriptor(fd: number, sourceIdentity: string) {
+  const before = pluginSourceStatIdentity(fs.fstatSync(fd, { bigint: true }));
+  const content = hashPluginSourceDescriptor(fd);
+  const after = pluginSourceStatIdentity(fs.fstatSync(fd, { bigint: true }));
+  return { ...content, sourceIdentity, ...(before === after ? { capturedIdentity: after } : {}) };
+}
 
 function withPluginSourceFile<T>(
   source: string,
@@ -170,11 +174,6 @@ function isPluginNativeDescriptor(fd: number): boolean {
   );
 }
 
-/**
- * fs-safe copy admission compares an ordinary and a native realpath of its root, so a
- * Windows 8.3 alias such as `C:\Users\RUNNER~1` always reads as a moved root.
- * Rebase the admitted source onto the root's native spelling before handing it over.
- */
 function resolveNativeCopySource(boundary: string, source: string) {
   if (process.platform !== "win32") {
     return { rootPath: boundary, absolutePath: source };
@@ -213,8 +212,6 @@ export function copyPluginSourceFile(
         const mode = options.preserveSourceMode
           ? Number(admitted.mode & 0o777n)
           : 0o600 | Number(admitted.mode & 0o100n);
-        // Windows needs this path most: fs-safe skips native copies and path-admission
-        // caching on win32, so guarded clones of every small file stall Gateway startup.
         if (
           admitted.size <= BigInt(SMALL_SOURCE_COPY_BYTES) &&
           !/\.(?:node|so|dylib|dll)$/iu.test(source) &&
@@ -224,8 +221,6 @@ export function copyPluginSourceFile(
           const hashCopiedContent = options.hashCopiedContent;
           using copied = createFileSync(target, { mode: 0o600 });
           const identity = fs.fstatSync(copied.fd, { bigint: true });
-          // The pinned source and exclusive output own this synchronous transfer.
-          // Source edits after opening are best effort; validate the completed destination once.
           const bytes = copyFileDescriptorSync(fd, copied.fd, {
             maxBytes: Number(admitted.size),
           });
@@ -254,13 +249,9 @@ export function copyPluginSourceFile(
             );
           }
           return hashCopiedContent
-            ? {
-                ...hashPluginSourceDescriptor(copied.fd),
-                sourceIdentity: pluginSourceStatIdentity(admitted),
-              }
+            ? hashCopiedDescriptor(copied.fd, pluginSourceStatIdentity(admitted))
             : undefined;
         }
-        // Keep our pin alive; fs-safe binds its own admitted open to this exact inode.
         using copied = (options.copyFile ?? copyRootFileSync)({
           source: resolveNativeCopySource(boundary, source),
           destination: { rootPath: path.dirname(target), absolutePath: target },
@@ -273,16 +264,13 @@ export function copyPluginSourceFile(
         if (metrics) {
           metrics.copiedBytes += copied.bytes;
         }
-        // The initial hash belongs to the copied descriptor; receipts still recheck its path.
         return options.hashCopiedContent
-          ? {
-              ...hashPluginSourceDescriptor(copied.fd),
-              sourceIdentity: pluginSourceStatIdentity(admitted, copied.sourceIdentity),
-            }
+          ? hashCopiedDescriptor(
+              copied.fd,
+              pluginSourceStatIdentity(admitted, copied.sourceIdentity),
+            )
           : undefined;
       } catch (error) {
-        // fs-safe wraps native failures; retain the disk-full code and detail that
-        // plugin-load diagnostics use to explain how to recover.
         if (
           error instanceof FsSafeError &&
           collectErrorGraphCandidates(error, readErrorCauses).some(
@@ -303,20 +291,16 @@ export function copyPluginSourceFile(
       }
     },
     options.openFile,
-    // Retained copies and receipt reads validate private custody, rather than new source input.
     options.preserveSourceMode !== true,
   );
 }
 
-/** Returns true for a hardlink, false for a verified independent copy. */
 export function linkPluginSourceFile(source: string, boundary: string, target: string): boolean {
   return withPluginSourceFile(source, boundary, (fd) => {
     const admitted = fs.fstatSync(fd, { bigint: true });
     fs.linkSync(source, target);
     const linked = fs.statSync(target, { bigint: true });
     if (linked.dev !== admitted.dev || linked.ino !== admitted.ino) {
-      // Some filesystems materialize link() as a copy. Discard that unverified
-      // output and bind the guarded copy to the inode still pinned by this fd.
       fs.unlinkSync(target);
       copyPluginSourceFile(source, boundary, target, { expectedSourceIdentity: admitted });
       return false;

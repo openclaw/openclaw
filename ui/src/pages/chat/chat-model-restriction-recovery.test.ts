@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { AgentRuntimeRestrictionErrorDetails } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
@@ -8,6 +8,7 @@ import type { SessionsPatchResult } from "../../api/types.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { waitForConfirmDialogActions } from "../../test-helpers/modal-dialog.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
@@ -17,10 +18,7 @@ import { retireChatModelSelectionOwnership, switchChatModel } from "./chat-sessi
 import { getPendingChatPickerPatch, patchChatSessionSettings } from "./chat-settings-patches.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 const recovery = {
   action: "use-native-permissions",
@@ -52,6 +50,7 @@ function fixture(
     details?: Partial<AgentRuntimeRestrictionErrorDetails>;
     scopes?: string[];
     rejectRecovery?: boolean;
+    listRefreshError?: string;
     send?: boolean;
     repeatRefusal?: boolean;
     unbound?: boolean;
@@ -106,7 +105,12 @@ function fixture(
     chatMessage: "Keep this draft; never replay it",
     currentSessionId: options.unbound ? undefined : recovery.sessionId,
     requestHandlers: {
-      "sessions.list": () => (materialized ? result : initialResult),
+      "sessions.list": () => {
+        if (patches > 1 && options.listRefreshError) {
+          throw new GatewayRequestError({ code: "UNAVAILABLE", message: options.listRefreshError });
+        }
+        return materialized ? result : initialResult;
+      },
       "config.get": () => ({
         hash: "config-revision",
         config: {
@@ -152,7 +156,6 @@ function fixture(
     : undefined;
   onTestFinished(async () => {
     stopSessionUpdates?.();
-    // Cancellation must also join a selection still loading its recovery dialog.
     const pendingSelections = Object.values(host.chatModelSwitchPromises ?? {});
     retireChatModelSelectionOwnership(host);
     try {
@@ -260,6 +263,18 @@ it.each([false, true])(
   },
 );
 
+it("reports the saved native recovery when the separate session read fails", async () => {
+  const { host, selection, modal } = await selecting({
+    listRefreshError: "Fixture session roster temporarily unavailable.",
+  });
+  click(modal, "Continue for this session");
+  await expect(selection).resolves.toBe(true);
+  expectRequestCounts(host.request, { "sessions.patch": 2, "chat.send": 0, "config.patch": 0 });
+  expect(host.chatError).toBe(
+    "OpenClaw saved the session update but couldn’t refresh this session. Reload to see the saved model and permissions.\nFixture session roster temporarily unavailable.",
+  );
+});
+
 it.each([
   { sessionKey: "global", rememberedAgentId: "selected-agent" },
   { sessionKey: "agent:selected-agent:chat", rememberedAgentId: "selected-agent" },
@@ -279,6 +294,30 @@ it.each([
     });
     expect(patches[1]?.[1]).not.toHaveProperty("nativeRuntimeConsent");
     expect(requestCalls(host.request, "config.patch")).toHaveLength(0);
+  },
+);
+
+it.each([
+  ["permission-mode", "OpenCode can’t enforce this session’s current permissions."],
+  ["sandbox", "OpenCode runs on the computer running OpenClaw, outside this session’s sandbox."],
+  [
+    "tool-policy",
+    "OpenCode can’t enforce this session’s restrictions on the tools it runs itself.",
+  ],
+  ["workspace-only", "OpenCode can’t limit its own file access to this session’s workspace."],
+] as const)(
+  "explains the %s refusal before and after canceling confirmation",
+  async (reason, text) => {
+    const { host, selection, modal } = await selecting({ details: { reason } });
+    expect(modal.textContent).toContain(text);
+    expect(modal.textContent).toContain("OpenClaw-managed tools keep their own policy checks.");
+    click(modal, "Cancel");
+    await expect(selection).resolves.toBe(false);
+    expect(host.chatError).toBe(
+      `${text} Choose another model to keep this session’s current execution restrictions.`,
+    );
+    expect(host.chatMessage).toBe("Keep this draft; never replay it");
+    expectRequestCounts(host.request, { "sessions.patch": 1, "config.patch": 0, "chat.send": 0 });
   },
 );
 
@@ -365,7 +404,6 @@ it("rechecks a confirmed recovery after the shared settings tail, before dispatc
   await waitForFast(() => expect(requestCalls(host.request, "sessions.patch")).toHaveLength(2));
   const previousTail = getPendingChatPickerPatch(host, "global", "selected-agent");
   click(modal, "Continue for this session");
-  // Observe admission behind the held mutation before revoking UI authority.
   await waitForFast(() =>
     expect(getPendingChatPickerPatch(host, "global", "selected-agent")).not.toBe(previousTail),
   );

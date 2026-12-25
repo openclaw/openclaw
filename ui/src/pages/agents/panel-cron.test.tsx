@@ -1,14 +1,21 @@
 /* @vitest-environment jsdom */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { flush } from "solid-js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { startConnect } from "../../api/gateway-handshake.test-support.ts";
+import { MockWebSocket } from "../../api/gateway-socket.test-support.ts";
+import { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob, CronJobsListResult, CronStatus } from "../../api/types.ts";
 import { buildAgentContext } from "../../lib/agents/display.ts";
+import "../../lib/toast-host.tsx";
+import { createCronJob, cronJobsListResponse } from "../../test-helpers/cron.ts";
 import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -25,31 +32,12 @@ import {
 import { AgentCron } from "./panel-cron.tsx";
 
 function job(id: string, agentId = "main"): CronJob {
-  return {
-    id,
-    name: `Job ${id}`,
+  return createCronJob(id, `Job ${id}`, {
     agentId,
-    enabled: true,
-    createdAtMs: 0,
-    updatedAtMs: 0,
     schedule: { kind: "every", everyMs: 60_000 },
-    sessionTarget: "isolated",
     wakeMode: "now",
     payload: { kind: "agentTurn", message: "Synthetic summary" },
-    state: {},
-  };
-}
-function pageOf(jobs: CronJob[], total = jobs.length, offset = 0): CronJobsListResult {
-  const nextOffset = offset + jobs.length;
-  return {
-    jobs,
-    total,
-    offset,
-    limit: 200,
-    snapshotRevision: "cron-test",
-    hasMore: nextOffset < total,
-    nextOffset: nextOffset < total ? nextOffset : null,
-  };
+  });
 }
 function mount(request: GatewayRequestHandler) {
   const client = createTestGatewayClient(request);
@@ -119,7 +107,7 @@ describe("Agent Cron native reads and actions", () => {
     await waitForSolid(() => expect(jobRow(container, "Enabled").textContent).toContain("No"));
     expect(loading("Scheduler")).toBeTruthy();
     expect(loading("Agent automations")).toBeTruthy();
-    jobs.resolve(pageOf([]));
+    jobs.resolve(cronJobsListResponse());
     await waitForSolid(() => expect(container.textContent).toContain("No automations yet."));
     expect(loading("Scheduler")).toBeNull();
     expect(loading("Agent automations")).toBeNull();
@@ -136,7 +124,7 @@ describe("Agent Cron native reads and actions", () => {
       if (method === "cron.list" && failJobs) {
         throw new Error("Synthetic jobs unavailable");
       }
-      return pageOf([job("ready")]);
+      return cronJobsListResponse([job("ready")]);
     });
     await waitForSolid(() => expect(container.textContent).toContain("Job ready"));
     const row = jobRow(container, "Job ready");
@@ -190,7 +178,7 @@ describe("Agent Cron native reads and actions", () => {
     expect(container.textContent).not.toContain("0 of");
     expect(jobRow(container, "Enabled").textContent).toContain("No");
     expect(jobRow(container, "Next wake").textContent).toContain("n/a");
-    result = Promise.resolve(pageOf([]));
+    result = Promise.resolve(cronJobsListResponse());
     button(container, "Refresh").click();
     await waitForSolid(() => expect(container.textContent).toContain("No automations yet."));
     const client = context.gateway.snapshot.client;
@@ -205,7 +193,7 @@ describe("Agent Cron native reads and actions", () => {
       if (method === "cron.status") {
         return { enabled: true, jobs: 51, nextWakeAtMs: null };
       }
-      return pageOf(jobs);
+      return cronJobsListResponse(jobs, { limit: 200 });
     });
     await waitForSolid(() => expect(container.querySelector(".cron-load-more")).not.toBeNull());
     const row = jobRow(container, "Job 00");
@@ -219,6 +207,61 @@ describe("Agent Cron native reads and actions", () => {
       "/automations?job=50&tab=settings",
     );
     expect(jobRow(container, "Job 00")).toBe(row);
+  });
+
+  it("toasts one confirmed pre-dispatch failure and leaves an uncertain reply inline", async () => {
+    const message = "The server could not start the request within 30 seconds. Please try again.";
+    const error = {
+      code: "UNAVAILABLE",
+      message,
+      retryable: true,
+      details: { reason: "request-start-timeout" },
+    };
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const transport = new GatewayBrowserClient({ url: "ws://127.0.0.1:18789" });
+    let runs = 0;
+    const { container } = mount((method, params) => {
+      if (method === "cron.run") {
+        if (++runs === 1) {
+          return transport.request(method, params);
+        }
+        throw new GatewayRequestError(error);
+      }
+      return method === "cron.status"
+        ? { enabled: true, jobs: 1, nextWakeAtMs: null }
+        : cronJobsListResponse([job("main")]);
+    });
+    const host = document.createElement("openclaw-toast-host");
+    document.body.append(host);
+    try {
+      await host.updateComplete;
+      const { ws, connectFrame } = await startConnect(transport);
+      ws.emitMessage(gatewaySuccessFrame(connectFrame.id, gatewayHelloForMethods(["cron.run"])));
+      await waitForSolid(() => expect(transport.connected).toBe(true));
+      await waitForSolid(() => expect(button(container, "Run now").disabled).toBe(false));
+      button(container, "Run now").click();
+      await waitForSolid(() => expect(button(container, "Run now").disabled).toBe(true));
+      expect(host.querySelector(".app-toast--error")).toBeNull();
+      const request = JSON.parse(ws.sent.at(-1) ?? "null") as { method: string; id: string };
+      expect(request.method).toBe("cron.run");
+      ws.emitMessage({ type: "res", id: request.id, ok: false, error });
+      await waitForSolid(() => {
+        expect(host.querySelectorAll(".app-toast--error")).toHaveLength(1);
+        expect(host.textContent).toContain("Job main: The server could not start the request");
+        expect(container.textContent).not.toContain(message);
+        expect(button(container, "Run now").disabled).toBe(false);
+      });
+      expect(runs).toBe(1);
+
+      button(container, "Run now").click();
+      await waitForSolid(() => expect(container.textContent).toContain(message));
+      expect(host.querySelectorAll(".app-toast--error")).toHaveLength(1);
+      expect(runs).toBe(2);
+    } finally {
+      host.remove();
+      transport.stop();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("reports a failed run, retries, and releases pending presentation when the selected agent changes", async () => {
@@ -237,7 +280,7 @@ describe("Agent Cron native reads and actions", () => {
       }
       const agentId =
         isRecord(params) && typeof params.agentId === "string" ? params.agentId : "main";
-      return pageOf([job(agentId, agentId)]);
+      return cronJobsListResponse([job(agentId, agentId)]);
     });
     await waitForSolid(() => expect(container.textContent).toContain("Job main"));
     button(container, "Run now").click();

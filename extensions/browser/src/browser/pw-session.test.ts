@@ -159,17 +159,23 @@ describe("pw-session refLocator", () => {
   });
 
   it.each([
-    ["aria", { roleRefsMode: "aria" }, "aria-ref=e1"],
-    [
-      "backend-marked DOM",
-      { roleRefs: { e1: { role: "button", name: "OK", domMarker: true } } },
-      `[${BROWSER_REF_MARKER_ATTRIBUTE}="e1"]`,
-    ],
-  ] as const)("uses %s locators for role refs", (_mode, refs, selector) => {
+    ["e1", `[${BROWSER_REF_MARKER_ATTRIBUTE}="e1"]`],
+    ["f0e1", "aria-ref=e1"],
+    ["f3e1", "aria-ref=f3e1"],
+  ])("resolves %s to its own snapshot style", (ref, selector) => {
     const { page, mocks, state } = observedPage();
-    Object.assign(state, refs);
-    refLocator(page, "e1");
+    state.roleRefs = { e1: { role: "button", name: "OK", domMarker: true } };
+    state.roleRefsMode = "aria";
+    refLocator(page, ref);
     expect(mocks.locator).toHaveBeenCalledWith(selector);
+  });
+
+  it.each(["f0e1", "f3e1"])("rejects AI ref %s once a role snapshot replaces it", (ref) => {
+    const { page, mocks, state } = observedPage();
+    state.roleRefs = { e1: { role: "button", name: "OK", domMarker: true } };
+    state.roleRefsMode = "role";
+    expect(() => refLocator(page, ref)).toThrow(`Unknown ref "${ref}"`);
+    expect(mocks.locator).not.toHaveBeenCalled();
   });
 
   it("rejects unknown ax refs instead of timing out on aria-ref locators", () => {
@@ -217,7 +223,10 @@ describe("pw-session role refs cache", () => {
 
 describe("pw-session ensurePageState", () => {
   it("stores unmanaged downloads under unique managed paths", async () => {
-    const { send } = observedPage();
+    const { page, state, send } = observedPage();
+    const error = new Error("Passive save failed");
+    const failed = send("failed.pdf", vi.fn().mockRejectedValue(error));
+    await expect(failed.path?.()).rejects.toBe(error);
 
     const saveAsA = saveContents("download-a");
     const saveAsB = saveContents("download-b");
@@ -244,6 +253,23 @@ describe("pw-session ensurePageState", () => {
     }
     await expect(fs.readFile(managedPathA ?? "", "utf8")).resolves.toBe("download-a");
     await expect(fs.readFile(managedPathB ?? "", "utf8")).resolves.toBe("download-b");
+
+    const recovered = createDownloadCaptureForPage(page, state, 1_000, {
+      mode: "explicit",
+      pendingDownload: state.unreportedDownloads?.shift(),
+    });
+    await expect(recovered.promise).resolves.toMatchObject({ path: managedPathA });
+    expect(saveAsA).toHaveBeenCalledOnce();
+
+    const outputPath = `${managedPathB} renamed.pdf `;
+    const renamed = createDownloadCaptureForPage(page, state, 1_000, {
+      mode: "explicit",
+      pendingDownload: state.unreportedDownloads?.shift(),
+      outputPath,
+      outputRoot: DEFAULT_DOWNLOAD_DIR,
+    });
+    await expect(renamed.promise).resolves.toMatchObject({ path: outputPath });
+    await expect(fs.readFile(outputPath, "utf8")).resolves.toBe("download-b");
   });
 
   it("suppresses unmanaged download save rejections until path is awaited", async () => {

@@ -18,6 +18,9 @@ vi.mock("../dispatch.js", () => ({
   dispatchInboundMessageWithRoutedChannelDispatcher: vi.fn(
     async (params: { replyOptions?: { internalEventExecution?: unknown } }) => {
       admitted.execution.push(params.replyOptions?.internalEventExecution);
+      const execution = params.replyOptions?.internalEventExecution as SessionEventExecution;
+      execution.onStarted("resume-run");
+      execution.onStarted("resume-run");
       throw new Error("stop after admission");
     },
   ),
@@ -25,10 +28,8 @@ vi.mock("../dispatch.js", () => ({
 
 const scope = { agentId: "main", sessionKey: "agent:main:restart-requester" };
 const latest = { channel: "telegram", to: "-100002" };
-const requester = { channel: "telegram", to: "123" };
+const requester = { channel: "telegram", to: "123", threadId: 77, accountId: "bot" };
 
-// Only a restart resume admitted on the interrupted requester's saved route may let its own
-// shell calls save that route; a resume on the session's latest route must not.
 it.for([
   {
     name: "a restart resume on the requester's saved route",
@@ -50,6 +51,16 @@ it.for([
     options: { source: "exec", deliveryContext: requester, restartReplyToId: "10" },
     restartRequester: undefined,
   },
+  {
+    name: "a silent recovery",
+    options: { source: "restart", deliver: false },
+    restartRequester: undefined,
+  },
+  {
+    name: "a Discord channel",
+    options: { source: "restart", deliveryContext: { channel: "discord", to: "channel:123" } },
+    restartRequester: { replyToId: undefined },
+  },
 ] as const)(
   "marks the restart requester only for $name",
   ({ options, restartRequester }, { signal, onTestFinished }) =>
@@ -68,9 +79,13 @@ it.for([
           scope.agentId,
           scope.sessionKey,
         );
+        const stop = vi.fn();
+        const startTyping = vi.fn(() => stop);
+        const sendNotice = vi.fn(async () => ({ suppressed: false }));
         const receipt = enqueueSessionEventForHost("Resume interrupted work", {
           ...scope,
           expectedTarget,
+          restartProgress: { startTyping, sendNotice },
           ...options,
         });
         await expect(withinTest(receipt.settled, signal)).resolves.toMatchObject({
@@ -78,6 +93,25 @@ it.for([
         });
         expect(admitted.execution).toHaveLength(1);
         const execution = admitted.execution[0] as SessionEventExecution;
+        if (options.source === "restart" && !("deliver" in options)) {
+          const route = "deliveryContext" in options ? options.deliveryContext : latest;
+          expect(sendNotice).toHaveBeenCalledTimes(1);
+          expect(sendNotice).toHaveBeenCalledWith(
+            expect.objectContaining({
+              ...route,
+              text: "Resumed after gateway restart.",
+              replyToId: restartRequester?.replyToId,
+            }),
+          );
+          expect(startTyping).toHaveBeenCalledTimes(1);
+          expect(startTyping).toHaveBeenCalledWith(
+            expect.objectContaining({ ...route, runId: "resume-run" }),
+          );
+          expect(stop).toHaveBeenCalledTimes(1);
+        } else {
+          expect(sendNotice).not.toHaveBeenCalled();
+          expect(startTyping).not.toHaveBeenCalled();
+        }
         expect(execution.restartRequester).toEqual(restartRequester);
       } finally {
         resetSystemEventsForTest();

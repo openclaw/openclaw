@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/memory-core",
-  "version": "2026.12.5",
+  "version": "2026.12.20",
   "private": true,
   "description": "OpenClaw core memory search plugin",
   "type": "module",
@@ -10,12 +10,12 @@
     "./worker-api.js": "./worker-api.ts"
   },
   "dependencies": {
-    "@openclaw/fs-safe": "0.28.2",
+    "@openclaw/fs-safe": "0.29.1",
     "@solidjs/web": "2.0.5",
     "solid-js": "2.0.5",
     "json5": "2.2.3",
     "kysely": "0.29.9",
-    "p-limit": "7.3.3",
+    "markdown-it": "15.0.3",
     "typebox": "1.4.5"
   },
   "devDependencies": {
@@ -25,7 +25,7 @@
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.5"
+    "openclaw": ">=2026.12.20"
   },
   "peerDependenciesMeta": {
     "openclaw": {

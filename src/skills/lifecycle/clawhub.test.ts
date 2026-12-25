@@ -593,7 +593,6 @@ describe("skills-clawhub", () => {
       await fs.symlink(target, lockPath);
     } catch (error) {
       if (process.platform === "win32" && hasErrnoCode(error, "EPERM")) {
-        // Windows file symlinks require a host-granted capability.
         context.skip();
         return;
       }
@@ -781,8 +780,6 @@ describe("skills-clawhub", () => {
       baseUrl: undefined,
       forceInstall: true,
     });
-    // GitHub-backed skills are approved by the install resolver before it
-    // returns this pinned commit; they do not have a ClawHub release version.
     expect(mocks.verdict).not.toHaveBeenCalled();
     expect(mocks.github).toHaveBeenCalledWith({ repo: "NVIDIA/skills", commit });
     expect(mocks.install.mock.calls[0]?.[0]?.sourceDir).toBe(
@@ -815,6 +812,20 @@ describe("skills-clawhub", () => {
     expect(result.ok).toBe(false);
     expect(result.ok ? "" : result.error).toContain("expected a full 40-character commit SHA");
     expectUnused(mocks.github, mocks.extract, mocks.install);
+  });
+
+  it("updates from the recorded registry when only the ClawHub lockfile is restored", async () => {
+    const skillDir = await hub.writeTrackedSkill(workspaceDir, "agentreceipt");
+    await fs.rm(skillDir, { recursive: true });
+    hub.mockInstalledSkillFile("# AgentReceipt\n");
+
+    const results = await hub.updateSkillsFromClawHub({
+      workspaceDir,
+      baseUrl: "https://clawhub.ai",
+    });
+
+    expect(mocks.resolve).toHaveBeenCalledWith({ slug: "agentreceipt", baseUrl: privateRegistry });
+    expect(results).toMatchObject([{ ok: true }]);
   });
 
   it("updates skills.sh installs with the stored reference", async () => {

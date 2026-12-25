@@ -258,7 +258,6 @@ it("projects per-connection catalog presentations through refresh and retirement
   const provider = "workstation";
   const model = { id: "stable-id", name: "Local model", provider };
   const source = createApplicationGateway(createApplicationGatewaySnapshot({ client: first }));
-  // This standalone leaf exercises Gateway observation only, as in the canonical context harness.
   const context = { gateway: source.gateway } as ApplicationContext;
   const view = render(() => (
     <ApplicationProvider value={context}>
@@ -301,4 +300,22 @@ it("projects per-connection catalog presentations through refresh and retirement
   flush();
   expect(initial()).toBe("W");
   expect(readCachedProviderPresentation(second, provider)).toBeUndefined();
+});
+
+it("shows the model maker's icon when its provider has none", () => {
+  const view = render(() => (
+    <>
+      <ProviderBrandIcon provider="cliproxy" family="anthropic" />
+      <ProviderBrandIcon provider="openai" family="anthropic" />
+      <ProviderBrandIcon provider="cliproxy" family="unknown-lab" />
+      <ProviderBrandIcon provider="cliproxy" />
+    </>
+  ));
+  const icons = [...view.container.querySelectorAll<HTMLElement>(".provider-brand-icon")];
+  expect(icons.map((icon) => icon.dataset.providerIcon ?? icon.textContent)).toEqual([
+    "claude",
+    "codex",
+    "C",
+    "C",
+  ]);
 });

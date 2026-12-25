@@ -12,12 +12,14 @@ import {
   resolveResumeSession,
   type SessionPickerChoice,
 } from "../tui/tui-session-picker.js";
+import { formatRecoveryCommand } from "./command-format.js";
 import type { ResumeCliOptions } from "./resume-cli.js";
 import { registerSignalExitGate } from "./signal-exit-barrier.js";
 import { isTerminalInteractive } from "./terminal-interactivity.js";
 
-const RESUME_INTERACTIVE_TERMINAL_GUIDANCE =
-  "Attaching to a session requires an interactive terminal. Re-run `openclaw resume [query]` from an interactive terminal.";
+function inspectSessionsHint() {
+  return `\`${formatRecoveryCommand("openclaw sessions --all-agents --limit all")}\` to inspect stored sessions across local agents`;
+}
 const RESUME_HANDOFF_UNRESOLVED =
   "Could not resolve the session handoff. Copy a fresh command from the Control UI.";
 
@@ -50,8 +52,6 @@ async function connectResumeGateway(opts: ResumeCliOptions, handoffTarget: boole
       ? { allowConfiguredAuthForExactTarget: true, suppressEnvAuthFallback: true }
       : {}),
   });
-  // The transport exists before the handshake completes, so cancellation must be
-  // registered here: the reported interruption arrives while the peer withholds it.
   let interrupted = false;
   let signalInterrupted = () => {};
   const interruptedWait = new Promise<void>((resolve) => {
@@ -83,7 +83,6 @@ async function connectResumeGateway(opts: ResumeCliOptions, handoffTarget: boole
   }
 }
 
-/** Retain transport cleanup until its owning branch settles, even if stop rejects. */
 function trackResumeClientGate(client: GatewayChatClient, onInterrupt: () => void) {
   let releaseGate = () => {};
   const gateFinished = new Promise<void>((resolve) => {
@@ -117,10 +116,13 @@ export async function runResumeCommand(query: string | undefined, opts: ResumeCl
   }
   const handoff = encodedHandoff === undefined ? undefined : decodeResumeHandoff(encodedHandoff);
   if (!isTerminalInteractive()) {
-    throw new Error(RESUME_INTERACTIVE_TERMINAL_GUIDANCE);
+    throw new Error(
+      "Attaching to a session requires an interactive terminal. Re-run the same command from an interactive terminal.",
+    );
   }
   const resolvedQuery = query?.trim();
   const parsedQuery = parseAgentSessionKey(resolvedQuery);
+  const reuseGatewayOptions = Object.values(connectionOptions).some(Boolean);
   const explicitGlobalSession = parsedQuery?.rest === "global" ? parsedQuery : undefined;
   let connection: GatewayChatClient["connection"];
   let sessionKey: string | null;
@@ -194,7 +196,9 @@ export async function runResumeCommand(query: string | undefined, opts: ResumeCl
         } else {
           defaultRuntime.error(`No recent session matched ${JSON.stringify(resolvedQuery)}.`);
           defaultRuntime.error(
-            "Run `openclaw resume` to choose from recent sessions or `openclaw sessions` to inspect all sessions.",
+            reuseGatewayOptions
+              ? "Run the same command without the query to choose from recent sessions on this Gateway."
+              : `Run \`${formatRecoveryCommand("openclaw resume")}\` to choose from recent sessions or ${inspectSessionsHint()}.`,
           );
         }
         defaultRuntime.exit(1);
@@ -205,7 +209,9 @@ export async function runResumeCommand(query: string | undefined, opts: ResumeCl
       const choices = buildSessionChoices(sessions);
       if (choices.length === 0) {
         throw new Error(
-          "No recent sessions found. Run `openclaw sessions` to inspect sessions or `openclaw tui` to start one.",
+          reuseGatewayOptions
+            ? "No recent sessions found. Start a session using `tui` with the same Gateway options."
+            : `No recent sessions found. Run ${inspectSessionsHint()} or \`${formatRecoveryCommand("openclaw tui")}\` to start one.`,
         );
       }
       const selected = await selectStyled({

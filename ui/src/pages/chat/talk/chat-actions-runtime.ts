@@ -1,18 +1,19 @@
-import type { TalkVoiceChangeEvent } from "@openclaw/gateway-protocol";
+import type { TalkConfigResult, TalkVoiceChangeEvent } from "@openclaw/gateway-protocol";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { loadSettings, patchSettings } from "../../../app/settings.ts";
+import { t } from "../../../i18n/index.ts";
 import { formatUiError, formatUiExternalText } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
 import type { ChatRealtimeState, stopChatRealtimeTalk } from "../chat-realtime.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { RealtimeTalkSelectedMicrophoneError } from "./capture.ts";
 import type { TalkChimePreferences } from "./chimes.ts";
 import { orderRealtimeTalkConversation, updateRealtimeTalkConversation } from "./conversation.ts";
-import { discoverRealtimeTalkCameras, RealtimeTalkSelectedMicrophoneError } from "./input.ts";
+import { discoverRealtimeTalkCameras } from "./input.ts";
 import { RealtimeTalkSession } from "./session.ts";
 import type { SplitTalkOptions } from "./split.ts";
 import { RealtimeTalkVoiceSelection } from "./voice-selection.ts";
 
-/** Where a new caption starts: after the newest saved message, or first in an empty chat. */
 function latestSavedMessageId(messages: readonly unknown[]): string | null | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const id = persistedMessageEntryId(messages[index]);
@@ -132,6 +133,28 @@ export async function switchRealtimeTalkCamera(state: ChatRealtimeState) {
   }
 }
 
+export function resolveSplitTalkOptions(
+  result: TalkConfigResult | undefined,
+  sendMessage: SplitTalkOptions["sendMessage"] | undefined,
+  playback: GatewaySpeechPlayback,
+  maxTextLength: number | undefined,
+): SplitTalkOptions | undefined {
+  const talk = result?.config?.talk;
+  if (talk?.realtime?.mode !== "stt-tts") {
+    return undefined;
+  }
+  if (!sendMessage) {
+    throw new Error(t("chat.voice.replyFailed"));
+  }
+  return {
+    silenceTimeoutMs: talk.silenceTimeoutMs ?? 900,
+    speechMethod: talk.provider || talk.resolved?.provider ? "talk.speak" : "tts.speak",
+    sendMessage,
+    playback,
+    maxTextLength,
+  };
+}
+
 type RealtimeTalkStart = {
   client: GatewayBrowserClient;
   sessionKey: string;
@@ -199,6 +222,9 @@ export async function startChatRealtimeSession(
     state.realtimeTalk.update({ realtimeTalkVoiceController: controller });
   }
   let autoEnableCameraAttempted = false;
+  let completedConversation:
+    | typeof state.realtimeTalk.snapshot.realtimeTalkConversationState
+    | undefined;
   const forCurrentSession =
     <Args extends unknown[]>(callback: (...args: Args) => void) =>
     (...args: Args) => {
@@ -210,9 +236,27 @@ export async function startChatRealtimeSession(
     client,
     sessionKey,
     {
-      // Not gated on the current session: End Talk detaches the run, which keeps going in chat.
       onConsultRun: (run) => state.adoptTalkConsultRun?.(run),
-      onStatus: forCurrentSession((status, detail) => {
+      onStatus: (status, detail) => {
+        const snapshot = state.realtimeTalk.snapshot;
+        if (snapshot.realtimeTalkSession !== session) {
+          if (
+            status === "error" &&
+            detail &&
+            completedConversation &&
+            snapshot.realtimeTalkConversationState === completedConversation &&
+            !snapshot.realtimeTalkSession &&
+            state.client === client &&
+            state.sessionKey === sessionKey &&
+            state.connected
+          ) {
+            state.realtimeTalk.update({
+              realtimeTalkStatus: "error",
+              realtimeTalkDetail: formatUiExternalText(detail),
+            });
+          }
+          return;
+        }
         state.realtimeTalk.update({
           realtimeTalkStatus: status,
           realtimeTalkDetail:
@@ -229,9 +273,6 @@ export async function startChatRealtimeSession(
         if (status === "error") {
           voiceController?.failed(session);
         }
-        // Remembered camera intent waits for "listening": capability is reported
-        // before transport start, and acquiring the camera while microphone
-        // startup can still fail would prompt for a call that never happens.
         if (
           status === "listening" &&
           state.realtimeTalk.snapshot.realtimeTalkVideoCapable &&
@@ -241,7 +282,7 @@ export async function startChatRealtimeSession(
           autoEnableCameraAttempted = true;
           void setRealtimeTalkCameraEnabled(state, true, { disableAutoEnableOnFailure: true });
         }
-      }),
+      },
       onInputNotice: forCurrentSession((detail) => {
         state.realtimeTalk.update({
           realtimeTalkInputNotice: formatUiExternalText(detail),
@@ -313,6 +354,14 @@ export async function startChatRealtimeSession(
           voiceController?.ready(session);
         } else if (event.type === "session.closed") {
           voiceController?.failed(session);
+          if (
+            event.outcome === "completed" &&
+            state.realtimeTalk.snapshot.realtimeTalkSession === session
+          ) {
+            stopRealtimeTalk(state, { preserveConversation: true });
+            completedConversation = state.realtimeTalk.snapshot.realtimeTalkConversationState;
+            state.realtimeTalk.update({ realtimeTalkDetail: t("chat.voice.remoteEnded") });
+          }
         }
       }),
     },
@@ -346,8 +395,6 @@ export async function startChatRealtimeSession(
     });
     if (error instanceof RealtimeTalkSelectedMicrophoneError) {
       const retry = async () => {
-        // This exact failed attempt owns consent. Stop/dismiss/route teardown or
-        // another start revokes it; consume synchronously before any async work.
         if (state.realtimeTalk.snapshot.realtimeTalkUseSystemDefault !== retry) {
           return;
         }

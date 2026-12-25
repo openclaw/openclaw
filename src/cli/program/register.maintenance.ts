@@ -1,9 +1,15 @@
+import { readdir } from "node:fs/promises";
 import type { Command } from "commander";
 import { detectCurrentSqliteCapabilities, nodeRuntimeFailure } from "../../../node-sqlite.mjs";
 import { TRIAGE_EXTERNAL_AGENTS } from "../../commands/triage-handoff.js";
+import { resolveConfigPath, resolveLegacyStateDirs, resolveStateDir } from "../../config/paths.js";
 import { isTruthyEnvValue } from "../../infra/env.js";
+import { hasErrnoCode } from "../../infra/errno.js";
+import { pathMayExistSync } from "../../infra/path-existence.js";
+import { resolveLegacyProfileMigrationExceptions } from "../../infra/state-migrations.profile-scope.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { formatErrorMessage as formatError, runCommandWithRuntime } from "../cli-utils.js";
+import { formatCliCommand } from "../command-format.js";
 import { listExplicitOptionFlagsExcept } from "../command-options.js";
 import { isDoctorMachineOutput } from "../doctor-output-mode.js";
 import { formatCliJsonFailure } from "../failure-output.js";
@@ -24,6 +30,23 @@ const CLIENT_CREDENTIALS_ALLOWED_OPTION_NAMES = new Set([
   "nonInteractive",
   "json",
 ]);
+
+async function isFreshDoctorInstall(): Promise<boolean> {
+  if (pathMayExistSync(resolveConfigPath())) {
+    return false;
+  }
+  const { profileWorkspace } = resolveLegacyProfileMigrationExceptions({});
+  const legacyPaths = profileWorkspace ? [profileWorkspace] : resolveLegacyStateDirs();
+  if (legacyPaths.some(pathMayExistSync)) {
+    return false;
+  }
+  try {
+    const entries = await readdir(resolveStateDir());
+    return entries.every((name) => ["bin", "logs", "tools"].includes(name));
+  } catch (error) {
+    return hasErrnoCode(error, "ENOENT");
+  }
+}
 
 function exitDoctorError(error: unknown, json: boolean): never {
   if (json) {
@@ -112,13 +135,14 @@ export function registerMaintenanceCommands(
         installCliDoctorSignalExitHandlers();
         requestOneShotSettledExitWatchdog();
       }
+      const jsonOptionErrors = opts.json === true || (opts.lint === true && !process.stdout.isTTY);
       if (
         typeof opts.stateSqlite === "string" &&
         listExplicitOptionFlagsExcept(command, STATE_SQLITE_ALLOWED_OPTION_NAMES).length > 0
       ) {
         return exitDoctorError(
           "doctor shared-state SQLite maintenance can only be combined with --json.",
-          opts.json === true,
+          jsonOptionErrors,
         );
       }
       if (
@@ -127,7 +151,7 @@ export function registerMaintenanceCommands(
       ) {
         return exitDoctorError(
           "Unknown --client-credentials source; expected macos-identity.",
-          opts.json === true,
+          jsonOptionErrors,
         );
       }
       if (
@@ -136,7 +160,7 @@ export function registerMaintenanceCommands(
       ) {
         return exitDoctorError(
           "doctor --client-credentials requires --repair (or --fix) and --non-interactive.",
-          opts.json === true,
+          jsonOptionErrors,
         );
       }
       if (
@@ -145,7 +169,7 @@ export function registerMaintenanceCommands(
       ) {
         return exitDoctorError(
           "doctor --client-credentials can only be combined with --repair (or --fix), --non-interactive, and --json.",
-          opts.json === true,
+          jsonOptionErrors,
         );
       }
       if (
@@ -157,7 +181,7 @@ export function registerMaintenanceCommands(
       ) {
         return exitDoctorError(
           "doctor session SQLite options require --session-sqlite. Use `openclaw doctor --session-sqlite dry-run ...`.",
-          opts.json === true || (opts.lint === true && !process.stdout.isTTY),
+          jsonOptionErrors,
         );
       }
       const jsonImpliesLint =
@@ -196,8 +220,6 @@ export function registerMaintenanceCommands(
           opts.json === true,
         );
       }
-      // Each handler completes one operation. Reject competing requests before
-      // importing a handler so its precedence cannot silently discard another.
       const requestedOperationCount = [
         opts.lint === true,
         opts.postUpgrade === true,
@@ -211,7 +233,7 @@ export function registerMaintenanceCommands(
       if (requestedOperationCount > 1) {
         return exitDoctorError(
           "doctor operations are mutually exclusive: choose one of --lint, --fix/--repair, --post-upgrade, --state-sqlite, or --session-sqlite.",
-          opts.json === true || (opts.lint === true && !process.stdout.isTTY),
+          jsonOptionErrors,
         );
       }
       if (
@@ -229,7 +251,7 @@ export function registerMaintenanceCommands(
       if (opts.replaceModel.length > 0 && !(opts.fix || opts.repair)) {
         return exitDoctorError(
           "--replace-model requires --fix or --repair; run --lint first to preview affected references.",
-          opts.json === true,
+          jsonOptionErrors,
         );
       }
       try {
@@ -276,6 +298,13 @@ export function registerMaintenanceCommands(
           });
           exitCliAfterOutput(defaultRuntime, jsonImpliesLint ? 0 : exitCode);
         }
+        if (
+          listExplicitOptionFlagsExcept(command, new Set()).length === 0 &&
+          (await isFreshDoctorInstall())
+        ) {
+          defaultRuntime.log(`Run \`${formatCliCommand("openclaw onboard")}\` to set up OpenClaw.`);
+          exitCliAfterOutput(defaultRuntime, 0);
+        }
         return await runCommandWithRuntime(defaultRuntime, async () => {
           const { doctorCommand } = await import("../../commands/doctor.js");
           await doctorCommand(
@@ -291,7 +320,10 @@ export function registerMaintenanceCommands(
               generateGatewayToken: Boolean(opts.generateGatewayToken),
               allowExec: Boolean(opts.allowExec),
               deep: Boolean(opts.deep),
-              ...(opts.fullIntegrityCheck ? { fullIntegrityCheck: true } : {}),
+              // An update's post-install Doctor child is automatic: it never scans live state.
+              ...(process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH?.trim()
+                ? {}
+                : { integrityCheck: opts.fullIntegrityCheck ? "full" : "quick" }),
               postUpgrade: Boolean(opts.postUpgrade),
               ...(stateSqlite ? { stateSqlite } : {}),
               ...(sessionSqlite ? { sessionSqlite } : {}),
@@ -310,7 +342,6 @@ export function registerMaintenanceCommands(
           exitCliAfterOutput(defaultRuntime, 0);
         });
       } catch (error) {
-        // Completed reports retain their status and the shared output-drain lifecycle.
         if (error instanceof ExitError || (!lintMode && !opts.json)) {
           throw error;
         }
@@ -342,7 +373,6 @@ export function registerMaintenanceCommands(
     )
     .option("--update-result <path>", "Include update-failure diagnostics from this JSON artifact")
     .action(async (opts) => {
-      // Triage runs Doctor's inspections; a closed terminal must still remove their copies.
       if (hasCliProcessScope()) {
         installCliDoctorSignalExitHandlers();
       }
@@ -382,12 +412,14 @@ export function registerMaintenanceCommands(
     .addHelpText("after", () => formatDocsHelp("/cli/dashboard"))
     .option("--no-open", "Print URL but do not launch a browser")
     .option("--json", "Output dashboard connection details as JSON", false)
+    .option("--browser-only", "Omit shared Gateway credentials from JSON (requires --json)", false)
     .option("--yes", "Start/install the gateway without prompting when needed", false)
     .action(async (opts) => {
       await runCommandWithRuntime(defaultRuntime, async () => {
         const { dashboardCommand } = await import("../../commands/dashboard.js");
         await dashboardCommand(defaultRuntime, {
           json: Boolean(opts.json),
+          browserOnly: Boolean(opts.browserOnly),
           noOpen: opts.open === false,
           yes: Boolean(opts.yes),
         });

@@ -83,7 +83,9 @@ it("indexes the existing session window once and never fetches titles for board 
     vi
       .mocked(page.fixture.host.sessions.normalizeKey)
       .mock.calls.filter(([key]) => key.startsWith("agent:main:roster-"));
-  Object.assign(page.fixture.host.sessions, { rows });
+  Object.assign(page.fixture.host.sessions, {
+    rows: [...rows, ...cards.map((card) => createGatewaySession({ key: card.sessionKey! }))],
+  });
   page.cards(cards);
   page.fixture.connection.connected = true;
   page.fixture.notify();
@@ -100,6 +102,184 @@ it("indexes the existing session window once and never fetches titles for board 
   expect(page.fixture.host.sessions.observe).not.toHaveBeenCalled();
   expect(page.fixture.host.sessions.refresh).not.toHaveBeenCalled();
 });
+
+it("shares one scoped window across linked tiles and the Sessions picker, then releases it when hidden", async () => {
+  const page = mountPage();
+  const rows = ["Build preview", "Review logs"].map((displayName, i) =>
+    createGatewaySession({ key: `agent:writer:work-${i}`, displayName }),
+  );
+  const observe = observeSessions(page, { sessions: rows, hasMore: false });
+  page.cards(
+    rows.map(({ key }) => createWorkboardCard({ id: key, agentId: "writer", sessionKey: key })),
+  );
+  page.fixture.host.agents.setScope("main");
+  page.fixture.connection.connected = true;
+  page.fixture.notify();
+  await afterWorkboardUpdate(() => expect(page.workboard.state.loaded).toBe(true));
+  expect(observe).not.toHaveBeenCalled();
+
+  const expectTileNames = () => {
+    const names = Array.from(
+      page.container.querySelectorAll(".workboard-card"),
+      (tile) => tile.querySelector(".workboard-card__session-name")?.textContent,
+    );
+    expect(names).toHaveLength(2);
+    expect(new Set(names)).toEqual(new Set(["Build preview", "Review logs"]));
+  };
+  Object.assign(page.fixture.host.sessions, {
+    rows: [createGatewaySession({ key: "agent:writer:unrelated" })],
+  });
+  page.fixture.host.agents.setScope("writer");
+  await afterWorkboardUpdate(() => {
+    const tiles = [...page.container.querySelectorAll(".workboard-card")];
+    expectTileNames();
+    for (const tile of tiles) {
+      expect(
+        tile.querySelector(".workboard-card__session-marker")?.getAttribute("aria-label"),
+      ).toBe("Running");
+    }
+  });
+  expect(observe).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ agentId: "writer", includeDerivedTitles: true, limit: 100 }),
+    expect.any(Function),
+  );
+  Object.assign(page.fixture.host.sessions, {
+    rows: [createGatewaySession({ key: "agent:writer:other" })],
+  });
+  page.fixture.notify();
+  await vi.advanceTimersByTimeAsync(0);
+  expectTileNames();
+  expect(observe.mock.results[0]?.value.dispose).not.toHaveBeenCalled();
+  const publish = expectDefined(observe.mock.calls[0]?.[1], "tile listener");
+  publish({ result: null, loading: true, error: null });
+  await afterWorkboardUpdate(() =>
+    expect(page.container.querySelector(".workboard-card__session-name")?.textContent).toBe(
+      "Linked session",
+    ),
+  );
+  publish({
+    result: {
+      sessions: rows.map(({ key, displayName }) =>
+        createGatewaySession({ key, displayName, status: "failed", hasActiveRun: false }),
+      ),
+    },
+    loading: false,
+    error: null,
+  });
+  await afterWorkboardUpdate(() => {
+    const badges = page.container.querySelectorAll(
+      ".workboard-session-status__trigger .workboard-session-badge",
+    );
+    expect(Array.from(badges, (badge) => badge.textContent)).toEqual(["Failed", "Failed"]);
+  });
+  const subscription = expectDefined(observe.mock.results[0]?.value, "tile window");
+  requireButton(page.container, "New board").click();
+  await afterWorkboardUpdate(() =>
+    expectDefined(
+      page.container.querySelector<HTMLInputElement>('input[name="board-kind"][value="sessions"]'),
+      "Sessions board",
+    ).click(),
+  );
+  await afterWorkboardUpdate(() => expect(observe).toHaveBeenCalledOnce());
+  requireButton(page.container, "Cancel").click();
+  await afterWorkboardUpdate(() => expect(subscription.dispose).not.toHaveBeenCalled());
+  const releaseDetail = vi.fn();
+  observe.mockImplementationOnce((_query, listener) => {
+    listener({ result: null, loading: true, error: null });
+    return { refresh: vi.fn(async () => undefined), dispose: releaseDetail };
+  });
+  expectDefined(page.container.querySelector<HTMLElement>(".workboard-card"), "tile").click();
+  await afterWorkboardUpdate(() => {
+    expect(observe).toHaveBeenCalledTimes(2);
+    expect(observe.mock.lastCall?.[0]).toMatchObject({ search: page.workboard.state.detailCardId });
+    expect(subscription.dispose).not.toHaveBeenCalled();
+    expectTileNames();
+    const detail = expectDefined(page.container.querySelector(".workboard-detail"), "details");
+    requireButton(detail, "Close").click();
+  });
+  await afterWorkboardUpdate(() => {
+    expect(releaseDetail).toHaveBeenCalledOnce();
+    expect(observe).toHaveBeenCalledTimes(2);
+    expect(subscription.dispose).not.toHaveBeenCalled();
+  });
+  page.present(false);
+  await afterWorkboardUpdate(() => expect(subscription.dispose).toHaveBeenCalledOnce());
+  expect(page.fixture.host.sessions.refresh).not.toHaveBeenCalled();
+});
+
+it.each(["New card", "Edit card"] as const)(
+  "opens a shared session window for %s without linked tiles and retires its offline choices",
+  async (action) => {
+    const page = mountPage({ connected: true });
+    const row = createGatewaySession({ key: "agent:main:directory", displayName: "Release plan" });
+    const refresh = vi.fn(async () => undefined);
+    const observe = vi
+      .mocked(page.fixture.host.sessions.observe)
+      .mockImplementation((_query, publish) => {
+        publish({ result: null, loading: false, error: "Session list unavailable" });
+        refresh.mockImplementation(async () => {
+          publish({ result: { sessions: [row] }, loading: false, error: null });
+        });
+        return { refresh, dispose: vi.fn() };
+      });
+    const ambient = createGatewaySession({ key: "agent:main:ambient", displayName: "Inbox" });
+    Object.assign(page.fixture.host.sessions, { rows: [ambient] });
+    await afterWorkboardUpdate(() => expect(page.workboard.state.loaded).toBe(true));
+    expect(observe).not.toHaveBeenCalled();
+    const card = expectDefined(page.container.querySelector(".workboard-card"), "unlinked card");
+    const target = action === "New card" ? page.container : openCardMenu(card);
+    requireButton(target, action).click();
+    const form = await afterWorkboardUpdate(() =>
+      expectDefined(page.container.querySelector(".workboard-draft"), "card draft"),
+    );
+    const title = expectDefined(
+      form.querySelector<HTMLInputElement>(".workboard-draft__title"),
+      "title",
+    );
+    title.value = "Review queue";
+    title.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    const field = expectDefined(
+      sessionPicker(page.container).closest(".workboard-field"),
+      "session field",
+    );
+    expect(field.querySelector('[role="alert"]')?.textContent).toBe("Session list unavailable");
+    requireButton(field, "Retry").click();
+    const labels = () => sessionPicker(page.container).options.map(({ label }) => label);
+    await afterWorkboardUpdate(() => {
+      const options = labels();
+      expect(options).toContain("Inbox");
+      expect(options).toContain("Release plan");
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(field.querySelector('[role="alert"]')).toBeNull();
+      expect(page.container.querySelector(".workboard-draft__title")).toBe(title);
+      expect(title.value).toBe("Review queue");
+      expect(observe).toHaveBeenCalledOnce();
+    });
+    const subscription = expectDefined(observe.mock.results[0]?.value, "draft window");
+    Object.assign(page.fixture.host.sessions, { rows: [] });
+    page.fixture.connection.connected = false;
+    page.fixture.notify();
+    await afterWorkboardUpdate(() => {
+      expect(labels()).toContain("Release plan");
+      expect(subscription.dispose).not.toHaveBeenCalled();
+    });
+    if (action === "New card") {
+      page.fixture.host.agents.setScope("writer");
+    } else {
+      page.fixture.connection.canRead = false;
+      page.fixture.notify();
+    }
+    await afterWorkboardUpdate(() => {
+      expect(subscription.dispose).toHaveBeenCalledOnce();
+      expect(observe).toHaveBeenCalledOnce();
+      if (action === "New card") {
+        expect(labels()).not.toContain("Release plan");
+      } else {
+        expect(page.container.querySelector(".workboard-draft")).toBeNull();
+      }
+    });
+  },
+);
 
 it("keeps scope writer recoverable after the roster shrinks to one agent", async () => {
   const scope = "writer";
@@ -280,6 +460,39 @@ it("suspends the session summary when its page is hidden and resumes on return",
   );
 });
 
+it("uses a completed exact lookup on the focused tile outside the shared window", async () => {
+  const page = mountPage();
+  const session = createGatewaySession({ key: "agent:main:late", displayName: "Outside window" });
+  const card = createWorkboardCard({ sessionKey: session.key });
+  const observe = vi
+    .mocked(page.fixture.host.sessions.observe)
+    .mockImplementation((query, listener) => {
+      listener({
+        result: { sessions: query.search ? [session] : [], hasMore: !query.search },
+        loading: false,
+        error: null,
+      });
+      return { refresh: vi.fn(async () => undefined), dispose: vi.fn() };
+    });
+  page.cards([card]);
+  page.workboard.state.detailCardId = card.id;
+  page.fixture.connection.connected = true;
+  page.fixture.notify();
+  await openSessionTab(page);
+  await afterWorkboardUpdate(() =>
+    expect(page.container.querySelector(".workboard-detail__session-name")?.textContent).toBe(
+      "Outside window",
+    ),
+  );
+  expect(page.container.querySelector(".workboard-card__session-name")?.textContent).toBe(
+    "Outside window",
+  );
+  expect(
+    page.container.querySelector(".workboard-card__session-marker")?.getAttribute("aria-label"),
+  ).toBe("Running");
+  expect(observe.mock.calls.filter(([query]) => query.search)).toHaveLength(1);
+});
+
 it("resolves an open subagent:workboard-default-writer card independently of the filtered session roster", async () => {
   const link = "subagent:workboard-default-writer";
   const key = "agent:writer:subagent:workboard-default-writer";
@@ -401,7 +614,7 @@ it.each([
       totalCount,
     });
     Object.assign(page.fixture.host.sessions, {
-      rows: [createGatewaySession({ key: "agent:main:unrelated" })],
+      rows: [createGatewaySession({ key: localKey, displayName: "Held session" })],
     });
     const card = createWorkboardCard({ sessionKey: localKey });
     page.cards([card]);
@@ -417,6 +630,20 @@ it.each([
           ?.textContent?.trim(),
       ).toBe(label);
     });
+    expect(page.container.querySelector(".workboard-card__session-name")?.textContent).toBe(
+      label === "Unknown" ? "Held session" : "Linked session",
+    );
+    const marker = page.container.querySelector(".workboard-card__session-marker");
+    if (label === "Unknown") {
+      expect(marker?.getAttribute("aria-label")).toBe("Running");
+    } else {
+      expect(marker).toBeNull();
+      expect(
+        page.container
+          .querySelector(".workboard-card .workboard-session-badge")
+          ?.textContent?.trim(),
+      ).toBe(label);
+    }
     expect(page.fixture.host.components.mountSessionSummary).not.toHaveBeenCalled();
 
     page.container.querySelector<HTMLButtonElement>('button[aria-label="Edit card"]')!.click();
@@ -447,7 +674,9 @@ it("releases the prior session query when another card takes the drawer", async 
   page.workboard.state.detailCardId = first.id;
   page.fixture.connection.connected = true;
   page.fixture.notify();
-  await afterWorkboardUpdate(() => expect(observe).toHaveBeenCalledOnce());
+  await afterWorkboardUpdate(() =>
+    expect(observe.mock.calls.map(([query]) => query.search)).toEqual([firstKey, undefined]),
+  );
 
   page.workboard.state.detailCardId = second.id;
   page.workboard.notify();
@@ -462,7 +691,11 @@ it("releases the prior session query when another card takes the drawer", async 
     expect.any(HTMLElement),
     expect.objectContaining({ session: { sessionKey: `agent:main:${firstKey}` } }),
   );
-  expect(observe).toHaveBeenCalledTimes(2);
+  expect(observe.mock.calls.map(([query]) => query.search)).toEqual([
+    firstKey,
+    undefined,
+    secondKey,
+  ]);
   expect(releaseFirst).toHaveBeenCalledOnce();
 });
 
@@ -695,6 +928,35 @@ it("requires a canonical refresh after reconnect before mutations resume", async
   expect(page.workboard.state.mutationReadiness).toBe("ready");
 });
 
+it("keeps refreshed cards visible when only diagnostics fails", async () => {
+  const page = mountPage({ connected: true });
+  await afterWorkboardUpdate(() => expect(page.container.textContent).toContain("Initial card"));
+  page.cards([createWorkboardCard({ title: "Updated card" })]);
+  const request = expectDefined(page.request.getMockImplementation(), "request implementation");
+  page.request.mockImplementation(async (method, params) => {
+    if (method === "workboard.cards.diagnostics.refresh") {
+      throw new Error("Diagnostics unavailable");
+    }
+    return request(method, params);
+  });
+  page.request.mockClear();
+  requireButton(page.container, "Refresh").click();
+  await afterWorkboardUpdate(() => {
+    expect(page.container.querySelector(".workboard-card h3")?.textContent).toBe("Updated card");
+    expect(page.activeNotices().find(({ severity }) => severity === "error")?.message).toContain(
+      "Diagnostics unavailable",
+    );
+    const refresh = requireButton(page.container, "Refresh");
+    expect(refresh.disabled).toBe(false);
+    expect(refresh.parentElement?.title).toBe("Workboard didn’t refresh fully");
+  });
+  expect(
+    page.request.mock.calls
+      .map(([method]) => method)
+      .filter((method) => method.startsWith("workboard.")),
+  ).toEqual(["workboard.cards.diagnostics.refresh", "workboard.cards.list"]);
+});
+
 it.each(["current first", "retired first"])(
   "keeps the reopened board's refresh status when list requests settle %s",
   async (order) => {
@@ -753,7 +1015,7 @@ it.each(["current first", "retired first"])(
     refresh().click();
     await afterWorkboardUpdate(() => {
       expect(alert()).toContain("Manual refresh failed");
-      expect(refresh().parentElement?.title).toBe("Refresh failed");
+      expect(refresh().parentElement?.title).toBe("Workboard didn’t refresh fully");
       expect(refresh().classList.contains("workboard-refresh--error")).toBe(true);
     });
     refresh().click();

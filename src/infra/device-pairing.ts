@@ -6,7 +6,6 @@ import {
   preparePairedDeviceAccessPatch,
   type DevicePairingAccessIdentity,
 } from "./device-pairing-access.js";
-// Device pairing owns the worker operations and publishes their committed facts.
 import {
   invalidatePairedCardRendererCache,
   readPairedCardRendererCache,
@@ -52,7 +51,6 @@ export type {
   PairedDevice,
 } from "./device-pairing.types.js";
 
-/** Return whether this Gateway has a paired client that can render progress cards. */
 export function hasPairedCardRenderer(baseDir?: string): Promise<boolean> {
   const stateDir = baseDir ?? resolveStateDir();
   return readPairedCardRendererCache(stateDir, () =>
@@ -62,7 +60,6 @@ export function hasPairedCardRenderer(baseDir?: string): Promise<boolean> {
   );
 }
 
-/** Boot/Doctor migrations retain their synchronous snapshot transaction under the pairing lock. */
 export async function withPairedDeviceRecords<T>(
   baseDir: string | undefined,
   operate: (
@@ -84,7 +81,6 @@ export function listDevicePairing(baseDir?: string) {
   return listDevicePairingStoreRecordsReadOnly(baseDir, true);
 }
 
-/** List pairing state without creating or migrating shared state. */
 export function listDevicePairingReadOnly(baseDir?: string) {
   return listDevicePairingStoreRecordsReadOnly(baseDir);
 }
@@ -212,7 +208,6 @@ const reconnects = resolveGlobalSingleton(
     >(),
 );
 
-/** One tracked post-hello writer per device; queued tabs contribute their latest metadata. */
 export function recordPairedDeviceAccess(
   deviceId: string,
   patch: Partial<PairedDeviceMetadataPatch>,

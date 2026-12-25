@@ -100,8 +100,6 @@ const legacyWriteIndexesSql = `
   ${statePostgresRuntime.preWriteIndexesV27Sql.acp_replay_events}
 `;
 
-// Dropping a column leaves an attnum hole; rebuild only these empty fixture tables
-// so the predecessor and migrated catalogs retain their real column positions.
 async function restorePublicationSchemaV27(client: pg.Client) {
   for (const table of [
     "github_publication_requests",
@@ -119,8 +117,6 @@ async function restorePublicationSchemaV27(client: pg.Client) {
     await client.query(`DROP TABLE ${table}; ${withLegacyPublicationDraft(fragment.sql)}`);
   }
 }
-// These fixtures start at the successor; restore only empty feature tables from
-// the registered predecessor, including CHECK/PK declarations, before old seals.
 async function restoreEmptyPredecessorTables(client: pg.Client, previousVersion: number) {
   const source = expectDefined(
     stateEngineSchema.postgresMigrations?.find((step) => step.version === previousVersion + 1)
@@ -128,8 +124,13 @@ async function restoreEmptyPredecessorTables(client: pg.Client, previousVersion:
     "Registered historical shared-state schema",
   );
   const eager = expectDefined(source.postgres, "Historical PostgreSQL DDL");
-  // DROP COLUMN retains an attnum hole, including at the tail. Recreate the empty
-  // receipt, setup and approval tables, retaining incoming foreign keys from optional fragments too.
+  for (const name of ["idx_state_leases_expiry", "idx_meeting_transcript_sessions_id"]) {
+    const index = expectDefined(
+      eager.match(new RegExp('CREATE INDEX "' + name + '" [^;]+;', "u"))?.[0],
+      name,
+    );
+    await client.query(index);
+  }
   for (const table of [
     "operator_approvals",
     "worker_environments",
@@ -200,9 +201,10 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       const directory = tempDirs.make("state-worker-reconnect-postgres-");
       const pathname = path.join(directory, "state.sqlite");
       const options = { path: pathname, env: { ...process.env, OPENCLAW_STATE_DIR: directory } };
-      const applicationName = path.basename(directory);
+      const label = path.basename(directory);
+      const applicationName = `${label}:state:${process.pid}`;
       const workerConnection = new URL(connection!);
-      workerConnection.searchParams.set("application_name", applicationName);
+      workerConnection.searchParams.set("application_name", label);
       installPostgresStateFixture(workerConnection.href, "state_worker_reconnect");
       const client = new pg.Client({ connectionString: connection });
       await client.connect();
@@ -234,7 +236,6 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         await closeOpenClawStateDatabaseAsync();
         let prior: Awaited<ReturnType<typeof backends>> = [];
         if (writer === "update-bookkeeping") {
-          // Keep a separate primary alive without relying on update creation to open it.
           await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(options), {
             type: "machineState.write",
             input: { key: "reconnect.primary", value: "retained" },
@@ -245,7 +246,6 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         }
         await write("before");
         const active = await backends();
-        // The updater can reuse an idle backend left by run creation.
         const victims = active.filter(
           (row) =>
             !prior.some(
@@ -257,7 +257,6 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         );
         expect(victims).toHaveLength(1);
         const primary = active.filter((row) => row.pid !== victims[0]!.pid);
-        // The updater uses a separate retained writer; leave the primary healthy and unqueried.
         if (writer === "update-bookkeeping") {
           expect(primary.length).toBeGreaterThan(0);
           expect(primary.every((row) => row.state === "idle")).toBe(true);
@@ -584,7 +583,6 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         );
         closeOpenClawStateDatabaseForTest();
         retireSqliteDatabaseAdmissionForPath(pathname);
-        // Restore the actual historical catalog before relabeling metadata.
         await client.query(`BEGIN; SET LOCAL search_path TO "${namespace}";`);
         await restoreEmptyPredecessorTables(client, previousVersion);
         if (previousVersion < 28) {
@@ -942,7 +940,6 @@ describe.skipIf(!connection)("PostgreSQL local runtime pins", () => {
     };
     observation.subscribe(observe);
     try {
-      // Prove capture observes the selected shared-state owner before pin operations.
       withEngineStoreAdmission(() =>
         runOpenClawStateWriteTransaction(
           ({ db }) =>
@@ -979,7 +976,6 @@ describe.skipIf(!connection)("PostgreSQL local runtime pins", () => {
         const expected = readDaemonRuntimePinForInstall(scope, command, true);
         commitDaemonRuntimePin(scope, { expected, pin }, command);
       });
-      // The native CLI projection deliberately skips config/engine startup.
       resetDatabaseEngineSelectionForTest();
       const status = readDaemonRuntimePin(scope, command);
       expect(status).toMatchObject({ stored: true, pin, definition: expect.any(String) });

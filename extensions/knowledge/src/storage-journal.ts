@@ -1,64 +1,107 @@
+import path from "node:path";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   runSqliteImmediateTransactionSync,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
+import { parseDocument } from "yaml";
 import type { VaultAccess } from "./access.js";
 import type { AttachInput } from "./attachment-contract.js";
-import { attachChunk } from "./attachments.js";
+import { attachChunks } from "./attachments.js";
+import { fileStamp } from "./evidence-files.js";
+import type { GitChange } from "./git-history.js";
 import { SourceCheckInput, type SourceIdentity } from "./ingestion-contract.js";
 import { releaseSupersessionGuards } from "./lifecycle.js";
 import type { Receipt } from "./mutation-contract.js";
 import { publicationRole, PublicationFiles } from "./publication-files.js";
+import { claimReceipt } from "./publication-receipt.js";
 import { observeWithdrawals } from "./retrieval.js";
 import { appendActivity } from "./session-activity.js";
 import { StorageBase } from "./storage-base.js";
 import type { StorageTables } from "./storage-tables.js";
-import { blocked, scopeKey, type DuplicateRememberPlan, type Plan } from "./storage-types.js";
+import {
+  scopeKey,
+  type DuplicateRememberPlan,
+  type JournalPlan,
+  type Plan,
+} from "./storage-types.js";
 import { checkpointKey } from "./store-manifest.js";
 import { textWindow } from "./text-window.js";
+import { cachePublishedRecords, settleCatalogPublication } from "./vault-scan.js";
 import { digest } from "./vault.js";
-/** Journal reads and recovery: resume, history, revisions, mutation receipts and source checks. */
 export class StorageJournal extends StorageBase {
   async attach(input: AttachInput, access: VaultAccess) {
+    return (await this.attachMany([input], access))[0]!;
+  }
+  async attachMany(
+    inputs: AttachInput[],
+    access: VaultAccess,
+    recoveryFileIds?: ReadonlyMap<string, string>,
+  ) {
     access.assertCurrent();
     if (!this.config.writesEnabled) {
       throw new Error("Knowledge writes are disabled.");
     }
-    if (input.expectedVaultId && input.expectedVaultId !== this.config.vaultId) {
+    if (
+      inputs.some((input) => input.expectedVaultId && input.expectedVaultId !== this.config.vaultId)
+    ) {
       throw new Error("Connected vault changed; do not upload this file here.");
     }
+    if (new Set(inputs.map((input) => input.requestId)).size !== inputs.length) {
+      throw new Error("Only one chunk per attachment request can be submitted together.");
+    }
+    if (!inputs.length) {
+      return [];
+    }
     await this.initialize(access);
-    this.assertReadable();
-    return this.store.withDatabase((db) => {
-      const before = this.identity(db, new PublicationFiles(this.config.root));
-      return attachChunk(
-        db,
-        this.config.root,
-        scopeKey(access.scope),
-        input,
-        () => access.assertCurrent(),
-        this.hook,
-        () => {
-          this.assertCheckpoint(db, before);
-          if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
-            throw blocked();
-          }
-        },
+    const results = [];
+    for (let offset = 0; offset < inputs.length; offset += 64) {
+      const group = inputs.slice(offset, offset + 64);
+      results.push(
+        ...this.store.withDatabase((db) => {
+          this.assertNoPendingPublication(db);
+          const before = this.identity(db, new PublicationFiles(this.config.root));
+          return attachChunks(
+            db,
+            this.config.root,
+            scopeKey(access.scope),
+            group,
+            () => access.assertCurrent(),
+            this.hook,
+            () => {
+              this.assertCheckpoint(db, before);
+              this.assertNoPendingPublication(db);
+            },
+            recoveryFileIds,
+          );
+        }),
       );
-    });
+    }
+    return results;
   }
-  resume(access: VaultAccess, requestId: string): Receipt {
+  resume(access: VaultAccess, requested: string): Receipt {
     access.assertCurrent();
+    let requestId = requested;
     let duplicateOnly = false;
     const published = this.store.withDatabase((db) => {
-      const row = this.row(db, scopeKey(access.scope), requestId);
+      let row = this.row(db, scopeKey(access.scope), requestId);
       if (!row) {
         throw new Error("Mutation unavailable in this scope.");
       }
-      const plan: Plan | DuplicateRememberPlan = JSON.parse(row.plan),
-        receipt: Receipt = JSON.parse(row.receipt);
+      const journal: JournalPlan = JSON.parse(row.plan);
+      if ("bulk" in journal) {
+        requestId = this.claimOwner(db, scopeKey(access.scope), requested);
+        row = this.row(db, scopeKey(access.scope), requestId)!;
+        if (row.state === "published") {
+          this.identity(db, new PublicationFiles(this.config.root));
+          const receipt: Receipt = JSON.parse(row.receipt);
+          return receipt;
+        }
+      }
+      const plan: Plan | DuplicateRememberPlan =
+        "bulk" in journal ? this.claimPlan(db, scopeKey(access.scope), requestId) : journal;
+      const receipt: Receipt = JSON.parse(row.receipt);
       const files = new PublicationFiles(this.config.root);
       if (plan.scope !== scopeKey(access.scope)) {
         throw new Error("Mutation scope mismatch");
@@ -71,12 +114,15 @@ export class StorageJournal extends StorageBase {
         duplicateOnly = true;
         return receipt;
       }
-      if (row.state === "accepted") {
+      const installing = row.state === "accepted" || row.state === "bulk";
+      if (installing) {
         if (files.identity() !== plan.rootIdentity) {
           throw new Error("Stale publisher root identity");
         }
-        for (const change of plan.changes) {
-          files.repairStageLink(change);
+        if (!plan.members) {
+          for (const change of plan.changes) {
+            files.repairStageLink(change);
+          }
         }
       }
       const manifestChange = plan.changes.at(-1)!;
@@ -87,32 +133,54 @@ export class StorageJournal extends StorageBase {
           ? manifestChange.before
           : undefined;
       this.identity(db, files, row.state !== "published" ? plan.after : undefined, fallback);
-      if (row.state !== "accepted") {
+      if (!installing) {
         access.assertCurrent();
         return receipt;
       }
       this.assertCheckpoint(db, plan.before);
+      const verified = new Map<string, string>();
+      const scopedRoot = path.join(files.root, plan.scope);
+      const scanCache = this.real.scanCache(scopedRoot);
+      const rememberStamp = (relative: string) => {
+        if (plan.originals || scanCache.preview) {
+          verified.set(relative, fileStamp(scopedRoot, relative));
+        }
+      };
       try {
-        // A reused immutable source is not a file change, but is still fenced on replay.
+        const destinations = new Set(plan.changes.map((change) => change.path));
         for (const [p, raw] of Object.entries(plan.descriptors ?? {})) {
-          if (
-            !plan.changes.some((c) => c.path === `${plan.scope}/${p}`) &&
-            files.read(`${plan.scope}/${p}`) !== raw
-          ) {
+          if (!destinations.has(`${plan.scope}/${p}`) && files.read(`${plan.scope}/${p}`) !== raw) {
             throw new Error("conflict");
           }
         }
-        for (const change of plan.changes) {
-          access.assertCurrent();
-          files.publish(change, (stage) => this.hook(`${stage}:${change.path}`));
+        const publish = (changes: typeof plan.changes) =>
+          files.publishGroup(
+            changes,
+            Boolean(plan.members),
+            access.assertCurrent,
+            (stage, change) => this.hook(stage + ":" + change.path),
+          );
+        let start = 0;
+        for (const [index, change] of plan.changes.entries()) {
+          if (change.before !== null || change === manifestChange) {
+            if (index > start) {
+              publish(plan.changes.slice(start, index));
+            }
+            publish([change]);
+            start = index + 1;
+          }
         }
         this.hook("before-receipt");
         for (const [p, raw] of Object.entries(plan.descriptors ?? {})) {
+          rememberStamp(p);
           if (files.read(`${plan.scope}/${p}`) !== raw) {
             throw new Error("conflict");
           }
         }
         for (const change of plan.changes) {
+          if (change.path.startsWith(`${plan.scope}/`)) {
+            rememberStamp(change.path.slice(plan.scope.length + 1));
+          }
           if (
             files.read(change.path) !== change.after ||
             (change.before !== null &&
@@ -143,24 +211,24 @@ export class StorageJournal extends StorageBase {
       }
       const after = JSON.stringify(plan.after),
         serializedReceipt = JSON.stringify(receipt);
-      // The publication hands its bounded excerpt to the exact-byte Git outbox.
       const excerptPath = plan.rememberPlan && `${plan.scope}/artifacts/${requestId}/excerpt.txt`;
-      const gitChanges = [...gitFiles].map(([path, raw]) => ({ path, raw }));
+      const gitChanges: GitChange[] = [...gitFiles].map(([file, raw]) => ({ path: file, raw }));
+      for (const [relative, fileHash] of Object.entries(plan.originals ?? {})) {
+        gitChanges.push({ path: `${plan.scope}/${relative}`, fileHash, raw: null });
+      }
       const publishedPlan =
         receipt.state === "published" && excerptPath && gitFiles.has(excerptPath)
           ? JSON.stringify({ ...plan, changes: plan.changes.filter((c) => c.path !== excerptPath) })
           : null;
       this.hook("before-settlement");
       access.assertCurrent();
-      // The accepted intent remains durable while files are published. The worker
-      // serializes publication; only receipt settlement needs SQLite's write lock.
-      return runSqliteImmediateTransactionSync(
+      const result = runSqliteImmediateTransactionSync(
         db,
         () => {
           const current = db
             .prepare("SELECT state,receipt FROM mutations WHERE scope=? AND request=?")
             .get(row.scope, row.request)!;
-          if (current.state !== "accepted") {
+          if (current.state !== row.state) {
             // SAFETY: only this owner writes serialized Receipt rows.
             return JSON.parse(String(current.receipt)) as Receipt;
           }
@@ -173,9 +241,7 @@ export class StorageJournal extends StorageBase {
             const records = plan.records ?? [plan.record];
             observeWithdrawals(db, records, this.retrievalBinding(access));
             releaseSupersessionGuards(db, plan.restored ?? [], this.retrievalBinding(access));
-            for (const record of records) {
-              this.recordObservation(db, plan.scope, record, plan.actor, plan.agentId);
-            }
+            this.recordObservations(db, plan.scope, records, plan.actor, plan.agentId);
             if (plan.activity && plan.agentId) {
               appendActivity(db, plan.scope, plan.agentId, plan.activity, "write", records);
             }
@@ -187,6 +253,28 @@ export class StorageJournal extends StorageBase {
               this.publicationToken(plan.scope, requestId),
             );
           }
+          if (plan.members && receipt.state === "conflict") {
+            db.prepare("DELETE FROM claim_git_originals_v1 WHERE scope=? AND token=?").run(
+              plan.scope,
+              this.publicationToken(plan.scope, requestId),
+            );
+          }
+          if (plan.members) {
+            const settle = db.prepare(
+              "UPDATE mutations SET state=?,receipt=? WHERE scope=? AND request=?",
+            );
+            for (const [index, member] of plan.members.entries()) {
+              if (member === requestId) {
+                continue;
+              }
+              settle.run(
+                receipt.state,
+                JSON.stringify(claimReceipt(receipt, member, plan.records![index]!)),
+                plan.scope,
+                member,
+              );
+            }
+          }
           db.prepare(
             "UPDATE mutations SET state=?,receipt=?,plan=COALESCE(?,plan) WHERE scope=? AND request=?",
           ).run(receipt.state, serializedReceipt, publishedPlan, row.scope, row.request);
@@ -194,6 +282,25 @@ export class StorageJournal extends StorageBase {
         },
         { operationLabel: "knowledge.resume" },
       );
+      if (result.state === "published") {
+        const records = plan.records ?? [plan.record];
+        if (plan.originals) {
+          cachePublishedRecords(scanCache, records, verified, plan.descriptors ?? {});
+        }
+        settleCatalogPublication(
+          scanCache,
+          records,
+          verified,
+          plan.changes.flatMap((change) =>
+            change.path.startsWith(plan.scope + "/")
+              ? [change.path.slice(plan.scope.length + 1)]
+              : [],
+          ),
+        );
+      } else {
+        scanCache.preview = undefined;
+      }
+      return result;
     });
     if (duplicateOnly) {
       return published;
@@ -202,20 +309,16 @@ export class StorageJournal extends StorageBase {
     if (published.state === "published") {
       this.flushGit(access);
     }
-    access.assertCurrent();
     return this.store.withDatabase((db) => {
       const row = db
         .prepare("SELECT receipt FROM mutations WHERE scope=? AND request=?")
-        .get(scopeKey(access.scope), requestId)!;
-      // SAFETY: receipts are serialized Receipt values written by this storage layer.
-      return JSON.parse(String(row.receipt)) as Receipt;
+        .get(scopeKey(access.scope), requested)!;
+      return this.sourceReceipt(db, scopeKey(access.scope), String(row.receipt));
     });
   }
   history(access: VaultAccess, input: { offset?: number; limit?: number; id?: string }) {
     access.assertCurrent();
     return this.store.withDatabase((db) => {
-      // Pending manifests may be either side of the retained publication. Never
-      // allow a different vault to inherit operational history at the same path.
       const pending = db
         .prepare("SELECT plan FROM mutations WHERE state!='published' LIMIT 1")
         .get();
@@ -270,8 +373,7 @@ export class StorageJournal extends StorageBase {
           .orderBy("rowid", "desc")
           .limit(limit + 1)
           .offset(offset),
-        // SAFETY: receipts are serialized Receipt values written by this storage layer.
-      ).rows.map((r) => JSON.parse(r.receipt) as Receipt);
+      ).rows.map((r) => this.sourceReceipt(db, scope, r.receipt));
       access.assertCurrent();
       return {
         git: this.gitStatus(db, scope),
@@ -294,8 +396,17 @@ export class StorageJournal extends StorageBase {
       if (!row) {
         return { raw: null, content: null };
       }
-      const page = textWindow(String(row.raw), input.offset, input.maxChars);
-      return { raw: page.text, content: page.content };
+      const raw = String(row.raw),
+        page = textWindow(raw, input.offset, input.maxChars),
+        frontmatter = input.offset
+          ? null
+          : /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw),
+        title = frontmatter && parseDocument(frontmatter[1]!).get("title");
+      return {
+        raw: page.text,
+        content: page.content,
+        ...(typeof title === "string" ? { title } : {}),
+      };
     });
     access.assertCurrent();
     return result;
@@ -318,13 +429,26 @@ export class StorageJournal extends StorageBase {
       if (!row) {
         return { receipt: null, files: [] };
       }
-      const plan: Plan | DuplicateRememberPlan = JSON.parse(row.plan),
-        files = new PublicationFiles(this.config.root);
-      const changed =
-        "duplicateOnly" in plan ? [] : plan.changes.filter((c) => c.path !== "vault.json");
+      const plan: JournalPlan = JSON.parse(row.plan);
+      const receipt = this.sourceReceipt(db, scopeKey(access.scope), row.receipt);
+      if ("bulk" in plan && input.includeFiles === false) {
+        return { receipt, totalFiles: plan.files.length, nextOffset: null, files: [] };
+      }
+      const files = new PublicationFiles(this.config.root);
+      let changed: Plan["changes"];
+      if ("bulk" in plan) {
+        const group = this.claimPlan(
+          db,
+          scopeKey(access.scope),
+          this.claimOwner(db, scopeKey(access.scope), requestId),
+        );
+        changed = plan.files.map((i) => group.changes[i]!);
+      } else {
+        changed =
+          "duplicateOnly" in plan ? [] : plan.changes.filter((c) => c.path !== "vault.json");
+      }
       return {
-        // SAFETY: receipts are serialized Receipt values written by this storage layer.
-        receipt: JSON.parse(row.receipt) as Receipt,
+        receipt,
         ...(changed.length > 3 ||
         input.includeFiles === false ||
         input.offset !== undefined ||
@@ -356,7 +480,11 @@ export class StorageJournal extends StorageBase {
           };
           const before = window(c.before, "before"),
             proposed = window(c.after, "proposed")!,
-            displaced = window(files.read(c.backup, true, publicationRole(c.path)), "displaced");
+            retained = files.read(c.backup, true, publicationRole(c.path)),
+            displaced = window(
+              "bulk" in plan && c.before === null && retained === "" ? null : retained,
+              "displaced",
+            );
           return {
             path: c.path.slice(plan.scope.length + 1),
             before: before?.text ?? null,
@@ -379,7 +507,7 @@ export class StorageJournal extends StorageBase {
       throw new Error("Invalid source identity.");
     }
     await this.initialize(access);
-    this.history(access, { limit: 1 }); // Same identity and pending-manifest fence as recovery reads.
+    this.history(access, { limit: 1 });
     const row = this.store.withDatabase((db) => this.sourceRow(db, scopeKey(access.scope), input));
     access.assertCurrent();
     return {

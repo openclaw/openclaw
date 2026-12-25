@@ -96,6 +96,7 @@ export async function withStreamApprovalFixture(
     controlUiAdmin?: boolean;
     recoverableRequester?: boolean;
     personalChat?: "source" | "edit";
+    personalRequester?: { id: string; email: string };
   } = {},
 ) {
   vi.stubEnv("OPENAI_API_KEY", undefined);
@@ -138,7 +139,6 @@ export async function withStreamApprovalFixture(
   setRuntimeConfigSnapshot(config);
   const fixture = createCronFixture(options.listConfiguredChannels, config);
   fixture.context.getRuntimeConfig = () => config;
-  // The approval and Cron mutation must use the same real state database.
   const manager = new ExecApprovalManager<ExecApprovalRequestPayload>({
     scheduler: createTestGatewayScheduler(),
     persistence: { runtimeEpoch: "stream-approval-fixture" },
@@ -233,13 +233,21 @@ export async function withStreamApprovalFixture(
     : undefined;
   try {
     await setPolicy("full", "off");
-    const owner = await ensureCanonicalGatewayOwnerProfile("Stream approval owner");
+    const owner =
+      options.personalRequester ??
+      (await ensureCanonicalGatewayOwnerProfile("Stream approval owner"));
     const requester = await recoveryFixture(stateDir, owner.id, {
       context: fixture.context,
       config,
+      trustedProxyUser: options.personalRequester?.email,
       localOperator: true,
       sourceIngress: "internal",
     });
+    if (options.personalRequester) {
+      requester.client.authenticatedUserId = options.personalRequester.email;
+      config = fixture.context.getRuntimeConfig();
+      setRuntimeConfigSnapshot(config);
+    }
     fixture.context.getRuntimeConfig = () => config;
     if (options.recoverableRequester === false) {
       requester.client.authPolicy = undefined;
@@ -415,7 +423,6 @@ export async function withStreamApprovalFixture(
   }
 }
 
-/** A later exec gets its own approval; neither decision changes the refused watcher. */
 export async function expectIndependentExecApproval({
   tools,
   takeApproval,

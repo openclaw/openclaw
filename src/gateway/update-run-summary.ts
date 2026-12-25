@@ -3,7 +3,6 @@ import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/
 
 export const DEFAULT_UPDATE_TIMEOUT_MS = 20 * 60 * 1000;
 
-/** Project update results without leaking successful logs or restart-sentinel state. */
 export function summarizeUpdateRunResponse(response: unknown) {
   const raw = asRecord(response);
   const result = asRecord(raw.result);
@@ -43,7 +42,6 @@ export function summarizeUpdateRunResponse(response: unknown) {
             scheduled: restart.ok === true,
             delayMs: typeof restart.delayMs === "number" ? restart.delayMs : undefined,
           },
-    // Preserve executable recovery instructions verbatim, even beyond the log budget.
     handoff:
       typeof handoff.status !== "string"
         ? undefined

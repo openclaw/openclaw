@@ -15,7 +15,6 @@ function captureMiniMaxOAuthFetchTimeout() {
     timeout?: number,
     ...args: unknown[]
   ) => {
-    // Body readers share this duration and need a refreshable timer handle.
     const timer = originalSetTimeout(() => callback(...args), timeout);
     if (timeout === fetchTimeoutMs) {
       fireTimeout = () => {
@@ -188,7 +187,6 @@ describe("loginMiniMaxPortalOAuth", () => {
   ] as const)("bounds %s bodies without using response.text()", async (name, token, status) => {
     const malformed = status === 200;
     const chunk = malformed ? '{"status":"error","detail":"' : `minimax ${name} unavailable `;
-    // HTTP failures are typed and never echo the provider body.
     const message = malformed
       ? "MiniMax OAuth failed to parse response."
       : "The provider is temporarily unavailable.";
@@ -205,7 +203,6 @@ describe("loginMiniMaxPortalOAuth", () => {
     const error = await loginMiniMax().catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toEqual(message);
-    expect((error as Error).message).not.toContain("tail");
     expect(tracked.wasCanceled()).toBe(true);
     expect(textSpy).not.toHaveBeenCalled();
   });

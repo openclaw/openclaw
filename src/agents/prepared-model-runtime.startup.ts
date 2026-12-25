@@ -4,6 +4,7 @@ import type {
   PreparedModelRuntimeOwner,
   PreparedModelRuntimeReplacement,
 } from "./prepared-model-runtime.types.js";
+
 export class PreparedModelRuntimeStartup {
   readonly #foreground = createDeferredCore();
   #stage = "previous generation completion";

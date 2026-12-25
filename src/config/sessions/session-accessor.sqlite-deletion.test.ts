@@ -3,16 +3,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import {
   observeHostDataSql,
   trackSqliteStatementExecutions,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type {
   AgentHarness,
   AgentHarnessSessionDeletionParams,
@@ -21,6 +18,7 @@ import { writePrivateTempFile } from "../../agents/sessions/tools/private-temp-f
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { cleanupSessionLifecycleArtifacts } from "../../plugin-sdk/session-store-runtime.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
   markPluginRegistryActive,
@@ -94,7 +92,6 @@ describe("session deletion and native owner state", () => {
 
   afterEach(async () => {
     try {
-      // Retire scheduled maintenance before the next case changes its environment.
       await closeOpenClawAgentDatabasesAsync(tempDir);
     } finally {
       vi.restoreAllMocks();
@@ -209,7 +206,6 @@ describe("session deletion and native owner state", () => {
       archiveTranscript: true,
     });
 
-  // Full tool outputs leave with their transcript; another chat's stay readable.
   it("removes a deleted session's spill files with its transcript and keeps another session's", async () => {
     await seed(sessionKey, null);
     replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
@@ -226,8 +222,6 @@ describe("session deletion and native owner state", () => {
     await fs.rm(path.dirname(keptFile), { recursive: true, force: true });
   });
 
-  // A cron continuation row shares the stable row's session id: deleting one keeps the
-  // transcript the other still references, so the files its footers name stay too.
   it("keeps spill files when another row still references the transcript", async () => {
     await seed(sessionKey, null);
     await seed(baseKey, null);
@@ -244,7 +238,6 @@ describe("session deletion and native owner state", () => {
     await fs.rm(path.dirname(file), { recursive: true, force: true });
   });
 
-  // A reset leaves the older transcript and its files; deleting the chat removes both generations.
   it("removes spill files of historical transcripts the deletion removes", async () => {
     const historicalId = "historical-spill-session";
     await replaceSessionEntry({ sessionKey, storePath }, { sessionId: historicalId, updatedAt: 1 });
@@ -499,10 +492,8 @@ describe("session deletion and native owner state", () => {
             );
           }
           if (deleteWindows) {
-            // Admitted schema facts already own the node artifact inventory.
             expect.soft(counter.counts.inventory).toBe(0);
           }
-          // Both artifact owners reuse the schema admitted before deletion.
           const inventoryBudget = deleteWindows ? 0 : 1;
           expect.soft(counter.counts.inventory).toBeLessThanOrEqual(inventoryBudget);
         } finally {
@@ -543,7 +534,6 @@ describe("session deletion and native owner state", () => {
         }
       };
       if (sparse) {
-        // Deliberately incomplete schema belongs to Doctor's native maintenance owner.
         const schemaOwner = acquireGatewayStateOwner({
           databasePath: resolveOpenClawStateSqlitePath(),
         });
@@ -673,6 +663,7 @@ describe("session deletion and native owner state", () => {
       replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, events);
       const entryBefore = read();
       const afterCommit = vi.fn();
+      const afterRollback = vi.fn();
       const failure =
         phase === "owner preparation"
           ? "native session is supervised"
@@ -697,11 +688,13 @@ describe("session deletion and native owner state", () => {
           }
         },
         afterCommit,
+        afterRollback,
       });
 
       await expect(owner.run(() => remove())).rejects.toThrow(failure);
 
       expect(afterCommit).not.toHaveBeenCalled();
+      expect(afterRollback).not.toHaveBeenCalled();
       expect(read()).toEqual(entryBefore);
       expect(await loadTranscriptEvents({ sessionKey, sessionId, storePath })).toEqual(events);
       expect(bindings.get(sessionKey)).toBe(`thread:${sessionKey}`);
@@ -815,22 +808,14 @@ describe("session deletion and native owner state", () => {
     async (phase, { signal }) => {
       await seed();
       await seed(baseKey);
-      const entered = createDeferred();
-      const release = createDeferred();
-      const wait = async () => {
-        entered.resolve();
-        await release.promise;
-      };
+      const enteredGate = createEnteredGate();
+      const wait = enteredGate.wait;
       const owner = nativeOwner(phase === "prepare" ? { prepare: wait } : { finalize: wait });
       const deletion = owner.run(() => remove());
       try {
-        // Native cleanup stays held; bind waits to the test so a stall still releases it below.
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            deletion,
-            "native deletion settled before preparation or finalization",
-          ),
+        await enteredGate.waitForEntry(
+          deletion,
+          "native deletion settled before preparation or finalization",
           signal,
         );
         await withinTest(
@@ -843,9 +828,30 @@ describe("session deletion and native owner state", () => {
         );
         expect(read(baseKey)?.label).toBe("writer progressed");
       } finally {
-        release.resolve();
+        enteredGate.release();
         await deletion;
       }
+    },
+  );
+
+  it.each(["active", "retired"])(
+    "cleans temporary history when the caller registry is %s",
+    async (state) => {
+      const owner = nativeOwner();
+      const target = { sessionKey, sessionId, storePath };
+      await seed(sessionKey, null);
+      replaceTranscriptEventsSync(target, [{ type: "session", id: sessionId }]);
+
+      await owner.run(async () => {
+        if (state === "retired") {
+          markPluginRegistryRetired(owner.registry);
+        }
+        await cleanupSessionLifecycleArtifacts({ agentId: "main", sessionKey, storePath });
+      });
+
+      expect(read()).toBeUndefined();
+      expect(await loadTranscriptEvents(target)).toEqual([]);
+      expect(bindings.has(sessionKey)).toBe(state === "retired");
     },
   );
 
@@ -869,18 +875,14 @@ describe("session deletion and native owner state", () => {
     "rejects a prepared owner after its registry is %s",
     async (change) => {
       await seed();
-      const entered = createDeferred();
-      const release = createDeferred();
+      const enteredGate = createEnteredGate();
       const owner = nativeOwner({
         activate: false,
-        prepare: async () => {
-          entered.resolve();
-          await release.promise;
-        },
+        prepare: enteredGate.wait,
       });
       const deletion = owner.run(() => remove());
       const rejected = expect(deletion).rejects.toThrow("harness owner changed");
-      await entered.promise;
+      await enteredGate.entered;
       if (change === "reactivated") {
         markPluginRegistryRetired(owner.registry);
         markPluginRegistryActive(owner.registry);
@@ -891,7 +893,7 @@ describe("session deletion and native owner state", () => {
           Object.assign({}, registration),
         );
       }
-      release.resolve();
+      enteredGate.release();
       await rejected;
       expect(read()?.sessionId).toBe(sessionId);
       expect(bindings.has(sessionKey)).toBe(true);
@@ -930,7 +932,6 @@ describe("session deletion and native owner state", () => {
     vi.spyOn(sessionArchive, "materializeSessionStateDeletePlans").mockImplementationOnce(
       async (...args) => {
         const result = await materialize(...args);
-        // Retire at the pre-commit boundary, independent of archive Worker latency.
         markPluginRegistryRetired(owner.registry);
         return result;
       },

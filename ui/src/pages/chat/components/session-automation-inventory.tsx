@@ -1,8 +1,13 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { CronCompactJob } from "../../../api/types.ts";
 import { gatewayPresentationScope } from "../../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
+import { canExecuteCronJob, canManageCronJob } from "../../../lib/cron/human-owner.ts";
 import { isCronInventoryInvalidation } from "../../../lib/cron/inventory-connection.ts";
+import { cachedCronInventory, readFullCronInventory } from "../../../lib/cron/inventory-source.ts";
+import { patchCronJobDefinition } from "../../../lib/cron/job-definition.ts";
 import { loadCompactCronJobsPage, retireCronJobsRequest } from "../../../lib/cron/jobs.ts";
 import { createCronReadState } from "../../../lib/cron/state.ts";
 import { createGatewayConnectionLifecycle } from "../../../lib/gateway-connection-lifecycle.ts";
@@ -11,7 +16,10 @@ import { createGatewayRetryOwner } from "../../../lib/gateway-retry.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { resolveUiConversationIdentity } from "../../../lib/sessions/session-key.ts";
 import type { ChatDetailsSnapshot } from "../session-details-snapshot-schema.ts";
+import { sessionPauses } from "./session-automation-pauses.ts";
 
+type BatchAction = "pause" | "resume";
+type PendingBatch = { action: BatchAction; interrupted?: boolean };
 export class AutomationReadError extends Error {
   constructor(
     message: string,
@@ -28,12 +36,11 @@ export type SessionAutomationInventoryProps = {
   observing?: boolean;
 };
 
-/** Create once in the session owner; desktop and mobile consume this same inventory. */
 export function createSessionAutomationInventory(
   props: SessionAutomationInventoryProps,
   host: () => HTMLElement | undefined,
+  createRead = createMemo,
 ) {
-  // Unrelated parent prop replacements must not reset inventory or presentation.
   const gateway = createMemo(() => props.gateway);
   const sessionKey = createMemo(() => props.sessionKey);
   const presented = createMemo(() => props.observing ?? props.presented);
@@ -41,13 +48,17 @@ export function createSessionAutomationInventory(
   let loadedBinding: ReturnType<typeof binding> | undefined;
   const [revision, setRevision] = createSignal(0);
   const publish = () => setRevision((value) => value + 1);
-  // The loader owns synchronous request state; Solid only observes its revision.
   let cron = createCronReadState<CronCompactJob>();
   const [receipt, setReceipt] = createSignal<{
     state: typeof cron;
     result: Promise<void>;
   }>();
   let readAccess = false;
+  const readOnlyJobs = new Map<string, number>();
+  let pausedTogether: ReturnType<typeof sessionPauses> | undefined;
+  let pendingBatch: PendingBatch | undefined;
+  let failedAction: BatchAction | undefined;
+  let refreshRequired = false;
   let dirty = true;
   let retryPending = false;
   const retry = createGatewayRetryOwner();
@@ -63,9 +74,7 @@ export function createSessionAutomationInventory(
     return cron;
   };
   const scope = createMemo(state);
-  // Observe the admitted read, including its trailing refresh. Consumers never send an RPC.
-  // Throw the settled failure in the readiness slot so pending probes can retain the retry UI.
-  const read = createMemo<AutomationReadError | undefined>(() => {
+  const read = createRead<AutomationReadError | undefined>(() => {
     const current = scope();
     const admitted = receipt();
     return admitted?.state === current
@@ -86,8 +95,9 @@ export function createSessionAutomationInventory(
     return readAccess;
   };
 
-  function reset(source: ApplicationGateway | undefined, key: string, retain = false) {
+  function reset(source: ApplicationGateway | undefined, key: string, sameSession = false) {
     loadedBinding = binding();
+    readOnlyJobs.clear();
     retry.reset();
     retryPending = false;
     retireCronJobsRequest(cron);
@@ -112,12 +122,13 @@ export function createSessionAutomationInventory(
         requireAdvertisement: false,
       });
     const nextPresentationScope = source ? gatewayPresentationScope(source).key : 0;
-    if (
-      retain &&
-      readAccess &&
-      nextPresentationScope !== 0 &&
-      nextPresentationScope === presentationScope
-    ) {
+    const retain =
+      sameSession && nextPresentationScope !== 0 && nextPresentationScope === presentationScope;
+    pausedTogether = next.cronSessionFilter && source ? sessionPauses(source, identity) : undefined;
+    failedAction = retain ? (pendingBatch?.action ?? failedAction) : undefined;
+    pendingBatch = undefined;
+    refreshRequired = Boolean(failedAction);
+    if (retain && readAccess) {
       next.cronJobs = cron.cronJobs;
       next.cronJobsSnapshotRevision = cron.cronJobsSnapshotRevision;
       next.cronJobsTotal = cron.cronJobsTotal;
@@ -143,6 +154,7 @@ export function createSessionAutomationInventory(
   } = {}) {
     const current = cron;
     if (
+      (pendingBatch && !refresh) ||
       !readAccess ||
       !visible(isPresented) ||
       !current.connected ||
@@ -155,8 +167,11 @@ export function createSessionAutomationInventory(
     retryPending = false;
     dirty = false;
     const alreadyLoading = current.cronLoading || current.cronJobsLoadingMore;
-    const pending = loadCompactCronJobsPage(current, { append, event, refresh });
-    // Coalesced events return early; retain the active read's completion receipt.
+    const pending = loadCompactCronJobsPage(
+      current,
+      refreshRequired ? { refresh: true } : { append, event, refresh },
+    );
+    refreshRequired = false;
     if (!alreadyLoading && (current.cronLoading || current.cronJobsLoadingMore)) {
       setReceipt({ state: current, result: pending });
     }
@@ -165,9 +180,17 @@ export function createSessionAutomationInventory(
     if (cron !== current || !active || !host()?.isConnected) {
       return;
     }
-    // The loader pauses trailing reads while hidden; retain one visible catch-up.
     const failed = current.cronJobsError !== null;
     dirty ||= !visible() || failed;
+    if (!failed && !current.cronLoading && !current.cronJobsLoadingMore && loaded()) {
+      const rows = sessionJobs();
+      if (rows) {
+        pausedTogether?.reconcile(rows);
+      }
+      if (failedAction && !hasTargets(failedAction)) {
+        failedAction = undefined;
+      }
+    }
     if (failed && visible() && !current.cronJobsReadDenied) {
       retryPending = true;
       retry.schedule(() => {
@@ -182,7 +205,162 @@ export function createSessionAutomationInventory(
     publish();
   }
 
-  // Mount this outlet once in the session owner; consumers share its retained inventory.
+  const loaded = () => state().cronJobsSnapshotRevision !== null && binding() === loadedBinding;
+  const canWrite = () =>
+    canCallGatewayMethod(gateway()?.snapshot, "cron.update", "operator.write", {
+      requireAdvertisement: false,
+    });
+  function sessionJobs() {
+    if (!cron.cronJobsHasMore) {
+      return cron.cronJobs;
+    }
+    return cron.client && cron.cronSessionFilter
+      ? cachedCronInventory(cron.client, { ...cron.cronSessionFilter, compact: true })?.jobs
+      : undefined;
+  }
+
+  function hasTargets(action: BatchAction) {
+    if (!loaded() || !cron.client || !cron.cronSessionFilter) {
+      return false;
+    }
+    if (action === "resume") {
+      const group = pausedTogether?.jobs();
+      return Boolean(
+        group &&
+        sessionJobs()?.some(
+          (job) =>
+            !job.enabled && !job.autoDisabled && group.get(job.id)?.updatedAtMs === job.updatedAtMs,
+        ),
+      );
+    }
+    return (
+      sessionJobs()?.some(
+        (job) => job.enabled && !job.autoDisabled && readOnlyJobs.get(job.id) !== job.updatedAtMs,
+      ) ?? true
+    );
+  }
+
+  const canChange = (action: BatchAction) => hasTargets(action) && canWrite();
+
+  async function changeEnabled(action: BatchAction) {
+    const current = cron;
+    const source = gateway();
+    const { client, cronSessionFilter } = current;
+    if (
+      !source ||
+      !client ||
+      !cronSessionFilter ||
+      !pausedTogether ||
+      !canChange(action) ||
+      !current.canRefresh?.() ||
+      current.cronLoading ||
+      current.cronJobsLoadingMore ||
+      pendingBatch
+    ) {
+      return;
+    }
+    const { hello, selfUser } = source.snapshot;
+    const batch = pausedTogether;
+    const changes = batch.begin();
+    const operation: PendingBatch = { action };
+    const resume = action === "resume";
+    const isCurrent = () =>
+      active &&
+      !operation.interrupted &&
+      source.snapshot.selfUser?.id === selfUser?.id &&
+      cron === current &&
+      binding() === loadedBinding &&
+      source.snapshot.client === client &&
+      source.snapshot.hello === hello &&
+      canWrite();
+    if (!resume) {
+      readOnlyJobs.clear();
+    }
+    pendingBatch = operation;
+    failedAction = undefined;
+    publish();
+    let failed = false;
+    try {
+      const { jobs } = await readFullCronInventory(
+        client,
+        { ...cronSessionFilter, includeDeliveryPreviews: false },
+        { refresh: true, canRead: () => isCurrent() && current.canRefresh?.() === true },
+      );
+      for (const job of jobs) {
+        if (!isCurrent()) {
+          failed = true;
+          break;
+        }
+        if (resume) {
+          const paused = batch.jobs()?.get(job.id);
+          if (!paused) {
+            continue;
+          }
+          if (
+            job.enabled ||
+            job.state.autoDisabled ||
+            job.updatedAtMs !== paused.updatedAtMs ||
+            job.configRevision !== paused.configRevision
+          ) {
+            batch.forget(job.id);
+            continue;
+          }
+          if (
+            !canManageCronJob(source, job) ||
+            !canExecuteCronJob(source, job) ||
+            job.reauthorizationRequired
+          ) {
+            failed = true;
+            continue;
+          }
+        } else {
+          if (!job.enabled || job.state.autoDisabled) {
+            continue;
+          }
+          if (!canManageCronJob(source, job)) {
+            readOnlyJobs.set(job.id, job.updatedAtMs);
+            continue;
+          }
+        }
+        try {
+          const saved = await patchCronJobDefinition(client, job, { enabled: resume });
+          if (saved.id !== job.id || saved.enabled !== resume) {
+            failed = true;
+          } else if (resume) {
+            batch.forget(job.id);
+          } else if (saved.configRevision) {
+            changes.remember(job.id, {
+              configRevision: saved.configRevision,
+              updatedAtMs: saved.updatedAtMs,
+            });
+          }
+        } catch (error) {
+          failed = true;
+          if (error instanceof GatewayProtocolRequestError && error.gatewayCode === "FORBIDDEN") {
+            if (!isRecord(error.details) || error.details.code !== "CRON_STREAM_APPROVAL_ENDED") {
+              break;
+            }
+          }
+        }
+      }
+    } catch {
+      failed = true;
+    } finally {
+      changes.finish();
+    }
+    if (!active || current !== cron) {
+      return;
+    }
+    dirty = true;
+    refreshRequired = true;
+    await load({ refresh: true });
+    if (active && current === cron) {
+      pendingBatch = undefined;
+      failedAction = (failed || current.cronJobsError) && hasTargets(action) ? action : undefined;
+      publish();
+    }
+  }
+
   const lifecycle = (
     <Show when={binding()} keyed>
       {({ source, key }) => {
@@ -192,23 +370,32 @@ export function createSessionAutomationInventory(
             return undefined;
           }
           const connection = createGatewayConnectionLifecycle(source.snapshot);
+          let hello = source.snapshot.hello;
+          let userId = source.snapshot.selfUser?.id;
           let identity = JSON.stringify(resolveUiConversationIdentity(source.snapshot, key));
-          // Reject obsolete event delivery before queued binding cleanup runs. Callbacks run
-          // untracked, so read the owned memos: a caller's prop getter may build a node with no
-          // committed value while an async frame holds the write, and reading it here throws.
           const current = () => gateway() === source && sessionKey() === key;
-          // Connection publications retire request scopes before the next cron event is delivered.
           const unsubscribe = source.subscribe((snapshot) => {
             if (!current()) {
               return;
             }
             const nextIdentity = JSON.stringify(resolveUiConversationIdentity(snapshot, key));
             const changed = connection.transition(snapshot);
+            if (hello !== snapshot.hello) {
+              hello = snapshot.hello;
+              readOnlyJobs.clear();
+              publish();
+            }
             const nextReadAccess = canPresentGatewayMethod(snapshot, "cron.list", "operator.read", {
               requireAdvertisement: false,
             });
-            if (changed || identity !== nextIdentity || readAccess !== nextReadAccess) {
-              reset(source, key, identity === nextIdentity && readAccess === nextReadAccess);
+            if (
+              changed ||
+              identity !== nextIdentity ||
+              readAccess !== nextReadAccess ||
+              userId !== snapshot.selfUser?.id
+            ) {
+              reset(source, key, identity === nextIdentity && userId === snapshot.selfUser?.id);
+              userId = snapshot.selfUser?.id;
               identity = nextIdentity;
             }
             if (dirty && !retryPending && !cron.cronJobsReadDenied) {
@@ -217,6 +404,28 @@ export function createSessionAutomationInventory(
           });
           const unsubscribeEvents = source.subscribeEvents((event) => {
             if (current() && (event.event === "cron" || isCronInventoryInvalidation(event))) {
+              if (event.event === "sessions.changed" && isRecord(event.payload)) {
+                const { sessionKey: changedKey, reason, agentId } = event.payload;
+                if (reason !== "profile-identity" && typeof changedKey === "string" && changedKey) {
+                  const changed = resolveUiConversationIdentity(
+                    source.snapshot,
+                    changedKey,
+                    typeof agentId === "string" ? agentId : undefined,
+                  );
+                  if (
+                    changed.sessionKey !== cron.cronSessionFilter?.sessionKey ||
+                    (changed.agentId && changed.agentId !== cron.cronSessionFilter.sessionAgentId)
+                  ) {
+                    return;
+                  }
+                }
+                if (pendingBatch) {
+                  pendingBatch.interrupted = true;
+                }
+                readOnlyJobs.clear();
+              } else if (event.event === "config.changed") {
+                readOnlyJobs.clear();
+              }
               dirty = true;
               void load({ event: event.event === "cron" ? event.payload : undefined });
             }
@@ -277,7 +486,17 @@ export function createSessionAutomationInventory(
     total: () => state().cronJobsTotal,
     hasMore: () => state().cronJobsHasMore,
     loading: () => state().cronLoading || state().cronJobsLoadingMore,
-    loaded: () => state().cronJobsSnapshotRevision !== null && binding() === loadedBinding,
+    loaded,
+    canChange,
+    pendingAction: () => {
+      revision();
+      return pendingBatch?.action;
+    },
+    failedAction: () => {
+      revision();
+      return failedAction;
+    },
+    changeEnabled,
     connected: () => scope().connected,
     available: () => readable() && Boolean(state().cronSessionFilter),
     readable,
@@ -291,7 +510,6 @@ export function createSessionAutomationInventory(
 
 export type SessionAutomationInventory = ReturnType<typeof createSessionAutomationInventory>;
 
-/** Offline rows are display evidence only until the current inventory settles. */
 export function readCachedSessionAutomations(
   inventory: SessionAutomationInventory,
   gateway: ApplicationGateway | undefined,

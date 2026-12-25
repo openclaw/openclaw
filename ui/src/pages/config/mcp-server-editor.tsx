@@ -9,17 +9,15 @@ import { configSettingId } from "../../lib/config-setting-id.ts";
 import { MCP_SERVER_NAME_PATTERN, type McpServerSummary } from "../../lib/config/mcp-servers.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
+import { commandArguments } from "./command-arguments.ts";
 import { mcpServerFieldNames, mcpServerHints, mcpServerSchema } from "./mcp-schema.ts";
 import { isSensitivePathRevealed, toggleSensitivePathReveal } from "./view-state.ts";
 import type { ConfigProps } from "./view-types.ts";
 
 const SERVERS_PATH = ["mcp", "servers"];
 
-/** Applies an edit of the one-argument-per-line text. Only arguments on lines the edit
-    touched change; every other argument is kept as saved, spaces and empty ones included. */
 function editArgs(saved: readonly unknown[], text: string): unknown[] {
-  const spans = saved.map((arg) => String(arg).split("\n").length);
-  const before = saved.join("\n").split("\n");
+  const before = saved.map(String);
   const after = text.split("\n");
   const max = Math.min(before.length, after.length);
   let head = 0;
@@ -30,33 +28,13 @@ function editArgs(saved: readonly unknown[], text: string): unknown[] {
   while (tail < max - head && before.at(-1 - tail) === after.at(-1 - tail)) {
     tail++;
   }
-  // Whole arguments outside the touched lines; one that spans them counts as touched.
-  let headArgs = 0;
-  let headLines = 0;
-  for (const span of spans) {
-    if (headLines + span > head) {
-      break;
-    }
-    headLines += span;
-    headArgs++;
-  }
-  let tailArgs = 0;
-  let tailLines = 0;
-  for (const span of spans.slice(headArgs).toReversed()) {
-    if (tailLines + span > tail) {
-      break;
-    }
-    tailLines += span;
-    tailArgs++;
-  }
   const touched = after
-    .slice(headLines, after.length - tailLines)
+    .slice(head, after.length - tail)
     .map((line) => line.trim())
     .filter(Boolean);
-  return [...saved.slice(0, headArgs), ...touched, ...saved.slice(saved.length - tailArgs)];
+  return [...saved.slice(0, head), ...touched, ...saved.slice(saved.length - tail)];
 }
 
-/** One server's saved fields, using the same autosave and redaction as every config form. */
 export function McpServerEditor(props: {
   config: ConfigProps;
   linkedSetting?: string | null;
@@ -68,12 +46,10 @@ export function McpServerEditor(props: {
   const servers = () => asConfigRecord(asConfigRecord(props.config.formValue?.mcp)?.servers) ?? {};
   const value = () => asConfigRecord(servers()[props.server.name]);
   const stdio = () => props.server.transport === "stdio";
-  // The form shows `auth` as a switch; the patch below writes the literal back.
   const fieldValues = () => {
     const current = value();
     return current ? { ...current, auth: current.auth === "oauth" } : undefined;
   };
-  // Each tier only receives its own named fields, so another tier's never read as custom entries.
   const fieldsOutside = (tier: JsonSchema) =>
     mcpServerFieldNames(props.config.schema).filter((key) => !(key in (tier.properties ?? {})));
   const tierValues = (tier: JsonSchema) => {
@@ -84,7 +60,6 @@ export function McpServerEditor(props: {
       Object.fromEntries(Object.entries(current).filter(([key]) => !outside.includes(key)))
     );
   };
-  // A custom entry patches the whole tier value; what the tier never saw goes back in.
   const withFieldsOutside = (tier: JsonSchema, next: unknown) => {
     const current = value() ?? {};
     const outside = fieldsOutside(tier).filter((key) => Object.hasOwn(current, key));
@@ -109,11 +84,8 @@ export function McpServerEditor(props: {
   const commandValue = liveValue<HTMLInputElement>(commandText);
   const [commandRestored, setCommandRestored] = createSignal(false);
   const commandErrorId = createUniqueId();
-  // One argument per line keeps long paths readable and needs no shell quoting.
-  const argsValue = liveValue<HTMLTextAreaElement>(() => {
-    const args = value()?.args;
-    return Array.isArray(args) ? args.join("\n") : "";
-  });
+  const field = createMemo(() => commandArguments(value()?.args));
+  const argsValue = liveValue<HTMLTextAreaElement>(() => field().text);
   const rename = (input: HTMLInputElement) => {
     setRenameError("");
     const name = props.server.name;
@@ -122,7 +94,6 @@ export function McpServerEditor(props: {
       input.value = name;
       return;
     }
-    // A new key must never carry a server-redacted credential sentinel.
     const reason = Object.hasOwn(servers(), next)
       ? t("mcpServers.nameTaken", { name: next })
       : !MCP_SERVER_NAME_PATTERN.test(next)
@@ -206,7 +177,6 @@ export function McpServerEditor(props: {
                           if (command) {
                             props.config.onFormPatch([...path(), "command"], command);
                           } else {
-                            // A stdio server needs a command; restore instead of saving invalid config.
                             event.currentTarget.value = commandText();
                           }
                         }}
@@ -217,7 +187,13 @@ export function McpServerEditor(props: {
                     setting={configSettingId([...path(), "args"])}
                     stacked
                     title={t("mcpServers.fieldArgs")}
-                    description={t("mcpServers.fieldArgsHint")}
+                    description={
+                      field().readOnly
+                        ? [t("mcpServers.fieldArgsHint"), t("configForm.editInAdvancedRaw")].join(
+                            " ",
+                          )
+                        : t("mcpServers.fieldArgsHint")
+                    }
                     control={
                       <textarea
                         class="settings-input"
@@ -225,13 +201,13 @@ export function McpServerEditor(props: {
                         spellcheck="false"
                         autocomplete="off"
                         ref={argsValue}
+                        readonly={field().readOnly}
                         disabled={disabled()}
                         onChange={(event) => {
-                          const saved = value()?.args;
-                          const args = editArgs(
-                            Array.isArray(saved) ? saved : [],
-                            event.currentTarget.value,
-                          );
+                          if (field().readOnly) {
+                            return;
+                          }
+                          const args = editArgs(field().args, event.currentTarget.value);
                           if (args.length > 0) {
                             props.config.onFormPatch([...path(), "args"], args);
                           } else {

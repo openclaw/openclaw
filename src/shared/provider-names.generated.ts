@@ -85,6 +85,7 @@ export default {
   rerank: "Rerank",
   senseaudio: "SenseAudio",
   sglang: "SGLang",
+  stencil: "omp pass",
   stepfun: "StepFun",
   "stepfun-plan": "StepFun Step Plan",
   subq: "SubQ",

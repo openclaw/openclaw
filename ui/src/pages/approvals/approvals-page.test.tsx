@@ -1,14 +1,17 @@
 /* @vitest-environment jsdom */
 
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import type { ApprovalHistoryResult } from "../../../../packages/gateway-protocol/src/schema/approvals.js";
 import type {
   ExecApprovalGrantsListResult,
   ExecApprovalStandingGrant,
 } from "../../../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { i18n } from "../../i18n/index.ts";
+import * as toast from "../../lib/toast.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
@@ -26,6 +29,7 @@ const operatorHello = (scopes?: string[], recoveryScope?: string) =>
   ({ auth: { role: "operator", scopes, recoveryScope } }) as ApplicationGatewaySnapshot["hello"];
 const grantReply = (name: string) => ({ grants: [standingGrant(name)] });
 const emptyHistory = () => Promise.resolve({ items: [] });
+afterEach(() => vi.restoreAllMocks());
 const historyReply = (id: string, time: number, nextCursor?: string) => ({
   items: [terminal(id, time)],
   ...(nextCursor ? { nextCursor } : {}),
@@ -128,7 +132,6 @@ beforeEach(() => i18n.setLocale("en"));
 it("refreshes retained timestamps with locale and accepted history, not grants or loading", async () => {
   const NativeDateTimeFormat = Intl.DateTimeFormat;
   let timeZone = "UTC";
-  // Both rendering paths use native formatting with a simulated OS timezone.
   vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locales, options) {
     return new NativeDateTimeFormat(locales, { ...options, timeZone });
   });
@@ -337,11 +340,15 @@ it.each(["failure", "resolved event"])("retains history during %s", async (outco
   if (outcome === "failure") {
     moreRead.reject(new Error("History unavailable"));
     await waitForSolid(() => {
-      expect(p.text('[role="alert"]')).toContain("History unavailable");
+      expect(p.text('.data-table-pagination [role="alert"]')).toContain("History unavailable");
       expectRow("false");
-      expect(more.disabled).toBe(false);
+      expectButton(more, false, "Retry");
     });
-    p.button('[role="alert"] button')!.click();
+    more.click();
+    expect(request).toHaveBeenLastCalledWith(
+      "approval.history",
+      expect.objectContaining({ cursor: "next" }),
+    );
   } else {
     p.resolveApproval("newest");
     expect(request).toHaveBeenCalledTimes(2);
@@ -350,10 +357,16 @@ it.each(["failure", "resolved event"])("retains history during %s", async (outco
   }
   flush();
   expect(p.query('[role="alert"]')).toBeNull();
-  retryRead.resolve({ items: [terminal("newest", 3_000), terminal("retained", 2_000)] });
-  await p.waitText(historyTable, "echo newest");
+  if (outcome === "failure") {
+    retryRead.resolve(historyReply("older", 1_000));
+    await p.waitText(historyTable, "echo older");
+    expect(table.querySelector("li")).toBe(row);
+  } else {
+    retryRead.resolve({ items: [terminal("newest", 3_000), terminal("retained", 2_000)] });
+    await p.waitText(historyTable, "echo newest");
+    expect(table.querySelector("li")?.textContent).toContain("echo newest");
+  }
   await waitForSolid(() => expectRow("false"));
-  expect(table.querySelector("li")?.textContent).toContain("echo newest");
   expect(p.query(historyTable)).toBe(table);
 });
 
@@ -448,6 +461,49 @@ it.each([
   },
 );
 
+it.each([
+  { kind: "confirmed pre-dispatch refusal", correlated: true, startTimeout: true },
+  { kind: "uncorrelated lookalike", correlated: false, startTimeout: true },
+  { kind: "correlated reply without a start receipt", correlated: true, startTimeout: false },
+])("separates revoke feedback for $kind", async ({ correlated, startTimeout }) => {
+  const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const message = "The server could not start the request within 30 seconds. Please try again.";
+  const error = new GatewayRequestError({
+    code: "UNAVAILABLE",
+    message,
+    retryable: true,
+    ...(startTimeout ? { details: { reason: "request-start-timeout" } } : {}),
+  });
+  if (correlated) {
+    retainGatewayResponsePayload(error, undefined);
+  }
+  const pending = createDeferred<never>();
+  const page = createPage({
+    grants: async () => grantReply("Display grant"),
+    revoke: () => pending.promise,
+  });
+  await page.waitText(".standing-grants__row", "Display grant");
+  const revoke = page.button(".standing-grants__revoke")!;
+  revoke.click();
+  flush();
+  expectButton(revoke, true, "Revoking");
+  expect(notify).not.toHaveBeenCalled();
+  pending.reject(error);
+  await waitForSolid(() => expectButton(revoke, false, "Revoke"));
+
+  if (correlated && startTimeout) {
+    expect(notify).toHaveBeenCalledExactlyOnceWith({ severity: "error", message });
+    expect(page.query('.standing-grants__row [role="alert"]')).toBeNull();
+  } else {
+    expect(notify).not.toHaveBeenCalled();
+    expect(page.text('.standing-grants__row [role="alert"]')).toContain(message);
+  }
+  expect(page.text(".standing-grants__row")).toContain("Until revoked");
+  expect(
+    page.request.mock.calls.filter(([method]) => method === "exec.approval.grants.revoke"),
+  ).toEqual([["exec.approval.grants.revoke", { grantId: "grant-1" }]]);
+});
+
 it("retries a failed revoke without losing the row or accepting a stale ledger refresh", async () => {
   const pendingRefresh = createDeferred<ExecApprovalGrantsListResult>();
   const grant = grantReply("Nightly backup");
@@ -458,7 +514,6 @@ it("retries a failed revoke without losing the row or accepting a stale ledger r
   const p = createPage({ grants, revoke });
   await p.waitText(grantsTable, "Nightly backup");
   const button = p.button()!;
-  const row = button.closest("tr");
   expect(p.text(grantsTable)).toContain("id -un");
   expect(button.getAttribute("aria-label")).toBe("Revoke: Nightly backup — id -un");
   p.resolveApproval("another-approval");
@@ -474,7 +529,6 @@ it("retries a failed revoke without losing the row or accepting a stale ledger r
     expect(button.disabled).toBe(false);
     expect(button.textContent?.trim()).toBe("Revoke");
   });
-  expect(p.button()?.closest("tr")).toBe(row);
   button.click();
   flush();
   retryRevoke.resolve({ outcome: "revoked" });

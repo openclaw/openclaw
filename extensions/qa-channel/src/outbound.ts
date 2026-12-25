@@ -67,7 +67,6 @@ export async function sendQaChannelText(params: QaChannelTextSendParams) {
   };
 }
 
-/** Resolve every attachment first so a failed batch cannot publish a partial reply. */
 export async function sendQaChannelMediaBatch(
   params: QaChannelTextSendParams & QaChannelMediaAccessParams & { mediaUrls: readonly string[] },
 ) {

@@ -7,7 +7,6 @@ import {
   createSignal,
   Errored,
   For,
-  isPending,
   latest,
   Loading,
   onSettled,
@@ -175,17 +174,14 @@ export function ProfilePage(route: { routeData?: string | null }) {
     if (state.identityBusy !== change.kind) {
       return pending;
     }
-    // Let the owner's admission publish before joining the presentation action.
     await Promise.resolve();
     return presentMutation(current, pending, retired, change);
   }
   onSettled(() => {
-    // Retire before route rendering; pending actions can park reactive cleanup.
     const stopRoute = context.router.subscribe(() => {
       state.retirePresentation();
       state.publish();
     });
-    // Retire identity requests synchronously when connection authority changes.
     const stopGateway = context.gateway.subscribe((snapshot) =>
       state.applyGatewaySnapshot(snapshot),
     );
@@ -209,7 +205,6 @@ export function ProfilePage(route: { routeData?: string | null }) {
   const connected = () => view().connected && view().client !== null;
   const hasPresentation = () =>
     connected() || view().connectionScopes !== null || view().selfUser !== null;
-  // Reveal the lower sections with the profile, before its preferences finish loading.
   const initialIdentityPending = () =>
     view().ownProfile === null &&
     (view().identityLoading || (view().connected && !view().identityReady));
@@ -270,7 +265,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
             ) : (
               <SettingsEmpty
                 message={
-                  view().identityError ??
+                  view().identityFeedback ??
                   t(
                     !view().selfUser
                       ? "profilePage.identity.unidentified"
@@ -444,6 +439,15 @@ export function ProfilePage(route: { routeData?: string | null }) {
                     </form>
                   }
                 />
+                <Show when={profile().ssoEmail}>
+                  {(email) => (
+                    <SettingsRow
+                      info
+                      title={t("profilePage.identity.ssoEmail")}
+                      control={<span class="identity-account">{email()}</span>}
+                    />
+                  )}
+                </Show>
                 <Show when={!isOwnerProfile() && profile().emails.length > 0}>
                   <SettingsRow
                     info
@@ -497,9 +501,9 @@ export function ProfilePage(route: { routeData?: string | null }) {
                   <OpenClawIdIdentity />
                   <ChannelAccounts />
                 </Show>
-                <Show when={view().identityError}>
+                <Show when={view().identityFeedback}>
                   <div class="settings-row identity-error" role="alert" data-settings-info>
-                    <span class="settings-row__desc">{view().identityError}</span>
+                    <span class="settings-row__desc">{view().identityFeedback}</span>
                   </div>
                 </Show>
               </SettingsSection>
@@ -575,10 +579,10 @@ export function ProfilePage(route: { routeData?: string | null }) {
                   </>
                 )}
               >
-                <Loading on={latest(identityScope)} fallback={<IdentityContent pending={true} />}>
+                <Loading on={latest(identityScope)} fallback={null}>
                   {(latest(identityRead), null)}
-                  <IdentityContent pending={isPending(identityRead)} />
                 </Loading>
+                <IdentityContent pending={view().identityLoading} />
               </Errored>
             </Show>
           </Show>
@@ -613,7 +617,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
               onSave={saveIdentity}
             />
           </Show>
-          {/* Unidentified readers need Access even when no identity read can finish. */}
+          {}
           <Show when={hasPresentation() && (!view().selfUser || !initialIdentityPending())}>
             <div id="settings-profile-access">
               <SettingsSection title={t("profilePage.access.title")}>

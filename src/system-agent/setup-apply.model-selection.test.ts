@@ -1,8 +1,10 @@
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import { buildAllowedModelSet } from "../agents/model-selection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
+import { withEnv } from "../test-utils/env.js";
 import {
   applySystemAgentModelSelection,
   projectSetupInferenceConfig,
@@ -93,18 +95,26 @@ describe("projectSetupInferenceConfig", () => {
         ),
       });
 
-      const projected = projectSetupInferenceConfig({
-        base: providers({
-          [provider.toUpperCase()]: providerConfig(8001, "old-alias-key"),
-          [provider]: providerConfig(8002, "old-canonical-key"),
-          sibling: { baseUrl: "http://127.0.0.1:9000/v1", models: [] },
-        }),
-        prepared,
-        modelRef: `${provider}/local-model`,
-        agentId: "main",
-        profileId,
-        credential,
-      });
+      const projected = withEnv(
+        {
+          OPENCLAW_BUNDLED_PLUGINS_DIR: fileURLToPath(
+            new URL("../../extensions/", import.meta.url),
+          ),
+        },
+        () =>
+          projectSetupInferenceConfig({
+            base: providers({
+              [provider.toUpperCase()]: providerConfig(8001, "old-alias-key"),
+              [provider]: providerConfig(8002, "old-canonical-key"),
+              sibling: { baseUrl: "http://127.0.0.1:9000/v1", models: [] },
+            }),
+            prepared,
+            modelRef: `${provider}/local-model`,
+            agentId: "main",
+            profileId,
+            credential,
+          }),
+      );
 
       expect(projected.models?.providers).toEqual({
         sibling: { baseUrl: "http://127.0.0.1:9000/v1", models: [] },

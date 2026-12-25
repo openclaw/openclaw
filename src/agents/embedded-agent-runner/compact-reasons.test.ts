@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { resolveFailoverReasonFromError } from "../failover-error.js";
 import {
   classifyCompactionReason,
@@ -6,6 +7,15 @@ import {
   isBenignCompactionSkipReason,
   resolveCompactionFailure,
 } from "./compact-reasons.js";
+
+it("explains transcript conflicts without discarding their typed cause", () => {
+  const conflict = new SqliteTranscriptMutationConflictError("test-session");
+  const error = new Error("Worker failed", { cause: conflict });
+  const failure = resolveCompactionFailure({ error });
+  expect(failure.error).toBe(error);
+  expect(failure.reason).toContain("New messages arrived while compacting");
+  expect(failure.reason).not.toContain("SQLite");
+});
 
 it.each(["AbortError", "caller abort"])("preserves %s despite stale cancellation", (kind) => {
   const error = new Error("Compaction cancelled");

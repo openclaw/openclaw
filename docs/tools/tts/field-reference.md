@@ -11,16 +11,10 @@ read_when:
 
 Provider `apiKey` fields, including `personas.<id>.providers.<provider>.apiKey`,
 can be raw strings or SecretRefs in global, per-agent, and Discord voice TTS config.
-During cold Gateway startup, an unavailable TTS SecretRef marks the built-in TTS capability
-configured-unavailable instead of stopping the Gateway. `tts.speak` then returns
-`UNAVAILABLE` with reason `SECRET_SURFACE_UNAVAILABLE`, and no provider request is
-sent. Status and doctor list the degraded TTS owner and its config paths. The
-explicit refs remain in the runtime snapshot, so environment or profile
-credentials cannot silently select a different account. Reloads and config-write
-preflight apply the owner-aware degradation policy: an unchanged eligible TTS
-owner may keep its last-known-good credentials as stale, while a new or changed
-failure becomes cold without blocking healthy owners. Structurally invalid refs
-and resolved values still fail startup or reject the update.
+If a SecretRef is unavailable at startup, the Gateway still starts, but `tts.speak`
+returns `UNAVAILABLE` with reason `SECRET_SURFACE_UNAVAILABLE`. OpenClaw does not
+switch to another credential. Status and doctor list the affected config paths.
+Invalid refs or values stop startup or reject the config change.
 
 <AccordionGroup>
   <Accordion title="Top-level tts.*">
@@ -52,10 +46,10 @@ and resolved values still fail startup or reject the update.
       Provider-owned settings keyed by speech provider id. Legacy direct blocks (`tts.openai`, `.elevenlabs`, `.microsoft`, `.edge`) are rewritten by `openclaw doctor --fix`; commit only `tts.providers.<id>`.
     </ParamField>
     <ParamField path="maxTextLength" type="number" default="4096">
-      Hard cap for TTS input characters. `/tts audio`, `tts.convert`, and `tts.speak` fail if exceeded.
+      Hard cap for TTS input characters. `/tts audio`, `tts.convert`, and `tts.speak` fail if exceeded. Native Talk (`talk.speak`) speaks the first `maxTextLength` characters and ends with `...`.
     </ParamField>
     <ParamField path="timeoutMs" type="number" default="30000">
-      Request timeout in milliseconds. A per-call `timeoutMs` (agent tool, gateway) wins when set; otherwise an explicitly configured `tts.timeoutMs` wins over any plugin-authored provider default. When neither is set, DeepInfra and OpenRouter default to `120000` because hosted Kokoro synthesis can exceed 30 seconds.
+      Request timeout in milliseconds. A per-call `timeoutMs` (agent tool, gateway) wins when set; otherwise an explicitly configured `tts.timeoutMs` wins over any plugin-authored provider default. When neither is set, DeepInfra and OpenRouter use `120000`.
     </ParamField>
   </Accordion>
   <Accordion title="Azure Speech">
@@ -83,13 +77,13 @@ and resolved values still fail startup or reject the update.
 
   <Accordion title="Google Gemini">
     <ParamField path="apiKey" type="string">Falls back to `GEMINI_API_KEY` / `GOOGLE_API_KEY`. If omitted, TTS can reuse `models.providers.google.apiKey` before env fallback.</ParamField>
-    <ParamField path="model" type="string">Gemini TTS model. Default `gemini-3.1-flash-tts-preview`. Set `gemini-3.8-flash-tts` or `gemini-3.8-flash-lite-tts` to opt in to Gemini 3.8, which OpenClaw sends through the Interactions API. `gemini-2.5-flash-preview-tts` and `gemini-2.5-pro-preview-tts` also work.</ParamField>
+    <ParamField path="model" type="string">Gemini TTS model. Default `gemini-3.1-flash-tts-preview`. Set `gemini-3.8-flash-tts` or `gemini-3.8-flash-lite-tts` to opt in to Gemini 3.8. `gemini-2.5-flash-preview-tts` and `gemini-2.5-pro-preview-tts` also work.</ParamField>
     <ParamField path="speakerVoice" type="string">Gemini prebuilt voice name. Default `Kore`. Legacy aliases: `voiceName`, `voice`.</ParamField>
-    <ParamField path="audioProfile" type="string">Natural-language delivery style. Gemini 3.8 sends it as `speech_metadata.style`. Gemini 3.1 and 2.5 preview models prepend it to the spoken text.</ParamField>
-    <ParamField path="speakerName" type="string">Optional speaker label. Gemini 3.8 sends it as the structured `speech_metadata.speaker` label alongside the single configured voice. Older preview models prepend `Speaker name:` before the spoken text.</ParamField>
-    <ParamField path="speakers" type="array">Exactly two `{ speaker, voice, style? }` entries. On Gemini 3.8, lines that start with one of the two configured names and a colon (with or without a following space) become conversational turns and the name is not spoken; any other line, including other `Word: text` prose, stays inside the current turn. Transcripts without configured labels stay single-voice.</ParamField>
-    <ParamField path="promptTemplate" type='"audio-profile-v1"'>On Gemini 3.1 and 2.5 preview models, wrap active persona fields in a fixed prompt format. On Gemini 3.8, `personaPrompt` is sent as `speech_metadata.style` and is not read aloud; the persona label is not sent.</ParamField>
-    <ParamField path="personaPrompt" type="string">Google-specific persona direction. Gemini 3.8 sends it as style metadata. Older preview models append it to the audio-profile template's Director's Notes.</ParamField>
+    <ParamField path="audioProfile" type="string">Natural-language delivery style.</ParamField>
+    <ParamField path="speakerName" type="string">Optional speaker label.</ParamField>
+    <ParamField path="speakers" type="array">Exactly two `{ speaker, voice, style? }` entries. On Gemini 3.8, a line that starts with a configured name and a colon switches to that voice. The name is not spoken.</ParamField>
+    <ParamField path="promptTemplate" type='"audio-profile-v1"'>Wrap active persona fields in a fixed prompt format. Applies to Gemini 3.1 and 2.5 preview models.</ParamField>
+    <ParamField path="personaPrompt" type="string">Google-specific persona direction. Not read aloud.</ParamField>
     <ParamField path="baseUrl" type="string">Only `https://generativelanguage.googleapis.com` is accepted.</ParamField>
   </Accordion>
 
@@ -107,8 +101,8 @@ and resolved values still fail startup or reject the update.
     <ParamField path="modelId" type="string">Default `inworld-tts-1.5-max`. Also: `inworld-tts-1.5-mini`, `inworld-tts-1-max`, `inworld-tts-1`, `inworld-tts-2`, `inworld-tts-2-flash`.</ParamField>
     <ParamField path="speakerVoiceId" type="string">Default `Sarah`. Legacy alias: `voiceId`.</ParamField>
     <ParamField path="temperature" type="number">Sampling temperature `0..2` (exclusive of 0). Ignored by `inworld-tts-2`, which uses `deliveryMode` instead.</ParamField>
-    <ParamField path="speakingRate" type="number">Speaking rate `0.5..1.5`; `1.0` is the voice's native speed. Sent as `audioConfig.speakingRate`.</ParamField>
-    <ParamField path="deliveryMode" type='"STABLE" | "BALANCED" | "CREATIVE"'>Delivery preset. Honored only by `inworld-tts-2` (where it replaces `temperature`); OpenClaw does not send it to other models, including `inworld-tts-2-flash`.</ParamField>
+    <ParamField path="speakingRate" type="number">Speaking rate `0.5..1.5`; `1.0` is the voice's native speed.</ParamField>
+    <ParamField path="deliveryMode" type='"STABLE" | "BALANCED" | "CREATIVE"'>Delivery preset. Honored only by `inworld-tts-2`, where it replaces `temperature`.</ParamField>
 
   </Accordion>
 
@@ -120,7 +114,7 @@ and resolved values still fail startup or reject the update.
     <ParamField path="cwd" type="string">Optional command working directory.</ParamField>
     <ParamField path="env" type="Record<string, string>">Optional environment overrides for the command.</ParamField>
 
-    Command stdout and generated or converted audio are limited to 50 MiB. Diagnostic stderr is limited to 1 MiB. OpenClaw terminates the command and fails synthesis when either limit is exceeded.
+    Synthesis fails if the audio or stdout exceeds 50 MiB, or stderr exceeds 1 MiB.
 
   </Accordion>
 
@@ -152,7 +146,7 @@ and resolved values still fail startup or reject the update.
     <ParamField path="speakerVoice" type="string">Voice name (e.g. `alloy`, `cedar`). Default `coral`. Legacy alias: `voice`.</ParamField>
     <ParamField path="instructions" type="string">Explicit OpenAI `instructions` field. When set, persona prompt fields are **not** auto-mapped.</ParamField>
     <ParamField path="responseFormat" type='"mp3" | "opus" | "wav"'>Explicit response format for audio files and voice notes. The defaults are Opus for voice notes and MP3 for audio files. Use `wav` for compatible local endpoints that do not encode compressed audio.</ParamField>
-    <ParamField path="extraBody / extra_body" type="Record<string, unknown>">Extra JSON fields merged into `/audio/speech` requests after the generated fields. Use this for OpenAI-compatible endpoints such as Kokoro that require keys like `lang`. For example, `response_format: "wav"` requests WAV and reports `wav` for audio files and streams. Phone calls always request `response_format: "pcm"`. OpenClaw ignores unsafe prototype keys.</ParamField>
+    <ParamField path="extraBody / extra_body" type="Record<string, unknown>">Extra JSON fields merged into `/audio/speech` requests after the generated fields. Use this for OpenAI-compatible endpoints such as Kokoro that require keys like `lang`. Phone calls always use `response_format: "pcm"`.</ParamField>
     <ParamField path="baseUrl" type="string">
       Override the OpenAI TTS endpoint. Resolution order: config → `OPENAI_TTS_BASE_URL` → `https://api.openai.com/v1`. Non-default values are treated as OpenAI-compatible TTS endpoints, so custom model and voice names are accepted, and `speed` loses its `0.25..4.0` range check.
     </ParamField>

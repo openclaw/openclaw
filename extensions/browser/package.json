@@ -1,15 +1,15 @@
 {
   "name": "@openclaw/browser-plugin",
-  "version": "2026.12.5",
+  "version": "2026.12.20",
   "private": true,
   "description": "OpenClaw browser tool plugin",
   "type": "module",
   "dependencies": {
-    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/client": "2.6.0",
     "acorn": "8.19.0",
     "chrome-devtools-mcp": "1.12.0",
     "express": "5.3.0",
-    "playwright-core": "1.64.1",
+    "playwright-core": "1.66.0",
     "typebox": "1.4.5",
     "yargs-parser": "22.0.0",
     "zod": "4.6.7"

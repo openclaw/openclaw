@@ -8,12 +8,11 @@ title: "Policy rule reference"
 sidebarTitle: "Rule reference"
 ---
 
-Every supported rule namespace, field by field. Part of the [`openclaw policy`](/cli/policy) reference.
+Every rule you can use in `policy.jsonc`. Part of the [`openclaw policy`](/cli/policy) reference.
 
 ## Policy rule reference
 
-Every rule below is optional; a check runs only when the rule is present. The
-observed state is existing OpenClaw config or workspace metadata.
+Every rule is optional. A check runs only when its rule is present.
 
 ### Channels
 
@@ -52,16 +51,12 @@ observed state is existing OpenClaw config or workspace metadata.
 | `routing.probes[].expect.agentId`   | Resolved agent id                                   | Require the route to reach the reviewed agent.                         |
 | `routing.probes[].expect.matchedBy` | Resolver match kind                                 | Require peer, account, channel, or other reviewed binding specificity. |
 
-Check ids must be unique. A route supports `channel`, optional `accountId`,
-`peer`, `parentPeer`, `guildId`, `teamId`, and `memberRoleIds`. Peer kinds are
-`direct`, `group`, and `channel`. `matchedBy` may contain one or more runtime
-match kinds, including `binding.peer`, `binding.account`, `binding.channel`,
-or `default`.
+Probe ids must be unique. A route accepts `channel` and optional `accountId`, `peer`, `parentPeer`,
+`guildId`, `teamId`, and `memberRoleIds`. Peer kinds are `direct`, `group`, and `channel`. `matchedBy`
+accepts one or more match kinds, including `binding.peer`, `binding.account`, `binding.channel`, and
+`default`.
 
-Routing checks are conformance checks only. They do not change startup,
-message delivery, binding precedence, or fallback behavior. Findings require
-operator review because automatically changing a binding could redirect
-private messages.
+These checks send no messages and do not change routing.
 
 ### Ingress and channel access
 
@@ -86,11 +81,8 @@ private messages.
 | `gateway.http.requireUrlAllowlists`     | Gateway HTTP URL-fetch inputs                 | Set to `true` to require URL allowlists on URL-fetch inputs.                         |
 | `gateway.nodes.denyCommands`            | `gateway.nodes.commands.deny`                 | Require exact node command ids such as `system.run` to be denied in OpenClaw config. |
 
-`gateway.nodes.denyCommands` is an exact, case-sensitive policy deny-superset rule.
-Use it when policy must prove that privileged node commands are explicitly
-denied by OpenClaw config. A deployment that intentionally allows a privileged
-node command should update `policy.jsonc` after review instead of relying on
-`gateway.nodes.commands.allow` alone.
+`gateway.nodes.denyCommands` is exact and case-sensitive. `gateway.nodes.commands.allow` does not satisfy
+it. To allow a denied command, change the policy.
 
 ### Agent workspace
 
@@ -112,9 +104,7 @@ node command should update `policy.jsonc` after review instead of relying on
 | `sandbox.containers.denyUnconfinedProfiles`           | Container security profile posture                      | Deny unconfined container security profiles.                       |
 | `sandbox.browser.requireCdpSourceRange`               | Sandbox browser CDP source range                        | Require browser CDP exposure to declare a source range.            |
 
-Policy treats missing `sandbox.mode` as its implicit default `off`, so
-`sandbox.requireMode` reports a fresh or unconfigured sandbox as outside an
-allowlist such as `["all"]`.
+A missing `sandbox.mode` counts as `off`, so `sandbox.requireMode: ["all"]` reports it.
 
 ### Data Handling
 
@@ -135,38 +125,25 @@ allowlist such as `["all"]`.
 
 ### Exec approvals
 
-Exec-approvals checks read the runtime `exec_approvals_config` singleton row in
-`~/.openclaw/state/openclaw.sqlite` by default, or the same database under
-`$OPENCLAW_STATE_DIR/state` when `OPENCLAW_STATE_DIR` is set. Findings use the
-stable `oc://exec-approvals.json/...` URI scheme, which addresses paths within
-the authoritative JSON document stored in that row.
-Posture rules under `execApprovals.defaults.*` or `execApprovals.agents.*`
-require readable artifact evidence; a missing or invalid artifact reports as
-unobservable evidence rather than a best-effort pass. Once readable, omitted
-fields inherit runtime defaults: missing `defaults.security` is `full`, and
-missing agent security inherits that default. Evidence includes `defaults`,
-`agents.*`, `agents.*.allowlist[].pattern`, optional `argPattern`, effective
-`autoAllowSkills` posture, and entry source — never socket path/token,
-`commandText`, `lastUsedCommand`, resolved paths, or timestamps.
+These rules check your stored [exec approvals](/tools/exec-approvals). Missing or invalid approvals are
+reported, never passed. An unset `defaults.security` counts as `full`, and agents inherit the default.
 
 | Policy field                                | Observed state                                                                         | Use when                                                                                |
 | ------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `execApprovals.requireFile`                 | Active runtime `exec_approvals_config` row                                             | Set to `true` to require the approvals document to exist and parse.                     |
+| `execApprovals.requireFile`                 | Stored exec approvals                                                                  | Set to `true` to require the approvals document to exist and parse.                     |
 | `execApprovals.defaults.allowSecurity`      | `defaults.security`, defaulting to `full`                                              | Allow only approved default approval security modes.                                    |
 | `execApprovals.agents.allowSecurity`        | `agents.*.security`, inheriting defaults                                               | Allow only approved per-agent effective approval security modes.                        |
 | `execApprovals.agents.allowAutoAllowSkills` | `defaults.autoAllowSkills` and `agents.*.autoAllowSkills`, inheriting runtime defaults | Set to `false` to require strict manual allowlists without implicit skill CLI approval. |
 | `execApprovals.agents.allowlist.expected`   | Aggregate `agents.*.allowlist[]` pattern and optional argPattern entries               | Require the approvals allowlist to match the reviewed pattern set.                      |
 
-Example: require the approvals artifact, deny permissive defaults, and allow
-only reviewed exec approval posture for selected agents.
+Example: deny exec by default, and let two agents run only reviewed commands.
 
 ```jsonc
 {
   "execApprovals": {
     "requireFile": true,
     "defaults": {
-      // Security modes: "deny", "allowlist", or "full".
-      // This default permits only the locked-down deny posture.
+      // "deny", "allowlist", or "full".
       "allowSecurity": ["deny"],
     },
   },
@@ -175,16 +152,13 @@ only reviewed exec approval posture for selected agents.
       "agentIds": ["family-agent", "groups-agent"],
       "execApprovals": {
         "agents": {
-          // Selected agents may use reviewed allowlist posture, but not "full".
           "allowSecurity": ["allowlist"],
-          // false means skill CLIs must appear in the reviewed allowlist instead of
-          // being implicitly approved by autoAllowSkills.
+          // Skill CLIs must be in the allowlist too.
           "allowAutoAllowSkills": false,
           "allowlist": {
             "expected": [
-              // Simple entry: exact reviewed executable pattern with no argPattern.
               "travel-hub",
-              // Constrained entry: pattern plus reviewed argument regex.
+              // Limit the arguments with a regular expression.
               { "pattern": "calendar-cli", "argPattern": "^sync\\b" },
               "/bin/date",
             ],
@@ -222,8 +196,5 @@ only reviewed exec approval posture for selected agents.
 | `tools.alsoAllow.expected`      | `tools.alsoAllow` and per-agent `tools.alsoAllow`           | Require exact `alsoAllow` entries and report missing or unexpected additive tool grants.                 |
 | `tools.denyTools`               | `tools.deny` and `agents.entries.*.tools.deny`              | Require configured tool deny lists to include tool ids or groups such as `group:runtime` and `group:fs`. |
 
-Tool requirements use the same group membership, aliases, and `*` matching as
-core tool policy. For example, `group:fs` includes `ls`, `group:runtime` includes
-`secrets`, `cron` resolves to `automations`, and the image-understanding tool is
-`view_image`. A required deny list must cover every tool in a required group;
-an empty list covers nothing, and denying `write` does not deny `apply_patch`.
+Tool names follow the same groups, aliases, and `*` matching as [tool policy](/gateway/config-tools). A deny
+list must cover every tool in a required group. Denying `write` does not deny `apply_patch`.

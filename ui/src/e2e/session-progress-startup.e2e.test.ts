@@ -19,13 +19,19 @@ suite.define(() => {
     await expect.poll(() => trigger.isVisible()).toBe(false);
     await page.clock.install();
     await pauseVirtualClock(page);
-    await gateway.rejectDeferred("progressCard.get", { message: "Temporary read failure" });
+    await gateway.rejectDeferred("progressCard.get", {
+      message: "Temporary read failure",
+      retryable: true,
+    });
     for (const [index, delay] of [30_000, 60_000].entries()) {
       await gateway.deferNext("progressCard.get");
       await page.clock.runFor(delay);
       expect(await gateway.getRequests("progressCard.get")).toHaveLength(index + 2);
       if (index === 0) {
-        await gateway.rejectDeferred("progressCard.get", { message: "Still unavailable" });
+        await gateway.rejectDeferred("progressCard.get", {
+          message: "Still unavailable",
+          retryable: true,
+        });
       }
     }
     await gateway.resolveDeferred("progressCard.get", {
@@ -245,8 +251,6 @@ suite.define(() => {
       await composer.fill(draft);
       const textarea = await composer.elementHandle();
       expect(textarea).not.toBeNull();
-      // Initial history owns progress admission. A live message can independently
-      // refresh that history while the first progress response is still pending.
       await gateway.deferNext("chat.history");
       const before = (await gateway.getRequests("chat.history")).length;
       await gateway.emitGatewayEvent("session.message", {

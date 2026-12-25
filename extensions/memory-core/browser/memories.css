@@ -7,7 +7,6 @@
 .memory-memories__search .settings-input {
   flex: 1 1 0;
   min-width: 0;
-  /* A query reads from its start; the field is not a settings value. */
   text-align: start;
 }
 
@@ -16,7 +15,6 @@
   height: auto;
 }
 
-/* The bundle takes no inline assets, so the clear mark is drawn with the theme's muted ink. */
 .memory-memories__search input::-webkit-search-cancel-button {
   width: 10px;
   height: 10px;
@@ -131,7 +129,6 @@
   background: var(--bg);
   color: var(--text);
   font: 12px/1.55 var(--mono);
-  /* Memory files are prose: wrap them rather than scroll sideways on a phone. */
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

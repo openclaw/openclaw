@@ -36,10 +36,19 @@ it("recovers ambiguous saved results while keeping observed clean results clean"
   ] as const) {
     const live = withToolResultContentSource({ ...readResult, toolName, details }, undefined);
     expect(isActiveTurnTainted([live])).toBe(false);
+    expect(isActiveTurnTainted([structuredClone(live)])).toBe(false);
     expect
-      .soft(isActiveTurnTainted([structuredClone(live)]), JSON.stringify([toolName, details]))
+      .soft(
+        isActiveTurnTainted([{ ...readResult, toolName, details }]),
+        JSON.stringify([toolName, details]),
+      )
       .toBe(tainted);
   }
+});
+
+it("treats a turn started by an MCP job's result as outside content", () => {
+  const job = { ...user(), provenance: { kind: "internal_system", mcpTask: true } };
+  expect([[user()], [job]].map(isActiveTurnTainted)).toEqual([false, true]);
 });
 
 const recall = { ...readResult, toolName: "memory_get" };
@@ -95,10 +104,26 @@ it("checks current turn taint without reading history before its user boundary",
   expect(isActiveTurnTainted(observed)).toBe(false);
   messages[1001] = withToolResultContentSource(result, "untrusted-memory");
   expect(isActiveTurnTainted(observed)).toBe(true);
-  expect(messages[1001]).not.toHaveProperty("__openclaw");
+  expect(messages[1001]).toHaveProperty("__openclaw.turnTainted", true);
   messages[1001] = withToolResultContentSource(result, "network");
   expect(isActiveTurnTainted(observed)).toBe(true);
   messages.push(user("next turn"));
   expect(isActiveTurnTainted(observed)).toBe(false);
   expect(historicalReads).toBe(0);
+});
+
+it("retains explicit untrusted recall across transcript restart", () => {
+  const observedRecall = { ...readResult, toolName: "memory_search" };
+  const clean = structuredClone([
+    user("current turn"),
+    withToolResultContentSource(observedRecall, undefined),
+  ]);
+  expect(isActiveTurnTainted(clean)).toBe(false);
+  const restored = structuredClone([
+    user("current turn"),
+    withToolResultContentSource(observedRecall, "untrusted-memory"),
+  ]);
+  expect(isActiveTurnTainted(restored)).toBe(true);
+  restored.push(user("next turn"));
+  expect(isActiveTurnTainted(restored)).toBe(false);
 });

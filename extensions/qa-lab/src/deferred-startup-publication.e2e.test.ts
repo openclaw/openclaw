@@ -22,11 +22,12 @@ const MODEL_ID = "qa-deferred-startup-model";
 it(
   "admits deferred agents after finite slow preparation and prevents publication after shutdown",
   {
-    timeout: 300_000,
+    timeout: 420_000,
   },
   async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "qa-deferred-publication-"));
     const pluginDir = path.join(root, "plugin");
+    const slowCatalogMarker = path.join(pluginDir, "slow-catalog");
     await fs.mkdir(pluginDir);
     await fs.writeFile(
       path.join(pluginDir, "openclaw.plugin.json"),
@@ -45,18 +46,21 @@ it(
     await fs.writeFile(
       path.join(pluginDir, "catalog.js"),
       `
+import { existsSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 export default {
   id: "mock-openai", label: "Synthetic deferred startup", auth: [],
   staticCatalog: { order: "simple", async run({ signal }) {
-    const started = Date.now();
-    console.log("QA_DEFERRED_STATIC " + JSON.stringify({ phase: "started", started }));
-    try { await sleep(130_000, undefined, { signal }); }
-    catch (error) {
-      console.log("QA_DEFERRED_STATIC " + JSON.stringify({ phase: "aborted", elapsedMs: Date.now() - started }));
-      throw error;
+    if (existsSync(${JSON.stringify(slowCatalogMarker)})) {
+      const started = Date.now();
+      console.log("QA_DEFERRED_STATIC " + JSON.stringify({ phase: "started", started }));
+      try { await sleep(130_000, undefined, { signal }); }
+      catch (error) {
+        console.log("QA_DEFERRED_STATIC " + JSON.stringify({ phase: "aborted", elapsedMs: Date.now() - started }));
+        throw error;
+      }
+      console.log("QA_DEFERRED_STATIC " + JSON.stringify({ phase: "completed", elapsedMs: Date.now() - started }));
     }
-    console.log("QA_DEFERRED_STATIC " + JSON.stringify({ phase: "completed", elapsedMs: Date.now() - started }));
     return { provider: {
       baseUrl: "http://127.0.0.1", api: "openai-responses",
       models: [{ id: ${JSON.stringify(MODEL_ID)}, name: "Synthetic deferred model", reasoning: false,
@@ -109,6 +113,7 @@ export default {
         const start = async (
           onListening: (context: QaGatewayChildListeningContext) => Promise<void>,
         ) => {
+          await fs.rm(slowCatalogMarker, { force: true });
           const fixtureRoot = path.join(root, randomUUID());
           const storePath = path.join(
             fixtureRoot,
@@ -126,18 +131,9 @@ export default {
             entry: { sessionId: randomUUID(), updatedAt: Date.now() },
           });
           await closeQaRuntimeStores(fixtureRoot);
-          await fs.copyFile(storePath, `${storePath}.restored`);
-          await fs.rename(`${storePath}.restored`, storePath);
-          {
-            // A repairable index keeps this seed pending even when unsealed integrity checks finish quickly.
-            using database = new DatabaseSync(storePath);
-            database.exec(
-              "DROP INDEX idx_agent_session_nodes_active; UPDATE schema_meta SET app_version = '2026.9.1';",
-            );
-          }
           const owner = createQaGatewayChild();
           owners.push(owner);
-          const starting = owner.start({
+          const gateway = await owner.start({
             repoRoot: REPO_ROOT,
             command: {
               executablePath: await resolveQaNodeExecPath(),
@@ -155,7 +151,6 @@ export default {
             runtimeSelection: "configured",
             runtimeEnvPatch: { OPENCLAW_GATEWAY_STARTUP_TRACE: "1" },
             controlUiEnabled: false,
-            onListening,
             mutateConfig: (config) => ({
               ...config,
               session: { store: storePath },
@@ -174,9 +169,17 @@ export default {
               },
             }),
           });
-          return { owner, starting };
+          // The first start runs the one-time state upgrade, which would repair an earlier seed.
+          const starting = gateway.restartAfterStateMutation(async () => {
+            await fs.copyFile(storePath, `${storePath}.restored`);
+            await fs.rename(`${storePath}.restored`, storePath);
+            using database = new DatabaseSync(storePath);
+            database.exec("DROP INDEX idx_agent_session_nodes_active;");
+            await fs.writeFile(slowCatalogMarker, "");
+          }, onListening);
+          return { owner, gateway, starting };
         };
-        const { owner, starting } = await start(async (context) => {
+        const { owner, gateway, starting } = await start(async (context) => {
           await expect
             .poll(() => context.logs().includes('QA_DEFERRED_STATIC {"phase":"started"'), {
               timeout: 30_000,
@@ -251,7 +254,7 @@ export default {
             })
             .toBe(true);
         });
-        const gateway = await starting;
+        await starting;
         console.log("DEFERRED_STARTUP_OWNER " + JSON.stringify({ pid: gateway.pid }));
         expect(gateway.logs()).toContain('QA_DEFERRED_STATIC {"phase":"completed"');
         expect(gateway.logs()).toContain(
@@ -273,8 +276,10 @@ export default {
         await stopQaGatewayFixture(owner);
         owners.splice(owners.indexOf(owner), 1);
         const listening = Promise.withResolvers<QaGatewayChildListeningContext>();
+        let firstStartLogs = "";
         const release = Promise.withResolvers<void>();
         const cancelled = await start(async (context) => {
+          firstStartLogs = context.logs();
           listening.resolve(context);
           await release.promise;
         });
@@ -303,7 +308,9 @@ export default {
         expect(stopped.process).toBe("confirmed-stopped");
         expect(stopped.errors).toEqual([]);
         owners.splice(owners.indexOf(cancelled.owner), 1);
-        expect(cancellationContext.logs()).toContain("received SIGTERM; shutting down");
+        const countShutdowns = (logs: string) =>
+          logs.split("received SIGTERM; shutting down").length - 1;
+        expect(countShutdowns(cancellationContext.logs())).toBe(countShutdowns(firstStartLogs) + 1);
         expect(cancellationContext.logs()).not.toContain('QA_DEFERRED_STATIC {"phase":"completed"');
         expect(cancellationContext.logs()).not.toContain(
           "agent database recovered after background inspection and preparation",

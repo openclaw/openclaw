@@ -13,11 +13,10 @@ export function isTuiBusyActivityStatus(status: string): boolean {
   return TUI_BUSY_ACTIVITY_STATUSES.has(status);
 }
 
-/**
- * Maps the TUI run lifecycle onto the Program Status Protocol (OSC 7501).
- * pi-tui owns the wire format, terminal support detection, and clearing the
- * record on stop; this module only decides which state the TUI is in.
- */
+export function formatTuiActivityStatusLabel(status: string): string {
+  return status === "streaming" ? "working" : status;
+}
+
 export type TuiProgramState = "idle" | "working" | "done" | "error";
 export type TuiRunOutcome = "completed" | "aborted";
 export type SetTuiActivityStatus = (status: string, runOutcome?: TuiRunOutcome) => void;
@@ -31,8 +30,6 @@ export function createTuiProgramStatusReporter(terminal: Pick<Terminal, "setProg
       const { activityStatus, isConnected, runOutcome } = params;
       const previous = current;
       function resolveTuiProgramState(): TuiProgramState | null {
-        // Display idle also follows session switches, resets, and lost run ownership.
-        // Only the run owner can report successful completion (including history recovery).
         if (runOutcome === "completed") {
           return "done";
         }
@@ -40,7 +37,6 @@ export function createTuiProgramStatusReporter(terminal: Pick<Terminal, "setProg
           return "idle";
         }
         if (activityStatus === "starting up") {
-          // Connection bootstrap, not agent work.
           return null;
         }
         if (isTuiBusyActivityStatus(activityStatus)) {
@@ -53,13 +49,11 @@ export function createTuiProgramStatusReporter(terminal: Pick<Terminal, "setProg
           return "idle";
         }
         if (activityStatus === "idle") {
-          // Repeated idle updates must not erase an unseen result.
           return previous === "done" || previous === "error" ? null : "idle";
         }
         if (!isConnected && previous === "working") {
           return "idle";
         }
-        // Display-only statuses (tool toggles, disconnect remediation text) keep the record.
         return null;
       }
       const next = resolveTuiProgramState();
@@ -69,9 +63,7 @@ export function createTuiProgramStatusReporter(terminal: Pick<Terminal, "setProg
       current = next;
       try {
         terminal.setProgramStatus({ state: next, app: PROGRAM_STATUS_APP });
-      } catch {
-        // Status reports are advisory; a closed terminal must not break the TUI.
-      }
+      } catch {}
     },
   };
 }

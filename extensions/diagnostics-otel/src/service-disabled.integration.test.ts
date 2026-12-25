@@ -2,6 +2,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { context, propagation, ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
+import { TracerProvider } from "@opentelemetry/sdk-trace";
 import {
   type DiagnosticEventPayload,
   emitTrustedDiagnosticEventWithPrivateData,
@@ -27,6 +28,8 @@ const PROPAGATED_SPAN_CONTEXT = {
   traceFlags: 1,
   isRemote: true,
 } as const;
+const JAEGER_WARNING =
+  "The Jaeger propagator is deprecated. Migrate all peers to tracecontext,baggage before removing jaeger from OTEL_PROPAGATORS.";
 const W3C_CARRIER = { traceparent: `00-${TRACE_ID}-${SPAN_ID}-01` };
 function roundtrip(value: string, incoming: Record<string, string>, outgoing = { ...incoming }) {
   return { value, incoming, outgoing };
@@ -47,6 +50,53 @@ async function propagate(incoming: Record<string, string>, baggage?: string) {
   });
   return { extracted, outgoing };
 }
+
+test.each(["non-recording", "recording without processors"] as const)(
+  "a preloaded tracer (%s) cannot supply a sampled export parent",
+  async (mode) => {
+    process.env.OPENCLAW_OTEL_PRELOADED = "1";
+    if (mode === "recording without processors") {
+      const provider = new TracerProvider({ spanProcessors: [] });
+      onTestFinished(() => provider.shutdown());
+      expect(trace.setGlobalTracerProvider(provider)).toBe(true);
+    }
+    expect(context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())).toBe(
+      true,
+    );
+    const { service, ctx } = await startOtelService({
+      traces: true,
+      configure(serviceContext) {
+        vi.spyOn(serviceContext.internalDiagnostics!, "registerTracePropagationBridge");
+      },
+    });
+    try {
+      const register = vi.mocked(ctx.internalDiagnostics!.registerTracePropagationBridge!);
+      const bridge = register.mock.calls[0]![0];
+      const diagnostic = { traceId: TRACE_ID, spanId: "3333333333333333", traceFlags: "01" };
+      const upstream = trace.setSpanContext(ROOT_CONTEXT, PROPAGATED_SPAN_CONTEXT);
+      context.with(upstream, () => {
+        emitTrustedDiagnosticEventWithPrivateData(
+          {
+            type: "tool.execution.started",
+            toolSource: "mcp",
+            toolName: "probe",
+            trace: diagnostic,
+          },
+          {},
+        );
+      });
+      const mapped = bridge.resolveTraceContext(diagnostic);
+      expect(mapped).toMatchObject({ traceFlags: "01", exportEligible: false });
+      if (mode === "non-recording") {
+        expect(mapped?.spanId).toBe(SPAN_ID);
+      } else {
+        expect(mapped?.spanId).not.toBe(SPAN_ID);
+      }
+    } finally {
+      await service.stop?.(ctx);
+    }
+  },
+);
 
 test.each([false, true])(
   "disables exports while preserving external W3C ownership=%s",
@@ -119,8 +169,20 @@ test.each<{
         "uber-trace-id": `${TRACE_ID}:${SPAN_ID}:0:01`,
       },
     ),
-    warning:
-      'The Jaeger propagator is deprecated and will be removed in a future release. Use the W3C TraceContext propagator ("tracecontext") instead.',
+    warning: JAEGER_WARNING,
+  },
+  {
+    ...roundtrip(
+      "jaeger,tracecontext,baggage",
+      { "uber-trace-id": `${TRACE_ID}:${SPAN_ID}:0:1`, "uberctx-tenant": "a%2Fb" },
+      {
+        "uber-trace-id": `${TRACE_ID}:${SPAN_ID}:0:01`,
+        "uberctx-tenant": "a%2Fb",
+        ...W3C_CARRIER,
+        baggage: "tenant=a%2Fb",
+      },
+    ),
+    warning: JAEGER_WARNING,
   },
 ])(
   "configures and roundtrips OTEL_PROPAGATORS=$value",
@@ -166,7 +228,6 @@ async function waitForExporterStatus(
 }
 
 function emitExporterHealthSpan(name: string) {
-  // The global trace API cannot reach the owned private provider.
   emitTrustedDiagnosticEventWithPrivateData(
     {
       type: "model.call.completed",

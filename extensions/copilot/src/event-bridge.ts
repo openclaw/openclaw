@@ -1,4 +1,4 @@
-import type { MessageOptions, SessionEvent, SessionEventType } from "@github/copilot-sdk";
+import type { MessageOptions, SessionEvent, SessionEventType } from "@microsoft/copilot-sdk";
 import {
   emitAgentEvent,
   projectAgentToolActivity,
@@ -102,6 +102,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
   let lastAssistantReasoningText: string | undefined;
   let usage: AssistantUsageSnapshot | undefined;
   const usageByApiCallId = new Map<string, AssistantUsageSnapshot>();
+  const assistantApiCallIds = new Set<string>();
   const handledAssistantEventIds = new Set<string>();
   const projectedAssistantMessageIdsWithoutApiCall = new Set<string>();
   let pendingAssistantProjection: AssistantProjectionGroup | undefined;
@@ -159,8 +160,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       typeof event.data.transformedContent === "string" ? event.data.transformedContent : undefined;
     const openClawMeta = projectSdkUserMetadata(event.data.attachments, source);
     const idempotencyKey = `copilot-sdk:${options.getSdkSessionId() ?? "unknown"}:${event.id}`;
-    // `source` is open-ended provenance, not a visibility enum. Hide the one
-    // documented injected source; unknown sources stay visible without guessing.
     const hidden = event.data.isAutopilotContinuation === true || source === "skill-pdf";
     projection.journal.recordSdkUser({
       eventId: event.id,
@@ -181,7 +180,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     });
   });
 
-  // These native history events have no lossless AgentMessage projection.
   for (const eventType of ["system.message", "skill.invoked", "system.notification"] as const) {
     listenRoot(eventType, (event) => {
       if (event.ephemeral !== true) {
@@ -420,12 +418,8 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
   listen("session.compaction_complete", (event) => {
     if (event.data.success) {
       try {
-        // The SDK shares one tool-handler map and omits agent identity from
-        // tool invocations, so any compacted context invalidates the frame.
         options.onContextCompacted?.();
-      } catch {
-        // Context invalidation must not break generic compaction tracking.
-      }
+      } catch {}
     }
     if (!isRootSessionEvent(event)) {
       return;
@@ -525,7 +519,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
         startedCount,
         streamError,
         toolMetas: [...toolMetas],
-        usage,
+        usage: aggregateUsage(),
       };
     },
     buildAssistantMessage(
@@ -583,13 +577,33 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       for (const unsubscribe of unsubscribeFns.toReversed()) {
         try {
           unsubscribe();
-        } catch {
-          // best-effort cleanup only
-        }
+        } catch {}
       }
       unsubscribeFns.length = 0;
     },
   };
+
+  function aggregateUsage(): AssistantUsageSnapshot | undefined {
+    const calls = [...usageByApiCallId.values()];
+    if (calls.length === 0) {
+      return assistantApiCallIds.size > 0
+        ? { ...usage, usageReport: { state: "unavailable" } }
+        : usage;
+    }
+    const result: AssistantUsageSnapshot = {};
+    for (const field of ["input", "output", "cacheRead", "cacheWrite", "total"] as const) {
+      if (calls.some((call) => call[field] !== undefined)) {
+        result[field] = calls.reduce((total, call) => total + (call[field] ?? 0), 0);
+      }
+    }
+    if (
+      calls.some((call) => call.input === undefined || call.output === undefined) ||
+      [...assistantApiCallIds].some((id) => !usageByApiCallId.has(id))
+    ) {
+      result.usageReport = { state: "unavailable" };
+    }
+    return result;
+  }
 
   function handleAssistantMessage(
     event: Extract<SessionEvent, { type: "assistant.message" }>,
@@ -626,6 +640,9 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       ...(transcriptReasoningText ? { transcriptReasoningText } : {}),
     };
     const apiCallId = readNonEmptyString(event.data.apiCallId);
+    if (apiCallId) {
+      assistantApiCallIds.add(apiCallId);
+    }
     if (!apiCallId) {
       if (projectedAssistantMessageIdsWithoutApiCall.has(event.data.messageId)) {
         options.transcriptProjection?.journal.markReplayIncomplete();
@@ -692,8 +709,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       projection.modelRef,
       (event) => resolveEventTimestamp(event.timestamp, projection.now),
       usageByApiCallId,
-      // Optional assistant.usage must never delay canonical content. Later
-      // unkeyed usage stays attempt metadata; this row uses per-call data only.
       undefined,
       true,
     );
@@ -746,8 +761,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     }
     const callbacks = compactionChain;
     await callbacks;
-    // Compaction events can arrive while an earlier hook callback settles.
-    // Recheck both queues before teardown so the root observer stays attached.
     if (activeCompactionCount > 0 || compactionChain !== callbacks) {
       await awaitStableCompaction();
     }

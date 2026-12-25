@@ -27,7 +27,6 @@ async function installOwnedEnv() {
   const testEnv = await installTestEnv({ mode: "hermetic" });
   const databasePath = resolveOpenClawStateSqlitePath();
   cleanups.push(() => {
-    // Callers close their handles before the environment removes its filesystem tree.
     closeOpenClawStateDatabaseByPath(databasePath);
     testEnv.cleanup();
   });
@@ -69,6 +68,19 @@ it("does not reuse a legacy database in a recycled PID namespace", async () => {
   expect(fs.existsSync(testEnv.tempHome)).toBe(false);
   expect(fs.existsSync(database.path)).toBe(false);
   expect(fs.readFileSync(legacyPath)).toEqual(legacyBytes);
+});
+
+it("restores the caller while retaining a failed test home", async () => {
+  const callerHome = homeScope();
+  const testEnv = await installOwnedEnv();
+  const marker = path.join(testEnv.tempHome, "retained-marker");
+  fs.writeFileSync(marker, "failed fixture");
+  closeOpenClawStateDatabaseByPath(testEnv.databasePath);
+
+  testEnv.cleanup({ preserveHome: true });
+
+  expect(homeScope()).toEqual(callerHome);
+  expect(fs.readFileSync(marker, "utf8")).toBe("failed fixture");
 });
 
 it("owns distinct nested and subsequent generations and restores the caller's state", async () => {

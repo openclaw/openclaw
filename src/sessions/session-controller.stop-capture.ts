@@ -7,6 +7,7 @@ import {
   captureSessionControllerEffects,
   type CapturedSessionControllerEffect,
 } from "./session-controller.lifecycle-work.js";
+import { hasEarlierWaitingInput } from "./session-controller.mailbox-source.js";
 import {
   captureSessionControllerSourceSettlement,
   type SessionControllerInput,
@@ -28,9 +29,7 @@ export type SessionControllerStopCapture = Readonly<{
   activeInputs: readonly SessionControllerInput[];
   operations: readonly ReplyOperation[];
   effects: readonly SessionControllerStopEffect[];
-  /** Select once at the authorized effect; active producers remain captured instances. */
   selectPendingInputs(): readonly SessionControllerInput[];
-  /** Actual captured producer/adoption completion, never a signal or timeout proxy. */
   settled: Promise<void>;
 }>;
 
@@ -48,7 +47,30 @@ function isStandaloneStopEffect(
   );
 }
 
-/** Whether a captured input belongs to the incarnation a narrow Stop was admitted for. */
+export function isPreparingAgentInput(input: SessionControllerInput): boolean {
+  if (input.phase !== "preparing" || input.custody.enqueued || hasEarlierWaitingInput(input)) {
+    return false;
+  }
+  const active = input.mailbox.owner.active;
+  if (active && active !== input.claim?.operation) {
+    return false;
+  }
+  const writer = input.mailbox.claim;
+  if (writer && writer !== input.claim && !writer.released && !writer.operation?.result) {
+    return false;
+  }
+  for (const effect of input.mailbox.owner.lifecycle?.effects ?? []) {
+    if (
+      effect.sourceInput === input &&
+      effect.producer === "agent-rpc" &&
+      effect.phase === "acquired"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function inputMatchesStopIncarnation(
   input: SessionControllerInput,
   incarnation?: string,
@@ -66,7 +88,6 @@ export function inputMatchesStopIncarnation(
   );
 }
 
-/** The scope adapter resolves/authorizes targets; this owner captures instances before it yields. */
 export function captureSessionControllerStop(params: {
   inputs?: Iterable<SessionControllerInput>;
   operations?: Iterable<ReplyOperation | undefined>;
@@ -76,7 +97,6 @@ export function captureSessionControllerStop(params: {
   includeQueued?: boolean;
   includeActive?: boolean;
   resolveGatewayContext?: GatewayContextResolver;
-  /** The Stop message's own reply-source input: dispatch retires it; it is not stopped work. */
   ownInput?: SessionControllerInput;
 }): SessionControllerStopCapture {
   const matchesGateway = Object.hasOwn(params, "resolveGatewayContext")
@@ -90,7 +110,6 @@ export function captureSessionControllerStop(params: {
   const directInputs = [...inputs];
   const targets = [...(params.targets ?? [])];
   const pendingCaptures = [...(params.pendingCaptures ?? [])];
-  // Inherited inputs retain the parent's physical filter rather than becoming direct targets.
   const inheritedInputs = new Set(pendingCaptures.flatMap((capture) => capture.inputs));
   const operations = new Set(
     [...(params.operations ?? [])].filter((operation): operation is ReplyOperation =>
@@ -135,14 +154,14 @@ export function captureSessionControllerStop(params: {
         ) {
           continue;
         }
-        const active = input.claim !== undefined || input.phase === "injecting";
+        const active =
+          input.claim !== undefined || input.phase === "injecting" || isPreparingAgentInput(input);
         if (active ? params.includeActive !== false : params.includeQueued !== false) {
           inputs.add(input);
         }
       }
     }
   }
-  // Collected siblings keep receipt identity, but the latest eligible source owns aggregate Stop.
   const sourceByOperation = new Map<ReplyOperation, SessionControllerInput>();
   const queuedInputs: SessionControllerInput[] = [];
   const selectedInputs: SessionControllerInput[] = [];
@@ -150,7 +169,11 @@ export function captureSessionControllerStop(params: {
     const operation = input.claim?.operation;
     if (!operation) {
       if (!input.custody.cancellationRetired && input.phase !== "consumed") {
-        if ((input.claim && !input.claim.released) || input.phase === "injecting") {
+        if (
+          (input.claim && !input.claim.released) ||
+          input.phase === "injecting" ||
+          isPreparingAgentInput(input)
+        ) {
           selectedInputs.push(input);
         } else {
           queuedInputs.push(input);
@@ -169,16 +192,15 @@ export function captureSessionControllerStop(params: {
   }
   const activeInputs = [...selectedInputs, ...sourceByOperation.values()];
   const bareOperations = [...operations].filter((operation) => !sourceByOperation.has(operation));
-  // Captured retained sources remain in settlement even when cancellation moved to a sibling.
   const raw = [
     ...[...inputs].map(captureSessionControllerSourceSettlement),
     ...[...operations].map((operation) => operation.ownerSettlement),
     ...[...effects.values()].map((captured) => captured.released),
   ];
-  // Defer the aggregate receipt so unselected routing snapshots retain no producer observers.
   let settled: Promise<void> | undefined;
   const isPending = (input: SessionControllerInput) =>
     !input.claim &&
+    !isPreparingAgentInput(input) &&
     input.phase !== "injecting" &&
     input.phase !== "consumed" &&
     !input.custody.cancellationRetired &&
@@ -208,8 +230,6 @@ export function captureSessionControllerStop(params: {
         }
       }
       for (const target of targets) {
-        // The owner lookup is the chat's membership; only the agent grouping a storeless
-        // entry shares across agents remains to select within it.
         for (const owner of findSessionControllerEntries(target.sessionKey, target)) {
           for (const input of owner.mailbox?.entries ?? []) {
             const agentId = input.source?.run.agentId ?? input.target?.agentId;
@@ -242,7 +262,6 @@ export function captureSessionControllerStop(params: {
   });
 }
 
-/** Request-local selection for a target discovered by asynchronous routing. */
 export function captureSessionControllerStopCandidates(
   params: {
     resolveGatewayContext?: GatewayContextResolver;
@@ -252,7 +271,6 @@ export function captureSessionControllerStopCandidates(
     ? captureGatewayScopeMatcher(params.resolveGatewayContext)
     : () => true;
   return [...sessionControllers.values()].flatMap((entry) => {
-    // Storeless aliases such as `global` overlap agents; group by agent for Stop authority.
     const resources = new Map<
       string | undefined,
       {

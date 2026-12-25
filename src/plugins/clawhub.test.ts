@@ -694,6 +694,13 @@ it.each([
   expect(mocks.cleanup).toHaveBeenCalledTimes(1);
 });
 
+it("labels the artifact download with the surface that started the install", async () => {
+  expectSuccessfulClawHubInstall(await installDemo({ clawhubInstallSource: "openclaw-chat" }));
+  expect(mocks.download).toHaveBeenCalledWith(
+    expect.objectContaining({ installSource: "openclaw-chat" }),
+  );
+});
+
 it("validates _meta.json against canonical package and resolved version metadata", async () => {
   mocks.parseSpec.mockReturnValueOnce({ name: "DemoAlias", version: "latest" });
   mockPackage({ tags: { latest: "2026.3.22" } });
@@ -835,7 +842,6 @@ it.each([
     if (limit === "per-file") {
       const archiveBytes = await fs.readFile(archivePath);
       const centralDirectoryOffset = archiveBytes.readUInt32LE(archiveBytes.length - 6);
-      // Keep _meta.json's size declarations consistent to reach admission without allocating 256 MiB.
       const oversizedBytes = 256 * 1024 * 1024 + 1;
       archiveBytes.writeUInt32LE(oversizedBytes, 22);
       archiveBytes.writeUInt32LE(oversizedBytes, centralDirectoryOffset + 24);

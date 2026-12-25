@@ -7,15 +7,13 @@ import { resolveConversationInDatabase } from "../config/sessions/session-access
 import { readSessionEntryRow } from "../config/sessions/session-accessor.sqlite-entry-read.js";
 import { readSessionTranscriptRunInputVisibilityFromProjection } from "../config/sessions/session-accessor.sqlite-history-input-visibility.js";
 import { resolveWorkerVisibleHistoryProjection } from "../config/sessions/session-accessor.sqlite-history-projection.worker.js";
-import {
-  readSessionTranscriptHistoryEventPageFromProjection,
-  readTranscriptDisplayDeltaFromProjection,
-} from "../config/sessions/session-accessor.sqlite-history-query.js";
+import { readSessionTranscriptHistoryEventPageFromProjection } from "../config/sessions/session-accessor.sqlite-history-query.js";
 import {
   readCurrentProjectionSnapshot,
   type CurrentTranscriptProjection,
   type SessionTranscriptBoundedMessageTailOptions,
 } from "../config/sessions/session-accessor.sqlite-projection-read.js";
+import { readTranscriptDisplayDeltaFromProjection } from "../config/sessions/session-accessor.sqlite-raw-delta-read.js";
 import { readSessionTranscriptBindingFromProjection } from "../config/sessions/session-accessor.sqlite-transcript-binding.js";
 import type { SessionTranscriptRawDeltaLimits } from "../config/sessions/session-accessor.types.js";
 import { readWithCanonicalSessionAdmission } from "../config/sessions/session-canonical-key.js";
@@ -37,7 +35,10 @@ import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript
 import { withScopedOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly-scope.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../state/openclaw-agent-db-readonly.js";
 import { isSubagentCoordinationHistoryInput } from "./chat-display-projection.history.js";
-import type { SessionArtifactReadQuery } from "./session-artifact-read.js";
+import type {
+  ArtifactSummaryExternalSeed,
+  SessionArtifactReadQuery,
+} from "./session-artifact-read.js";
 import type { PreparedSessionHistoryReadTarget } from "./session-history-read.types.js";
 import { createBoundSessionHistorySubagentSource } from "./session-history-subagent-sources.js";
 import { aggregateSessionTranscriptUsage } from "./session-transcript-derived-readers.js";
@@ -45,8 +46,7 @@ import { createSessionTranscriptReader } from "./session-transcript-read-kernel.
 import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
 import type { GatewaySessionStoreReadSources } from "./session-utils-store.types.js";
 
-/** Source and run facts live only for one history operation, on its admitted database. */
-function createBoundSessionHistorySubagentProjection(
+export function createBoundSessionHistorySubagentProjection(
   readSnapshot: <T>(read: (projection: CurrentTranscriptProjection) => T) => T,
   stateDatabase: PreparedSessionHistoryReadTarget["stateDatabase"],
   readSourceDatabases: () => GatewaySessionStoreReadSources | undefined,
@@ -168,6 +168,7 @@ export function createReadonlySessionHistoryReader(
             maxBytes,
             maxLines: 1000,
             maxMessages: 1000,
+            sinceUsageBoundary: true,
           }).events.map(({ event }) => asOptionalRecord(event)?.message),
         ),
       ),
@@ -200,13 +201,24 @@ export function createReadonlySessionHistoryReader(
           options,
         ),
       ),
-    readArtifactSummaries: async (query: Extract<SessionArtifactReadQuery, { kind: "list" }>) => {
-      const { readArtifactSummariesFromProjection } = await import("./session-artifact-read.js");
+    readArtifactSummaries: async (
+      query: Extract<SessionArtifactReadQuery, { kind: "list" }>,
+      externalSeed?: ArtifactSummaryExternalSeed,
+      assistantFallback?: boolean,
+    ) => {
+      const { readArtifactSummariesSyncFromProjection } =
+        await import("./session-artifact-read.js");
       const projectAttachment = query.includeAttachments
         ? (await import("./session-file-attachment-message.js")).sessionFileAttachmentMessage
         : undefined;
       return readSnapshot((projection) =>
-        readArtifactSummariesFromProjection(projection, query, projectAttachment),
+        readArtifactSummariesSyncFromProjection(
+          projection,
+          query,
+          projectAttachment,
+          externalSeed,
+          assistantFallback,
+        ),
       );
     },
     readReactions: () =>

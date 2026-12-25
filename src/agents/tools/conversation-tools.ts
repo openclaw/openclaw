@@ -1,6 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { Type } from "typebox";
-// Keep Gateway wire schemas as the single owner so Code Mode never advertises a divergent shape.
 import {
   ConversationListResultSchema,
   ConversationSendResultSchema,
@@ -26,6 +25,7 @@ import {
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
+import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
 const CONVERSATION_REF_PATTERN = /^conv_[a-f0-9]{32}$/u;
 
@@ -134,7 +134,7 @@ export function createHostedConversationTools(
       name: "conversations_list",
       displaySummary: "List exact external conversation addresses.",
       description:
-        "List external conversations as stable conversationRef values. Sessions hold local model context; conversationRef selects an exact external channel destination.",
+        "List external conversations as stable conversationRef values. limit defaults to 50 and caps at 100. Sessions hold local model context; conversationRef selects an exact external channel destination.",
       parameters: ConversationsListSchema,
       outputSchema: ConversationListResultSchema,
       execute: async (_toolCallId, args) => {
@@ -175,22 +175,29 @@ export function createHostedConversationTools(
       outputSchema: ConversationTurnResultSchema,
       execute: conversationMessageExecutor("turn", conversationOptions),
     },
-    // Keep the in-process caller so materialized agent roots retain their creation stamp.
-    createSessionsSendTool({
-      ...options,
-      requesterTurnRunId: options?.runId,
-      agentId: sessionAgentId,
-      // Match sessions_spawn: spawned children record the durable run
-      // session as spawnedBy, so the parent check must use the same key.
-      agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-      agentSessionId: options?.sessionId,
-      requesterOrigin: {
-        channel: options?.agentChannel,
-        accountId: options?.agentAccountId,
-        to: options?.currentMessagingTarget ?? options?.currentChannelId ?? options?.agentTo,
-        threadId: options ? resolveRequesterDeliveryThreadId(options) : undefined,
-      },
-      config: sessionConfig,
-    }),
+    createSessionsSendTool(
+      resolveHostedSessionsSendOptions(options, sessionAgentId, sessionConfig),
+    ),
   ];
+}
+
+export function resolveHostedSessionsSendOptions(
+  options: OpenClawToolsOptions | undefined,
+  sessionAgentId: string,
+  sessionConfig: OpenClawConfig | undefined,
+): SessionsSendToolOptions {
+  return {
+    ...options,
+    requesterTurnRunId: options?.runId,
+    agentId: sessionAgentId,
+    agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+    agentSessionId: options?.sessionId,
+    requesterOrigin: {
+      channel: options?.agentChannel,
+      accountId: options?.agentAccountId,
+      to: options?.currentMessagingTarget ?? options?.currentChannelId ?? options?.agentTo,
+      threadId: options ? resolveRequesterDeliveryThreadId(options) : undefined,
+    },
+    config: sessionConfig,
+  };
 }

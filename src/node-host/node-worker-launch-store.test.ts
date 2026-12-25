@@ -174,7 +174,6 @@ describe("node worker launch admitted schema", () => {
 
   it("observes foreign companion row commits after the current snapshot without inventing certificates", () => {
     const { db, path, kernel, admission } = kernelFixture();
-    // Native connection bypasses in-process schema publications, like a separate worker.
     const foreign = new (requireNodeSqlite().DatabaseSync)(path);
     const write = (sql: string, ...values: Array<string | number | null>) =>
       foreign.prepare(sql).run(...values);
@@ -275,7 +274,6 @@ describe("node worker launch admitted schema", () => {
             claim.launchId,
           );
         }
-        // Suppress the physical write without creating a row that violates its CHECKs.
         foreign.exec(`CREATE TRIGGER skip_reclaim BEFORE UPDATE OF supervisor_pid
           ON node_worker_launches BEGIN SELECT RAISE(IGNORE); END`);
         const result = kernel.claim(
@@ -645,8 +643,6 @@ describe("node worker cleanup journal", () => {
     expect(recordNodeWorkerLineageSettled(binding)).toBe(false);
     expect(recordNodeWorkerDescendantsReaped(binding)).toBe(true);
     expect(await store.nonterminalCount()).toBe(1);
-    // A downgraded reader sees its unchanged representation, never a forged
-    // lineage completion standing in for a kernel tree certificate.
     expect(
       database
         .prepare(
@@ -713,7 +709,6 @@ describe("node worker cleanup journal", () => {
     expect(receipt.workerLineageSettled).toBe(false);
     expect(recordNodeWorkerLineageSettled(binding)).toBe(true);
     expect(recordNodeWorkerLineageSettled(binding)).toBe(true);
-    // A released journal cannot reinterpret lineage completion as native extinction.
     expect(() => recordNodeWorkerDescendantsReaped(binding)).toThrow(
       /missing table node_worker_launch_process_scopes/u,
     );

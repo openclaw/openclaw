@@ -124,6 +124,38 @@ it("keeps the displayed page's sidebar until a cold destination loads", async ()
   expect(sidebar.navigationView).toBe("automations");
 });
 
+it.each([
+  { view: "sessions", from: "activity", to: "chat" },
+  { view: "online", from: "sessions", to: "activity" },
+] as const)(
+  "keeps the $view view chosen in the rail while $to loads",
+  async ({ view, from, to }) => {
+    vi.stubGlobal("innerWidth", 1280);
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn(() => Object.assign(new EventTarget(), { matches: false })),
+    );
+    const { owner, runtime, query, settle } = await mountShell();
+    owner.connect();
+    await runtime.router.navigate(from, runtime.context);
+    await settle();
+    const sidebar = owner.navigationSidebar as AppSidebarElement;
+    expect(sidebar.navigationView).not.toBe(view);
+    const module = Promise.withResolvers<{ renderSolid: () => null }>();
+    vi.spyOn(runtime.router.getRoute(to)!, "component").mockReturnValue(module.promise);
+    onTestFinished(() => module.resolve({ renderSolid: () => null }));
+    query<HTMLButtonElement>(`[data-navigation-view="${view}"]`)!.click();
+    await settle();
+    expect(runtime.router.getState().pendingMatches[0]?.routeId).toBe(to);
+    expect(sidebar.activeRouteId).toBe(from);
+    expect(sidebar.navigationView).toBe(view);
+    module.resolve({ renderSolid: () => null });
+    await vi.waitFor(() => expect(sidebar.activeRouteId).toBe(to));
+    await settle();
+    expect(sidebar.navigationView).toBe(view);
+  },
+);
+
 it.each(["pages", "online"] as const)(
   "preserves the manually selected %s view through revalidation and metadata updates",
   async (view) => {

@@ -1,4 +1,3 @@
-/** Owns local agent-command admission scopes outside a running Gateway. */
 import type { CliDeps } from "../cli/deps.types.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { withLocalGatewayRequestScope } from "../gateway/local-request-context.js";
@@ -35,12 +34,10 @@ import { measureAgentStartup } from "./startup-timing.js";
 
 type ResolvedAgentCommandDeps = Awaited<ReturnType<typeof resolveAgentCommandDeps>>;
 
-/** Runs a local command under one request and plugin-registry generation. */
 export async function runLocalAgentCommand<TResult>(params: {
   opts: AgentCommandOpts;
   runtime: RuntimeEnv;
   deps?: CliDeps;
-  /** Admit this exact local CLI run as an operator-owned turn. */
   operatorAuthority?: boolean;
   run: (
     prepared: PreparedAgentCommandExecution,
@@ -63,19 +60,21 @@ export async function runLocalAgentCommand<TResult>(params: {
         params.opts.lifecycleGeneration ??
         captureAgentRunLifecycleGeneration(params.opts.runId ?? "");
       return await withAgentRunLifecycleGeneration(lifecycleGeneration, () =>
-        withLocalGatewayRequestScope({ deps: resolvedDeps, getRuntimeConfig }, async () => {
+        withLocalGatewayRequestScope({ deps: resolvedDeps, getRuntimeConfig }, async (local) => {
           const opts = {
             ...params.opts,
             lifecycleGeneration,
             senderIsOwner: LOCAL_HOST.grant.owner,
             allowModelOverride: params.opts.allowModelOverride ?? true,
-            // Standalone commands cannot retain transports after their idle scheduler closes.
             cleanupBundleMcpOnRunEnd: existingHost ? params.opts.cleanupBundleMcpOnRunEnd : true,
           };
           const prepared = await measureAgentStartup("command-prepare", () =>
             prepareAgentCommandExecution(opts, params.runtime),
           );
           try {
+            if (local && opts.oneShotCliRun) {
+              local.oneShotCliSessionKey = prepared.sessionKey;
+            }
             const capability = params.operatorAuthority
               ? createCronCreatorAuthorityCapability(prepared.runId, { kind: "local" })
               : undefined;
@@ -93,8 +92,6 @@ export async function runLocalAgentCommand<TResult>(params: {
                   runId: prepared.runId,
                 },
                 async () => {
-                  // Preparation owns registry selection and physical resources. Do not load
-                  // an intermediate discovery registry just to select that same generation.
                   await using lease = scopePreparedModelRuntimeLease(
                     await acquireAgentRunPreparedModelRuntime(
                       {
@@ -106,7 +103,6 @@ export async function runLocalAgentCommand<TResult>(params: {
                       { abortSignal: admittedPrepared.opts.abortSignal },
                     ),
                   );
-                  // Tool policy dispatches through the global runner; a headless run has no root.
                   ensureGlobalHookRunner();
                   return await withPluginRuntimeGenerationScope(lease.snapshot, () =>
                     lease.run(async () => {
@@ -123,7 +119,6 @@ export async function runLocalAgentCommand<TResult>(params: {
                         );
                       } finally {
                         if (opts.cleanupMemoryOnRunEnd) {
-                          // Drain indexing in its generation; a failure keeps temporary state.
                           await runAgentCleanupStep({
                             runId: prepared.runId,
                             sessionId: prepared.sessionId,
