@@ -108,6 +108,8 @@ const GENERIC_MUTABLE_SCRIPT_RUNNERS = new Set([
 const OPAQUE_MUTABLE_SCRIPT_RUNNERS = new Set(["busybox", "toybox"]);
 export const APPROVAL_DISPATCH_CWD_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.";
+export const APPROVAL_UNRESOLVED_EXECUTABLE_MESSAGE =
+  "SYSTEM_RUN_DENIED: approval requires a resolved executable";
 export const APPROVAL_UNBOUND_LAUNCHER_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot verify the shell launcher or its environment. Retry the executable directly by absolute path with an explicit working directory. No approval request was created.";
 
@@ -115,13 +117,15 @@ function readTrimmedArgToken(argv: readonly string[], index: number): string {
   return normalizeNullableString(argv[index]) ?? "";
 }
 
+type RetainedLauncher = { name: string; argvIndex: number };
+
 export function unwrapArgvForMutableOperand(argv: string[]): {
   argv: string[];
   baseIndex: number;
   opaqueMultiplexerSeen: boolean;
   uncertainCwd: boolean;
   unboundLauncher: boolean;
-  launchers: string[];
+  launchers: RetainedLauncher[];
 } {
   let current = argv;
   let baseIndex = 0;
@@ -129,9 +133,20 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
   let uncertainCwd = false;
   let unboundLauncher = false;
   let ambiguousUtility = false;
-  const launchers: string[] = [];
+  let changedPath = false;
+  const launchers: RetainedLauncher[] = [];
   for (let depth = 0; ; depth++) {
     let next: string[] | null;
+    const name = current[0] ?? "";
+    if (
+      process.platform !== "win32" &&
+      changedPath &&
+      !name.includes("/") &&
+      isDispatchLauncher(name)
+    ) {
+      ambiguousUtility = true;
+      break;
+    }
     const inspection = dispatchArgvForInspection(current);
     if (normalizeExecutableToken(inspection[0] ?? "") === "env") {
       const invocation = inspectEnvInvocation(inspection);
@@ -141,6 +156,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
         break;
       }
       ambiguousUtility ||= prelude.uncertainSplit === true;
+      changedPath ||= prelude.uncertainPath || prelude.assignmentKeys.includes("PATH");
       next = prelude.splitArgv ?? current.slice(prelude.commandIndex);
       if (prelude.usesModifiers) {
         unboundLauncher ||=
@@ -153,7 +169,11 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
       }
     } else {
       const dispatch = unwrapKnownDispatchWrapperInvocation(inspection);
-      if (dispatch.kind === "blocked" && dispatch.ambiguousUtility) {
+      if (
+        dispatch.kind === "blocked" &&
+        (dispatch.ambiguousUtility ||
+          (process.platform !== "win32" && dispatch.wrapper === "timeout"))
+      ) {
         ambiguousUtility = true;
         break;
       }
@@ -169,19 +189,23 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
     if (!next) {
       break;
     }
-    launchers.push(current[0] ?? "");
+    launchers.push({ name, argvIndex: baseIndex });
     unboundLauncher ||= depth >= MAX_DISPATCH_WRAPPER_DEPTH || next[0] !== next[0]?.trim();
     baseIndex += current.length - next.length;
     current = next;
   }
-  const shell = isPosixScriptShell(current[0] ?? "");
+  const terminal = current[0] ?? "";
+  if (process.platform !== "win32" && isDispatchLauncher(terminal)) {
+    launchers.push({ name: terminal, argvIndex: baseIndex });
+  }
+  const shell = isPosixScriptShell(terminal);
   return {
     argv: current,
     baseIndex,
     opaqueMultiplexerSeen,
     uncertainCwd,
     unboundLauncher: ambiguousUtility || (unboundLauncher && shell),
-    launchers: shell ? launchers : launchers.filter(isDispatchLauncher),
+    launchers: shell ? launchers : launchers.filter(({ name }) => isDispatchLauncher(name)),
   };
 }
 
@@ -902,21 +926,35 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   | { ok: true; argvIndex: number | null; programFile?: string; filePath?: string }
   | SystemRunBindingFailure
 > {
-  const first = params.argv[0] ?? "";
-  const launcher = dispatchLauncherName(first);
-  if (launcher && process.platform !== "win32") {
-    const { resolvedRealPath } = await resolveLiteralExecutable(first, {
-      cwd: params.cwd,
-      env: params.env,
-      useCache: false,
-    });
-    if (resolvedRealPath && dispatchLauncherName(resolvedRealPath) !== launcher) {
-      return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
-    }
-  }
   const unwrapped = unwrapArgvForMutableOperand(params.argv);
   if (unwrapped.uncertainCwd) {
     return { ok: false, message: APPROVAL_DISPATCH_CWD_MESSAGE };
+  }
+  let mutableLauncher: { argvIndex: number; filePath: string } | undefined;
+  if (process.platform !== "win32") {
+    for (const { name, argvIndex } of unwrapped.launchers) {
+      const launcher = dispatchLauncherName(name);
+      if (!launcher) {
+        continue;
+      }
+      const { resolvedPath, resolvedRealPath } = await resolveLiteralExecutable(name, {
+        cwd: params.cwd,
+        env: params.env,
+        useCache: false,
+      });
+      if (!resolvedPath || !resolvedRealPath) {
+        return { ok: false, message: APPROVAL_UNRESOLVED_EXECUTABLE_MESSAGE };
+      }
+      if (dispatchLauncherName(resolvedRealPath) !== launcher) {
+        return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+      }
+      if (!mutableLauncher && (await pathLooksMutableForShellPayload(resolvedPath))) {
+        if (params.argv[argvIndex] !== name) {
+          return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+        }
+        mutableLauncher = { argvIndex, filePath: resolvedPath };
+      }
+    }
   }
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   if (hasPosixShellCodeLoadingOption(unwrapped.argv, executable)) {
@@ -1054,7 +1092,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
           "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command. Retry the executable directly by absolute path with an explicit working directory.",
       };
     }
-    return { ok: true, argvIndex: null };
+    return { ok: true, ...(mutableLauncher ?? { argvIndex: null }) };
   }
   const { argvIndex } = operand;
   const rawOperand = operand.programFile ?? params.argv[argvIndex];

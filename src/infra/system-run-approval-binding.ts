@@ -31,6 +31,7 @@ import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
   APPROVAL_DISPATCH_CWD_MESSAGE,
   APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
+  APPROVAL_UNRESOLVED_EXECUTABLE_MESSAGE,
   PROGRAM_SEARCH_DENIED,
   UNBOUND_INTERPRETER,
   resolveMutableShellStep,
@@ -615,7 +616,7 @@ async function prepareMutableFileBindingsForSegments(params: {
     ) {
       return {
         ok: false,
-        message: "SYSTEM_RUN_DENIED: approval requires a resolved executable",
+        message: APPROVAL_UNRESOLVED_EXECUTABLE_MESSAGE,
       };
     }
     if (segment.shellBinding === "program-search") {
@@ -699,7 +700,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
     if (invocation && isPosixScriptShell(invocation.argv[0] ?? "")) {
-      const innerLaunchers = invocation.launchers.slice(1);
+      const innerLaunchers = invocation.launchers.slice(1).map(({ name }) => name);
       if (
         segment.resolution?.blockedWrapper !== "env" ||
         (params.shellCommand && innerLaunchers.length > 0)
@@ -725,7 +726,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
           message:
             execution === primary || execution.rawExecutable.startsWith("~")
               ? "SYSTEM_RUN_DENIED: the launcher path is ambiguous or unresolved. Retry with the intended absolute executable path and an explicit working directory. No approval request was created."
-              : "SYSTEM_RUN_DENIED: approval requires a resolved executable",
+              : APPROVAL_UNRESOLVED_EXECUTABLE_MESSAGE,
         };
       }
       if (await isAmbiguousShellScriptPath(execution.rawExecutable, params.cwd)) {

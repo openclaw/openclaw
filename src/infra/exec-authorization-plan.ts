@@ -399,7 +399,8 @@ async function commandSegmentFromArgv(
     !context.remote &&
     context.platform !== "win32" &&
     (dispatched ||
-      isDispatchLauncher(real ?? effective[0] ?? "") ||
+      isDispatchLauncher(effective[0] ?? "") ||
+      (real && isDispatchLauncher(real)) ||
       isShellExecutable(effective) ||
       (real && isPosixScriptShell(real)))
   ) {

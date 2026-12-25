@@ -150,7 +150,8 @@ export async function hardenApprovedExecutionPaths(params: {
   if (
     params.argv.length === 0 ||
     params.shellCommand !== null ||
-    (resolution?.wrapperChain?.length ?? 0) !== 0
+    (resolution?.wrapperChain?.length ?? 0) !== 0 ||
+    (resolution?.effectiveArgv && resolution.effectiveArgv.length !== params.argv.length)
   ) {
     return hardened;
   }
@@ -247,9 +248,14 @@ export async function buildSystemRunApprovalPlan(
     return mutableFileOperand;
   }
   if (mutableFileOperand.snapshot) {
-    const { argv, launchers } = unwrapArgvForMutableOperand(hardening.argv);
-    const retained = isPosixScriptShell(argv[0] ?? "") ? [...launchers, argv[0] ?? ""] : launchers;
-    for (const name of retained) {
+    const { argv, baseIndex, launchers } = unwrapArgvForMutableOperand(hardening.argv);
+    const retained = isPosixScriptShell(argv[0] ?? "")
+      ? [...launchers, { name: argv[0] ?? "", argvIndex: baseIndex }]
+      : launchers;
+    for (const { name, argvIndex } of retained) {
+      if (mutableFileOperand.snapshot.argvIndex === argvIndex) {
+        continue;
+      }
       const execution = await resolveExternalLauncher([name], {
         cwd: hardening.cwd,
         shellCommand: false,

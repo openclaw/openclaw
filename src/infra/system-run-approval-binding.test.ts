@@ -1521,6 +1521,41 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "respects Zsh POSIX_BUILTINS when selecting a positional file",
+    async () => {
+      await withTempDir("zsh-source-", async (cwd) => {
+        const file = path.join(cwd, "source");
+        await fsp.writeFile(file, "external", { mode: 0o755 });
+        for (const [options, posix] of [
+          [[], false],
+          [["-o", "POSIX_BUILTINS"], true],
+          [["-oPOSIXBUILTINS", "+o", "POSIX_BUILTINS"], false],
+        ] as const) {
+          for (const prefix of ["exec ", "exec -- ", "command ", "command -- "]) {
+            const shellCommand = prefix + '"$0" "$@"';
+            const prepare = (program: string) =>
+              prepareSystemRunMutableFileBinding({
+                command: {
+                  kind: "argv",
+                  argv: ["/bin/zsh", "-f", ...options, "-c", shellCommand, program, "./job.sh"],
+                  shellCommand,
+                },
+                cwd,
+                env: { PATH: cwd },
+              });
+            if (prefix.startsWith("exec") === posix) {
+              expect(scriptPaths(expectOk(await prepare("source")).binding)).toEqual([file]);
+            } else {
+              expect((await prepare("source")).ok).toBe(false);
+            }
+            expect(scriptPaths(expectOk(await prepare("./source")).binding)).toEqual([file]);
+          }
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "keeps positional Zsh emulate out of external file binding",
     async () => {
       await withTempDir("zsh-builtin-", async (cwd) => {
@@ -1774,6 +1809,9 @@ describe("mutable file operand binding", () => {
         ["--test", "--test-reporter=junit"],
         ["--test", "--test-reporter", "lcov"],
         ["--test", "--test-reporter=tap", "--test-reporter-destination=stdout"],
+        ["--test", "--test-reporter=tap", "--test-reporter-destination=./output"],
+        ["--test", "--test-reporter", "tap", "--test-reporter-destination", "./other.mjs"],
+        ["--test-reporter=tap", "--test-reporter-destination=./output"],
         ["--test", "--test-reporter=spec", "--test-reporter-destination", "stderr"],
       ]) {
         const argv = ["node", ...flags, "./one.test.mjs"];
@@ -1841,7 +1879,9 @@ describe("mutable file operand binding", () => {
         ["--test-concurrency", "1", "./one.test.mjs", "./other.mjs"],
         ["--test-reporter=./other.mjs", "./one.test.mjs"],
         ["--test-reporter=junit.mjs", "./one.test.mjs"],
-        ["--test-reporter=tap", "--test-reporter-destination=./output", "./one.test.mjs"],
+        ["--test-reporter=tap", "--test-reporter-destination", "./one.test.mjs"],
+        ["--test-reporter=tap", "--test-reporter-destination=", "./one.test.mjs"],
+        ["--test-reporter=./other.mjs", "--test-reporter-destination=./output", "./one.test.mjs"],
         ["--test-reporter=./other.mjs", "--test-reporter-destination=stdout", "./one.test.mjs"],
         ["--test-reporter-destination", "stderr", "./one.test.mjs", "./other.mjs"],
         ["--test-isolation=none", "--import", "./other.mjs", "./one.test.mjs"],

@@ -165,11 +165,15 @@ export function resolvePositionalShellProgram(
     return selection;
   }
   const program = argv[selection.argvIndex] ?? "";
+  const zsh = executable === "zsh";
+  const forcedExternal =
+    (carrier?.execOptions || carrier?.execTerminator) &&
+    (!zsh || carrier.commandPrefix !== Boolean(inline.posixBuiltins));
   if (
-    (executable === "zsh" && program === "emulate" && !carrier?.externalCommand) ||
-    (!carrier?.execOptions &&
-      !carrier?.execTerminator &&
-      (SOURCE_EXECUTABLES.has(program) || SHELL_CODE_BUILTINS.has(program)))
+    !forcedExternal &&
+    ((zsh && program === "emulate") ||
+      SOURCE_EXECUTABLES.has(program) ||
+      SHELL_CODE_BUILTINS.has(program))
   ) {
     return "unstable";
   }

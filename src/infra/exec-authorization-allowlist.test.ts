@@ -298,6 +298,29 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await inspect(prefix + "-S '/bin/echo \"two words\"'")).toBeNull();
   });
 
+  it("inspects dispatcher aliases, attached timeout values and Zsh command targets", async () => {
+    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+    fs.symlinkSync(process.execPath, path.join(cwd, "nice"));
+    fs.symlinkSync(process.execPath, path.join(cwd, "linked"));
+    makeExecutable(cwd, "gtimeout");
+    const inspect = async (command: string) =>
+      detectInlineEvalInSegments((await evaluate(command, { cwd, env: shellEnv(cwd) })).segments);
+    expect(await inspect("./nice -p 42")).toMatchObject({ flag: "-p" });
+    expect(await inspect("/usr/bin/env ./nice -p 42")).toMatchObject({ flag: "-p" });
+    expect(await inspect("/usr/bin/env /bin/echo -p 42")).toBeNull();
+    expect(await inspect("./nice --version")).toBeNull();
+    for (const prefix of [
+      "./gtimeout -k1s 5s",
+      "./gtimeout -sTERM 5s",
+      `/bin/zsh -f -c 'command "$0" "$@"'`,
+      `/bin/zsh -f -c 'command -- "$0" "$@"'`,
+    ]) {
+      expect(await inspect(prefix + " ./linked -p 42")).toBeTruthy();
+      expect(await inspect(prefix + " /bin/echo -p 42")).toBeNull();
+    }
+    expect(await inspect("./gtimeout --unknown 5s ./linked -p 42")).toBeTruthy();
+  });
+
   it.each(["genv", "gtimeout"])(
     "withholds a positional dispatcher grant for %s and its alias",
     async (launcher) => {
@@ -342,6 +365,18 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
         `/bin/bash -c '"$0" "$@"' emulate sh`,
       ]) {
         expect((await evaluate(command, options)).allowlistSatisfied).toBe(true);
+      }
+      const source = makeExecutable(cwd, "source");
+      for (const prefix of ["exec ", "exec -- "]) {
+        const result = await evaluate(`/bin/zsh -f -c '${prefix}"$0" "$@"' source ./job.sh`, {
+          cwd,
+          env,
+          allowlist: [{ pattern: source }],
+        });
+        expect(result.allowlistSatisfied).toBe(false);
+        expect(
+          await resolveAllowAlwaysPatternEntries({ cwd, env, segments: result.segments }),
+        ).toEqual([]);
       }
     },
   );

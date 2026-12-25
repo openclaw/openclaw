@@ -251,14 +251,13 @@ export function resolveNodeEntry(
       continue;
     }
     const kind = runtimeOptionKind(option, false, value);
-    const standardStream =
-      option === "--test-reporter-destination" && (value === "stdout" || value === "stderr");
+    const reporterDestination = option === "--test-reporter-destination" && Boolean(value);
     if (kind === "module" || NODE_STARTUP_OPTIONS.has(option)) {
       return "additional-load";
     }
     if (["-e", "--eval", "-p", "--print"].includes(option)) {
       text = true;
-    } else if (kind !== "value" && !standardStream && !NODE_VALUE_OPTIONS.has(option)) {
+    } else if (kind !== "value" && !reporterDestination && !NODE_VALUE_OPTIONS.has(option)) {
       if (kind === "flag" || NODE_SCRIPT_FLAGS.has(option)) {
         continue;
       }

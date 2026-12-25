@@ -133,6 +133,7 @@ function unwrapDashOptionInvocation(
     onFlag?: (flag: string, token: string) => WrapperScanDirective;
     flagOptions?: ReadonlySet<string>;
     optionsWithValue?: ReadonlySet<string>;
+    attachedShortValues?: boolean;
     caseSensitive?: boolean;
     allowDoubleDash?: boolean;
     adjustCommandIndex?: (commandIndex: number, argv: string[]) => number | null;
@@ -156,6 +157,13 @@ function unwrapDashOptionInvocation(
       }
       if (params.optionsWithValue?.has(flag)) {
         return comparableToken.includes("=") ? "continue" : "consume-next";
+      }
+      if (
+        params.attachedShortValues &&
+        flag.length > 2 &&
+        params.optionsWithValue?.has(flag.slice(0, 2))
+      ) {
+        return "continue";
       }
       return "invalid";
     },
@@ -246,17 +254,6 @@ function unwrapScriptInvocation(
         return idx;
       }
       return null;
-    },
-  });
-}
-
-function unwrapTimeoutInvocation(argv: string[]): WrapperScanResult {
-  return unwrapDashOptionInvocation(argv, {
-    flagOptions: TIMEOUT_FLAG_OPTIONS,
-    optionsWithValue: TIMEOUT_OPTIONS_WITH_VALUE,
-    adjustCommandIndex: (commandIndex, currentArgv) => {
-      const wrappedCommandIndex = commandIndex + 1;
-      return wrappedCommandIndex < currentArgv.length ? wrappedCommandIndex : null;
     },
   });
 }
@@ -374,7 +371,16 @@ const DISPATCH_WRAPPER_SPECS: readonly DispatchWrapperSpec[] = [
     },
     transparentUsage: true,
   },
-  { name: "timeout", unwrap: unwrapTimeoutInvocation, transparentUsage: true },
+  {
+    name: "timeout",
+    dashOptions: {
+      flagOptions: TIMEOUT_FLAG_OPTIONS,
+      optionsWithValue: TIMEOUT_OPTIONS_WITH_VALUE,
+      attachedShortValues: true,
+      adjustCommandIndex: (index) => index + 1,
+    },
+    transparentUsage: true,
+  },
   { name: "torify" },
   { name: "torsocks" },
   { name: "unbuffer" },
@@ -427,10 +433,12 @@ export function unwrapKnownDispatchWrapperInvocation(
   if (!spec) {
     return { kind: "not-wrapper" };
   }
-  let writesOutput = false;
+  let blockedOption = false;
   const unwrapped = spec.dashOptions
     ? unwrapDashOptionInvocation(argv, spec.dashOptions, (flag) => {
-        writesOutput ||= wrapper === "time" && (flag === "-o" || flag === "--output");
+        blockedOption ||=
+          (wrapper === "time" && (flag === "-o" || flag === "--output")) ||
+          (wrapper === "timeout" && /^-[ks]./u.test(flag));
       })
     : spec.unwrap?.(argv, platform);
   if (unwrapped === "ambiguous") {
@@ -441,7 +449,7 @@ export function unwrapKnownDispatchWrapperInvocation(
   }
   const transparent = spec.transparentUsage;
   const policyBlocked =
-    writesOutput ||
+    blockedOption ||
     (platform !== "win32" && path.posix.basename(token0) !== wrapper) ||
     !(typeof transparent === "function" ? transparent(argv, platform) : transparent);
   return {

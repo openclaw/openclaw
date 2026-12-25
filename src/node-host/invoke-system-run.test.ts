@@ -2592,6 +2592,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
       approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
       const cwd = fixtureDir("forwarded-options-");
+      fs.symlinkSync(process.execPath, path.join(cwd, "nohup"));
+      fs.writeFileSync(path.join(cwd, "gtimeout"), "", { mode: 0o755 });
       fs.mkdirSync(path.join(cwd, "MODE=blue"));
       fs.symlinkSync(process.execPath, path.join(cwd, "MODE=blue/run"));
       fs.symlinkSync("/bin/echo", path.join(cwd, "lock"));
@@ -2606,6 +2608,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       for (const command of [
         [...shell, "/bin/bash", "-kc", "/bin/sh MODE=blue -c 'node -p 42'"],
         [...shell, "/bin/bash", "-c", "'MODE=blue/run' '--eval=42'"],
+        ["./nohup", "-p", "42"],
+        ["./gtimeout", "-k1s", "5s", "./linked", "-p", "42"],
+        ["/bin/zsh", "-f", "-c", 'command "$0" "$@"', "./linked", "-p", "42"],
         ["./nice", "./lock", "./linked", "-p", "42"],
         [...shell, "/bin/zsh", "-f", "-o", "EXTENDED_GLOB", "-c", "./run# -p 42"],
         ["/usr/bin/nice", "./linked", "-p", "42"],

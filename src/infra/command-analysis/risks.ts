@@ -141,7 +141,7 @@ export function* inspectInlineEvalArgv(
   }
   const realPath = lookup?.realPath;
   let words =
-    realPath && isDispatchLauncher(realPath)
+    realPath && (isDispatchLauncher(realPath) || isDispatchLauncher(argv[0] ?? ""))
       ? argv.with(0, realPath)
       : (physicalShellAlias(argv, realPath) ?? argv);
   let remainingChars = MAX_COMMAND_EXPLANATION_SOURCE_CHARS;
@@ -196,6 +196,13 @@ export function* inspectInlineEvalArgv(
         carried = prelude.splitArgv ?? words.slice(prelude.commandIndex);
       } else {
         const wrapper = unwrapShellCarrierForInspection(words);
+        if (
+          lookup &&
+          wrapper.kind === "blocked" &&
+          isDispatchWrapperExecutable(normalizedExecutable)
+        ) {
+          return uncertain("<command>");
+        }
         if (wrapper.kind === "unwrapped" && isDispatchWrapperExecutable(normalizedExecutable)) {
           launcher = "external";
         }
@@ -224,7 +231,7 @@ export function* inspectInlineEvalArgv(
     ) {
       return uncertain("-c");
     }
-    const carrier = parseShellPositionalCarrier(inline.command);
+    const carrier = parseShellPositionalCarrier(inline.command, normalizedExecutable);
     if (!carrier) {
       if (!inspectPayload && shellDepth === 0 && words === argv) {
         return null;
@@ -269,7 +276,7 @@ export function* inspectInlineEvalArgv(
       continue;
     }
     const { slots, execOptions } = carrier;
-    launcher = carrier.execTerminator ? "external" : "shell";
+    launcher = carrier.execTerminator || carrier.commandPrefix ? "external" : "shell";
     if (slots.length > remainingWords) {
       return uncertain("-c");
     }
@@ -277,7 +284,7 @@ export function* inspectInlineEvalArgv(
     const zsh = normalizedExecutable === "zsh";
     const uncertainSplit =
       zsh && words.slice(1, inline.valueTokenIndex).some((option) => !/^-[fc]+$/u.test(option));
-    const current: string[] = execOptions ? ["exec"] : [];
+    const current: string[] = execOptions && !carrier.commandPrefix ? ["exec"] : [];
     shellDepth++;
     for (const slot of slots) {
       const all = slot.position === "*" || slot.position === "@";

@@ -395,6 +395,7 @@ describe("hardenApprovedExecutionPaths", () => {
 
   it.runIf(process.platform !== "win32")("handles approval hardening cases", async () => {
     const tmp = createFixtureDir("openclaw-approval-hardening-");
+    fs.copyFileSync("/usr/bin/env", path.join(tmp, "env"));
     const binDir = path.join(tmp, "bin");
     fs.mkdirSync(binDir);
     const link = path.join(binDir, "poccmd");
@@ -564,6 +565,53 @@ describe("hardenApprovedExecutionPaths", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "binds the sole writable dispatcher before approving a protected child",
+    async () => {
+      const cwd = fs.realpathSync(createFixtureDir("dispatcher-child-"));
+      const file = path.join(cwd, "gtimeout");
+      for (const prefix of [[], ["/usr/bin/env"]]) {
+        fs.writeFileSync(file, "original", { mode: 0o755 });
+        const command = [...prefix, "./gtimeout", "5", "/usr/bin/true"];
+        const prepared = await buildSystemRunApprovalPlan({ command, cwd });
+        requireSuccess(prepared);
+        const { mutableFileOperand: snapshot, argv } = prepared.plan;
+        expect(snapshot).toMatchObject({ path: file, argvIndex: prefix.length });
+        if (!snapshot) {
+          throw new Error("missing dispatcher snapshot");
+        }
+        const valid = () => revalidateApprovedMutableFileOperand({ snapshot, argv, cwd });
+        expect(await valid()).toBe(true);
+        fs.writeFileSync(file, "replacement");
+        expect(await valid()).toBe(false);
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "rejects a mismatched nested dispatcher before accepting its child",
+    async () => {
+      const cwd = createFixtureDir("nested-dispatcher-");
+      fs.symlinkSync("/bin/bash", path.join(cwd, "flock"));
+      fs.symlinkSync(process.execPath, path.join(cwd, "nice"));
+      writeFiles(cwd, [["job.sh", "echo one"]]);
+      for (const prefix of [[], ["/usr/bin/env"]]) {
+        for (const args of [
+          ["./nice", "-p", "42"],
+          ["./gtimeout", "5", "/usr/bin/true"],
+        ]) {
+          expect(
+            (await buildSystemRunApprovalPlan({ command: [...prefix, ...args], cwd })).ok,
+          ).toBe(false);
+        }
+      }
+      for (const prefix of [["/usr/bin/env"], ["/usr/bin/env", "/usr/bin/env"]]) {
+        const command = [...prefix, "./flock", "./job.sh", "/usr/bin/true"];
+        expect((await buildSystemRunApprovalPlan({ command, cwd })).ok).toBe(false);
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "refuses a mutable dispatcher when the node snapshot is needed for a script",
     async () => {
       const cwd = createFixtureDir("mutable-dispatcher-");
@@ -581,6 +629,10 @@ describe("hardenApprovedExecutionPaths", () => {
         expect((await buildSystemRunApprovalPlan({ command, cwd }, false)).ok).toBe(true);
       }
       fs.symlinkSync("gtimeout", path.join(cwd, "nohup"));
+      for (const flag of ["-k1s", "-sTERM", "--unknown"]) {
+        const command = ["./gtimeout", flag, "5", process.execPath, "./job.mjs"];
+        expect((await buildSystemRunApprovalPlan({ command, cwd })).ok).toBe(false);
+      }
       const command = ["./nohup", "5", process.execPath, "./job.mjs"];
       expect((await buildSystemRunApprovalPlan({ command, cwd })).ok).toBe(false);
       expect(
