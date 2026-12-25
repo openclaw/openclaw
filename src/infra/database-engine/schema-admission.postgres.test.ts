@@ -219,6 +219,15 @@ describe.skipIf(!connection)("PostgreSQL schema admission", () => {
       const runtime = timeout();
       db.runTransaction(
         () => {
+          db.exec("SET LOCAL statement_timeout = '3s'; SET statement_timeout = '11s'; SELECT 1");
+          expect(timeout()).toBe("11s");
+        },
+        undefined,
+        true,
+      );
+      expect(timeout()).toBe(runtime);
+      db.runTransaction(
+        () => {
           expect(timeout()).not.toBe(runtime);
           db.exec("INSERT INTO items(id) VALUES (1)");
         },

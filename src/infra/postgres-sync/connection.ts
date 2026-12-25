@@ -303,7 +303,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   }
 
   private execute(
-    { sql, mutation: hintedMutation }: ReturnType<typeof preparePostgresQuery>,
+    { sql, mutation: hintedMutation, changesSession }: ReturnType<typeof preparePostgresQuery>,
     parameters: readonly SQLInputValue[],
     readBigInts: boolean,
   ) {
@@ -320,14 +320,8 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     this.isTransaction = result.inTransaction;
     if (!this.isTransaction) {
       this.readOnlyTransaction = undefined;
-    } else if (wasReadOnlyTransaction) {
-      if (
-        result.command === "RESET" ||
-        (result.command === "SET" && !/^\s*SET\s+(?:LOCAL|TRANSACTION)\b/i.test(sql)) ||
-        /\bset_config\b/i.test(sql)
-      ) {
-        this.readOnlyTransaction = "rollback";
-      }
+    } else if (wasReadOnlyTransaction && changesSession) {
+      this.readOnlyTransaction = "rollback";
     } else if (/^\s*BEGIN\b[^;]*\bREAD\s+ONLY\b/i.test(sql)) {
       this.readOnlyTransaction = "active";
     }
