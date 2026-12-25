@@ -7,6 +7,7 @@ import {
   peekPreExecutionBlockedToolCall,
 } from "./agent-tools.before-tool-call.state.js";
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
+import type { RunModelWorkState } from "./embedded-agent-runner/run/retry-budget.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
 import {
@@ -20,7 +21,7 @@ import {
   isMissingCatalogTarget,
   readToolEffectReceipt,
 } from "./tool-effect-receipt.js";
-import type { ToolErrorSummary } from "./tool-error-summary.js";
+import { resolveCronExecDenial, type ToolErrorSummary } from "./tool-error-summary.js";
 import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
@@ -55,6 +56,7 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
 
 export function createToolTerminalObserver(
   runId: string,
+  cronWork?: RunModelWorkState,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
   let failedDispatchTarget: string | undefined;
@@ -115,6 +117,13 @@ export function createToolTerminalObserver(
       : undefined;
     const requestId = typeof receipt?.requestId === "string" ? receipt.requestId : undefined;
     if (!preservesFailure && observation.outcome === "success" && executionStarted) {
+      if (
+        cronWork?.pendingCronExecDenial &&
+        normalizeLowercaseStringOrEmpty(cronWork.pendingCronExecDenial.toolName) ===
+          normalizeLowercaseStringOrEmpty(observation.toolName)
+      ) {
+        cronWork.pendingCronExecDenial = undefined;
+      }
       if (requestId && (receipt?.state === undefined || receipt.state === "published")) {
         unresolvedPublications.delete(requestId);
       }
@@ -154,6 +163,12 @@ export function createToolTerminalObserver(
         executionStarted,
         mutatingAction,
       };
+      if (cronWork) {
+        const denial = resolveCronExecDenial(failure);
+        if (denial) {
+          cronWork.pendingCronExecDenial = denial;
+        }
+      }
       if (conflicted) {
         unresolvedPublications.set(conflicted, failure);
       } else if (isDispatch && isMissingCatalogTarget(observation.result)) {
