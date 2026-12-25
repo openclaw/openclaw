@@ -729,7 +729,7 @@ describe("Feishu delivery authority through the registered adapter and Lark tran
             payloads: [{ text: partial ? "line\n".repeat(700) : "A scheduled reply." }],
           });
           const requests = () =>
-            messageRequests(fixture).map(({ method, path }) => `${method} ${path}`);
+            messageRequests(fixture).map((request) => `${request.method} ${request.path}`);
           const before = [
             ...(partial ? [`POST ${MESSAGE_PATH}/om_recent/reply`] : []),
             `GET ${MESSAGE_PATH}`,
