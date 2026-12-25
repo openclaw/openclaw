@@ -87,8 +87,25 @@ describe("resolveAuthProfileOrder", () => {
     expect(resolveAuthProfileOrder(request)).toEqual(order);
     store.generatedOrder = { openai: JSON.stringify(order) };
     expect(resolveAuthProfileOrder(request)).toEqual([plan]);
+    delete store.profiles[plan];
+    expect(resolveAuthProfileOrder(request)).toEqual([]);
+    store.profiles["openai:new"] = oauth();
+    expect(resolveAuthProfileOrder(request)).toEqual(["openai:new"]);
+    store.profiles[plan] = oauth();
     order.reverse();
     expect(resolveAuthProfileOrder(request)).toEqual(order);
+  });
+
+  it("keeps a listed sign-in ahead of other stored sign-ins", () => {
+    const store = storeWith({ "openai:work": oauth(), "openai:personal": oauth() });
+    expect(
+      resolveAuthProfileOrder({
+        provider: "openai",
+        forModel: "gpt-5.5",
+        store,
+        cfg: { auth: { profiles: { "openai:work": { provider: "openai", mode: "oauth" } } } },
+      }),
+    ).toEqual(["openai:work"]);
   });
 
   it("keeps an agent's key after use instead of rotating to an unused shared key", () => {

@@ -208,18 +208,17 @@ function resolveAuthProfileCandidateOrder(
   let subscriptionProfileId: string | undefined;
   let pendingKeyOrder: string[] | undefined;
   if (params.forModel !== undefined) {
-    const signIns = (automatic ? storeProfiles : candidates).filter((profileId) => {
+    const isSignIn = (profileId: string) => {
       const credential = store.profiles[profileId];
       return (
         (credential?.type === "oauth" || credential?.type === "token") &&
         isSetupCredentialAccessible({ profileId, credential })
       );
-    });
-    subscriptionProfileId = signIns[0];
+    };
+    let signIns = candidates.filter(isSignIn);
     if (
-      !automatic &&
       explicitOrder &&
-      signIns.length &&
+      !automatic &&
       candidates.some((id) => store.profiles[id]?.type === "api_key")
     ) {
       const orders = explicitOrderFromStore ? store.confirmedOrder : store.generatedOrder;
@@ -227,25 +226,33 @@ function resolveAuthProfileCandidateOrder(
         findNormalizedProviderValue(orders, providerAuthKey) ??
         findNormalizedProviderValue(orders, providerKey);
       const matches = recorded === JSON.stringify(explicitOrder);
-      if (explicitOrderFromStore ? !matches : matches) {
-        profileIds = signIns;
+      if (explicitOrderFromStore ? !matches && signIns.length > 0 : matches) {
         pendingKeyOrder = explicitOrder;
       }
     }
-    if (automatic) {
+    if (automatic || pendingKeyOrder) {
+      if (!signIns.length) {
+        signIns = storeProfiles.filter(isSignIn);
+      }
+      if (pendingKeyOrder && !signIns.length) {
+        signIns = pendingKeyOrder.filter((id) => !store.profiles[id]);
+      }
       const local = store.runtimeLocalProfileIds;
-      const ownKeys = storeProfiles.filter(
-        (id) =>
-          local?.includes(id) &&
-          store.profiles[id]?.type === "api_key" &&
-          isSetupCredentialAccessible({ profileId: id, credential: store.profiles[id] }),
-      );
       if (signIns.length) {
         profileIds = signIns;
-      } else if (ownKeys.length && storeProfiles.some((id) => !local?.includes(id))) {
-        profileIds = ownKeys;
+      } else if (local?.length && storeProfiles.some((id) => !local.includes(id))) {
+        const ownKeys = storeProfiles.filter(
+          (id) =>
+            local.includes(id) &&
+            store.profiles[id]?.type === "api_key" &&
+            isSetupCredentialAccessible({ profileId: id, credential: store.profiles[id] }),
+        );
+        if (ownKeys.length) {
+          profileIds = ownKeys;
+        }
       }
     }
+    subscriptionProfileId = signIns[0];
   }
   return {
     baseOrder: profileIds,

@@ -291,11 +291,12 @@ async function runWithModelFallbackInternal<T>(
       if (pendingKeyOrder) {
         const agent = params.agentId;
         const provider = candidate.provider;
-        const safe = [provider, agent, ...pendingKeyOrder].every(
+        const accounts = pendingKeyOrder.filter((id) => authStore.profiles[id]);
+        const safe = [provider, agent, ...accounts].every(
           (value) => !value || /^[a-z0-9][a-z0-9:_-]*$/iu.test(value),
         );
         confirmation = safe
-          ? `openclaw models auth order set --provider ${provider}${agent ? " --agent " + agent : ""} ${pendingKeyOrder.join(" ")}`
+          ? `openclaw models auth order set --provider ${provider}${agent ? " --agent " + agent : ""} ${accounts.join(" ")}`
           : "openclaw models auth order set";
       }
       candidateAuthProfileReason =
