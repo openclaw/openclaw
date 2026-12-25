@@ -234,6 +234,7 @@ export async function prepareDirectCompactionAttempt(
   } = harnessAuth;
   const preparedHarnessRuntime = selectedPreparedHarness.id;
   let resolvedAuthAttempt;
+  let cliApiKeyRefusal: FailoverError | undefined;
   try {
     resolvedAuthAttempt = await resolvePreparedRuntimeAuthAttempts({
       attempts: runtimeAuthPreparation.attempts,
@@ -263,8 +264,8 @@ export async function prepareDirectCompactionAttempt(
             }),
         })) ?? materializeParams.model,
       forceCredentialScopedDirectModelResolve: providerUsesProfileScopedModelMetadata,
-      resolveAuth: async ({ attempt: preparedAttempt, model: attemptModel }) =>
-        await resolvePreparedRuntimeModelAuth({
+      resolveAuth: async ({ attempt: preparedAttempt, model: attemptModel }) => {
+        const resolved = await resolvePreparedRuntimeModelAuth({
           plan: preparedAttempt.plan,
           model: attemptModel,
           cfg: params.config,
@@ -275,24 +276,30 @@ export async function prepareDirectCompactionAttempt(
             ? { allowAuthProfileFallback: preparedAttempt.allowAuthProfileFallback }
             : {}),
           secretSentinels: true,
-        }),
+        });
+        if (
+          params.cliFallback &&
+          resolved.auth.mode === "api-key" &&
+          resolved.auth.apiKey !== CUSTOM_LOCAL_AUTH_MARKER
+        ) {
+          cliApiKeyRefusal ??= new FailoverError(
+            `${provider}/${modelId} runs through a CLI in this chat. Its saved API key was not used for the summary.`,
+            { reason: "route_unavailable", provider, model: modelId },
+          );
+          throw cliApiKeyRefusal;
+        }
+        return resolved;
+      },
       errorMessage: `Prepared compaction auth attempts could not be resolved for ${provider}/${modelId}.`,
     });
     params.abortSignal?.throwIfAborted();
   } catch (err) {
+    if (cliApiKeyRefusal) {
+      throw cliApiKeyRefusal;
+    }
     return { ok: false as const, result: fail(formatErrorMessage(err), err) };
   }
   const apiKeyInfo = resolvedAuthAttempt.auth;
-  if (
-    params.cliFallback &&
-    apiKeyInfo.mode === "api-key" &&
-    apiKeyInfo.apiKey !== CUSTOM_LOCAL_AUTH_MARKER
-  ) {
-    throw new FailoverError(
-      `${provider}/${modelId} runs through a CLI in this chat. Its saved API key was not used for the summary.`,
-      { reason: "route_unavailable", provider, model: modelId },
-    );
-  }
   let runtimeModel: ProviderRuntimeModel = attachProviderAuthAuthority(
     resolvedAuthAttempt.model,
     getProviderAuthAuthority(apiKeyInfo),

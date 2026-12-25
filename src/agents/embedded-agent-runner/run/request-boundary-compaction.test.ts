@@ -1408,7 +1408,7 @@ describe("warm text compaction at the request boundary", () => {
   ])(
     "hands a failed $need summary to the fallback models once per run",
     async ({ need, contextWindow }) => {
-      const onFallbackRequested = vi.fn();
+      const onFallbackRequested = vi.fn(() => true);
       const f = await oversizedHistory({
         model: { ...model, contextWindow },
         onFallbackRequested,
@@ -1439,15 +1439,23 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
-  it("keeps a summary refused as too long on the chat's model", async () => {
-    const onFallbackRequested = vi.fn();
+  it.each<{ refusal: string; reply: Reply; allowed: boolean; asked: number }>([
+    { refusal: "a summary refused as too long", reply: "too-long", allowed: true, asked: 0 },
+    {
+      refusal: "a refusal another account can retry",
+      reply: "billing-error",
+      allowed: false,
+      asked: 1,
+    },
+  ])("keeps $refusal on the chat's model", async ({ reply, allowed, asked }) => {
+    const onFallbackRequested = vi.fn(() => allowed);
     const f = await oversizedHistory({ onFallbackRequested });
-    replies = ["too-long", "too-long"];
+    replies = [reply, reply];
 
     const failure = await f.prepareRequest().catch((error: unknown) => error);
 
     expect(failure).not.toBeInstanceOf(RequestBoundaryCompactedSignal);
-    expect(onFallbackRequested).not.toHaveBeenCalled();
+    expect(onFallbackRequested).toHaveBeenCalledTimes(asked);
   });
 
   it("does not reuse a fitting request's compaction error on a later oversized request", async () => {

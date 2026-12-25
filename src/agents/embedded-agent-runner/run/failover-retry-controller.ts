@@ -229,6 +229,14 @@ export function createEmbeddedRunFailoverRetryController(input: {
     });
   };
 
+  const authProfileRotationBlocked = (reason: FailoverReason | null) =>
+    connectionFailureFallback ||
+    (params.retryTransientErrors === false &&
+      (reason === "rate_limit" ||
+        reason === "overloaded" ||
+        reason === "server_error" ||
+        reason === "timeout"));
+
   const advanceRateLimitAuthProfile = async (context: RateLimitAuthProfileContext) => {
     if (retries.sharedTpmFallback) {
       return false;
@@ -313,24 +321,20 @@ export function createEmbeddedRunFailoverRetryController(input: {
       }
     },
     advanceAuthProfile: (reason: FailoverReason | null, context: RateLimitAuthProfileContext) => {
-      if (
-        connectionFailureFallback ||
-        (params.retryTransientErrors === false &&
-          (reason === "rate_limit" ||
-            reason === "overloaded" ||
-            reason === "server_error" ||
-            reason === "timeout"))
-      ) {
+      if (authProfileRotationBlocked(reason)) {
         return Promise.resolve(false);
       }
       return reason === "rate_limit"
         ? advanceRateLimitAuthProfile(context)
         : advanceAttemptAuthProfile();
     },
-    canRotateRateLimitedAuthProfile: () =>
-      !retries.sharedTpmFallback &&
-      params.retryTransientErrors !== false &&
-      !(rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS && fallbackConfigured) &&
+    canRotateAuthProfile: (reason: FailoverReason) =>
+      !authProfileRotationBlocked(reason) &&
+      (reason !== "rate_limit" ||
+        (!retries.sharedTpmFallback &&
+          !(
+            rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS && fallbackConfigured
+          ))) &&
       preparedRuntime.hasUntriedAuthProfile(),
     maybeMarkAuthProfileFailure,
     resolveAuthProfileFailureReason: resolveProfileFailureReason,

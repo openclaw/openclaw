@@ -33,9 +33,15 @@ const { computeBackoffMock, sleepWithAbortMock } = vi.hoisted(() => ({
   sleepWithAbortMock: vi.fn(async (_ms: number, _abortSignal?: AbortSignal) => undefined),
 }));
 
+const summaryFallbackForRateLimit: unknown[] = [];
+
 const installRunEmbeddedMocks = () => {
   installScriptedRunnerMocks({
-    runEmbeddedAttempt: (params) => runEmbeddedAttemptMock(params),
+    runEmbeddedAttempt: (params) => {
+      const check = requireRecord(params, "embedded attempt params").summaryFallbackAllowed;
+      summaryFallbackForRateLimit.push(isFailoverReasonCheck(check) ? check("rate_limit") : check);
+      return runEmbeddedAttemptMock(params);
+    },
     modelsConfig: "mock",
     backoff: {
       computeBackoff: (policy, attempt) => computeBackoffMock(policy, attempt),
@@ -130,6 +136,7 @@ beforeEach(async () => {
   runEmbeddedAttemptMock.mockImplementation(async () => {
     throw new Error("unexpected extra runEmbeddedAttempt call");
   });
+  summaryFallbackForRateLimit.length = 0;
   quotePricesMock.mockReset();
   resolveCopilotApiTokenMock.mockReset();
   resolveCopilotApiTokenMock.mockImplementation(async () => {
@@ -299,6 +306,10 @@ function expectAuthProfileAttempts(profileIds: string[]) {
       ([attempt]) => requireRecord(attempt, "embedded attempt params").authProfileId,
     ),
   ).toEqual(profileIds);
+}
+
+function isFailoverReasonCheck(value: unknown): value is (reason: "rate_limit") => boolean {
+  return typeof value === "function";
 }
 
 async function runAutoPinnedRotationCase(params: {
@@ -537,10 +548,7 @@ describe("runEmbeddedAgent auth profile rotation", () => {
       runId: "run:user",
     });
 
-    expect(runEmbeddedAttemptMock.mock.calls.map(([attempt]) => attempt)).toMatchObject([
-      { summaryFallbackAllowed: false },
-      { summaryFallbackAllowed: false },
-    ]);
+    expect(summaryFallbackForRateLimit).toEqual([undefined, undefined]);
     const usageStats = await readUsageStats(agentDir);
     expect(usageStats["openai:p1"]?.cooldownUntil).toBeUndefined();
     expect(usageStats["openai:p2"]?.lastUsed).not.toBe(2);
@@ -726,10 +734,7 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     });
 
     expectAuthProfileAttempts(["openai:p1", "openai:p3"]);
-    expect(runEmbeddedAttemptMock.mock.calls.map(([attempt]) => attempt)).toMatchObject([
-      { summaryFallbackAllowed: false },
-      { summaryFallbackAllowed: true },
-    ]);
+    expect(summaryFallbackForRateLimit).toEqual([false, true]);
     expect(sleepWithAbortMock).not.toHaveBeenCalled();
     const usageStats = await readUsageStats(agentDir);
     expect(typeof usageStats["openai:p1"]?.lastUsed).toBe("number");

@@ -380,7 +380,7 @@ it.each([
 it("waits for the provider floor before exhausting recovery and rotating credentials", async () => {
   const advance = vi.fn(async () => true);
   controller = createRetryController({
-    runtime: { advanceAttemptAuthProfile: advance },
+    runtime: { advanceAttemptAuthProfile: advance, hasUntriedAuthProfile: () => true },
     fallbackConfigured: true,
   });
   controller.observeAttempt({ providerRetryMaxRetries: 1 });
@@ -389,7 +389,10 @@ it("waits for the provider floor before exhausting recovery and rotating credent
   expect(sleep).toHaveBeenCalledExactlyOnceWith(2000, undefined);
   await checkRetry(retry, false);
   expect(controller.rateLimitRetriesExhausted).toBe(1);
+  expect(controller.canRotateAuthProfile("rate_limit")).toBe(true);
   await expect(rotate()).resolves.toBe(true);
+  expect(controller.canRotateAuthProfile("rate_limit")).toBe(false);
+  expect(controller.canRotateAuthProfile("billing")).toBe(true);
   await expect(rotate()).rejects.toMatchObject({
     name: "FailoverError",
     reason: "rate_limit",
@@ -562,14 +565,16 @@ it("allows eight transient retries across failure reasons when the ceiling has r
 it("lets auxiliary runs defer provider failures without sleeping or replaying", async () => {
   const advance = vi.fn(async () => true);
   controller = createRetryController({
-    runtime: { advanceAttemptAuthProfile: advance },
+    runtime: { advanceAttemptAuthProfile: advance, hasUntriedAuthProfile: () => true },
     runParams: { retryTransientErrors: false },
   });
   for (const reason of ["rate_limit", "overloaded", "timeout", "server_error"] as const) {
     await checkRetry({ reason, onRetry }, false);
+    expect(controller.canRotateAuthProfile(reason)).toBe(false);
     await expect(rotate(reason)).resolves.toBe(false);
   }
   expect(advance).not.toHaveBeenCalled();
+  expect(controller.canRotateAuthProfile("billing")).toBe(true);
   expectNoRetry();
 });
 

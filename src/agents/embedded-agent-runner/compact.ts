@@ -564,6 +564,12 @@ export async function compactEmbeddedAgentSessionDirect(
           if (isPrimaryCandidate && primaryFailure) {
             throw primaryFailure;
           }
+          const preservesPrimaryAuth =
+            (!configuredFallbackProfileId || params.authProfileIdSource === "user") &&
+            (isPrimaryCandidate || primaryAuthProviders.has(resolveAuthProvider(provider)));
+          const authProfileId = preservesPrimaryAuth
+            ? params.authProfileId
+            : configuredFallbackProfileId;
           const cliFallback =
             !isPrimaryCandidate &&
             resolveRunEntryCandidateRoute({
@@ -571,7 +577,7 @@ export async function compactEmbeddedAgentSessionDirect(
               provider,
               model,
               agentId: fallbackAgentId,
-              authProfileId: configuredFallbackProfileId,
+              authProfileId,
               sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
                 provider,
                 entry: params.sessionEntry,
@@ -579,12 +585,6 @@ export async function compactEmbeddedAgentSessionDirect(
               }),
               pinnedHarnessId: resolveSessionPinnedHarnessId(params.sessionEntry),
             }).kind === "cli";
-          const preservesPrimaryAuth =
-            (!configuredFallbackProfileId || params.authProfileIdSource === "user") &&
-            (isPrimaryCandidate || primaryAuthProviders.has(resolveAuthProvider(provider)));
-          const authProfileId = preservesPrimaryAuth
-            ? params.authProfileId
-            : configuredFallbackProfileId;
           return await compactEmbeddedAgentSessionDirectOnce({
             ...params,
             provider,

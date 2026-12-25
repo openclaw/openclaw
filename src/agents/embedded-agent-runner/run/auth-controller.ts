@@ -615,12 +615,15 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
     state.models.effective = attachProviderRequestAuth(state.models.effective, requestAuth);
   };
 
+  const isAuthProfileAvailable = (candidate: string | undefined) =>
+    !candidate || !isProfileInCooldown(params.authStore, candidate, undefined, params.modelId);
+  const hasUntriedAuthProfile = () =>
+    params.profileCandidates.slice(state.profileIndex + 1).some(isAuthProfileAvailable);
   const advanceAuthProfile = () =>
     advanceAuthProfileCandidate({
       candidates: params.profileCandidates,
       state,
-      isAvailable: (candidate) =>
-        !candidate || !isProfileInCooldown(params.authStore, candidate, undefined, params.modelId),
+      isAvailable: isAuthProfileAvailable,
       tryPrepare: async (candidate, index) => {
         try {
           await applyApiKeyInfo(candidate, index);
@@ -712,6 +715,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
     },
     applyAuthProfileCandidate: applyApiKeyInfo,
     advanceAuthProfile,
+    hasUntriedAuthProfile,
     initializeAuthProfile,
     maybeRefreshRuntimeAuthForAuthError,
     stopRuntimeAuthRefreshTimer,

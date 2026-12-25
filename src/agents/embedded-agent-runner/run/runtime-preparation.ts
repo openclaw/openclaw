@@ -2,7 +2,7 @@ import { prepareThinkingPolicy, type ThinkLevel } from "../../../auto-reply/thin
 import { resolveProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { resolveProviderModelProfilePolicy } from "../../../plugins/provider-model-profiles.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
-import { isProfileInCooldown, type AuthProfileStore } from "../../auth-profiles.js";
+import type { AuthProfileStore } from "../../auth-profiles.js";
 import { isAgentHarnessV3 } from "../../harness/types.js";
 import { resolvePreparedModelThinkingCompat } from "../../model-catalog-lookup.js";
 import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
@@ -555,14 +555,7 @@ export async function prepareEmbeddedRunTransport(input: {
       genericCompactionRecoveryAllowed,
       pluginHarnessOwnsAuthBootstrap,
       advanceAttemptAuthProfile,
-      hasUntriedAuthProfile: () =>
-        profileCandidates
-          .slice(authState.profileIndex + 1)
-          .some(
-            (profileId) =>
-              profileId !== undefined &&
-              !isProfileInCooldown(attemptAuthProfileStore, profileId, undefined, modelId),
-          ),
+      hasUntriedAuthProfile: authController.hasUntriedAuthProfile,
       maybeRefreshRuntimeAuthForAuthError: authController.maybeRefreshRuntimeAuthForAuthError,
       stopRuntimeAuthRefreshTimer: authController.close,
       getApiKeyInfo: () => authState.apiKeyInfo,

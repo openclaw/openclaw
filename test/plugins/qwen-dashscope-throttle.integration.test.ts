@@ -137,6 +137,7 @@ async function runThroughFailureRecovery(
             snapshot: () => ({ ...runtime, agentHarness: { id: "embedded" } }),
             getApiKeyInfo: () => null,
             advanceAttemptAuthProfile: async () => false,
+            hasUntriedAuthProfile: () => false,
           });
           normalizedAttempt.attempt.messagesSnapshot = [assistant];
           input.providerOwner = providerOwner;

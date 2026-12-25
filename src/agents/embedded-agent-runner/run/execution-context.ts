@@ -3,6 +3,7 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
 import type { createStageTimingTracker } from "../../../shared/stage-timing.js";
+import type { FailoverReason } from "../../failover/signal.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import type { SessionSuspensionParams } from "../../session-suspension.js";
 import type { ToolOutcomeObserver } from "../../tool-outcome-observation.js";
@@ -64,5 +65,5 @@ export type PreparedEmbeddedAttemptDispatchInput = {
   isTurnTainted: () => boolean;
   allocateToolOutcomeOrdinal: NonNullable<EmbeddedRunAttemptParams["allocateToolOutcomeOrdinal"]>;
   permissionChange?: EmbeddedRunAttemptParams["permissionChange"];
-  summaryFallbackAllowed?: boolean;
+  summaryFallbackAllowed?: (reason: FailoverReason) => boolean;
 };

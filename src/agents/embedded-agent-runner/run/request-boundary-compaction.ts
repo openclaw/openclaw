@@ -137,7 +137,7 @@ export function createRequestBoundaryCompaction(params: {
   assertActive: () => void;
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
   onCompacted: () => void;
-  onFallbackRequested?: (failure: FailoverError) => void;
+  onFallbackRequested?: (failure: FailoverError) => boolean;
   beforeBoundaryCompaction?: () => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
@@ -626,10 +626,10 @@ export function createRequestBoundaryCompaction(params: {
     if (
       fallbackFailure &&
       fallbackFailure.reason !== "timeout" &&
-      fallbackFailure.reason !== "context_overflow"
+      fallbackFailure.reason !== "context_overflow" &&
+      params.onFallbackRequested?.(fallbackFailure)
     ) {
       log.warn("Request-boundary compaction failed; trying the configured fallback models");
-      params.onFallbackRequested?.(fallbackFailure);
       throw new RequestBoundaryCompactedSignal();
     }
     const alreadyFailed = failed;
