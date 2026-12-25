@@ -12,6 +12,7 @@ import {
 } from "../../../agents/embedded-agent-runner/runs.test-support.js";
 import { REALTIME_VOICE_AGENT_CONTEXT_INSTRUCTIONS } from "../../../agents/realtime-bootstrap-context.test-support.js";
 import * as workspace from "../../../agents/workspace.js";
+import { setReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
   loadSessionEntry,
@@ -904,7 +905,16 @@ it("trusts only consult deliveries issued to this browser for transcript attachm
   expect(await submit()).toBeUndefined();
 });
 
-it.each(["browser", "cancelled", "gateway", "ios", "no-transcript"] as const)(
+it.each([
+  "browser",
+  "fallback",
+  "unbound",
+  "failure",
+  "cancelled",
+  "gateway",
+  "ios",
+  "no-transcript",
+] as const)(
   "announces only admitted browser delegations before agent dispatch (%s)",
   async (mode) => {
     if (mode === "ios") {
@@ -917,6 +927,17 @@ it.each(["browser", "cancelled", "gateway", "ios", "no-transcript"] as const)(
     }
     const lookup = vi.spyOn(clientTranscript, "findTalkConsultReply");
     onTestFinished(() => lookup.mockRestore());
+    if (mode === "browser") {
+      lookup.mockResolvedValueOnce({ id: "answer", text: "Synthetic consult answer" });
+    } else if (mode === "fallback") {
+      const note = setReplyPayloadMetadata(
+        { text: "Earlier answer." },
+        { precedingInputAnswer: true },
+      );
+      mocks.runEmbeddedAgent.mockResolvedValueOnce({ payloads: [note], meta: { durationMs: 0 } });
+    } else if (mode === "failure") {
+      mocks.runEmbeddedAgent.mockRejectedValueOnce(new Error("Consult failed"));
+    }
     const { voiceSessionId } = await createNativeTalkCall(dispatch, true, {
       capabilities:
         mode === "gateway"
@@ -950,9 +971,35 @@ it.each(["browser", "cancelled", "gateway", "ios", "no-transcript"] as const)(
       expect(mocks.runEmbeddedAgent).not.toHaveBeenCalled();
       return;
     }
-    await pending;
-    run.claimAppend?.();
+    if (mode === "failure") {
+      await expect(pending).rejects.toThrow("Consult failed");
+      run.claimFailureAppend?.();
+    } else {
+      const result = await pending;
+      run.claimAppend?.();
+      if (mode === "fallback") {
+        expect(result).toEqual({ text: "I couldn't find an answer to that." });
+      }
+    }
     const runId = expectDefined(mocks.runEmbeddedAgent.mock.calls[0]?.[0].runId, "admitted run");
+    if (mode === "fallback" || mode === "unbound" || mode === "failure") {
+      expect(broadcast).toHaveBeenCalledTimes(2);
+      expect(broadcast).toHaveBeenLastCalledWith(
+        "talk.event",
+        {
+          voiceSessionId,
+          talkEvent: expect.objectContaining({
+            type: "tool.result",
+            turnId: runId,
+            final: true,
+            payload: { name: "openclaw_agent_consult", result: { runId } },
+          }),
+        },
+        new Set([client.connId]),
+        { dropIfSlow: false },
+      );
+      return;
+    }
     if (mode !== "browser") {
       expect(broadcast).not.toHaveBeenCalled();
       expect(lookup).not.toHaveBeenCalled();

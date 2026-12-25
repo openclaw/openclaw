@@ -558,12 +558,16 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
     const { runId, messageId } = asOptionalRecord(tool.result) ?? {};
     if (
-      event.type === "tool.result" &&
-      event.final === true &&
+      event.type !== "tool.result" ||
+      event.final !== true ||
+      typeof runId !== "string" ||
+      !runId
+    ) {
+      return;
+    }
+    if (
       typeof event.itemId === "string" &&
       event.itemId &&
-      typeof runId === "string" &&
-      runId &&
       typeof messageId === "string" &&
       messageId
     ) {
@@ -576,8 +580,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       } else {
         return;
       }
-      this.ctx.callbacks.onTalkEvent?.({ type: "tool.result", name: tool.name, runId });
+    } else if (event.turnId !== runId || event.itemId !== undefined || messageId !== undefined) {
+      return;
     }
+    this.ctx.callbacks.onTalkEvent?.({ type: "tool.result", name: tool.name, runId });
   }
 
   private discardPendingDelegationDelivery(nextId?: string): void {
