@@ -101,7 +101,7 @@ export function buildRequesterSettleWakeMessage(params: {
           ? "[Subagent Context] Child completion delivery is internal; the original user request still requires your visible final answer only after the requested outcome is complete or genuinely blocked."
           : `[Subagent Context] Review the settled results and continue any unfinished work. ${
               pending.length === 0 && deliveredChildren.length === params.children.length
-                ? "The user has seen only your replies, not these results: if any request they made is still unanswered, answer it now, covering every open one. "
+                ? "Assume the user has seen only your replies, not these results. Check every request they made in this conversation: if its results are in and it is still unanswered, answer it now, covering every such request. "
                 : ""
             }Avoid repeating a consolidated final answer that was already delivered.`,
     ...(modelRouteChange

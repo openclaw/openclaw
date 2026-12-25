@@ -259,7 +259,7 @@ it.each([
       expect(call.triggerMessage).toContain("Already delivered child results");
       if (allDelivered) {
         expect(call.triggerMessage).not.toContain("retry result 1");
-        expect(call.triggerMessage).toContain("if any request they made is still unanswered");
+        expect(call.triggerMessage).toContain("if its results are in and it is still unanswered");
       } else {
         expect(call.triggerMessage).toContain("retry result 1");
       }
