@@ -14,6 +14,9 @@ export async function waitForSandboxBenchmarkProcess(child, probe, label, timeou
     }
     try {
       if (await probe()) {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          break;
+        }
         return;
       }
     } catch {}

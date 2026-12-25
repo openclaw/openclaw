@@ -26,38 +26,44 @@ import { createScriptTestHarness } from "./test-helpers.js";
 const { createTempDir } = createScriptTestHarness();
 
 it("retries transient startup probes and reports a terminal child exit", async () => {
-  const child = spawn(
-    process.execPath,
-    ["-e", "process.stdin.resume(); process.stdin.once('end', () => process.exit(2));"],
-    { stdio: ["pipe", "ignore", "ignore"] },
-  );
-  const closed = once(child, "close");
-  try {
-    await once(child, "spawn");
-    let probes = 0;
-    await expect(
-      waitForSandboxBenchmarkProcess(
-        child,
-        () => {
-          probes++;
-          if (probes === 1) {
-            throw new Error("Connection refused");
-          }
-          if (probes === 2) {
-            child.stdin.end();
-          }
-          return false;
-        },
-        "Gateway after (after-0)",
-        5_000,
-      ),
-    ).rejects.toThrow("Gateway after (after-0) exited 2");
-    expect(probes).toBeGreaterThanOrEqual(2);
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill();
+  for (const readyAfterExit of [false, true]) {
+    const child = spawn(
+      process.execPath,
+      ["-e", "process.stdin.resume(); process.stdin.once('end', () => process.exit(2));"],
+      { stdio: ["pipe", "ignore", "ignore"] },
+    );
+    const closed = once(child, "close");
+    try {
+      await once(child, "spawn");
+      let probes = 0;
+      await expect(
+        waitForSandboxBenchmarkProcess(
+          child,
+          async () => {
+            probes++;
+            if (probes === 1) {
+              throw new Error("Connection refused");
+            }
+            if (probes === 2) {
+              child.stdin.end();
+              if (readyAfterExit) {
+                await closed;
+                return true;
+              }
+            }
+            return false;
+          },
+          "Gateway after (after-0)",
+          5_000,
+        ),
+      ).rejects.toThrow("Gateway after (after-0) exited 2");
+      expect(probes).toBeGreaterThanOrEqual(2);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill();
+      }
+      await closed;
     }
-    await closed;
   }
 });
 
