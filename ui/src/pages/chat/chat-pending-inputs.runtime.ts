@@ -163,12 +163,12 @@ export async function fetchPendingInputPage(
     if (!current() || result.sessionId !== view.sessionId) {
       return;
     }
-    const settled = request.settled;
+    const consumed = request.consumed;
     let pending = result.pendingInputs;
-    if (settled && pending) {
+    if (consumed && pending) {
       let queuedCount = pending.queuedCount;
       const items = pending.items.filter((item) => {
-        if (item.state !== "queued" || !item.runId || !settled.runIds.has(item.runId)) {
+        if (item.state !== "queued" || !item.runId || !consumed.has(item.runId)) {
           return true;
         }
         if (item.queued && queuedCount) {
@@ -182,7 +182,7 @@ export async function fetchPendingInputPage(
       }
     }
     const page = reconcilePendingInputPage(state, pending, result.inputReceipts);
-    if (view.queuedInputs === queuedAtRequest || view.queuedInputs === settled?.queuedInputs) {
+    if (view.queuedInputs === queuedAtRequest || view.queuedInputs === request.settledQueue) {
       view.queuedInputs = reconcileQueuedInputs(
         state,
         view.queuedInputs,

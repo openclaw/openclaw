@@ -28,6 +28,7 @@ import {
   historySessionId,
   resolveChatHistoryPagination,
 } from "./chat-history-snapshot.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import {
   materializeVisibleAssistantStreamMessages,
   historyStreamVisibility,
@@ -51,7 +52,58 @@ import {
 } from "./stream-segment-pruning.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
-export function reconcileHistoryStream(
+export function prepareHeldHistory(
+  state: ChatHistoryHost,
+  res: ChatHistoryResult,
+  options: {
+    heldSession: ChatHistoryHost["currentSessionId"];
+    beforeReset: ReturnType<typeof getChatSessionProjection> | undefined;
+    nextSessionId: string | null;
+    nextDisplayedLeafEntryId: string | null;
+    previousMessages: unknown[];
+    visibleMessages: unknown[];
+    nextPagination: ChatHistoryPagination;
+  },
+) {
+  const {
+    heldSession,
+    beforeReset,
+    nextSessionId,
+    nextDisplayedLeafEntryId,
+    previousMessages,
+    visibleMessages,
+    nextPagination,
+  } = options;
+  const previousSessionId = state.currentSessionId ?? null;
+  const retainsTranscriptIdentity =
+    !chatHistoryRequests(state).windowReset?.isCurrent() &&
+    res.windowReset !== true &&
+    (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId);
+  const tail =
+    retainsTranscriptIdentity && heldSession
+      ? reconcileHistoryTail({
+          sameLeaf:
+            state.chatDisplayedLeafEntryId === undefined ||
+            state.chatDisplayedLeafEntryId === nextDisplayedLeafEntryId,
+          nextMessages: visibleMessages,
+          nextPagination,
+          nextSessionId,
+          previousMessages,
+          previousPagination: state.chatHistoryPagination,
+          previousSessionId,
+        })
+      : null;
+  return {
+    tail,
+    visibility: () =>
+      beforeReset && heldSession && (res.windowReset || !nextPagination.hasMore)
+        ? resetHistoryVisibility(state, beforeReset, res, tail?.messages ?? visibleMessages)
+        : isVisibleChatHistoryMessage,
+    reconcileStream: () => reconcileHistoryStream(state, res, retainsTranscriptIdentity),
+  };
+}
+
+function reconcileHistoryStream(
   state: ChatHistoryHost,
   res: ChatHistoryResult,
   retainsTranscriptIdentity: boolean,
@@ -199,7 +251,7 @@ export function compactOpeningOverlapsSavedHistory(state: ChatState, result: Cha
   return (findHistoryTailEdge(messages, previousMessages, sameLeaf)?.overlap ?? -1) >= 0;
 }
 
-export function reconcileHistoryTail(options: {
+function reconcileHistoryTail(options: {
   sameLeaf: boolean;
   nextMessages: unknown[];
   nextPagination: ChatHistoryPagination;
@@ -369,7 +421,7 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
   };
 }
 
-export function resetHistoryVisibility(
+function resetHistoryVisibility(
   state: ChatHistoryHost,
   beforeCursorRead: ReturnType<typeof getChatSessionProjection>,
   response: Pick<ChatHistoryResult, "inFlightRun" | "sessionInfo">,

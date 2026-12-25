@@ -1186,6 +1186,61 @@ describe("server-owned pending input pagination", () => {
     },
   );
 
+  it.each([
+    ["history", false],
+    ["navigation", false],
+    ["history", true],
+    ["navigation", true],
+  ] as const)(
+    "keeps new Latest inputs when %s starts first and Earlier settles last (stale=%s)",
+    async (firstRead, stale) => {
+      const history = createDeferred<unknown>();
+      const earlier = createDeferred<unknown>();
+      const first = queuedInput("first", 22);
+      const later = queuedInput("later", 23);
+      const host = makeHost((query: { limit: number }) =>
+        query.limit === 20 ? earlier.promise : history.promise,
+      );
+      const latest = { items: [first], total: 21, nextBefore: 21, queuedCount: 1 };
+      applyChatPendingInputs(host, latest);
+      const load = () => loadChatHistory(host, { deferBranches: true });
+      const started = firstRead === "history" ? load() : undefined;
+      const paging = loadChatPendingInputs(host, 21);
+      await vi.dynamicImportSettled();
+      const loading = started ?? load();
+      const queries = host.request.mock.calls.map(([, params]) => params);
+      const pageQuery = expect.objectContaining({
+        limit: 20,
+        pendingBefore: 21,
+        inputRunIds: ["first"],
+      });
+      const transcript = expect.objectContaining({ limit: 80, inputRunIds: ["first"] });
+      expect(queries).toEqual(started ? [transcript, pageQuery] : [pageQuery, transcript]);
+      history.resolve({
+        sessionId,
+        messages: [],
+        pendingInputs: { ...latest, items: [later] },
+        inputReceipts: [{ runId: "first", state: "consumed", consumedByEventId: "saved" }],
+      });
+      await loading;
+      const selected = { items: [input], total: 21, queuedCount: 1 };
+      earlier.resolve({
+        sessionId,
+        pendingInputs: stale ? { items: [first, input], total: 22, queuedCount: 2 } : selected,
+        inputReceipts: stale ? [{ runId: "first", state: "pending", queued: true }] : [],
+      });
+      await paging;
+      expect(readChatInputRunIds(host)).toEqual(["later"]);
+      expectPage(host, selected, 21);
+      expect(getChatPendingInputs(host)?.queuedCount).toBe(1);
+      expect(await queueText(host)).toEqual(["later"]);
+      expect(host.request.mock.calls.map(([method]) => method)).toEqual([
+        "chat.history",
+        "chat.history",
+      ]);
+    },
+  );
+
   it.each(["Latest", "direct Latest", "discovery"] as const)(
     "keeps a consumed outbox input retired during %s navigation",
     async (kind) => {

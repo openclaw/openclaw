@@ -219,20 +219,23 @@ export function applyChatPendingInputs(
     options.queriedRunIds,
     merge,
   );
-  if (merge && !page) {
-    const unchanged = queuedInputs.length === (view?.queuedInputs.length ?? 0);
-    if (view?.request && receipts?.length) {
-      const runIds = view.request.settled?.runIds ?? new Set<string>();
-      for (const receipt of receipts) {
-        if (receipt.state === "consumed") {
-          runIds.add(receipt.runId);
-        }
+  const receiptOnly = merge && !page;
+  const unchanged = receiptOnly && queuedInputs.length === (view?.queuedInputs.length ?? 0);
+  if (view?.request && receipts?.length) {
+    for (const receipt of receipts) {
+      if (
+        receipt.state === "consumed" &&
+        (merge || options.queriedRunIds?.includes(receipt.runId))
+      ) {
+        (view.request.consumed ??= new Set()).add(receipt.runId);
       }
-      view.request.settled = { queuedInputs: unchanged ? view.queuedInputs : queuedInputs, runIds };
     }
-    if (unchanged) {
-      return;
+    if (receiptOnly) {
+      view.request.settledQueue = unchanged ? view.queuedInputs : queuedInputs;
     }
+  }
+  if (unchanged) {
+    return;
   }
   if (!view) {
     view = {

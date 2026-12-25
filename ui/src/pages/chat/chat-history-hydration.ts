@@ -128,12 +128,14 @@ function captureInputs(state: ChatHistoryHost) {
   const view = getChatPendingInputs(state);
   const request = view?.request;
   const owned = () => view === getChatPendingInputs(state) && !view?.ownOnly;
-  const snapshot = () => {
+  const snapshot = (allowPaging = false) => {
     const queued = view?.queuedInputs;
     const page = view?.page;
     return () =>
       view === getChatPendingInputs(state) &&
-      (!view?.request || view.request === request) &&
+      (!view?.request ||
+        view.request === request ||
+        (allowPaging && view.request.kind !== "refresh")) &&
       ((view?.queuedInputs === queued && view?.page === page) ||
         (request?.accepted !== undefined &&
           view?.page === request.accepted.page &&
@@ -143,7 +145,7 @@ function captureInputs(state: ChatHistoryHost) {
   return {
     current: snapshot(),
     issue: () => {
-      issued = snapshot();
+      issued = snapshot(true);
     },
     partial: (result: ChatHistoryResult | ChatHistoryDeltaResult, ids: string[]) => {
       const receipts = owned()
@@ -471,9 +473,7 @@ export async function hydrateChatHistory(
     const heldSession = state.currentSessionId;
     const {
       fillHeldHistoryGap,
-      reconcileHistoryTail,
-      resetHistoryVisibility,
-      reconcileHistoryStream,
+      prepareHeldHistory,
     }: Partial<typeof import("./chat-history-held-gap.ts")> =
       !isHistoryCursor(response) &&
       (heldSession ||
@@ -515,7 +515,6 @@ export async function hydrateChatHistory(
     }
     retireInitialChatSnapshot(state);
     const previousMessages = state.chatMessages;
-    const previousPagination = state.chatHistoryPagination;
     const previousSessionId = state.currentSessionId ?? null;
     const partial =
       previousSessionId === nextSessionId && !inputSnapshot.current()
@@ -672,24 +671,16 @@ export async function hydrateChatHistory(
     const nextDisplayedLeafEntryId = hasActiveLeafEntryId
       ? res.sessionInfo?.activeLeafEntryId?.trim() || null
       : (previousDisplayedLeafEntryId ?? null);
-    const retainsTranscriptIdentity =
-      !requests.windowReset?.isCurrent() &&
-      res.windowReset !== true &&
-      (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId);
-    const reconciledHistory =
-      retainsTranscriptIdentity && heldSession && reconcileHistoryTail
-        ? reconcileHistoryTail({
-            sameLeaf:
-              previousDisplayedLeafEntryId === undefined ||
-              previousDisplayedLeafEntryId === nextDisplayedLeafEntryId,
-            nextMessages: visibleMessages,
-            nextPagination,
-            nextSessionId,
-            previousMessages: previousTerminalMessages,
-            previousPagination,
-            previousSessionId,
-          })
-        : null;
+    const held = prepareHeldHistory?.(state, res, {
+      heldSession,
+      beforeReset,
+      nextSessionId,
+      nextDisplayedLeafEntryId,
+      previousMessages: previousTerminalMessages,
+      visibleMessages,
+      nextPagination,
+    });
+    const reconciledHistory = held?.tail;
     const authoritativeMessages = reconciledHistory?.messages ?? visibleMessages;
     const scope = readChatSessionProjectionScope(state, {
       sessionKey,
@@ -704,13 +695,7 @@ export async function hydrateChatHistory(
         type: "snapshotLoaded",
         messages: authoritativeMessages,
         options: {
-          shouldIncludeMessage:
-            beforeReset &&
-            heldSession &&
-            resetHistoryVisibility &&
-            (res.windowReset || !nextPagination.hasMore)
-              ? resetHistoryVisibility(state, beforeReset, res, authoritativeMessages)
-              : isVisibleChatHistoryMessage,
+          shouldIncludeMessage: held?.visibility() ?? isVisibleChatHistoryMessage,
         },
       },
       {
@@ -746,8 +731,8 @@ export async function hydrateChatHistory(
     );
     const resetStream = !state.chatRunId || state.chatRunId === previousRunId;
     if (resetStream) {
-      if (reconcileHistoryStream) {
-        reconcileHistoryStream(state, res, retainsTranscriptIdentity);
+      if (held) {
+        held.reconcileStream();
       } else {
         resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });
       }
