@@ -151,7 +151,7 @@ export function resolveAllAgentSessionStoreTargetsSync(
     agentIds?: ReadonlySet<string>;
     fixedStoreAgentIds?: ReadonlySet<string>;
     onLegacyOnlyTarget?: (target: SessionStoreTarget) => void;
-    onForeignTarget?: (target: SessionStoreTarget, warning: string) => void;
+    onForeignTarget?: (target: SessionStoreTarget, warning: string, owner: string) => void;
     onUnreadableTarget?: (target: SessionStoreTarget, error: unknown) => void;
     registeredDatabases?: SessionStoreRegistryRead;
     readCandidates?: readonly SessionStoreReadCandidate[];
@@ -167,6 +167,7 @@ export function resolveAllAgentSessionStoreCandidateTargetsSync(
   cfg: OpenClawConfig,
   params: {
     env?: NodeJS.ProcessEnv;
+    onForeignTarget?: (target: SessionStoreTarget, warning: string, owner: string) => void;
     registeredDatabases?: SessionStoreRegistryRead;
   } = {},
 ): SessionStoreTarget[] {
@@ -264,6 +265,7 @@ function resolveAllAgentSessionStoreTargets(
           params.onForeignTarget?.(
             discovered,
             `Agent folder ${directory} belongs to agent "${folder.owner}", but no configured agent uses it, so OpenClaw skips it. Any chats in it are kept but hidden, and new messages are not saved there. Older chat files in ${sessionsDir}, if any, are not imported and are kept. Don't set agentDir to this folder to get the chats back: after one new message in such a chat, the Gateway may no longer start. Deleting agent "${folder.owner}" can also remove the chats in ${directory}.`,
+            folder.owner,
           );
           return [];
         }
