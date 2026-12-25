@@ -499,12 +499,14 @@ export const dispatchTelegramMessage = async (
     !hasVisibleResponse &&
     !shouldReturnRetryableDispatchFailure &&
     !turn.sendPolicyDenied &&
-    !turn.finalDispatchClaimed &&
+    (!turn.finalDispatchClaimed ||
+      turn.previewLifecycle.finalSuppressed ||
+      (turn.finalDeliveryError != null && deliverySummary.failedNonSilent === 0)) &&
     turn.finalHandoff === undefined &&
     !isDispatchSuperseded()
   ) {
-    sentFallback = (await deliverFallback(turn, { ...mediaNotice, replyToCurrent: true }, false))
-      .delivered;
+    const notice = { ...mediaNotice, replyToCurrent: true, isStatusNotice: true };
+    sentFallback = (await deliverFallback(turn, notice, false)).delivered;
     hasVisibleResponse = sentFallback;
   }
   if (statusReactionController && !hasVisibleResponse && !intentionalNoResponse) {

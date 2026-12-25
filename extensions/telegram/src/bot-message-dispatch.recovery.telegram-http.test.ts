@@ -15,6 +15,7 @@ import {
   setReplyPayloadMetadata,
 } from "openclaw/plugin-sdk/reply-payload-testing";
 import { patchSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import { readVisibleSessionTranscriptMessageEntries } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { makeAgentAssistantMessage, makeAgentUserMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
@@ -85,6 +86,54 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
       });
     return { context, scope, workspace, manager, cfg, dispatch };
   }
+
+  const warning = "File is larger than the 8MB limit.";
+
+  it("keeps the file warning when Telegram rejects a final under silent error policy", async () => {
+    const { context, dispatch } = await transcriptCase("silent-rejection");
+    context.mediaDownloadNotice = { text: warning, replyToId: String(context.msg.message_id) };
+    http.respondToCall = ({ fields }) =>
+      fields.text === recoveredAnswer
+        ? { error_code: 400, description: "Bad Request: reply rejected" }
+        : undefined;
+    await dispatch(async () => undefined, { telegramCfg: { errorPolicy: "silent" } });
+    expect(http.callsFor("sendMessage").map(({ fields }) => fields.text)).toEqual([
+      recoveredAnswer,
+      warning,
+    ]);
+    expect(sentTexts()).toEqual([warning]);
+  });
+
+  it.each(["cancels", "empties"])(
+    "keeps the file warning when a plugin %s the answer",
+    async (action) => {
+      const { context, dispatch } = await transcriptCase("plugin-" + action);
+      context.mediaDownloadNotice = { text: warning, replyToId: String(context.msg.message_id) };
+      installHook(({ kind, payload }) =>
+        kind !== "final"
+          ? undefined
+          : action === "cancels"
+            ? { cancel: true }
+            : { payload: { ...payload, text: "" } },
+      );
+      await dispatch(async () => undefined);
+      expect(sentTexts()).toEqual([warning]);
+    },
+  );
+
+  it("keeps a standalone file warning out of the assistant transcript", async () => {
+    const { context, scope, dispatch } = await transcriptCase("standalone-warning");
+    context.mediaDownloadNotice = { text: warning, replyToId: String(context.msg.message_id) };
+    await dispatch(async () => undefined, {
+      producer: async ({ dispatcher }) => ({
+        queuedFinal: false,
+        counts: dispatcher.getQueuedCounts(),
+      }),
+    });
+    expect(sentTexts()).toEqual([warning]);
+    const entries = await readVisibleSessionTranscriptMessageEntries(scope);
+    expect(entries.map(({ message }) => message.role)).toEqual(["user"]);
+  });
 
   it.each([
     { name: "retries a transcript-correlated final", controls: undefined },
