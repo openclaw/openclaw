@@ -11,7 +11,7 @@ sidebarTitle: "Model failover"
 OpenClaw handles model failures in this order:
 
 1. **Tries the same model again** for temporary rate limits and provider failures. Completed work is kept, and you can cancel.
-2. **Tries another account** with the same provider. A subscription can switch to another subscription. To use an API key as a backup, [list it in the account order](#openai-codex-subscription-plus-api-key-backup).
+2. **Tries another subscription** or a [backup you chose](#openai-codex-subscription-plus-api-key-backup).
 3. **Falls back** to the next model in `agents.defaults.model.fallbacks`.
 
 To set a fallback chain:
@@ -121,13 +121,11 @@ OpenClaw uses the first source that applies:
 3. `auth.profiles` for the provider.
 4. Stored profiles for the provider.
 
-With a saved sign-in and no explicit order, chats, automations and background model requests use sign-ins only. Saving an API key or setting one in the environment doesn't make it a backup. If all sign-ins fail or reach their limits, sign in again, wait for the limit to reset, or choose another account.
+With a sign-in, OpenClaw uses an API key only if you select it or list it as a backup. Pasting a key doesn't change your order. [Confirm older automatic orders](/auth-credential-semantics#confirming-an-older-account-order) once to allow paid keys.
 
-Older versions sometimes added a paid key to your account order automatically. If OpenClaw can't tell who chose a saved order that mixes sign-ins and keys, it keeps the list and uses only sign-ins. To allow the key, save the order once with `openclaw models auth order set`. Put the key last to use it only as a backup. A hand-written order in your config and a list containing only keys need no confirmation.
+OAuth precedes static tokens. Within each type, the least recently used account goes first. Accounts in cooldown go last.
 
-OpenClaw tries OAuth before static tokens. Within a type, the least recently used account goes first. Accounts in cooldown go last. A provider set up with only an API key keeps using it.
-
-Signing in or saving an API key does not change an order you set, so add each new profile yourself. `openclaw models status --probe` reports one you left out as `excluded_by_auth_order`.
+Add new accounts to your order yourself. `openclaw models status --probe` reports omissions as `excluded_by_auth_order`.
 
 With several Codex subscriptions, **Settings → Models → Provider access → OpenAI** shows what is left on each account. Drag a segment, or use the arrow keys, to change the agent's order.
 
@@ -153,7 +151,7 @@ To use a Codex subscription first and an OpenAI API key as backup, list both in 
 
 When the subscription hits a usage limit, OpenClaw tries the next profile, stays in the Codex harness, and returns to the subscription after its reset. Purchased credits on the same ChatGPT account cover exhausted included usage.
 
-Some providers, such as the [Google AI Ultra plan](/providers/google-ai-ultra-plan), do not switch from plan billing to API-key billing by themselves. A plan limit or sign-in failure stops the turn. To allow the switch, list both accounts in an explicit order such as `auth.order.google`. All Google AI Ultra plan models share one monthly allowance.
+For [Google AI Ultra](/providers/google-ai-ultra-plan), list backups in `auth.order.google`. All plan models share one monthly allowance.
 
 ## Cooldowns
 

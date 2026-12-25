@@ -110,6 +110,12 @@ or 403 name the credential source they used, such as
 Plugin tools with their own key settings, such as web search, document their own
 key lookup.
 
+## Confirming an older account order
+
+Some older versions added a paid key to your account order automatically. When the source of a saved mixed order is unclear, chats, automations, reviews and recaps use only your sign-ins. The list stays saved. Hand-written config orders and lists containing only keys need no confirmation.
+
+If all sign-ins fail or reach their limits, sign in again or wait for the limit to reset. To allow a paid key, save the order once using `openclaw models auth order set`. Use the account IDs shown by `openclaw models auth list`. Put the key last to use it only as a backup.
+
 ## Explicit auth order filtering
 
 - When `auth.order.<provider>` or the stored auth-order override is set, `models status --probe` checks only profile ids in the resolved order. The stored override wins over `auth.order` config.
