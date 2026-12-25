@@ -103,13 +103,13 @@ const enOpenClawIdDialogs = {
     remoteUnknown: "Couldn’t check progress. Refresh to check again.",
     remoteDeviceHelp:
       "Your address hasn’t changed. Open it on each remote device, sign in, then compare codes and approve the request here.",
-    remoteKitHelp: "Connect this browser with your recovery kit to approve people.",
+    remoteKitHelp: "To approve people, the claw’s owner connects with their recovery kit.",
     remoteOpenAddress: "Open your address",
     remoteInvite: "Invite again",
     remotePair: "Pair again",
     remoteUnassigned: "Unassigned",
     remoteAssignLater:
-      "For members without an eligible role, choose a role in Reconnect people after the switch.",
+      "For members without an eligible role, choose a role when you invite them after the switch.",
     remoteChooseRole: "Choose role",
     remoteRoleFor: "Role for {name}",
     remoteRole: "This role isn’t available. Review roles in Access.",

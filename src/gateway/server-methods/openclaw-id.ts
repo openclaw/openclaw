@@ -271,18 +271,21 @@ async function handleSetup(
     let input = params;
     let assertAccount = () => {};
     let account: OpenClawIdAccount | undefined;
-    let mayStage = true;
     if (connection && remote) {
-      const upgradeOwner = await service.upgradeOwner();
       if (action === "setup_cancel") {
         const held = verifyHeldOpenClawIdSignIn(opts, params.idToken);
         if ("account" in held && held.owner === setup.profileId) {
           account = held.account;
         }
-        mayStage = !upgradeOwner || account?.sub === upgradeOwner;
       } else {
         const linksUnchanged = captureResidentProfileLinks();
-        const verified = await verifySetupAccount(opts, setup, action, params, upgradeOwner);
+        const verified = await verifySetupAccount(
+          opts,
+          setup,
+          action,
+          params,
+          await service.upgradeOwner(),
+        );
         if ("ok" in verified) {
           fail(verified.code);
           refuse(opts, verified);
@@ -298,7 +301,8 @@ async function handleSetup(
       const { idToken, ownerAccountId: _ownerAccountId, ...rest } = params;
       input = saves ? { ...rest, idToken } : rest;
     }
-    const flow = mayStage ? await service.localSetup() : null;
+    setup.assertCurrent();
+    const flow = await service.localSetup({ mayStage: action === "setup_key" });
     if (flow && connection && account) {
       setup.assertCurrent();
       flow.signedIn(connection, account);

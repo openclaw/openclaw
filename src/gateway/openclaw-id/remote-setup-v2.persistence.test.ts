@@ -523,14 +523,13 @@ it("upgrades a v1 claw for the admin who owns it, but never approves people that
   }
 });
 
-it("refuses an upgrade by an admin whose OpenClaw ID doesn't own the claw", async ({ state }) => {
+it("leaves nothing behind when it refuses an upgrade", async ({ state: _state }) => {
   sub = "account-other";
-  const { service, call, signIn, address } = await startUpgrade();
+  const { service, claw, call, signIn, address } = await startUpgrade();
   const files = async () =>
-    (await listDirectoryTreeStrict(state.stateDir)).map((entry) => entry.relativePath);
+    (await listDirectoryTreeStrict(claw.stateDir)).map((entry) => entry.relativePath);
   try {
     const idToken = await signIn();
-    const localSetup = vi.spyOn(service, "localSetup");
     const before = { claw: await readStoredClaw(), files: await files() };
     const code = "upgrade_account_mismatch";
     const binding = { bindingDigest: "x", enrollmentCode: "x" };
@@ -542,9 +541,19 @@ it("refuses an upgrade by an admin whose OpenClaw ID doesn't own the claw", asyn
     ]) {
       expect(await call({ ...params, idToken })).toMatchObject({ ok: false, code });
     }
-    expect(await call({ action: "setup_cancel", idToken })).toMatchObject({ ok: false });
-    expect(localSetup).not.toHaveBeenCalled();
+    sub = "account-pat";
+    const owner = await signIn();
+    for (const params of [
+      { action: "setup_cancel", idToken },
+      { action: "setup_cancel", idToken: owner },
+      { action: "setup_resume", ...binding, idToken: owner },
+    ]) {
+      expect(await call(params)).toMatchObject({ ok: false });
+    }
     expect({ claw: await readStoredClaw(), files: await files() }).toEqual(before);
+    const key = { action: "setup_key", hostname: address, idToken: owner };
+    expect(await call(key)).toMatchObject({ ok: true });
+    expect(await files()).not.toEqual(before.files);
   } finally {
     await service.stop();
   }

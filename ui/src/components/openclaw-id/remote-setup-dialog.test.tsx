@@ -1232,7 +1232,7 @@ it("leaves unassigned members out of Select all until reconnect", async () => {
   status.upgrade!.members![1]!.role = null;
   open(status);
   await shows("Sam · Unassigned");
-  await shows("choose a role in Reconnect people");
+  await shows("choose a role when you invite them");
   const [all, assigned, unassigned] =
     document.querySelectorAll<HTMLInputElement>("input[type=checkbox]");
   expect(unassigned?.disabled).toBe(true);
@@ -1324,7 +1324,7 @@ it("sends a remote admin to the claw's address instead of offering approvals", a
     nodes: [{ name: "Studio", state: "waiting" }],
     pendingInvites: 0,
   });
-  await shows("Connect this browser with your recovery kit to approve people.");
+  await shows("To approve people, the claw’s owner connects with their recovery kit.");
   const link = [...document.querySelectorAll("a")].find(
     (item) => item.textContent === "Open your address",
   );

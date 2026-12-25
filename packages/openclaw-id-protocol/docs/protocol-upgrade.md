@@ -180,7 +180,8 @@ One dialog serves first-time setup and upgrade, opened from the account menu and
 
 1. **What changes**: the address stays, the impact counts, and that people reconnect
    afterwards. Continue or Cancel.
-2. **Sign in** with the existing OpenClaw ID popup.
+2. **Sign in** with OpenClaw ID: a popup on the claw's computer, a device code on a personal
+   sign-in.
 3. **Address**: upgrade shows the current hostname, read-only. First-time setup reuses the
    name check from Make reachable.
 4. **Recovery kit**: the Control UI issues the kit in the browser (`issueOwnerKit`, WebCrypto
