@@ -876,6 +876,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         !transferredCreator &&
         (!keepExecutionSource || captureNativeStreamSource)
       ) {
+        const openClawIdEnabled = isOpenClawIdEnabled(cfg.gateway?.openclawId);
         const firstSignIn =
           !sealed &&
           (executionChanged || patch.enabled === true) &&
@@ -885,7 +886,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             inheritedSignIn,
             currentJob.ownerProfileId,
             readResidentUserProfileId,
-            isOpenClawIdEnabled(cfg.gateway?.openclawId),
+            openClawIdEnabled,
           );
         operatorCapture ??= await captureCronCreatorSession(
           nextJob,
@@ -937,6 +938,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             executionChanged,
             ownerDeviceAction,
             renewSignIn,
+            openClawIdEnabled,
             capture: operatorCapture,
             context,
           });
