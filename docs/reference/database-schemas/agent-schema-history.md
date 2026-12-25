@@ -88,7 +88,7 @@ Development databases that have session tables and a schema version below 8 cann
 
 ### Agent schema 49
 
-PostgreSQL rebuilds two cache indexes and backfills only open voice rows. Both index builds scan the cache while writers wait; allow time for large caches. Cache contents, expiry, and SQLite layout are unchanged. For rollback, restore the verified pre-upgrade backup with its matching build.
+PostgreSQL rebuilds two cache indexes and backfills only open voice rows. Cache reads and writes wait until the backfill and both index builds commit. Allow time for two full cache scans when scheduling the upgrade. Cache contents, expiry, and SQLite layout are unchanged. For rollback, restore the verified pre-upgrade backup with its matching build.
 
 ### Agent schema 48
 
