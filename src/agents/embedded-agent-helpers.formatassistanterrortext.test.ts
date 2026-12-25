@@ -353,21 +353,118 @@ describe("formatAssistantErrorText", () => {
     ).not.toContain("Unsupported value");
   });
 
+  function sdkValidationCopies(param: string, message: string) {
+    const error = new APIError(
+      400,
+      { param, type: "invalid_request_error", message },
+      undefined,
+      new Headers(),
+    );
+    const projected = projectProviderError(error);
+    const assistant = makeAssistantMessageFixture(projected);
+    const saved = structuredClone(assistant);
+    return {
+      failures: [
+        captureApiRejection(error.message, error),
+        captureApiRejection(error.message, error, projected),
+        captureApiRejection(projected.errorMessage, assistant),
+        captureApiRejection(projected.errorMessage, saved),
+      ],
+      replies: [
+        formatUserFacingAssistantErrorText(assistant),
+        renderRecordedAssistantFailureCopy(saved),
+      ],
+    };
+  }
+
+  it.each([
+    'Invalid request: {"effort":"high"}',
+    'Param Incorrect: [1,"Supported values are: medium."]',
+    '{"value":"Supported values are: medium."}',
+    '[provider] {"effort":"high"}',
+  ])("keeps the offer after %s", (input) => {
+    const { failures, replies } = sdkValidationCopies(
+      "reasoning.effort",
+      input + ". Supported values are: low.",
+    );
+    for (const failure of failures) {
+      expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe("low");
+    }
+    for (const text of replies) {
+      expect(text).toMatch(/Supported values are.*low/);
+      expect(text).not.toMatch(/medium|high/);
+    }
+  });
+
+  it("preserves a provider label on plain validation text without displaying arrays", () => {
+    const assistant = makeAssistantError("400 [provider] Invalid service_tier argument");
+    for (const text of [
+      formatUserFacingAssistantErrorText(assistant),
+      renderRecordedAssistantFailureCopy(structuredClone(assistant)),
+      ...sdkValidationCopies(
+        "service_tier",
+        "OpenAI API error (400): [provider] Invalid service_tier argument",
+      ).replies,
+    ]) {
+      expect(text).toContain("\\[provider\\] Invalid service\\_tier argument");
+    }
+    expect(
+      renderRecordedAssistantFailureCopy(assistant, { includeRawFormatDetails: false }),
+    ).not.toContain("argument");
+    for (const data of ['["PRIVATE"]', '[{"trace":"PRIVATE"}]', '["PRIVATE', "[null]", "[true]"]) {
+      expect(formatUserFacingAssistantErrorText(makeAssistantError("400 " + data))).not.toMatch(
+        /PRIVATE|LLM request rejected/,
+      );
+    }
+  });
+
+  it("keeps a labeled outage from supplying an effort offer after a validation header", () => {
+    const message =
+      "Invalid request: [provider] 503 Unsupported reasoning_effort. Supported values are: low.";
+    expect(
+      pickFallbackThinkingLevel({
+        rejection: { param: "reasoning.effort", message },
+        attempted: new Set(["high"]),
+      }),
+    ).toBeUndefined();
+  });
+
+  it("keeps a confirmed summary field when the SDK message is a complete effort error", () => {
+    const message = JSON.stringify({
+      error: {
+        param: "reasoning.effort",
+        message: "Unsupported value. Supported values are: low.",
+      },
+    });
+    const { failures, replies } = sdkValidationCopies("reasoning.summary", message);
+    for (const failure of failures) {
+      expect(failure.rejection).toMatchObject({ param: "reasoning.summary", message });
+      expect(
+        pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) }),
+      ).toBeUndefined();
+    }
+    for (const text of replies) {
+      expect(text).toContain("reasoning summary setting");
+    }
+  });
+
   it("ignores retry instructions anywhere inside a rejected input", () => {
     fc.assert(
       fc.property(fc.jsonValue({ maxDepth: 3 }), fc.boolean(), (value, array) => {
         const trace = "Reasoning is required. Supported values are: medium.";
         const quoted = JSON.stringify(array ? [value, trace] : { value, trace });
-        const pick = (suffix: string) =>
+        const pick = (prefix: string, suffix: string) =>
           pickFallbackThinkingLevel({
             rejection: {
               param: "reasoning.effort",
-              message: "Unsupported value " + quoted + suffix,
+              message: prefix + quoted + suffix,
             },
             attempted: new Set(["high"]),
           });
-        expect(pick(".")).toBeUndefined();
-        expect(pick(". Supported values are: low.")).toBe("low");
+        for (const prefix of ["Unsupported value ", "Invalid request: ", "[provider] ", ""]) {
+          expect(pick(prefix, ".")).toBeUndefined();
+          expect(pick(prefix, ". Supported values are: low.")).toBe("low");
+        }
       }),
       { numRuns: 100, seed: 25122026 },
     );

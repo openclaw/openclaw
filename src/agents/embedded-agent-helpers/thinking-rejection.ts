@@ -115,19 +115,38 @@ function isValidationLabel(value: string) {
   return VALIDATION_HEADER_RE.test(label) || /^(?:bad|invalid) request(?: error)?$/iu.test(label);
 }
 
+// Providers can prefix ordinary validation text with a bracketed identifier.
+// A JSON array, even [null] or [true], is not a provider label.
+function withoutProviderLabel(value: string): string {
+  const tag = /^\[[a-z_$][\w$.-]*\](?=\s|:|$)/iu.exec(value)?.[0];
+  return tag && !Array.isArray(safeParseJson(tag))
+    ? value.slice(tag.length).replace(/^\s*:?\s*/u, "")
+    : value;
+}
+
+export function isValidationEnvelope(value: string): boolean {
+  return /^[{[<]|\{\s*"/u.test(withoutProviderLabel(value));
+}
+
 export function readValidationContent(
   value: string,
   purpose: "validation" | "detail" = "validation",
 ): string {
   const start = value.search(/[{[<]/u);
-  if (start <= 0) {
+  if (start < 0) {
     return value;
   }
-  if (isValidationLabel(value.slice(0, start))) {
-    return value.slice(start);
-  }
-  if (purpose === "detail" || !value.includes('"') || parseApiErrorInfo(value, "rejection")) {
-    return value;
+  // Only peel a header from a complete error. A rejected value can also
+  // follow the header and leave a real offer after its closing delimiter.
+  const payload =
+    start > 0 && isValidationLabel(value.slice(0, start)) ? value.slice(start) : value;
+  if (
+    purpose === "detail" ||
+    !value.includes('"') ||
+    payload.startsWith("<") ||
+    parseApiErrorInfo(payload, "rejection")
+  ) {
+    return payload;
   }
 
   // Quoted inputs can contain apparent offers. Keep only the surrounding
@@ -135,6 +154,9 @@ export function readValidationContent(
   let prose = "";
   let offset = 0;
   for (const { json, startIndex, endIndex } of extractBalancedJsonFragments(value)) {
+    if (json === payload) {
+      return payload;
+    }
     // Numeric paths like messages[0] and plain lists like [low, medium]
     // have no quoted data. An array starting with a number still can.
     if (!json.includes('"')) {
@@ -156,7 +178,7 @@ export function readValidationContent(
       Array.isArray(data) &&
       /supported values(?: are)?:\s*$/iu.test(prefix) &&
       data.every((item) => typeof item === "string" && /^[\w.-]+$/u.test(item));
-    prose += prefix + (offered ? json : "[omitted]");
+    prose += prefix + (offered ? json : "(omitted)");
     offset = endIndex + 1;
   }
   // A clipped fragment may hide a closing quote or a later attempt.
@@ -213,7 +235,11 @@ export function selectProviderRejection(
     const text = selected?.message ?? raw;
     const status = extractErrorHttpStatus(text, "rejection");
     const headline = status?.rest ?? text;
-    const rejectedStatus = findNonValidationStatus(failure, selected);
+    const content = readValidationContent(headline);
+    const unlabelled = withoutProviderLabel(content);
+    const rejectedStatus =
+      findNonValidationStatus(failure, selected) ??
+      (unlabelled !== content ? nonValidationStatus(undefined, unlabelled) : undefined);
     if (rejectedStatus !== undefined) {
       return { kind: "upstream", status: rejectedStatus };
     }
@@ -223,11 +249,12 @@ export function selectProviderRejection(
     if (isItemConflict(selected ? selected.code : failure.errorCode, headline)) {
       return { kind: "item-conflict" };
     }
-    const content = readValidationContent(headline);
     // A withheld or clipped envelope is still structured. Treating it as
     // empty prose can suggest resetting the conversation on a proxy error.
-    const inline = (content === "" && headline !== "") || /^[{[<]|\{\s*"/u.test(content);
-    if (!inline && content !== headline) {
+    const inline = (content === "" && headline !== "") || isValidationEnvelope(content);
+    // Keep selected prose in the same form as the public headline, including
+    // when an SDK wraps a second status around a plain provider message.
+    if (!inline && (content !== headline || (selected && status))) {
       return specific ? { ...specific, explanation: content } : classifySelected(selected, content);
     }
     if (!inline && (selected || !/^[{[<]/u.test(body))) {

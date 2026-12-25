@@ -399,6 +399,7 @@ export function captureApiRejection(
   const rendered = readDiagnostic(actual);
   const statuses: unknown[] = [];
   let selectedProxy = false;
+  let directField: { param: string; message: string } | undefined;
   for (const body of [rendered, ...sources]) {
     if (!body) {
       continue;
@@ -449,11 +450,25 @@ export function captureApiRejection(
     ) {
       continue;
     }
-    const param = prior?.param ?? info.param;
+    // The SDK can print a second JSON error as the entire message of a
+    // named field. Keep the outer field and message together so a quoted
+    // effort offer cannot override it. A proxy still owns its final attempt.
+    if (
+      rendered &&
+      body !== rendered &&
+      !proxy &&
+      info.param &&
+      info.message &&
+      detail === actual
+    ) {
+      directField ??= { param: info.param, message: info.message };
+    }
+    const selected = proxy ? prior : (directField ?? prior);
+    const param = selected?.param ?? info.param;
     const code = prior?.code ?? info.code ?? (proxy ? undefined : result.errorCode);
     const type = prior?.type ?? info.type ?? (proxy ? undefined : result.errorType);
     result.rejection = {
-      message: prior?.message ?? info.message ?? "",
+      message: selected?.message ?? info.message ?? "",
       ...(param ? { param } : {}),
       ...(code ? { code } : {}),
       ...(type && type !== code ? { type } : {}),

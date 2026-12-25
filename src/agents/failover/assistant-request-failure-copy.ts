@@ -38,6 +38,7 @@ import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
 import {
   isThinkingParentField,
   MAX_PROVIDER_ERROR_DEPTH,
+  isValidationEnvelope,
   selectProviderRejection,
   type SelectedProviderRejection,
   readValidationContent,
@@ -559,20 +560,7 @@ export function renderFormatErrorCopy(
   ) {
     return "The AI service couldn't accept this conversation. Start a new conversation with /new, or choose another model in the OpenClaw app.";
   }
-  if (!candidate || /^[{<]/u.test(candidate)) {
-    return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-  }
-  if (candidate.startsWith("[")) {
-    try {
-      JSON.parse(candidate);
-      return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-    } catch {
-      if (!/^\[[a-z_$][\w$.-]*\](?:\s|:|$)/iu.test(candidate)) {
-        return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-      }
-    }
-  }
-  if (options?.includeRawFormatDetails === false) {
+  if (!candidate || isValidationEnvelope(candidate) || options?.includeRawFormatDetails === false) {
     return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
   }
   return renderRejectionDetail(candidate);
