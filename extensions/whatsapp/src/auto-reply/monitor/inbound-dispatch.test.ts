@@ -703,4 +703,30 @@ describe("WhatsApp main route", () => {
     ).toBe("+15550002222");
     expect(resolveWhatsAppDmRouteTarget({ msg, normalizeE164: () => null })).toBe("+15550003333");
   });
+
+  it.each([
+    { name: "visible", visibleReplyTo: { id: "voice-1", body: "voice" }, replyTarget: true },
+    { name: "hidden", visibleReplyTo: undefined, replyTarget: false },
+  ])(
+    "marks a $name quoted voice note for native audio",
+    async ({ visibleReplyTo, replyTarget }) => {
+      const prepared = await prepare({
+        msg: message({
+          payload: {
+            body: "how does this sound?",
+            media: { path: "/tmp/voice.ogg", type: "audio/ogg", kind: "audio", quoted: true },
+          },
+        }),
+        bodyForAgent: "how does this sound?",
+        combinedBody: "how does this sound?",
+        route: route({}),
+        sender: { id: "+15550001111", name: "Alice", e164: "+15550001111" },
+        visibleReplyTo,
+      });
+      expect(prepared.ctxPayload.media).toEqual([
+        expect.objectContaining({ path: "/tmp/voice.ogg", kind: "audio", replyTarget }),
+      ]);
+      expect(prepared.ctxPayload.media?.[0]?.source).toBeUndefined();
+    },
+  );
 });

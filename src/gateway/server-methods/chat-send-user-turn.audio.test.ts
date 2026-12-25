@@ -598,4 +598,37 @@ describe("prepareChatSendUserTurn audio", () => {
     await expect(prepared.readInput()).resolves.toMatchObject({ text: "raw message" });
     expect(transcribeAudioAttachments).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { native: "all" as const, kept: true },
+    { native: undefined, kept: false },
+  ])("keeps the transcript of a native upload with native=$native", async ({ native, kept }) => {
+    const ref = {
+      ...voiceRef("voice.mp3"),
+      mimeType: "audio/mpeg",
+      nativeAudio: true as const,
+      audioUpload: true as const,
+    };
+    mockTranscript("see you at eight");
+    const prepared = prepareVoice({
+      text: "typed",
+      cfg: { tools: { media: { audio: { native, echoTranscript: true } } } },
+      attachments: {
+        offloadedRefs: [ref],
+        mediaPathOffloads: [
+          {
+            path: ref.path,
+            url: ref.mediaRef,
+            contentType: ref.mimeType,
+            nativeAudio: true,
+            audioUpload: true,
+          },
+        ],
+      },
+    });
+    const input = await prepared.readInput();
+    expect(input?.text?.includes("see you at eight") ?? false).toBe(kept);
+    expect(input?.media?.[0]).toMatchObject({ nativeAudio: true, audioUpload: true });
+    expect(input?.media?.[0]?.transcribed === true).toBe(kept);
+  });
 });

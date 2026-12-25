@@ -27,7 +27,7 @@ const ogg = Buffer.concat([
 async function run(
   native: "off" | "quoted" | "all",
   scope?: "allow" | "deny",
-  quotedMessageId = "direct-target",
+  directReply = true,
   signal?: AbortSignal,
 ) {
   return await withTestDir({ prefix: "openclaw-native-audio-" }, async (dir) =>
@@ -40,7 +40,6 @@ async function run(
       const ctx: MsgContext = {
         Body: "",
         Provider: "telegram",
-        ReplyToId: "direct-target",
         media: [
           { path: own, contentType: "audio/ogg", kind: "audio", transcribed: true },
           {
@@ -48,7 +47,7 @@ async function run(
             contentType: "audio/ogg",
             kind: "audio",
             source: "quote",
-            messageId: quotedMessageId,
+            replyTarget: directReply,
           },
         ],
       };
@@ -103,8 +102,21 @@ describe("attachNativeAudio", () => {
   });
 
   it("ignores recordings further up the reply chain", async () => {
-    const media = await run("quoted", undefined, "older-message");
+    const media = await run("quoted", undefined, false);
     expect(media.some((fact) => fact.nativeAudio)).toBe(false);
+  });
+
+  it("stops while a local recording is being read", async () => {
+    const controller = new AbortController();
+    const pending = run("all", undefined, undefined, controller.signal);
+    setImmediate(() => controller.abort(new Error("stopped")));
+    transcode.mockImplementation(
+      async ({ signal }) =>
+        await new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+    await expect(pending).rejects.toThrow("stopped");
   });
 
   it("stops before converting when the reply is cancelled", async () => {

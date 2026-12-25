@@ -36,9 +36,8 @@ export async function attachNativeAudio(params: {
     return (
       fact !== undefined &&
       resolveMediaFactKind(fact) === "audio" &&
-      (fact.source === "quote"
-        ? !fact.messageId || !ctx.ReplyToId || fact.messageId === ctx.ReplyToId
-        : mode === "all")
+      (fact.replyTarget === true ||
+        (mode === "all" && fact.replyTarget === undefined && fact.source !== "quote"))
     );
   });
   if (attachments.length === 0) {

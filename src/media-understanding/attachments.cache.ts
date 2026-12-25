@@ -231,10 +231,11 @@ export class MediaAttachmentCache {
 
   private async readEntryLocalBuffer(
     entry: AttachmentCacheEntry,
-    params: { attachmentIndex: number; maxBytes: number },
+    params: { attachmentIndex: number; maxBytes: number; signal?: AbortSignal },
   ): Promise<MediaBufferResult | undefined> {
     let opened = await this.prepareLocalFile(entry);
     let buffer: Buffer;
+    const stopReading = () => void opened?.handle.close().catch(() => {});
     try {
       if (!entry.resolvedPath) {
         return undefined;
@@ -253,8 +254,12 @@ export class MediaAttachmentCache {
           `Attachment ${params.attachmentIndex + 1} path is outside allowed roots.`,
         );
       }
+      params.signal?.throwIfAborted();
+      params.signal?.addEventListener("abort", stopReading, { once: true });
       buffer = await readFileHandleBounded(opened.handle, params.maxBytes);
+      params.signal?.throwIfAborted();
     } catch (err) {
+      params.signal?.throwIfAborted();
       if (err instanceof FsSafeError) {
         if (err.code === "too-large") {
           throw maxBytesError(params);
@@ -263,6 +268,7 @@ export class MediaAttachmentCache {
       }
       throw err;
     } finally {
+      params.signal?.removeEventListener("abort", stopReading);
       await opened?.handle.close().catch(() => {});
     }
     const filePath = opened.realPath;

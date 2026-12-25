@@ -12,6 +12,7 @@ import {
   formatAudioTranscriptForAgent,
 } from "../../media-understanding/echo-transcript.js";
 import {
+  asOrdinaryAudioUpload,
   isRecordedAudioFact,
   readPersistedMediaFacts,
   resolveMediaFactKind,
@@ -89,8 +90,11 @@ async function prepareChatUiAudio(params: {
       }
     }
   }
-  const echoOrdinary =
-    echo && sources.some((fact) => !fact.nativeAudio && resolveMediaFactKind(fact) === "audio");
+  const keepUploadTranscript = audio?.native === "all";
+  const needsTranscript = (fact: MediaFact) =>
+    resolveMediaFactKind(fact) === "audio" &&
+    (!fact.nativeAudio || (keepUploadTranscript && fact.audioUpload === true));
+  const echoOrdinary = echo && sources.some(needsTranscript);
   if (!captionTargets.size && !echoOrdinary) {
     return undefined;
   }
@@ -98,8 +102,11 @@ async function prepareChatUiAudio(params: {
   const transcript = await audioPreflightLoader
     .load()
     .then(async (preflight) => {
+      const transcriptCtx: MsgContext = keepUploadTranscript
+        ? { ...params.ctx, media: sources.map(asOrdinaryAudioUpload) }
+        : params.ctx;
       const request = {
-        ctx: params.ctx,
+        ctx: transcriptCtx,
         ...(params.cfg
           ? {
               agentDir: resolveAgentDir(params.cfg, params.agentId),
@@ -171,6 +178,13 @@ async function prepareChatUiAudio(params: {
     return undefined;
   }
   params.ctx.Transcript = transcript;
+  if (keepUploadTranscript) {
+    for (const fact of [...sources, ...params.media]) {
+      if (fact.nativeAudio && fact.audioUpload) {
+        fact.transcribed = true;
+      }
+    }
+  }
   return echoFormat.replace("{transcript}", () => transcript);
 }
 

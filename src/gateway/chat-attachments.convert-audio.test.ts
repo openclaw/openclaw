@@ -16,7 +16,7 @@ const ogg = Buffer.concat([
 ]);
 const mp3 = Buffer.concat([Buffer.from("ID3\u0004\0\0\0\0\0\0", "latin1"), Buffer.alloc(1024)]);
 
-async function send(options: { convertAudio?: boolean; supported?: boolean }) {
+async function send(options: { convertAudio?: boolean; supported?: boolean; maxBytes?: number }) {
   return await withOpenClawTestState({ label: "convert-audio" }, async () => {
     const supportsAudio = vi.fn(async () => options.supported ?? true);
     const { offloadedRefs } = await parseMessageWithAttachments(
@@ -29,7 +29,12 @@ async function send(options: { convertAudio?: boolean; supported?: boolean }) {
           content: ogg.toString("base64"),
         },
       ],
-      { convertAudio: options.convertAudio, supportsAudio, acceptNonImage: true },
+      {
+        convertAudio: options.convertAudio,
+        supportsAudio,
+        acceptNonImage: true,
+        ...(options.maxBytes ? { maxBytes: options.maxBytes } : {}),
+      },
     );
     return offloadedRefs[0];
   });
@@ -58,6 +63,11 @@ describe("app voice notes for audio-capable models", () => {
     expect(ref).toMatchObject({ mimeType: "audio/ogg", label: "voice.ogg" });
     expect(ref?.nativeAudio).toBeUndefined();
     expect(transcode).not.toHaveBeenCalled();
+  });
+
+  it("converts within the configured upload limit", async () => {
+    await send({ convertAudio: true, maxBytes: 4096 });
+    expect(transcode).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ maxBytes: 4096 }));
   });
 
   it("keeps the original file when conversion fails", async () => {

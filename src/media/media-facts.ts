@@ -32,6 +32,7 @@ export type MediaFact = {
   transcribed?: boolean;
   messageId?: string;
   source?: "quote";
+  replyTarget?: boolean;
   workspaceDir?: string;
   staged?: boolean;
   hydrationSuppressed?: boolean;
@@ -387,6 +388,7 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
     transcribed: input.transcribed === true || defaults.transcribed?.(input, index) === true,
     messageId: normalizeOptionalString(input.messageId) ?? defaults.messageId,
     ...(input.source === "quote" ? { source: "quote" } : {}),
+    ...(typeof input.replyTarget === "boolean" ? { replyTarget: input.replyTarget } : {}),
     ...(workspaceDir ? { workspaceDir } : {}),
     ...(input.staged === true ? { staged: true } : {}),
     ...(input.hydrationSuppressed === true ? { hydrationSuppressed: true } : {}),

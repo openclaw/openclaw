@@ -622,7 +622,7 @@ export async function parseMessageWithAttachments(
               ? { buffer, contentType: prepared.byteMime }
               : await transcodeAudioBufferForModel({
                   audioBuffer: buffer,
-                  maxBytes: MAX_CONVERTED_AUDIO_BYTES,
+                  maxBytes: Math.min(MAX_CONVERTED_AUDIO_BYTES, maxBytes),
                   signal: opts?.signal,
                 });
             opts?.signal?.throwIfAborted();

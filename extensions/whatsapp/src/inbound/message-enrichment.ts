@@ -85,7 +85,7 @@ export async function enrichWhatsAppInboundMessage(params: {
   const nativeMedia = mediaKind ? { contentType: mediaType, kind: mediaKind } : undefined;
   let mediaFileName: string | undefined;
   let savedContentType: string | undefined;
-  let mediaSource: "quote" | undefined;
+  let mediaQuoted = false;
   const maxBytes = resolveWhatsAppMediaMaxBytes(params);
   const saveInboundMedia = (inboundMedia: Awaited<ReturnType<typeof downloadInboundMedia>>) => {
     if (!inboundMedia) {
@@ -123,9 +123,7 @@ export async function enrichWhatsAppInboundMessage(params: {
       saveInboundMedia(
         await downloadQuotedInboundMedia(msg as proto.IWebMessageInfo, sock, maxBytes),
       );
-      if (mediaPath) {
-        mediaSource = "quote";
-      }
+      mediaQuoted = mediaPath !== undefined;
       mediaKind = replyContext.media.kind ?? undefined;
       mediaType = mediaType ?? replyContext.media.contentType ?? undefined;
     } catch (error) {
@@ -158,7 +156,7 @@ export async function enrichWhatsAppInboundMessage(params: {
     mediaType,
     mediaFileName,
     mediaKind,
-    mediaSource,
+    mediaQuoted,
     nativeMedia,
     mentionedJids: extractMentionedJids(messageProjection),
   };

@@ -114,7 +114,7 @@ describe("enrichWhatsAppInboundMessage document media kind", () => {
     }
   }, 30_000);
 
-  it("marks a voice note the message replies to as quoted, not attached", async () => {
+  it("marks a voice note the message replies to as quoted", async () => {
     downloadMediaMessage.mockImplementation(() => Readable.from([Buffer.from("OggS")]));
     const enriched = await enrichWhatsAppInboundMessage({
       msg: {
@@ -135,7 +135,7 @@ describe("enrichWhatsAppInboundMessage document media kind", () => {
     expect(enriched).toMatchObject({
       body: "how does this sound?",
       mediaKind: "audio",
-      mediaSource: "quote",
+      mediaQuoted: true,
     });
     expect(enriched?.mediaPath).toBeTruthy();
   });

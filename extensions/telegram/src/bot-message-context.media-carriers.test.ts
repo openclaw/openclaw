@@ -196,3 +196,30 @@ it.each([
     }
   },
 );
+
+it("marks only the recording of the message directly replied to", async () => {
+  const voice = (messageId: string, replyToId?: string) => ({
+    messageId,
+    sender: "Pat",
+    mediaKind: "audio" as const,
+    mediaType: "audio/ogg",
+    mediaPath: `/tmp/voice-${messageId}.ogg`,
+    ...(replyToId ? { replyToId } : {}),
+  });
+  const targets = async (replyChain: BuildParams["replyChain"]) =>
+    (
+      await build({
+        message: {
+          chat: directChat,
+          text: "How does this sound?",
+          reply_to_message: reply(directChat, { text: "listen" }),
+        },
+        replyChain,
+      })
+    )?.media?.map((fact) => [fact.path, fact.replyTarget]);
+  expect(await targets([voice("10", "9"), voice("9")])).toEqual([
+    ["/tmp/voice-10.ogg", true],
+    ["/tmp/voice-9.ogg", false],
+  ]);
+  expect(await targets([voice("9")])).toEqual([["/tmp/voice-9.ogg", false]]);
+});
