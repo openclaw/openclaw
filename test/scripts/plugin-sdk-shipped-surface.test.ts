@@ -145,7 +145,7 @@ it.each([
     { subpath: "other" },
     { missingSubpath: true },
     { names: names.slice(1) },
-    { names: [...names.slice(1), names[1]] },
+    { names: [...names.slice(1), "admitAgentWorkspaceMemoryResource"] },
     { names: [...names, "getAgentWorkspaceAccess"] },
     { names: [...names.slice(1), "getAgentWorkspaceAccess"] },
   ]) {
