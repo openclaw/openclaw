@@ -9,6 +9,7 @@ import {
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
 import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
+import { normalizePathForComparison, resolveStateDir } from "../../config/paths.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
@@ -31,6 +32,7 @@ import {
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
 } from "../../daemon/runtime-pin-state.js";
+import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
@@ -142,6 +144,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
   const installEnv: NodeJS.ProcessEnv = {
     ...process.env,
+    OPENCLAW_HOME: process.env.OPENCLAW_HOME,
     OPENCLAW_WRAPPER:
       process.env.OPENCLAW_WRAPPER ?? existingManagedCommand?.environment?.OPENCLAW_WRAPPER,
   };
@@ -227,6 +230,20 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     if (!json) {
       defaultRuntime.log(`Reinstall with: ${formatCliCommand("openclaw node install --force")}`);
     }
+    return;
+  }
+  const serviceState = resolveStateDir(mergeGatewayServiceEnv(process.env, existingServiceCommand));
+  const shellState = resolveStateDir(process.env);
+  if (
+    existingManagedCommand &&
+    normalizePathForComparison(serviceState) !== normalizePathForComparison(shellState)
+  ) {
+    fail(
+      `The node service uses the pairing in ${serviceState}, but this shell uses ${shellState}. The service was not changed.`,
+      [
+        `To use ${shellState} instead, pair a node from this shell if it has none. If the Gateway uses Cloudflare Access, set its variables in this shell. Then run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
+      ],
+    );
     return;
   }
 

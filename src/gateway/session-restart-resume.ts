@@ -21,7 +21,10 @@ import { applySessionEntryReplacements } from "../config/sessions/session-access
 import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
-import { readQueuedWriterInputForYieldedSession } from "../config/sessions/session-pending-input-source.js";
+import {
+  readQueuedWriterInputForYieldedSession,
+  readUnreadSubagentTask,
+} from "../config/sessions/session-pending-input-source.js";
 import {
   acknowledgeRestartResumeMarker,
   reconcileInterruptedShellCalls,
@@ -555,6 +558,7 @@ async function resumeRestartStore(
   const entriesByKey = new Map(entries.map((row) => [row.sessionKey, row.entry]));
   const queuedByKey = new Map(orphaned.map((row) => [row.sessionKey, row]));
   const ended = new Set(outOfScope);
+  const resumedInputIds = new Set<string>();
   const waitingForAccess = new Set<RestartCustodyPreparation>();
   for (const { sessionKey } of entries) {
     summary.record(
@@ -977,11 +981,19 @@ async function resumeRestartStore(
               asOptionalRecord(asOptionalRecord(savedImport?.event)?.message)?.content,
               { joinWith: "\n", normalizeText: (text) => text.trim() },
             );
+            const helper = childResume ? findRestartRetainedSubagentRun(sessionKey) : undefined;
+            const unreadTask =
+              helper &&
+              (await readUnreadSubagentTask(
+                { ...target, agentId, sessionKey, sessionId: entry.sessionId },
+                helper.taskRunId ?? helper.runId,
+              ));
             const receipt = withPluginRuntimeGatewayContextResolver(
               context.resolveGatewayContext,
               () =>
                 enqueueSessionEventForHost(
                   importPrompt ??
+                    unreadTask?.text ??
                     buildGatewayRestartResumeText(marker.sourceRunId, Boolean(unresolved)),
                   {
                     agentId,
@@ -990,6 +1002,7 @@ async function resumeRestartStore(
                     restartProgress: showProgress ? context.lifecycleRuntime : undefined,
                     sourceRunId: marker.sourceRunId,
                     memoryImport,
+                    recoverQueuedInput: unreadTask?.row,
                     assertAcceptanceCurrent: memoryImport ? authority?.assertCurrent : undefined,
                     expectedTarget: captured,
                     abortSignal: stop ? AbortSignal.any([signal, stop]) : signal,
@@ -1017,6 +1030,9 @@ async function resumeRestartStore(
             const accepted = acceptRestartResumeReceipt(receipt, sessionKey, authority, log);
             authority = undefined;
             await accepted;
+            if (unreadTask) {
+              resumedInputIds.add(unreadTask.row.input_id);
+            }
             replacement = memoryImport ? receipt.settled : undefined;
             summary.record(agentId, sessionKey, "resumed", pendingShellCalls);
           } catch (error) {
@@ -1181,7 +1197,7 @@ async function resumeRestartStore(
               signal,
               assertCurrent: () => signal.throwIfAborted(),
               endCause,
-              ownsInput: (row) => ownsInput(row, agentId),
+              ownsInput: (row) => resumedInputIds.has(row.input_id) || ownsInput(row, agentId),
               physicalAgentId: target.physicalAgentId,
               acquireAdmission: () => admissions.acquire(signal, isHuman),
               onPending: (pending) => deferred.track(pending.then(defer)),

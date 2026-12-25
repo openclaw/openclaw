@@ -25,6 +25,7 @@ import { createSessionTranscriptHeader } from "./transcript-header.js";
 import {
   isSessionTranscriptLeafControl,
   mergeSessionTranscriptVisiblePathWithOpaqueAppendPath,
+  relinkSelectedTranscriptEntry,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
@@ -268,13 +269,11 @@ export function resolveParentForkSourceTranscript(
     appendParentId: tree.appendParentId,
   });
   const visibleBranchEntries = normalizeSessionContextEntryBoundaries(
-    mergedPath.nodes.flatMap((node) => {
-      if (!isRecord(node.entry)) {
-        return [];
-      }
-      const parentId = node.selectedParentId;
-      return [node.entry.parentId === parentId ? node.entry : { ...node.entry, parentId }];
-    }),
+    mergedPath.nodes.flatMap((node) =>
+      isRecord(node.entry)
+        ? [relinkSelectedTranscriptEntry(node.entry, node.selectedParentId)]
+        : [],
+    ),
     tree.nodes,
   );
   let branchEntries =
