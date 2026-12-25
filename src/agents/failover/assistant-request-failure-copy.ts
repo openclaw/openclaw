@@ -690,7 +690,7 @@ export function renderAssistantFormatFailureCopy(
   const visible =
     detail === undefined ||
     detail === raw ||
-    detail === readProviderErrorMessage(raw) ||
+    detail === readProviderErrorMessage(failure.message) ||
     (body && detail === readProviderErrorMessage(body));
   const copy = renderFormatErrorCopy(
     detail ?? raw,

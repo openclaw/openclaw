@@ -562,6 +562,72 @@ describe("renderAssistantRequestFailureCopy", () => {
     },
   );
 
+  it.each(["error", "response.failed"])(
+    "keeps the matched validation explanation from a Responses %s event",
+    (event) => {
+      const code = "invalid_value";
+      for (const [param, message, expected] of [
+        ["service_tier", "Invalid service_tier argument", "Invalid service\\_tier argument"],
+        ["reasoning.summary", "Invalid summary value. Try concise.", "Try concise"],
+        ["reasoning.effort", "Unsupported value. Supported values are: low.", "Supported values"],
+      ] as const) {
+        const error = { code, message, param, type: "invalid_request_error" };
+        const projection = projectProviderError(
+          event === "error"
+            ? { code, message: `Error Code ${code}: ${message}`, error }
+            : { code, message: `${code}: ${message}`, response: { error } },
+        );
+        const assistant = makeAssistant(projection);
+        for (const copy of [assistant, structuredClone(assistant)]) {
+          for (const text of copies(copy)) {
+            expect(text).toContain(expected);
+            expect(text).not.toMatch(/\/new|\/think/);
+          }
+          expect(
+            renderRecordedAssistantFailureCopy(copy, { includeRawFormatDetails: false }),
+          ).not.toContain(expected);
+        }
+      }
+    },
+  );
+
+  it("keeps the sanitized explanation when a flat Responses event has no validation type", () => {
+    const code = "invalid_value";
+    const message = 'Invalid summary value {"example":"PRIVATE"}. Try concise.';
+    const assistant = makeAssistant(
+      projectProviderError({
+        code,
+        message: `Error Code ${code}: ${message}`,
+        error: { type: "error", code, message, param: "reasoning.summary" },
+      }),
+    );
+    for (const text of [formatAssistantErrorText(assistant), ...copies(assistant)]) {
+      expect(text).toContain("Try concise");
+      expect(text).not.toContain("PRIVATE");
+    }
+  });
+
+  it("does not use a Responses code to expose unrelated or quoted diagnostic data", () => {
+    const error = { code: "invalid_value", param: "service_tier", type: "invalid_request_error" };
+    for (const [code, message, body] of [
+      ["invalid_value", "Invalid argument", "PRIVATE"],
+      ["different_code", "Invalid argument", "PRIVATE"],
+      ["invalid_value", 'Invalid choice {"value":"PRIVATE"}', 'Invalid choice {"value":"PRIVATE"}'],
+    ] as const) {
+      const msg = makeAssistant(
+        projectProviderError({
+          code,
+          message: `Error Code ${code}: ${message}`,
+          error: { ...error, message: body },
+        }),
+      );
+      for (const reply of [...copies(msg), ...copies(structuredClone(msg))]) {
+        expect(reply).toBeTruthy();
+        expect(reply).not.toContain("PRIVATE");
+      }
+    }
+  });
+
   it.each(["direct", "proxy"])("keeps the selected summary guidance from a %s error", (source) => {
     const details = { param: "reasoning.summary", message: "Invalid summary value. Try concise." };
     const error =

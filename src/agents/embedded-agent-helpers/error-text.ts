@@ -296,7 +296,9 @@ export function formatAssistantErrorText(
     return SYNTHESIZED_TIMEOUT_ERROR_TEXT;
   }
 
-  if (providerRuntimeFailureKind === "schema" || failoverReason === "format") {
+  // A flat Responses event can name a rejected field without a validation type.
+  // Keep the sanitized explanation instead of falling through to its raw payload.
+  if (formatCopy || providerRuntimeFailureKind === "schema" || failoverReason === "format") {
     return formatCopy ?? PROVIDER_SCHEMA_REJECTION_USER_TEXT;
   }
 

@@ -247,6 +247,7 @@ export type ApiRejection = {
   errorType?: string;
   rejection?: {
     message: string;
+    codePrefixed?: boolean;
     param?: string;
     code?: string;
     type?: string;
@@ -310,6 +311,7 @@ export function rememberProviderFailure(
     detail &&
     Object.freeze({
       message: truncateUtf16Safe(detail.message, 4096),
+      ...(detail.codePrefixed && { codePrefixed: true }),
       ...(detail.param ? { param: label(detail.param) } : {}),
       ...(detail.code ? { code: label(detail.code) } : {}),
       ...(detail.type ? { type: label(detail.type) } : {}),
@@ -419,10 +421,11 @@ export function captureApiRejection(
     const detail = info.message && text(info.message);
     const matchesDetail = detail && (detail === actual || info.message === unwrapped);
     const tagged = detail && info.code && `${info.code}: ${detail}`;
+    const matchesCode = tagged && (tagged === actual || `Error Code ${tagged}` === actual);
     const matched =
       body === rendered ||
       matchesDetail ||
-      (tagged && (tagged === actual || `Error Code ${tagged}` === actual)) ||
+      matchesCode ||
       (wrapped && (wrapped === unwrapped || text(wrapped) === actual));
     if (!matched) {
       continue;
@@ -462,11 +465,18 @@ export function captureApiRejection(
       directField ??= { param: info.param, message: info.message };
     }
     const selected = proxy ? prior : (directField ?? prior);
+    const selectedMessage = selected?.message ?? info.message ?? "";
+    // Only the message that matched the displayed Responses code is public.
+    // Do not transfer that match to a different attempt or a quoted child.
+    const codePrefixed =
+      (matchesCode && selectedMessage === info.message) ||
+      (prior?.codePrefixed && selectedMessage === prior.message);
     const param = selected?.param ?? info.param;
     const code = prior?.code ?? info.code ?? (proxy ? undefined : result.errorCode);
     const type = prior?.type ?? info.type ?? (proxy ? undefined : result.errorType);
     result.rejection = {
-      message: selected?.message ?? info.message ?? "",
+      message: selectedMessage,
+      ...(codePrefixed ? { codePrefixed: true } : {}),
       ...(param ? { param } : {}),
       ...(code ? { code } : {}),
       ...(type && type !== code ? { type } : {}),

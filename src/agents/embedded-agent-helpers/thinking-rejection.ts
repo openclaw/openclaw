@@ -223,7 +223,11 @@ export function selectProviderRejection(
   ): SelectedProviderRejection {
     return {
       kind: "selected",
-      message: failure.message ?? "",
+      // Both Responses error formats add a code to the public explanation.
+      // Use the exact match from capture instead of parsing a flat body as public text.
+      message: failure.rejection?.codePrefixed
+        ? failure.rejection.message
+        : (failure.message ?? ""),
       rejection: rejection && { ...rejection, message },
       thinking: classifyThinkingRejection(message, rejection, rejectionLabels(failure, rejection)),
     };
