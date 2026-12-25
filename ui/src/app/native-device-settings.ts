@@ -32,6 +32,7 @@ const permissionEntrySchema = z.object({
   id: permissionIdSchema,
   status: z.enum(["granted", "denied", "notDetermined", "unavailable", "limited"]),
   state: z.enum(NODE_PERMISSION_STATES).optional(),
+  limitedToApps: z.boolean().optional(),
 });
 
 const namedDevicesSchema = z.array(z.object({ id: z.string(), name: z.string() }));
@@ -126,8 +127,14 @@ const nativeDeviceSettingsSnapshotSchema = z.object({
     })
     .transform(({ entries, additionalEntries = [], ...permissions }) => ({
       ...permissions,
-      entries: [...entries, ...additionalEntries].flatMap(({ id, status, state }) =>
-        id === "automation" ? [] : [{ id, status, ...(state ? { state } : {}) }],
+      entries: [...entries, ...additionalEntries].flatMap(
+        ({ id, status, state, limitedToApps }) => {
+          if (id === "automation") {
+            return [];
+          }
+          const displayStatus = id === "eventPosting" && limitedToApps ? "limited" : status;
+          return [{ id, status: displayStatus, ...(state ? { state } : {}) }];
+        },
       ),
     })),
   voice: z.object({

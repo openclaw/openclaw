@@ -119,6 +119,9 @@ describe("cold command palette input custody", () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone");
     const { state, input } = await mountLoader();
     type(input, "Keep this mobile prompt");
+    expect(keydown(input).defaultPrevented).toBe(true);
+    expect(state.submitRequested()).toBe(false);
+    state.setMode("compose");
     for (const modifiers of [{}, { ctrlKey: true }, { metaKey: true }]) {
       const event = keydown(input, modifiers);
       expect(event.defaultPrevented).toBe(false);

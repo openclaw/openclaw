@@ -13,6 +13,7 @@ import {
   createSqliteWorkerOperationAdmission,
   type SqliteWorkerOperationAdmission,
 } from "../../../infra/sqlite-worker-operation-admission.js";
+import { createSqliteWorkerTransferCollector } from "../../../infra/sqlite-worker-transfer.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-context-binding.js";
 import type { SessionStateNotice } from "../../../sessions/session-state-events.kernel.js";
 import { enqueueSessionStateNotice } from "../../../sessions/session-state-notices.js";
@@ -244,21 +245,47 @@ export async function runSubagentRegistryWorkerWrite<T>(
   let acknowledged = false;
   let commitGranted = false;
   let admission: SqliteWorkerOperationAdmission | undefined;
+  let transfer: ReturnType<typeof createSqliteWorkerTransferCollector> | undefined;
+  let candidate: T | undefined;
+  const decodeCommitted = (facts: unknown): T => {
+    if (write.kind === "registry") {
+      return write.decode(facts);
+    }
+    if (!transfer) {
+      return write.decodeCommitted(facts);
+    }
+    if (
+      !commitGranted ||
+      !transfer.completed ||
+      candidate === undefined ||
+      !isRecord(facts) ||
+      facts.kind !== "requester-completion" ||
+      facts.writeId !== write.writeId ||
+      facts.transferId !== transfer.id
+    ) {
+      throw new Error("Requester completion has no matching native transfer receipt");
+    }
+    return candidate;
+  };
   try {
     return await runOpenClawStateWorkerOperation(
       context,
       async (scope) => {
-        if (write.kind !== "registry") {
-          return write.execute(scope);
+        if (write.kind === "registry") {
+          await write.execute(scope);
+        } else {
+          const reply = await write.execute(scope);
+          if (!transfer && reply !== undefined) {
+            return reply;
+          }
         }
-        await write.execute(scope);
         if (!admission?.committed) {
           throw new SqliteWorkerError(
             "Registry committed receipt is unavailable",
             "outcome-unknown",
           );
         }
-        const result = write.decode(admission.committed.facts);
+        const result = decodeCommitted(admission.committed.facts);
         acknowledged = true;
         return result;
       },
@@ -294,6 +321,28 @@ export async function runSubagentRegistryWorkerWrite<T>(
               return;
             }
             if (
+              write.kind === "requester" &&
+              phase === "transaction" &&
+              (request.stage === "transaction" || request.stage === "commit") &&
+              isRecord(facts) &&
+              facts.kind === "requester-completion" &&
+              facts.writeId === write.writeId
+            ) {
+              transfer ??= createSqliteWorkerTransferCollector("requester-completion", (value) => {
+                if (candidate !== undefined) {
+                  throw new Error("Requester completion transferred multiple receipts");
+                }
+                candidate = write.decodeCommitted(value, true);
+              });
+              transfer.accept(facts.transfer);
+              if (
+                transfer.completed !== (request.stage === "commit") ||
+                (transfer.completed && candidate === undefined)
+              ) {
+                throw new Error("Requester completion transfer did not finish at commit");
+              }
+            } else if (
+              transfer ||
               facts !== write.writeId ||
               !(
                 (phase === "waiting" && request.stage === "transaction") ||
@@ -322,9 +371,7 @@ export async function runSubagentRegistryWorkerWrite<T>(
   } catch (error) {
     if (admission?.committed) {
       try {
-        return write.kind === "registry"
-          ? write.decode(admission.committed.facts)
-          : write.decodeCommitted(admission.committed.facts);
+        return decodeCommitted(admission.committed.facts);
       } catch (receiptError) {
         throw new SubagentRegistryCommitReceiptError(receiptError);
       }
@@ -410,6 +457,90 @@ async function commitRows<T>(
     };
   });
 }
+
+export function createSubagentRetirementBatch(context: OpenClawStateWorkerContext) {
+  const start = () => {
+    const postimages = new Map<string, SubagentRunRecord>();
+    const guards = new Map<string, () => void>();
+    const failures = new Map<string, unknown>();
+    const assertCurrent = () => {
+      for (const [runId, guard] of guards) {
+        try {
+          guard();
+        } catch (error) {
+          failures.set(runId, error);
+        }
+      }
+      if (failures.size) {
+        throwCollectedErrors([...failures.values()], "Subagent retirement guards failed");
+      }
+    };
+    const committed = Promise.resolve().then(() => {
+      pending = undefined;
+      return commitRows(
+        { value: undefined, postimages },
+        context,
+        {
+          assertDatabase: () => assertSubagentRegistryWriteSourceCurrent(context),
+          assertCurrent,
+        },
+        subagentRuns,
+      );
+    });
+    return { postimages, guards, failures, committed };
+  };
+  let pending: ReturnType<typeof start> | undefined;
+  return {
+    context,
+    async commit<T>(
+      this: void,
+      planned: SubagentRunMutation<T>,
+      authority: SubagentRegistryWriteAuthority,
+    ) {
+      const row = planned.postimages?.values().next().value;
+      if (
+        !row ||
+        planned.postimages?.size !== 1 ||
+        planned.terminalEvents ||
+        planned.terminalRows ||
+        planned.rekeys
+      ) {
+        return commitRows(planned, context, authority, subagentRuns);
+      }
+      let receipt: SubagentRunMutationReceipt<undefined>;
+      for (;;) {
+        const batch = (pending ??= start());
+        batch.guards.set(row.runId, authority.assertCurrent);
+        batch.postimages.set(row.runId, row);
+        try {
+          receipt = await batch.committed;
+          break;
+        } catch (error) {
+          if (
+            !(error instanceof SubagentRegistryWriteError) ||
+            error.outcome !== "not-committed" ||
+            !batch.failures.size
+          ) {
+            throw error;
+          }
+          if (batch.failures.has(row.runId)) {
+            throw new SubagentRegistryWriteError("not-committed", batch.failures.get(row.runId));
+          }
+        }
+      }
+      const committed = receipt.postimages?.get(row.runId);
+      if (!committed) {
+        throw new SubagentRegistryCommitReceiptError(new Error("Missing retirement row"));
+      }
+      return {
+        value: planned.value,
+        postimages: new Map([[row.runId, committed]]),
+      };
+    },
+  };
+}
+
+export type SubagentRetirementBatch = ReturnType<typeof createSubagentRetirementBatch>;
 
 export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>(
   selectedRunIds: readonly string[],

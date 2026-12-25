@@ -630,7 +630,7 @@ it("keeps the local exec destination through history projection but not for pend
     toolName: "exec",
     toolCallId: status,
     content: [text("output")],
-    details: { status, host: "gateway" },
+    details: { status, host: "gateway", approvalNote: { decision: "deny", text: "Old note" } },
   });
   const [failed, pending, bound] = projectStable([
     row("failed"),
@@ -642,7 +642,7 @@ it("keeps the local exec destination through history projection but not for pend
     },
   ]);
   expect(bound?.details).toMatchObject({ nodeId: "ssh:Lab" });
-  expect(failed?.details).toMatchObject({ host: "gateway" });
+  expect(failed?.details).toEqual({ host: "gateway", status: "failed" });
   expect(pending?.details).toBeUndefined();
 });
 
@@ -690,6 +690,7 @@ it.each([
   ["sessions_send", { status: "blocked" }],
   ["conversations_send", { status: "blocked" }],
   ["message", { status: "blocked" }],
+  ["message", { status: "review_pending", delivered: false, reviewId: "a".repeat(64) }],
   ["sessions_send", { status: "error", middlewareError: true }],
   ["sessions_send", { status: "error", targetDisposition: "not_accepted" }],
   ["sessions_send", { status: "error", sentBeforeError: true, targetDisposition: "queued" }],

@@ -47,7 +47,7 @@ export function readConversationDelivery(card: ToolCard, name: string, outcome: 
   return "unknown";
 }
 
-function deliveryReceipt(card: ToolCard) {
+export function deliveryReceipt(card: ToolCard) {
   const details = asNullableRecord(card.details);
   const receipt = isToolCallDispatcherName(card.name)
     ? asNullableRecord(asNullableRecord(details?.result)?.details)
@@ -124,6 +124,9 @@ export function messageDeliveryState(
   }
   if (result.status === "delivery_queued") {
     return "queued";
+  }
+  if (result.status === "review_pending" && result.delivered === false) {
+    return "held";
   }
   if (action !== "send" && action !== "broadcast") {
     return undefined;

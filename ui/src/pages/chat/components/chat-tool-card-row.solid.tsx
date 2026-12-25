@@ -1,5 +1,5 @@
 import { dynamic, type JSX } from "@solidjs/web";
-import { createMemo, For, Match, Show, Switch } from "solid-js";
+import { createMemo, For, Loading, Match, Show, Switch } from "solid-js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
@@ -14,8 +14,11 @@ import {
 } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { resolveToolDisplay } from "../../../lib/chat/tool-display.ts";
+import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../../lib/reactive/projection.ts";
 import {
   addressedSession,
   resolveSessionLaunchPresentation,
@@ -79,12 +82,63 @@ function ToolRowLink(props: {
   );
 }
 
+function ReviewStatus(props: { id: string }) {
+  const app = useOptionalApplication();
+  if (!app) {
+    return <>{t("chat.toolCards.reviewUnavailable")}</>;
+  }
+  const client = projectOwner(
+    app.gateway,
+    (gateway) =>
+      canCallGatewayMethod(gateway.snapshot, "reef.reviews.get", "operator.admin")
+        ? gateway.snapshot.client
+        : null,
+    Object.is,
+  );
+  const reviews = projectOwner(app.sidebarAttention, (inbox) => inbox.reefReviews, Object.is);
+  const status = createMemo<{
+    client: ReturnType<typeof client.read>;
+    value?: string;
+  }>(async (previous) => {
+    const current = client.read();
+    if (previous?.client === current && previous?.value && previous.value !== "pending") {
+      return previous;
+    }
+    if (current && reviews.read()?.some((review) => review.id === props.id)) {
+      return { client: current, value: "pending" };
+    }
+    const result = await current
+      ?.request<{ status: string }>("reef.reviews.get", { id: props.id })
+      .catch(() => null);
+    return { client: current, value: result?.status };
+  });
+  const label = () => {
+    switch (status().value) {
+      case "approved":
+        return t("chat.toolCards.reviewApproved");
+      case "rejected":
+        return t("chat.toolCards.reviewRejected");
+      case "unconfirmed":
+        return t("chat.toolCards.reviewUnconfirmed");
+      case "denied":
+        return t("chat.toolCards.reviewDenied");
+      case "none":
+        return t("chat.toolCards.reviewHeld");
+      case "pending":
+        return t("chat.toolCards.waitingForReview");
+      default:
+        return t("chat.toolCards.reviewUnavailable");
+    }
+  };
+  return <Loading fallback={t("common.loading")}>{label()}</Loading>;
+}
+
 function ToolRowContent(props: {
   card: ToolCard;
   view: ToolCallView;
   outcome: ToolCardOutcome;
   running: boolean;
-  label: string;
+  label: JSX.Element;
   addressed?: { name?: string; names?: string[] };
   workspaceFilePath: string | null;
   onOpenWorkspaceFile?: ToolRenderOptions["onOpenWorkspaceFile"];
@@ -341,7 +395,11 @@ export function ToolCardRow(props: ToolCardProps & { displayCard?: ToolCard }) {
               view={view()}
               outcome={outcome()}
               running={running()}
-              label={rowLabel()}
+              label={
+                <Show when={operation()?.reviewId} keyed fallback={rowLabel()}>
+                  {(id) => <ReviewStatus id={id} />}
+                </Show>
+              }
               addressed={addressed()}
               workspaceFilePath={workspaceFilePath()}
               onOpenWorkspaceFile={props.options.onOpenWorkspaceFile}
@@ -445,6 +503,7 @@ function ToolMessageSummary(props: {
         return {
           singleToolDisplay,
           toolMessageLabel,
+          reviewId: operation.reviewId,
           toolSummaryLabel: undefined,
           toolPreview: "",
         };
@@ -473,7 +532,13 @@ function ToolMessageSummary(props: {
     const toolMessageLabel =
       formatCollapsedToolSummaryText(toolMessageLabelRaw) ?? toolMessageLabelRaw;
     const toolSummaryLabel = distinctSummaryText(toolSummaryLabelRaw, toolMessageLabel);
-    return { singleToolDisplay, toolMessageLabel, toolSummaryLabel, toolPreview };
+    return {
+      singleToolDisplay,
+      toolMessageLabel,
+      reviewId: undefined,
+      toolSummaryLabel,
+      toolPreview,
+    };
   });
   return (
     <button
@@ -502,7 +567,11 @@ function ToolMessageSummary(props: {
         </Show>
       </span>
       <span ref={(element) => (disclosureContent = element)} class="chat-tool-disclosure__content">
-        <span class="chat-tool-msg-summary__label">{summary().toolMessageLabel}</span>
+        <span class="chat-tool-msg-summary__label">
+          <Show when={summary().reviewId} keyed fallback={summary().toolMessageLabel}>
+            {(id) => <ReviewStatus id={id} />}
+          </Show>
+        </span>
         <Show
           when={summary().toolSummaryLabel}
           fallback={

@@ -457,6 +457,7 @@ export const workerTaskKinds: ReadonlySet<string> = new Set([
   "restart-recovery",
   "session-store-summary",
   "session-identity-evidence",
+  "projection-scan",
   "projection-status",
   "transcript-message-presence",
   "transcript-anchors",

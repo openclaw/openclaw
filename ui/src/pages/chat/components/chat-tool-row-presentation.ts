@@ -87,7 +87,12 @@ export function formatSessionLaunchLimit(
   return undefined;
 }
 
-export type ToolOperation = { label: string; hasTarget?: boolean; delivery?: boolean };
+export type ToolOperation = {
+  label: string;
+  hasTarget?: boolean;
+  delivery?: boolean;
+  reviewId?: string;
+};
 
 export function toolOperation(
   catalogOperation: (

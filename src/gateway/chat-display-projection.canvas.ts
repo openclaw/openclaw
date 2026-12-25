@@ -19,7 +19,6 @@ import {
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
 import {
   MAX_TOOL_APPROVAL_REVIEWS,
-  normalizeToolApprovalNote,
   normalizeToolApprovalReview,
 } from "../shared/tool-approval-reviews.js";
 import {
@@ -100,6 +99,12 @@ function projectOperationReceipt(
     const channel = channelSendStatus(receipt);
     if (status === "suppressed" || status === "delivery_queued" || status === "blocked") {
       retained.status = status;
+    } else if (status === "review_pending" && receipt.delivered === false) {
+      retained.status = status;
+      retained.delivered = false;
+      if (typeof receipt.reviewId === "string" && receipt.reviewId.length <= 128) {
+        retained.reviewId = receipt.reviewId;
+      }
     }
     if (channel) {
       retained.deliveryStatus = channel;
@@ -252,13 +257,6 @@ export function projectToolResultDetails(
     const diff = truncateChatHistoryText(record.diff, maxChars);
     projected.diff = diff.text;
     truncated ||= diff.truncated;
-  }
-  const note =
-    record.approvalNote && typeof name === "string" && isExecLikeToolName(name)
-      ? normalizeToolApprovalNote(record.approvalNote)
-      : undefined;
-  if (note) {
-    projected.approvalNote = note;
   }
   if (Array.isArray(record.approvalReviews)) {
     const reviews = record.approvalReviews

@@ -12,6 +12,8 @@ export type MessagingToolSend = {
   mediaUrls?: string[];
   hasRichContent?: true;
   sourceReplyFinal?: boolean;
+  partialDelivery?: true;
+  allMediaDelivered?: boolean;
 };
 
 export type MessagingToolSourceReplyPayload = Pick<

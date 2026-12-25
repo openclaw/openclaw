@@ -11,6 +11,7 @@ import {
   type MessageActionResult,
 } from "../infra/outbound/message-action-contracts.js";
 import type { MessagePollResult, MessageSendResult } from "../infra/outbound/message.js";
+import { copySentMediaDigests } from "../media/sent-media-digests.js";
 import {
   readSourceReplyProgress,
   type ReplyOperation,
@@ -495,6 +496,7 @@ export function readEmbeddedMessageDeliveryFact(
   const post = getProgressPost(fact);
   return {
     status: fact.status,
+    ...copySentMediaDigests(fact),
     ...(post ? { [progressPostKey]: post } : {}),
     ...(fact.status === "settled" && !fact.partialDelivery && fact.sourceReplyDelivered === true
       ? { sourceReplyDelivered: true as const }

@@ -14,6 +14,23 @@ Find the replacement for a removed or deprecated API. Part of the [Plugin SDK mi
 
 The July 2026 sweep removed the root SDK and compat barrels, the extension API bridge, expired subpath aliases, unused subpaths, and typed-public access to bundled-only modules. Upgrade affected plugins before you upgrade the host.
 
+### Workspace memory cutover
+
+OpenClaw 2026.12.18 and 2026.12.19 shipped five exports from
+`openclaw/plugin-sdk/agent-workspace-runtime` that are absent from the newer host:
+`AgentWorkspaceMemoryCopyV1`, `admitAgentWorkspaceMemoryResource`,
+`listAgentWorkspaceMemoryResourceIds`, `normalizeMemoryArtifactRelativePath`, and
+`withAgentWorkspaceMemoryCopy`.
+
+OpenShell 2026.12.18 and 2026.12.19 import three of these names. Before switching
+hosts, verify that the installed provider no longer imports them. If the plugin is
+pinned or its update fails, keep the matching host and plugin together. A successful
+host update alone does not confirm that the plugin can load.
+
+Provider authors should use ordinary workspace access and own staged publication.
+Calling the old copy callback directly does not preserve its validation and rollback
+guarantees. This exception does not cover other exports or later SDK inventories.
+
 ### Channel, config, and infrastructure compatibility facades
 
 | Removed (September 30, 2026)                                     | Replacement                                                                                                                          |

@@ -145,7 +145,7 @@ function messageTitle(
           : groupLabel("couldNotSend"),
     );
   }
-  for (const status of ["partial", "suppressed", "unknown", "deferred", "queued"] as const) {
+  for (const status of ["partial", "suppressed", "unknown", "deferred", "held", "queued"] as const) {
     const count = groups[status]?.length;
     if (count) {
       issues.push(

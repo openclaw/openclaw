@@ -488,6 +488,15 @@ describe("summarizeToolGroup", () => {
     expect(group(script, { ...message, details: { status: "delivery_queued" } })).toBe(
       "Message queued",
     );
+    const held = {
+      ...message,
+      details: { status: "review_pending", delivered: false, reviewId: "review" },
+    };
+    const reply = { ...held, args: { action: "reply" } };
+    const blocked = { ...message, details: { status: "blocked" } };
+    expect(group(script, held)).toBe("Message held for review");
+    expect(group(sent, held, reply)).toBe("1 sent · 2 held for review");
+    expect(group(held, blocked, message)).toBe("1 failed · 1 unconfirmed · 1 held for review");
     expect(group({ name: "get_goal" }, { name: "update_goal", args: { status: "complete" } })).toBe(
       "Marked goal complete",
     );

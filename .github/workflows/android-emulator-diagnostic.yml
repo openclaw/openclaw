@@ -69,7 +69,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for action_file in action.yml install-packages.sh; do
+          for action_file in action.yml adoptium.asc install-packages.sh setup-java.sh; do
             action_path=".github/actions/setup-android-toolchain/$action_file"
             expected_mode=100644
             if [[ "$action_file" == install-packages.sh ]]; then
@@ -176,6 +176,7 @@ jobs:
         uses: ./.mobile-release-tooling/.github/actions/setup-android-toolchain
         with:
           cache-mode: "off"
+          gradle-java-version: "21"
           install-screenshot-emulators: "true"
 
       - name: Prepare trusted Linux Android tooling

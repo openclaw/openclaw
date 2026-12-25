@@ -24,6 +24,7 @@ import {
   waitForPluginRegistryRetirement,
 } from "../plugins/runtime.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { closeAgentAndStateDatabasesForTest } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createOutboundTestPlugin } from "../test-utils/channel-plugins.js";
 import { revokeMcpLoopbackClientGrant } from "./mcp-grant-store.js";
 import * as mcp from "./mcp-http-request.test-support.js";
@@ -32,7 +33,10 @@ import * as captures from "./mcp-http.loopback-runtime.js";
 import * as turnCap from "./message-action-turn-capability.js";
 
 const fixtureLifetime = createFixtureLifetime();
-afterEach(() => fixtureLifetime.cleanup());
+afterEach(async () => {
+  await closeAgentAndStateDatabasesForTest();
+  await fixtureLifetime.cleanup();
+});
 
 it.for(["plain", "shared"] as const)(
   "observes %s results by reference across registry replacement despite observer errors",

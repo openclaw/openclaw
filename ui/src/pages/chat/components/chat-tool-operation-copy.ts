@@ -17,6 +17,7 @@ import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-ident
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import {
   type ChannelDelivery,
+  deliveryReceipt,
   messageDeliveryState,
   readConversationDelivery,
   readSessionSendAction,
@@ -345,6 +346,15 @@ export function catalogToolOperation(
             : t("chat.toolCards.sessionSend.sent"),
           channelDelivery: state,
           delivery: true,
+        };
+      }
+      if (state === "held") {
+        return {
+          label: t("chat.toolCards.waitingForReview"),
+          reviewId: normalizeOptionalString(deliveryReceipt(card).reviewId),
+          channelDelivery: state,
+          delivery: true,
+          hasTarget: true,
         };
       }
       const key =

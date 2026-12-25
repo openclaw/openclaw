@@ -136,7 +136,7 @@ describe("registered maintenance commands", () => {
   it.each(["", "--lint", "--post-upgrade", "--session-sqlite inspect"])(
     "rejects model choices without repair: %s",
     async (options) => {
-      await runCli("doctor " + options + " --replace-model " + mapping);
+      await withCliTty(true, () => runCli(`doctor ${options} --replace-model ${mapping}`));
       expectNoCalls(doctorCommand);
       expectFailure("--replace-model requires", false);
     },
@@ -308,6 +308,11 @@ describe("registered maintenance commands", () => {
 
   it.each([
     ["--state-sqlite compact --lint --json", "shared-state SQLite maintenance", true],
+    ["--lint --state-sqlite compact", "shared-state SQLite maintenance", true],
+    ["--lint --client-credentials invalid", "Unknown --client-credentials source", true],
+    ["--lint --client-credentials", "--client-credentials requires", true],
+    ["--lint --client-credentials --fix --non-interactive", "can only be combined", true],
+    [`--lint --replace-model ${mapping}`, "--replace-model requires", true],
     ["--session-sqlite-agent main", "session SQLite options require --session-sqlite", false],
     ["--lint --post-upgrade --json", "operations are mutually exclusive", true],
     ["--session-sqlite inspect --github-issue --json", "--github-issue requires", true],
@@ -318,7 +323,7 @@ describe("registered maintenance commands", () => {
     ["--lint --session-sqlite recover", "cannot be combined with --session-sqlite recover", true],
     ["--json --repair", "--json runs read-only lint checks", true],
   ] as const)("rejects incompatible Doctor options %s", async (args, message, json) => {
-    await runCli(`doctor ${args}`);
+    await withCliTty(false, () => runCli(`doctor ${args}`));
     expectNoCalls(doctorCommand, runDoctorLintCli);
     expectFailure(message, json);
   });

@@ -1,4 +1,9 @@
 import { resumeParkedGoal } from "../../../auto-reply/reply/goal-continuation.js";
+import {
+  isRestartResumeEntryOutOfScope,
+  restartResumeMarkerMatchesRun,
+} from "../../../config/sessions/session-restart-resume-scope.js";
+import { hasSessionControllerRestartTurn } from "../../../sessions/session-controller.context.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.shared.js";
 import { isSubagentDeliveryClosed } from "../registry/subagent-delivery-state.js";
 import type {
@@ -8,10 +13,34 @@ import type {
 import { isSubagentObligationRetired } from "../registry/subagent-requester-settle-identity.js";
 import { isSameSubagentRun, isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import { finalizeRequesterFinalAttachment } from "../requester-final-attachment.js";
+import type { loadRequesterSessionEntry } from "./subagent-announce-delivery.js";
 import type { SubagentAnnounceDeliveryResult } from "./subagent-announce-dispatch.js";
 
 export function needsRequesterSettleFindings(entry: SubagentRunRecord): boolean {
   return entry.delivery?.status !== "delivered";
+}
+
+export function isRequesterStopped({
+  agentId,
+  canonicalKey,
+  entry,
+  storePath,
+}: Awaited<ReturnType<typeof loadRequesterSessionEntry>>): boolean {
+  if (!entry?.abortedLastRun || entry.status === "interrupted") {
+    return false;
+  }
+  const marker = entry.resumeAfterRestart;
+  if (
+    marker &&
+    !isRestartResumeEntryOutOfScope(entry) &&
+    restartResumeMarkerMatchesRun(marker, entry.lifecycleRunId ?? entry.lastRunId)
+  ) {
+    return false;
+  }
+  return (
+    !storePath ||
+    !hasSessionControllerRestartTurn(storePath, [canonicalKey, entry.sessionId], agentId)
+  );
 }
 
 type RequesterSettleWakeBatchCallbacks = {
@@ -78,6 +107,7 @@ export function createRequesterSettleBatchCompletion(params: {
 }
 
 export type RequesterSettleWakeParams = RequesterSettleWakeBatchCallbacks & {
+  isRecovering?: (entry: SubagentRunRecord) => boolean;
   requesterSessionKey: string;
   requesterOrigin?: DeliveryContext;
   settledEntry: SubagentRunRecord;

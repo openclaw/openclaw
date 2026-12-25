@@ -17,7 +17,7 @@ import { findUiSessionRow } from "../lib/sessions/route-navigation.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import {
   runControlUiPluginAction,
-  type BindComposerActionMenu,
+  type BindPluginActions,
   type ControlUiComposerDraft,
 } from "./control-ui-actions.ts";
 import type { ControlUiRegistration } from "./control-ui-capability.ts";
@@ -26,7 +26,8 @@ import { PluginContribution } from "./control-ui-view.solid.tsx";
 import { navigationDestination, navigationItemCurrent } from "./navigation-sections.ts";
 
 type ContributionsProps = {
-  kind: "navigation" | "session-header" | "composer" | "composer-toolbar" | "header";
+  kind: "navigation" | "session-header" | "composer" | "composer-toolbar" | "header" | "message";
+  messageId: string | undefined;
   sessionKey: string;
   agentId: string | undefined;
   navigationKey: string;
@@ -36,7 +37,7 @@ type ContributionsProps = {
   presented: boolean;
   composer: ControlUiComposerDraft | undefined;
   composerToolbar: boolean;
-  bindActionMenu: BindComposerActionMenu | undefined;
+  bindActionMenu: BindPluginActions | undefined;
 };
 export type ContributionsElement = SolidBridgeElement<ContributionsProps>;
 
@@ -63,6 +64,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
         sessionKey: host.sessionKey,
         agentId: host.agentId ?? session?.agentId,
         session: session ? structuredClone(session) : undefined,
+        ...(host.kind === "message" ? { messageId: host.messageId } : {}),
         draft: host.composer?.draft,
       });
     } catch (error) {
@@ -78,7 +80,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
       }
     }
   };
-  observeSolidBridgeProperties(host, ["sessionKey", "agentId", "presented"], () => {
+  observeSolidBridgeProperties(host, ["sessionKey", "messageId", "agentId", "presented"], () => {
     lifetime.abort();
     actionLifetimes.clear();
     lifetime = new AbortController();
@@ -97,7 +99,10 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
           const sources = [
             current?.plugins,
             ...(kind === "navigation" ? [current?.router] : []),
-            ...(kind === "header" || kind === "composer" || kind === "composer-toolbar"
+            ...(kind === "message" ||
+            kind === "header" ||
+            kind === "composer" ||
+            kind === "composer-toolbar"
               ? [current?.sessions]
               : []),
           ];
@@ -252,6 +257,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
     const work = runControlUiPluginAction({
       runtime,
       phase,
+      messageId: host.messageId,
       id: current.entry.key,
       placement: current.entry.value.placement,
       sessionKey: host.sessionKey,
@@ -452,6 +458,7 @@ function ActionCompletion(props: { promise: Promise<void> }) {
 defineSolidBridge<ContributionsProps>("openclaw-plugin-contributions", PluginContributionsContent, {
   properties: {
     kind: { default: "navigation", attribute: false },
+    messageId: { default: undefined, attribute: false },
     sessionKey: { default: "", attribute: false },
     agentId: { default: undefined, attribute: false },
     navigationKey: { default: "", attribute: false },
