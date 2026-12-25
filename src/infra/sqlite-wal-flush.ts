@@ -20,6 +20,8 @@ const WAL_HEADER_BYTES = 32;
 const WAL_FRAME_HEADER_BYTES = 24;
 const WAL_SALT_BYTES = 8;
 
+type ReleaseFlush = (() => void) | undefined;
+
 // https://sqlite.org/fileformat2.html#walformat: only frames carrying the header's salts are live,
 // so the file's size alone overstates a log that SQLite has already restarted.
 async function isSqliteWalLarge(walPath: string): Promise<boolean> {
@@ -89,13 +91,13 @@ async function findLargeWalDatabase(
 export async function flushLargeSqliteWal(
   databasePath: string,
   expected?: DatabaseFileIdentity,
-  admit?: () => (() => void) | undefined,
+  admit?: () => ReleaseFlush | Promise<ReleaseFlush>,
 ): Promise<void> {
   const database = await findLargeWalDatabase(databasePath, expected).catch(reportFlushFailure);
   if (!database) {
     return;
   }
-  const release = admit?.();
+  const release = await admit?.();
   if (admit && !release) {
     return;
   }

@@ -92,20 +92,22 @@ export async function reclaimSqliteFreePages(
   let retries = 0;
   let runningCheckpointSince: number | undefined;
   let checkpointPending = false;
+  let deadline: number | undefined;
   const flushLog = () =>
     flushLargeSqliteWal(
       resolveOpenClawAgentSqlitePath(databaseOptions),
       limits?.databaseIdentity,
       () => {
         limits?.assertCurrent?.();
-        return () => {};
+        return deadline !== undefined && performance.now() >= deadline ? undefined : () => {};
       },
     );
   if (remaining === undefined || remaining > 0) {
     await flushLog();
   }
-  const deadline =
-    limits?.maxElapsedMs === undefined ? undefined : performance.now() + limits.maxElapsedMs;
+  if (limits?.maxElapsedMs !== undefined) {
+    deadline = performance.now() + limits.maxElapsedMs;
+  }
   const gate = limits?.checkpointGate ?? { afterNs: readProcessClockNs(), completedAtNs: 0n };
   for (let pass = 0; checkpointPending || remaining === undefined || remaining > 0; pass++) {
     if (pass > 0) {

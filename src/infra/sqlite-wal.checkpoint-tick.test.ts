@@ -8,6 +8,7 @@ import {
 } from "./sqlite-maintenance-fixture.test-support.js";
 import {
   cancelSqliteWalWriteAdmission,
+  registerDeferredSqliteWalWriteAdmission,
   registerSqliteWalWorkerMaintenance,
 } from "./sqlite-wal-write-admission.js";
 import { configureSqlitePreSchemaPragmas } from "./sqlite-wal.js";
@@ -111,12 +112,12 @@ describe("sqlite WAL checkpoint tick", () => {
     const { db, dbPath } = createDatabase();
     const gate = createEnteredGate();
     resources.retain(gate.release);
-    let ownerIsCurrent = () => false;
+    let admit = async () => false;
     const maintenance = resources.maintain(db, {
       checkpointIntervalMs: 60_000,
       databasePath: dbPath,
-      flushLargeWal: (isCurrent) => {
-        ownerIsCurrent = isCurrent;
+      flushLargeWal: (admission) => {
+        admit = admission;
         return gate.wait();
       },
     });
@@ -125,10 +126,10 @@ describe("sqlite WAL checkpoint tick", () => {
     const tick = clock.advanceBy(10_000);
     await gate.entered;
     expect(maintenance.health).toBeUndefined();
-    expect(ownerIsCurrent()).toBe(true);
+    expect(await admit()).toBe(true);
     const stopped = vi.fn();
     const stopping = maintenance.stop().then(stopped);
-    expect(ownerIsCurrent()).toBe(false);
+    expect(await admit()).toBe(false);
     await setImmediate();
     expect(stopped).not.toHaveBeenCalled();
 
@@ -136,6 +137,42 @@ describe("sqlite WAL checkpoint tick", () => {
     await Promise.all([tick, stopping]);
     expect(maintenance.health).toBeUndefined();
   });
+
+  it.each(["grant", "stop"])(
+    "holds a deferred worker's log copy until its next %s",
+    async (end) => {
+      const clock = sqliteSchedulerClock();
+      const { db, dbPath } = createDatabase();
+      const admitted: boolean[] = [];
+      const maintenance = resources.maintain(db, {
+        checkpointIntervalMs: 60_000,
+        databasePath: dbPath,
+        flushLargeWal: async (admit) => {
+          admitted.push(await admit());
+        },
+      });
+      const flush = registerDeferredSqliteWalWriteAdmission(db);
+      db.exec("CREATE TABLE payload (value BLOB NOT NULL);");
+
+      const tick = clock.advanceBy(10_000);
+      await setImmediate();
+      expect(admitted).toEqual([]);
+      if (end === "stop") {
+        await Promise.all([tick, maintenance.stop()]);
+        expect(admitted).toEqual([false]);
+        return;
+      }
+      const assertCurrent = vi.fn();
+      flush(assertCurrent);
+      await setImmediate();
+      expect(assertCurrent).toHaveBeenCalledOnce();
+      expect(admitted).toEqual([true]);
+      expect(maintenance.health).toBeUndefined();
+      flush(assertCurrent);
+      await tick;
+      expect(maintenance.health).toBeDefined();
+    },
+  );
 
   it("checkpoints on the maintenance tick and vacuums only on the periodic pass", async () => {
     const clock = sqliteSchedulerClock();

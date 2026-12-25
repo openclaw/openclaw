@@ -114,7 +114,7 @@ it("does not copy the log once maintenance stops during the size check", async (
         if (stop) {
           stopping = walMaintenance.stop();
         }
-        const release = admit?.();
+        const release = await admit?.();
         admissions.push(release !== undefined);
         release?.();
       }
@@ -135,7 +135,7 @@ it("keeps a log copy registered through a synchronous close until it ends", asyn
   const gate = createEnteredGate();
   vi.spyOn(walFlush, "flushLargeSqliteWal").mockImplementationOnce(
     async (_path, _expected, admit) => {
-      const release = admit?.();
+      const release = await admit?.();
       await gate.wait();
       release?.();
     },

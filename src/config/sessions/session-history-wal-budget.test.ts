@@ -584,8 +584,9 @@ it("waits for a checkpoint running on another connection instead of giving up", 
   ).resolves.toBe(false);
   expect(diagnostics.checkpointIncomplete).toBe(1);
 
-  flush.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+  flush.mockResolvedValueOnce(undefined).mockImplementationOnce(async (_path, _expected, admit) => {
     await delay(300);
+    expect(await admit?.()).toBeUndefined();
   });
   const expired = { ...running, checkpoint: undefined, vacuumPasses: 0, vacuumPagesRequested: 0 };
   const beforeDeadline = [{ ...running, vacuumPasses: 1, vacuumPagesRequested: 1 }];

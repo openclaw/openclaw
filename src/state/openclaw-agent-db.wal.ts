@@ -28,15 +28,15 @@ export async function flushAgentDatabaseWal(
   agentId: string,
   pathname: string,
   db: OpenClawAgentDatabase["db"],
-  isCurrent: () => boolean,
+  admit: () => Promise<boolean>,
 ): Promise<void> {
   const owner = findOpenClawAgentDatabaseIdentity({ db });
   if (!owner) {
     return;
   }
   const expected = { key: `file:${owner.identity}`, birthtime: owner.birthtime };
-  await flushLargeSqliteWal(pathname, expected, () => {
-    if (!db.isOpen || !isCurrent()) {
+  await flushLargeSqliteWal(pathname, expected, async () => {
+    if (!(await admit()) || !db.isOpen) {
       return undefined;
     }
     const copied = createDeferredCore();
