@@ -4,11 +4,20 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
+import { isRecoverableOAuthRefreshFailure } from "openclaw/plugin-sdk/provider-oauth-runtime";
+import {
+  resolvePinnedHostnameWithPolicy,
+  SsrFBlockedError,
+} from "openclaw/plugin-sdk/ssrf-runtime";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const request = vi.hoisted(() => vi.fn());
-vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({ fetchWithSsrFGuard: request }));
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
+  fetchWithSsrFGuard: request,
+}));
 
+import { buildOpenAIProvider } from "./openai-provider.js";
 import { buildOpenAISetupProvider } from "./setup-api.js";
 import { loginTokenSharing, refreshTokenSharingCredential } from "./token-sharing-oauth.runtime.js";
 import {
@@ -188,7 +197,118 @@ afterEach(async () => {
   await callbackResponse?.then((response) => response.text()).catch(() => undefined);
 });
 
+function siwcConfig(enabled?: boolean) {
+  return enabled === undefined
+    ? {}
+    : {
+        plugins: {
+          entries: { openai: { config: { siwc: { allowRfc2544BenchmarkRange: enabled } } } },
+        },
+      };
+}
+
 describe("ChatGPT token-sharing authorization", () => {
+  it.each([
+    { enabled: false, posts: 0, recoverable: true },
+    { enabled: true, posts: 1, recoverable: false },
+  ])(
+    "keeps the refresh grant only if the guard blocked dispatch (opt-in $enabled)",
+    async ({ enabled, posts, recoverable }) => {
+      const { fetchWithSsrFGuard } = await vi.importActual<
+        typeof import("openclaw/plugin-sdk/ssrf-runtime")
+      >("openclaw/plugin-sdk/ssrf-runtime");
+      const provider = buildOpenAIProvider();
+      const method = provider.auth.find((entry) => entry.id === "siwc")!;
+      const credential = oauthCredential(await method.run(context({ config: siwcConfig(true) })));
+      const send = vi.fn(async () => {
+        throw new SsrFBlockedError("Synthetic transport failure after dispatch");
+      });
+      request.mockImplementationOnce((params) =>
+        fetchWithSsrFGuard({
+          ...params,
+          proxyEnv: {},
+          lookupFn: async () => [{ address: "198.18.0.2", family: 4 }],
+          fetchImpl: send,
+        }),
+      );
+      const error = await provider.refreshOAuth!(credential, siwcConfig(enabled)).catch(
+        (cause: unknown) => cause,
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect(send).toHaveBeenCalledTimes(posts);
+      expect(isRecoverableOAuthRefreshFailure(error)).toBe(recoverable);
+      if (recoverable) {
+        expect(error).toMatchObject({
+          message: expect.stringMatching(/operator.*auth\.openai\.com.*saved account/iu),
+        });
+      }
+    },
+  );
+
+  it("does not replay the refresh grant if signing key retrieval is blocked after the token POST", async () => {
+    const credential = await loginCredential();
+    const blocked = new SsrFBlockedError("Signing key lookup blocked");
+    request
+      .mockResolvedValueOnce(
+        oauthResponse({
+          access_token: "renewed-access",
+          refresh_token: "rotated-refresh",
+          token_type: "Bearer",
+          expires_in: 3600,
+          id_token: credential.idToken,
+        }),
+      )
+      .mockRejectedValueOnce(blocked);
+    const error = await buildOpenAIProvider().refreshOAuth!(credential).catch(
+      (cause: unknown) => cause,
+    );
+    expect(error).toMatchObject({
+      cause: blocked,
+      oauthRefreshOutcome: { phase: "after-token-response", outcome: "unknown" },
+    });
+    expect(isRecoverableOAuthRefreshFailure(error)).toBe(false);
+  });
+
+  it.each([
+    [undefined, undefined],
+    [false, true],
+    [true, false],
+  ] as const)(
+    "scopes RFC 2544 DNS answers to SIWC with sign-in opt-in %s and refresh opt-in %s",
+    async (signIn, refresh) => {
+      const provider = buildOpenAIProvider();
+      const method = provider.auth.find((entry) => entry.id === "siwc")!;
+      const credential = oauthCredential(await method.run(context({ config: siwcConfig(signIn) })));
+      await provider.refreshOAuth!(credential, siwcConfig(refresh));
+      const tokenRequest = "POST https://auth.openai.com/api/accounts/oauth/token";
+      const keyRequest = "GET https://auth.openai.com/.well-known/jwks.json";
+      expect(
+        request.mock.calls.map(([params]) => `${params.init?.method ?? "GET"} ${params.url}`),
+      ).toEqual([tokenRequest, keyRequest, tokenRequest, keyRequest]);
+      for (const [index, [params]] of request.mock.calls.entries()) {
+        const enabled = index < 2 ? signIn : refresh;
+        expect(params).toMatchObject({ requireHttps: true, maxRedirects: 0 });
+        const resolve = (address: string, host = "auth.openai.com") =>
+          resolvePinnedHostnameWithPolicy(host, {
+            lookupFn: async () => [{ address, family: address.includes(":") ? 6 : 4 }],
+            policy: params.policy,
+          });
+        if (!enabled) {
+          await expect(resolve("198.18.0.5")).rejects.toBeInstanceOf(SsrFBlockedError);
+          continue;
+        }
+        await expect(resolve("198.18.0.5")).resolves.toMatchObject({ addresses: ["198.18.0.5"] });
+        await expect(resolve("198.19.255.254")).resolves.toBeDefined();
+        await expect(resolve("198.18.0.5", "other.example")).rejects.toBeInstanceOf(
+          SsrFBlockedError,
+        );
+        for (const address of ["127.0.0.1", "10.0.0.1", "169.254.169.254", "fd00::1"]) {
+          await expect(resolve(address)).rejects.toBeInstanceOf(SsrFBlockedError);
+        }
+      }
+    },
+  );
+
   it("completes local sign-in with a pasted redirect and no loopback request", async () => {
     const ctx = context({
       openUrl: async (url) => {

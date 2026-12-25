@@ -720,12 +720,30 @@
       "title": "Response style",
       "order": 10,
       "properties": ["personality"]
+    },
+    {
+      "id": "authentication",
+      "title": "Authentication",
+      "order": 20,
+      "properties": ["siwc"]
     }
   ],
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
     "properties": {
+      "siwc": {
+        "type": "object",
+        "title": "Sign in with ChatGPT",
+        "additionalProperties": false,
+        "properties": {
+          "allowRfc2544BenchmarkRange": {
+            "type": "boolean",
+            "default": false,
+            "description": "Allow DNS answers in 198.18.0.0/15 for ChatGPT token and signing key requests to auth.openai.com. Applies to models auth login and Control UI administrator sign-in. Personal sign-in through Saved accounts or models accounts login uses the default DNS checks. Refresh uses the current setting when available, including for existing personal accounts. Enable only if you trust OpenShell or another network to route these addresses to OpenAI. Leave off if this range can reach real hosts."
+          }
+        }
+      },
       "personality": {
         "type": "string",
         "enum": ["friendly", "on", "off"],
