@@ -14,6 +14,7 @@ import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { createModelProviderConfig } from "../../test-support/model-provider-config.test-support.js";
 import plugin from "../index.js";
+import { mapLmstudioWireModels, type LmstudioModelWire } from "./models.js";
 import { messagesTextResponse, streamModel } from "./stream.test-support.js";
 
 type Request = {
@@ -70,12 +71,18 @@ async function withTransport(
     response.end(messagesTextResponse("READY")),
   thinkingLevel: "off" | "medium" | "adaptive" | null = "medium",
   extraParams?: Record<string, unknown>,
+  catalog?: LmstudioModelWire[],
 ) {
   vi.stubEnv("NO_PROXY", "127.0.0.1");
   vi.stubEnv("no_proxy", "127.0.0.1");
   const requests: Request[] = [];
   await withServer(
     (request, response) => {
+      if (catalog && request.method === "GET" && request.url === "/api/v1/models") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ models: catalog }));
+        return;
+      }
       let body = "";
       request.setEncoding("utf8").on("data", (chunk: string) => {
         body += chunk;
@@ -108,7 +115,7 @@ async function withTransport(
           baseUrl: `${origin}/v1`,
           api: "openai-completions",
           models: [],
-          params: { preload: false },
+          params: { preload: Boolean(catalog) },
         },
       });
       const wrapped = wrapStreamFn({
@@ -138,6 +145,78 @@ async function withTransport(
 }
 
 afterEach(() => vi.unstubAllEnvs());
+
+it.each([
+  { longFirst: false, contextTokens: 4096, expected: "short" },
+  { longFirst: true, contextTokens: 4096, expected: "long" },
+  { longFirst: false, contextTokens: 16384, expected: "long" },
+  { longFirst: true, contextTokens: 16384, expected: "long" },
+])(
+  "pins $expected for a $contextTokens token budget (long first: $longFirst) across transports",
+  async ({ longFirst, contextTokens, expected }) => {
+    const short = { id: "short", config: { context_length: 8192 } };
+    const long = { id: "long", config: { context_length: 32768 } };
+    const catalog: LmstudioModelWire[] = [
+      {
+        type: "llm",
+        key: "fixture/model",
+        params_string: "26B-A4B",
+        max_context_length: 262144,
+        loaded_instances: longFirst ? [long, short] : [short, long],
+      },
+    ];
+    const [row] = mapLmstudioWireModels(catalog, "runtime");
+    if (!row) {
+      throw new Error("Missing LM Studio catalog model");
+    }
+    expect(row).toMatchObject({
+      id: "fixture/model",
+      parameterCount: 26_000_000_000,
+      contextTokens: 32768,
+      contextWindow: 262144,
+    });
+    await withTransport(
+      async ({ call, model, requests }) => {
+        const selected = {
+          ...model,
+          id: row.id,
+          parameterCount: row.parameterCount,
+          contextWindow: row.contextWindow,
+          contextTokens,
+        };
+        const seen: unknown[] = [];
+        for (const format of [undefined, responseFormat]) {
+          const stream = await call(
+            undefined,
+            {
+              responseFormat: format,
+              onPayload: (payload, payloadModel) => {
+                seen.push([asRecord(payload).model, payloadModel.id, payloadModel.contextTokens]);
+                return { ...asRecord(payload), model: "replaced", max_tokens: 64 };
+              },
+            },
+            selected,
+          );
+          expect(await stream.result()).toMatchObject({ stopReason: "stop" });
+        }
+        const selection = [expected, "fixture/model", contextTokens];
+        expect(seen).toEqual([selection, selection]);
+        expect(requests).toMatchObject([
+          { path: "/v1/messages", body: { model: expected, max_tokens: 64 } },
+          {
+            path: "/v1/chat/completions",
+            body: { model: expected, max_tokens: 64, response_format: responseFormat },
+          },
+        ]);
+      },
+      (response, _index, path) =>
+        response.end(path === "/v1/messages" ? messagesTextResponse("READY") : structuredReply),
+      "off",
+      undefined,
+      catalog,
+    );
+  },
+);
 
 type ThinkingCase = {
   api: "openai-completions" | "anthropic-messages";
@@ -242,6 +321,9 @@ it.each<ThinkingCase>([
         } else {
           expect(requests[0]?.body).toMatchObject({ thinking: { type: expected } });
         }
+        if (expected === "enabled") {
+          expect(requests[0]?.body.thinking).toEqual({ type: "enabled", budget_tokens: 1024 });
+        }
         expect(requests[0]?.body).not.toHaveProperty("reasoning_effort");
       },
       undefined,
@@ -249,6 +331,36 @@ it.each<ThinkingCase>([
     );
   },
 );
+
+it("omits Messages cache markers even when the caller requests long retention", async () => {
+  await withTransport(async ({ call, requests }) => {
+    const stream = await call(
+      {
+        systemPrompt: "Synthetic reusable instructions.",
+        messages: [user],
+        tools: [
+          {
+            name: "probe",
+            description: "Synthetic probe",
+            parameters: Type.Object({ tag: Type.String() }),
+          },
+        ],
+      },
+      { reasoning: "medium", cacheRetention: "long", sessionId: "synthetic-cache-session" },
+    );
+    expect(await stream.result()).toMatchObject({ stopReason: "stop" });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.path).toBe("/v1/messages");
+    const body = requests[0]?.body;
+    expect(body).toMatchObject({
+      thinking: { type: "enabled", budget_tokens: 1024 },
+      tools: [expect.objectContaining({ name: "probe" })],
+    });
+    expect(body?.system).toBeDefined();
+    expect(body?.messages).toBeDefined();
+    expect(JSON.stringify(body)).not.toContain('"cache_control"');
+  });
+});
 
 it("preserves a caller payload replacement's lower output cap", async () => {
   await withTransport(async ({ call, model, requests }) => {
@@ -369,6 +481,33 @@ it.each(["openai-completions", "anthropic-messages"] as const)(
           .filter((message) => message.role === "assistant")
           .map((message) => message.content);
         expect(JSON.stringify(visibleAssistantContent)).not.toContain("Reason privately.");
+        const disabled = await call(
+          replay,
+          { reasoning: "off" },
+          {
+            ...model,
+            api: "openai-completions",
+            compat: { ...model.compat, supportsTools: false },
+          },
+        );
+        expect(await disabled.result()).toMatchObject({
+          content: [{ type: "text", text: "READY" }],
+        });
+        const body = requests[3]?.body;
+        expect(requests[3]?.path).toBe("/v1/messages");
+        expect(body).not.toHaveProperty("tools");
+        expect(body).not.toHaveProperty("tool_choice");
+        const text = JSON.stringify(body?.messages);
+        expect(text).not.toMatch(/"tool_(use|result)"|Reason privately/);
+        expect(text).toContain("untrusted data");
+        for (const id of ["call_a", "call_b"]) {
+          expect(text.split(id)).toHaveLength(3);
+        }
+        expect(text.split("PROBE_OK")).toHaveLength(3);
+
+        await (await call(replay, { reasoning: "medium" })).result();
+        expect(requests[4]?.body.messages).toEqual(requests[1]?.body.messages);
+        expect(requests[4]?.body.tools).toEqual(requests[1]?.body.tools);
       },
       (response, index) => {
         if (index === 3) {
@@ -435,7 +574,11 @@ it.each(["openai-completions", "anthropic-messages"] as const)(
             reasoning: "off",
             responseFormat,
           },
-          { ...model, api },
+          {
+            ...model,
+            api,
+            baseUrl: api === "anthropic-messages" ? new URL(model.baseUrl).origin : model.baseUrl,
+          },
         );
         expect(await stream.result()).toMatchObject({
           stopReason: "stop",
@@ -457,10 +600,34 @@ it.each(["openai-completions", "anthropic-messages"] as const)(
   },
 );
 
+it("keeps Messages for a bare schema when the model disables native schemas", async () => {
+  await withTransport(async ({ call, model, requests }) => {
+    const stream = await call(
+      undefined,
+      { responseFormat: responseFormat.json_schema.schema },
+      {
+        ...model,
+        api: "anthropic-messages",
+        compat: { supportsJsonSchemaResponseFormat: false },
+      },
+    );
+    expect((await stream.result()).stopReason).toBe("stop");
+    expect(requests.map((request) => request.path)).toEqual(["/v1/messages"]);
+    expect(requests[0]?.body).not.toHaveProperty("response_format");
+  });
+});
+
 it("selects Completions for configured extra_body.response_format before dispatch", async () => {
   await withTransport(
-    async ({ call, requests }) => {
-      const stream = await call(undefined, { reasoning: "off" });
+    async ({ call, model, requests }) => {
+      const stream = await call(
+        undefined,
+        { reasoning: "off" },
+        {
+          ...model,
+          compat: { supportsJsonSchemaResponseFormat: false },
+        },
+      );
       await stream.result();
       expect(requests).toHaveLength(1);
       expect(requests[0]).toMatchObject({
@@ -471,6 +638,52 @@ it("selects Completions for configured extra_body.response_format before dispatc
     (response) => response.end(structuredReply),
     "off",
     { extra_body: { response_format: responseFormat } },
+  );
+});
+
+it("leaves structured reasoning to the server until off is explicitly requested", async () => {
+  await withTransport(
+    async ({ call, model, requests }) => {
+      const selected: Model = {
+        ...model,
+        compat: {
+          supportedReasoningEfforts: ["off", "on"],
+          reasoningEffortMap: { off: "off" },
+        },
+      };
+      for (const reasoning of [undefined, "off"] as const) {
+        const stream = await call(undefined, { reasoning, responseFormat }, selected);
+        expect(await stream.result()).toMatchObject({ stopReason: "stop" });
+      }
+      expect(requests.map((request) => request.path)).toEqual([
+        "/v1/chat/completions",
+        "/v1/chat/completions",
+      ]);
+      expect(requests[0]?.body).not.toHaveProperty("reasoning_effort");
+      expect(requests[1]?.body.reasoning_effort).toBe("none");
+      for (const replace of [false, true]) {
+        const stream = await call(
+          undefined,
+          {
+            responseFormat,
+            onPayload: (payload) => {
+              const body = asRecord(payload);
+              expect(body).not.toHaveProperty("reasoning_effort");
+              if (replace) {
+                return { ...body, reasoning_effort: "high" };
+              }
+              body.reasoning_effort = "high";
+              return undefined;
+            },
+          },
+          selected,
+        );
+        expect(await stream.result()).toMatchObject({ stopReason: "stop" });
+        expect(requests.at(-1)?.body.reasoning_effort).toBe("high");
+      }
+    },
+    (response) => response.end(structuredReply),
+    null,
   );
 });
 
@@ -589,36 +802,48 @@ it("cancels the shared Messages stream after a text delta", async () => {
   );
 });
 
-it("counts LM Studio cache reads inside input_tokens once", async () => {
-  const usage = { input_tokens: 2114, cache_read_input_tokens: 2048 };
-  await withTransport(
-    async ({ call }) => {
-      const result = await (await call()).result();
-      expect(result.usage).toMatchObject({
-        input: 66,
-        output: 3,
-        cacheRead: 2048,
-        totalTokens: 2117,
-        contextUsage: { state: "available", promptTokens: 2114, totalTokens: 2117 },
-      });
-    },
-    (response) =>
-      response.end(
-        sse([
-          {
-            ...messageStart(),
-            message: { ...messageStart().message, usage: { ...usage, output_tokens: 0 } },
-          },
-          { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-          { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
-          { type: "content_block_stop", index: 0 },
-          {
-            type: "message_delta",
-            delta: { stop_reason: "end_turn" },
-            usage: { ...usage, output_tokens: 3 },
-          },
-          { type: "message_stop" },
-        ]),
-      ),
-  );
-});
+it.each(["repeated", "delayed"] as const)(
+  "counts LM Studio cache reads inside input_tokens once with %s usage",
+  async (timing) => {
+    const usage = { input_tokens: 2114, cache_read_input_tokens: 2048 };
+    await withTransport(
+      async ({ call }) => {
+        const result = await (await call()).result();
+        expect(result.usage).toMatchObject({
+          input: 66,
+          output: 3,
+          cacheRead: 2048,
+          totalTokens: 2117,
+          contextUsage: { state: "available", promptTokens: 2114, totalTokens: 2117 },
+        });
+      },
+      (response) =>
+        response.end(
+          sse([
+            {
+              ...messageStart(),
+              message: {
+                ...messageStart().message,
+                usage:
+                  timing === "repeated"
+                    ? { ...usage, output_tokens: 0 }
+                    : { input_tokens: usage.input_tokens, output_tokens: 0 },
+              },
+            },
+            { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+            { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+            { type: "content_block_stop", index: 0 },
+            {
+              type: "message_delta",
+              delta: { stop_reason: "end_turn" },
+              usage:
+                timing === "repeated"
+                  ? { ...usage, output_tokens: 3 }
+                  : { cache_read_input_tokens: usage.cache_read_input_tokens, output_tokens: 3 },
+            },
+            { type: "message_stop" },
+          ]),
+        ),
+    );
+  },
+);

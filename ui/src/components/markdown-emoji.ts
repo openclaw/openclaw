@@ -6,14 +6,11 @@ import {
   replaceMarkdownTextMatches,
 } from "./markdown-text-replacements.ts";
 
-// Match only known names so an unknown shortcode's closing colon can still
-// open a known shortcode, as in :unknown:smile:.
 const shortcodePattern = new RegExp(
   ":(?:" + Object.keys(emojiDefinitions).map(escapeRegExp).join("|") + "):",
   "g",
 );
 
-/** Reader documents expand named emoji in prose while preserving literal URLs. */
 export function installMarkdownEmoji(parser: MarkdownIt): void {
   parser.core.ruler.after("linkify", "emoji", (state) => {
     for (const children of markdownInlineChildren(state.tokens)) {

@@ -10,9 +10,10 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { TemplateArtwork } from "./template-artwork.tsx";
 import { createTemplateAutomationDialog } from "./template-automation-dialog.tsx";
+import { createTemplatePluginDialog } from "./template-plugin-dialog.tsx";
 import { TemplatePluginIcon, TemplatePluginName } from "./template-plugin-icon.tsx";
 import type { TemplatesCatalogViewProps } from "./templates-catalog-view-props.ts";
-import { TemplateAddFeedback } from "./templates-detail-view.tsx";
+import { TemplateAddFeedback, TemplateContentsSkeleton } from "./templates-detail-view.tsx";
 import "../../styles/templates-catalog.css";
 import { TemplateWorkspaceFiles } from "./templates-workspace-files.tsx";
 
@@ -24,12 +25,12 @@ const categories: Array<{ key: Category; labelKey: string; icon: IconName }> = [
   { key: "automations", labelKey: "automations", icon: "clock" },
 ];
 
-/** Presentation-only navigation over the catalog's existing read, consent and Add owner. */
 export function TemplatePreviewView(props: { view: TemplatesCatalogViewProps }) {
   const [category, setCategory] = createSignal<Category | null>(null);
   const [selectedName, setSelectedName] = createSignal<string | null>(null);
   const [allFiles, setAllFiles] = createSignal(false);
   const automation = createTemplateAutomationDialog();
+  const plugin = createTemplatePluginDialog(() => props.view);
   const identity = () => props.view.detail ?? props.view.selected;
   const contents = () => props.view.readDetail()?.contents;
   const items = (key: Category) => contents()?.[key] ?? [];
@@ -124,13 +125,12 @@ export function TemplatePreviewView(props: { view: TemplatesCatalogViewProps }) 
           <h2 ref={(element) => (heading = element)} tabindex={-1}>
             {title()}
           </h2>
-          <Show when={!category()}>
-            <Show when={identity()}>
+          <Show when={!category() && identity()} keyed>
+            {(entry) => (
               <p class="muted">
-                {t("templatesCatalog.byCreator", { creator: "@" + identity()!.ownerHandle })}
+                {t("templatesCatalog.byCreator", { creator: "@" + entry.ownerHandle })}
               </p>
-            </Show>
-            <p>{props.view.detail?.agentDescription ?? identity()?.summary}</p>
+            )}
           </Show>
         </div>
         <button
@@ -156,19 +156,19 @@ export function TemplatePreviewView(props: { view: TemplatesCatalogViewProps }) 
                 </InlineAlert>
               )}
             >
-              <Loading
-                fallback={
-                  <p class="template-preview__loading" role="status">
-                    {t("templatesCatalog.contentsLoading")}
-                  </p>
-                }
-              >
+              <Loading fallback={<TemplateContentsSkeleton />}>
                 <Show when={contents()}>
                   <Show
                     when={category()}
                     fallback={
                       <div class="template-preview__contents">
-                        <For each={categories}>
+                        <Show
+                          when={props.view.detail?.agentDescription ?? identity()?.summary}
+                          keyed
+                        >
+                          {(summary) => <p class="template-preview__description">{summary}</p>}
+                        </Show>
+                        <For each={categories.filter(({ key }) => items(key).length > 0)}>
                           {(item) => (
                             <button
                               type="button"
@@ -181,7 +181,7 @@ export function TemplatePreviewView(props: { view: TemplatesCatalogViewProps }) 
                                 <small>
                                   {items(item.key)
                                     .map((entry) => entry.name)
-                                    .join(", ") || t("templatesCatalog.noneIncluded")}
+                                    .join(", ")}
                                 </small>
                               </span>
                               <span class="template-package-count template-preview__count">
@@ -201,16 +201,19 @@ export function TemplatePreviewView(props: { view: TemplatesCatalogViewProps }) 
                           when={category() === "instructions" && !allFiles()}
                           fallback={
                             <div class="template-preview__list">
-                              <For
-                                each={category() ? contents()![category()!] : []}
-                                fallback={<p class="muted">{t("templatesCatalog.noneIncluded")}</p>}
-                              >
+                              <For each={category() ? contents()![category()!] : []}>
                                 {(item) => (
                                   <button
                                     type="button"
                                     class="row template-package-row template-preview__row"
                                     onClick={() =>
-                                      "schedule" in item ? automation.open(item) : open(item.name)
+                                      "schedule" in item
+                                        ? automation.open(item)
+                                        : "kind" in item &&
+                                            item.kind === "plugin" &&
+                                            item.source === "clawhub"
+                                          ? plugin.open(item)
+                                          : open(item.name)
                                     }
                                   >
                                     {"kind" in item && item.kind === "plugin" ? (
@@ -248,15 +251,10 @@ export function TemplatePreviewView(props: { view: TemplatesCatalogViewProps }) 
                             </div>
                           }
                         >
-                          <Show
-                            when={contents()!.instructions.length}
-                            fallback={<p class="muted">{t("templatesCatalog.noneIncluded")}</p>}
-                          >
-                            <TemplateWorkspaceFiles
-                              files={contents()!.instructions}
-                              onOpen={(name) => (name ? open(name) : setAllFiles(true))}
-                            />
-                          </Show>
+                          <TemplateWorkspaceFiles
+                            files={contents()!.instructions}
+                            onOpen={(name) => (name ? open(name) : setAllFiles(true))}
+                          />
                         </Show>
                       }
                     >
@@ -333,6 +331,7 @@ export function TemplatePreviewView(props: { view: TemplatesCatalogViewProps }) 
           </button>
         </openclaw-modal-actions>
       </footer>
+      <plugin.Dialog />
       <automation.Dialog />
     </section>
   );

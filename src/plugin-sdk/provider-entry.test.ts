@@ -1,6 +1,20 @@
-import { expect, it, vi } from "vitest";
+import type {
+  BuildOpenAICompatibleProviderCatalogParams,
+  LiveModelCatalogFetchGuard,
+  OpenAICompatibleModelDiscoveryOptions,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import type { buildSingleProviderApiKeyCatalog as PublicBuildSingleProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-shared";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import { capturePluginRegistration as captureRegistration } from "../plugins/captured-registration.js";
+import { runProviderCatalog, runProviderStaticCatalog } from "../plugins/provider-discovery.js";
+import { clearLiveCatalogCacheForTests } from "../plugins/provider-live-catalog-cache.js";
+import {
+  bindProviderManifestModelDefaults,
+  captureProfileDefaultSources,
+  hasProfileDefaultOrigin,
+  prepareProviderManifestModelDefaults,
+} from "../plugins/provider-manifest-defaults.js";
 import type { ProviderCatalogContext } from "../plugins/types.js";
 import { createWebSearchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
 import { buildCatalogModel } from "./provider-catalog.test-support.js";
@@ -8,6 +22,17 @@ import {
   defineSingleProviderPluginEntry,
   type SingleProviderPluginOptions,
 } from "./provider-entry.js";
+
+const { fetchGuard } = vi.hoisted(() => ({ fetchGuard: vi.fn<LiveModelCatalogFetchGuard>() }));
+vi.mock("./ssrf-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./ssrf-runtime.js")>()),
+  fetchWithSsrFGuard: fetchGuard,
+}));
+
+afterEach(() => {
+  clearLiveCatalogCacheForTests();
+  fetchGuard.mockReset();
+});
 
 const demoPlugin = { id: "demo", name: "Demo Provider", description: "Demo provider plugin" };
 
@@ -26,7 +51,7 @@ const wizardMetadata = {
 };
 type Provider = Extract<SingleProviderPluginOptions["provider"], { label: string }>;
 function createEntry(
-  provider: Partial<Provider> | SingleProviderPluginOptions["provider"] = {},
+  provider: Partial<Provider> | SingleProviderPluginOptions["provider"],
   overrides: Partial<SingleProviderPluginOptions> = {},
   define = defineSingleProviderPluginEntry,
 ) {
@@ -86,13 +111,252 @@ async function captureProviderEntry(
 ) {
   const captured = captureRegistration(entry);
   const provider = captured.providers[0];
-  const modelCatalogProvider = captured.modelCatalogProviders[0];
   const catalog = await provider?.catalog?.run(catalogContext(config));
   const staticCatalog = await provider?.staticCatalog?.run(catalogContext(config));
-  await modelCatalogProvider?.liveCatalog?.(catalogContext(config));
-  await modelCatalogProvider?.staticCatalog?.(catalogContext(config));
   return { captured, provider, catalog, staticCatalog };
 }
+
+it("keeps public builder contracts callable without arguments", async () => {
+  const value = { baseUrl: "https://builder.example/v1", models: [] };
+  const keys: string[] = [];
+  const builder: Parameters<typeof PublicBuildSingleProviderCatalog>[0]["buildProvider"] = (
+    apiKey = "standalone-key",
+  ) => {
+    keys.push(apiKey);
+    return value;
+  };
+  const liveBuilder: BuildOpenAICompatibleProviderCatalogParams["buildProvider"] = builder;
+  expect(await builder()).toBe(value);
+  expect(await liveBuilder()).toBe(value);
+  expect(keys).toEqual(["standalone-key", "standalone-key"]);
+});
+
+it("calls declared builders without supplying a provider-specific optional argument", async () => {
+  const ctx: ProviderCatalogContext = {
+    ...catalogContext(),
+    manifestModelDefaults: Object.freeze({
+      models: Object.freeze([
+        Object.freeze({ id: "default", compat: Object.freeze({ defaultThinkingLevel: "high" }) }),
+      ]),
+    }),
+  };
+  const catalog = {
+    baseUrl: "https://builder.example/v1",
+    models: [createModel("custom", "Custom"), createModel("default", "Exact")],
+  };
+  const buildProvider = vi.fn((apiKey = "provider-key") => ({ ...catalog, apiKey }));
+  const buildStaticProvider = vi.fn((apiKey = "provider-key") => ({ ...catalog, apiKey }));
+  const { providers } = captureRegistration(
+    createEntry({ catalog: { buildProvider, buildStaticProvider } }),
+  );
+  const provider = providers[0]!;
+  const live = await provider.catalog!.run(ctx);
+  const offline = await provider.staticCatalog!.run(ctx);
+  expect(buildProvider).toHaveBeenCalledExactlyOnceWith();
+  expect(buildStaticProvider).toHaveBeenCalledExactlyOnceWith();
+  expect(live).toEqual({ provider: { ...catalog, apiKey: "test-key" } });
+  expect(offline).toEqual({ provider: { ...catalog, apiKey: "provider-key" } });
+  expect(catalog.models[0]?.compat?.defaultThinkingLevel).toBeUndefined();
+  expect(catalog.models[1]?.compat?.defaultThinkingLevel).toBeUndefined();
+});
+
+it("lets custom catalog hooks pass captured defaults to their own builder", async () => {
+  const ctx: ProviderCatalogContext = {
+    ...catalogContext(),
+    manifestModelDefaults: Object.freeze({
+      models: Object.freeze([
+        Object.freeze({ id: "custom", compat: Object.freeze({ defaultThinkingLevel: "high" }) }),
+      ]),
+    }),
+  };
+  const buildProvider = vi.fn((defaults: ProviderCatalogContext["manifestModelDefaults"]) => ({
+    baseUrl: "https://builder.example/v1",
+    models: [{ ...createModel("custom", "Custom"), compat: defaults?.models[0]?.compat }],
+  }));
+  const run = async (context: ProviderCatalogContext) => ({
+    provider: buildProvider(context.manifestModelDefaults),
+  });
+  const { providers } = captureRegistration(createEntry({ catalog: { run, staticRun: run } }));
+  const provider = providers[0]!;
+  const live = await provider.catalog!.run(ctx);
+  const offline = await provider.staticCatalog!.run(ctx);
+  expect(buildProvider.mock.calls).toEqual([
+    [ctx.manifestModelDefaults],
+    [ctx.manifestModelDefaults],
+  ]);
+  expect(live).toEqual(offline);
+  expect(live).toMatchObject({
+    provider: { models: [{ id: "custom", compat: { defaultThinkingLevel: "high" } }] },
+  });
+});
+
+function createProfileProvider(
+  origin = "bundled",
+  live = true,
+  projectRows?: OpenAICompatibleModelDiscoveryOptions["projectRows"],
+) {
+  const id = "deepseek-v4-flash";
+  const seed = {
+    api: "openai-completions" as const,
+    baseUrl: "https://catalog.example/v1",
+    models: [
+      {
+        id,
+        reasoning: true,
+        contextWindow: 128_000,
+        maxTokens: 8192,
+        compat: { defaultThinkingLevel: "off", supportsTools: true },
+      },
+    ],
+  };
+  const modelCatalog = { providers: { deepseek: seed } };
+  const { defaults } = prepareProviderManifestModelDefaults({
+    pluginId: "deepseek",
+    origin,
+    providerCatalogEntry: "./provider-discovery.ts",
+    providerDiscoverySource: "/plugins/deepseek/provider-discovery.ts",
+    modelCatalog,
+  });
+  const entry = createEntry(
+    {
+      id: "deepseek",
+      aliases: ["deepseek-alias"],
+      auth: [],
+      catalog: {
+        ...(live ? { liveModelDiscovery: { ttlMs: 0, projectRows } } : {}),
+        discoveryMode: "strict",
+        allowExplicitBaseUrl: true,
+      },
+    },
+    { id: "deepseek", manifest: { modelCatalog } },
+  );
+  const provider = captureRegistration(entry).providers[0];
+  assert(provider);
+  return { id, seed, defaults, provider: bindProviderManifestModelDefaults(provider, defaults) };
+}
+
+it("projects admitted defaults in a declarative catalog without live discovery", async () => {
+  const { provider } = createProfileProvider("bundled", false);
+  const result = await runProviderCatalog({ provider, ...catalogContext() });
+  assert(result && "provider" in result);
+  expect(result.provider.models[0]?.compat?.defaultThinkingLevel).toBe("high");
+  expect(hasProfileDefaultOrigin(result.provider.models[0]?.compat)).toBe(true);
+  expect(result.provider.apiKey).toBe("test-key");
+  expect(fetchGuard).not.toHaveBeenCalled();
+});
+
+it.each(["bundled", "global"])(
+  "keeps %s defaults exact through registered static and live manifest catalogs",
+  async (origin) => {
+    const { id, seed, defaults, provider } = createProfileProvider(origin);
+    const before = structuredClone(seed);
+    const ids = [id, `${id}-preview`, id.toUpperCase()];
+    const baseUrl = "https://override.example/v1";
+    const release = vi.fn(async () => {});
+    fetchGuard.mockResolvedValue({
+      response: Response.json({ data: ids.map((modelId) => ({ id: modelId })) }),
+      finalUrl: `${baseUrl}/models`,
+      release,
+    });
+    const offline = await runProviderStaticCatalog({ provider });
+    assert(offline && "provider" in offline);
+    expect(offline.provider.baseUrl).toBe(seed.baseUrl);
+    expect(fetchGuard).not.toHaveBeenCalled();
+    const live = await runProviderCatalog({
+      provider,
+      providerIds: ["deepseek-alias"],
+      ...catalogContext(configuredModels("deepseek", baseUrl)),
+    });
+    assert(live && "provider" in live);
+    expect(live.provider).toMatchObject({ baseUrl, apiKey: "test-key" });
+    expect(live.provider.models.map((row) => row.id).toSorted()).toEqual(ids.toSorted());
+    expect(live.outcomes).toMatchObject([
+      { provider: "deepseek", status: "ready", modelIdCatalog: { baseUrl, modelIds: ids } },
+    ]);
+    for (const exact of [
+      offline.provider.models.find((row) => row.id === id),
+      live.provider.models.find((row) => row.id === id),
+    ]) {
+      assert(exact);
+      expect(exact.compat?.defaultThinkingLevel).toBe(origin === "bundled" ? "high" : "off");
+      expect(hasProfileDefaultOrigin(exact.compat)).toBe(origin === "bundled");
+      expect(captureProfileDefaultSources([exact.compat])[0]).toBe(
+        captureProfileDefaultSources(defaults?.deepseek?.models.map((row) => row.compat) ?? [])[0],
+      );
+    }
+    for (const row of live.provider.models.filter((model) => model.id !== id)) {
+      expect(row.compat).toStrictEqual({ defaultThinkingLevel: "off", supportsTools: true });
+      expect(hasProfileDefaultOrigin(row.compat)).toBe(false);
+      expect(row.contextWindow).toBe(128_000);
+    }
+    expect(fetchGuard).toHaveBeenCalledOnce();
+    expect(fetchGuard.mock.calls[0]?.[0].url).toBe(`${baseUrl}/models`);
+    expect(new Headers(fetchGuard.mock.calls[0]?.[0].init?.headers).get("Authorization")).toBe(
+      "Bearer test-key",
+    );
+    expect(release).toHaveBeenCalledOnce();
+    expect(seed).toStrictEqual(before);
+  },
+);
+
+it.each([
+  [200, "ready"],
+  [401, "auth-rejected"],
+  [503, "unavailable"],
+] as const)("preserves strict %s outcomes with admitted defaults", async (status, outcome) => {
+  const { provider } = createProfileProvider();
+  const context = catalogContext();
+  const release = vi.fn(async () => {});
+  fetchGuard.mockResolvedValue({
+    response: Response.json({ data: [] }, { status }),
+    finalUrl: "https://catalog.example/v1/models",
+    release,
+  });
+  const result = await runProviderCatalog({ provider, ...context });
+  expect(result?.outcomes).toMatchObject([{ provider: "deepseek", status: outcome }]);
+  if (result && "provider" in result) {
+    expect(result.provider.models).toEqual([]);
+  } else {
+    expect(result).toMatchObject({ providers: {} });
+  }
+  expect(release).toHaveBeenCalledOnce();
+  const resolveProviderApiKey = vi.fn(() => ({ apiKey: undefined }));
+  await expect(
+    runProviderCatalog({ provider, ...context, providerIds: [], resolveProviderApiKey }),
+  ).resolves.toBeNull();
+  expect(resolveProviderApiKey).not.toHaveBeenCalled();
+  await expect(
+    runProviderCatalog({ provider, ...context, resolveProviderApiKey }),
+  ).resolves.toBeNull();
+  expect(fetchGuard).toHaveBeenCalledOnce();
+});
+
+it.each(["low", "off", "high", undefined] as const)(
+  "preserves an account projection's exact default %s",
+  async (defaultThinkingLevel) => {
+    const { buildOpenAICompatibleLiveModels } = await import("./provider-catalog-live-runtime.js");
+    const { id, seed, provider } = createProfileProvider("bundled", true, (rows, fallback) => {
+      const models = buildOpenAICompatibleLiveModels(rows, fallback);
+      expect(models).toHaveLength(1);
+      const model = models[0];
+      assert(model);
+      return [{ ...model, compat: { ...model.compat, defaultThinkingLevel } }];
+    });
+    const before = structuredClone(seed);
+    fetchGuard.mockResolvedValue({
+      response: Response.json({ data: [{ id }] }),
+      finalUrl: `${seed.baseUrl}/models`,
+      release: async () => {},
+    });
+    const result = await runProviderCatalog({ provider, ...catalogContext() });
+    assert(result && "provider" in result);
+    const exact = result.provider.models.find((row) => row.id === id);
+    assert(exact);
+    expect(exact.compat?.defaultThinkingLevel).toBe(defaultThinkingLevel);
+    expect(hasProfileDefaultOrigin(exact.compat)).toBe(false);
+    expect(seed).toStrictEqual(before);
+  },
+);
 
 it("keeps static catalog registration independent of live discovery", async () => {
   const liveCatalog = { provider: { baseUrl: "https://live.test/v1", models: [] } };
@@ -294,7 +558,6 @@ it("supports provider overrides, explicit env vars, and extra registration", asy
     configuredModels("gateway", "https://override.test/v1", [router]),
   );
   expect(captured.providers).toHaveLength(1);
-  expect(captured.modelCatalogProviders).toHaveLength(1);
   expect(captured.webSearchProviders).toHaveLength(1);
 
   expect(provider).toMatchObject({

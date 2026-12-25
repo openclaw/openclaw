@@ -1,10 +1,8 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { restoreMocksAndGlobals } from "../../test-helpers/mock-cleanup.ts";
 import { observeWindowMessage } from "./window-message.ts";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 function sourceWindow(): Window {
   const frame = document.body.appendChild(document.createElement("iframe"));

@@ -1,6 +1,7 @@
 import { spawnSync, type SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,8 +29,15 @@ import { collectBundledPluginBuildEntries } from "../../scripts/lib/bundled-plug
 import { CompilerInputSnapshot } from "../../scripts/lib/compiler-input-snapshot.mts";
 import * as liveGatewayDistFence from "../../scripts/lib/live-gateway-dist-fence.mts";
 import { createManagedCommandInvocation } from "../../scripts/lib/managed-child-process.mts";
-import { TSDOWN_UNIFIED_DTS_CONFIG_GROUPS } from "../../scripts/lib/tsdown-config-groups.mts";
-import { cleanTsdownOutputRoots } from "../../scripts/tsdown-build.mts";
+import * as processMemory from "../../scripts/lib/process-memory.mts";
+import {
+  TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS,
+  TSDOWN_UNIFIED_DTS_CONFIG_GROUPS,
+} from "../../scripts/lib/tsdown-config-groups.mts";
+import {
+  cleanTsdownOutputRoots,
+  resolveTsdownBuildInvocation,
+} from "../../scripts/tsdown-build.mts";
 import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
@@ -99,8 +107,6 @@ function expectWindowsStep(
 }
 
 function buildMemoryLimit(cgroupGiB: number) {
-  // A cgroup-only fixture still reads Linux MemAvailable. Pin the host facts so
-  // concurrent CI work cannot change the admission this scenario exercises.
   return {
     platform: "linux",
     availableMemoryBytes: 16 * 1024 ** 3,
@@ -299,13 +305,16 @@ describe("resolveBuildAllSteps", () => {
     expect(signatures[1]).toBe(signatures[0]);
   });
 
-  it("plans native protocol generation before compilation", () => {
+  it("plans protocol validators and native models before compilation", () => {
     for (const profile of ["full", "package", "ciArtifacts"]) {
       for (const skipDts of ["0", "1"]) {
         const steps = resolveBuildAllSteps(profile, { OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: skipDts });
         const index = (script: string) => steps.findIndex(({ args }) => args.includes(script));
         const generation = index("scripts/prepare-native-protocol.mjs");
+        const validators = index("scripts/prepare-protocol-validators.mjs");
         expect(generation, `${profile}/${skipDts}`).toBeGreaterThanOrEqual(0);
+        expect(validators).toBeGreaterThanOrEqual(0);
+        expect(index("scripts/tsdown-build.mts")).toBeGreaterThan(validators);
         expect(index("scripts/tsdown-build.mts")).toBeGreaterThan(generation);
       }
     }
@@ -320,7 +329,6 @@ describe("resolveBuildAllSteps", () => {
       expect(workerFlag(profile, optOut), profile).toBe("1");
     }
     expect(workerFlag("package", { ...optOut, OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1" })).toBe("1");
-    // Runtime-only builds leave the caller's opt-out in effect.
     expect(
       workerFlag("full", { ...optOut, OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1" }),
     ).toBeUndefined();
@@ -507,8 +515,6 @@ describe("resolveBuildAllSteps", () => {
       );
       expect(writer.options.env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD).toBe("0");
 
-      // Probe the writer's actual launch environment without compiling the declaration graph.
-      // A CLI flag supplies an independent reference across Node versions' V8 overheads.
       const probeArgs = ["-p", 'require("node:v8").getHeapStatistics().heap_size_limit'];
       const probeOptions = {
         ...writer.options,
@@ -532,6 +538,103 @@ describe("resolveBuildAllSteps", () => {
       expect(logger.warn).toHaveBeenCalledTimes(warns ? 1 : 0);
     },
   );
+  it.each([
+    { env: {}, workers: "4", memory: "6GiB", gc: "30" },
+    { env: { GOMAXPROCS: "2" }, workers: "2", memory: "3GiB", gc: "30" },
+    { env: { GOMEMLIMIT: "3GiB" }, workers: "2", memory: "3GiB", gc: "30" },
+    { env: { GOGC: "80" }, workers: "4", memory: "6GiB", gc: "80" },
+    { env: {}, capacityGiB: 8, workers: "2", memory: "3GiB", gc: "30" },
+    { env: { CI: "" }, workers: "2", memory: "3GiB", gc: "30" },
+  ])(
+    "keeps caller tuning distinct from build defaults for the SDK writer: $env",
+    async ({ env, capacityGiB, workers, memory, gc }) => {
+      vi.spyOn(os, "availableParallelism").mockReturnValue(4);
+      vi.spyOn(processMemory, "readProcessCgroupV2Snapshot").mockReturnValue([
+        { directory: "/sys/fs/cgroup/runner", counters: { "cpu.max": "max 100000" } },
+        { directory: "/sys/fs/cgroup", counters: { "cpu.max": null } },
+      ]);
+      const runner = buildRunner();
+      const input = { CI: "true", ...env };
+      const result = await runner.run("ciArtifacts", {
+        env: input,
+        memoryLimit: buildMemoryLimit(capacityGiB ?? 16),
+      });
+      expect(result.exitCode).toBe(0);
+      const writer = expectDefined(
+        runner.calls().find((call) => call.args.includes("scripts/write-plugin-sdk-entry-dts.ts")),
+        "SDK writer invocation",
+      );
+      expect(writer.options.env).toMatchObject({
+        GOMAXPROCS: workers,
+        GOMEMLIMIT: memory,
+        GOGC: gc,
+      });
+      const compiler = resolveTsdownBuildInvocation({
+        args: ["--config", "tsdown.config.ts", "--filter", TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS[0]],
+        env: writer.options.env,
+        ...buildMemoryLimit(capacityGiB ?? 16),
+      });
+      expect(compiler.options.env).toMatchObject({
+        GOMAXPROCS: workers,
+        GOMEMLIMIT: memory,
+        GOGC: gc,
+      });
+      for (const sibling of runner
+        .calls()
+        .filter((call) => call.args.includes("scripts/tsdown-build.mts"))) {
+        expect(sibling.options.env).toMatchObject({
+          GOMAXPROCS: "2",
+          GOMEMLIMIT: "3GiB",
+          GOGC: gc,
+        });
+      }
+      expect(input).toEqual({ CI: "true", ...env });
+    },
+  );
+
+  it.each([
+    { beforeGiB: 16, afterGiB: 10, heap: "12288" },
+    { beforeGiB: 10, afterGiB: 14, heap: "9472" },
+  ])(
+    "requires planned heap and current headroom for SDK admission: $beforeGiB -> $afterGiB",
+    async ({ beforeGiB, afterGiB, heap }) => {
+      vi.spyOn(os, "availableParallelism").mockReturnValue(4);
+      vi.spyOn(processMemory, "readProcessCgroupV2Snapshot").mockReturnValue([
+        { directory: "/sys/fs/cgroup/runner", counters: { "cpu.max": "max 100000" } },
+        { directory: "/sys/fs/cgroup", counters: { "cpu.max": null } },
+      ]);
+      const capacity = 16 * 1024 ** 3;
+      const memory = vi.spyOn(processMemory, "readProcessMemoryCapacity").mockReturnValue({
+        limitBytes: beforeGiB * 1024 ** 3,
+        availableBytes: beforeGiB * 1024 ** 3,
+        capacityBytes: capacity,
+        unresolved: false,
+        usageKnown: true,
+      });
+      const runner = buildRunner();
+      runner.runStep.mockImplementation(() => {
+        memory.mockReturnValue({
+          limitBytes: afterGiB * 1024 ** 3,
+          availableBytes: afterGiB * 1024 ** 3,
+          capacityBytes: capacity,
+          unresolved: false,
+          usageKnown: true,
+        });
+        return { status: 0 };
+      });
+      expect((await runner.run("ciArtifacts", { env: { CI: "true" } })).exitCode).toBe(0);
+      const writer = expectDefined(
+        runner.calls().find((call) => call.args.includes("scripts/write-plugin-sdk-entry-dts.ts")),
+        "SDK writer invocation after memory change",
+      );
+      expect(writer.options.env).toMatchObject({
+        GOMAXPROCS: "2",
+        GOMEMLIMIT: "3GiB",
+        OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: heap,
+      });
+    },
+  );
+
   it("checks package declaration programs in ciArtifacts despite an ambient skip", async () => {
     const env = { OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1" };
     const compilerConfig = (invocation: ReturnType<typeof resolveBuildAllStep>) =>
@@ -669,7 +772,6 @@ describe("resolveBuildAllSteps", () => {
     "preserves source-run declaration choice %s through the canonical runtime build",
     async (skipDts) => {
       const cwd = fs.realpathSync(tempDirs.make("openclaw-source-rebuild-"));
-      // Artifact ownership must stop at this fixture, even inside another checkout.
       fs.writeFileSync(path.join(cwd, "package.json"), JSON.stringify({ name: "openclaw" }));
       fs.writeFileSync(path.join(cwd, "pnpm-workspace.yaml"), "packages: []\n");
       const childEnv = {
@@ -760,7 +862,9 @@ describe("resolveBuildAllSteps", () => {
       const labels = result.timings.map((timing) => timing.label);
       expect(labels).not.toContain(STEP.sdk);
       expect(labels.includes(STEP.unified)).toBe(!runtimeOnly);
-      expect(labels.includes("check-plugin-sdk-exports")).toBe(!runtimeOnly);
+      expect(labels.includes("check-plugin-sdk-exports")).toBe(
+        profile === "package" && !runtimeOnly,
+      );
       expect(labels.includes("clean:dist")).toBe(profile === "package");
       const compilers = invocations.filter((call) =>
         call.args.includes("scripts/tsdown-build.mts"),
@@ -777,7 +881,6 @@ describe("resolveBuildAllSteps", () => {
         OPENCLAW_DEV_SOURCE_ROOT:
           env.OPENCLAW_UPDATE_IN_PROGRESS === "1" ? process.cwd() : "/serving-checkout",
       });
-      // The updater's marker must reach the limit checker so size budgets stay advisory.
       const exportCheck = invocations.find((call) =>
         call.args.includes("scripts/check-plugin-sdk-exports.mts"),
       );
@@ -860,7 +963,6 @@ describe("resolveBuildStepCacheState", () => {
 
   it("lists large nested inventories without an argument-count limit", () => {
     const { rootDir } = buildCacheFixture();
-    // Builds run on the main Node thread; Vitest workers have a different stack budget.
     const result = spawnSync(
       testNodeExecPath,
       [

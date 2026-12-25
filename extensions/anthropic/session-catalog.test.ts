@@ -10,7 +10,11 @@ import type {
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { SessionCatalogProvider as RegisteredSessionCatalogProvider } from "openclaw/plugin-sdk/session-catalog";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  desktopFixtureDataDir,
+  writeDesktopMetadata,
+} from "./session-catalog-desktop.test-support.js";
 import { listClaudeSessions } from "./session-catalog-discovery.js";
 import { listClaudeSessionCatalog } from "./session-catalog-listing.js";
 import {
@@ -136,7 +140,6 @@ async function expectClaudeCatalogEventually(
   );
 }
 
-/** Polls until the provider's watches vouch for coverage and an unchanged tree costs no home I/O. */
 async function expectClaudeCatalogQuiescent<Spy extends { mockClear: () => void }>(
   home: string,
   spies: readonly Spy[],
@@ -237,26 +240,18 @@ function writeIndexedSession(
   return writeTranscript(home, sessionId, [message(sessionId, "user", text, 1)], entry);
 }
 
-async function writeDesktopMetadata(
-  home: string,
-  name: string,
-  metadata: Record<string, unknown>,
-): Promise<void> {
-  const dir = path.join(
-    home,
-    "Library/Application Support/Claude/claude-code-sessions/account/workspace",
-  );
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(dir, `local_${name}.json`), JSON.stringify(metadata));
-}
-
-async function writeIndexedDesktopSession(
+async function writeDesktopSession(
   home: string,
   sessionId: string,
   metadata: Record<string, unknown> = {},
 ): Promise<void> {
-  await writeIndexedSession(home, sessionId, { projectPath: "/work/openclaw", isSidechain: false });
-  await writeDesktopMetadata(home, "fixture", {
+  await writeProject({
+    home,
+    transcripts: {
+      [sessionId]: [message(sessionId, "user", "hello", 1, { entrypoint: "claude-desktop" })],
+    },
+  });
+  await writeDesktopMetadata(desktopFixtureDataDir(home), "fixture", {
     sessionId: DESKTOP_SESSION_ID,
     cliSessionId: sessionId,
     cwd: "/work/openclaw",
@@ -267,8 +262,6 @@ async function writeIndexedDesktopSession(
 
 const DESKTOP_SESSION_ID = "local_11111111-1111-1111-1111-111111111111";
 
-// Fixed synthetic stores with Chromium's encoding byte. The first three use
-// Snappy literal/copy records; the others cover mixed encodings, deletion and WAL alignment.
 const DESKTOP_TABLES = {
   Release:
     "0wHwoQAonwFfaHR0cHM6Ly9jbGF1ZGUuYWkAAWRmcmFtZS1zdG9yZQEBAAAAAAAAAXsiaWQiOiJjZy0yMjIyMjIyMi0yMjIyLTIyMjItMjIyMi0yMjIyMjIyMjIyMjIiLCJuYW1lIjoiUmVsZWFzZSJ9eyJjb2RlOmxvY2FsXzExMTExMTExLTExMTEtMTExMS0xMTExLTExMTExMTExMTExMSI6IppuACQifQAAAAABAAAAAefpa/4AAQN4ALQBAAAAAAEAAAAAj9ki1AAAuQEPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABX+4CLJHVH2w==",
@@ -283,7 +276,7 @@ const DESKTOP_TABLES = {
 };
 
 async function writeDesktopGroupStore(home: string, fixture: keyof typeof DESKTOP_TABLES) {
-  const dir = path.join(home, "Library/Application Support/Claude/Local Storage/leveldb");
+  const dir = path.join(desktopFixtureDataDir(home), "Local Storage", "leveldb");
   const file = path.join(dir, fixture.startsWith("WAL") ? "000001.log" : "000001.ldb");
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(file, Buffer.from(DESKTOP_TABLES[fixture], "base64"));
@@ -412,7 +405,6 @@ async function writeLongPagedTranscript(params: {
   return oldUser;
 }
 
-// Cap positional reads on one transcript; a zero cap simulates mid-window EOF.
 function injectTranscriptShortReads(
   sessionId: string,
   plan: (input: {
@@ -451,7 +443,12 @@ function injectTranscriptShortReads(
   });
 }
 
+beforeEach(() => {
+  vi.stubEnv("LOCALAPPDATA", undefined);
+});
+
 afterEach(async () => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   nodeHostMocks.runNodePtyCommand.mockClear();
   nodeHostMocks.userShellPaths.clear();
@@ -577,7 +574,7 @@ describe("Claude session catalog", () => {
       entries: [{ sessionId, summary: "Explicit config session", isSidechain: false }],
       transcripts: { [sessionId]: [message(sessionId, "user", "explicit root", 1)] },
     });
-    await writeDesktopMetadata(home, "private", {
+    await writeDesktopMetadata(desktopFixtureDataDir(home), "private", {
       cliSessionId: sessionId,
       sessionId: "desktop-private",
       title: "Private desktop title",
@@ -699,7 +696,6 @@ describe("Claude session catalog", () => {
           marker: remote ? { uuid: "history-1" } : { offset: expect.any(Number) },
         },
       });
-      // Names are display metadata, not unique labels; the first resume must fork.
       expect(createSessionEntry.mock.calls[0]?.[0]).toMatchObject({
         displayName: name,
         spawnedCwd: cwd,
@@ -820,9 +816,6 @@ describe("Claude session catalog", () => {
     return await provider?.list({});
   }
 
-  // An OpenClaw session that merely routes its turns through the Claude CLI keeps
-  // its own sidebar row, in whatever group the operator filed it under. Listing
-  // its thread here would hide that row inside the Claude catalog instead.
   it.each([true, false])(
     "lists bound CLI sessions only when adopted (adopted=%s)",
     async (adopted) => {
@@ -920,7 +913,8 @@ describe("Claude session catalog", () => {
         }),
       ),
     });
-    await writeDesktopMetadata(home, "active", {
+    const desktopDir = desktopFixtureDataDir(home);
+    await writeDesktopMetadata(desktopDir, "active", {
       sessionId: "local-active",
       cliSessionId: "desktop-session",
       title: "Desktop title",
@@ -928,7 +922,7 @@ describe("Claude session catalog", () => {
       lastActivityAt: Date.parse("2026-07-04T00:00:00.000Z"),
       isArchived: false,
     });
-    await writeDesktopMetadata(home, "archived", {
+    await writeDesktopMetadata(desktopDir, "archived", {
       sessionId: "local-archived",
       cliSessionId: "archived-session",
       title: "Archived title",
@@ -981,7 +975,7 @@ describe("Claude session catalog", () => {
     let now = performance.now();
     vi.spyOn(performance, "now").mockImplementation(() => now);
     const sessionId = "desktop-custom-group";
-    await writeIndexedDesktopSession(home, sessionId);
+    await writeDesktopSession(home, sessionId);
     const groupFile = await writeDesktopGroupStore(home, "Release");
     const fixedGroupTime = new Date("2026-07-20T12:00:00.000Z");
     await fs.utimes(groupFile, fixedGroupTime, fixedGroupTime);
@@ -1015,7 +1009,7 @@ describe("Claude session catalog", () => {
   it("retains the current Claude Desktop pull request when history is truncated", async () => {
     const home = await createHome();
     const sessionId = "desktop-pull-requests";
-    await writeIndexedDesktopSession(home, sessionId, {
+    await writeDesktopSession(home, sessionId, {
       prNumber: 111772,
       prs: [
         { prNumber: 111772, state: "MERGED" },
@@ -1048,7 +1042,7 @@ describe("Claude session catalog", () => {
       for (const [index, name] of names.entries()) {
         const home = await createHome();
         const sessionId = "desktop-group";
-        await writeIndexedDesktopSession(home, sessionId, { sessionId: `local_${index + 1}` });
+        await writeDesktopSession(home, sessionId, { sessionId: `local_${index + 1}` });
         await writeDesktopGroupStore(home, scenario);
         const page = await listPage({}, home);
         expect(page.sessions[0]).toMatchObject({ threadId: sessionId, source: "claude-desktop" });
@@ -1113,7 +1107,7 @@ describe("Claude session catalog", () => {
       "cli-sidechain-session",
       "discovered-sidechain",
     ]) {
-      await writeDesktopMetadata(home, cliSessionId, {
+      await writeDesktopMetadata(desktopFixtureDataDir(home), cliSessionId, {
         cliSessionId,
         title: "Desktop sidechain",
         isArchived: false,
@@ -1253,7 +1247,7 @@ describe("Claude session catalog", () => {
       name: "New tail rename",
       color: "orange",
     });
-    await writeDesktopMetadata(home, "colored-cli", {
+    await writeDesktopMetadata(desktopFixtureDataDir(home), "colored-cli", {
       cliSessionId: sessionId,
       title: "Desktop title",
     });
@@ -1269,7 +1263,7 @@ describe("Claude session catalog", () => {
     const home = await createHome();
     let now = performance.now();
     vi.spyOn(performance, "now").mockImplementation(() => now);
-    await writeDesktopMetadata(home, "missing", {
+    await writeDesktopMetadata(desktopFixtureDataDir(home), "missing", {
       cliSessionId: "missing-desktop-transcript",
       title: "Missing",
     });
@@ -1289,7 +1283,6 @@ describe("Claude session catalog", () => {
     const homeCalls = (spy: (typeof spies)[number]) =>
       spy.mock.calls.filter(([target]) => typeof target === "string" && target.startsWith(home));
 
-    // Polls re-read until the watch vouches for coverage; from then on an unchanged tree is free.
     await expectClaudeCatalogQuiescent(home, spies, homeCalls, first);
     now += 15_001;
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_600_000);
@@ -1672,7 +1665,6 @@ describe("Claude session catalog", () => {
     const sessionId = "short-read-session";
     const oldUser = await writeLongPagedTranscript({ home, sessionId });
 
-    // The fixture spans multiple 128 KiB windows; each is filled in 4 KiB reads.
     injectTranscriptShortReads(sessionId, ({ length }) => Math.min(length, 4096));
 
     const latest = await readPage({ threadId: sessionId, limit: 2 }, home);
@@ -1697,7 +1689,6 @@ describe("Claude session catalog", () => {
     const sessionId = "truncated-read-session";
     await writeLongPagedTranscript({ home, sessionId, truncated: true });
 
-    // Return one partial reverse read, then simulate truncation with zero bytes.
     injectTranscriptShortReads(sessionId, ({ length, call, firstPosition }) =>
       firstPosition === 0 ? length : call === 0 ? Math.min(length, 8) : 0,
     );
@@ -2068,8 +2059,6 @@ describe("Claude session catalog", () => {
         "local Claude sessions are unavailable in isolated state",
       );
     }
-    // Node starts are outside the process-HOME guard: they must surface the
-    // truthful capability error, not the isolation rejection.
     await expect(
       provider.startTerminalSession?.({
         allowProcessHomeFallback: false,
@@ -2194,5 +2183,84 @@ describe("Claude session catalog", () => {
       }),
     );
   });
+
+  function makeGatewayInvokeError(
+    code: string,
+    errorMessage: string,
+    details?: Record<string, unknown>,
+  ) {
+    return Object.assign(new Error(errorMessage), {
+      name: "GatewayClientRequestError",
+      code,
+      gatewayCode: code,
+      ...(details ? { details } : {}),
+    });
+  }
+
+  it("surfaces missing operator.write scope on paired-node invoke failure without leaking other errors", async () => {
+    const scopeError = {
+      code: "NODE_INVOKE_FAILED",
+      message: "Paired node Claude sessions are unavailable: missing scope: operator.write",
+    };
+    const genericError = {
+      code: "NODE_INVOKE_FAILED",
+      message: "Paired node Claude sessions are unavailable",
+    };
+    const cases = [
+      {
+        rejection: makeGatewayInvokeError("FORBIDDEN", "missing scope: operator.write", {
+          code: "MISSING_SCOPE",
+          missingScope: "operator.write",
+          requiredScopes: ["operator.write"],
+        }),
+        expected: scopeError,
+      },
+      {
+        rejection: makeGatewayInvokeError("INVALID_REQUEST", "missing scope: operator.write"),
+        expected: scopeError,
+      },
+      {
+        rejection: makeGatewayInvokeError("UNAVAILABLE", "missing scope: operator.write", {
+          code: "MISSING_SCOPE",
+          missingScope: "operator.write",
+        }),
+        expected: genericError,
+      },
+      { rejection: new Error("missing scope: operator.write"), expected: genericError },
+      {
+        rejection: makeGatewayInvokeError("FORBIDDEN", "forbidden: token=secret123"),
+        expected: genericError,
+      },
+    ];
+    for (const { rejection, expected } of cases) {
+      const invoke = vi.fn<PluginRuntime["nodes"]["invoke"]>(async () => {
+        throw rejection;
+      });
+      const provider = captureCatalogProvider(
+        nodeRuntime(
+          [{ nodeId: "node-scope", connected: true, commands: [CLAUDE_SESSIONS_LIST_COMMAND] }],
+          invoke,
+        ),
+      );
+      const completions: Promise<void>[] = [];
+      const onHost = vi.fn();
+      const hosts = await provider.list({
+        hostIds: ["node:node-scope"],
+        onHost,
+        waitUntil: (completion) => completions.push(completion),
+      });
+      await Promise.all(completions);
+      expect(hosts).toMatchObject([{ hostId: "node:node-scope", error: expected }]);
+      expect(onHost).toHaveBeenCalledWith(
+        expect.objectContaining({ hostId: "node:node-scope", error: expected }),
+      );
+      expect(invoke).toHaveBeenCalledWith(
+        expect.objectContaining({
+          nodeId: "node-scope",
+          command: CLAUDE_SESSIONS_LIST_COMMAND,
+          scopes: ["operator.write"],
+        }),
+      );
+    }
+  });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

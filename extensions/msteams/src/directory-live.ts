@@ -27,7 +27,7 @@ export async function listMSTeamsDirectoryPeersLive(params: {
 
   const users = await searchGraphUsers({ token, query, top: limit });
 
-  return users.flatMap((user): ChannelDirectoryEntry[] => {
+  const peers = users.flatMap((user): ChannelDirectoryEntry[] => {
     const id = user.id?.trim();
     if (!id) {
       return [];
@@ -44,6 +44,7 @@ export async function listMSTeamsDirectoryPeersLive(params: {
       },
     ];
   });
+  return peers.slice(0, limit);
 }
 
 export async function listMSTeamsDirectoryGroupsLive(params: {
@@ -64,7 +65,6 @@ export async function listMSTeamsDirectoryGroupsLive(params: {
     ? normalizeStringEntries(rawQuery.split("/", 2))
     : [rawQuery, null];
 
-  // Canonical forms compare equal here; channel entries keep their original spelling.
   const normalizedChannelQuery = normalizeLowercaseStringOrEmpty(channelQuery).normalize("NFC");
   const { items: teams } = await listTeamsByNameWithPageInfo(token, teamQuery);
   const results: ChannelDirectoryEntry[] = [];

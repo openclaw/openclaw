@@ -4,7 +4,7 @@ import { GatewayProtocolRequestTimeoutError } from "../../packages/gateway-clien
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatNonDevRecoveryCommand } from "../cli/command-format.js";
 import { probeGatewayStatus } from "../cli/daemon-cli/probe.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "../cli/daemon-cli/restart-health.constants.js";
 import {
@@ -36,6 +36,7 @@ import {
   readGatewayRecentCrashesAsync,
 } from "../infra/gateway-boot-lifecycle.js";
 import { formatGatewayCrash, type GatewayCrashRecord } from "../infra/gateway-crash.js";
+import { formatOpenClawPathLookupCommand } from "../infra/openclaw-path-lookup.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
   formatSecretDegradationRetryHint,
@@ -58,6 +59,7 @@ import {
   formatGatewayClosedDiagnostic,
   formatHealthCheckFailure,
   formatHealthDiagnosticNote,
+  formatTlsRenewalHealthLine,
 } from "./health-format.js";
 import { formatSqliteWalHealthWarning } from "./sqlite-wal-health.js";
 import { formatTelemetryExporterSummary } from "./telemetry-exporter-summary.js";
@@ -71,7 +73,6 @@ function safeDoctorSecretOwnerText(value: string, maxChars: number): string {
   return safe.length <= maxChars ? safe : `${truncateUtf16Safe(safe, maxChars - 1)}…`;
 }
 
-/** Projects Gateway-owned secret degradation into the shared bounded Doctor display shape. */
 function projectDoctorSecretRuntimeDegradations(
   status: Pick<StatusSummary, "degradedSecretOwners" | "secretEgressProxy">,
 ) {
@@ -151,7 +152,7 @@ async function readLocalGatewayCrashFindings(cfg: OpenClawConfig, env?: NodeJS.P
         checkId: "core/doctor/gateway-health",
         severity: "warning" as const,
         message: `Gateway crash history unavailable: ${formatGatewayHealthDiagnostic(error)}`,
-        fixHint: "Inspect `openclaw gateway status --deep` using the same profile and account.",
+        fixHint: `Inspect \`${formatNonDevRecoveryCommand("openclaw gateway status --deep", env)}\` using the same profile and account.`,
       },
     ];
   }
@@ -254,6 +255,16 @@ export async function collectGatewayHealthFindings(
       findings.push(...gatewayCrashFinding(status.recentCrashes ?? []));
     }
     const sqliteWalWarning = formatSqliteWalHealthWarning(status.sqliteWal);
+    const renewal = formatTlsRenewalHealthLine(status);
+    if (renewal) {
+      findings.push({
+        checkId: "core/doctor/gateway-health",
+        severity: "warning",
+        category: "recommended",
+        path: "gateway.tls",
+        message: renewal,
+      });
+    }
     if (status.modelReasoningWarning) {
       findings.push(
         warning(
@@ -345,8 +356,6 @@ function noteGatewayStateDirectory(
 }
 
 async function noteInstalledGatewayStateDirectory(cfg: OpenClawConfig, timeoutMs: number) {
-  // A remote Gateway can use a loopback tunnel or have no configured URL.
-  // Neither case makes the local installed service authoritative.
   if (cfg.gateway?.mode === "remote" || isServiceRepairExternallyManaged()) {
     return;
   }
@@ -365,12 +374,6 @@ async function noteInstalledGatewayStateDirectory(cfg: OpenClawConfig, timeoutMs
   }
 }
 
-/**
- * Probes gateway status and reports user-facing connection/auth/channel warnings.
- *
- * A credentials-required gateway still counts as healthy but unauthenticated when the preauth
- * probe confirms the server is reachable.
- */
 export async function checkGatewayHealth(params: {
   runtime: RuntimeEnv;
   cfg: OpenClawConfig;
@@ -438,7 +441,6 @@ export async function checkGatewayHealth(params: {
       },
     });
     const statusElapsedMs = performance.now() - statusStartedAt;
-    // Preserve five seconds of channel work, plus the measured round-trip and result-delivery margin.
     const transportMs = Math.ceil(statusElapsedMs) + 1_000;
     const diagnosticsTimeoutMs = Math.min(
       30_000,
@@ -458,7 +460,7 @@ export async function checkGatewayHealth(params: {
       note(
         [
           `This command is OpenClaw ${VERSION}; the running Gateway is OpenClaw ${gatewayVersion}.`,
-          "Check `openclaw --version`, `which openclaw`, and `openclaw gateway status --deep`.",
+          `Check \`openclaw --version\`, \`${formatOpenClawPathLookupCommand()}\`, and \`openclaw gateway status --deep\`.`,
           "If this mismatch is unexpected, update PATH so `openclaw` points to the version you want, or reinstall the Gateway service from that same OpenClaw install.",
         ].join("\n"),
         "OpenClaw version mismatch",
@@ -469,6 +471,10 @@ export async function checkGatewayHealth(params: {
         report(sanitizeTerminalText(warning), title);
       }
     };
+    const renewal = formatTlsRenewalHealthLine(status);
+    if (renewal) {
+      params.runtime.log(renewal);
+    }
     noteWarning(status.startupMigrationWarning, "Startup migration warnings");
     const sqliteWalWarning = formatSqliteWalHealthWarning(status.sqliteWal);
     if (sqliteWalWarning) {
@@ -631,7 +637,6 @@ export async function checkGatewayHealth(params: {
   return { healthOk, authenticated: false, status };
 }
 
-/** Doctor callers also create skipped probes without diagnostic fields. */
 type GatewayMemoryProbe = {
   checked: boolean;
   ready: boolean;
@@ -640,7 +645,6 @@ type GatewayMemoryProbe = {
   skipped: boolean;
 };
 
-/** Probes gateway memory readiness without forcing deep embedding checks. */
 export async function probeGatewayMemoryStatus(params: {
   cfg: OpenClawConfig;
 }): Promise<GatewayMemoryProbe> {
@@ -665,7 +669,6 @@ export async function probeGatewayMemoryStatus(params: {
         skipped: false,
       };
     }
-    // An intentional shallow skip must not look like an embedding-readiness failure.
     const gatewayChecked = payload.embedding.checked !== false;
     return {
       checked: gatewayChecked,

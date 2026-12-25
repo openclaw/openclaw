@@ -133,7 +133,6 @@ internal enum class SidebarDestination(
   Agents(stableId = "agents", settingsRoute = SettingsRoute.Agents),
   Automations(stableId = "automations", settingsRoute = SettingsRoute.CronJobs),
   Usage(stableId = "usage", settingsRoute = SettingsRoute.Usage),
-  Dreaming(stableId = "dreaming", settingsRoute = SettingsRoute.Dreaming),
   Terminal(stableId = "terminal", settingsRoute = SettingsRoute.Terminal),
   Desktop(stableId = "desktop", settingsRoute = SettingsRoute.Desktop),
 }
@@ -204,7 +203,7 @@ internal data class SidebarSessionPresentation(
 
 private val agentMainSessionKey = Regex("^agent:[^:]+:main$")
 
-private fun isHomeSession(
+internal fun isHomeSession(
   key: String,
   entry: ChatSessionEntry?,
 ): Boolean = entry?.isMain == true || key == "main" || agentMainSessionKey.matches(key)
@@ -848,6 +847,7 @@ internal fun OpenClawSidebar(
       recentFirst = true,
       nowMs = sessionNowMs,
       personalPins = personalPins,
+      searchQuery = searchState.query,
     )
 
   Column(
@@ -1219,7 +1219,10 @@ private fun SidebarPagesHeader(
           .heightIn(min = 44.dp)
           .clip(RoundedCornerShape(10.dp))
           .clickable(role = Role.Button, onClick = onToggleExpanded)
-          .padding(horizontal = 8.dp),
+          .padding(horizontal = 8.dp)
+          .semantics {
+            stateDescription = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
+          },
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1381,7 +1384,10 @@ private fun SidebarSessionCatalog(
             Modifier
               .fillMaxWidth()
               .clickable(role = Role.Button) { onToggleHost(host.stableId) }
-              .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
+              .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 6.dp)
+              .semantics {
+                stateDescription = if (hostExpanded) nativeString("Expanded") else nativeString("Collapsed")
+              },
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -1428,7 +1434,10 @@ private fun SidebarSessionCatalog(
                 Modifier
                   .fillMaxWidth()
                   .clickable(role = Role.Button) { onToggleWorkspace(workspace.stableId) }
-                  .padding(start = 24.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+                  .padding(start = 24.dp, end = 12.dp, top = 7.dp, bottom = 7.dp)
+                  .semantics {
+                    stateDescription = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
+                  },
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {

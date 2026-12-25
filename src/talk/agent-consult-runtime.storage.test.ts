@@ -81,6 +81,38 @@ describe("voice consult concrete store ownership", () => {
     }
   });
 
+  it("refuses a pinned agent turn if registration replaces the selected session", async () => {
+    const { agentRuntime, consult } = createConsultFixture();
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:phone-desk",
+      storePath: state.statePath("consult", "sessions.sqlite"),
+    };
+    await replaceSessionEntry(target, { sessionId: "selected", updatedAt: 1 });
+    const dispatch = vi.fn<typeof agentRuntime.runCommandFromIngress>(async () => ({
+      ...checkedResult(),
+      payloads: [{ text: "Checked", mediaUrl: null }],
+    }));
+    const cleanup = vi.fn();
+
+    await expect(
+      consult({
+        ...target,
+        agentRuntime: { ...agentRuntime, runCommandFromIngress: dispatch },
+        expectedSessionId: "selected",
+        runner: "agent-turn",
+        onRunStarted: async () => {
+          await replaceSessionEntry(target, { sessionId: "replacement", updatedAt: 2 });
+          return { cleanup };
+        },
+      }),
+    ).rejects.toThrow("session replaced");
+
+    expect(loadSessionEntry(target)?.sessionId).toBe("replacement");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
   it("preserves live run identity and source text through transcript storage", async () => {
     const runIdPrefix = "zoom-meetings:zoom_meeting_11111111-2222-4333-8444-123456789012";
     const { cfg, runEmbeddedAgent, consult } = createConsultFixture();
@@ -177,7 +209,6 @@ describe("voice consult concrete store ownership", () => {
 
 it.each([
   { chatType: "direct", senderIsOwner: true, contextMode: "fork", audience: "owner-private" },
-  // Meeting consults pass no ingress owner bit, so they never inherit owner-private memory.
   { chatType: "direct", senderIsOwner: undefined, contextMode: "fork", audience: "conversation" },
   { chatType: "group", senderIsOwner: true, contextMode: "isolated", audience: "conversation" },
 ] as const)(
@@ -211,7 +242,6 @@ it.each([
       parentSessionLifecycleRevision: root.lifecycleRevision,
       spawnedBySenderIsOwner: senderIsOwner === true,
     });
-    // The consult child's own turn is never the owner; only its receipt can carry that bit.
     const resolution = await resolveMemoryAudienceFromEntry(
       { agentId: "main", sessionKey, sessionId: child.sessionId, senderIsOwner: false, storePath },
       child,

@@ -1,5 +1,3 @@
-/* Multi-value combobox (openclaw-multi-select). The field mirrors the
-   settings input treatment; the menu mirrors the shared picker listbox. */
 openclaw-multi-select {
   display: block;
   flex: 1 1 auto;
@@ -156,7 +154,6 @@ openclaw-multi-select {
   font-size: var(--control-ui-text-sm);
 }
 
-/* Forced colors replace shadows and fills, so both keyboard targets need outlines. */
 @media (forced-colors: active) {
   .multi-select:focus-within,
   .multi-select--open {

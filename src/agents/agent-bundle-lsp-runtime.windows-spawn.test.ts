@@ -6,6 +6,7 @@ import * as windowsSpawn from "../plugin-sdk/windows-spawn.js";
 import type { WindowsSpawnProgram } from "../plugin-sdk/windows-spawn.js";
 import * as bundleLspConfig from "../plugins/bundle-lsp.js";
 import * as ownedStdio from "../process/owned-stdio.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { createBundleLspToolRuntime } from "./agent-bundle-lsp-runtime.js";
 import type { StdioMcpServerLaunchConfig } from "./mcp-stdio.js";
@@ -25,10 +26,7 @@ beforeEach(() => {
   spawn.mockRejectedValue(new Error("stop after spawn"));
   spawnAndWait.mockRejectedValue(new Error("captured Windows spawn"));
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function program(shell: boolean): WindowsSpawnProgram {
   return {
@@ -42,7 +40,7 @@ function program(shell: boolean): WindowsSpawnProgram {
 
 async function expectFailedRuntime(
   config: StdioMcpServerLaunchConfig,
-  options: { abortSignal?: AbortSignal; serverName?: string } = {},
+  options: { abortSignal?: AbortSignal; serverName?: string },
   failure = "stop after spawn",
 ) {
   vi.spyOn(bundleLspConfig, "loadEnabledBundleLspConfig").mockReturnValue({
@@ -88,7 +86,7 @@ it.each([
     expect(sanitation?.baseEnv).not.toBe(process.env);
     expect(sanitation?.baseEnv).toMatchObject(getDefaultEnvironment());
     if (env) {
-      expect(sanitation?.overrides).toStrictEqual(env);
+      expect(sanitation?.configuredOverrides).toStrictEqual(env);
     }
     expect(resolve.mock.calls[0]?.[0]?.env).toBe(sanitized);
     expect(resolve.mock.calls[0]?.[0]?.allowShellFallback).toBe(true);
@@ -142,6 +140,7 @@ describe.skipIf(process.platform === "win32")("bundle LSP child environment", ()
     vi.stubEnv("HOME", "/home/lsp-user");
     vi.stubEnv("LC_ALL", "C.UTF-8");
     vi.stubEnv("RUSTUP_HOME", "/opt/rustup");
+    vi.stubEnv("PYTHONPLATLIBDIR", "lib");
 
     const env = await capturedChildEnv();
 
@@ -152,6 +151,7 @@ describe.skipIf(process.platform === "win32")("bundle LSP child environment", ()
     expect(env.HOME).toBe("/home/lsp-user");
     expect(env.LC_ALL).toBe("C.UTF-8");
     expect(env.RUSTUP_HOME).toBe("/opt/rustup");
+    expect(env.PYTHONPLATLIBDIR).toBeUndefined();
   });
 
   it("still applies the server's configured env", async () => {
@@ -159,10 +159,12 @@ describe.skipIf(process.platform === "win32")("bundle LSP child environment", ()
 
     const env = await capturedChildEnv({
       LSP_LOG_LEVEL: "verbose",
+      PYTHONPLATLIBDIR: "lib64",
       OPENAI_API_KEY: "server-owned",
     });
 
     expect(env.LSP_LOG_LEVEL).toBe("verbose");
+    expect(env.PYTHONPLATLIBDIR).toBe("lib64");
     expect(env.OPENAI_API_KEY).toBe("server-owned");
   });
 

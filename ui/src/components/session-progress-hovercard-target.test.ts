@@ -2,13 +2,13 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../src/gateway/control-ui-contract.js";
-import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { sessionProgressCardsForGateway } from "../lib/session-progress-cards.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { sessionProgressHoverTargetFromEvent } from "./session-progress-hovercard-target.ts";
 import { createHovercard } from "./session-progress-hovercard.test-support.ts";
 
-function mountHovercard(sessionKey = "global", holdProgress = false) {
+function mountHovercard(sessionKey: string, holdProgress = false) {
   const h = createHovercard({ sessionKey, holdProgress });
   document.body.append(h.provider);
   flush();
@@ -77,11 +77,11 @@ describe("session progress hovercard ownership", () => {
   it.each([
     [
       "rate-limited",
-      "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
+      "GitHub is limiting requests. Pull request status may be out of date until the limit resets.",
     ],
     [
       "unavailable",
-      "Couldn’t refresh GitHub status. Check GitHub for the latest; this is the last known status.",
+      "Couldn’t refresh pull request status. If you have a pull request link, check GitHub for the latest.",
     ],
   ] as const)(
     "updates a held hovercard when only PR lookup status becomes %s",
@@ -131,9 +131,7 @@ describe("session progress hovercard ownership", () => {
       await harness.focus();
       await expectPortalText("research progress");
       const error = denied
-        ? new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "Participation required",
+        ? gatewayRequestError("INVALID_REQUEST", "Participation required", {
             details: { code: "SESSION_PARTICIPATION_REQUIRED" },
           })
         : new Error("Temporary connection failure");

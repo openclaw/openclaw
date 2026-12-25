@@ -4,6 +4,7 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { runWithSqliteDatabaseAdmissionTurn } from "../../infra/sqlite-database-admission-turn.js";
 import * as readAdmission from "../../state/agent-database-admission.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -51,7 +52,6 @@ async function withReaders(
       const retained = new Set(workers());
       posts.mockRestore();
       await closeOpenClawStateDatabaseAsync();
-      // Also release workers on the regression's failing path.
       await Promise.all(
         [...retained]
           .filter((worker) => worker.threadId !== -1)
@@ -104,7 +104,6 @@ it.each(["exact", "family", "alias", "history-reuse", "history-first"] as const)
       await closeOpenClawAgentDatabaseByPathAsync(closingPath);
       expect(first!.threadId).toBe(-1);
 
-      // Closing an unrelated database must not retire this pool's replacement worker.
       await read(otherPath);
       const replacement = workers().at(-1)!;
       await closeOpenClawAgentDatabaseByPathAsync(closingPath);
@@ -119,25 +118,21 @@ it.each(["exact", "family", "alias", "history-reuse", "history-first"] as const)
 it("revokes a foreground read waiting for database admission before it can reopen the store", async () => {
   await withReaders(async (state, read) => {
     const storePath = path.join(state.stateDir, "pending.sqlite");
-    const started = createDeferred();
-    const release = createDeferred();
-    const preceding = runWithSqliteDatabaseAdmissionTurn([storePath], async () => {
-      started.resolve();
-      await release.promise;
-    });
+    const startedGate = createEnteredGate();
+    const preceding = runWithSqliteDatabaseAdmissionTurn([storePath], startedGate.wait);
     let pending: Promise<unknown> | undefined;
     try {
-      await started.promise;
+      await startedGate.entered;
       pending = read(storePath);
       const rejected = expect(pending).rejects.toThrow(
         "Session transcript database read was revoked",
       );
       await closeOpenClawAgentDatabaseByPathAsync(storePath);
-      release.resolve();
+      startedGate.release();
       await preceding;
       await rejected;
     } finally {
-      release.resolve();
+      startedGate.release();
       await preceding;
       await pending?.catch(() => undefined);
     }
@@ -175,7 +170,6 @@ it("captures renewed physical validation after queued read admission", async () 
           throw new Error("Read admission was not held");
         }),
       ]);
-      // A preceding writer can renew the same file's proof while this reader is queued.
       invalidateOpenClawAgentDatabaseValidation(database.path, "a maintenance write");
       setOpenClawAgentDatabaseValidation(database);
       release.resolve();

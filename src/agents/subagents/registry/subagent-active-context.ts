@@ -9,54 +9,31 @@ import {
 } from "../../tools/sessions-helpers.js";
 import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
 import { isSubagentRunVisibleToSession } from "./subagent-control-scope.js";
-import { isSubagentDeliveryWithheld } from "./subagent-delivery-state.js";
+import { hasOutstandingSubagentCompletion } from "./subagent-delivery-state.js";
+import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import { buildSubagentList, captureSubagentListReadContext } from "./subagent-list.js";
 import { withSubagentSessionListRead } from "./subagent-registry-read-index.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isRequesterSettleWakeForRun } from "./subagent-requester-settle-identity.js";
+import { createRequesterSettleWakeMatcher } from "./subagent-requester-settle-identity.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
-// Prompt data is sanitized then JSON-quoted so active subagent state cannot add
-// executable prompt instructions through labels or task text.
 function quotePromptData(value: string): string {
   return JSON.stringify(sanitizeForPromptLiteral(value));
 }
 
-// Hard cap on completed children in the parent prompt. Bursty sequential
-// spawn/finish cycles would otherwise grow every later parent turn unbounded.
 const RECENT_PROMPT_MAX_ENTRIES = 8;
 const PENDING_RESULT_MAX_ENTRIES = 8;
 const PENDING_RESULT_MAX_CHARS = 2_000;
 
-/** Possible first lines of this snapshot; the runtime-facts change filter identifies it by them. */
 export const SUBAGENT_SNAPSHOT_HEADINGS = [
   "## Active Subagents",
   "## Recently Completed Subagents",
   "## Child results awaiting delivery",
+  "## Recent Subagents",
 ] as const;
-const [ACTIVE_HEADING, RECENT_HEADING, PENDING_HEADING] = SUBAGENT_SNAPSHOT_HEADINGS;
-
-function hasOutstandingCompletion(entry: SubagentRunRecord): boolean {
-  if (
-    entry.execution.status !== "terminal" ||
-    !Number.isFinite(entry.execution.endedAt) ||
-    isSubagentDeliveryWithheld(entry)
-  ) {
-    return false;
-  }
-  if (entry.requesterSettleWake) {
-    return true;
-  }
-  // Give-up cleanup is terminal unless a requester settle wake still owns delivery.
-  if (entry.delivery?.status === "failed" && typeof entry.cleanupCompletedAt === "number") {
-    return false;
-  }
-  return (
-    entry.completion?.required === true &&
-    ["pending", "in_progress", "failed", "suspended"].includes(entry.delivery?.status ?? "pending")
-  );
-}
+const [ACTIVE_HEADING, RECENT_HEADING, PENDING_HEADING, MIXED_RECENT_HEADING] =
+  SUBAGENT_SNAPSHOT_HEADINGS;
 
 function formatPendingResult(entry: SubagentRunRecord): string {
   const result = resolveSubagentCompletionResultText(entry) ?? "";
@@ -64,7 +41,7 @@ function formatPendingResult(entry: SubagentRunRecord): string {
     "-",
     `run_json=${quotePromptData(entry.runId)};`,
     `session_json=${quotePromptData(entry.childSessionKey)};`,
-    `outcome=${entry.execution.outcome?.status ?? "unknown"};`,
+    `outcome=${subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome)};`,
     `delivery=${entry.delivery?.status ?? "pending"};`,
     `requester_continuation=${entry.requesterSettleWake ? "pending" : "none"};`,
     `task_json=${quotePromptData(truncateUtf16Safe(entry.task, 96))};`,
@@ -73,7 +50,6 @@ function formatPendingResult(entry: SubagentRunRecord): string {
   ].join(" ");
 }
 
-/** Builds a bounded, deterministic snapshot without repeating system instructions. */
 export async function buildActiveSubagentRuntimeContext(params: {
   cfg: OpenClawConfig;
   controllerSessionKey?: string;
@@ -118,24 +94,20 @@ export async function buildActiveSubagentRuntimeContext(params: {
       const runs = visible.filter(
         (entry) => latest.get(entry.childSessionKey.trim())?.runId === entry.runId,
       );
-      // Read every retained generation through the same visibility policy. A newer
-      // execution or a recent-history cutoff cannot acknowledge an older result.
+      const matchesWake = createRequesterSettleWakeMatcher({
+        requesterSessionKey: controllerSessionKey,
+        requesterAgentId: agentId,
+        runsById: snapshot,
+      });
       const pending = visible
-        .filter(hasOutstandingCompletion)
-        // Only the exact dispatching turn already carries this batch as input.
+        .filter(hasOutstandingSubagentCompletion)
         .filter(
           (entry) =>
             !(
               params.runId &&
               entry.requesterSettleWake?.status === "dispatching" &&
               entry.requesterSettleWake.nextAttemptAt === undefined &&
-              isRequesterSettleWakeForRun({
-                entry,
-                runId: params.runId,
-                requesterSessionKey: controllerSessionKey,
-                requesterAgentId: agentId,
-                runsById: snapshot,
-              })
+              matchesWake(entry, params.runId)
             ),
         )
         .toSorted(
@@ -152,12 +124,9 @@ export async function buildActiveSubagentRuntimeContext(params: {
           ? undefined
           : buildSubagentList({
               context: captureSubagentListReadContext(runs, readIndex(), snapshot, recentMinutes),
-              // Prompt fields are registry-owned; enrichment belongs to visible lists.
               sessionEntries: new Map(),
               taskMaxChars: 96,
             });
-      // buildSubagentList returns recent runs in registry order, so sort before
-      // capping to keep the prompt block deterministic across turns.
       const pendingIds = new Set(pending.map((entry) => entry.runId));
       const recentForPrompt = (list?.recent ?? [])
         .filter((entry) => !pendingIds.has(entry.runId))
@@ -198,9 +167,10 @@ export async function buildActiveSubagentRuntimeContext(params: {
         ]);
       }
       if (recentForPrompt.length > 0) {
+        const unconfirmed = recentForPrompt.some((entry) => entry.execution.state === "unknown");
         sections.push([
-          RECENT_HEADING,
-          `Children that ended in the last ${recentMinutes}m, newest first:`,
+          unconfirmed ? MIXED_RECENT_HEADING : RECENT_HEADING,
+          `Last ${recentMinutes}m, newest first:`,
           ...recentForPrompt.map(formatEntry),
         ]);
       }

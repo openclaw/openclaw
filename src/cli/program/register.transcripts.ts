@@ -1,9 +1,5 @@
-import path from "node:path";
 import type { Command } from "commander";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
-import { resolveStateDir } from "../../config/paths.js";
-import { normalizeExportText } from "../../transcripts/store-artifacts.js";
-import { TranscriptsStore } from "../../transcripts/store.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 
 type TranscriptsCliOptions = {
@@ -15,13 +11,6 @@ type TranscriptsPathOptions = TranscriptsCliOptions & {
   metadata?: boolean;
   transcript?: boolean;
 };
-
-function createStore(): TranscriptsStore {
-  const stateDir = resolveStateDir();
-  return new TranscriptsStore(path.join(stateDir, "transcripts"), {
-    env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-  });
-}
 
 function writeLine(value: string): void {
   process.stdout.write(`${value}\n`);
@@ -44,7 +33,8 @@ export function registerTranscriptsCli(program: Command): void {
     .description("List stored transcript sessions")
     .option("--json", "Print JSON")
     .action(async (options: TranscriptsCliOptions): Promise<void> => {
-      const sessions = await createStore().listSessionEntries();
+      const { listLocalTranscripts } = await import("../../transcripts/local-library.js");
+      const sessions = await listLocalTranscripts();
       if (options.json) {
         writeJson(
           sessions.map((entry) => ({
@@ -82,32 +72,26 @@ export function registerTranscriptsCli(program: Command): void {
     .argument("<session>", "Transcripts session id or YYYY-MM-DD/session selector")
     .option("--json", "Print JSON")
     .action(async (sessionSelector: string, options: TranscriptsCliOptions): Promise<void> => {
-      const store = createStore();
-      const entry = await store.readSessionEntry(sessionSelector);
-      if (!entry) {
+      const { showLocalTranscript } = await import("../../transcripts/local-library.js");
+      const result = await showLocalTranscript(sessionSelector);
+      if (!result) {
         throwExpectedCliError(`transcripts session not found: ${sessionSelector}`);
       }
-      const storedSummary = await store.readSummary(entry.session);
-      const materializedMarkdown =
-        storedSummary.markdown === undefined
-          ? undefined
-          : normalizeExportText(storedSummary.markdown);
-      // `show` is an explicit export boundary: keep the shipped summary path current.
-      await store.materializeSessionArtifacts(entry.session, "summary");
+      const { entry, markdown } = result;
       if (options.json) {
         writeJson({
           session: entry.session,
           selector: entry.selector,
           path: entry.sessionDir,
           summaryPath: entry.summaryPath,
-          summary: materializedMarkdown ?? null,
+          summary: markdown ?? null,
         });
         return;
       }
-      if (materializedMarkdown === undefined) {
+      if (markdown === undefined) {
         throwExpectedCliError(`summary.md not found for transcripts session: ${sessionSelector}`);
       }
-      process.stdout.write(materializedMarkdown.split("\n").map(sanitizeTerminalText).join("\n"));
+      process.stdout.write(markdown.split("\n").map(sanitizeTerminalText).join("\n"));
     });
 
   transcripts
@@ -119,11 +103,10 @@ export function registerTranscriptsCli(program: Command): void {
     .option("--transcript", "Materialize and print transcript.jsonl")
     .option("--json", "Print JSON")
     .action(async (selector: string, options: TranscriptsPathOptions): Promise<void> => {
-      const store = createStore();
-      const entry = await store.readSessionEntry(selector);
-      if (!entry) {
-        throwExpectedCliError(`transcripts session not found: ${selector}`);
+      if ([options.dir, options.metadata, options.transcript].filter(Boolean).length > 1) {
+        throwExpectedCliError("Choose at most one of --dir, --metadata, or --transcript");
       }
+      const { materializeLocalTranscript } = await import("../../transcripts/local-library.js");
       const kind = options.dir
         ? "all"
         : options.metadata
@@ -131,7 +114,16 @@ export function registerTranscriptsCli(program: Command): void {
           : options.transcript
             ? "transcript"
             : "summary";
-      const artifacts = await store.materializeSessionArtifacts(entry.session, kind);
+      const result = await materializeLocalTranscript(selector, kind);
+      if (!result) {
+        throwExpectedCliError(`transcripts session not found: ${selector}`);
+      }
+      const { entry, artifacts } = result;
+      if (kind === "all" && artifacts.unreadableSummaryJson) {
+        process.stderr.write(
+          "Skipped summary.json because the stored JSON is unreadable. Any existing copy is from an earlier export.\n",
+        );
+      }
       const selectedPath = kind === "all" ? artifacts.sessionDir : artifacts[`${kind}Path`];
       const exists = kind !== "summary" || artifacts.hasSummary;
       if (options.json) {

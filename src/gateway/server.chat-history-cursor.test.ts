@@ -5,7 +5,6 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { composeTranscriptDisplay } from "../chat/transcript-display-position.js";
-import { clearConfigCache } from "../config/config.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
@@ -156,7 +155,6 @@ afterEach(async () => {
     closeOpenClawAgentDatabasesForTest(directory);
   }
   testState.sessionStorePath = undefined;
-  clearConfigCache();
   tempDirs.cleanup();
 });
 
@@ -254,10 +252,15 @@ describe("chat.history cursor catch-up", () => {
       for (const role of ["user", "assistant"] as const) {
         const id = `fresh-${role}-${turn}`;
         const message = { role, content: `FRESH_${role === "user" ? "USER" : "REPLY"}_${turn}` };
-        await appendTranscriptMessage(scope, { eventId: id, parentId, message });
+        const appended = await appendTranscriptMessage(scope, { eventId: id, parentId, message });
         parentId = id;
         broadcast.mockClear();
-        await handler({ target: scope, messageId: id, message });
+        await handler({
+          target: scope,
+          messageId: id,
+          message: appended!.message,
+          ...(appended?.anchor ? { anchor: appended.anchor } : {}),
+        });
         expect(broadcast).toHaveBeenCalledTimes(1);
         expect(broadcast.mock.calls[0]?.[0]).toBe("session.message");
         const live = broadcast.mock.calls[0]?.[1] as Envelope;
@@ -443,7 +446,6 @@ describe("chat.history cursor catch-up", () => {
       messages: Array<{ messageId: string; message: Record<string, unknown> }>;
     }>(context, "chat.history", { cursor: cached.payload?.deltaCursor });
     expect(delta).toMatchObject({ ok: true, payload: { kind: "delta" } });
-    // Hidden commentary must not consume the boundary owed to the next visible row.
     expect(
       delta.payload?.messages.map(({ messageId, message }) => ({
         messageId,
@@ -460,6 +462,25 @@ describe("chat.history cursor catch-up", () => {
         turnBoundary: sibling.length === 0,
       },
     ]);
+  });
+
+  test("offers backscroll without an unusable delta cursor after switching away from Claude", async () => {
+    const { context } = await createCursorSession(
+      [
+        transcriptEvent("first", null, "user", "First"),
+        transcriptEvent("last", "first", "assistant", "Last"),
+      ],
+      {
+        providerOverride: "openai",
+        modelOverride: "gpt-4.1",
+        cliSessionBindings: { "claude-cli": { sessionId: "prior-claude" } },
+      },
+    );
+    const page = await callChat(context, "chat.history", { limit: 1 });
+    expect(page).toMatchObject({ ok: true, payload: { olderCursor: expect.any(String) } });
+    expect(page.payload).not.toHaveProperty("deltaCursor");
+    const older = await callChat(context, "chat.history", { cursor: page.payload?.olderCursor });
+    expect(older.payload?.messages).toMatchObject([{ __openclaw: { id: "first" } }]);
   });
 
   test("resets cached history after an appended leaf rewinds the active branch", async () => {

@@ -51,10 +51,7 @@ const getGatewayServerHarnessModule = createLazyRuntimeModule(
   () => import("../server.e2e-ws-harness.js"),
 );
 
-/** Join accepted work while retaining the selected store and its database workers. */
 export async function settleGatewaySessionStoreFixture(dir: string) {
-  // Transcript observers outlive session admission; join before config changes can
-  // reopen the store. This also runs in suite teardown, outside expect.poll's test context.
   await vi.waitFor(
     () =>
       expect(
@@ -66,7 +63,6 @@ export async function settleGatewaySessionStoreFixture(dir: string) {
   const root = existsSync(dir) ? realpathSync(dir) : path.resolve(dir);
   const ownsPath = (candidate: string) =>
     isPathInside(root, candidate) || isPathInside(path.resolve(dir), candidate);
-  // A recovery ACK can leave its admitted continuation writing after the test returns.
   while (true) {
     const releases = [...collectSessionControllerTargets()]
       .filter(([scope]) => ownsPath(scope))
@@ -78,21 +74,17 @@ export async function settleGatewaySessionStoreFixture(dir: string) {
     }
     await Promise.all(releases);
   }
-  // Participant persistence outlives request roots; retain selectors until its FIFO settles.
   await drainOpenClawAgentWriteQueuesForTest(ownsPath);
   const runtime = getGatewayLifecycleRuntime();
   const projection = getSessionRowProjection(runtime && getGatewayContextResolver(runtime)?.());
   if (projection) {
     await waitForSessionTranscriptIndexReconcilesInStateDir(root);
     await drainOpenClawAgentWriteQueuesForTest(ownsPath);
-    // Suite Gateways keep this projection alive across stores. Settle its readers
-    // before unregistration invalidates their canonical admission.
     await projection.ensureMaterialized();
   }
   return { root, ownsPath, projection };
 }
 
-/** Deselect before disposal so topology publication cannot reopen a fixture store. */
 export async function releaseGatewaySessionStoreFixture(dir: string) {
   const { root, ownsPath, projection } = await settleGatewaySessionStoreFixture(dir);
   if (testState.sessionStorePath && ownsPath(testState.sessionStorePath)) {
@@ -113,13 +105,9 @@ export async function releaseGatewaySessionStoreFixture(dir: string) {
       unregisterOpenClawAgentDatabase(database);
     }
   }
-  // Join topology publication before closing readers retained by the old store.
   await projection?.ensureMaterialized();
   await closeOpenClawAgentDatabasesAsync(root);
 
-  // Retain shared-state cleanup for every recorded fixture path. Local credential
-  // operations close their bounded owner before returning and retain no handle here.
-  // The lifecycle subscription replays the owner's recorded open paths synchronously.
   const sharedDatabasePaths = new Set<string>();
   registerOpenClawStateDatabaseLifecycleListener((event) => {
     if (event.kind === "opened" && ownsPath(event.database.path)) {
@@ -209,7 +197,6 @@ export function installGatewaySessionsTestResources(
       runQaGatewayFixture(
         () => run(state),
         disposeSessionReadContexts,
-        // Nested fixtures can leave suite projection work pending outside state.root.
         () => releaseGatewaySessionStoreFixture(requireSharedSessionStoreDir()),
       ),
     );

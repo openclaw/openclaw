@@ -95,6 +95,24 @@ describe("resolveInitialTuiAgentId", () => {
     );
   });
 
+  it.each(["notes", "main", "global"])(
+    "picks the workspace agent for the unprefixed session %j",
+    (initialSessionInput) => {
+      vi.spyOn(process, "cwd").mockReturnValue("/tmp/openclaw/projects/ops");
+      expect(resolveInitialTuiAgentId({ cfg, initialSessionInput })).toBe("ops");
+      expect(resolveInitialTuiAgentId({ cfg, initialSessionInput, fallbackAgentId: "main" })).toBe(
+        "ops",
+      );
+    },
+  );
+
+  it("shows how to choose an agent for an unprefixed session outside any workspace", () => {
+    vi.spyOn(process, "cwd").mockReturnValue("/var/tmp/unrelated");
+    expect(() => resolveInitialTuiAgentId({ cfg, initialSessionInput: "notes" })).toThrow(
+      "openclaw tui --session agent:agentname:main",
+    );
+  });
+
   it("uses the persisted fixed-store owner for an unscoped global session", () => {
     vi.spyOn(process, "cwd").mockReturnValue("/tmp/openclaw");
     const restartConfig: OpenClawConfig = {
@@ -161,9 +179,9 @@ describe("resolveGatewayDisconnectState", () => {
       reason: "device token mismatch",
       expected: {
         activityStatus: "gateway authentication needs attention",
-        remediation: expect.stringContaining(
-          "openclaw devices rotate --device <deviceId> --role operator",
-        ),
+        remediation:
+          "Rotate the paired-device token with `openclaw devices rotate --device <deviceId> --role operator`, then reconnect. " +
+          "If it doesn’t reconnect on its own, pair it again.",
       },
     },
     {

@@ -23,28 +23,25 @@ import {
 
 const files = (agentId: string, workspace: string) => ({ agentId, workspace, files: [] });
 
-function selectionFor(source: Parameters<typeof createAgentSelectionCapability>[1]) {
-  return createAgentSelectionCapability(
-    {
-      connection: { gatewayUrl: "ws://settings.test" },
-      snapshot: { assistantAgentId: "main" },
-      subscribe: () => () => undefined,
-    },
-    source,
-    undefined,
-    undefined,
-    { requireConfiguredAgent: true },
-  );
-}
-
-function subscribeAgents(
-  agents: ApplicationContext["agents"],
-  listener: Parameters<ApplicationContext["agents"]["subscribe"]>[0],
-  listeners: Set<() => void>,
+function liveRoster(
+  currentGateway: ApplicationContext["gateway"],
+  initial: AgentsListResult | null,
 ) {
-  const notify = () => listener(agents.state);
-  listeners.add(notify);
-  return () => listeners.delete(notify);
+  const agents = agentsCapability(async () => files("main", "main"));
+  agents.state.agentsList = initial;
+  const listeners = new Set<Parameters<typeof agents.subscribe>[0]>();
+  agents.subscribe = (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const selection = createAgentSelectionCapability(currentGateway, agents, undefined, undefined, {
+    requireConfiguredAgent: true,
+  });
+  function publishRoster(next: AgentsListResult | null) {
+    agents.state.agentsList = next;
+    listeners.forEach((listener) => listener(agents.state));
+  }
+  return { agents, selection, publishRoster };
 }
 
 function selectionContext(
@@ -58,21 +55,39 @@ function selectionContext(
 describe("AgentsPage routing", () => {
   const roster: AgentsListResult = {
     ...agentsList,
-    agents: [...agentsList.agents, { id: "research", name: "Research" }],
+    agents: [
+      ...agentsList.agents,
+      { id: "research", name: "Research" },
+      { id: "scheduler", kind: "system" },
+    ],
   };
+
+  function selectedRoster(selectedId: string) {
+    const currentGateway = gateway(snapshot(null, false));
+    const selection = settingsSelection(roster, selectedId);
+    const agents = agentsCapability(async () => files(selectedId, selectedId));
+    agents.state.agentsList = roster;
+    const context = selectionContext(currentGateway, selection, agents);
+    return { currentGateway, selection, context };
+  }
+
+  function mainFilesPage(context: ApplicationContext) {
+    return createAgentsPage(
+      context,
+      agentsRouteData(context.gateway, roster, "main", context.settingsAgentSelection),
+    );
+  }
 
   it.each([
     { requestedAgentId: "research", selectedId: "main", expectedAgentId: "research" },
-    { requestedAgentId: "missing", selectedId: "research", expectedAgentId: "main" },
+    { requestedAgentId: "missing", selectedId: "research", expectedAgentId: null },
+    { requestedAgentId: "!!!", selectedId: "main", expectedAgentId: null },
+    { requestedAgentId: "scheduler", selectedId: "main", expectedAgentId: null },
     { requestedAgentId: null, selectedId: "research", expectedAgentId: "research" },
   ])(
     "resolves $requestedAgentId with the shared Settings selection",
     ({ requestedAgentId, selectedId, expectedAgentId }) => {
-      const currentGateway = gateway(snapshot(null, false));
-      const selection = settingsSelection(roster, selectedId);
-      const agents = agentsCapability(async () => files(selectedId, selectedId));
-      agents.state.agentsList = roster;
-      const context = selectionContext(currentGateway, selection, agents);
+      const { currentGateway, selection, context } = selectedRoster(selectedId);
       const page = createAgentsPage(context);
       page.read().agentFiles.onFileDraftChange("AGENTS.md", "Previous agent's file");
       page.setRouteData({
@@ -82,7 +97,8 @@ describe("AgentsPage routing", () => {
 
       expect(page.data().agentsPanel).toBe("tools");
       expect(page.read().memoryTarget.read()).toBe(expectedAgentId);
-      expect(selection.state.selectedId).toBe(expectedAgentId);
+      expect(selection.state.selectedId).toBe(expectedAgentId ?? selectedId);
+      expect(page.read().unavailableAgentId).toBe(expectedAgentId ? null : requestedAgentId);
       expect(agentFileValues(page.data(), "draft")).toEqual(
         selectedId === expectedAgentId ? { "AGENTS.md": "Previous agent's file" } : {},
       );
@@ -90,15 +106,8 @@ describe("AgentsPage routing", () => {
   );
 
   it("publishes admitted memory targets from the retained page owner", () => {
-    const currentGateway = gateway(snapshot(null, false));
-    const selection = settingsSelection(roster, "main");
-    const agents = agentsCapability(async () => files("main", "main"));
-    agents.state.agentsList = roster;
-    const context = selectionContext(currentGateway, selection, agents);
-    const page = createAgentsPage(
-      context,
-      agentsRouteData(currentGateway, roster, "main", selection),
-    );
+    const { currentGateway, selection, context } = selectedRoster("main");
+    const page = mainFilesPage(context);
     const target = page.read().memoryTarget;
     const notify = vi.fn((agentId: string | null) => agentId);
     const stop = target.subscribe(() => notify(target.read()));
@@ -135,20 +144,10 @@ describe("AgentsPage routing", () => {
     const previousUrl = window.location.href;
     const previousState: unknown = window.history.state;
     const history = createBrowserHistory();
-    const listeners = new Set<() => void>();
-    const rosterSource = {
-      state: { agentsList: null as AgentsListResult | null },
-      subscribe: (listener: () => void) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-    };
-    const selection = selectionFor(rosterSource);
     const currentGateway = gateway(snapshot(null, false));
+    const { selection, publishRoster } = liveRoster(currentGateway, null);
     const context: ApplicationContext = {
       ...selectionContext(currentGateway, selection),
-      basePath: "",
-      settingsAgentSelection: selection,
       navigate: (_routeId, options) =>
         history.push({
           pathname: options?.pathname ?? "/settings/agents",
@@ -165,8 +164,7 @@ describe("AgentsPage routing", () => {
         panel: "overview",
       });
 
-      rosterSource.state.agentsList = roster;
-      listeners.forEach((listener) => listener());
+      publishRoster(roster);
       expect(page.read().selectedAgentId).toBe("main");
 
       const back = new Promise<void>((resolve) => {
@@ -183,29 +181,18 @@ describe("AgentsPage routing", () => {
   });
 
   it("navigates only for explicit selection intent after the roster changes its default", () => {
-    const listeners = new Set<() => void>();
-    const rosterSource = {
-      state: { agentsList: roster as AgentsListResult | null },
-      subscribe: (listener: () => void) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-    };
-    const selection = selectionFor(rosterSource);
     const currentGateway = gateway(snapshot(null, false));
-    const context = selectionContext(currentGateway, selection);
-    const page = createAgentsPage(
-      context,
-      agentsRouteData(currentGateway, roster, "main", selection),
-    );
+    const { agents, selection, publishRoster } = liveRoster(currentGateway, roster);
+    const context = selectionContext(currentGateway, selection, agents);
+    const page = mainFilesPage(context);
     try {
-      rosterSource.state.agentsList = { ...roster, agents: [{ id: "research" }] };
-      listeners.forEach((listener) => listener());
+      publishRoster({ ...roster, agents: [{ id: "research" }] });
 
-      expect(page.read().selectedAgentId).toBe("research");
+      expect(page.read().selectedAgentId).toBeNull();
+      expect(page.read().unavailableAgentId).toBe("main");
+      expect(context.navigate).not.toHaveBeenCalled();
 
-      rosterSource.state.agentsList = roster;
-      listeners.forEach((listener) => listener());
+      publishRoster(roster);
       expect(page.read().selectedAgentId).toBe("main");
 
       selection.set("research");
@@ -222,39 +209,21 @@ describe("AgentsPage routing", () => {
   it.each([false, true])(
     "preserves Files while a reused page awaits route data (newer intent: %s)",
     async (newerIntent) => {
-      const listeners = new Set<() => void>();
       const request = vi.fn(async () => ({ models: [] }));
       const client = { request } as unknown as GatewayBrowserClient;
       const currentGateway = gateway(snapshot(client));
-      const agents = agentsCapability(async () => files("main", "main"));
-      agents.state.agentsList = roster;
+      const { agents, selection, publishRoster } = liveRoster(currentGateway, roster);
       agents.ensureFiles = vi.fn(async (agentId) => files(agentId, agentId));
-      agents.subscribe = (listener) => subscribeAgents(agents, listener, listeners);
-      const selection = selectionFor(agents);
-      const baseContext = pageContext(currentGateway, agents);
-      const context: ApplicationContext = {
-        ...baseContext,
-        settingsAgentSelection: selection,
-        runtimeConfig: {
-          ...baseContext.runtimeConfig,
-          state: { configSnapshot: {}, configLoading: false },
-        },
-      } as unknown as ApplicationContext;
-      const page = createAgentsPage(
-        context,
-        agentsRouteData(currentGateway, roster, "main", selection),
-      );
+      const context = selectionContext(currentGateway, selection, agents);
+      const page = mainFilesPage(context);
       try {
         await waitForFast(() => expect(page.data().agentFilesList?.workspace).toBe("main"));
 
-        agents.state.agentsList = null;
-        listeners.forEach((listener) => listener());
+        publishRoster(null);
         expect(selection.state.selectedId).toBeNull();
         const nextData = agentsRouteData(currentGateway, roster, "research", selection);
-        // The transient outlet reuses this element while the next loader has no data.
         page.setRouteData(undefined);
-        agents.state.agentsList = roster;
-        listeners.forEach((listener) => listener());
+        publishRoster(roster);
 
         expect(selection.state.selectedId).toBe("main");
         expect(request).not.toHaveBeenCalled();
@@ -298,10 +267,7 @@ describe("AgentsPage routing", () => {
       ),
     };
     const context = selectionContext(currentGateway, selection, agents);
-    const page = createAgentsPage(
-      context,
-      agentsRouteData(currentGateway, roster, "main", selection),
-    );
+    const page = mainFilesPage(context);
 
     selection.set("research");
     pending.resolve(files("main", "retired-main-workspace"));
@@ -318,32 +284,27 @@ describe("AgentsPage routing", () => {
   it.each(["same target", "different target", "excluded target"])(
     "retains an identity draft for its original agent and profile through selection changes (%s)",
     (change) => {
-      const listeners = new Set<() => void>();
       const client = {
         request: vi.fn(async () => ({ models: [] })),
       } as unknown as GatewayBrowserClient;
       const currentGateway = gateway({ ...snapshot(client), selfUser: { id: "operator" } });
-      const agents = agentsCapability(async () => files("main", "main"));
-      agents.state.agentsList = roster;
-      agents.subscribe = (listener) => subscribeAgents(agents, listener, listeners);
-      const selection = selectionFor(agents);
+      const { agents, selection, publishRoster } = liveRoster(currentGateway, roster);
       const context = selectionContext(currentGateway, selection, agents);
       const page = createAgentsPage(context);
       try {
         page.read().overview.onIdentityFieldChange("name", "Lunar museum guide");
-        agents.state.agentsList = null;
-        listeners.forEach((listener) => listener());
+        publishRoster(null);
         expect(page.read().selectedAgentId).toBeNull();
         expect(page.data().identityDraft.name).toBeNull();
         if (change === "different target") {
           selection.set("research");
           selection.set("main");
         }
-        agents.state.agentsList =
+        publishRoster(
           change === "excluded target"
             ? { ...roster, agents: roster.agents.filter((agent) => agent.id !== "main") }
-            : roster;
-        listeners.forEach((listener) => listener());
+            : roster,
+        );
         expect(page.read().selectedAgentId).toBe(
           change === "excluded target" ? "research" : "main",
         );

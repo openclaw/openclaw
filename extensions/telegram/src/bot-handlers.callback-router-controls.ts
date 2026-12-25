@@ -24,14 +24,15 @@ import type { TelegramCallbackMessageActions } from "./bot-handlers.callback-act
 import {
   buildSyntheticContext,
   buildSyntheticTextMessage,
+  resolveTelegramCallbackMessageStamp,
 } from "./bot-handlers.message-context.js";
 import type { TelegramMessagePipeline } from "./bot-handlers.message-pipeline.js";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
+import type { TelegramChannelIngressResolver } from "./bot-message-context.types.js";
 import {
   createTelegramSpooledReplayDeferredParticipant,
   getTelegramSpooledReplayDeferredParticipant,
   isTelegramSpooledReplayUpdate,
-  resolveTelegramUpdateReceivedAtSeconds,
 } from "./bot-processing-outcome.js";
 import { withResolvedTelegramForumFlag } from "./bot/helpers.js";
 import type { TelegramContext } from "./bot/types.js";
@@ -104,8 +105,6 @@ export function createTelegramCallbackApprovalRuntime(params: {
 
   const clearTerminalApprovalButtons = async () => {
     try {
-      // First-answer-wins returns applied:false to losing surfaces. Their controls
-      // are stale too, so cleanup follows canonical terminal truth, not local authorship.
       await clearCallbackButtons();
     } catch (editErr) {
       const errStr = String(editErr);
@@ -129,7 +128,6 @@ export function createTelegramCallbackApprovalRuntime(params: {
       if (!alreadyTerminal) {
         logVerbose(`telegram: failed to render terminal approval receipt: ${errStr}`);
       }
-      // Preserve the terminal state even when Telegram no longer permits a text edit.
       await clearTerminalApprovalButtons();
       if (alreadyTerminal) {
         return;
@@ -229,7 +227,6 @@ export function createTelegramCallbackApprovalRuntime(params: {
         decision: approvalCallback.decision,
       };
       try {
-        // Legacy callbacks lack an owner. Probe only adapters this sender may use.
         await resolveApprovalOverGateway({
           cfg: runtimeCfg,
           approvalId: approvalCallback.approvalId,
@@ -353,6 +350,7 @@ export async function handleTelegramInteractiveCallback(params: {
   isGroup: boolean;
   isForum: boolean;
   storeAllowFrom: string[];
+  channelIngress: TelegramChannelIngressResolver;
   actions: TelegramCallbackMessageActions;
   messageRuntime: TelegramCallbackMessageRuntime;
   authorizeCallback: () => Promise<boolean>;
@@ -371,6 +369,7 @@ export async function handleTelegramInteractiveCallback(params: {
     isGroup,
     isForum,
     storeAllowFrom,
+    channelIngress,
     actions,
     messageRuntime,
     authorizeCallback,
@@ -384,13 +383,19 @@ export async function handleTelegramInteractiveCallback(params: {
     replyToCallbackChat,
   } = actions;
   const buildSynthetic = (text: string) => {
+    const stamp = resolveTelegramCallbackMessageStamp({
+      callbackId: callback.id,
+      text,
+      update: ctx.update,
+      botUsername: ctx.me?.username,
+    });
     const message = buildSyntheticTextMessage({
       base: withResolvedTelegramForumFlag(callbackMessage, isForum),
       from: callback.from,
       text,
-      date: resolveTelegramUpdateReceivedAtSeconds(ctx.update),
+      date: stamp.date,
     });
-    return { ctx: buildSyntheticContext(ctx, message), message };
+    return { ctx: buildSyntheticContext(ctx, message), message, messageId: stamp.messageId };
   };
   const processSubmitText = async (text: string): Promise<"completed" | "skipped" | "dropped"> => {
     const synthetic = buildSynthetic(text);
@@ -409,7 +414,8 @@ export async function handleTelegramInteractiveCallback(params: {
           spooledReplay: true,
           isolateSpooledReplaySettlement: true,
           forceWasMentioned: true,
-          messageIdOverride: callback.id,
+          messageIdOverride: synthetic.messageId,
+          channelIngressResolvers: [channelIngress],
         },
         spooledReplayAbortSignal: participant?.abortSignal,
       });
@@ -417,7 +423,6 @@ export async function handleTelegramInteractiveCallback(params: {
         participant?.settle(result);
         return result.kind;
       }
-      // The core session initializer owns conflict retries for this inbound path.
       throw new TelegramRetryableCallbackError(result.error);
     } catch (err) {
       participant?.settle({ kind: "failed-retryable", error: err });
@@ -559,7 +564,11 @@ export async function handleTelegramInteractiveCallback(params: {
     msg: synthetic.message,
     allMedia: [],
     storeAllowFrom,
-    options: { forceWasMentioned: true, messageIdOverride: callback.id },
+    options: {
+      forceWasMentioned: true,
+      messageIdOverride: synthetic.messageId,
+      channelIngressResolvers: [channelIngress],
+    },
   });
   return true;
 }

@@ -21,7 +21,9 @@ export function reconcileDiagnosticGcObserver(): void {
     return;
   }
   setTrackedWorkerGcObserver(publishGcSamples);
-  stopObserver ??= observeGcSamples((samples) => publishGcSamples(samples, "main"));
+  stopObserver ??= observeGcSamples((samples) => publishGcSamples(samples, "main"), {
+    includeExternalMemoryReason: true,
+  });
 }
 
 function publishGcSamples(samples: GcSample[], thread: string, workerSlot?: number): void {

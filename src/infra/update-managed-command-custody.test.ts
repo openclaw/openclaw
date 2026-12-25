@@ -196,7 +196,6 @@ describe.skipIf(process.platform === "win32")("managed command process custody",
 
   it("retains every installation after helper death until the tracked group exits, including orphan rows", async () => {
     const f = fixture();
-    // A process born at reservation time may be the command its killed spawner started.
     const candidates = vi
       .spyOn(reservationCensus, "findCommandReservationCandidates")
       .mockReturnValue([4242]);
@@ -253,8 +252,9 @@ process.kill(process.pid, "SIGKILL");
       const result = spawnSync(
         process.execPath,
         [
-          "--import",
-          fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url)),
+          ...(process.versions.bun
+            ? []
+            : ["--import", fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url))]),
           binding.nodeOption,
           child,
         ],
@@ -457,7 +457,6 @@ test.each(["unrecognized", "foreign"] as const)("refuses %s command ownership", 
     const commands = f.readCommandChildren([f.retained.key]);
     expect(commands).toHaveLength(1);
     const key = commands[0]!.key;
-    // Corrupt only the alias owner; cancellation must preserve the foreign row.
     using db = new DatabaseSync(f.databasePath);
     db.prepare("UPDATE managed_update_handoffs SET owner=? WHERE install_root=?").run("other", key);
     expect(f.cancelUpdate(f.original, f.retained)).toBeNull();

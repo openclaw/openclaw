@@ -33,6 +33,8 @@ suite.define(() => {
           kind: "direct",
           derivedTitle: excerpt,
           titlePending: true,
+          hasActiveRun: true,
+          status: "running",
           updatedAt: 2,
         };
         const gateway = await installMockGateway(page, {
@@ -50,11 +52,13 @@ suite.define(() => {
         const menu = page.locator(
           ".chat-pane-cache__pane--visible .chat-header-session-menu__trigger",
         );
+        const title = target.locator(".sidebar-recent-session__name");
+        const skeleton = target.locator(".sidebar-recent-session__title-skeleton");
         const capture = async (name: string) => {
           if (failed && process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
             await page.screenshot({
               path: `${suite.artifactDir}/${name}.png`,
-              clip: { x: 0, y: 0, width: 800, height: 122 },
+              clip: { x: 0, y: 0, width: 850, height: 360 },
               animations: "disabled",
             });
           }
@@ -67,6 +71,8 @@ suite.define(() => {
         await capture("pending");
         expect(await target.locator("a").first().getAttribute("aria-busy")).toBe("true");
         expect(await heading.locator(".session-title-placeholder").count()).toBe(1);
+        expect(await skeleton.isVisible()).toBe(true);
+        expect(await following.locator(".sidebar-recent-session__title-skeleton").count()).toBe(0);
         const boxes = () =>
           Promise.all(
             [target, following, target.locator(".sidebar-recent-session__link")].map((el) =>
@@ -87,15 +93,11 @@ suite.define(() => {
           });
           await expect.poll(() => heading.textContent()).toBe(displayName ?? excerpt);
           await expect.poll(() => target.locator("a").first().getAttribute("aria-busy")).toBeNull();
+          expect(await skeleton.count()).toBe(0);
           expect(await boxes()).toEqual(before);
           expect(await menu.isVisible()).toBe(true);
           await expect
-            .poll(() =>
-              target
-                .locator(".sidebar-recent-session__name")
-                .first()
-                .evaluate((el) => getComputedStyle(el).opacity),
-            )
+            .poll(() => title.evaluate((element) => getComputedStyle(element).opacity))
             .toBe("1");
           await capture(displayName ? "recovered" : "fallback");
         }
@@ -131,19 +133,19 @@ suite.define(() => {
           };
           const gateway = await installMockGateway(page, { sessionKey: old.key, sessions: [old] });
           await page.goto(new URL(controlUiSessionPath(old.key), suite.server.baseUrl).href);
-          const oldRow = page.locator('[data-session-key="' + old.key + '"]');
-          const currentDestination =
-            mode === "chip"
-              ? oldRow.locator('.sidebar-recent-session__link[aria-current="page"]')
-              : page.locator(
-                  pinned
-                    ? '[data-pinned-agent="main"]'
-                    : '.sidebar-agent-roster__group[data-agent-group="main"]',
-                );
-          await currentDestination.waitFor();
-          if (mode !== "chip") {
-            expect(await oldRow.count()).toBe(0);
+          const sidebar = page.locator("openclaw-app-sidebar");
+          const sessions = sidebar.locator(".sidebar-recent-session[data-session-key]");
+          const oldRow = (
+            mode === "chip" ? sidebar : sidebar.locator('[data-agent-group="main"]')
+          ).locator(`[data-session-key="${old.key}"]`);
+          const selected = oldRow.locator('.sidebar-recent-session__link[aria-current="page"]');
+          if (pinned) {
+            await sidebar.locator('[data-pinned-agent="main"]').waitFor();
           }
+          await selected.waitFor();
+          const sessionKeys = () =>
+            sessions.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-session-key")));
+          const originalKeys = await sessionKeys();
           await navigateInApp(page, "new-session", "?agent=main");
           const message = page.locator(".new-session-page__message");
           const prompt = "Review release readiness and outstanding fixes";
@@ -152,12 +154,11 @@ suite.define(() => {
           await page.getByRole("button", { name: "Start session", exact: true }).click();
           await gateway.waitForRequest("sessions.create");
           await page.locator("openclaw-pending-session-create .chat-pane__header").waitFor();
-          // The sidebar adds nothing until the Gateway lists the session; only the
-          // chat header shows the naming placeholder.
           if (mode !== "chip") {
-            await page.locator('[data-agent-id="main"]').waitFor();
+            await sidebar.locator('.sidebar-agent-roster__row[data-agent-id="main"]').waitFor();
           }
           expect(await page.locator(".sidebar .skeleton").count()).toBe(0);
+          expect(await sessionKeys()).toEqual(originalKeys);
           expect(await page.locator('.sidebar-recent-session [aria-current="page"]').count()).toBe(
             0,
           );
@@ -187,11 +188,7 @@ suite.define(() => {
           );
           await navigateInApp(page, "chat");
           await waitForCommittedChatRoute(page);
-          if (mode === "chip") {
-            await oldRow.locator('[aria-current="page"]').waitFor();
-          } else {
-            expect(await currentDestination.count()).toBe(1);
-          }
+          await selected.waitFor();
         },
       );
     },
@@ -241,7 +238,6 @@ suite.define(() => {
 
         const top = (locator: typeof existing) =>
           locator.evaluate((element) => Math.round(element.getBoundingClientRect().top));
-        // No placeholder takes a slot, so existing rows hold still until admission.
         const existingTop = await top(existing);
         expect(await page.locator(".sidebar .skeleton").count()).toBe(0);
 

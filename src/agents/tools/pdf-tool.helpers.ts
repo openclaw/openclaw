@@ -26,7 +26,6 @@ function readPageNumber(value: string, errorLabel: string): number {
   return parsed;
 }
 
-/** Parses a page range into at most `maxPages` sorted, unique, 1-based page numbers. */
 export function parsePageRange(
   range: string,
   maxPages: number,
@@ -77,6 +76,7 @@ export function buildPdfExtractionContext(
   extractions: PdfExtractedContent[],
   explicitSelectionLimit?: number,
   model?: { api?: string },
+  downloaded = false,
 ): { context: Context; truncationNotices: string[] } {
   const content: Array<
     { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
@@ -90,9 +90,11 @@ export function buildPdfExtractionContext(
     }
     if (extraction.text.trim() || notice) {
       const label = extractions.length > 1 ? `[PDF ${i + 1} text]\n` : "[PDF text]\n";
-      const text = extraction.text.trim()
-        ? wrapExternalContent(extraction.text, { source: "unknown", includeWarning: false })
-        : undefined;
+      const text = !extraction.text.trim()
+        ? undefined
+        : downloaded
+          ? wrapExternalContent(extraction.text, { source: "web_fetch", includeWarning: false })
+          : extraction.text;
       content.push({
         type: "text",
         text: label + [notice, text].filter(Boolean).join("\n"),

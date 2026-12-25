@@ -159,6 +159,11 @@ val invocationBuildTimestamp =
   providers.provider { buildTimestampFormatter.format(Instant.now()) }.get()
 val openClawBuildTimestamp = explicitOpenClawBuildTimestamp ?: invocationBuildTimestamp
 
+val browserSignInRecording =
+  optionalOpenClawBuildProperty("openclawBrowserSignInRecording")?.let { value ->
+    value.toBooleanStrictOrNull() ?: error("openclawBrowserSignInRecording must be true or false.")
+  } ?: false
+
 val androidStoreFile = providers.gradleProperty("OPENCLAW_ANDROID_STORE_FILE").orNull?.takeIf { it.isNotBlank() }
 val androidStorePassword = providers.gradleProperty("OPENCLAW_ANDROID_STORE_PASSWORD").orNull?.takeIf { it.isNotBlank() }
 val androidKeyAlias = providers.gradleProperty("OPENCLAW_ANDROID_KEY_ALIAS").orNull?.takeIf { it.isNotBlank() }
@@ -303,6 +308,7 @@ val generateNativeI18n =
       fileTree(repositoryRoot.resolve("apps/android")) {
         include(
           "app/src/main/res/values/strings.xml",
+          "app/src/main/res/values-*/strings.xml",
           "app/src/main/res/values/assistant.xml",
           "app/src/thirdParty/res/values/accessibility_strings.xml",
           "wear/src/main/res/values/strings.xml",
@@ -378,6 +384,7 @@ android {
     versionName = openClawAndroidVersionName
     buildConfigField("String", "GIT_COMMIT", "\"$openClawBuildCommit\"")
     buildConfigField("String", "BUILD_TIMESTAMP", "\"$openClawBuildTimestamp\"")
+    buildConfigField("boolean", "BROWSER_SIGN_IN_RECORDING", "false")
     ndk {
       abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
     }
@@ -420,7 +427,8 @@ android {
     }
     debug {
       applicationIdSuffix = ".debug"
-      versionNameSuffix = "-debug"
+      versionNameSuffix = if (browserSignInRecording) "-debug-recording" else "-debug"
+      buildConfigField("boolean", "BROWSER_SIGN_IN_RECORDING", browserSignInRecording.toString())
       isMinifyEnabled = false
     }
   }
@@ -569,6 +577,7 @@ dependencies {
   implementation(libs.androidx.appcompat)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.activity.compose)
+  implementation(libs.androidx.browser)
   implementation(libs.androidx.webkit)
   implementation(libs.androidx.window)
 
@@ -636,8 +645,7 @@ dependencies {
 
 tasks.withType<Test>().configureEach {
   useJUnitPlatform()
-  // This platform fixture is loaded by Robolectric, not by JUnit's unsandboxed test discovery.
-  exclude("**/ControlUiAuthWebViewShadow.class")
+  exclude("**/ControlUiAuthWebViewShadow.class", "**/BrowserSignInWebViewShadow.class")
   if (sodiumTestHost != null) {
     dependsOn(extractCloudflareSodiumTest)
     val nativeDirectory = extractCloudflareSodiumTest.flatMap { it.outputDirectory }

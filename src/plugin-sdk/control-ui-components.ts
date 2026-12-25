@@ -1,5 +1,4 @@
 import type { BoardGetParams } from "@openclaw/gateway-protocol";
-/** Semantic host components available to native Control UI plugins. */
 export type ControlUiComponentHandle<T> = {
   update: (props: T) => void;
   dispose: () => void;
@@ -10,15 +9,12 @@ export type ControlUiDialogProps = {
   description?: string;
   className?: string;
   style?: string;
-  /** The plugin retains rendering ownership of this node. */
   content: HTMLElement;
   returnFocusTarget?: HTMLElement | null;
-  /** Returning false keeps the dialog open, for example during a pending save. */
   onCancel: () => boolean | void;
 };
 
 export type ControlUiAgentAvatarProps = {
-  /** An empty string uses the host's default agent. */
   agentId: string;
   label: string;
 };
@@ -78,13 +74,20 @@ export type ControlUiAppearancePickerProps = {
   icon: string | null;
   color: string | null;
   disabled?: boolean;
-  /** Disable clearing when the owner's existing storage contract requires a value. */
   clearable?: boolean;
   onChange: (appearance: { icon: string | null; color: string | null }) => void;
 };
 
 export type ControlUiComponents = {
-  /** Resolve a shared palette or custom hex color; invalid or cleared values return an empty string. */
+  mountFilePreview?: (
+    container: HTMLElement,
+    preview: {
+      files: readonly ({ name: string } & ({ image: Blob } | { contents: string }))[];
+      index?: number;
+      returnFocusTarget: HTMLElement;
+      onClose: () => void;
+    },
+  ) => () => void;
   resolveAppearanceColor: (value: string | null | undefined) => string;
   mountAgentAvatar: (
     container: HTMLElement,

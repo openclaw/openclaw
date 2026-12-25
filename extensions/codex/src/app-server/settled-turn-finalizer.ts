@@ -1,7 +1,7 @@
 import {
   prepareAgentRunTerminalReply,
   projectAgentHarnessTranscriptMessageForDisplay,
-  type AgentHarnessV2,
+  type AgentHarnessV3,
   type AgentHarnessSettledTurnFinalizationResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
@@ -28,7 +28,7 @@ const FINALIZER_DEVELOPER_INSTRUCTIONS =
   "support success.";
 
 type CodexSettledTurnFinalization = Parameters<
-  NonNullable<AgentHarnessV2["finalizeSettledTurn"]>
+  NonNullable<AgentHarnessV3["finalizeSettledTurn"]>
 >[0];
 
 export async function runCodexSettledTurnFinalization(
@@ -52,8 +52,6 @@ export async function runCodexSettledTurnFinalization(
     );
   }
   const authRequirement = hostAuthPlan?.modelRoute?.authRequirement;
-  // Capture fixes binding/ordered-profile selection. Ordinary user-home sessions
-  // intentionally authorize private side turns through the host plan instead.
   const authProfileId =
     selection.authProfileId ?? hostAuthPlan?.forwardedAuthProfileId ?? attempt.authProfileId;
   const authHandoff = await resolveCodexAppServerPreparedAuthHandoff({
@@ -113,6 +111,7 @@ export async function runCodexSettledTurnFinalization(
   const preparedTerminalReply = prepareAgentRunTerminalReply({ rawText: text });
   const assistant = projectAgentHarnessTranscriptMessageForDisplay({
     hidden: attempt.privateCompletion === true || attempt.trigger === "memory",
+    privateCompletion: attempt.privateCompletion,
     inputProvenance: attempt.inputProvenance,
     message: createAttributedCodexAssistantMessage(attribution, text, {
       tokenUsage: bounded.usage,

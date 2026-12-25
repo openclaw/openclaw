@@ -74,14 +74,11 @@ export async function fetchAnthropicUsage(
           "anthropic",
           "Claude web usage unavailable. Renew the claude.ai session in CLAUDE_AI_SESSION_KEY, CLAUDE_WEB_SESSION_KEY or CLAUDE_WEB_COOKIE, then retry.",
         ))
-      : await fetchClaudeUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn);
+      : await fetchClaudeUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn, !ctx.requiredAuthProfileId);
     if (snapshot.error) {
       return snapshot;
     }
-    // Identity comes from the selected credential, so ambient config cannot mislabel an account.
     const accountEmail = ctx.email;
-    // Plan labels stay window-gated: a windowless response has no plan quota to
-    // label, while the account identity is still worth surfacing.
     const plan =
       snapshot.plan ?? (snapshot.windows.length > 0 ? resolveClaudePlanLabel(ctx) : undefined);
     return {
@@ -231,6 +228,16 @@ export async function fetchAnthropicUsage(
 export async function resolveAnthropicUsageAuth(
   ctx: ProviderResolveUsageAuthContext,
 ): Promise<ProviderResolvedUsageAuth> {
+  if (ctx.requiredAuthProfileId) {
+    if (ctx.requiredAuthProfileId === CLAUDE_CLI_PROFILE_ID) {
+      const auth = await resolveClaudeNativeLoginUsageAuth(ctx);
+      return "token" in auth ? { ...auth, authProfileId: CLAUDE_CLI_PROFILE_ID } : auth;
+    }
+    if ((await storedProfileType(ctx.agentDir, ctx.requiredAuthProfileId)) !== "oauth") {
+      return { handled: true };
+    }
+    return (await ctx.resolveOAuthToken()) ?? { handled: true };
+  }
   const explicitAdminKey =
     cleanProviderUsageCredential(ctx.env.ANTHROPIC_ADMIN_KEY) ??
     cleanProviderUsageCredential(ctx.env.ANTHROPIC_ADMIN_API_KEY);
@@ -249,9 +256,7 @@ export async function resolveAnthropicUsageAuth(
   const oauthToken = await ctx.resolveOAuthToken({
     excludeProfileIds: [CLAUDE_CLI_PROFILE_ID],
   });
-  // Stored setup-token profiles resolve here too, but setup tokens lack the user:profile
-  // scope the OAuth usage endpoint requires. Use a configured claude.ai session instead.
-  if (oauthToken && (await isStoredSetupToken(ctx.agentDir, oauthToken.authProfileId))) {
+  if (oauthToken && (await storedProfileType(ctx.agentDir, oauthToken.authProfileId)) === "token") {
     const sessionKey = resolveClaudeWebSessionKey(ctx.env);
     return sessionKey
       ? {
@@ -264,8 +269,6 @@ export async function resolveAnthropicUsageAuth(
     return oauthToken;
   }
 
-  // Configured bearers carry no credential type, and the setup-token shape check
-  // also matches scoped OAuth access tokens, so they keep the OAuth usage path.
   const apiKey = storedCandidates[0];
   if (apiKey) {
     const { validateAnthropicSetupToken } = await import("openclaw/plugin-sdk/provider-auth");
@@ -274,19 +277,9 @@ export async function resolveAnthropicUsageAuth(
     }
   }
 
-  // Never resolve a copied claude-cli profile here: generic OAuth refresh
-  // invalidates Claude's login. Read Claude's own login instead.
   return await resolveClaudeNativeLoginUsageAuth(ctx);
 }
 
-/**
- * Usage auth from the native Claude CLI login, only when config routes turns through
- * claude-cli. Claude owns the refresh-token family, so OpenClaw only reads the current
- * access token. `claude auth status` runs the backend's command in the env its local turns
- * get (claude-cli has no configurable command or env): it confirms the claude.ai login,
- * reports its directory, and refreshes an expiring token under Claude's own lock.
- * Keychain-only logins (macOS) stay unread, so nothing prompts.
- */
 async function resolveClaudeNativeLoginUsageAuth(
   ctx: ProviderResolveUsageAuthContext,
 ): Promise<ProviderResolvedUsageAuth> {
@@ -302,7 +295,6 @@ async function resolveClaudeNativeLoginUsageAuth(
     status.status !== "available" ||
     status.authMethod !== "claude.ai" ||
     !status.configDirectory ||
-    // Claude reads credentials from this root instead of its config directory.
     ctx.env.CLAUDE_SECURESTORAGE_CONFIG_DIR !== undefined
   ) {
     return { handled: true };
@@ -320,7 +312,6 @@ async function resolveClaudeNativeLoginUsageAuth(
   }
   const token = typeof login?.accessToken === "string" ? login.accessToken.trim() : "";
   const expiresAt = typeof login?.expiresAt === "number" ? login.expiresAt : 0;
-  // The usage endpoint rejects tokens without the user:profile scope.
   const scoped = !Array.isArray(login?.scopes) || login.scopes.includes("user:profile");
   if (!token || expiresAt <= Date.now() || !scoped) {
     return { handled: true };
@@ -336,19 +327,15 @@ async function resolveClaudeNativeLoginUsageAuth(
   };
 }
 
-async function isStoredSetupToken(
-  agentDir: string | undefined,
-  profileId: string | undefined,
-): Promise<boolean> {
+async function storedProfileType(agentDir: string | undefined, profileId: string | undefined) {
   if (!profileId) {
-    return false;
+    return undefined;
   }
   const { findPersistedAuthProfileCredentialAsync } =
     await import("openclaw/plugin-sdk/agent-runtime");
-  return (await findPersistedAuthProfileCredentialAsync({ agentDir, profileId }))?.type === "token";
+  return (await findPersistedAuthProfileCredentialAsync({ agentDir, profileId }))?.type;
 }
 
-/** Formats keychain plan metadata like ("max", "default_max_20x") as "Max (20x)". */
 function resolveClaudePlanLabel(ctx: ProviderFetchUsageSnapshotContext): string | undefined {
   const base = ctx.subscriptionType?.trim();
   if (!base) {

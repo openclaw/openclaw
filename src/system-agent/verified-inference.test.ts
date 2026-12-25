@@ -280,18 +280,9 @@ function opaqueHarnessAuth(route: ConfiguredRoute, backendId = "codex") {
   };
 }
 
-async function opaqueHarnessBinding(
-  baseConfig: OpenClawConfig,
-  options: { configuredAuto?: boolean; backendId?: string } = {},
-) {
+async function opaqueHarnessBinding(baseConfig: OpenClawConfig) {
   const route = await requireRoute(baseConfig, "embedded");
-  const configuredRoute = options.configuredAuto
-    ? ({ ...route, agentHarnessRuntimeOverride: "auto" } satisfies ConfiguredRoute)
-    : route;
-  const binding = await createBinding(
-    configuredRoute,
-    opaqueHarnessAuth(configuredRoute, options.backendId),
-  );
+  const binding = await createBinding(route, opaqueHarnessAuth(route));
   return { binding };
 }
 
@@ -406,9 +397,6 @@ describe("verified OpenClaw inference binding", () => {
   });
 
   it("reuses the successful model transport facts for owner re-resolution", async () => {
-    // The successful run already resolved the model under its selected auth
-    // plan. Revalidation must carry that exact tuple forward instead of
-    // repeating catalog and provider discovery in the authority hot path.
     const { route, authFingerprint, resolveAuth } = await envAuthFixture();
     vi.spyOn(modelAuth, "resolveApiKeyForProviderCore").mockImplementation(resolveAuth);
     const binding = await createBinding(route, {

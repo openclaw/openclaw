@@ -1,18 +1,20 @@
+import { parseSidebarSessionReference } from "../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
-import { parseSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
-import {
-  childSessionListQuery,
-  fetchChildSessionRows,
-} from "../lib/sessions/child-session-data.ts";
+import { resolveGatewayReadRetryDelayMs } from "../lib/gateway-availability.ts";
+import { isRetryableGatewayReadError } from "../lib/gateway-errors.ts";
+import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
+import { sessionMatchesVisibleSessionScope } from "../lib/sessions/navigation.ts";
 import type { SessionConnectionScope } from "../lib/sessions/session-capability.ts";
 import { areUiSessionKeysEquivalent, isPinnableUiSessionRow } from "../lib/sessions/session-key.ts";
+import { readSessionChangedEvent } from "../lib/sessions/session-row-reconcile.ts";
 import {
-  isPersistedSessionRow,
-  readSessionChangedEvent,
-} from "../lib/sessions/session-row-reconcile.ts";
-import { projectSidebarSessionReference } from "./app-sidebar-agent-session-rows.ts";
+  projectSidebarSessionReference,
+  sidebarReferenceScope,
+  sidebarSessionVisibilityOptions,
+  type SidebarReferenceMemos,
+} from "./app-sidebar-agent-session-rows.ts";
 import {
   buildReconciledSidebarZone,
   findSidebarSessionRow,
@@ -21,6 +23,7 @@ import type { SidebarSessionNavigationState } from "./app-sidebar-session-naviga
 import {
   applySidebarSessionOwnerFilter,
   filterPinnedSessionChildrenByOwner,
+  matchesSidebarSessionOwner,
 } from "./app-sidebar-session-ownership.ts";
 import type { projectSessionTree } from "./app-sidebar-session-tree.ts";
 import {
@@ -32,18 +35,24 @@ import {
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 import type { SessionOwnerFilter } from "./session-owner-filter.ts";
+import { sidebarInitialChildLoading, SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 
 type PersonalNavigationHost = {
+  effectiveSessionsGrouping(): SidebarSessionsGrouping;
   readonly sessionData: SessionDataOwner;
   readonly pinnedSessions: ReturnType<typeof createSidebarPinnedSessions>;
+  isSessionChildrenExpanded(session: SidebarRecentSession): boolean;
+  isSessionChildrenFullyShown(key: string): boolean;
   readonly sidebarSnapshot: SidebarSnapshotModel | null;
   readonly sidebarPluginSnapshot: Pick<SidebarSnapshotModel, "entries" | "plugins"> | null;
   readonly sidebarEntries: readonly string[];
   readonly sessionOwnerFilterId: string | null;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
   readonly sessionsShowSystem: boolean;
+  readonly sessionsShowCron: boolean;
   readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
+  readonly gatewayPinTime?: number;
   readonly sessionInvolvingMeFilterActive: boolean;
   readonly sidebarAgentsMode: "chip" | "roster";
   expandedAgentId(): string;
@@ -56,18 +65,21 @@ type PersonalNavigationHost = {
       >
     | undefined;
   sessionNavigationAgentId(row: Pick<GatewaySessionRow, "key" | "agentId">): string;
-  getRouteSessionKey(): string;
   getSessionNavigationState(): SidebarSessionNavigationState;
   pluginNavigation(): Parameters<typeof buildReconciledSidebarZone>[0]["pluginNavigation"];
 };
 
-/** One reference per key; a sidebar pin wins over a rail-only shortcut. */
-function savedSessionReferences(entries: readonly string[]): Map<string, boolean> {
-  const pins = new Map<string, boolean>();
+type PinProjectionOptions = {
+  inputs: (row: GatewaySessionRow) => readonly unknown[];
+  until: (row: GatewaySessionRow) => number;
+};
+
+export function savedSessionReferences(entries: readonly string[]): Set<string> {
+  const pins = new Set<string>();
   for (const value of entries) {
-    const entry = parseSidebarEntry(value);
-    if (entry?.type === "session") {
-      pins.set(entry.key, !entry.rail || pins.get(entry.key) === true);
+    const key = parseSidebarSessionReference(value);
+    if (key) {
+      pins.add(key);
     }
   }
   return pins;
@@ -89,7 +101,6 @@ function pinBackingRow(
   });
 }
 
-/** Personal references observe the session owner; seeds only bridge presentation. */
 export function createSidebarPinnedSessions(
   host: Pick<
     PersonalNavigationHost,
@@ -97,7 +108,6 @@ export function createSidebarPinnedSessions(
     | "getSessionNavigationState"
     | "sidebarEntries"
     | "sessionNavigationAgentId"
-    | "getRouteSessionKey"
     | "sessionInvolvingMeFilterActive"
   > & {
     readonly isConnected: boolean;
@@ -112,17 +122,23 @@ export function createSidebarPinnedSessions(
   type Read = {
     observation?: ReturnType<ApplicationContext["sessions"]["observeRow"]>;
     settled: boolean;
+    retryTimer?: ReturnType<typeof globalThis.setTimeout>;
   };
   const reads = new Map<string, Read | "invalidated">();
-  type ChildRead = { observation?: ReturnType<ApplicationContext["sessions"]["observeList"]> };
-  const childReads = new Map<string, ChildRead>();
+  const projections = new Map<
+    string,
+    { source: SidebarProjectionMemo<SidebarRecentSession>; until: number }
+  >();
+  let projectionScope: SidebarReferenceMemos | undefined;
   const seeds = new Map<string, () => SidebarRecentSession>();
   function retire(key: string, keepSeed = false) {
     const read = reads.get(key);
     if (read && read !== "invalidated") {
+      globalThis.clearTimeout(read.retryTimer);
       read.observation?.dispose();
     }
     reads.delete(key);
+    projections.delete(key);
     if (!keepSeed) {
       seeds.delete(key);
     }
@@ -131,11 +147,9 @@ export function createSidebarPinnedSessions(
     for (const key of reads.keys()) {
       retire(key);
     }
-    for (const read of childReads.values()) {
-      read.observation?.dispose();
-    }
-    childReads.clear();
     seeds.clear();
+    projections.clear();
+    projectionScope = undefined;
     source = undefined;
     scope = null;
   }
@@ -156,15 +170,14 @@ export function createSidebarPinnedSessions(
         retire(key);
       }
     }
+    for (const key of projections.keys()) {
+      if (!pins.has(key)) {
+        projections.delete(key);
+      }
+    }
     for (const key of seeds.keys()) {
       if (!pins.has(key)) {
         seeds.delete(key);
-      }
-    }
-    for (const [key, read] of childReads) {
-      if (!host.sessionInvolvingMeFilterActive || !pins.get(key)) {
-        read.observation?.dispose();
-        childReads.delete(key);
       }
     }
     return source;
@@ -176,14 +189,8 @@ export function createSidebarPinnedSessions(
     }
     for (const row of snapshot) {
       const read = reads.get(row.key);
-      // Keep the latest visible projection for an observed row, so a refresh can
-      // retain it without projecting again inside an event handler.
       if (!seeds.has(row.key) || (read !== "invalidated" && read?.observation?.row)) {
-        seeds.set(row.key, () => ({
-          ...row,
-          active: row.key === host.getRouteSessionKey(),
-          visuallyActive: row.key === host.getRouteSessionKey(),
-        }));
+        seeds.set(row.key, () => row);
       }
     }
   }
@@ -227,20 +234,18 @@ export function createSidebarPinnedSessions(
         }
       };
       const describe = async () => {
-        // Register outside the render read phase: a held row can publish immediately.
         await Promise.resolve();
         if (!current()) {
           return;
         }
         if (!host.isConnected || pinBackingRow(host, key)) {
+          retire(key, true);
           if (refresh) {
             reads.set(key, "invalidated");
-          } else {
-            reads.delete(key);
           }
           return;
         }
-        const observation = currentSource.observeRow(
+        owned.observation ??= currentSource.observeRow(
           { key, agentId: host.sessionNavigationAgentId({ key }) },
           publish,
           {
@@ -256,8 +261,7 @@ export function createSidebarPinnedSessions(
             },
           },
         );
-        owned.observation = observation;
-        const reconcile = observation.captureReconcile();
+        const reconcile = owned.observation.captureReconcile();
         const accept = (row?: GatewaySessionRow | null) => {
           if (!current()) {
             return;
@@ -269,22 +273,64 @@ export function createSidebarPinnedSessions(
           reconcile(row ?? undefined);
           publish();
         };
-        // A supplemental read can retire the row without clearing its old descriptor.
         const description = refresh
           ? currentSource.describe({ key }, { refresh: true })
           : currentSource.describe({ key });
         await description.then(
           (result) => accept(result.session),
-          () => accept(),
+          (error: unknown) => {
+            accept();
+            if (
+              current() &&
+              owned.retryTimer === undefined &&
+              isRetryableGatewayReadError(error, "sessions.describe")
+            ) {
+              owned.retryTimer = globalThis.setTimeout(
+                enqueue,
+                resolveGatewayReadRetryDelayMs(error),
+              );
+            }
+          },
         );
       };
-      void context.connectionBootstrap.run(describe, describe, { background: true });
+      const enqueue = () =>
+        void context.connectionBootstrap.run(describe, describe, { background: true });
+      enqueue();
     }
     return read;
+  }
+  function beginProjection(next: SidebarReferenceMemos) {
+    synchronizeSource();
+    if (projectionScope !== next) {
+      projectionScope = next;
+      projections.clear();
+    }
+  }
+  function projectRow(
+    key: string,
+    row: GatewaySessionRow,
+    project: (row: GatewaySessionRow) => SidebarRecentSession,
+    options: PinProjectionOptions,
+  ): SidebarRecentSession {
+    let view = projections.get(key);
+    if (!view) {
+      view = { source: new SidebarProjectionMemo(), until: Infinity };
+      projections.set(key, view);
+    }
+    return view.source.read(
+      () => [row, ...options.inputs(row)],
+      () => {
+        view.until = options.until(row);
+        return project(row);
+      },
+      undefined,
+      () => Date.now() < view.until,
+    );
   }
   function get(
     key: string,
     project: (row: GatewaySessionRow) => SidebarRecentSession,
+    projection?: PinProjectionOptions,
   ): SidebarRecentSession | undefined {
     const read = readReference(key);
     if (!read) {
@@ -292,126 +338,132 @@ export function createSidebarPinnedSessions(
     }
     const row = read.observation?.row;
     if (row) {
-      return project(row);
+      if (!projection) {
+        projections.delete(key);
+        return project(row);
+      }
+      return projectRow(key, row, project, projection);
     }
     const retained = read.settled ? undefined : seeds.get(key)?.();
-    // The seed can come from a different owner filter or the boot snapshot.
     return retained && host.sessionInvolvingMeFilterActive
-      ? { ...retained, children: [], childSessionKeys: [], childLoadParentKeys: [] }
+      ? {
+          ...retained,
+          children: [],
+          childSessionKeys: [],
+          childLoadParentKeys: [],
+          loadingChildren: true,
+        }
       : retained;
   }
 
-  function involvedChildren(
-    parent: GatewaySessionRow,
-    result: SessionsListResult | null,
-  ): readonly GatewaySessionRow[] {
-    const context = host.sessionDataContext;
-    const sessions = synchronizeSource();
-    const connection = scope;
-    if (!host.isConnected || !context || !sessions || !connection) {
-      return [];
-    }
-    const parentKey = parent.key;
-    const query = { ...childSessionListQuery(parentKey), involvingMe: true } as const;
-    const existing = childReads.get(parentKey);
-    if (existing) {
-      return existing.observation ? (sessions.listSnapshot(query).result?.sessions ?? []) : [];
-    }
-    const knownChildren = parent.childSessions ?? [];
-    // Route-only placeholders can be missing links even when the parent has children.
-    if (
-      (knownChildren.length > 0 || isPersistedSessionRow(parent)) &&
-      knownChildren.every((key) => result?.sessions.some((row) => row.key === key))
-    ) {
-      return [];
-    }
-    const read: ChildRead = {};
-    childReads.set(parentKey, read);
-    const isCurrent = () =>
-      host.isConnected &&
-      host.sessionInvolvingMeFilterActive &&
-      host.sessionDataContext === context &&
-      sessions.isConnectionScopeCurrent(connection) &&
-      childReads.get(parentKey) === read;
-    void context.connectionBootstrap.run(
-      read,
-      async () => {
-        await Promise.resolve(); // A held observation can publish synchronously.
-        if (!isCurrent()) {
-          return;
-        }
-        let paging = false;
-        read.observation = sessions.observeList(query, (snapshot) => {
-          if (!isCurrent() || snapshot.loading) {
-            return;
-          }
-          host.sessionData.requestSessionDataUpdate();
-          if (snapshot.result && snapshot.pagination?.hasMore && !paging) {
-            paging = true;
-            void fetchChildSessionRows({
-              sessions,
-              parentKey,
-              involvingMe: true,
-              isCurrent,
-              initialResult: snapshot.result,
-            })
-              .catch(() => undefined)
-              .finally(() => {
-                paging = false;
-              });
-          }
-        });
-        await read.observation.refresh().catch(() => undefined);
-      },
-      { background: true },
-    );
-    return [];
+  function observedRow(key: string) {
+    synchronizeSource();
+    const read = reads.get(key);
+    return read && read !== "invalidated" ? (read.observation?.row ?? undefined) : undefined;
   }
-  return { synchronize, seed, get, involvedChildren, dispose };
+  return {
+    synchronize,
+    seed,
+    get,
+    project: projectRow,
+    beginProjection,
+    observedRow,
+    dispose,
+  };
 }
 
 function resolvePinnedSession(
   host: PersonalNavigationHost,
   key: string,
   navigationState: SidebarSessionNavigationState,
-  sidebarPin: boolean,
   rosterResult: SessionsListResult | null | undefined,
+  referenceMemos: SidebarReferenceMemos,
 ) {
   const involvingMe = host.sessionInvolvingMeFilterActive;
-  const scopedResultFor = (agentId: string) =>
+  const agentIdOf = (row: Pick<GatewaySessionRow, "key" | "agentId">) =>
+    host.sessionNavigationAgentId(row);
+  const resultFor = (agentId: string) =>
     rosterResult === undefined ? host.sessionData.resultForAgent(agentId) : rosterResult;
+  // One memo per agent: pins on different agents must not evict each other's scope.
+  const memoFor = (agentId: string) => {
+    let memo = referenceMemos.get(agentId);
+    if (!memo) {
+      memo = new SidebarProjectionMemo();
+      referenceMemos.set(agentId, memo);
+    }
+    return memo;
+  };
+  const resolved =
+    (involvingMe
+      ? resultFor(agentIdOf({ key }))?.sessions.find((candidate) => candidate.key === key)
+      : undefined) ?? pinBackingRow(host, key, navigationState);
   const project = (row: GatewaySessionRow) => {
-    const agentId = host.sessionNavigationAgentId(row);
+    const agentId = agentIdOf(row);
     if (
       !isPinnableUiSessionRow(row) ||
       areUiSessionKeysEquivalent(key, host.selectedAgentMainSessionKey(agentId))
     ) {
       return navigationState.toSidebarSession(involvingMe ? { ...row, childSessions: [] } : row);
     }
-    // Root metadata can come from a descriptor; only scoped lists own child membership.
-    const result = scopedResultFor(agentId);
-    const { session } = projectSidebarSessionReference({
+    const projected = projectSidebarSessionReference({
       host,
       row,
       agentId,
       navigationState,
       resolveAttention: host.resolveSessionAttention,
+      referenceMemo: memoFor(agentId),
       involvingMe,
-      result,
-      involvedChildren:
-        sidebarPin && involvingMe && row.archived !== true && personalSessionMatchesAgent(host, key)
-          ? host.pinnedSessions.involvedChildren(row, result)
-          : undefined,
+      result: resultFor(agentId),
     });
+    const session =
+      !resolved &&
+      !projected.visibility.isSessionHidden(row) &&
+      sessionMatchesVisibleSessionScope(row, sidebarSessionVisibilityOptions(host, agentId))
+        ? { ...projected.session, offPageRoot: true }
+        : projected.session;
     return filterPinnedSessionChildrenByOwner(session, host.sessionOwnerFilterId);
   };
-  const resolved =
-    (involvingMe
-      ? scopedResultFor(host.sessionNavigationAgentId({ key }))?.sessions.find(
-          (candidate) => candidate.key === key,
-        )
-      : undefined) ?? pinBackingRow(host, key, navigationState);
-  return resolved ? project(resolved) : host.pinnedSessions.get(key, project);
+  const data = host.sessionData;
+  const projection: PinProjectionOptions = {
+    inputs: (row) => {
+      const agentId = agentIdOf(row);
+      return [
+        memoFor(agentId),
+        resultFor(agentId),
+        involvingMe,
+        Boolean(resolved),
+        host.sidebarEntries,
+        host.sessionOwnerFilterId,
+        host.gatewayPinTime,
+        data.childSessionRowsByParent,
+        involvingMe && data.involvedChildRowsByParent,
+        sidebarInitialChildLoading(data),
+        data.loadedChildSessionKeys,
+        data.childSessionErrorsByParent,
+        host.resolveSessionAttention,
+      ];
+    },
+    until: (root) => {
+      const now = Date.now();
+      const agentId = agentIdOf(root);
+      let until = sidebarReferenceScope(
+        host,
+        agentId,
+        resultFor(agentId),
+        memoFor(agentId),
+        involvingMe,
+      ).until;
+      for (const deadline of [root.snoozedUntil, root.agentStatus?.expiresAt]) {
+        if (deadline !== undefined && deadline > now) {
+          until = Math.min(until, deadline);
+        }
+      }
+      return until;
+    },
+  };
+  return resolved
+    ? host.pinnedSessions.project(key, resolved, project, projection)
+    : host.pinnedSessions.get(key, project, projection);
 }
 
 function personalSessionMatchesAgent(host: PersonalNavigationHost, key: string): boolean {
@@ -425,30 +477,40 @@ export function personalSidebarZone(
   host: PersonalNavigationHost,
   rows: SidebarRecentSession[],
   rosterResult: SessionsListResult | null | undefined,
+  referenceMemos: SidebarReferenceMemos = new Map(),
+  savedKeys: ReadonlySet<string> = savedSessionReferences(host.sidebarEntries),
 ) {
+  host.pinnedSessions.beginProjection(referenceMemos);
   let navigationState: SidebarSessionNavigationState | undefined;
-  const canonical = new Map(rows.map((row) => [row.key, row]));
-  const pins = [...savedSessionReferences(host.sidebarEntries)].flatMap(([key, sidebarPin]) => {
-    // Query replacement may retain a descriptor; a known deletion may not.
+  const sessionRows = new Map<string, SidebarRecentSession>();
+  for (const row of rows) {
+    sessionRows.set(row.key, row);
+  }
+  const pins: SidebarRecentSession[] = [];
+  for (const key of savedKeys) {
     if (host.sessionDataContext?.sessions.deletionState(key)) {
-      return [];
+      continue;
     }
     navigationState ??= host.getSessionNavigationState();
     const projected =
       host.sessionInvolvingMeFilterActive || navigationState.routeOnlyRow?.key === key
         ? undefined
-        : canonical.get(key);
+        : sessionRows.get(key);
     const row =
-      projected ?? resolvePinnedSession(host, key, navigationState, sidebarPin, rosterResult);
-    return row ? [row] : [];
-  });
+      projected ?? resolvePinnedSession(host, key, navigationState, rosterResult, referenceMemos);
+    if (row) {
+      pins.push(row);
+    }
+  }
   if (pins.length) {
-    // Visible references bridge query replacement until their owner observations settle.
     host.pinnedSessions.seed(pins);
+    for (const pin of pins) {
+      sessionRows.set(pin.key, pin);
+    }
   }
   const zone = buildReconciledSidebarZone({
     sidebarEntries: host.sidebarEntries,
-    rows: [...rows, ...pins],
+    sessionRows,
     pluginNavigation: host.pluginNavigation(),
     pluginTabs: host.sessionDataContext?.gateway.snapshot.hello?.controlUiTabs,
     pendingPlugins:
@@ -456,22 +518,36 @@ export function personalSidebarZone(
         ? host.sidebarPluginSnapshot
         : null,
   });
-  // Scope sidebar pins without removing saved references or global rail shortcuts.
+  const ownerId = host.sessionOwnerFilterId;
+  const context = host.sessionDataContext;
+  const self = ownerId && context ? gatewayPresentationScope(context.gateway).displayUser : null;
+  const profileId = ownerId === self?.id ? self.id : undefined;
   zone.entries = zone.entries.filter(
     (entry) =>
-      entry.type !== "session" || entry.rail || personalSessionMatchesAgent(host, entry.key),
+      entry.type !== "session" ||
+      entry.rail ||
+      (personalSessionMatchesAgent(host, entry.key) &&
+        (!ownerId ||
+          matchesSidebarSessionOwner(zone.sessionRows.get(entry.key), ownerId, profileId))),
   );
   return zone;
 }
 
+// A pure function of the node, so one entry per node serves every caller; reused tree
+// nodes keep their unpinned copies, and only rebuilt nodes are copied again.
+const unpinnedSessionRows = new WeakMap<SidebarRecentSession, SidebarRecentSession>();
+
 export function projectUnpinnedSessionRows(
   rows: readonly SidebarRecentSession[],
 ): SidebarRecentSession[] {
-  return rows.map((row) => ({
-    ...row,
-    pinned: false,
-    children: projectUnpinnedSessionRows(row.children),
-  }));
+  return rows.map((row) => {
+    let unpinned = unpinnedSessionRows.get(row);
+    if (!unpinned) {
+      unpinned = { ...row, pinned: false, children: projectUnpinnedSessionRows(row.children) };
+      unpinnedSessionRows.set(row, unpinned);
+    }
+    return unpinned;
+  });
 }
 
 export function personalSidebarOwnerFilterId(
@@ -486,7 +562,6 @@ export function personalSidebarOwnerFilterId(
   const hasMultipleOwners = host.sessionOwnerFilter.hasMultipleOwners(agentId);
   const ownerId = host.sessionOwnerFilter.read().ownerId;
   const context = host.sessionDataContext;
-  // Solo installs must include legacy sessions without owner metadata.
   return ownerId ===
     (context ? gatewayPresentationScope(context.gateway).displayUser?.id : undefined) &&
     context?.gateway.snapshot.hello?.policy?.hasMultipleSessionSharingIdentities === false &&

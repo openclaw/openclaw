@@ -4,7 +4,6 @@ import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent
 import { createClientVoiceTranscriptReadiness } from "../../../talk/client-voice-transcript-readiness.js";
 import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
-  type RealtimeVoiceAudioClearReason,
   type RealtimeVoiceCloseReason,
 } from "../../../talk/provider-types.js";
 import { createRealtimeVoiceSessionHarness } from "../../../talk/realtime-session-harness.js";
@@ -47,6 +46,7 @@ import {
   ensureRelayTurn,
   relaySessions,
   type CreateTalkRealtimeRelaySessionParams,
+  type RelayClearReason,
   type RelaySession,
   TalkRealtimeRelayOutputOwnership,
   type TalkRealtimeRelaySessionResult,
@@ -58,17 +58,12 @@ import {
 } from "./tool-call-ledger.js";
 import { enqueueRelayVoiceTranscript } from "./voice.js";
 
-// The relay contract is 20 ms of 24 kHz mono PCM16 per browser event.
 const RELAY_OUTPUT_AUDIO_FRAME_BYTES = 960;
-// A provider-cancelled call accepts no tool result, so this is the model's only signal
-// that the work it announced stopped. Cancellation aborts only the remaining steps, so
-// earlier effects may have landed and the outcome stays unknown.
 const PROVIDER_CANCELLED_CONSULT_PROMPT = [
   "The earlier OpenClaw request was interrupted before it reported back, so its outcome is unknown; some steps may already have happened.",
   "Do not say it finished or that nothing happened. Check what was done before running it again.",
 ].join(" ");
 
-/** Creates a realtime voice relay session and returns the browser audio contract. */
 export function createTalkRealtimeRelaySession(
   params: CreateTalkRealtimeRelaySessionParams,
 ): TalkRealtimeRelaySessionResult {
@@ -90,9 +85,8 @@ export function createTalkRealtimeRelaySession(
       sessionId: relaySessionId,
       mode: "realtime",
       transport: "gateway-relay",
-      brain: "agent-consult",
+      brain: params.controlSource === "none" ? "none" : "agent-consult",
       provider: params.provider.id,
-      // Keep the pre-harness steering window; other harness consumers use the shared default.
       maxRecentEvents: 20,
     },
     talkPayloads: {
@@ -138,15 +132,14 @@ export function createTalkRealtimeRelaySession(
     const relay = relayRef.current;
     return relay && relaySessions.get(relay.id) === relay ? relay : undefined;
   };
-  const clearPlayback = (reason?: RealtimeVoiceAudioClearReason) => {
-    // Released clients match clear to the audio sent, which can outlive response completion
-    // and remain queued after a newer response starts without sending audio.
+  const clearPlayback = (reason?: RelayClearReason) => {
     const turnId = playbackTurnId;
     playbackTurnId = undefined;
+    const audioReason = reason === "session.continuity.reset" ? "clear" : (reason ?? "clear");
     emit(
       { type: "clear", ...(reason ? { reason } : {}) },
       turnId
-        ? { type: "output.audio.done", turnId, payload: { reason: reason ?? "clear" }, final: true }
+        ? { type: "output.audio.done", turnId, payload: { reason: audioReason }, final: true }
         : undefined,
     );
   };
@@ -161,7 +154,10 @@ export function createTalkRealtimeRelaySession(
         constructionTerminal.current ??= { kind: "error", error: new Error(message) };
       }
     },
-    () => bridgeRef.current?.bridge.outputAudioMode === "continuous",
+    () => {
+      const bridge = bridgeRef.current?.bridge;
+      return bridge?.outputAudioMode === "continuous" || bridge?.announcesResponseStart === false;
+    },
   );
   const { agentId: relayAgentId, canonicalKey } = params.sessionTarget;
   const transcriptReadiness = createClientVoiceTranscriptReadiness({
@@ -237,7 +233,10 @@ export function createTalkRealtimeRelaySession(
     },
   });
   const bridgeRequest: Parameters<typeof harness.createBridge>[0] = {
-    provider: outputOwnership.bind(params.provider, runAgentConsult),
+    provider: outputOwnership.bind(
+      params.provider,
+      params.controlSource === "none" ? undefined : runAgentConsult,
+    ),
     capabilities: params.capabilities,
     cfg: params.cfg,
     agentId: relayAgentId,
@@ -246,8 +245,6 @@ export function createTalkRealtimeRelaySession(
     instructions: params.instructions,
     language: params.language,
     autoRespondToAudio: params.forceAgentConsultOnFinalTranscript !== true,
-    // Forced consults suppress automatic audio turns, but barge-in stays provider-owned:
-    // consult replies are long, so interruption matters more here, not less.
     interruptResponseOnInputAudio: resolveRealtimeVoiceInterruptResponseOnInputAudio(
       params.providerConfig.interruptResponseOnInputAudio,
     ),
@@ -278,6 +275,7 @@ export function createTalkRealtimeRelaySession(
         if (!outputTurnId) {
           return;
         }
+        const outputAudioTargetMs = bridgeRef.current?.bridge.outputAudioTargetMs;
         for (let offset = 0; offset < audio.byteLength; offset += RELAY_OUTPUT_AUDIO_FRAME_BYTES) {
           const frame = audio.subarray(
             offset,
@@ -288,6 +286,7 @@ export function createTalkRealtimeRelaySession(
             {
               type: "audio",
               audioBase64: frame.toString("base64"),
+              ...(outputAudioTargetMs !== undefined ? { outputAudioTargetMs } : {}),
               ...(currentOutputItemId ? { itemId: currentOutputItemId } : {}),
               ...(outputOwnership.responseId ? { responseId: outputOwnership.responseId } : {}),
             },
@@ -311,7 +310,6 @@ export function createTalkRealtimeRelaySession(
           }
           return;
         }
-        // A playback checkpoint is not the end of the provider's response.
         emit({ type: "mark", markName });
       },
     },
@@ -329,10 +327,8 @@ export function createTalkRealtimeRelaySession(
         currentOutputItemId = undefined;
         outputOwnership.resetContinuity();
         const activeTurnId = relay.harness.talk.activeTurnId;
-        // Queued audio A and active turn B need distinct clears. Emit A before cancelling B
-        // so the Talk event sequence and client cancellation fence retain their ordering.
         if (!activeTurnId || (playbackTurnId && playbackTurnId !== activeTurnId)) {
-          clearPlayback();
+          clearPlayback(activeTurnId ? undefined : event.type);
         }
         const talkEvent = resetTalkRealtimeRelayContinuity(relay, event.type);
         if (!getActiveRelay()) {
@@ -351,7 +347,6 @@ export function createTalkRealtimeRelaySession(
         return;
       }
       if (event.type === "response.created") {
-        // Response admission owns work status; asynchronous input transcripts do not.
         const turnId = outputOwnership.resolve(false);
         if (turnId) {
           emit({ type: "responseStarted", turnId });
@@ -490,7 +485,7 @@ export function createTalkRealtimeRelaySession(
     },
     onToolCall: (toolCall) => {
       const relay = getActiveRelay();
-      if (!relay || outputOwnership.suppressingOutput) {
+      if (!relay || params.controlSource === "none" || outputOwnership.suppressingOutput) {
         return;
       }
       const outputTurnId = outputOwnership.resolve(true);

@@ -1,5 +1,3 @@
-// Control UI E2E proves the Models page on studio-shaped data: plan windows, row order
-// and the hand-off to the Usage page, which owns local session usage.
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -29,7 +27,6 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}settings/model-providers`);
         const copilotRow = page.locator('li.provider-row[data-provider-id="github-copilot"]');
-        // An exhausted plan window reads as no headroom, on the closed row and in the open one.
         await expect
           .poll(() => copilotRow.locator(".provider-row__status").textContent())
           .toContain("Premium 0% left");
@@ -40,14 +37,10 @@ suite.define(() => {
           "0% left",
         );
         expect(await premium.getAttribute("data-tone")).toBe("error");
-        // Copilot reports no reset time, so the row claims none.
         expect(await premium.locator(".provider-usage__reset").count()).toBe(0);
-        // A balance is a detail until it runs out, so it waits inside the row.
         expect(await (await expandProvider(page, "xai")).textContent()).toContain(
           "Prepaid balance",
         );
-        // Usable providers lead, alphabetical. Anthropic has ready catalog models
-        // without a credential OpenClaw holds.
         expect(
           await page
             .locator(".provider-list:not(.provider-list--quiet) > .provider-row")
@@ -76,9 +69,16 @@ suite.define(() => {
           await page.emulateMedia({ colorScheme: "dark" });
         }
 
-        // Local session usage lives on the Usage page; the Models page never reads it.
         expect(await gateway.getRequests("sessions.usage")).toEqual([]);
-        await page.getByRole("button", { name: "View usage", exact: true }).click();
+        const usage = page.getByText("View usage", { exact: true });
+        const [usageTab] = await Promise.all([
+          page.context().waitForEvent("page", { timeout: 5_000 }),
+          usage.click({ button: "middle" }),
+        ]);
+        await usageTab.waitForURL(new URL("usage", suite.server.baseUrl).href);
+        expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
+        await usageTab.close();
+        await usage.click();
         await waitForControlUiRoute(page, { routeId: "usage" });
         await expect.poll(async () => (await gateway.getRequests("sessions.usage")).length).toBe(1);
       },

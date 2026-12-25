@@ -1,11 +1,9 @@
-// Check No Random Messaging Tmp tests cover check no random messaging tmp script behavior.
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   findMessagingTmpdirCallLines,
   main,
-  messagingTmpdirGuardSourceRoots,
 } from "../../scripts/check-no-random-messaging-tmp.mts";
 import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
 import * as repoRoot from "../../scripts/lib/repo-root.mjs";
@@ -29,10 +27,13 @@ describe("check-no-random-messaging-tmp", () => {
     const root = tempDirs.make("openclaw-messaging-tmp-guard-");
     vi.spyOn(repoRoot, "resolveRepoRoot").mockReturnValue(root);
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
-    const writeSource = (relativePath: string) => {
+    const writeSource = (
+      relativePath: string,
+      source = 'import os from "node:os";\nconst dir = os.tmpdir();\n',
+    ) => {
       const filePath = path.join(root, relativePath);
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, 'import os from "node:os";\nconst dir = os.tmpdir();\n');
+      fs.writeFileSync(filePath, source);
     };
 
     writeSource("extensions/browser/src/browser/extension-install.test-support.ts");
@@ -40,21 +41,29 @@ describe("check-no-random-messaging-tmp", () => {
     expect(process.exitCode).toBe(previousExitCode);
     expect(errorLog).not.toHaveBeenCalled();
 
-    const runtimePaths = [
-      "src/channels/runtime.ts",
-      "extensions/browser/runtime-api.ts",
-      "extensions/browser/src/browser/runtime.ts",
-    ];
-    runtimePaths.forEach(writeSource);
+    const runtimeSources = {
+      "src/channels/runtime.ts": 'import os from "node:os";\nconst dir = os.tmpdir();\n',
+      "src/media/runtime.ts": 'import * as host from "os";\nconst dir = host.tmpdir();\n',
+      "extensions/browser/runtime-api.ts":
+        'import { tmpdir as host } from "node:os";\nconst dir = (host)();\n',
+      "extensions/browser/src/browser/runtime.ts":
+        'import { tm\\u0070dir as host } from "node:os";\nconst dir = host();\n',
+      "extensions/browser/src/browser/string-runtime.ts":
+        'import { "tm\\x70dir" as host } from "node:os";\nconst dir = host();\n',
+    };
+    for (const [file, source] of Object.entries(runtimeSources)) {
+      writeSource(file, source);
+    }
+    writeSource("src/media/unrelated.ts", 'export const media = "ordinary";\n');
     await main();
     expect(process.exitCode).toBe(1);
-    expect(errorLog).toHaveBeenCalledTimes(5);
+    expect(errorLog).toHaveBeenCalledTimes(7);
     expect(errorLog).toHaveBeenNthCalledWith(
       1,
       "Found os.tmpdir()/tmpdir() usage in messaging/channel runtime sources:",
     );
     expect(new Set(errorLog.mock.calls.slice(1, -1).map(([message]) => message))).toEqual(
-      new Set(runtimePaths.map((relativePath) => `- ${relativePath}:2`)),
+      new Set(Object.keys(runtimeSources).map((relativePath) => `- ${relativePath}:2`)),
     );
     expect(errorLog).toHaveBeenLastCalledWith(
       "Use resolvePreferredOpenClawTmpDir() or plugin-sdk temp helpers instead of host tmp defaults.",
@@ -89,9 +98,5 @@ describe("check-no-random-messaging-tmp", () => {
     expect(
       findMessagingTmpdirCallLines(source, "file.ts", parser.parseSourceFile("file.ts", source)),
     ).toStrictEqual([]);
-  });
-
-  it("guards src/media against host tmpdir usage", () => {
-    expect(messagingTmpdirGuardSourceRoots).toContain("src/media");
   });
 });

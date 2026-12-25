@@ -43,7 +43,6 @@ function projectDemand(
         scope !== resolveSessionStorePathForScope(placement, config) ||
         placement.sessionId === excludeSessionId ||
         placement.state !== "active" ||
-        placement.executionMode !== "worker-turn" ||
         countedEnvironments.has(placement.environmentId) ||
         !admissions.isActive({
           scope,
@@ -68,7 +67,6 @@ function projectDemand(
   return demand;
 }
 
-/** Projects admitted session work without turning idle placements into slot reservations. */
 export function createDevicePlacementDemandReader(
   sources: DevicePlacementDemandSources & {
     placements: Pick<WorkerSessionPlacementStore, "getMany">;

@@ -98,7 +98,7 @@ it("prefers the native PDF default over the active fallback", () => {
   available.add("openrouter");
   expect(
     resolve(configuredProvider("openrouter", "anthropic/claude-opus-5"), activeModel)?.primary,
-  ).toBe("anthropic/claude-opus-5-5");
+  ).toBe("anthropic/claude-opus-5-6");
 });
 
 it("falls back to explicit imageModel config", () => {

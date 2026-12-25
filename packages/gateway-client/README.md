@@ -71,6 +71,11 @@ conditionally clears only the sampled and received tokens. Cleanup before any to
 observation retains its existing unconditional behavior. An observed empty cache
 does not permit unconditional cleanup.
 
+To keep a saved token out of sign-in, for example when explicit credentials take
+precedence, return it from the load callback with `persistenceOnly: true`. The
+client then uses the entry only to keep its scopes and set `expectedToken` when it
+stores the hello token.
+
 When storage callbacks receive `signal` or `assertCurrent`, check them immediately
 before admission and before committing a write. These callbacks stay local to the
 host; do not send them to a worker. Loads use the current connection lifetime;
@@ -242,8 +247,9 @@ snapshot because history contains display text, not raw assistant-item text.
 SDK and ACP recovery share `recoverTerminalReply`: it collects all assistant
 items for the run in transcript order, preserves live item boundaries, and reads
 full messages when history truncated them. Recovered text preserves leading
-indentation and trailing whitespace. It scans at most ten 200-record pages;
-an incomplete scan reports unavailable instead of presenting a partial reply. The
+indentation and trailing whitespace. Recovery scans back to the run's submitted
+user message or the beginning of history. If it reaches neither within ten
+200-record pages, it reports the reply as unavailable. The
 bounded `terminalReply.text` summary is never used as complete output. Local
 normalized recovery events have no `raw` field. Their `data.recovery.status`
 reports `rebaselined`, `recovered`, or `unavailable`; unavailable full text omits

@@ -1,9 +1,7 @@
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { captureAuthProfileCredentialAuthority } from "../../state/user-model-account-authority.js";
-import {
-  resolveSharedAuthStoreOwnership,
-  resolveSharedAuthStoreOwnershipAsync,
-} from "./path-resolve.js";
+import { resolveSharedAuthStoreOwnershipAsync } from "./path-resolve.async.js";
+import { resolveSharedAuthStoreOwnership } from "./path-resolve.js";
 import { resolveAuthProfilePortability } from "./portability.js";
 import {
   createEmptyAuthProfileStore,
@@ -12,7 +10,6 @@ import {
 import { loadPersistedAuthProfileStoreFromRows, readSharedAuthProfileRows } from "./sqlite-read.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
 
-/** Prepare the shared read-through view; the scope owner validates it immediately before entry. */
 export async function prepareScopedSharedAuthProfileStore(env: NodeJS.ProcessEnv): Promise<{
   sharedStore: AuthProfileStore | undefined;
   assertCurrent: () => void;
@@ -26,8 +23,6 @@ export async function prepareScopedSharedAuthProfileStore(env: NodeJS.ProcessEnv
         await readSharedAuthProfileRows(context),
         context.admission.databasePath,
       ) ?? createEmptyAuthProfileStore();
-    // Temporary runs must not acquire a second OAuth refresh owner. This view
-    // stays inside the operation scope and is never persisted into an agent store.
     sharedStore.profiles = Object.fromEntries(
       Object.entries(sharedStore.profiles).filter(
         ([, credential]) =>
@@ -50,7 +45,6 @@ export async function prepareScopedSharedAuthProfileStore(env: NodeJS.ProcessEnv
   };
 }
 
-/** Retain live shared authority without extending the scope's static-credential policy. */
 export async function prepareScopedSharedAuthProfileCredentialRead(
   env: NodeJS.ProcessEnv,
   profileId: string,

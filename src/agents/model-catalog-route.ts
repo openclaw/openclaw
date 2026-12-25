@@ -5,12 +5,15 @@ import {
   createConfiguredProviderModelResolver,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
+import { hasDefaultedInput } from "../config/model-provider-rows.js";
+import { projectOmlxModelDefaults } from "../config/omlx-model-defaults.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderModelRouteCandidate } from "../plugin-sdk/provider-model-types.js";
 import {
   resolveProviderModelCatalogId,
   resolveProviderModelPolicySurface,
+  resolveProviderModelRoutes,
 } from "../plugins/provider-model-routes.js";
 import {
   PREPARED_THINKING_POLICY,
@@ -19,7 +22,9 @@ import {
 import { mergeConfiguredThinkingLevelMap } from "./model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import { effectiveModelServingContextWindow } from "./model-serving-context.js";
 import { openAIModelCatalogRoutePolicy } from "./openai-model-routes.js";
+import { createProviderModelCatalogRoutePolicy } from "./provider-model-route.js";
 
 export type ModelCatalogRouteProjection =
   | { kind: "unmanaged" }
@@ -42,7 +47,6 @@ type ModelCatalogLogicalOverrides = Partial<
   >
 >;
 
-/** Prepares configured-row indexes for one stable catalog config and policy projection. */
 export function createConfiguredModelCatalogOverridesResolver(params: {
   cfg: OpenClawConfig;
 }): (
@@ -68,12 +72,11 @@ export function createConfiguredModelCatalogOverridesResolver(params: {
         resolveProviderModelCatalogId({ provider, modelId, surface }) ??
         modelId.trim();
       const resolveModel = createConfiguredProviderModelResolver(
-        providerConfig,
+        projectOmlxModelDefaults(provider, providerConfig, params.cfg.models?.mode !== "replace"),
         provider,
         normalizeConfiguredModelId,
       );
       findModel = (modelId) => resolveModel(normalizeConfiguredModelId(modelId));
-      // Policy callbacks receive the original spelling, even when config keys normalize alike.
       modelsByProvider.set(providerId, findModel);
     }
     if (findModel === null) {
@@ -87,7 +90,7 @@ export function createConfiguredModelCatalogOverridesResolver(params: {
       ...(model?.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
       ...(model?.reasoning !== undefined ? { configuredReasoning: model.reasoning } : {}),
       ...(model?.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
-      ...(model?.input !== undefined ? { input: model.input } : {}),
+      ...(model?.input !== undefined && !hasDefaultedInput(model) ? { input: model.input } : {}),
     };
     return Object.keys(overrides).length > 0 ? overrides : undefined;
   };
@@ -104,7 +107,6 @@ function logicalIdentity(
     name: name ?? id,
     provider: entry.provider,
     ...(entry.alias ? { alias: entry.alias } : {}),
-    // Family names the model's developer, so it survives a route projection with the identity.
     ...(lifecycleEntry.family ? { family: lifecycleEntry.family } : {}),
     ...(lifecycleEntry.providerOrder !== undefined
       ? { providerOrder: lifecycleEntry.providerOrder }
@@ -124,17 +126,13 @@ function applyLogicalOverrides(
     return entry;
   }
   const thinkingLevelMap = mergeConfiguredThinkingLevelMap(entry, overrides);
-  return { ...entry, ...overrides, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
+  const { catalogReasoningEfforts: _catalogReasoningEfforts, ...rest } = entry;
+  const base = overrides.thinkingLevelMap !== undefined ? rest : entry;
+  const merged = { ...base, ...overrides, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
+  const servingWindow = effectiveModelServingContextWindow(merged);
+  return servingWindow === undefined ? merged : { ...merged, contextTokens: servingWindow };
 }
 
-/**
- * Builds public and private runtime rows from one selected physical donor.
- *
- * Selected-route capabilities come only from a physical row accepted by the
- * provider-owned matcher. Unresolved managed routes expose identity only.
- * Auth, runtime, request overrides, and other private transport facts never
- * enter the public catalog shape.
- */
 export function projectModelCatalogEntryForRoute(params: {
   entry: ModelCatalogEntry;
   projection: ModelCatalogRouteProjection;
@@ -144,7 +142,6 @@ export function projectModelCatalogEntryForRoute(params: {
   if (params.projection.kind === "unmanaged") {
     const provider = normalizeProviderId(params.entry.provider);
     const surface = resolveProviderModelPolicySurface(provider);
-    // Route-capable owners project identity only with their route facts.
     const id = surface?.resolveModelRoutes
       ? null
       : resolveProviderModelCatalogId({ provider, modelId: params.entry.id, surface });
@@ -153,9 +150,14 @@ export function projectModelCatalogEntryForRoute(params: {
     return { entry, runtimeEntry: entry };
   }
 
+  const provider = normalizeProviderId(params.entry.provider);
+  const policy =
+    provider !== "openai" &&
+    resolveProviderModelRoutes({ provider, modelId: params.entry.id })?.kind === "routes"
+      ? createProviderModelCatalogRoutePolicy(provider)
+      : openAIModelCatalogRoutePolicy;
   const id =
-    openAIModelCatalogRoutePolicy.resolveIdentity(params.entry)?.id ??
-    splitTrailingAuthProfile(params.entry.id).model;
+    policy.resolveIdentity(params.entry)?.id ?? splitTrailingAuthProfile(params.entry.id).model;
   if (params.projection.kind === "unresolved") {
     const entry = applyLogicalOverrides(
       logicalIdentity(params.entry, id, params.entry.name),
@@ -165,7 +167,6 @@ export function projectModelCatalogEntryForRoute(params: {
   }
 
   const { route } = params.projection;
-  const policy = openAIModelCatalogRoutePolicy;
   const identity = policy.resolveIdentity(params.entry);
   const donor: (ModelCatalogEntry & ThinkingCatalogPolicyCarrier) | undefined =
     (identity
@@ -181,7 +182,6 @@ export function projectModelCatalogEntryForRoute(params: {
     donor?.name ?? params.entry.name,
     donor ?? params.entry,
   );
-  // Only the selected physical donor can supply its prepared policy owner.
   const thinkingPolicy = donor?.[PREPARED_THINKING_POLICY];
   const entry = applyLogicalOverrides(
     {
@@ -192,6 +192,7 @@ export function projectModelCatalogEntryForRoute(params: {
         ? { contextWindow: donor.contextWindow, contextWindowSource: donor.contextWindowSource }
         : {}),
       ...(donor?.contextTokens !== undefined ? { contextTokens: donor.contextTokens } : {}),
+      ...(donor?.servingContextLimit ? { servingContextLimit: donor.servingContextLimit } : {}),
       ...(donor?.parameterCount !== undefined ? { parameterCount: donor.parameterCount } : {}),
       ...(donor?.contextCapacitySource
         ? { contextCapacitySource: donor.contextCapacitySource }
@@ -202,6 +203,7 @@ export function projectModelCatalogEntryForRoute(params: {
         : {}),
       ...(donor?.reasoning !== undefined ? { reasoning: donor.reasoning } : {}),
       ...(donor?.thinkingLevelMap ? { thinkingLevelMap: donor.thinkingLevelMap } : {}),
+      ...(donor?.catalogReasoningEfforts ? { catalogReasoningEfforts: true } : {}),
       ...(donor?.thinkingPolicyProvider
         ? { thinkingPolicyProvider: donor.thinkingPolicyProvider }
         : {}),
@@ -223,13 +225,12 @@ export function projectModelCatalogEntryForRoute(params: {
   };
 }
 
-/** Returns true for loopback, wildcard, and mDNS local base URLs. */
 export const isLocalBaseUrl = (baseUrl: string) => {
   const url = URL.parse(baseUrl);
   if (!url) {
     return false;
   }
-  const host = normalizeLowercaseStringOrEmpty(url.hostname).replace(/^\[|\]$/g, "");
+  const host = normalizeLowercaseStringOrEmpty(url.hostname).replace(/^\[|\]$|\.$/g, "");
   return (
     host === "localhost" ||
     (isCanonicalDottedDecimalIPv4(host) && isLoopbackIpAddress(host)) ||

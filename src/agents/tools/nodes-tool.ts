@@ -9,6 +9,7 @@ import { readConnectPairingRequiredMessage } from "../../../packages/gateway-pro
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OperatorScope } from "../../gateway/method-scopes.js";
 import { resolveNodePairApprovalScopes } from "../../infra/node-pairing-authz.js";
+import { visibleNodes } from "../../shared/ssh-nodes.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import {
@@ -31,10 +32,10 @@ import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
 import { callGatewayTool, readGatewayCallOptions, type GatewayCallOptions } from "./gateway.js";
 import { callNodesToolNodeInvoke, resolveNodesToolInvokeTimeouts } from "./nodes-tool-invoke.js";
 import { executeNodeMediaAction } from "./nodes-tool-media.js";
-import { resolveAgentNodeId } from "./nodes-utils.js";
+import { resolveAgentNodeId, type NodeListNode } from "./nodes-utils.js";
+import { resolveAgentSshNodes } from "./ssh-nodes.js";
 
 const BLOCKED_INVOKE_COMMANDS = new Set(["system.run", "system.run.prepare"]);
-// File-transfer policy cannot be bypassed by opting into raw media payloads.
 const MEDIA_INVOKE_ACTIONS = new Map<string, { action: string; pathPolicy?: true }>([
   ["camera.snap", { action: "camera_snap" }],
   ["camera.clip", { action: "camera_clip" }],
@@ -112,7 +113,6 @@ async function resolveNodePairApproveScopes(
   return resolveNodePairApprovalScopes(match?.commands);
 }
 
-// Flattened schema: runtime validates per-action requirements.
 const NodesToolSchema = Type.Object({
   action: stringEnum(NODES_TOOL_ACTIONS),
   ...gatewayCallOptionSchemaProperties(),
@@ -202,7 +202,7 @@ export function createNodesTool(options?: {
     label: "Nodes",
     name: "nodes",
     description:
-      "Discover, configure, and control paired devices, including computers, phones, watches, dials, relays, and sensors. Use status to find nodes, describe to inspect advertised commands, and invoke for custom device commands. Status includes active-computer presence. Pairing lifecycle (pending/approve/reject), notify, camera_snap/camera_list/camera_clip (with audio), camera_ptz for physical camera pan/tilt/zoom, photos_latest, screen_snapshot, screen_record video, location_get, notifications_list + notifications_action (open/dismiss/reply), device_status/device_info/device_permissions/device_health, executable lookup (which + bins), generic invoke (fs.listDir returns sub-directories only). File transfer is a separate capability.",
+      "Discover command nodes (including SSH) and control paired devices, including computers, phones, watches, dials, relays, and sensors. Use status to find nodes, describe to inspect advertised commands, and invoke for custom device commands. Status includes active-computer presence. Pairing lifecycle (pending/approve/reject), notify, camera_snap/camera_list/camera_clip (with audio), camera_ptz for physical camera pan/tilt/zoom, photos_latest, screen_snapshot, screen_record video, location_get, notifications_list + notifications_action (open/dismiss/reply), device_status/device_info/device_permissions/device_health, executable lookup (which + bins), generic invoke (fs.listDir returns sub-directories only). File transfer is a separate capability.",
     parameters: NodesToolSchema,
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
@@ -211,8 +211,17 @@ export function createNodesTool(options?: {
 
       try {
         switch (action) {
-          case "status":
-            return jsonResult(await callGatewayTool("node.list", gatewayOpts, {}));
+          case "status": {
+            const result = await callGatewayTool<{ nodes: NodeListNode[] }>(
+              "node.list",
+              gatewayOpts,
+              {},
+            );
+            return jsonResult({
+              ...result,
+              nodes: visibleNodes(result.nodes, resolveAgentSshNodes(options?.config, agentId)),
+            });
+          }
           case "describe": {
             const node = readToolStringParam(params, "node");
             if (!node) {
@@ -220,7 +229,11 @@ export function createNodesTool(options?: {
                 'node required for describe; call nodes with action="status" to list nodes, then retry with node',
               );
             }
-            const nodeId = await resolveAgentNodeId(gatewayOpts, node);
+            const nodeId = await resolveAgentNodeId(
+              gatewayOpts,
+              node,
+              resolveAgentSshNodes(options?.config, agentId),
+            );
             return jsonResult(await callGatewayTool("node.describe", gatewayOpts, { nodeId }));
           }
           case "pending":
@@ -481,7 +494,6 @@ export function createNodesTool(options?: {
         }
       } catch (err) {
         const nodeLabel = normalizeOptionalString(params.node) ?? "auto";
-        const gatewayLabel = normalizeOptionalString(gatewayOpts.gatewayUrl) ?? "default";
         const agentLabel = agentId ?? "unknown";
         let message = formatErrorMessage(err);
         const pairing =
@@ -495,10 +507,9 @@ export function createNodesTool(options?: {
             : "Approve the pending pairing request and retry.";
           message = `pairing required before node invoke. ${approveHint}`;
         }
-        throw new Error(
-          `agent=${agentLabel} node=${nodeLabel} gateway=${gatewayLabel} action=${action}: ${message}`,
-          { cause: err },
-        );
+        throw new Error(`agent=${agentLabel} node=${nodeLabel} action=${action}: ${message}`, {
+          cause: err,
+        });
       }
     },
   };

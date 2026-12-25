@@ -2,18 +2,19 @@ import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-
 import { notifyListeners } from "../../../../src/shared/listeners.js";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
-import { resolveUiConversationIdentity } from "../sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../sessions/session-key.ts";
 import { compareChatQueueOrder } from "./chat-queue-order.ts";
-import type { ChatQueueItem } from "./chat-types.ts";
-import type { DurableChatDraftPresence } from "./composer-draft-store.runtime.ts";
+import type { ChatQueueItem, DurableChatDraftPresence } from "./chat-types.ts";
+import { subscribeDurableComposerDraftChanges } from "./composer-draft-changes.ts";
+import { listDurableChatDraftPresence } from "./composer-draft-store.ts";
 import {
   chatOutboxAttentionOwners,
   outboxOwnerKey,
   storedChatOutboxItemNeedsReview,
   subscribeChatOutboxAttentionChanges,
 } from "./outbox-owner-registry.ts";
-import { outboxPayloadMatchesOwner } from "./outbox-payload-store.runtime.ts";
 import type { StoredComposerSession } from "./outbox-store-codec.ts";
+import { outboxPayloadMatchesOwner } from "./outbox-store-scope.ts";
 import type { StoredChatOutboxScope } from "./outbox-store-scope.ts";
 import {
   hasStoredComposerDraftInput,
@@ -32,15 +33,17 @@ export type StoredSidebarSessionFacts = StoredChatOutboxScope & {
   hasComposerDraft: boolean;
   outboxAttentionCount: number;
 };
+type StoredOutboxSummary = ReturnType<typeof summarizeStoredChatOutboxes>["summary"];
+/** retainSessions only matters to a summary that caches per-session answers. */
 export type SidebarOutboxSummary = Pick<
-  ReturnType<typeof summarizeStoredChatOutboxes>["summary"],
+  StoredOutboxSummary,
   "total" | "attentionCountForSession" | "hasSessionDraft"
->;
+> &
+  Partial<Pick<StoredOutboxSummary, "retainSessions">>;
 
 type StoredOutboxReaderScope = ChatComposerScope &
   Required<Pick<ChatComposerScope, "client" | "connected">>;
 
-/** One reader per mounted consumer; canonical storage events retire its projection. */
 export function createStoredChatOutboxReader() {
   let cached: {
     inputs: readonly unknown[];
@@ -56,7 +59,6 @@ export function createStoredChatOutboxReader() {
   let generation = 0;
   let stale = true;
   let loading = false;
-  let durableStore: typeof import("./composer-draft-store.runtime.ts") | undefined;
   let unsubscribeDurable: (() => void) | undefined;
   let unsubscribeTab: (() => void) | undefined;
   let unsubscribeAttention: (() => void) | undefined;
@@ -95,7 +97,6 @@ export function createStoredChatOutboxReader() {
       inputs?.every((value, index) => Object.is(value, previous.inputs[index])) &&
       summarizeStoredChatOutboxes(lastState, presence).signature === previous.signature
     ) {
-      // New durable input or attention ownership can leave every rendered badge unchanged.
       previous.inputs = readInputs(lastState);
       return previous;
     }
@@ -115,18 +116,11 @@ export function createStoredChatOutboxReader() {
     const loadOwner = owner;
     const loadGeneration = generation;
     try {
-      durableStore ??= await import("./composer-draft-store.runtime.ts");
-      if (!listeners.size) {
-        return;
-      }
-      unsubscribeDurable ??= durableStore.subscribeDurableComposerDraftChanges(() => {
+      unsubscribeDurable ??= subscribeDurableComposerDraftChanges(() => {
         markStale();
         void loadPresence();
       });
-      if (loadGeneration !== generation) {
-        return;
-      }
-      const result = await durableStore.listDurableChatDraftPresence(loadOwner);
+      const result = await listDurableChatDraftPresence(loadOwner);
       if (loadGeneration !== generation) {
         return;
       }
@@ -166,7 +160,6 @@ export function createStoredChatOutboxReader() {
           unsubscribeAttention = undefined;
           unsubscribeDurable?.();
           unsubscribeDurable = undefined;
-          // Changes while detached must be observed on the next subscription.
           markStale();
           presence = undefined;
           invalidate();
@@ -205,24 +198,22 @@ export function createStoredChatOutboxReader() {
   };
 }
 
-function listStoredComposerRows(
-  state: ChatComposerScope,
-): Array<{ scope: StoredChatOutboxScope; session: StoredComposerSession }> {
+function listStoredComposerRows(state: ChatComposerScope): {
+  available: boolean;
+  rows: Array<{ scope: StoredChatOutboxScope; session: StoredComposerSession }>;
+} {
   const storage = getSafeSessionStorage();
   if (!storage) {
-    return [];
+    return { available: false, rows: [] };
   }
   try {
     const target = storageTargetForComposer(state);
     const store = readProjectedOutboxStore(storage, target);
     if (resolvePendingComposerSessions(store, state)) {
-      try {
-        writeStoredOutboxStore(storage, target, store);
-      } catch {
-        // Readable pending records remain intact if quota blocks their transfer.
-      }
+      // A projected destination is usable only after its storage move commits.
+      writeStoredOutboxStore(storage, target, store);
     }
-    return Object.entries(store.sessions).flatMap(([key, session]) => {
+    const rows = Object.entries(store.sessions).flatMap(([key, session]) => {
       const scope = parseStoredChatOutboxScope(key);
       return scope
         ? [
@@ -236,13 +227,20 @@ function listStoredComposerRows(
           ]
         : [];
     });
+    return { available: true, rows };
   } catch {
-    return [];
+    return { available: false, rows: [] };
   }
 }
 
-export function listStoredChatOutboxes(state: ChatComposerScope): StoredChatOutbox[] {
-  return listStoredComposerRows(state)
+export function listStoredChatOutboxesResult(
+  state: ChatComposerScope,
+): { status: "ready"; outboxes: StoredChatOutbox[] } | { status: "unavailable" } {
+  const result = listStoredComposerRows(state);
+  if (!result.available) {
+    return { status: "unavailable" };
+  }
+  const outboxes = result.rows
     .flatMap(({ scope, session }) =>
       session.queue?.length
         ? [
@@ -259,15 +257,36 @@ export function listStoredChatOutboxes(state: ChatComposerScope): StoredChatOutb
           (right.queue[0]?.createdAt ?? Number.MAX_SAFE_INTEGER) ||
         left.sessionKey.localeCompare(right.sessionKey),
     );
+  return { status: "ready", outboxes };
+}
+
+export function listStoredChatOutboxes(state: ChatComposerScope): StoredChatOutbox[] {
+  const result = listStoredChatOutboxesResult(state);
+  return result.status === "ready" ? result.outboxes : [];
+}
+
+export function readStoredChatOutboxResult(
+  state: ChatComposerScope,
+  scope: StoredChatOutboxScope,
+): { status: "ready"; outbox: StoredChatOutbox | undefined } | { status: "unavailable" } {
+  // Mutation callers must distinguish an unreadable store from an absent queue.
+  const result = listStoredChatOutboxesResult(state);
+  return result.status === "unavailable"
+    ? result
+    : {
+        status: "ready",
+        outbox: result.outboxes.find(
+          (outbox) => storedChatOutboxScopeKey(outbox) === storedChatOutboxScopeKey(scope),
+        ),
+      };
 }
 
 export function readStoredChatOutbox(
   state: ChatComposerScope,
   scope: StoredChatOutboxScope,
 ): StoredChatOutbox | undefined {
-  return listStoredChatOutboxes(state).find(
-    (outbox) => outbox.sessionKey === scope.sessionKey && outbox.agentId === scope.agentId,
-  );
+  const result = readStoredChatOutboxResult(state, scope);
+  return result.status === "ready" ? result.outbox : undefined;
 }
 
 function summarizeStoredChatOutboxes(
@@ -278,7 +297,7 @@ function summarizeStoredChatOutboxes(
   const drafts = new Map<string, DurableChatDraftPresence>();
   const scopes = new Map<string, StoredChatOutboxScope>();
   const attentionOwner = chatOutboxAttentionOwners.get(outboxOwnerKey(state));
-  for (const { scope, session } of listStoredComposerRows(state)) {
+  for (const { scope, session } of listStoredComposerRows(state).rows) {
     const scopeKey = storedChatOutboxScopeKey(scope);
     scopes.set(scopeKey, scope);
     if (!isIncognitoSessionKey(scope.sessionKey)) {
@@ -320,9 +339,30 @@ function summarizeStoredChatOutboxes(
   }
   const attentionCount = (scopeKey: string) => idsByScope.get(scopeKey)?.attention.size ?? 0;
   const total = [...idsByScope.values()].reduce((count, ids) => count + ids.all.size, 0);
-  // Resolve sidebar queries with this render's state; stored destinations stay captured.
-  const sessionScopeKey = (sessionKey: string) =>
-    storedChatOutboxScopeKey(resolveUiConversationIdentity(state, sessionKey));
+  const markedSessionKeys = new Set(
+    [...scopes]
+      .filter(([scopeKey]) => drafts.get(scopeKey)?.active || attentionCount(scopeKey) > 0)
+      .map(([, scope]) => scope.sessionKey),
+  );
+  // The sidebar asks once per row on every projection; resolve each key once per summary.
+  // Lifetime: this summary's. It fills only past the no-draft/no-attention shortcuts below,
+  // holds at most the session keys the sidebar asked about since the last outbox, draft or
+  // connection change, is pruned to the roster when its membership changes
+  // (retainSessions), and is dropped with the summary on the next such change.
+  const scopeKeys = new Map<string, string>();
+  const sessionScopeKey = (sessionKey: string) => {
+    let scopeKey = scopeKeys.get(sessionKey);
+    if (scopeKey === undefined) {
+      const identity = resolveStoredUiConversationIdentity(state, sessionKey);
+      scopeKey = markedSessionKeys.has(identity.sessionKey)
+        ? storedChatOutboxScopeKey(identity)
+        : "";
+      scopeKeys.set(sessionKey, scopeKey);
+    }
+    return scopeKey;
+  };
+  const hasActiveDraft = [...drafts.values()].some((draft) => draft.active);
+  const hasAttention = [...idsByScope.values()].some((ids) => ids.attention.size > 0);
   return {
     signature: JSON.stringify([
       total,
@@ -335,7 +375,6 @@ function summarizeStoredChatOutboxes(
     summary: {
       total,
       sessions: [...scopes.entries()]
-        // Cleared drafts must not consume the native snapshot's bounded row budget.
         .filter(([key]) => drafts.get(key)?.active || attentionCount(key) > 0)
         .toSorted(([left], [right]) => left.localeCompare(right))
         .map(([key, scope]): StoredSidebarSessionFacts => ({
@@ -344,9 +383,17 @@ function summarizeStoredChatOutboxes(
           hasComposerDraft: Boolean(drafts.get(key)?.active),
           outboxAttentionCount: attentionCount(key),
         })),
-      attentionCountForSession: (sessionKey: string) => attentionCount(sessionScopeKey(sessionKey)),
+      attentionCountForSession: (sessionKey: string) =>
+        hasAttention ? attentionCount(sessionScopeKey(sessionKey)) : 0,
       hasSessionDraft: (sessionKey: string) =>
-        Boolean(drafts.get(sessionScopeKey(sessionKey))?.active),
+        hasActiveDraft && Boolean(drafts.get(sessionScopeKey(sessionKey))?.active),
+      retainSessions: (sessionKeys: ReadonlySet<string>) => {
+        for (const sessionKey of scopeKeys.keys()) {
+          if (!sessionKeys.has(sessionKey)) {
+            scopeKeys.delete(sessionKey);
+          }
+        }
+      },
     },
   };
 }

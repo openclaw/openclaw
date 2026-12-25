@@ -316,6 +316,9 @@ fun ShellScreen(
                 onOpenDashboard = nav::openSessionDashboard,
                 onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
                 onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
+                allowDesktopHandoffPresentation =
+                  !commandOpen && pendingTrust == null && gatewayAddition == null &&
+                    (permanentSidebar || (sidebarDrawerState.currentValue == DrawerValue.Closed && sidebarDrawerState.targetValue == DrawerValue.Closed)),
               )
             }
 
@@ -444,6 +447,8 @@ private fun OverviewScreen(
   val channelsSummary = channelsState.summary
   val agents by viewModel.gatewayAgents.collectAsState()
   val defaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
+  val selectedAgentId by viewModel.chatSessionOwnerAgentId.collectAsState()
+  val activeAgentId = overviewActiveAgentId(selectedAgentId = selectedAgentId, defaultAgentId = defaultAgentId)
   val providerRows = providerRows(providers = providers, models = models)
   val readyProviderCount = providerRows.count { it.ready }
   val unknownProviderCount = providerRows.count { it.availability == ProviderAvailability.Unknown }
@@ -465,9 +470,9 @@ private fun OverviewScreen(
     }
   val headerState = overviewHeaderState(isConnected = isConnected, hasAttention = attentionRows.isNotEmpty())
   val headerRoute = overviewHeaderRoute(attentionRows)
-  val activeAgentName = overviewAgentName(agents = agents, defaultAgentId = defaultAgentId)
-  val activeAgentBadge = overviewAgentBadgeText(agents = agents, defaultAgentId = defaultAgentId)
-  val activeAgentAvatar = overviewAgent(agents = agents, defaultAgentId = defaultAgentId)?.let(::agentAvatarSource)
+  val activeAgentName = overviewAgentName(agents = agents, defaultAgentId = activeAgentId)
+  val activeAgentBadge = overviewAgentBadgeText(agents = agents, defaultAgentId = activeAgentId)
+  val activeAgentAvatar = overviewAgent(agents = agents, defaultAgentId = activeAgentId)?.let(::agentAvatarSource)
   val overviewSessions = overviewRecentSessions(sessions)
   val overviewSessionCount = overviewSessions.size
   val candidateRecentRows =
@@ -865,15 +870,16 @@ internal fun overviewHeaderRoute(attentionRows: List<HomeAttentionRow>): Setting
 
 /** Top-level sessions only, ranked by their newest child; child sessions are reached through their parent. */
 internal fun overviewRecentSessions(sessions: List<ChatSessionEntry>): List<ChatSessionEntry> {
-  val parentByKey = navigationParentLinks(sessions)
+  val visibleSessions = sessions.filterNot { isActiveMemorySessionKey(it.key) }
+  val parentByKey = navigationParentLinks(visibleSessions)
   val threadActivity = mutableMapOf<String, Long>()
-  sessions.forEach { session ->
+  visibleSessions.forEach { session ->
     val activity = session.lastActivityAt ?: session.updatedAtMs ?: Long.MIN_VALUE
     var root = session.key
     while (true) root = parentByKey[root] ?: break
     threadActivity[root] = maxOf(threadActivity[root] ?: Long.MIN_VALUE, activity)
   }
-  return sessions
+  return visibleSessions
     .filter { it.key !in parentByKey }
     .sortedWith(
       compareByDescending<ChatSessionEntry> { threadActivity[it.key] ?: Long.MIN_VALUE }
@@ -965,6 +971,11 @@ internal fun overviewMetricCardSpecs(
     ),
   )
 }
+
+internal fun overviewActiveAgentId(
+  selectedAgentId: String?,
+  defaultAgentId: String?,
+): String? = selectedAgentId?.trim()?.takeIf(String::isNotEmpty) ?: defaultAgentId
 
 internal fun overviewAgentName(
   agents: List<GatewayAgentSummary>,

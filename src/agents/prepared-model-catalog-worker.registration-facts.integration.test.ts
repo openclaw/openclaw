@@ -97,7 +97,6 @@ module.exports = { id: ${JSON.stringify(setupId)}, register(api) {
     const refreshed = await snapshot.loadFullModelCatalog!({ refresh: true, wait: true });
     expect(refreshed.entries).toContainEqual(expect.objectContaining({ provider: PROVIDER_ID }));
     expect.soft(readObservations().filter((entry) => entry.threadId !== threadId)).toEqual([]);
-    // Setup remains available at its explicit parent-owned preparation boundary.
     const setup = resolvePluginRuntimeLoadContext({
       config: {
         ...fixture.config,
@@ -124,7 +123,6 @@ it.each([false])(
       offsets: [0],
       createListener: () =>
         createServer((request, response) => {
-          // Count rejected requests too: an HTTP 401 does not prove denial before egress.
           requests.push(request.headers.authorization);
           const accepted =
             expectedAuth !== null && request.headers.authorization === `Bearer ${expectedAuth}`;
@@ -277,7 +275,7 @@ module.exports = { id: ${JSON.stringify(PLUGIN_ID)}, register(api) {
       };
     };
     let registrations = 0;
-    const run = async (value: PreparedModelCatalogWorkerInput, omitMetadata = false) => {
+    const run = async (value: PreparedModelCatalogWorkerInput) => {
       const task = catalogTask(value);
       const authKey =
         value.remoteCatalog!.generatedAt === 3
@@ -296,10 +294,6 @@ module.exports = { id: ${JSON.stringify(PLUGIN_ID)}, register(api) {
           },
         ],
       };
-      if (omitMetadata) {
-        const { remoteCatalog: _remote, pluginMetadataSnapshot: _metadata, ...rest } = value;
-        task.value = rest;
-      }
       const before = fs.existsSync(fixture.marker) ? fs.readFileSync(fixture.marker, "utf8") : "";
       const result = await pool.run(task, { timeoutMs: 30_000 });
       expect(result).toMatchObject({ status: "ok", kind: "catalog" });

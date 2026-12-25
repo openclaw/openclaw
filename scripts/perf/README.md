@@ -1,5 +1,23 @@
 # Team-shaped synthetic state
 
+## Revisit a retired measurement
+
+For an old investigation, use the revision that ran the experiment. Some
+drivers extract source text or load internal modules that have since changed.
+With the full repository history, set `driver` to the repo-relative path from
+the original write-up. These commands show the last archived copy and find
+the commit that added it.
+
+```sh
+snapshot=2a02ff261d67d23225137c6e732fd62fa61c63cb
+git show "$snapshot:$driver"
+git log -1 --diff-filter=A --format=%H "$snapshot" -- "$driver"
+```
+
+For a replay, use an isolated checkout of the recorded experiment revision
+with its matching dependencies, inputs and flags. The introduction commit is
+a starting point when the write-up omits the revision.
+
 ## Audit retention page reads
 
 `audit-retention-fixture.mjs` expands a small database created by the real audit
@@ -516,20 +534,6 @@ collected objects but exclude external backing buffers; they cannot quantify the
 full byte-buffer allocation saved by avoiding reassembly. The reported payload
 size identifies the copy size for a single-frame record. This is receiver-owner
 proof, excluding producer serialization, IPC, SQL, and whole-Gateway latency.
-
-## Private-array copies
-
-`node --expose-gc scripts/perf/private-array-copies-measure.mjs <baseline-root> <candidate-root>`
-measures six alternating samples per side with collected-object heap sampling.
-The roots need only the five source files listed in the script; no build or install
-is needed. It measures the task-audience result build/sort site, the complete
-subagent topology patch owner, and one scope canonicalization (both reader sites
-must match). Synthetic inputs cover 1/100/5,000 task rows, 100/5,000 historical runs
-per child with absent/shared/distinct memory rows, and reordered or changed scopes.
-These are owner/site allocation bytes per call, not whole-Gateway or GC claims.
-Output includes source hashes, call counts, allocation sample counts, every sample,
-and absolute/relative mean deltas. Run on an approved benchmark host under its
-shared guard; equivalent results and reduced allocation are the acceptance rule.
 
 ## Retained Gateway ownership assertions
 
@@ -1484,7 +1488,7 @@ node --import ./scripts/tsx.mjs scripts/bench-gateway-startup.ts \
 
 This fixture has 44 synthetic startup-active plugins, eight local agents, 5,000
 shared session entries, and 128 MiB of inert synthetic shared-state payload. It
-uses the normal database and session writers and keeps clean-close seals. It
+uses the normal database and session writers. It
 does not provision remote workers or make model/channel calls. Actual database
 sizes and inventory are recorded in `team-boot-fixture.json` and copied into the
 result. Seed each side sequentially outside the measurement window. Payload
@@ -1576,7 +1580,7 @@ node --import ./scripts/tsx.mjs scripts/bench-gateway-startup.ts \
 
 The fixture contains five agents with one ordinary session each. Four agent
 databases are small; the fifth contains the requested MiB of synthetic cache
-payload. Its clean-close seal is removed under offline fixture custody, forcing
+payload. Startup reopens it without a verification proof, which forces
 the real integrity scan. A benchmark-only preload delays that scan by the
 requested duration, then executes the original SQLite statement. Use zero delay
 to measure the native scan separately. This simulates a long check without
@@ -1966,47 +1970,6 @@ samples, so leave it off for allocation/GC acceptance comparisons. Compare paire
 per-minute allocation, promotion and total GC time; retain counts and maximum
 pause alongside any tail percentile, applying the campaign's sample-count and
 absolute-delta rules rather than treating sparse tails as gates.
-
-## Measure clean-close seals across app versions
-
-`seal-version-restart.ts` measures the real cold-process agent database open,
-including its integrity gate, without launching a Gateway. Run it only on the
-authorized Linux benchmark host with separate baseline/candidate checkouts and
-state directories. Seed the two fixtures **sequentially**, under the host's
-non-measurement CPU allocation:
-
-```sh
-node --import ./scripts/tsx.mjs scripts/perf/seal-version-restart.ts seed \
-  --state-dir /srv/perf-sandbox/seal-version/base-state --mib 2048
-node --import ./scripts/tsx.mjs scripts/perf/seal-version-restart.ts open \
-  --state-dir /srv/perf-sandbox/seal-version/base-state \
-  --refresh-proof --expect-version 2026.10.4 --expect-full-scans 1
-```
-
-The seed refuses existing directories, writes deterministic high-entropy JSON
-into the existing `cache_entries` table in paced 2 MiB transactions, and uses the
-database owner's checkpoint and close paths. It pauses above 1 GiB of Linux
-`Dirty` memory and stops at 2 GiB. It never copies a database or runs `VACUUM`.
-The fresh `open --refresh-proof` process establishes full verification of the
-populated database. Subsequent `open` commands require the completed fixture
-marker and a physical agent database of at least 2 GiB.
-
-Before each pair, set only `package.json`'s version to the old value in **each
-isolated sandbox checkout**, then run `open --refresh-proof` separately to
-reseal both fixtures. Change only that package version to the new value and run
-the two measured opens concurrently with the same future `--start-at <epoch-ms>`.
-Use `--expect-version` on every open: `OPENCLAW_VERSION` does not override the
-package version in the seal policy, and a nearby `build-info.json` can take
-precedence. Baseline expects `--expect-full-scans 1`; candidate expects `0`.
-
-Hold `/srv/perf-sandbox/.quiet.lock` around the concurrent pair. Use A on CPUs
-96–111 and B on 112–127, then swap those halves for the next pair; take at least
-two pairs and record `mpstat -P 96-127` alongside them. Prepare fixtures and
-reseal on CPUs 64–95. Compare B minus A within each pair. JSON reports include
-effective version, database bytes, seal-match state, full-scan count, integrity
-gate milliseconds, and total cold-open milliseconds including seal lookup.
-This is cold process admission, not cold OS page cache; it does not measure
-Gateway readiness or model/channel startup. Record those limits with results.
 
 ## Shared writer contention from audit retention
 
@@ -3224,7 +3187,8 @@ not establish btrfs I/O behavior.
 
 For either account mode, add `--entry src/entry.ts --github-options-observe` to
 record handler, admission, shared identity, native token lookup, credential
-verification, target discovery, receipt-read, and response-serialization durations in
+verification, target discovery, receipt-read, receipt child-session listing
+(`receipt-children`), and response-serialization durations in
 `dashboardRpc.githubObservation.stages`. A benchmark-only loader wraps the source
 owners and refuses missing source shapes; production imports remain unchanged.
 The nested `session-preparation` stage covers options admission's session reader,
@@ -4199,6 +4163,18 @@ the lookup callback only counts demand, so registry allocation and whole-Gateway
 cost still require the workload below. Run baseline/candidate pairs under the
 benchmark host's measurement policy; keep import/startup outside these samples.
 
+To measure chat merge with real loopback WebSocket delivery, run:
+
+```sh
+node --import ./scripts/tsx.mjs scripts/perf/gateway-chat-delta-measure.ts \
+  /path/to/owned-benchmark baseline 1000,10000,50000,100000,200000 1,4 1 cpu
+```
+
+Repeat in `alloc` mode for allocation profiles. Alternate baseline and candidate
+runs and compare the saved chat frames byte for byte. The replay uses the
+production handler, broadcaster, and transport with synthetic agent events and
+pre-registered subscriptions.
+
 For provider request preparation alone, run the source owner directly:
 
 ```sh
@@ -4360,7 +4336,7 @@ rerun without this flag for timing and allocation measurements.
 
 The driver preserves explicit synthetic agent and plugin entries in the fixture's
 `openclaw.json`, including plugin config payloads, while selecting the loopback
-model and disabling memory dreaming. Use the same generated fleet on both sides
+model. Use the same generated fleet on both sides
 and retain its plugin paths under the owned fixture. `configShape` records the
 effective agent count, plugin-entry count, and serialized config bytes. Never
 populate this fixture from operator config or credentials.
@@ -5706,34 +5682,10 @@ attributing GC or pause differences. Never compare profiled and unprofiled runs.
 
 ## Measure transcript replica size memoization
 
-Run the sizing owner on synthetic nested message/tool payloads, without loading a
-Gateway or database:
-
-```bash
-node --expose-gc scripts/perf/transcript-size-memo-measure.mjs \
-  /path/to/session-actor-replica.ts table
-node --expose-gc scripts/perf/transcript-size-memo-measure.mjs \
-  /path/to/session-actor-replica.ts cpu
-node --expose-gc scripts/perf/transcript-size-memo-measure.mjs \
-  /path/to/session-actor-replica.ts allocation
-```
-
-The harness extracts the source's estimator and `retainTranscript` accounting;
-`touch` is a no-op, so this is owner evidence, not LRU or whole-Gateway timing.
-`table` retains 16 transcripts of 64 rows (shared by tail and context), checks each
-estimate against an uncached walk, and forces GC before reading the WeakMap's
-backing-table size from a heap snapshot. Its counting WeakMap is used only in that
-pass. `cpu` prepares 100 independent append sequences (128 initial rows, then
-128 appends), warms the code on disjoint rows, seeds each sequence's memo before
-measurement, and measures 12,800 appends with the native WeakMap. `allocation` repeats that workload with sampling that includes
-collected objects; its timing is not a CPU gate. Fixtures remain live during each
-pass. Table bytes exclude payloads, keys, and the WeakMap object itself.
-
-Use the same Node version and fixtures on both revisions. Run at least five
-alternating samples per side, counterbalance launch order and CPU placement, and
-keep CPU timing separate from heap inspection and allocation sampling. Compare
-absolute CPU per retain and table bytes; report the owner source hashes, total
-estimated residency, entry counts, and sample counts. Estimates must match exactly.
+The [original runbook](https://github.com/openclaw/openclaw/blob/0a9f690aecabe31da54e45d1eea806faa383ae79/scripts/perf/README.md#measure-transcript-replica-size-memoization)
+contains the matching driver, estimator and commands for the
+[replica byte-accounting experiment](https://github.com/openclaw/openclaw/pull/183869).
+Use that revision to replay its table, CPU or allocation measurements.
 
 ### SessionManager initial-context residency
 
@@ -6242,3 +6194,24 @@ native events, notified roots, bytes and chunks over the churn plus a fixed drai
 window. Native operating-system notifications can coalesce transient files, so
 this rate is platform-specific, not a prediction of production traffic. No agent
 database is read by this transport; database size does not affect this workload.
+
+## SDK declaration runtime
+
+From a task-owned checkout with frozen dependencies, use the CI Node version:
+
+```sh
+node scripts/perf/sdk-declaration-runtime-measure.mjs 5 2 3GiB 4 6GiB
+```
+
+This runs five alternating baseline/candidate pairs through the production SDK
+declaration writer. It replaces that checkout's SDK declaration outputs. Both
+the declaration cache and Node compile cache are disabled; this measures cache
+misses, not OS-cold disk access or cache-hit latency. Optional arguments select
+the pair count, baseline worker/memory settings, and candidate worker/memory settings.
+
+Each sample must perform an uncached build and produce the same declaration hash.
+Output includes Node/platform, available CPUs, effective memory, the admitted
+tsdown heap, host load, elapsed time, total child CPU and maximum process RSS.
+RSS is not aggregate VM memory. Summaries report median, p95 and min/max; with
+five samples, p95 is the observed maximum. Keep source and host limits fixed,
+run serially, and investigate any 20% regression before continuing.

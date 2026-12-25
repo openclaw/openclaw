@@ -46,7 +46,6 @@ it.each([true, false])(
     const nextInjection = beginSessionControllerSourceInjection(next);
     const { called: admittedNext, promise: nextAdmission } = observe(nextInjection.admit());
     reservation.accepted(accepted);
-    // A provisional negative cannot reverse an observed positive ACK.
     reservation.accepted(false);
     await Promise.resolve();
     await Promise.resolve();
@@ -157,7 +156,6 @@ it("cancels a middle waiter without letting later steering overtake its predeces
   middleReservation.consume();
   await vi.advanceTimersByTimeAsync(0);
   expect(admittedLast).not.toHaveBeenCalled();
-  // Native acceptance fixes the predecessor's order; its commit may need later input.
   firstReservation.accepted(true);
   await vi.advanceTimersByTimeAsync(0);
   expect(admittedLast).toHaveBeenCalledExactlyOnceWith("steer");

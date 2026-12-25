@@ -178,7 +178,6 @@ const metadata = [
 
 describe("sanitizeSessionHistory", () => {
   let sessionManager: ReturnType<typeof makeMockSessionManager>;
-  // Sparse and malformed transcript fixtures cross the typed boundary once, here.
   const sanitize = (
     messages: unknown[],
     overrides: Partial<Parameters<SanitizeSessionHistoryFn>[0]> = {},
@@ -296,40 +295,63 @@ describe("sanitizeSessionHistory", () => {
     expect(content).toContain("sourceSession=agent:main:req");
   });
 
-  it.each([
-    {
-      appendOnlyRuntimeContext: true,
-      roles: ["user", "assistant", "user", "user", "user", "user"],
-    },
-    { appendOnlyRuntimeContext: false, roles: ["user", "assistant", "user"] },
-  ])(
-    "replays background results as labelled user input (appendOnly=$appendOnlyRuntimeContext)",
-    async ({ appendOnlyRuntimeContext, roles: expectedRoles }) => {
-      const reports = ["PR flow 18:12: green", "PR flow 19:12: green", "PR flow 20:12: green"];
-      const policy = makeAnthropicReplayPolicy({
-        appendOnlyRuntimeContext,
-        dropReasoningFromHistory: false,
-      });
-      const sanitized = await sanitizeAnthropic(
-        [
-          user("watch the PR flow"),
-          assistant([text("Watching.")], { usage: makeUsage(1, 1, 2) }),
-          ...reports.map((report) => ({
-            ...assistant([text(report)]),
-            api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-            provider: "openclaw",
-            model: "automation-result",
-            openclawAutomation: { kind: "cron", jobId: "job-1", runId: "run-1" },
-          })),
-          user("status?"),
-        ],
-        { policy },
-      );
-      const out = await validateAnthropic(sanitized, policy);
+  it("replays background results as labelled user input", async () => {
+    const reports = ["PR flow 18:12: green", "PR flow 19:12: green", "PR flow 20:12: green"];
+    const policy = makeAnthropicReplayPolicy({
+      dropReasoningFromHistory: false,
+    });
+    const sanitized = await sanitizeAnthropic(
+      [
+        user("watch the PR flow"),
+        assistant([text("Watching.")], { usage: makeUsage(1, 1, 2) }),
+        ...reports.map((report) => ({
+          ...assistant([text(report)]),
+          api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+          provider: "openclaw",
+          model: "automation-result",
+          openclawAutomation: { kind: "cron", jobId: "job-1", runId: "run-1" },
+        })),
+        user("status?"),
+      ],
+      { policy },
+    );
+    const out = await validateAnthropic(sanitized, policy);
 
-      expect(roles(out)).toEqual(expectedRoles);
-      expect(assistantContent(out)).toEqual([text("Watching.")]);
-      const userText = out
+    expect(roles(out)).toEqual(["user", "assistant", "user", "user", "user", "user"]);
+    expect(assistantContent(out)).toEqual([text("Watching.")]);
+    const userText = out
+      .filter((message): message is UserMessage => message.role === "user")
+      .map((message) =>
+        typeof message.content === "string"
+          ? message.content
+          : message.content.map((block) => (block.type === "text" ? block.text : "")).join(""),
+      )
+      .join("\n");
+    for (const report of reports) {
+      expect(userText).toContain(
+        `[OpenClaw background result] You sent the message below to the user in this chat from a separate background run (scheduled job "job-1"). It is a record of what they saw, not a new request.\n\n${report}`,
+      );
+    }
+  });
+
+  it("quotes a scheduler notice only when the user replies to it directly", async () => {
+    const policy = makeAnthropicReplayPolicy({ dropReasoningFromHistory: false });
+    const notice = {
+      ...assistant([text("PAUSED_FLEET_JOB was paused.")]),
+      api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+      provider: "openclaw",
+      model: "delivery-mirror",
+      openclawDeliveryMirror: { kind: "plugin-notice", pluginId: "cron", type: "system-notice" },
+    };
+    const backgroundResult = {
+      ...assistant([text("Nightly report: all green.")]),
+      api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+      provider: "openclaw",
+      model: "automation-result",
+      openclawAutomation: { kind: "cron", jobId: "job-2", runId: "run-2" },
+    };
+    const render = async (messages: AgentMessage[]) =>
+      (await sanitizeAnthropic(messages, { policy }))
         .filter((message): message is UserMessage => message.role === "user")
         .map((message) =>
           typeof message.content === "string"
@@ -337,13 +359,19 @@ describe("sanitizeSessionHistory", () => {
             : message.content.map((block) => (block.type === "text" ? block.text : "")).join(""),
         )
         .join("\n");
-      for (const report of reports) {
-        expect(userText).toContain(
-          `[OpenClaw background result] You sent the message below to the user in this chat from a separate background run. It is a record of what they saw, not a new request.\n\n${report}`,
-        );
-      }
-    },
-  );
+
+    const direct = await render(castAgentMessages([user("watch"), notice, user("Fix it")]));
+    expect(direct.split("Scheduler notice shown to the user")).toHaveLength(2);
+    expect(direct).toContain("PAUSED_FLEET_JOB");
+
+    const interrupted = await render(
+      castAgentMessages([user("watch"), notice, backgroundResult, user("Fix it")]),
+    );
+    expect(interrupted).not.toContain("Scheduler notice shown to the user");
+    expect(interrupted).not.toContain("PAUSED_FLEET_JOB");
+    expect(interrupted).toContain("[OpenClaw background result]");
+    expect(interrupted).toContain("Nightly report: all green.");
+  });
 
   it("preserves existing usage cost while normalizing token fields", async () => {
     const cost = {
@@ -568,7 +596,6 @@ describe("sanitizeSessionHistory", () => {
       assistant([text("Done")]),
     ];
     const policy = makeAnthropicReplayPolicy({
-      appendOnlyRuntimeContext: true,
       dropReasoningFromHistory: false,
     });
     const direct = await validateAnthropic(messages, policy);
@@ -604,7 +631,6 @@ describe("sanitizeSessionHistory", () => {
     expect(assistantContent(sanitized)).toEqual([text("Pong")]);
     expect(roles(sanitized)).toEqual(["user", "assistant", "user", "user"]);
     expect(JSON.stringify(sanitized)).not.toContain("assistant copied inbound metadata omitted");
-    // Every route keeps runtime context append-only, so the Messages API keeps both user turns.
     expect(roles(await validateAnthropic(sanitized))).toEqual([
       "user",
       "assistant",
@@ -666,7 +692,6 @@ describe("sanitizeSessionHistory", () => {
     const second = extractToolCallsFromAssistant(sanitized[4] as AssistantMessage)[0]?.id;
     expect(first).not.toBe("call1");
     expect(second).toBe("call1");
-    expect(first).not.toBe(second);
     expect(sanitized[2]).toMatchObject({ toolCallId: first });
     expect(sanitized[5]).toMatchObject({ toolCallId: "call1" });
     expect(assistantContent(validated, 4)).toEqual(signed);
@@ -734,7 +759,6 @@ describe("sanitizeSessionHistory", () => {
       ],
       { modelId: haiku, policy },
     );
-    // The API keeps prior-turn thinking before a tool call, so a replay drop breaks the cached prefix.
     expect(assistantContent(sanitized)).toEqual(toolTurn);
   });
 });

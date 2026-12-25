@@ -17,13 +17,15 @@ import { resolveChannelThreadAddressing } from "../../channels/thread-addressing
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
 import { resolveActionDeliveryTargetAlias } from "../../infra/outbound/message-action-spec.js";
 import { sourceDeliveryTargetsMatch } from "../../infra/outbound/source-delivery-plan.js";
-import { isDeliveredCurrentSourceReply } from "../../infra/outbound/source-reply-mirror.js";
+import {
+  isDeliveredCurrentSourceReply,
+  resolveCurrentThreadId,
+} from "../../infra/outbound/source-reply-mirror.js";
 import { normalizeAccountId } from "../../routing/session-key.js";
 import { projectEmbeddedMessageDeliveryFact } from "../embedded-agent-message-delivery.js";
 import { readStringArrayParam } from "./common.js";
 import { hasSanitizedSendPayloadContent } from "./message-tool-visible-content.js";
 
-/** Owns source-only labels and final observations for one message action. */
 export function prepareMessageToolGroupThread(
   args: Record<string, unknown>,
   options: {
@@ -35,7 +37,21 @@ export function prepareMessageToolGroupThread(
     catalog?: PreparedMessageToolCatalog;
   },
 ) {
-  const { action, channel, accountId, currentAccountId, toolContext, catalog } = options;
+  const { action, channel, accountId, currentAccountId, catalog } = options;
+  const sentThreadId = normalizeOptionalStringifiedId(args.threadId ?? args.messageThreadId);
+  const threadAddressing = resolveChannelThreadAddressing(channel);
+  const currentMessageId = normalizeOptionalStringifiedId(options.toolContext?.currentMessageId);
+  const startsSourceThread =
+    action !== "edit" &&
+    threadAddressing === "message" &&
+    options.toolContext?.replyToMode === "off" &&
+    !options.toolContext.currentThreadTs &&
+    args.topLevel !== true &&
+    currentMessageId !== undefined &&
+    (sentThreadId ?? normalizeOptionalStringifiedId(args.replyTo)) === currentMessageId;
+  const toolContext = startsSourceThread
+    ? { ...options.toolContext, currentThreadTs: currentMessageId }
+    : options.toolContext;
   const currentThreadTs = toolContext?.currentThreadTs;
   const currentTarget = toolContext?.currentMessagingTarget ?? toolContext?.currentChannelId;
   const sourceAction =
@@ -70,7 +86,7 @@ export function prepareMessageToolGroupThread(
             provider: channel,
             accountId: normalizeAccountId(accountId),
             to: target,
-            threadId: normalizeOptionalStringifiedId(args.threadId ?? args.messageThreadId),
+            threadId: sentThreadId,
             threadImplicit: true,
             threadSuppressed: args.topLevel === true || args.threadId === null,
           },
@@ -78,7 +94,7 @@ export function prepareMessageToolGroupThread(
             channel: toolContext?.currentChannelProvider,
             accountId: normalizeAccountId(currentAccountId),
             to: currentTarget,
-            threadId: currentThreadTs,
+            threadId: resolveCurrentThreadId({ toolContext }, sentThreadId),
           },
         ),
       );
@@ -97,7 +113,6 @@ export function prepareMessageToolGroupThread(
       }
     : undefined;
   if (sourceAction) {
-    // Native locations cannot carry the attribution caption used by other payloads.
     if (!text && hasSanitizedSendPayloadContent({ ...args, location: undefined })) {
       args.message = formatGroupThreadReply("");
     }
@@ -108,7 +123,6 @@ export function prepareMessageToolGroupThread(
     }
   }
   let capturedReply: { observed: boolean; text?: string } | undefined;
-  const threadAddressing = sourceAction ? resolveChannelThreadAddressing(channel) : undefined;
   return {
     async run(runAction: () => Promise<MessageActionResult>): Promise<MessageActionResult> {
       const captured = await captureGroupThreadToolReply(
@@ -136,7 +150,7 @@ export function prepareMessageToolGroupThread(
                       : undefined);
                 return sourceDeliveryTargetsMatch(
                   { ...target, threadId },
-                  { ...source, threadId: currentThreadTs },
+                  { ...source, threadId: resolveCurrentThreadId({ toolContext }, threadId) },
                 );
               },
               format: formatGroupThreadReply,
@@ -152,11 +166,11 @@ export function prepareMessageToolGroupThread(
       currentSourceReply: boolean,
       final: boolean | undefined,
     ): void {
-      // Edits share the send destination contract without claiming a new source reply.
       const delivery =
         reply &&
         (currentSourceReply ||
-          (action === "edit" && isDeliveredCurrentSourceReply({ ...sourceReply, action: "send" })))
+          ((action === "edit" || startsSourceThread) &&
+            isDeliveredCurrentSourceReply({ ...sourceReply, toolContext, action: "send" })))
           ? projectEmbeddedMessageDeliveryFact(result, true)
           : undefined;
       if (

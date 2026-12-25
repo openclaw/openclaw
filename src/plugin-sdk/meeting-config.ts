@@ -15,7 +15,8 @@ import {
 import type { MeetingRealtimeAudioFormat } from "../meeting-bot/realtime-audio-format.js";
 import { resolveRealtimeVoiceAgentConsultToolPolicy } from "../talk/agent-consult-tool.js";
 
-/** Build config defaults for a local or remote audio host without starting its transport. */
+export { registerMeetingPluginRuntime } from "../meeting-bot/plugin-registration.js";
+
 export function buildMeetingConfigAudioCommands(
   backend: MeetingAudioBackendSelection,
   format: MeetingRealtimeAudioFormat,
@@ -32,7 +33,6 @@ export function buildMeetingConfigAudioCommands(
   });
 }
 
-/** Shared Chrome meeting fields; platform adapters retain their format aliases and timeout. */
 export function resolveMeetingChromeConfig(
   chrome: Record<string, unknown>,
   options: {
@@ -75,7 +75,6 @@ export function resolveMeetingChromeConfig(
   };
 }
 
-/** Shared realtime meeting fields; adapters supply their instructions and transcription default. */
 export function resolveMeetingRealtimeConfig(
   realtime: Record<string, unknown>,
   options: { instructions: string; transcriptionProvider: string },

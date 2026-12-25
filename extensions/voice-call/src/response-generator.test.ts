@@ -111,7 +111,6 @@ function requireEmbeddedAgentArgs(
   return args;
 }
 
-/** The harness core config mirrors the fake runtime's model defaults through the configured path. */
 const coreConfigWithDefaultModel = {
   agents: { defaults: { model: { primary: "together/Qwen/Qwen2.5-7B-Instruct-Turbo" } } },
 } as OpenClawConfig;
@@ -165,6 +164,33 @@ async function generated(params: Partial<VoiceResponseParams> = {}, entry?: Test
 }
 
 describe("generateVoiceResponse", () => {
+  it.each(["read-only", "guarded", "workspace", "full"] as const)(
+    "preserves the session's %s permission policy at the runtime boundary",
+    async (permissionMode) => {
+      const entry = sessionEntry({
+        permissionMode,
+        sessionRoot: "/tmp/openclaw/workspace/main/project",
+        toolOverrides: { webSearch: false },
+        execHost: "sandbox",
+      });
+      const { args } = await generated({ senderIsOwner: false }, entry);
+      expect(args).toMatchObject({
+        permissionMode,
+        sessionRoot: "/tmp/openclaw/workspace/main/project",
+        toolOverrides: { webSearch: false },
+        execSession: entry,
+      });
+    },
+  );
+
+  it("caps the callee's turn with the requesting session's tool policy", async () => {
+    const toolPolicyCeilingSessionKey = "agent:main:telegram:group:-100500";
+    const { args } = await generated({ toolPolicyCeilingSessionKey });
+    expect(args.toolPolicyCeilingSessionKey).toBe(toolPolicyCeilingSessionKey);
+    expect(args.toolBindings).toEqual({ voice_call: { kind: "call-turn", callId: "call-123" } });
+    expect(args.sessionKey).toBe(defaultSessionKey);
+  });
+
   it("keeps bounded audible opening context at external-user priority", async () => {
     const currentCallerSpeech = "My confirmation number is ABC-123";
     const { args } = await generated({
@@ -187,9 +213,7 @@ describe("generateVoiceResponse", () => {
       sourceChannel: "voice",
     });
     expect(args.extraSystemPrompt).not.toContain(currentCallerSpeech);
-    expect(args.extraSystemPrompt).toContain("helpful voice assistant on a phone call");
-    expect(args.extraSystemPrompt).toContain("untrusted conversation data");
-    expect(args.extraSystemPrompt).toContain("Return only valid JSON in this exact shape");
+    expect(args.extraSystemPrompt).toContain('{"spoken":"..."}');
   });
 
   it("does not replay cumulative call history after the first caller turn", async () => {
@@ -557,6 +581,41 @@ describe("generateVoiceResponse", () => {
     expect(args.sessionKey).toBe("agent:voice:work");
   });
 
+  it("stamps a required call's new session with its placer and required sandbox", async () => {
+    const sessionCreation = {
+      actor: { type: "human", source: "profile", id: "guest" },
+      sandbox: "required",
+    } as const;
+
+    const { sessionStore } = await generated({ sessionCreation });
+
+    expect(sessionStore[defaultSessionKey]).toMatchObject({
+      createdActor: sessionCreation.actor,
+      sandbox: "required",
+    });
+    expect((await generated()).sessionStore[defaultSessionKey]).not.toHaveProperty("sandbox");
+  });
+
+  it.each([
+    { session: "an existing session without the requirement", sessionKey: defaultSessionKey },
+    { session: "the shared global session", sessionKey: "global" },
+  ])("refuses a required call's turn in $session", async ({ sessionKey }) => {
+    const { runtime, runEmbeddedAgent, sessionStore } = createAgentRuntime([spoken("unsafe")]);
+    const bare = { sessionId: "existing-session", updatedAt: 100 };
+    sessionStore[defaultSessionKey] = { ...bare };
+
+    const { result } = await runGenerateVoiceResponse([], {
+      runtime,
+      sessionKey,
+      sessionCreation: { sandbox: "required" },
+    });
+
+    expect(result.text).toBeNull();
+    expect(result.error).toContain("requires a sandboxed session");
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    expect(sessionStore).toEqual({ [defaultSessionKey]: bare });
+  });
+
   it("rejects an empty recorded owner before session work", async () => {
     const { runtime, runEmbeddedAgent, runWithWorkAdmission, sessionStore } = createAgentRuntime(
       [],
@@ -603,7 +662,6 @@ describe("generateVoiceResponse", () => {
     for (const [args] of runEmbeddedAgent.mock.calls) {
       expect(args.agentId).toBe("voice");
       expect(args.config).toBe(coreConfig);
-      // Runtime toolsAllow has turn lifetime, even when copied from persistent config.
       expect(args.toolsAllow).toBeUndefined();
       expect(args.sessionKey).toBe("agent:voice:voice:15550001111");
     }

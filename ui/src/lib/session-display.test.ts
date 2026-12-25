@@ -61,8 +61,6 @@ describe("resolveSessionDisplayName", () => {
     expect(resolveSessionDisplayName("agent:research:main:thread")).toBe("main:thread");
   });
 
-  // Rows are shaped like the Gateway projection: displayName plus the
-  // accountId it derives from the canonical route, no user label.
   it.each([
     {
       name: "an unnamed shipped dm row reads as a friendly peer plus account",
@@ -108,7 +106,7 @@ describe("resolveSessionDisplayName", () => {
       }),
     ).toBe("Quarterly launch plan");
     expect(resolveSessionDisplayName("agent:main:dashboard:uuid", { worktree })).toBe(
-      "openclaw ⎇ warm-krill-066e9a",
+      "openclaw · warm-krill-066e9a",
     );
   });
 
@@ -163,7 +161,7 @@ describe("resolveSessionWorkSubtitle", () => {
         worktree: { branch: "feature/x", repoRoot: "/repo/clawdbot" },
         execNode: "macbook",
       }),
-    ).toBe("clawdbot ⎇ feature/x · macbook");
+    ).toBe("clawdbot · feature/x · macbook");
     expect(resolveSessionWorkSubtitle({ execNode: "macbook" })).toBe("macbook");
     expect(resolveSessionWorkSubtitle({})).toBeUndefined();
   });
@@ -270,7 +268,6 @@ describe("resolveChannelSessionInfo", () => {
       channel: "slack",
       channelSession: true,
     });
-    // Shipped pre-#11881 keys spell direct chats `dm`; they are still channel sessions.
     expect(resolveChannelSessionInfo("agent:main:telegram:cards:dm:42")).toEqual({
       channel: "telegram",
       channelSession: true,
@@ -279,8 +276,6 @@ describe("resolveChannelSessionInfo", () => {
       channel: "whatsapp",
       channelSession: true,
     });
-    // Accounts qualify direct chats only, so these key shapes name no channel
-    // and must not be filed under one the canonical parser would reject.
     expect(resolveChannelSessionInfo("agent:main:telegram:work:group:room")).toEqual({
       channelSession: false,
     });
@@ -290,7 +285,6 @@ describe("resolveChannelSessionInfo", () => {
     expect(resolveChannelSessionInfo("agent:main:dm:account:group:room")).toEqual({
       channelSession: false,
     });
-    // dmScope per-peer keys have no channel segment; the row channel wins.
     expect(resolveChannelSessionInfo("agent:main:direct:+123", "whatsapp")).toEqual({
       channel: "whatsapp",
       channelSession: true,
@@ -298,8 +292,6 @@ describe("resolveChannelSessionInfo", () => {
     expect(resolveChannelSessionInfo("agent:main:main", "telegram")).toEqual({
       channelSession: false,
     });
-    // A thread suffix follows a complete base key, so `main` here is the agent
-    // main session (Telegram DM topics under dmScope=main), not a channel.
     expect(resolveChannelSessionInfo("agent:main:main:thread:12345:678", "telegram")).toEqual({
       channel: "telegram",
       channelSession: true,

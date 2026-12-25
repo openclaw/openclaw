@@ -80,8 +80,6 @@ function legacyLocaleScopeHash(workspaceDir: string, extraPaths: string[]) {
       const normalizedPath = entry.path.replaceAll("\\", "/");
       return entry.pattern ? { path: normalizedPath, pattern: entry.pattern } : normalizedPath;
     })
-    // v2026.11.5 used the process locale; zh-CN recreates the persisted ordering
-    // that differs from the canonical en-US ordering for these CJK paths.
     .toSorted((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right), "zh-CN"));
   return hashText(
     JSON.stringify({
@@ -109,6 +107,178 @@ async function publishIndex(
   }
   return dbPath;
 }
+it.each(["unchanged", "endpoint", "sources", "scope"])(
+  "rebuilds only an exact predecessor on ordinary search (settings %s)",
+  async (change) => {
+    const requested = "embedding@desk";
+    const settings = { model: requested, cacheEnabled: true, vectorEnabled: false };
+    const cfg = fixture.createConfig(settings);
+    const create = embeddings.createEmbeddingProvider;
+    let upgraded = false;
+    const factory = vi
+      .spyOn(embeddings, "createEmbeddingProvider")
+      .mockImplementation(async (...args) => {
+        const result = await create(...args);
+        const backend = result.provider;
+        if (!backend) {
+          return result;
+        }
+        const model = upgraded ? "embedding-owner" : requested;
+        const key = (name: string) => ({
+          provider: backend.id,
+          baseUrl: upgraded && change === "endpoint" ? "endpoint-b" : "endpoint-a",
+          model: name,
+        });
+        return {
+          ...result,
+          provider: {
+            ...backend,
+            model,
+            embedBatch: async (...inputs) => {
+              const vectors = await backend.embedBatch(...inputs);
+              return upgraded ? vectors.map(() => [1, 0, 0, 1]) : vectors;
+            },
+          },
+          runtime: {
+            ...result.runtime,
+            id: backend.id,
+            cacheKeyData: key(model),
+            ...(upgraded
+              ? { indexRebuildFrom: { model: requested, cacheKeyData: key(requested) } }
+              : {}),
+          },
+        };
+      });
+    try {
+      const dbPath = await publishIndex(cfg);
+      const old = withDatabase(dbPath, readMeta);
+      expect(old.model).toBe(requested);
+      const batches = provider.embedBatchCalls;
+      upgraded = true;
+      const currentConfig = fixture.createConfig({
+        ...settings,
+        sources: change === "sources" ? ["memory", "sessions"] : undefined,
+        sessionMemory: change === "sources",
+        ...(change === "scope" ? { extraPaths: [fixture.paths.memory] } : {}),
+      });
+      const manager = await fixture.getFreshManager(currentConfig, "default");
+      const hits = await manager.search("alpha");
+      if (change !== "unchanged") {
+        expect(manager.status().custom?.indexIdentity).toMatchObject({
+          status: "mismatched",
+          owner: "configuration",
+          code: "model",
+        });
+        expect(hits).toEqual([]);
+        expect(provider.embedBatchCalls).toBe(batches);
+        expect(withDatabase(dbPath, readMeta)).toEqual(old);
+        await closeManager(manager);
+        return;
+      }
+      expect(hits).toEqual(alphaResult);
+      expect(provider.embedBatchCalls).toBe(batches + 1);
+      expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+      await closeManager(manager);
+      const current = withDatabase(dbPath, readMeta);
+      expect(current.model).toBe("embedding-owner");
+      expect(current.providerKey).not.toBe(old.providerKey);
+      const chunks = withDatabase(dbPath, (db) =>
+        db.prepare("SELECT embedding FROM memory_index_chunks").all(),
+      );
+      expect(chunks.length).toBeGreaterThan(0);
+      for (const chunk of chunks) {
+        if (!(chunk.embedding instanceof Uint8Array)) {
+          throw new Error("missing embedding");
+        }
+        expect(decodeMemoryEmbedding(chunk.embedding)).toEqual([1, 0, 0, 1]);
+      }
+      const reopened = await fixture.getFreshManager(cfg, "default");
+      expect(await reopened.search("alpha")).toEqual(alphaResult);
+      expect(provider.embedBatchCalls).toBe(batches + 1);
+      await closeManager(reopened);
+    } finally {
+      factory.mockRestore();
+    }
+  },
+);
+
+it.each([256, 384])(
+  "rebuilds a previously ignored %i-wide setting before the first query",
+  async (width) => {
+    const cfg = fixture.createConfig({
+      outputDimensionality: width,
+      cacheEnabled: true,
+      vectorEnabled: false,
+    });
+    let declared: number | undefined;
+    const create = embeddings.createEmbeddingProvider;
+    const factory = vi
+      .spyOn(embeddings, "createEmbeddingProvider")
+      .mockImplementation(async (...args) => {
+        const result = await create(...args);
+        const backend = result.provider;
+        if (!backend) {
+          throw new Error("missing embedding fixture");
+        }
+        const vector = Array.from({ length: declared ?? 1024 }, (_, i) => Number(i === 0));
+        return {
+          ...result,
+          provider: {
+            ...backend,
+            dimensions: declared,
+            embed: async () => vector,
+            embedBatch: async (...input) => (await backend.embedBatch(...input)).map(() => vector),
+          },
+          runtime: {
+            id: backend.id,
+            cacheKeyData: { provider: backend.id, model: backend.model, dimensions: width },
+          },
+        };
+      });
+    try {
+      const dbPath = await publishIndex(cfg);
+      const snapshot = () =>
+        withDatabase(dbPath, (db) => ({
+          meta: readMeta(db),
+          cached: db.prepare("SELECT dims FROM memory_embedding_cache").all(),
+        }));
+      // Successful publication can retire duplicate cache rows. Seed a surviving
+      // entry with the original provider key to exercise both reuse paths.
+      withDatabase(dbPath, (db) => {
+        const meta = readMeta(db);
+        if (!meta.providerKey) {
+          throw new Error("fixture provider key is missing");
+        }
+        db.prepare(`INSERT OR REPLACE INTO memory_embedding_cache
+          (provider, model, provider_key, hash, embedding, dims, updated_at)
+          SELECT ?, ?, ?, hash, embedding, 1024, 1 FROM memory_index_chunks`).run(
+          meta.provider,
+          meta.model,
+          meta.providerKey,
+        );
+      });
+      const old = snapshot();
+      expect(old.meta.vectorDims).toBe(1024);
+      expect(old.cached).toEqual([{ dims: 1024 }]);
+      const batches = provider.embedBatchCalls;
+      declared = width;
+      const manager = await fixture.getFreshManager(cfg, "default");
+      expect(await manager.search("alpha")).toEqual(alphaResult);
+      expect(provider.embedBatchCalls).toBe(batches + 1);
+      expect(snapshot()).toMatchObject({
+        meta: { vectorDims: width, providerKey: old.meta.providerKey },
+      });
+      expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+      await closeManager(manager);
+      const reopened = await fixture.getFreshManager(cfg, "default");
+      expect(await reopened.search("alpha")).toEqual(alphaResult);
+      expect(provider.embedBatchCalls).toBe(batches + 1);
+    } finally {
+      factory.mockRestore();
+    }
+  },
+);
+
 it("rebuilds unchanged version 6 content on the first default search", async () => {
   const cfg = createConfig();
   const dbPath = await publishIndex(cfg, "chunkingVersion", 6 - MEMORY_CHUNKING_VERSION);
@@ -353,7 +523,6 @@ it.each([
       vectorEnabled: false,
     });
     const dbPath = await publishIndex(cfg);
-    // Reopen the unchanged fixture cache under the identity used before task prefixes.
     const legacyProviderKey = withDatabase(dbPath, (db) => {
       const meta = readMeta(db);
       const providerKey = hashText(JSON.stringify({ provider: meta.provider, model: meta.model }));
@@ -481,7 +650,6 @@ it.each(["chunking upgrade", "content change", "orphan cache"] as const)(
         dbPath = candidate;
         await closeManager(empty);
         const text = await fs.readFile(path.join(fixture.paths.memory, "2026-01-12.md"), "utf8");
-        // An embedding request can finish before the first index publication.
         withDatabase(dbPath, (db) => {
           db.prepare(`INSERT INTO memory_embedding_cache
             (provider, model, provider_key, hash, embedding, dims, updated_at)

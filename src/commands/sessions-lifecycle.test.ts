@@ -14,8 +14,10 @@ const mocks = vi.hoisted(() => ({
   getRuntimeConfig: vi.fn(),
 }));
 
-vi.mock("../cli/gateway-rpc.js", () => ({
+vi.mock("../cli/gateway-rpc.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/gateway-rpc.js")>()),
   callGatewayFromCliWithTransport: mocks.callGateway,
+  isImplicitLocalGatewayTargetFromCli: async (opts: { url?: string }) => !opts.url,
 }));
 
 // mock-isolation: Session lifecycle fixtures supply config without reading operator state.
@@ -115,7 +117,20 @@ describe("sessions lifecycle commands", () => {
     );
   });
 
+  it("keeps missing sessions scoped to the remote agent", async () => {
+    const target = { keys: ["global"], url: "ws://gateway.test" };
+    await run("delete", { ...target, agent: "   " });
+    expectMessage("--agent must not be blank", "error");
+    respond({ session: null }, { ok: true, deleted: false });
+    await run("delete", { ...target, agent: " remote-work ", yes: true, json: true });
+    expect(mocks.callGateway.mock.calls[0]?.[2]).toEqual({ key: "global", agentId: "remote-work" });
+    expect(mocks.callGateway.mock.calls[1]?.[2].agentId).toBe("remote-work");
+    const missing = failure("global", "Session not found on the target Gateway.", "not_found");
+    expectJson(failedDelete([missing]));
+  });
+
   it("archives through sessions.patch and emits the stable JSON envelope", async () => {
+    mocks.getRuntimeConfig.mockReturnValue({ agents: { entries: { main: {} } } });
     const key = "agent:work:scratch-1";
     respond(described(key, "session-1"), { ok: true, key, entry: { archivedAt: 123 } });
 
@@ -182,6 +197,27 @@ describe("sessions lifecycle commands", () => {
       expect(runtime.exit).toHaveBeenCalledWith(1);
     },
   );
+
+  it("recovers only the requested missing session's pending archive without claiming a deletion", async () => {
+    const key = "agent:work:recover";
+    const archived = ["/state/recover.jsonl.deleted.123"];
+    respond({ session: null }, { ok: true, key, deleted: false, archived });
+
+    await run("delete", { keys: [key], agent: "work", json: true, yes: true });
+
+    expectMutation(2, "sessions.delete", { key, agentId: "work", expectedSessionId: null });
+    expectSuccess("delete", [result(key, "archive_recovered", { archived })]);
+    expect(runtime.exit).not.toHaveBeenCalled();
+  });
+
+  it("rejects an archive recovery reply that omits the deletion outcome", async () => {
+    const key = "agent:main:recover";
+    respond({ session: null }, { ok: true, key, archived: ["/state/recovered.jsonl"] });
+
+    await run("delete", { keys: [key], yes: true, json: true });
+
+    expectJson(failedDelete([failure(key, expect.stringContaining("archive-only recovery"))]));
+  });
 
   it("deletes archived sessions once with the Control UI gates", async () => {
     const key = "agent:main:archived";
@@ -335,6 +371,7 @@ describe("sessions lifecycle commands", () => {
       .mockResolvedValueOnce({ session: null })
       .mockResolvedValueOnce(described("agent:main:last", "session-2"))
       .mockResolvedValueOnce(described("agent:main:vanished", "session-3"))
+      .mockResolvedValueOnce({ ok: true, key: "agent:main:missing", deleted: false, archived: [] })
       .mockResolvedValueOnce(
         deleted("agent:main:first", { archived: ["/state/session-1.jsonl.deleted.123"] }),
       )
@@ -371,12 +408,13 @@ describe("sessions lifecycle commands", () => {
         failure("agent:main:vanished", expect.stringContaining("choose a valid key"), "not_found"),
       ]),
     );
-    expect(mocks.callGateway).toHaveBeenCalledTimes(9);
+    expect(mocks.callGateway).toHaveBeenCalledTimes(10);
+    expectMutation(7, "sessions.delete", { key: "agent:main:missing", expectedSessionId: null });
     expect(
       mocks.callGateway.mock.calls
         .filter(([method]) => method === "sessions.delete")
         .map((call) => call[2].key),
-    ).toEqual(["agent:main:first", "agent:main:last", "agent:main:vanished"]);
+    ).toEqual(["agent:main:missing", "agent:main:first", "agent:main:last", "agent:main:vanished"]);
     expect(runtime.exit).toHaveBeenCalledWith(1);
   });
 

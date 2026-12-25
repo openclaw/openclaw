@@ -29,7 +29,6 @@ function expectReleased(database: ReturnType<typeof openDatabase>, key: string) 
   ).toEqual([]);
 }
 
-// Windows does not permit this fixture to replace an open native database.
 it.skipIf(process.platform === "win32").each([undefined, "worker"] as const)(
   "refuses a replaced cold-acquired database with %s heartbeat and settles without retiring its original actor",
   async (heartbeat) => {
@@ -51,7 +50,6 @@ it.skipIf(process.platform === "win32").each([undefined, "worker"] as const)(
             await fs.unlink(databasePath);
             await fs.rename(original, databasePath);
           }
-          // A heartbeat worker records permanent loss; a refused actor request still settles.
           if (heartbeat !== "worker") {
             await lease.assertOwned();
           }
@@ -70,7 +68,6 @@ it.skipIf(process.platform === "win32").each([undefined, "worker"] as const)(
   },
 );
 
-// Windows does not permit replacing the heartbeat's open lock file.
 it.skipIf(process.platform === "win32")(
   "refuses a held worker lease effect after identical-byte Gateway owner replacement",
   async () => {
@@ -104,7 +101,6 @@ it.skipIf(process.platform === "win32")(
             } finally {
               unlinkSync(owner.path);
               renameSync(original, owner.path);
-              // Restore custody before releasing it so accepted lease cleanup can settle.
               owner.release();
             }
           },
@@ -135,7 +131,6 @@ it("refuses a worker-leased effect after expiry before the host expiry callback 
         withAdmission([lease], context, async (authority) => {
           authority.assertCurrent();
           lease.assertCurrent();
-          // No timer or worker notification runs between the clock change and this effect.
           const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
           try {
             expect(lease.signal.aborted).toBe(false);

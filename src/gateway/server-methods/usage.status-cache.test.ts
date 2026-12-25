@@ -273,7 +273,6 @@ describe("usage.status provider usage cache", () => {
   );
 
   it("refreshes each provider set once per TTL when page reads interleave", async () => {
-    // models.authStatus polls refreshable credentials only; usage.status polls every descriptor.
     mocks.listDescriptors.mockReturnValue([
       providerDescriptor,
       { provider: "anthropic", displayName: "Anthropic" },

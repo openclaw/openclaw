@@ -4,12 +4,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { expect, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
+import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
@@ -66,13 +63,9 @@ async function proveQueuedLocalWorkspaceCheckpoint(
   projection: NonNullable<Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>>,
 ) {
   await writeSource(projection.workspaceDir, "first edit\n");
-  const acquired = createDeferred();
-  const release = createDeferred();
-  const custody = withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, async () => {
-    acquired.resolve();
-    await release.promise;
-  });
-  await acquired.promise;
+  const acquiredGate = createEnteredGate();
+  const custody = withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, acquiredGate.wait);
+  await acquiredGate.entered;
   const withStore = workspaceStore.withLocalWorkspaceStore;
   const capture = vi.fn<workspaceStore.LocalWorkspaceStore["manifest"]>();
   let afterCapture: (() => Promise<void>) | undefined;
@@ -84,7 +77,10 @@ async function proveQueuedLocalWorkspaceCheckpoint(
           ...store,
           manifest: async (...args) => {
             const result = await store.manifest(...args);
-            if (result.kind === "scan" && !(args[1].kind === "scan" && args[1].prehash)) {
+            if (
+              result.kind === "scan" &&
+              (!result.preparedEntries || result.previousRoot === result.resultingRoot)
+            ) {
               void capture(...args);
               const afterScan = afterCapture;
               afterCapture = undefined;
@@ -97,21 +93,17 @@ async function proveQueuedLocalWorkspaceCheckpoint(
     );
   const first = projection.checkpoint();
   const second = projection.checkpoint();
-  release.resolve();
+  acquiredGate.release();
   await Promise.all([custody, first, second]);
   await expectSource(owner.worktree.path, "first edit\n");
   expect(capture).toHaveBeenCalledOnce();
 
-  const captured = createDeferred();
-  const finishCapture = createDeferred();
-  afterCapture = async () => {
-    captured.resolve();
-    await finishCapture.promise;
-  };
+  const captureGate = createEnteredGate();
+  afterCapture = captureGate.wait;
   const third = projection.checkpoint();
-  await captured.promise;
+  await captureGate.waitForEntry(third, "Checkpoint finished without a capture");
   const later = projection.checkpoint();
-  finishCapture.resolve();
+  captureGate.release();
   await Promise.all([third, later]);
   expect(capture).toHaveBeenCalledTimes(3);
 
@@ -151,7 +143,7 @@ export async function proveStoppedLocalWorkspaceCheckpoint(
   const spec = await backend.buildExecSpec(command());
   const laterSpec = await backend.buildExecSpec(command());
   await writeSource(projection.workspaceDir, "stopped guest edit\n");
-  const reason = createAgentRunDirectAbortError();
+  const reason = createAgentRunDirectAbortError("rpc");
   controller.abort(reason);
   if (disposeBeforeCheckpoint) {
     projection[Symbol.dispose]();
@@ -269,7 +261,6 @@ export async function proveStoppedSandboxAuthority(
         captured.authority,
       );
       const backend = createBackend("authority-command");
-      // Substitute container execution only; the authority and checkpoint owners stay real.
       const provision = vi
         .spyOn(backends, "createSandboxBackend")
         .mockImplementation(async (params) => {
@@ -318,7 +309,7 @@ export async function proveStoppedSandboxAuthority(
         const accepted = await backend.buildExecSpec(command());
         const pending = await backend.buildExecSpec(command());
         await writeSource(sandbox.workspaceDir, "accepted guest edit\n");
-        const reason = createAgentRunDirectAbortError();
+        const reason = createAgentRunDirectAbortError("rpc");
         controller.abort(reason);
         admission.close();
         captured.release();
@@ -344,7 +335,6 @@ export async function proveStoppedSandboxAuthority(
   });
 }
 
-/** Observe workspace admission without replacing the lease or preparation owner. */
 async function proveAttemptPreparationWhileLeaseHeld(
   owner: LocalWorkspaceOwner,
   ending: "release" | "cancel",
@@ -369,10 +359,9 @@ async function proveAttemptPreparationWhileLeaseHeld(
   const projectionPath = seed.workspaceDir;
   seed[Symbol.dispose]();
   const controller = new AbortController();
-  const reason = createAgentRunDirectAbortError();
-  const entered = createDeferred();
-  const release = createDeferred();
-  const waited = createDeferred();
+  const reason = createAgentRunDirectAbortError("rpc");
+  const gate = createEnteredGate();
+  const waited = createTestCheckpoint();
   const withStore = workspaceStore.withLocalWorkspaceStore;
   const admission = vi.spyOn(workspaceStore, "withLocalWorkspaceStore");
   type PreparationOutcome =
@@ -388,18 +377,14 @@ async function proveAttemptPreparationWhileLeaseHeld(
   let afterHolder: Awaited<NonNullable<typeof holderOutcome>> | undefined;
   try {
     holder = withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, async (store) => {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       store.assertCurrent();
     });
     holderOutcome = holder.then(
       () => ({ kind: "returned" as const }),
       (error: unknown) => ({ kind: "rejected" as const, error }),
     );
-    await withinTest(
-      awaitGateBeforeSettlement(entered.promise, holder, "Holder settled before acquiring custody"),
-      testSignal,
-    );
+    await gate.waitForEntry(holder, "Holder settled before acquiring custody", testSignal);
     admission.mockImplementation((params, run) => {
       const pending = withStore(params, run);
       if (params.worktreeId === owner.worktree.id) {
@@ -411,12 +396,9 @@ async function proveAttemptPreparationWhileLeaseHeld(
       (value) => ({ kind: "returned" as const, value }),
       (error: unknown) => ({ kind: "rejected" as const, error }),
     );
-    await withinTest(
-      awaitGateBeforeSettlement(
-        waited.promise,
-        preparation,
-        "Preparation settled before workspace admission",
-      ),
+    await waited.waitBefore(
+      preparation,
+      "Preparation settled before workspace admission",
       testSignal,
     );
     if (ending === "cancel") {
@@ -424,8 +406,7 @@ async function proveAttemptPreparationWhileLeaseHeld(
       beforeRelease = await withinTest(preparation, testSignal);
     }
   } finally {
-    // Release first, then join both owners even when observation/test cancellation fails.
-    release.resolve();
+    gate.release();
     try {
       [afterHolder, afterRelease] = await Promise.all([holderOutcome, preparation]);
       if (afterRelease?.kind === "returned") {

@@ -7,44 +7,27 @@ read_when:
 title: "Configuration — group mention gating and history"
 ---
 
-How group messages reach the agent: mention gating, visible reply modes, DM history limits, and self-chat mode.
+When the agent answers in a group, how its reply is posted, and how much history it sees.
 
 ## Group chat mention gating
 
-Group messages default to **require mention** (metadata mention or safe regex patterns). Applies to WhatsApp, Telegram, Discord, Google Chat, and iMessage group chats.
+By default, the agent answers a group message only when someone mentions it. This applies to WhatsApp, Telegram, Discord, Google Chat, and iMessage groups.
 
-Visible replies are controlled separately. Normal group, channel, and internal WebChat direct requests default to automatic final delivery: final assistant text posts through the legacy visible reply path. Opt into `messages.visibleReplies: "message_tool"` or `messages.groupChat.visibleReplies: "message_tool"` when model-authored source replies should only post after the agent calls `message(action=send)`. Unsent final text stays private in this mode. Required turns get one recovery retry; optional turns may stay quiet with a private final and receive no retry or missing-answer notice.
+Two kinds of mention count:
 
-The tool-only policy governs assistant source replies and generic tool media. It does not suppress runtime-owned terminal output such as authorized command responses, durable completion notices, or provider-native artifacts that the owning harness explicitly classifies as host-owned. Host-owned artifacts are delivered through the normal channel dispatch path and still respect outbound `sendPolicy` denial. Ambient `room_event` turns remain quiet unless they are explicit commands, even when runtime output is marked host-owned.
+- **Native mentions**: the platform's own @-mentions. Ignored in WhatsApp self-chat mode.
+- **Text patterns**: regular expressions in `agents.entries.*.groupChat.mentionPatterns`. Invalid or unsafe patterns are ignored.
 
-Tool-only visible replies require a model/runtime that reliably calls tools, and are recommended for shared ambient rooms on models with strong tool-calling reliability such as GPT-6 Astra. Some weaker models can answer final text but fail to understand that source-visible output must be sent with `message(action=send)`. OpenClaw recovers non-silent stranded finals only when the turn requires a reply or an internal result, regardless of reply length. Heartbeats, room events, send-policy-denied turns, and already delivered turns are not retried. The single retry asks the model to send a reply if the user should see one, or answer exactly `NO_REPLY` if no reply is needed. A `NO_REPLY` retry ends silently without a notice. Recovery suppresses persistence for the synthetic retry prompt and keeps it out of collect batching. If required delivery still fails or the retry cannot be enqueued, OpenClaw delivers one system notice: "No answer was returned. Ask again if you still need one." The notice is not stored as an assistant row, and the original private final text is never marked for automatic source delivery.
-
-If the message tool is unavailable under the active tool policy, OpenClaw falls back to automatic visible replies instead of silently suppressing the response. `openclaw doctor` warns about this mismatch.
-
-This rule applies to normal agent final text. Plugin-owned conversation bindings use the owning plugin's returned reply as the visible response for claimed bound-thread turns; the plugin does not need to call `message(action=send)` for those binding replies.
-
-**Troubleshooting: group @mention triggers typing then silence (no error)**
-
-Symptom: a group/channel @mention shows the typing indicator and the gateway log reports `dispatch complete (queuedFinal=false, replies=0)`, but no message lands in the room. DMs to the same agent reply normally.
-
-Cause: the group/channel visible-reply mode resolves to `"message_tool"`, so OpenClaw runs the turn but suppresses final assistant text unless the agent calls `message(action=send)`. An entire final that trims to uppercase `NO_REPLY` can explicitly end the external turn silently; other unsent final text remains private in this mode. Required turns get one guarded recovery retry, including for short replies. Optional turns, explicit silence, heartbeats, room events, send-policy-denied turns, and already delivered turns are not retried. Normal group and channel turns default to `"automatic"`, so this symptom only appears when `messages.groupChat.visibleReplies` (or global `messages.visibleReplies`) is explicitly set to `"message_tool"`. Harness `defaultVisibleReplies` does not apply here — the group/channel resolver ignores it; it only affects direct/source chats (the Codex harness suppresses direct-chat finals that way).
-
-Fix: either pick a stronger tool-calling model, remove the explicit `"message_tool"` override to fall back to the `"automatic"` default, or set `messages.groupChat.visibleReplies: "automatic"` to force visible replies for every group/channel request. A required stranded final gets one retry: it can deliver via `message(action=send)`, end silently with `NO_REPLY`, or show the shared missing-answer system notice if delivery still fails. Optional private finals stay quiet. The gateway hot-reloads `messages` config after the file is saved; only restart the gateway when file watching or config reload is disabled in the deployment.
-
-**Mention types:**
-
-- **Metadata mentions**: Native platform @-mentions. Ignored in WhatsApp self-chat mode.
-- **Text patterns**: Safe regex patterns in `agents.entries.*.groupChat.mentionPatterns`. Invalid patterns and unsafe nested repetition are ignored.
-- Mention gating is enforced only when detection is possible (native mentions or at least one pattern).
+If a channel has no native mentions and no pattern is set, mentions are not required.
 
 ```json5
 {
   messages: {
-    visibleReplies: "automatic", // force old automatic final replies for direct/source chats
+    visibleReplies: "automatic", // direct chats
     groupChat: {
       historyLimit: 50,
-      unmentionedInbound: "room_event", // always-on unmentioned room chatter becomes quiet context
-      visibleReplies: "message_tool", // opt-in; require message(action=send) for visible room replies
+      unmentionedInbound: "room_event", // unmentioned messages become quiet context
+      visibleReplies: "message_tool", // the agent must call message(action=send) to post
     },
   },
   agents: {
@@ -57,11 +40,27 @@ Fix: either pick a stronger tool-calling model, remove the explicit `"message_to
 }
 ```
 
-`messages.groupChat.historyLimit` sets the global default. Channels can override with `channels.<channel>.historyLimit` (or per-account). Set `0` to disable.
+| Key                                     | Description                                                                                                                         |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `messages.groupChat.historyLimit`       | Recent group messages the agent sees. `0` disables. Override with `channels.<channel>.historyLimit` or per account.                 |
+| `messages.groupChat.unmentionedInbound` | `"room_event"` passes unmentioned messages to the agent as quiet context. See [Ambient room events](/channels/ambient-room-events). |
+| `messages.groupChat.visibleReplies`     | How replies are posted in groups and channels.                                                                                      |
+| `messages.visibleReplies`               | The same, for all chats. The group setting overrides it.                                                                            |
 
-`messages.groupChat.unmentionedInbound: "room_event"` submits unmentioned always-on group/channel messages as quiet room context on supported channels. Mentioned messages, commands, and direct messages remain user requests. See [Ambient room events](/channels/ambient-room-events) for complete Discord, Slack, and Telegram examples.
+### Visible replies
 
-`messages.visibleReplies` is the global source-event default; `messages.groupChat.visibleReplies` overrides it for group/channel source events. When `messages.visibleReplies` is unset, direct/source chats use the selected runtime or harness default, but internal WebChat direct turns use automatic final delivery for Pi/Codex prompt parity. Set `messages.visibleReplies: "message_tool"` to intentionally require `message(action=send)` for visible output. Channel allowlists and mention gating still decide whether an event is processed.
+- `"automatic"` (default for groups and WebChat) posts the agent's final answer.
+- `"message_tool"` posts only what the agent sends with `message(action=send)`. Other text stays private, so the agent can stay quiet in a busy room. Use it with a model that calls tools reliably.
+
+When `messages.visibleReplies` is unset, other direct chats use the selected runtime's default.
+
+In `"message_tool"` mode, if a required reply is not sent, OpenClaw asks the model once more. If that also fails, the chat shows "No answer was returned. Ask again if you still need one." Use `/model` to pick another model, or `/model default` to clear the session's model.
+
+If tool policy blocks the message tool, replies are posted automatically and `openclaw doctor` warns.
+
+**The agent types in a group, then says nothing**
+
+The log shows `dispatch complete (queuedFinal=false, replies=0)`, and DMs work. The group uses `"message_tool"` and the model did not call the message tool. Either use a stronger tool-calling model or set `messages.groupChat.visibleReplies: "automatic"`. The change applies without a restart.
 
 ### DM history limits
 
@@ -78,15 +77,17 @@ Fix: either pick a stronger tool-calling model, remove the explicit `"message_to
 }
 ```
 
-Resolution: per-DM override → provider default → no limit (all retained). On a multi-account channel, the account for the current message is checked before the channel root, so `channels.<provider>.accounts.<id>.dmHistoryLimit` overrides `channels.<provider>.dmHistoryLimit` for that account only.
+These limits count recent user turns. They do not delete stored messages. The first match wins:
 
-The `dms` map is the exception: an account that defines `accounts.<id>.dms` replaces the root `dms` map for that account rather than merging entry by entry. A peer listed only at the root therefore falls through to that account's `dmHistoryLimit`, not to the root per-DM value. Repeat any root entries you still want inside the account map.
+1. `dms.<id>.historyLimit`
+2. `dmHistoryLimit`
+3. No limit
 
-The embedded OpenClaw runtime applies these limits to recent turns during prompt preparation for channel-scoped DM sessions, including `per-account-channel-peer`. Shared main sessions remain unwindowed by these channel limits. Client-side compaction still summarizes older durable history; the resulting summary is preserved alongside the windowed recent turns. These limits do not delete stored messages. Native runtimes manage their own transcript history.
+An account's settings are checked before the channel's. An account's own `dms` map replaces the channel's `dms` map, so repeat any entries you still need.
 
-Provider-side compaction uses the prepared transcript window. Gateway-triggered compaction resolves a linked peer from the current session's recorded primary conversation; missing or stale route facts do not select another peer's override.
+The limits do not apply to DMs that share the main session, or to native runtimes such as Codex, which manage their own history.
 
-Channel-supplied recent-message context is a separate window. For example, Telegram looks up `dms` by native user ID and counts individual messages, while the embedded transcript window looks up the session peer and counts user turns. With `session.identityLinks`, that session peer is the linked ID. Configure both keys when you want both windows limited for a linked identity:
+A channel can also add recent messages as extra context. Telegram looks those up by user ID, while the session limit uses the linked identity from `session.identityLinks`. Set both keys to limit both:
 
 ```json5
 {
@@ -109,13 +110,11 @@ Channel-supplied recent-message context is a separate window. For example, Teleg
 }
 ```
 
-These existing windows are not one strict whole-prompt cap: supplemental reply context, saved compaction summaries, and the transcript window's batching cushion can add context beyond the configured count.
-
-Session keys alone can be ambiguous when account names or linked peer IDs contain tokens such as `direct`. OpenClaw uses the observed route peer to select the correct per-DM override. When an ambiguous session has no observed peer, or its identity link has changed, the known account/channel DM default applies instead of another peer's override. Unambiguous session keys retain their existing per-DM lookup.
+Reply context and saved compaction summaries can add more than the configured count.
 
 ### Self-chat mode
 
-Include your own number in `allowFrom` to enable self-chat mode (ignores native @-mentions, only responds to text patterns):
+Add your own number to `allowFrom` to message the agent from your own account. It then ignores native @-mentions and answers only text patterns:
 
 ```json5
 {

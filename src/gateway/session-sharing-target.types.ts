@@ -15,7 +15,13 @@ export type SessionSharingTarget = {
   storeKey: string;
   storeKeys: string[];
   storePath: string;
-  /** Physical source selected by the store reader, independent of its configured locator. */
+  membership?: ReadonlySet<string>;
+  hasMembership?: (storePath: string, storeKey: string, identityId: string) => boolean;
+  readMemberAccess?: (
+    storePath: string,
+    storeKey: string,
+    identityId: string,
+  ) => SessionMember["access"];
   readSource?: CapturedSessionEntryReadSource;
 };
 
@@ -26,7 +32,6 @@ export type PreparedSessionMutationFacts = {
 };
 
 export type PreparedSessionSourceFacts = PreparedSessionMutationFacts & {
-  /** Physical source retained by the same read custody as the sharing facts. */
   sourcePath?: string;
   sourceAgentId?: string;
   readSource?: CapturedSessionEntryReadSource;
@@ -40,6 +45,7 @@ export type SessionFactsRequest = {
   cfg: OpenClawConfig;
   sessionKey: string;
   agentId: string;
+  reuseAdmittedStore?: boolean;
   followLifecycle?: boolean;
   followTranscript?: boolean;
   sessionAccessOnly?: boolean;

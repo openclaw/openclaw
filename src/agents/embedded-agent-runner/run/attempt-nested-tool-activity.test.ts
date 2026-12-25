@@ -13,12 +13,12 @@ import {
   readNestedToolActivity,
   type NestedToolActivity,
 } from "../../../sessions/nested-tool-activity.js";
-import { createDeferredCore } from "../../../shared/deferred.js";
 import {
   runOpenClawAgentWorkerWrite,
   runOpenClawAgentWriteAdmission,
 } from "../../../state/openclaw-agent-write-admission.js";
 import { withStateDirEnv } from "../../../test-helpers/state-dir-env.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { installSessionToolResultGuard } from "../../session-tool-result-guard.js";
 import {
   createTestSession,
@@ -119,16 +119,12 @@ describe("nested tool activity ownership", () => {
             yieldDetected: false,
           }),
         });
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
+        const gate = createEnteredGate();
         const databaseOptions = toDatabaseOptions(resolveSqliteReadScope(target));
-        const held = runOpenClawAgentWorkerWrite(databaseOptions, async () => {
-          entered.resolve();
-          await release.promise;
-        });
+        const held = runOpenClawAgentWorkerWrite(databaseOptions, gate.wait);
         let execution: Promise<unknown> | undefined;
         try {
-          await entered.promise;
+          await gate.entered;
           let settled = false;
           execution = parent
             .run(() =>
@@ -166,7 +162,7 @@ describe("nested tool activity ownership", () => {
             await yieldToEventLoop();
             expect(releaseRuntime).not.toHaveBeenCalled();
           }
-          release.resolve();
+          gate.release();
           if (owner === "cancelled") {
             await Promise.allSettled([held, execution]);
           } else {
@@ -180,7 +176,7 @@ describe("nested tool activity ownership", () => {
             originalEntries.length + (owner === "current" || owner === "committed-abort" ? 1 : 0),
           );
         } finally {
-          release.resolve();
+          gate.release();
           await Promise.allSettled([held, execution]);
           await runOpenClawAgentWriteAdmission(databaseOptions, () => undefined);
           await parent.release();

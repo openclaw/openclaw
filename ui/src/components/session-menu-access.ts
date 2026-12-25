@@ -110,7 +110,7 @@ export function sessionMenuReasons(params: {
   const snooze = snoozeReason("sessionsView.snoozePermissionDenied");
   const wake = snoozeReason("sessionsView.wakePermissionDenied");
   const groupReason = reason("sessionsView.createGroupPermissionDenied", {
-    method: "sessions.groups.put",
+    method: "sessions.groups.create",
     requiredScope: "operator.write",
   });
   const deleteReason = (batchRows ?? [session])

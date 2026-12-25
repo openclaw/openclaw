@@ -1,4 +1,3 @@
-// Verifies group-policy normalization and runtime resolution.
 import { describe, expect, it } from "vitest";
 import { parseConcreteConfigPath } from "../shared/dot-path.js";
 import { resolveMergedAccountConfig } from "./channel-account-config.js";
@@ -11,10 +10,63 @@ import {
   resolveChannelGroupsConfigPath,
   resolveToolsBySender,
 } from "./group-policy.js";
+import {
+  buildChannelGroupsScopeTree,
+  resolveScopeRequireMention,
+  resolveScopeToolsPolicy,
+} from "./group-scope-tree.js";
 
 describe("resolveChannelGroupPolicy", () => {
   const whatsapp = (config: Record<string, unknown>) =>
     ({ channels: { whatsapp: config } }) as OpenClawConfig;
+
+  it.each(["ops.team", "Ops Team", "ops-team"])(
+    "uses group restrictions from the Telegram account stored as %s",
+    (accountKey) => {
+      const groups = { "-1001": { requireMention: true, tools: { deny: ["exec"] } } };
+      const cfg = {
+        channels: {
+          telegram: {
+            groupPolicy: "open",
+            groups: { "*": { requireMention: false, tools: { allow: ["read"] } } },
+            accounts: { [accountKey]: { groupPolicy: "allowlist", groups }, other: {} },
+          },
+        },
+      } satisfies OpenClawConfig;
+      const params = { cfg, channel: "telegram", accountId: "ops-team" } as const;
+      const scope = {
+        tree: buildChannelGroupsScopeTree(cfg, "telegram", "ops-team"),
+        path: ["-1001"],
+      };
+      expect({
+        unlistedAllowed: resolveChannelGroupPolicy({ ...params, groupId: "-1002" }).allowed,
+        requireMention: resolveScopeRequireMention(scope),
+        tools: resolveScopeToolsPolicy({ ...scope, messageProvider: "telegram" }),
+        groupsPath: resolveChannelGroupsConfigPath({ ...params, groups }),
+      }).toEqual({
+        unlistedAllowed: false,
+        requireMention: true,
+        tools: { deny: ["exec"] },
+        groupsPath: `channels.telegram.accounts[${JSON.stringify(accountKey)}].groups`,
+      });
+    },
+  );
+
+  it("enforces a Telegram account allowlist without an explicit groups map", () => {
+    const cfg = {
+      channels: {
+        telegram: { groupPolicy: "open", accounts: { "Ops Team": { groupPolicy: "allowlist" } } },
+      },
+    } satisfies OpenClawConfig;
+    expect(
+      resolveChannelGroupPolicy({
+        cfg,
+        channel: "telegram",
+        accountId: "ops-team",
+        groupId: "-1002",
+      }),
+    ).toMatchObject({ allowlistEnabled: true, allowed: false });
+  });
 
   it.each([
     {
@@ -35,6 +87,13 @@ describe("resolveChannelGroupPolicy", () => {
       name: "respects account-scoped allowlist overrides",
       config: { groupPolicy: "open", accounts: { work: { groupPolicy: "allowlist" } } },
       accountId: "work",
+      hasGroupAllowFrom: false,
+      allowed: false,
+    },
+    {
+      name: "keeps the WhatsApp root allowlist when its account reader would miss the key",
+      config: { groupPolicy: "allowlist", accounts: { "ops.team": { groupPolicy: "open" } } },
+      accountId: "ops-team",
       hasGroupAllowFrom: false,
       allowed: false,
     },
@@ -340,5 +399,30 @@ describe("resolveToolsBySender", () => {
         senderName: "alice",
       }),
     ).toEqual({ deny: ["exec"] });
+  });
+
+  it("matches sender aliases after the main id within each key type", () => {
+    const sender = {
+      messageProvider: "signal",
+      senderId: "+15550001111",
+      senderAliases: ["uuid:abc"],
+    };
+    const policies = {
+      channel: { "channel:signal:uuid:abc": { deny: ["exec"] } },
+      mainId: { "id:+15550001111": { allow: ["exec"] } },
+      alias: { "id:uuid:abc": { deny: ["read"] } },
+    };
+    expect(
+      resolveToolsBySender({
+        toolsBySender: { ...policies.mainId, ...policies.channel, "*": { allow: ["*"] } },
+        ...sender,
+      }),
+    ).toEqual({ deny: ["exec"] });
+    expect(
+      resolveToolsBySender({ toolsBySender: { ...policies.alias, ...policies.mainId }, ...sender }),
+    ).toEqual({ allow: ["exec"] });
+    expect(
+      resolveToolsBySender({ toolsBySender: { ...policies.alias, "*": {} }, ...sender }),
+    ).toEqual({ deny: ["read"] });
   });
 });

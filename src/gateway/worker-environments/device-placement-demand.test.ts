@@ -82,10 +82,11 @@ let fixture: ReturnType<typeof createFixture>;
 beforeEach(() => {
   fixture = createFixture();
 });
-it("counts one session through overlapping admissions and removes it after the final release", async () => {
+it("counts overlapping admissions only until the last one for this Gateway releases", async () => {
   const { placement } = fixture;
   expect((await fixture.read()).size).toBe(0);
 
+  await fixture.admit({ resolveGatewayContext: () => undefined });
   const first = await fixture.admit();
   const second = await fixture.admit({
     identities: [placement.sessionId, placement.sessionKey, placement.sessionId],

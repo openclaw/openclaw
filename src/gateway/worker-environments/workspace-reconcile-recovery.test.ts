@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { renameSync, symlinkSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { ensureStagedInputDirectory, stagedInputDirectory } from "../../media/staged-inputs.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
+import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { MAX_WORKSPACE_INVENTORY_ENTRIES } from "./workspace-inventory-limits.js";
 import {
   parseWorkerWorkspaceManifest,
@@ -128,9 +129,9 @@ describe("worker workspace reconciliation recovery", () => {
     const mkfifo = await runCommandWithTimeout(["mkfifo", fifoPath], { timeoutMs: 10_000 });
     expect(mkfifo.code).toBe(0);
 
-    await expect(assertWorkspaceMatchesManifest({ root: local, manifest })).rejects.toThrow(
-      "Gateway workspace changed after cloud dispatch: result.pipe",
-    );
+    await expect(
+      assertWorkspaceMatchesManifest({ root: local, entries: manifest.entries }),
+    ).rejects.toThrow("Gateway workspace changed after cloud dispatch: result.pipe");
   });
 
   it("keeps an oversized local version as a conflict", async () => {
@@ -315,7 +316,6 @@ describe("worker workspace reconciliation recovery", () => {
     const journal = await applyForRecovery(base);
     expect(journal).toBeDefined();
     expect(journal?.baseTree).toMatch(/^[a-f0-9]{40}$/u);
-    // Simulate interruption after the addition but before the modification.
     await fs.writeFile(path.join(local, "file.txt"), "base");
     await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
     await expect(fs.readFile(path.join(local, "file.txt"), "utf8")).resolves.toBe("base");
@@ -327,6 +327,45 @@ describe("worker workspace reconciliation recovery", () => {
       recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! }),
     ).rejects.toThrow("workspace changed while cloud recovery was pending");
     await expect(fs.access(path.join(local, "file.txt"))).rejects.toThrow();
+  });
+
+  it.each([
+    ["document converter", '[diff "document"]\n\ttextconv = echo converted\n'],
+    ["diff display", "[diff]\n\tnoprefix = true\n[color]\n\tui = always\n"],
+  ])("applies and recovers exact bytes with a user's %s settings", async (_name, settings) => {
+    const home = await temporaryDirectory("workspace-recovery-git-config");
+    const attributes = path.join(home, "attributes");
+    const config = path.join(home, "config");
+    await fs.writeFile(attributes, "*.pdf diff=document\n");
+    await fs.writeFile(
+      config,
+      `[core]\n\tattributesFile = ${attributes.replaceAll("\\", "/")}\n${settings}`,
+    );
+    vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    await drainGlobalSingletonLifecycleState();
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await drainGlobalSingletonLifecycleState();
+    });
+    await gitInit(local);
+    const baseFiles = {
+      "edited.pdf": Buffer.from("%PDF-1.4\n\0base"),
+      "deleted.pdf": Buffer.from("%PDF-1.4\n\0deleted"),
+    };
+    const remoteFiles = {
+      "edited.pdf": Buffer.from("%PDF-1.4\n\0remote"),
+      "added.pdf": Buffer.from("%PDF-1.4\n\0added"),
+    };
+    await writeWorkspaceFiles(local, baseFiles);
+    await writeWorkspaceFiles(staged, remoteFiles);
+
+    const journal = await applyForRecovery(await manifestFor(local));
+    await expectWorkspaceFiles(local, remoteFiles);
+    await expect(fs.access(path.join(local, "deleted.pdf"))).rejects.toThrow();
+
+    await recoverWorkerWorkspaceReconciliation({ root: local, journal });
+    await expectWorkspaceFiles(local, baseFiles);
+    await expect(fs.access(path.join(local, "added.pdf"))).rejects.toThrow();
   });
 
   it("ignores derived paths in a journal created before the exclusion", async () => {
@@ -490,7 +529,7 @@ describe("worker workspace manifest validation and transfer", () => {
   it("bounds individual files and changed payload bytes including UTF-8 symlink targets", () => {
     const oversized = fileEntry("large", "e", MAX_RECONCILIATION_FILE_BYTES + 1);
     expect(() => workerWorkspaceTransferPaths(makeManifest([oversized]), makeManifest([]))).toThrow(
-      /^Cloud workspace result is too large: large$/,
+      /^Cloud workspace result is too large: large\n.*64 MiB.*Move.*outside the workspace.*retry/u,
     );
     const entries = Array.from({ length: 12 }, (_, index) =>
       fileEntry(`file-${index}`, "a", MAX_RECONCILIATION_FILE_BYTES),

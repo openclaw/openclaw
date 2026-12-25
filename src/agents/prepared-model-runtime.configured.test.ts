@@ -6,7 +6,7 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import { resolveEmbeddedRuntimeModelPolicy } from "./embedded-agent-runner/run/setup.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { providerConfig } from "./model-catalog-fixtures.test-support.js";
-import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { prepareModelCatalogPublication } from "./prepared-model-runtime.catalog-publication.js";
 import { prepareCapturedRuntimeFacts } from "./prepared-model-runtime.configured-catalog.js";
 import {
@@ -165,7 +165,6 @@ describe("configured catalog authority", () => {
     name: "New model",
     api: "openai-responses" as const,
     contextWindow: 128_000,
-    // Only the provider's unknown-model fallback opts into replacement.
     contextWindowSource: "synthetic" as const,
   };
   const discovered = {
@@ -235,45 +234,58 @@ describe("configured catalog authority", () => {
   });
   it("preserves explicit authored prompt and native-window caps", () => {
     for (const limits of [{ contextTokens: 64_000 }, { contextWindow: 64_000 }]) {
-      const config: OpenClawConfig = {
-        models: {
-          providers: {
-            fixture: {
-              baseUrl: discovered.baseUrl,
-              models: [
-                modelDefinition("new-model", {
-                  name: "New model",
-                  reasoning: false,
-                  contextWindow: discovered.contextWindow,
-                  maxTokens: 4096,
-                  ...limits,
-                }),
-              ],
-            },
-          },
-        },
-      };
+      const config: OpenClawConfig = providerConfig("fixture", {
+        baseUrl: discovered.baseUrl,
+        models: [
+          modelDefinition("new-model", {
+            name: "New model",
+            reasoning: false,
+            contextWindow: discovered.contextWindow,
+            maxTokens: 4096,
+            ...limits,
+          }),
+        ],
+      });
       expect(budget([discovered], fallback, config)).toBe(64_000);
     }
   });
-  it("retains only same-account inventory after failure", () => {
+  it.each(["a", undefined])("retains same-account inventory only (%s)", async (profileId) => {
+    const { resolveAttemptProviderInput } = await import("./model-input.js");
+    const route = { api: discovered.api, baseUrl: discovered.baseUrl };
+    const audio = (catalog: ModelCatalogSnapshot) =>
+      resolveAttemptProviderInput(
+        { ...discovered, input: ["text"] },
+        undefined,
+        catalog,
+        undefined,
+        "a",
+      )?.includes("audio") === true;
     const accepted = prepareModelCatalogPublication(
       {
         entries: [discovered],
         routeVariants: [],
-        providerOutcomes: [{ provider: "fixture", status: "ready", profileId: "a" }],
+        providerOutcomes: [
+          {
+            provider: "fixture",
+            status: "ready",
+            profileId: "a",
+            listedModelIds: [discovered.id],
+            modelAudioInput: { ...route, byModel: { [discovered.id]: true } },
+          },
+        ],
       },
       new Map(),
       undefined,
       auth("account-a"),
       (provider) => provider,
     );
+    expect(audio(accepted.catalog)).toBe(true);
     for (const account of ["account-a", "account-b"]) {
       const failed = prepareModelCatalogPublication(
         {
           entries: [],
           routeVariants: [],
-          providerOutcomes: [{ provider: "fixture", status: "unavailable", profileId: "a" }],
+          providerOutcomes: [{ provider: "fixture", status: "unavailable", profileId }],
         },
         new Map(),
         { ...accepted, providers: new Map() },
@@ -288,6 +300,12 @@ describe("configured catalog authority", () => {
       );
       if (account === "account-a") {
         expect(catalog.entries).toContainEqual(discovered);
+        expect(
+          audio({
+            ...failed.catalog,
+            entries: [{ ...discovered, input: ["text", "audio"] }],
+          }),
+        ).toBe(false);
         expect(catalog.staticEntries).not.toContainEqual(fallback);
         expect(failed.discoveryOrigins).toEqual(accepted.discoveryOrigins);
       } else {
@@ -320,24 +338,18 @@ describe("configured catalog authority", () => {
         },
       ],
     });
-    const config: OpenClawConfig = {
-      models: {
-        providers: {
-          fixture: {
-            api: "openai-responses",
-            baseUrl: "https://catalog.fixture.invalid/v1",
-            models: [
-              modelDefinition("typed", {
-                name: "Configured",
-                baseUrl: "https://custom.fixture.invalid/v1",
-                reasoning: false,
-                maxTokens: 256,
-              }),
-            ],
-          },
-        },
-      },
-    };
+    const config: OpenClawConfig = providerConfig("fixture", {
+      api: "openai-responses",
+      baseUrl: "https://catalog.fixture.invalid/v1",
+      models: [
+        modelDefinition("typed", {
+          name: "Configured",
+          baseUrl: "https://custom.fixture.invalid/v1",
+          reasoning: false,
+          maxTokens: 256,
+        }),
+      ],
+    });
     const registry = ModelRegistry.create(AuthStorage.inMemory({}), "captured:typed-configured", {
       config,
       includePluginCatalogs: false,

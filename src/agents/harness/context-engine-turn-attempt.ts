@@ -52,7 +52,6 @@ export async function drainPendingContextEngineTurnsBeforeRun(params: {
           sessionKey: target.sessionKey,
           storePath: target.storePath,
         });
-    // Outbox SQLite runs in the agent database worker; this thread only awaits it.
     const store = openContextEngineTurnOutboxWorkerStore({
       agentId: target.agentId,
       path: databasePath,
@@ -67,12 +66,10 @@ export async function drainPendingContextEngineTurnsBeforeRun(params: {
       admission: TranscriptTurnBoundary["admission"],
       write: () => Promise<T>,
     ) => {
-      // Register cleanup before synchronously joining the writer FIFO.
       const pending = new Promise<T>((resolve) => {
         params.lease.onDispose(
           JSON.stringify([databasePath, admission.logicalTurnId]),
           async () => {
-            // The database decides whether an uncertain write reached host acceptance.
             await pending.catch(() => {});
             if (await store.discardIntent({ ...owner, admission })) {
               warn(
@@ -85,8 +82,6 @@ export async function drainPendingContextEngineTurnsBeforeRun(params: {
       });
       return pending;
     };
-    // One worker transaction recovers, checks for advanceable rows, and records a
-    // known admission when none remain; only pending work needs the drain.
     const sessionId = target.sessionId;
     const prepare = () =>
       store.prepareRun({
@@ -116,7 +111,6 @@ export async function drainPendingContextEngineTurnsBeforeRun(params: {
       }
     }
     const enqueueAdmission = async (admission: TranscriptTurnBoundary["admission"]) => {
-      // Transcript fallback may persist after its provider run has already ended.
       if (params.lease.disposed) {
         return;
       }
@@ -173,7 +167,6 @@ function assertAcceptedTranscriptTarget(facts: ContextEngineTurnAttemptFacts): v
   }
 }
 
-/** Commit the accepted transcript range and offer acknowledged turns to host-owned maintenance. */
 export async function finalizeAcceptedContextEngineTurn(params: {
   config?: OpenClawConfig;
   facts: ContextEngineTurnAttemptFacts;
@@ -185,8 +178,6 @@ export async function finalizeAcceptedContextEngineTurn(params: {
   const implementsDurableAdvancement = supportsContextEngineDurableTurnAdvancement(
     params.lease.engine,
   );
-  // Legacy leaves persistence to SessionManager and owns neither side of this contract.
-  // Partial durable declarations remain invariant failures in the guarded path below.
   if (!declaresDurableAdvancement && !implementsDurableAdvancement) {
     return;
   }
@@ -213,8 +204,6 @@ export async function finalizeAcceptedContextEngineTurn(params: {
       runtimeContext: params.facts.runtimeContext,
       operatorSource: params.facts.operatorSource,
     };
-    // Acceptance commits before the fallible read and publication, so their
-    // failure leaves the turn accepted for the next recovery to advance.
     await store.acceptIntent(accepted);
     const closedTurnKind = await store.publishClosedTurn({
       ...accepted,
@@ -232,7 +221,6 @@ export async function finalizeAcceptedContextEngineTurn(params: {
       turn: Parameters<NonNullable<ContextEngine["commitTurn"]>>[0],
       operatorSource?: QueuedOperatorRecoverySource,
     ): void => {
-      // Retain only maintenance inputs, not the committed transcript batches.
       maintenanceBySession.set(turn.sessionId, {
         contextEngine: params.lease.engine,
         sessionId: turn.sessionId,
@@ -259,8 +247,6 @@ export async function finalizeAcceptedContextEngineTurn(params: {
         warn,
       });
     await drainSession(admission.sessionId);
-    // Prioritize the accepted session, then preserve one bounded retry opportunity per
-    // other pending session without immediately retrying a failed accepted-session row.
     const retrySessionIds = await store.listPendingSessions({
       engineId: params.lease.effectiveEngineId,
       ownerPluginId: params.lease.effectiveEnginePluginId,
@@ -272,8 +258,6 @@ export async function finalizeAcceptedContextEngineTurn(params: {
       }
       await drainSession(sessionId, 1);
     }
-    // Finish draining before maintenance can read engine state. Replayed rows use their own
-    // target and latest model facts; one offer per session lets the scheduler own coalescing.
     for (const maintenance of maintenanceBySession.values()) {
       await runContextEngineTurnMaintenance(maintenance);
     }

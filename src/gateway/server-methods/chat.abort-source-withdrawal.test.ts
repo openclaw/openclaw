@@ -1,11 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as withdrawal from "../../config/sessions/session-pending-input-withdrawal.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
-import {
-  isRpcSourceQueued,
-  updateRpcSourceSessionId,
-} from "../../sessions/session-controller.rpc-sources.js";
+import { isRpcSourceQueued } from "../../sessions/session-controller.rpc-sources.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { createRpcSourceForTest, claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
@@ -55,7 +52,43 @@ function withdraw(
 }
 
 describe("chat.abort exact controller input withdrawal", () => {
-  it("retains captured identity when duplicate admission is refused during withdrawal", async () => {
+  it("signals an exact cancellation at queue commit, before terminal persistence", async () => {
+    const runId = "queued";
+    const { source, context } = queuedRun(runId);
+    const persistence = Promise.withResolvers<void>();
+    const terminal = createTestCheckpoint();
+    source.adapter.projectSessionTerminalPersistence = persistence.promise;
+    const applied = vi.fn(() => expect(source.input.abortSignal.aborted).toBe(true));
+    const respond = vi.fn();
+    const stopping = invokeChatAbortHandler({
+      handler: (options) =>
+        handleChatAbortRequestWithLifecycle(
+          { ...options, onSessionQueueClearApplied: applied },
+          {
+            markPhase: (phase) => {
+              if (phase === "terminalPersistence") {
+                terminal.resolve();
+              }
+            },
+          },
+        ),
+      context,
+      request: { sessionKey: "main", runId },
+      client: { connect: { scopes: ["operator.admin"] } },
+      respond,
+    });
+    try {
+      await terminal.waitBefore(stopping, "exact cancellation did not reach persistence");
+      expect(applied).toHaveBeenCalledOnce();
+      expect(respond).not.toHaveBeenCalled();
+    } finally {
+      persistence.resolve();
+      await stopping;
+    }
+    expect(respond).toHaveBeenCalledWith(true, { ok: true, aborted: true, runIds: [runId] });
+  });
+
+  it("withdraws its own input when a duplicate admission is refused during withdrawal", async () => {
     const runId = "withdrawal-collision";
     const { source, context } = queuedRun(runId);
     let foreign: ReturnType<typeof registerChatAbortController> | undefined;
@@ -77,14 +110,14 @@ describe("chat.abort exact controller input withdrawal", () => {
           runId,
         });
         expect(foreign.registered).toBe(false);
-        updateRpcSourceSessionId(source, "rebound-session");
         assertCurrent();
         return true;
       });
     try {
-      await expect(withdraw(context, runId)).rejects.toThrow("Run changed before input removal");
+      const respond = await withdraw(context, runId);
+      expect(respond).toHaveBeenCalledWith(true, { ok: true, aborted: true, runIds: [runId] });
       expect(discard).toHaveBeenCalledOnce();
-      expect(source.input).toMatchObject({ abortSignal: { aborted: false }, withdrawalHolds: 0 });
+      expect(source.input).toMatchObject({ abortSignal: { aborted: true }, withdrawalHolds: 0 });
       expect(foreign).toMatchObject({ controller: { signal: { aborted: false } } });
     } finally {
       discard.mockRestore();
@@ -94,17 +127,17 @@ describe("chat.abort exact controller input withdrawal", () => {
   it.each(["rejected", "committed and revoked"] as const)(
     "retains atomic input custody when the write is %s",
     async (outcome) => {
-      const entered = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const { source: input, context } = queuedRun(" source ");
+      const persistence = Promise.withResolvers<void>();
+      input.adapter.projectSessionTerminalPersistence = persistence.promise;
       let current = true;
       const discard = vi
         .spyOn(withdrawal, "discardSessionPendingInput")
         .mockImplementation(async (_scope, runId, assertCurrent) => {
           expect(runId).toBe(" source ");
           assertCurrent();
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
           assertCurrent();
           if (outcome === "rejected") {
             throw new Error("write refused");
@@ -112,16 +145,22 @@ describe("chat.abort exact controller input withdrawal", () => {
           current = false;
           return true;
         });
+      const applied = vi.fn(() => {
+        expect(input.input.abortSignal.aborted).toBe(true);
+        expect(input.input.withdrawalHolds).toBe(0);
+      });
       const stopping = withdraw(context, " source ", (options) =>
         handleChatAbortRequestWithLifecycle({
           ...options,
           hasCurrentClientAuthority: () => current,
+          onSessionQueueClearApplied: applied,
         }),
       );
       try {
-        await entered.promise;
+        await gate.entered;
+        expect(applied).not.toHaveBeenCalled();
         expect(input.input).toMatchObject({ withdrawalHolds: 1, abortSignal: { aborted: false } });
-        release.resolve();
+        gate.release();
         if (outcome === "rejected") {
           await expect(stopping).rejects.toThrow("write refused");
           expect(isRpcSourceQueued(input)).toBe(true);
@@ -135,9 +174,11 @@ describe("chat.abort exact controller input withdrawal", () => {
             runIds: [" source "],
           });
         }
+        expect(applied).toHaveBeenCalledTimes(outcome === "rejected" ? 0 : 1);
         expect(input.input.withdrawalHolds).toBe(0);
       } finally {
-        release.resolve();
+        persistence.resolve();
+        gate.release();
         await stopping.catch(() => {});
         discard.mockRestore();
       }
@@ -168,5 +209,29 @@ describe("chat.abort exact controller input withdrawal", () => {
       release();
       discard.mockRestore();
     }
+  });
+});
+
+describe("chat.abort session Stop of controller input", () => {
+  it("names queued input without a Gateway source by its protocol run id", async () => {
+    const { input } = createUnscopedRun("main", {
+      storeScope: "/synthetic/withdrawal/sessions.json",
+      sessionId: "main-session",
+      agentId: "main",
+      queued: true,
+      runId: "channel-input-run",
+    });
+    const respond = await invokeChatAbortHandler({
+      handler: handleChatAbortRequestWithLifecycle,
+      context: createChatAbortContext({ getSessionEventSubscriberConnIds: () => new Set() }),
+      request: { sessionKey: "main" },
+      client: { connect: { scopes: ["operator.admin"] } },
+    });
+    expect(input.abortSignal.aborted).toBe(true);
+    expect(respond).toHaveBeenCalledWith(true, {
+      ok: true,
+      aborted: true,
+      runIds: ["channel-input-run"],
+    });
   });
 });

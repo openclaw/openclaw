@@ -1,5 +1,9 @@
 import { readFile } from "node:fs/promises";
-import { collectDependencyManifestChanges } from "./dependency-manifests.mjs";
+import {
+  collectDependencyManifestChanges,
+  dependencyDeclarationFields,
+  isMaintainerDependencyWorkspaceChange,
+} from "./dependency-manifests.mjs";
 import {
   GitHubDiffDataError,
   GitHubRateLimitError,
@@ -12,7 +16,6 @@ import {
   publishGuardStatus,
 } from "./guard-shared.mjs";
 import { loadSecurityReviewPolicy } from "./security-review-policy.mjs";
-import { securityReviewRollout } from "./security-review-rollout.mjs";
 
 const requestMarker = "<!-- openclaw:approval-request ";
 
@@ -112,21 +115,10 @@ export async function revalidatePublishedSecurityClearance(review, statuses, pub
     "combined status is not solely the CI projection",
   );
   await assertGuardUnchanged(review);
-  const rollout = await securityReviewRollout(review);
   const guardStatusIds = [];
   const approvals = [];
   for (const contract of [securityReviewContracts.dependency, securityReviewContracts.sensitive]) {
     const status = latest(contract.context);
-    if (rollout.mode !== "enforced" && !status) {
-      continue;
-    }
-    if (
-      rollout.mode !== "enforced" &&
-      Date.parse(status.created_at) < started &&
-      Date.parse(status.updated_at) < started
-    ) {
-      continue;
-    }
     const description = inspect(status, contract.context, "success");
     const decision = Object.values(contract.success).find(
       (value) => value.description === description,
@@ -142,10 +134,8 @@ export async function revalidatePublishedSecurityClearance(review, statuses, pub
       approvals.push({ context: contract.context, ...approval });
     }
   }
-  const currentRollout = await securityReviewRollout(review);
-  requireClearance(currentRollout.mode === rollout.mode, "rollout changed during admission");
   await assertGuardUnchanged(review);
-  return { rollout, combinedStatusId: combined.id, guardStatusIds, approvals };
+  return { combinedStatusId: combined.id, guardStatusIds, approvals };
 }
 
 export class ObsoleteReviewError extends Error {
@@ -405,30 +395,6 @@ export async function openGuard({ context, commentMarker, approvalCommand }, pre
     return null;
   }
   const guard = { ...review, context, commentMarker, approvalCommand };
-  let rollout;
-  try {
-    rollout = review.rollout ?? (await securityReviewRollout(review));
-  } catch (error) {
-    if (error instanceof GitHubRateLimitError || error instanceof ObsoleteReviewError) {
-      throw error;
-    }
-    await publishGuardStatus(
-      guard,
-      "failure",
-      "Security review policy could not be evaluated",
-    ).catch(
-      /** @param {unknown} publicationError */ (publicationError) => {
-        console.error(
-          publicationError instanceof Error ? publicationError.message : String(publicationError),
-        );
-      },
-    );
-    throw error;
-  }
-  if (rollout.mode !== "enforced") {
-    console.log(`Security review: ${rollout.mode}.`);
-    return null;
-  }
   // Invalidate previous approval before any fallible file or authority reads.
   await publishGuardStatus(guard, "pending", "Security review has not completed");
   review.guards?.push(guard);
@@ -490,18 +456,29 @@ async function approverRole(guard, user, { author = false } = {}) {
       return "admin";
     }
     if (author && permission?.role_name === "maintain") {
-      const { isDependencyFile, isDependencyManifest } = loadSecurityReviewPolicy();
-      // Native merge admission has no workflow analysis; use the same pinned diff.
+      const { isDependencyFile, isDependencyManifest, isPackageLockfile } =
+        loadSecurityReviewPolicy();
       const files = guard.files ?? (await readGuardFileSnapshot(guard)).files;
+      const workspaceChanges = (guard.maintainerDependencyWorkspaceChange ??=
+        await isMaintainerDependencyWorkspaceChange(guard.api, {
+          owner: guard.owner,
+          repo: guard.repo,
+          pullRequest: guard.pullRequest,
+          files,
+        }));
+      const patchChanges = files.some((file) =>
+        [file.filename, file.previous_filename].some((path) => path?.startsWith("patches/")),
+      );
       if (
         !files.some((file) =>
           [file.filename, file.previous_filename].some(
             (path) =>
               typeof path === "string" &&
-              (isDependencyFile(path) ||
-                // Metadata-only manifests can be absent from the protected-field diff.
-                (isDependencyManifest(path) &&
-                  ["added", "removed", "copied"].includes(file.status))),
+              ((isDependencyFile(path) &&
+                !path.startsWith("patches/") &&
+                !(workspaceChanges && path === "pnpm-workspace.yaml") &&
+                (!isPackageLockfile(path) || file.previous_filename)) ||
+                (isDependencyManifest(path) && ["removed", "copied"].includes(file.status))),
           ),
         )
       ) {
@@ -512,8 +489,14 @@ async function approverRole(guard, user, { author = false } = {}) {
           files,
         });
         if (
-          guard.dependencyManifestChanges.length > 0 &&
-          guard.dependencyManifestChanges.every((change) => change.releaseVersionOnly)
+          (guard.dependencyManifestChanges.length > 0 || workspaceChanges || patchChanges) &&
+          guard.dependencyManifestChanges.every((change) => change.maintainerUpdateOnly) &&
+          (workspaceChanges ||
+            patchChanges ||
+            !files.some((file) => isPackageLockfile(file.filename)) ||
+            guard.dependencyManifestChanges.some((change) =>
+              change.fields.some((field) => dependencyDeclarationFields.includes(field)),
+            ))
         ) {
           return "maintain";
         }

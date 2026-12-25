@@ -1,4 +1,6 @@
 import {
+  CLIENT_CAPABILITIES_META_KEY,
+  type ClientCapabilities,
   SSEClientTransport,
   SseError,
   type SSEClientTransportOptions,
@@ -10,8 +12,21 @@ import {
   type FetchLike,
   type Transport,
   type JSONRPCMessage,
+  isInitializeRequest,
 } from "@modelcontextprotocol/client";
+import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensitive-url";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
+import { sleepWithAbort } from "../infra/backoff.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
+import { runInDetachedGuardedFetchContext } from "../infra/net/fetch-request-authority.js";
+import {
+  collectRequestHeaderSecretValues,
+  createNormalizedSecretRedactor,
+} from "../infra/request-header-secrets.js";
+import { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
+import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
+import { monotonicDeadlineAfter } from "../shared/monotonic-time.js";
+import { recordMcpInitializeRetryDeadline } from "./mcp-startup-backoff.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
 const SESSION_TERMINATION_TIMEOUT_MS = 5_000;
@@ -41,8 +56,6 @@ function limitMcpResponseStream<Chunk extends Uint8Array>(
   eventStream: boolean,
   onSseLine?: (bytes: Uint8Array, complete: boolean) => void,
 ): ReadableStream<Chunk> {
-  // Match the SDK stdio cap per MCP message. Resetting at each SSE event keeps
-  // long-lived streams healthy without allowing one event to grow unbounded.
   let messageBytes = 0;
   let retainedEventBytes = 0;
   let lineBytes = 0;
@@ -95,8 +108,6 @@ function limitMcpResponseStream<Chunk extends Uint8Array>(
         if (bytes.length > 0) {
           previousByteWasCr = false;
         }
-        // Keep both delimiter positions so many short lines cannot repeatedly
-        // scan the rest of the chunk for an absent delimiter.
         let lf = bytes.indexOf(0x0a, cursor);
         let cr = bytes.indexOf(0x0d, cursor);
         while (cursor < bytes.length) {
@@ -155,6 +166,39 @@ function withMcpHttpResponseLimits(fetchFn: FetchLike): FetchLike {
   return async (input, init) => limitMcpHttpResponse(await fetchFn(input, init));
 }
 
+function throwMcpDiscoveryRateLimit(response: Response, init?: RequestInit): void {
+  if (init?.method !== "POST" || response.status !== 429 || typeof init.body !== "string") {
+    return;
+  }
+  const message: unknown = JSON.parse(init.body);
+  if (
+    message !== null &&
+    typeof message === "object" &&
+    "method" in message &&
+    (message.method === "tools/list" || isInitializeRequest(message)) &&
+    "id" in message
+  ) {
+    const seconds = parseRetryAfterHeaderSeconds(response.headers.get("retry-after"));
+    const retryAfterMs =
+      seconds === undefined ? undefined : monotonicDeadlineAfter(seconds * 1_000);
+    if (message.method === "initialize" && retryAfterMs !== undefined) {
+      recordMcpInitializeRetryDeadline(retryAfterMs);
+    }
+    void response.body?.cancel().catch(() => undefined);
+    throw new SdkHttpError(
+      SdkErrorCode.ClientHttpNotImplemented,
+      message.method === "tools/list"
+        ? "Error POSTing to endpoint: MCP tool listing rate limited"
+        : "MCP initialization rate limited (HTTP 429)",
+      {
+        status: 429,
+        mcpMethod: message.method,
+        ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+      },
+    );
+  }
+}
+
 type EventSourceFetch = NonNullable<
   NonNullable<SSEClientTransportOptions["eventSourceInit"]>["fetch"]
 >;
@@ -190,8 +234,6 @@ function limitMcpEventSourceResponse(
   response: EventSourceResponse,
   onEndpoint: (data: string) => void,
 ): Response {
-  // EventSource needs redirect and auth response metadata. Replace only the
-  // body so the size boundary does not change its connection behavior.
   if (!response.body && response instanceof Response) {
     return response;
   }
@@ -224,7 +266,6 @@ function limitMcpEventSourceResponse(
   return limitedResponse;
 }
 
-// Reuse the size limiter's linear CR/LF scanner, including split CRLF handling.
 function createSseEndpointObserver(onEndpoint: (data: string) => void) {
   const decoder = new TextDecoder();
   const fragments: string[] = [];
@@ -257,7 +298,62 @@ function createSseEndpointObserver(onEndpoint: (data: string) => void) {
   };
 }
 
+export function createMcpHttpErrorRedactor(url: URL, headers?: HeadersInit) {
+  const values = new Set<string>();
+  for (const part of [url.href, url.pathname, ...url.pathname.split("/")]) {
+    if (isSecretValueRegisteredForRedaction(part)) {
+      values.add(part);
+    }
+    try {
+      const decoded = decodeURIComponent(part);
+      if (isSecretValueRegisteredForRedaction(decoded)) {
+        values.add(decoded);
+      }
+    } catch {}
+  }
+  for (const [name, value] of url.searchParams) {
+    if (isSensitiveUrlQueryParamName(name) || isSecretValueRegisteredForRedaction(value)) {
+      values.add(value);
+    }
+  }
+  let redact: ReturnType<typeof createNormalizedSecretRedactor> | undefined;
+  return {
+    observeAuthorization: (authorization: string) => {
+      for (const value of collectRequestHeaderSecretValues({ authorization })) {
+        if (!values.has(value)) {
+          values.add(value);
+          redact = undefined;
+        }
+      }
+    },
+    redact: (message: string) => {
+      if (!redact) {
+        for (const [name, value] of new Headers(headers)) {
+          if (
+            isSensitiveUrlQueryParamName(name) ||
+            name === "proxy-authorization" ||
+            name === "x-goog-api-key" ||
+            name === "cookie" ||
+            isSecretValueRegisteredForRedaction(value)
+          ) {
+            for (const secret of collectRequestHeaderSecretValues(
+              { [name]: value },
+              { includeCookieComponents: true },
+            )) {
+              values.add(secret);
+            }
+          }
+        }
+        redact = createNormalizedSecretRedactor([...values]);
+      }
+      return redact(message);
+    },
+  };
+}
+
 abstract class OpenClawMcpHttpTransport implements Transport {
+  constructor(private readonly redactErrorMessage: (message: string) => string) {}
+
   onclose?: () => void;
   onerror?: (error: Error) => void;
   onmessage?: (message: JSONRPCMessage) => void;
@@ -282,9 +378,16 @@ abstract class OpenClawMcpHttpTransport implements Transport {
   protected abstract onTransportError(error: Error): void;
 
   async start(): Promise<void> {
-    // The SDK transport exposes callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
-    this.transport.onmessage = (message) => this.onmessage?.(message);
+    this.transport.onmessage = (message) =>
+      this.onmessage?.(
+        "error" in message
+          ? {
+              ...message,
+              error: { ...message.error, message: this.redactErrorMessage(message.error.message) },
+            }
+          : message,
+      );
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     this.transport.onclose = () => this.emitClose();
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
@@ -308,14 +411,18 @@ abstract class OpenClawMcpHttpTransport implements Transport {
   abstract send(message: JSONRPCMessage): Promise<void>;
 }
 
-/** Converts legacy SSE terminal HTTP failures into the lifecycle close the SDK omits. */
 export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
   protected readonly transport: SSEClientTransport;
   private announcedEndpoint?: string;
   private sessionReplacedError?: McpSseSessionExpiredError;
 
-  constructor(url: URL, options?: SSEClientTransportOptions) {
-    super();
+  constructor(
+    url: URL,
+    options?: SSEClientTransportOptions,
+    redactErrorMessage = createMcpHttpErrorRedactor(url, options?.requestInit?.headers).redact,
+    private readonly startInOwnerContext = false,
+  ) {
+    super(redactErrorMessage);
     const baseFetch = options?.fetch ?? fetch;
     const limitedFetch = withMcpHttpResponseLimits(baseFetch);
     const eventSourceInit = options?.eventSourceInit;
@@ -324,8 +431,7 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
       ...options,
       fetch: async (input, init) => {
         const response = await limitedFetch(input, init);
-        // The SDK discards POST status codes. Preserve session expiration for
-        // the runtime owner without closing before the failed request settles.
+        throwMcpDiscoveryRateLimit(response, init);
         if (init?.method === "POST" && response.status === 404) {
           const text = await response.text().catch(() => null);
           throw new McpSseSessionExpiredError(`Error POSTing to endpoint (HTTP 404): ${text}`);
@@ -346,8 +452,12 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
     });
   }
 
-  // The SDK changes its POST endpoint on reconnect without reinitializing it.
-  // Retire a replacement session before a tool call can reach that endpoint.
+  override start(): Promise<void> {
+    return this.startInOwnerContext
+      ? runInDetachedGuardedFetchContext(() => super.start())
+      : super.start();
+  }
+
   private handleAnnouncedEndpoint(data: string, url: URL): void {
     let endpoint: string;
     try {
@@ -368,8 +478,6 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
     materializeErrorStack(this.sessionReplacedError);
     this.emitError(this.sessionReplacedError);
     void this.close();
-    // EventSource can arm its reconnect timer after this callback returns.
-    // Close again on the next turn so that new timer cannot survive.
     setTimeout(() => void this.transport.close(), 0).unref();
   }
 
@@ -380,8 +488,6 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
       (error instanceof SseError && error.code !== undefined)
     ) {
       void this.close();
-      // EventSource schedules reconnect after its error callback returns.
-      // Close again on the next turn so that new timer cannot survive.
       setTimeout(() => void this.transport.close(), 0).unref();
     }
   }
@@ -397,9 +503,10 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
   }
 }
 
-/** Owns Streamable HTTP notification recovery and stateful cleanup. */
 export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransport {
   protected readonly transport: StreamableHTTPClientTransport;
+  readonly hasPerRequestStream = true;
+  postRefused?: boolean;
   private readonly url: URL;
   private readonly cleanupFetch: FetchLike;
   private readonly requestInit?: RequestInit;
@@ -407,8 +514,13 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
   private pendingExpiredNotificationGet = false;
   private terminatedSessionId?: string;
 
-  constructor(url: URL, options: StreamableHTTPClientTransportOptions = {}) {
-    super();
+  constructor(
+    url: URL,
+    options: StreamableHTTPClientTransportOptions = {},
+    private readonly modernClientCapabilities?: ClientCapabilities,
+    redactErrorMessage = createMcpHttpErrorRedactor(url, options.requestInit?.headers).redact,
+  ) {
+    super(redactErrorMessage);
     this.url = url;
     this.cleanupFetch = options.fetch ?? fetch;
     this.requestInit = options.requestInit;
@@ -416,15 +528,61 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
       if (this.closed) {
         throw new Error("MCP Streamable HTTP transport is closed");
       }
-      const response = limitMcpHttpResponse(await this.cleanupFetch(input, init));
-      if (init?.method === "GET" && !response.ok) {
-        // Notification GETs have no error-body contract. Do not let a body that stays open block recovery.
-        void response.body?.cancel().catch(() => undefined);
+      const post = init?.method === "POST";
+      if (post) {
+        this.postRefused = false;
+      }
+      const fetchResponse = async () =>
+        limitMcpHttpResponse(
+          await this.cleanupFetch(input, init).catch((error: unknown) => {
+            if (post && !init.signal?.aborted) {
+              this.postRefused = true;
+            }
+            throw error;
+          }),
+        );
+      let response = await fetchResponse();
+      if (
+        response.status === 429 &&
+        init?.method === "POST" &&
+        typeof init.body === "string" &&
+        isInitializeRequest(JSON.parse(init.body))
+      ) {
+        for (let retry = 0; retry < 2 && response.status === 429; retry += 1) {
+          if (response.headers.has("mcp-session-id")) {
+            break;
+          }
+          const retryAfterSeconds = parseRetryAfterHeaderSeconds(
+            response.headers.get("retry-after"),
+          );
+          if (retryAfterSeconds !== undefined) {
+            // A connection timeout can interrupt the wait before another response arrives.
+            recordMcpInitializeRetryDeadline(monotonicDeadlineAfter(retryAfterSeconds * 1_000));
+          }
+          let remainingMs = Math.ceil((retryAfterSeconds ?? 2 ** retry) * 1_000);
+          void response.body?.cancel().catch(() => undefined);
+          while (remainingMs > 0) {
+            const delayMs = Math.min(remainingMs, MAX_TIMER_TIMEOUT_MS);
+            await sleepWithAbort(delayMs, init.signal ?? undefined);
+            remainingMs -= delayMs;
+          }
+          init.signal?.throwIfAborted();
+          if (this.closed) {
+            throw new Error("MCP Streamable HTTP transport is closed");
+          }
+          response = await fetchResponse();
+        }
+      }
+      if (post && (response.status === 401 || response.status === 403)) {
+        this.postRefused = true;
       }
       if (init?.method === "POST" && !response.ok && this.transport.sessionId === undefined) {
-        // V2 only records successful handshakes. A failed startup can still allocate a session.
         this.failedStartupSessionId =
           response.headers.get("mcp-session-id") || this.failedStartupSessionId;
+      }
+      throwMcpDiscoveryRateLimit(response, init);
+      if (init?.method === "GET" && !response.ok) {
+        void response.body?.cancel().catch(() => undefined);
       }
       if (init?.method === "GET" && response.status === 404 && this.sessionId !== undefined) {
         this.pendingExpiredNotificationGet = true;
@@ -447,8 +605,6 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
 
   protected onTransportError(error: Error): void {
     if (this.closed) {
-      // SDK reconnect callbacks can finish after close() cleared their old timer.
-      // Defer a second close so any timer armed later in that callback is cancelled.
       setTimeout(() => void this.transport.close(), 0).unref();
       return;
     }
@@ -468,10 +624,28 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
   }
 
   async send(message: JSONRPCMessage, options?: Parameters<Transport["send"]>[1]): Promise<void> {
-    await this.transport.send(message, options);
+    if (
+      this.modernClientCapabilities &&
+      "method" in message &&
+      (message.method === "server/discover" || (this.protocolVersion ?? "") >= "2026-07-28")
+    ) {
+      return this.transport.send(
+        {
+          ...message,
+          params: {
+            ...message.params,
+            _meta: {
+              ...message.params?._meta,
+              [CLIENT_CAPABILITIES_META_KEY]: this.modernClientCapabilities,
+            },
+          },
+        },
+        options,
+      );
+    }
+    return this.transport.send(message, options);
   }
 
-  /** Uses a fresh request signal because failed initialization makes the SDK's signal unusable. */
   async terminateSession(): Promise<void> {
     const sessionId = this.sessionId;
     if (!sessionId || sessionId === this.terminatedSessionId) {
@@ -489,8 +663,6 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
       signal: AbortSignal.timeout(SESSION_TERMINATION_TIMEOUT_MS),
     });
     void response.body?.cancel().catch(() => undefined);
-    // A terminated session is no longer addressable; MCP servers report 404
-    // for that id, which is already the desired outcome of cleanup.
     if (!response.ok && response.status !== 404 && response.status !== 405) {
       throw new SdkHttpError(
         SdkErrorCode.ClientHttpFailedToTerminateSession,

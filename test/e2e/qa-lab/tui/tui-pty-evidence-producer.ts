@@ -1,4 +1,3 @@
-// Runs allowlisted TUI PTY cases and emits authenticated QA script evidence.
 import { spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
@@ -248,22 +247,26 @@ export function validateTuiPtyScenario(scenario: QaSeedScenarioWithSource): {
   return { cases, cliMode };
 }
 
-function buildTuiPtyVitestCommand(params: {
+async function buildTuiPtyVitestCommand(params: {
   cases: readonly TuiPtyCase[];
   cliMode: TuiPtyCliMode;
   repoRoot: string;
   reportPath: string;
-}): ProducerCommand {
+}): Promise<ProducerCommand> {
   const testFiles = [
     ...new Set(params.cases.map((configuredCase) => configuredCase.testFile)),
   ].toSorted((left, right) => left.localeCompare(right));
   const testNamePattern = params.cases
     .map((configuredCase) => `(?:${configuredCase.testNamePattern})`)
     .join("|");
+  // CLI narrowing only knows the regular PTY shard, not the assertion-support unit suite.
+  const includeFile = path.join(path.dirname(params.reportPath), "vitest-include.json");
+  await writeJson(includeFile, testFiles);
   const usesLocalPty = testFiles.includes(LOCAL_PTY_TEST_FILE);
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     OPENCLAW_BEHAVIOR_EVIDENCE: "1",
+    OPENCLAW_VITEST_INCLUDE_FILE: includeFile,
     OPENCLAW_VITEST_FS_MODULE_CACHE_PATH: path.join(
       path.dirname(params.reportPath),
       "vitest-fs-module-cache",
@@ -316,7 +319,6 @@ async function runProducerCommand(
 }
 
 function assertionName(assertion: VitestAssertionResult) {
-  // Native JSON fullName uses spaces; reproduce the v5 CLI's title-chain matching.
   if (
     typeof assertion.title === "string" &&
     Array.isArray(assertion.ancestorTitles) &&
@@ -476,7 +478,7 @@ export async function runTuiPtyEvidenceProducer(
 
   try {
     await requireBuiltCliArtifacts(options.repoRoot, cliMode);
-    const command = buildTuiPtyVitestCommand({
+    const command = await buildTuiPtyVitestCommand({
       cases,
       cliMode,
       reportPath,

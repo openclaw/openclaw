@@ -38,11 +38,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
-import {
-  claimSubagentRunKill,
-  releaseSubagentRunKillClaim,
-  retireSubagentObligations,
-} from "./subagent-registry.js";
+import { claimSubagentRunKill, releaseSubagentRunKillClaim } from "./subagent-registry.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 const subagentKillRuntimeLoader = createLazyImportLoader(
@@ -55,7 +51,7 @@ export async function mutateSubagentRunForKill(
   stopAcceptance: { accepted: boolean; queuedOnly?: boolean },
   captureCleanup: (capture: ReturnType<typeof captureSessionControllerStop>) => void,
 ): Promise<SubagentRunKillResult> {
-  const { stateContext } = params;
+  const { stateContext, limitClaim, limitSettlement } = params;
   let killClaim: Awaited<ReturnType<typeof claimSubagentRunKill>>;
   const currentEntry = () => getCurrentSubagentRunOwner(subagentRuns, params.entry);
   const assertKnownOutcome = () => {
@@ -93,61 +89,60 @@ export async function mutateSubagentRunForKill(
       throw new Error("Subagent kill settlement lost its original run");
     }
   };
-  const markKilledBestEffort = () => {
+  const markKilledBestEffort = (suppressTaskDelivery = params.suppressTaskDelivery) => {
     const selected = currentEntry();
     return selected
-      ? markSubagentRunTerminatedBestEffort({
+      ? limitSettlement(markSubagentRunTerminatedBestEffort, {
           runId: selected.runId,
           session: params.session,
           killClaim,
           withdrawQueuedReservation: params.withdrawQueuedReservation,
           reason: "killed",
-          suppressTaskDelivery: params.suppressTaskDelivery,
+          suppressTaskDelivery,
           suppressSessionEffects: stopAcceptance.queuedOnly,
           context: stateContext,
           assertCurrent: assertSelectedNativeRun,
         })
       : Promise.resolve(0);
   };
+  const killSettlement = createSubagentKillSettlementOwner({
+    retirementBatch: params.retirementBatch,
+    currentEntry,
+    isCurrent,
+    assertState,
+    assertCancellationCurrent: params.cancellationControl.assertCurrent,
+    targetState,
+    getClaim: () => killClaim,
+    session: params.session,
+    stateContext,
+    stopAcceptance,
+    suppressTaskDelivery: params.suppressTaskDelivery,
+    withdrawQueuedReservation: params.withdrawQueuedReservation,
+  });
   const initial = currentEntry();
   if (!initial || !isCurrent()) {
     return { killed: false, superseded: true };
   }
   if (resolveSubagentKillTargetState(initial)) {
-    let continuationRetired = false;
-    if (params.suppressTaskDelivery) {
-      await retireSubagentObligations(
-        initial,
-        () => {
-          params.cancellationControl.assertCurrent();
-          if (!isCurrent()) {
-            throw new Error("Subagent ownership changed during cancellation; retry.");
-          }
-        },
-        { requesterNotified: params.suppressTaskDelivery },
-      );
-      continuationRetired =
-        initial.requesterSettleWake !== undefined &&
-        initial.execution.status === "terminal" &&
-        initial.pauseReason !== "sessions_yield";
-      if (continuationRetired) {
-        // Retirement can remove the row before the caller joins cancellation.
-        params.onCancelled?.(initial);
-      }
-    }
+    const retired: SubagentRunKillResult = params.suppressTaskDelivery
+      ? await limitSettlement(killSettlement.retireObligations, {
+          killed: false,
+          targetState: targetState(),
+        })
+      : { killed: false };
     if (
+      !retired.error &&
       currentEntry()?.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
       currentEntry()?.suppressAnnounceReason !== "steer-restart"
     ) {
-      await markKilledBestEffort();
+      await markKilledBestEffort(retired.continuationRetired ? params.suppressTaskDelivery : false);
     }
     if (!isCurrent()) {
       return { killed: false, superseded: true };
     }
     return {
-      killed: false,
+      ...retired,
       targetState: targetState(),
-      ...(continuationRetired ? { continuationRetired: true as const } : {}),
     };
   }
   const childSessionKey = params.entry.childSessionKey;
@@ -187,7 +182,6 @@ export async function mutateSubagentRunForKill(
   );
   const claimSelectedRunKill = async () => {
     try {
-      // This admission binds the claim to the prepared incarnation before persistence yields.
       params.session.assertCurrent();
       let selected = currentEntry();
       for (let attempt = 0; selected && attempt < 2; attempt++) {
@@ -211,7 +205,6 @@ export async function mutateSubagentRunForKill(
         if (!accepted || accepted.runId === selected.runId) {
           return;
         }
-        // Only the same owner's acknowledged queued-to-running rekey can reselect admission.
         selected = accepted;
       }
     } catch (error) {
@@ -233,7 +226,7 @@ export async function mutateSubagentRunForKill(
   const releaseKillClaim = (claim: NonNullable<typeof killClaim>) => {
     const selected = currentEntry();
     return selected
-      ? releaseSubagentRunKillClaim({
+      ? limitSettlement(releaseSubagentRunKillClaim, {
           runId: selected.runId,
           expected: params.entry,
           claim,
@@ -278,18 +271,6 @@ export async function mutateSubagentRunForKill(
     }
     return { killed: false, error: reason };
   };
-  const killSettlement = createSubagentKillSettlementOwner({
-    currentEntry,
-    isCurrent,
-    assertState,
-    targetState,
-    getClaim: () => killClaim,
-    session: params.session,
-    stateContext,
-    stopAcceptance,
-    suppressTaskDelivery: params.suppressTaskDelivery,
-    withdrawQueuedReservation: params.withdrawQueuedReservation,
-  });
   const acceptance = createSubagentKillAcceptance({
     stopAcceptance,
     assertNativeCurrent: assertSelectedNativeRun,
@@ -313,7 +294,6 @@ export async function mutateSubagentRunForKill(
       if (!isCurrent()) {
         return;
       }
-      // The mutation may have queued behind a reset; never capture its replacement's work.
       try {
         params.session.assertCurrent();
       } catch (error) {
@@ -337,11 +317,8 @@ export async function mutateSubagentRunForKill(
       capturedQueued = captured.queued;
       captureCleanup(captured.cleanup);
       const capturedPreparation = captured.preparation;
-      // Admissions can release scheduler capacity synchronously when interrupted.
       await observeWait("descendants", params.refreshDescendants());
       assertState();
-      // The session fence is active before resolving/signaling other owners.
-      // A refused full-session Stop must not interrupt their admissions or this collector.
       if (!legacy && params.beforeSessionKill) {
         commands?.observe(currentEntry());
       }
@@ -358,7 +335,6 @@ export async function mutateSubagentRunForKill(
           return;
         }
       } finally {
-        // A caller hook can accept this exact abort before refusing or throwing.
         acceptance.accept(!alreadyAborted && executionAborted());
       }
       if (!isCurrent()) {
@@ -372,9 +348,7 @@ export async function mutateSubagentRunForKill(
         beforeInterruption.swarmLaunchPending !== true &&
         !resolveSubagentKillTargetState(beforeInterruption)
       ) {
-        // Active completion must see cancellation before admission interruption.
-        // Pending launch/recovery owners first need the drain to commit their identity.
-        await observeWait("kill-intent", claimSelectedRunKill());
+        await observeWait("kill-intent", limitClaim(claimSelectedRunKill));
         if (preparationResult) {
           return;
         }
@@ -390,11 +364,10 @@ export async function mutateSubagentRunForKill(
         preparationResult = { killed: false, superseded: true };
         return;
       }
-      // Withdraw exact queued inputs and unbound preparation before draining admission;
-      // active execution still follows the admission-then-abort sequence below.
       const preparationStop = cancelCapturedSessionControllerSource(capturedPreparation, {
         assertCurrent: killSettlement.assertClaimCurrent,
-        reason: createAgentRunDirectAbortError(),
+        reason: createAgentRunDirectAbortError("subagent-kill"),
+        cause: "subagent-kill",
         onCancelled: () => acceptance.accept(true),
       });
       acceptance.accept(preparationStop.activeCancelled > 0 && killSettlement.isCurrent());
@@ -404,14 +377,12 @@ export async function mutateSubagentRunForKill(
         capturedStop.activeInputs.length === 0 &&
         capturedStop.operations.length === 0;
       killSettlement.assertClaimCurrent();
-      // Retain a late-admitted execution before interruption can retire its binding.
       captureExecution();
       commands?.observe(currentEntry());
-      // Exact cancellation must not interrupt another run's admission or queued input.
       if (exactRun) {
         for (const owned of captured.admissions) {
           killSettlement.assertClaimCurrent();
-          acceptance.accept(owned.interrupt(createAgentRunDirectAbortError()));
+          acceptance.accept(owned.interrupt(createAgentRunDirectAbortError("subagent-kill")));
         }
         const drained = await observeWait(
           "admission-drain",
@@ -426,12 +397,13 @@ export async function mutateSubagentRunForKill(
       const interruption = Promise.allSettled(
         capturedEffects.map(async (owned) => {
           killSettlement.assertClaimCurrent();
-          // Capture registry ownership before the interrupt callback can retire its row.
           const ownsSelectedRun =
             owned.run !== undefined &&
             isSameSubagentRunOwner(subagentRuns.get(owned.run.runId), params.entry);
           try {
-            const interruptedRun = owned.interrupt(createAgentRunDirectAbortError())?.run;
+            const interruptedRun = owned.interrupt(
+              createAgentRunDirectAbortError("subagent-kill"),
+            )?.run;
             acceptance.accept(interruptedRun !== undefined && ownsSelectedRun);
           } finally {
             await owned.released;
@@ -443,8 +415,6 @@ export async function mutateSubagentRunForKill(
         acceptance.drain(interruption, () => stopAcceptance.accepted),
       );
       admission = released ? "ready" : "busy";
-      // Native preaccept cancellation first returns its recorded abort outcome.
-      // Claim before another worker read lets that response adopt the queued row.
       const afterInterruption = currentEntry();
       if (
         released &&
@@ -453,7 +423,7 @@ export async function mutateSubagentRunForKill(
         !resolveSubagentKillTargetState(afterInterruption) &&
         isCurrent()
       ) {
-        await observeWait("kill-intent", claimSelectedRunKill());
+        await observeWait("kill-intent", limitClaim(claimSelectedRunKill));
       }
     }),
     run: async (): Promise<Awaited<ReturnType<typeof mutateSubagentRunForKill>>> => {
@@ -463,7 +433,10 @@ export async function mutateSubagentRunForKill(
       }
       if (acceptance.preparationFailed) {
         return killClaim
-          ? await observeWait("registry-settlement", killSettlement.settle(killClaim))
+          ? await observeWait(
+              "registry-settlement",
+              limitSettlement(killSettlement.settle, killClaim),
+            )
           : { killed: false };
       }
       switch (admission) {
@@ -510,7 +483,7 @@ export async function mutateSubagentRunForKill(
         }
         return await observeWait(
           "registry-retirement",
-          killSettlement.retireObligations({
+          limitSettlement(killSettlement.retireObligations, {
             killed: killedTarget && claimedCurrentKill,
             targetState: targetStateAfterAdmission,
             ...(readFailure ? { error: formatErrorMessage(readFailure.error) } : {}),
@@ -518,24 +491,20 @@ export async function mutateSubagentRunForKill(
         );
       }
       if (!killClaim) {
-        await observeWait("kill-intent", claimSelectedRunKill());
+        await observeWait("kill-intent", limitClaim(claimSelectedRunKill));
         if (preparationResult) {
           return preparationResult;
         }
       }
       if (!killClaim) {
-        return {
-          killed: false,
-          superseded: true,
-        };
+        return { killed: false, superseded: true };
       }
       const claimedKill = killClaim;
       try {
         if (readFailure) {
-          // Missing caller facts fence new effects, but the exact claim still owns settlement.
           const settled: Awaited<ReturnType<typeof mutateSubagentRunForKill>> = await observeWait(
             "registry-settlement",
-            killSettlement.settle(claimedKill),
+            limitSettlement(killSettlement.settle, claimedKill),
           );
           return {
             ...settled,
@@ -559,7 +528,8 @@ export async function mutateSubagentRunForKill(
         const stopped = capturedStop
           ? cancelCapturedSessionControllerSource(capturedStop, {
               assertCurrent: killSettlement.assertClaimCurrent,
-              reason: createAgentRunDirectAbortError(),
+              reason: createAgentRunDirectAbortError("subagent-kill"),
+              cause: "subagent-kill",
               onCancelled: () => acceptance.accept(true),
             })
           : undefined;
@@ -572,17 +542,11 @@ export async function mutateSubagentRunForKill(
             acceptance.accept(commands.cancel(killSettlement.assertClaimCurrent));
           }
         }
-        // Without a captured controller record nothing is cancelled here; the kill
-        // settles registry state alone and never re-selects a turn by session ID.
         const noControllerRecord = !capturedStop?.inputs.length && !capturedStop?.operations.length;
-        // Native cancellation is a request. Only the captured producer can settle its raw work;
-        // a producer that ignores it must not hold the caller's Stop past the drain bound.
         const refused = capturedRuntimeRefused();
         if (!killSettlement.isCurrent()) {
           return { killed: false, superseded: true };
         }
-        // Narrow Gateway Stop already cancelled its captured authorized sources.
-        // Rediscovering key-wide queues here would include preserved incarnations.
         const selected = capturedQueued
           .filter(
             ({ input, source, target: sourceTarget, mailbox }) =>
@@ -595,6 +559,7 @@ export async function mutateSubagentRunForKill(
         if (!gatewaySourceSelection && !exactRun) {
           runtime.clearSessionQueues(
             [childSessionKey, sessionId],
+            "subagent-kill",
             target,
             selected,
             killSettlement.assertClaimCurrent,
@@ -624,7 +589,7 @@ export async function mutateSubagentRunForKill(
           }
           return await observeWait(
             "registry-retirement",
-            killSettlement.retireObligations({
+            limitSettlement(killSettlement.retireObligations, {
               killed: killedTarget,
               targetState: settledTarget,
             }),
@@ -632,7 +597,7 @@ export async function mutateSubagentRunForKill(
         }
         const settled = await observeWait(
           "registry-settlement",
-          killSettlement.settle(claimedKill),
+          limitSettlement(killSettlement.settle, claimedKill),
         );
         return noControllerRecord ? { ...settled, reason: "no_controller_record" } : settled;
       } catch (error) {
@@ -643,8 +608,6 @@ export async function mutateSubagentRunForKill(
       }
     },
     finalize: async () => {
-      // Preparation now owns the claim, including failed drains and persistence.
-      // Only its exact retained claim may withdraw the captured reservation.
       if (killClaim && killSettlement.ownsIntent(currentEntry(), killClaim)) {
         params.withdrawQueuedReservation();
       }
