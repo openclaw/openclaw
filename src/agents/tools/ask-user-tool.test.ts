@@ -667,6 +667,7 @@ describe("ask_user", () => {
 
   it.each([
     ["as free text", [], "A custom destination", ["A custom destination"]],
+    ["as a single pick without the suffix", [], "staging", ["Staging (Recommended)"]],
     [
       "as picks without the recommended suffix",
       ["Staging (Recommended)", "Production"],
