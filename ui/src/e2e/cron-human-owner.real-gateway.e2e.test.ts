@@ -911,6 +911,17 @@ suite.define(() => {
     await prompt.waitFor();
     const before = await rpc<CronJob>(member, "cron.get", { id: mergedOwnerJobId });
     expect(before.ownerProfileId).not.toBe(profiles[1]);
+    const adminContext = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const admin = await adminContext.newPage();
+    await admin.goto(new URL("automations?job=" + mergedOwnerJobId, urls[0]).toString());
+    await waitForControlUiGatewayReady(admin);
+    const setEnabled = (enabled: boolean) =>
+      rpc<CronJob>(admin, "cron.update", { id: mergedOwnerJobId, patch: { enabled } });
+    await expect(setEnabled(true)).rejects.toThrow("original requester");
+    expect(await rpc<CronJob>(admin, "cron.get", { id: mergedOwnerJobId })).toMatchObject({
+      enabled: false,
+      ownerProfileId: before.ownerProfileId,
+    });
     const requestsBefore = handoffRequests.length;
     const revised = handoffPrompt + " Include the merged owner’s update.";
     await prompt.fill(revised);
@@ -925,6 +936,8 @@ suite.define(() => {
       schedule: before.schedule,
     });
     expect(handoffRequests).toHaveLength(requestsBefore);
+    await expect(setEnabled(true)).resolves.toMatchObject({ enabled: true });
+    await expect(setEnabled(false)).resolves.toMatchObject({ enabled: false });
     const runNow = member.locator('[data-test-id="cron-run-now"]');
     await runNow.waitFor();
     await runNow.click();

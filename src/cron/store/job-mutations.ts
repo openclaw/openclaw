@@ -808,8 +808,11 @@ export function planCronJobMutation(
       const requester = resolveScheduledRequester(nextJob);
       if (
         (requester.kind === "profile" &&
-          resolveCronExecutionChanges(previousAuthorityJob, nextJob, defaultAgentId)
-            .executionChanged) ||
+          (resolveCronExecutionChanges(previousAuthorityJob, nextJob, defaultAgentId)
+            .executionChanged ||
+            (!previousAuthorityJob.enabled &&
+              nextJob.enabled &&
+              nextJob.payload.kind === "agentTurn"))) ||
         (requester.kind === "channel" &&
           requester.profileId &&
           !isDeepStrictEqual(

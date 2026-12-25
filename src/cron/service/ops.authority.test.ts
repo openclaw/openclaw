@@ -90,6 +90,7 @@ describe("scheduled tool policy provenance", () => {
       });
       const input = {
         ...jobInput,
+        enabled: false,
         agentId: "main",
         ...(mode === "declarative" ? { declarationKey: "fixture:first-operator-sign-in" } : {}),
       };
@@ -99,9 +100,10 @@ describe("scheduled tool policy provenance", () => {
         createdActor: { type: "human", source: "profile", id: recorded },
       });
       await mergeCanonicalUserProfiles(recorded, owner);
-      const mutate = async (profileId: string | undefined, message?: string) => {
+      const mutate = async (profileId: string | undefined, message?: string, enabled?: boolean) => {
         const patch = {
           displayName: "Updated label",
+          ...(enabled !== undefined ? { enabled } : {}),
           ...(message ? { payload: { kind: "agentTurn" as const, message } } : {}),
         };
         const next = structuredClone((await loadCronStore(storePath)).jobs[0]!);
@@ -113,7 +115,11 @@ describe("scheduled tool policy provenance", () => {
         } satisfies CronUpdateOptions;
         return mode === "update"
           ? update(state, created.id, patch, options)
-          : add(state, { ...input, ...patch }, options);
+          : add(
+              state,
+              { ...input, ...patch },
+              { ...options, enabledExplicit: enabled !== undefined },
+            );
       };
       await mutate("other");
       const before = await loadCronStore(storePath);
@@ -123,10 +129,13 @@ describe("scheduled tool policy provenance", () => {
       await expect(mutate(undefined, "Unsigned instructions")).rejects.toThrow(
         "original requester",
       );
+      await expect(mutate("other", undefined, true)).rejects.toThrow("original requester");
+      await expect(mutate(undefined, undefined, true)).rejects.toThrow("original requester");
       expect(await loadCronStore(storePath)).toEqual(before);
-      await mutate(owner, "Reviewed instructions");
+      await mutate(owner, "Reviewed instructions", true);
       const saved = (await loadCronStore(storePath)).jobs[0];
       expect(saved?.ownerProfileId).toBe(recorded);
+      expect(saved?.enabled).toBe(true);
       expect(saved?.operatorSource?.source.snapshot.profileId).toBe(owner);
       expect(saved?.useTransferredOwnerAccount).toBeUndefined();
       expect(saved?.payload).toMatchObject({ message: "Reviewed instructions" });
