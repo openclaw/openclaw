@@ -22,8 +22,8 @@ export type SqliteStagingToken = ((retiring?: boolean) => void) & {
 };
 
 export class SqliteStagingRetiredError extends Error {
-  constructor(options?: ErrorOptions) {
-    super("SQLite snapshot parent retired; aborting snapshot allocation", options);
+  constructor() {
+    super("SQLite snapshot parent retired; aborting snapshot allocation");
   }
 }
 
@@ -72,16 +72,21 @@ function acquireStagingToken(
     return stat;
   };
   const directoryIdentity = readIdentity(directory, "directory");
-  const family = SQLITE_STAGING_TOKEN_FILES.map((file) =>
-    fs.lstatSync(path.join(directory, file), { throwIfNoEntry: false }),
-  );
-  const existing = family[0];
-  if (
-    family.some(
-      (file) => file && (!file.isFile() || (process.getuid && file.uid !== process.getuid())),
-    ) ||
-    (!existing && mode !== "create" && !options.allowMissing)
-  ) {
+  const readExistingToken = () => {
+    const family = SQLITE_STAGING_TOKEN_FILES.map((file) =>
+      fs.lstatSync(path.join(directory, file), { throwIfNoEntry: false }),
+    );
+    if (
+      family.some(
+        (file) => file && (!file.isFile() || (process.getuid && file.uid !== process.getuid())),
+      )
+    ) {
+      throw new Error("SQLite snapshot token ownership is unknown");
+    }
+    return family[0];
+  };
+  let existing = readExistingToken();
+  if (!existing && mode !== "create" && !options.allowMissing) {
     throw new Error("SQLite snapshot token ownership is unknown");
   }
   if (mode === "create" && !existing) {
@@ -91,7 +96,7 @@ function acquireStagingToken(
       if (!hasErrnoCode(error, "EEXIST")) {
         throw error;
       }
-      return acquireStagingToken(directory, mode, options);
+      existing = readExistingToken();
     }
   }
   const tokenExists = existing !== undefined || mode === "create";
