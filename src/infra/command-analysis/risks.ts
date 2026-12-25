@@ -109,46 +109,49 @@ function physicalShellAlias(argv: string[], real?: string) {
 export function* inspectInlineEvalArgv(
   argv: string[] | undefined | null,
   inspectPayload = false,
-  realPath?: string,
+  lookup?: { realPath?: string },
 ): Generator<string[], InterpreterInlineEvalHit | null, string | undefined> {
   if (!Array.isArray(argv)) {
     return null;
   }
-  let words = physicalShellAlias(argv, realPath) ?? argv;
+  let words = physicalShellAlias(argv, lookup?.realPath) ?? argv;
   let remainingChars = MAX_COMMAND_EXPLANATION_SOURCE_CHARS;
   let remainingWords = MAX_COMMAND_EXPLANATION_NODES;
   let shellDepth = 0;
   let positional = false;
+  const uncertain = (flag: string): InterpreterInlineEvalHit => {
+    const executable = words[0] ?? "";
+    return {
+      executable,
+      normalizedExecutable: normalizeExecutableToken(executable),
+      flag,
+      argv: words,
+    };
+  };
   while (words.length > 0) {
+    const token = words[0] ?? "";
+    if (
+      lookup &&
+      positional &&
+      words.length > 1 &&
+      !["exec", "command", "builtin"].includes(token)
+    ) {
+      const real = yield words;
+      if (!real) {
+        return uncertain("<command>");
+      }
+      words = words.with(0, real);
+    }
     const hit = detectInterpreterInlineEvalArgv(words);
     if (hit) {
       return hit;
     }
-    const executable = words[0] ?? "";
-    const normalizedExecutable = normalizeExecutableToken(executable);
-    const uncertain = (flag: string): InterpreterInlineEvalHit => ({
-      executable,
-      normalizedExecutable,
-      flag,
-      argv: words,
-    });
+    const normalizedExecutable = normalizeExecutableToken(words[0] ?? "");
     if (!POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizedExecutable)) {
       const wrapper = unwrapShellCarrierForInspection(words);
       const carried =
         wrapper.kind === "unwrapped" ? wrapper.argv : resolveCarrierCommandArgv(words);
       if (!carried) {
-        if (positional && words.length > 1) {
-          const real = yield words;
-          if (!real) {
-            return uncertain("<command>");
-          }
-          const alias = physicalShellAlias(words, real);
-          if (alias) {
-            words = alias;
-            continue;
-          }
-          return detectInterpreterInlineEvalArgv(words.with(0, real));
-        }
         return null;
       }
       remainingWords -= carried.length;

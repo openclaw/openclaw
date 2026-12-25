@@ -171,6 +171,35 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await inspect("./missing ", "python3 -c pass")).toBeTruthy();
   });
 
+  it("selects the positional parser from the actual dispatcher and child", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    fs.symlinkSync("/usr/bin/env", path.join(cwd, "forward"));
+    fs.symlinkSync(process.execPath, path.join(cwd, "bash"));
+    const inspect = async (tail: string) => {
+      const result = await evaluate(`sh -c '"$0" "$@"' ${tail}`, { cwd, env: shellEnv(cwd) });
+      return detectInlineEvalInSegments(result.segments);
+    };
+    expect(await inspect("./forward /usr/bin/python3 -c pass")).toMatchObject({ flag: "-c" });
+    expect(await inspect("./bash -p 42")).toMatchObject({ flag: "-p" });
+    expect(await inspect("./forward ./bash -p 42")).toMatchObject({ flag: "-p" });
+    expect(await inspect("./forward /bin/echo -p 42")).toBeNull();
+    expect(await inspect("./bash --version")).toBeNull();
+  });
+
+  it("keeps a positional source builtin separate from a same-name program grant", async () => {
+    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+    const pattern = makeExecutable(cwd, "source");
+    const env = shellEnv(cwd);
+    const prefix = `/bin/bash -c '"$0" "$@"' `;
+    const options = { cwd, env, allowlist: [{ pattern }] };
+    const result = await evaluate(prefix + "source ./job.sh", options);
+    expect(result.allowlistSatisfied).toBe(false);
+    expect(await resolveAllowAlwaysPatternEntries({ cwd, env, segments: result.segments })).toEqual(
+      [],
+    );
+    expect((await evaluate(prefix + "./source ./job.sh", options)).allowlistSatisfied).toBe(true);
+  });
+
   it.each(["/bin/bash", "/usr/bin/env"])(
     "does not delegate or save a program rule for a link to %s",
     async (target) => {

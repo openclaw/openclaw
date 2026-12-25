@@ -361,7 +361,7 @@ export async function detectResolvedInlineEval(
   if (process.platform === "win32") {
     return detectInlineEvalArgv(argv);
   }
-  const inspection = inspectInlineEvalArgv(argv, false, realPath);
+  const inspection = inspectInlineEvalArgv(argv, false, { realPath });
   let step = inspection.next();
   while (!step.done) {
     const receiver = await resolveLiteralExecutable(step.value[0] ?? "", {

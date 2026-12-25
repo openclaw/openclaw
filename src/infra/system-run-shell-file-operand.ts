@@ -1,7 +1,7 @@
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { splitShellArgs } from "../utils/shell-argv.js";
-import { isEnvAssignmentToken } from "./command-carriers.js";
+import { isEnvAssignmentToken, SOURCE_EXECUTABLES } from "./command-carriers.js";
 import { extractEnvAssignmentKeysFromDispatchWrappers } from "./dispatch-wrapper-resolution.js";
 import type { ExecCommandSegment } from "./exec-command-analysis-types.js";
 import { resolveExecutableRealPath } from "./exec-command-resolution.js";
@@ -13,6 +13,7 @@ import {
   shortOptionFlags,
   hasPosixLoginStartupBeforeInlineCommand,
   POSIX_INLINE_COMMAND_FLAGS,
+  parseShellPositionalCarrier,
   resolveInlineCommandMatch,
   resolveShellPositionalTarget,
   resolvePosixInlineCommand,
@@ -152,6 +153,24 @@ export function resolvePosixShellScriptPath(file: string, cwd?: string): string 
   return resolveExecFilePath(file, cwd);
 }
 
+export function resolvePositionalShellProgram(
+  argv: string[],
+  inline = resolvePosixInlineCommand(argv),
+  carrier = inline.command ? parseShellPositionalCarrier(inline.command) : null,
+) {
+  const selection = resolveShellPositionalTarget(argv, inline, carrier);
+  if (
+    selection &&
+    selection !== "unstable" &&
+    !carrier?.execOptions &&
+    !carrier?.execTerminator &&
+    SOURCE_EXECUTABLES.has(argv[selection.argvIndex] ?? "")
+  ) {
+    return "unstable";
+  }
+  return selection;
+}
+
 export async function resolvePosixShellFileBinding(
   argv: string[],
   executable: string,
@@ -172,7 +191,7 @@ export async function resolvePosixShellFileBinding(
       ? { argvIndex: operand.index, filePath }
       : { argvIndex: operand.index };
   }
-  const selection = resolveShellPositionalTarget(argv, resolvePosixInlineCommand(argv));
+  const selection = resolvePositionalShellProgram(argv);
   if (!selection || selection === "unstable") {
     return selection;
   }

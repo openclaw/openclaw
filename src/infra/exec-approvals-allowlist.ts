@@ -97,6 +97,7 @@ import { resolvesToExistingFile } from "./system-run-mutable-file-policy.js";
 import {
   hasLiteralShellWords,
   isAmbiguousShellScriptPath,
+  resolvePositionalShellProgram,
   resolvePosixShellScriptOperand,
   resolvePosixShellScriptPath,
 } from "./system-run-shell-file-operand.js";
@@ -1466,7 +1467,7 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
   if (params.remote && inline.postCommandOptions) {
     return undefined;
   }
-  const selection = resolveShellPositionalTarget(argv, inline, params.carrier);
+  const selection = resolvePositionalShellProgram(argv, inline, params.carrier);
   if (
     !selection ||
     selection === "unstable" ||

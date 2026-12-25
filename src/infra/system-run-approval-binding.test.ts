@@ -1457,6 +1457,37 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "refuses a positional source builtin even with a same-name program on PATH",
+    async () => {
+      await withTempDir("positional-source-", async (dir) => {
+        const cwd = await fsp.realpath(dir);
+        const file = path.join(cwd, "source");
+        await fsp.writeFile(file, "external", { mode: 0o755 });
+        await fsp.writeFile(path.join(cwd, "job.sh"), "first");
+        const prepare = (program: string, shellCommand = '"$0" "$@"') =>
+          prepareSystemRunMutableFileBinding({
+            command: {
+              kind: "argv",
+              argv: ["/bin/bash", "-c", shellCommand, program, "./job.sh"],
+              shellCommand,
+            },
+            cwd,
+            env: { PATH: cwd },
+          });
+        for (const name of ["source", "."]) {
+          await expect(prepare(name)).resolves.toMatchObject({ ok: false });
+        }
+        for (const result of [
+          await prepare("./source"),
+          await prepare("source", 'exec "$0" "$@"'),
+        ]) {
+          expect(scriptPaths(expectOk(result).binding)).toEqual([file]);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "checks the first forwarded dispatcher before binding its arguments",
     async () => {
       await withTempDir("forwarded-dispatch-", async (cwd) => {
@@ -1606,6 +1637,19 @@ describe("mutable file operand binding", () => {
         ["--noprof"],
         ["--report-signal=SIGQUIT", "--report-directory", ".", "--report-filename=run.json"],
         ["--report-signal", "SIGQUIT", "--report-dir=.", "--report-filename", "run.json"],
+        [
+          "--heapsnapshot-signal=SIGUSR2",
+          "--heapsnapshot-near-heap-limit",
+          "2",
+          "--redirect-warnings=warnings.log",
+        ],
+        [
+          "--heapsnapshot-signal",
+          "SIGUSR2",
+          "--heapsnapshot-near-heap-limit=2",
+          "--redirect-warnings",
+          "warnings.log",
+        ],
         ["--test", "--experimental-test-coverage", "--test-coverage-lines=80"],
         ["--test", "--experimental-test-coverage", "--test-coverage-include=src/app.mjs"],
         ["--test", "--test-coverage-exclude", "src/*.mjs", "--test-coverage-include", "*.mjs"],
@@ -1653,6 +1697,10 @@ describe("mutable file operand binding", () => {
         ],
         ["--report-unknown=SIGQUIT", "./one.test.mjs"],
         ["--report-directory", "./one.test.mjs"],
+        ["--redirect-warnings", "./one.test.mjs"],
+        ["--heapsnapshot-signal", "--require", "./one.test.mjs"],
+        ["--heapsnapshot-signal=SIGUSR2", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--heapsnapshot-unknown=2", "./one.test.mjs"],
         ["--trace-opt", "./one.test.mjs", "./other.mjs"],
         ["--trace-unknown-fixture", "./one.test.mjs"],
         ["--no-trace-unknown-fixture", "./one.test.mjs"],
