@@ -19,6 +19,7 @@ import type {
   CliUsage,
 } from "./cli-output-contracts.js";
 import {
+  isClaudeProgressUpdateRecord,
   isClaudeStreamJsonDialect,
   isClaudeSubagentRecord,
   isClaudeToolResultBlockType,
@@ -562,6 +563,11 @@ export function dispatchClaudeCliThinking(params: {
     if (event.delta.type !== "thinking_delta" || typeof event.delta.thinking !== "string") {
       return;
     }
+    // A progress update is a reply written for the person. parseClaudeCliStreamingDelta
+    // passes its text on as visible text, so it must not also be sent as reasoning.
+    if (isClaudeProgressUpdateRecord(params.parsed)) {
+      return;
+    }
     if (!event.delta.thinking || !params.onThinkingDelta) {
       return;
     }
@@ -595,6 +601,11 @@ export function dispatchClaudeCliThinking(params: {
     for (const [position, block] of content.entries()) {
       const index = openBlockIndex ?? position;
       if (!isRecord(block) || block.type !== "thinking" || typeof block.thinking !== "string") {
+        continue;
+      }
+      // Progress updates are replies, not reasoning; the streaming delta path already
+      // hands their text to the visible-text parser.
+      if (isClaudeProgressUpdateRecord(params.parsed)) {
         continue;
       }
       if (!params.onThinkingDelta) {

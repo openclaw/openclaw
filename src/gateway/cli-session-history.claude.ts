@@ -8,6 +8,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { toAnthropicProgressUpdateText } from "../../packages/ai/src/providers/anthropic-progress-update.js";
 import {
   readCliImageTurnContext,
   stripCliImageTurnContext,
@@ -148,6 +149,18 @@ function normalizeClaudeCliContent(
     }
     const block = { ...item };
     const type = typeof block.type === "string" ? block.type : "";
+    if (type === "thinking") {
+      // Claude Code files the notes it writes to the person mid-job ("progress
+      // updates") under thinking; its signature names them, so show them as text.
+      const progressUpdate = toAnthropicProgressUpdateText({
+        thinking: typeof block.thinking === "string" ? block.thinking : "",
+        thinkingSignature: typeof block.signature === "string" ? block.signature : undefined,
+      });
+      if (progressUpdate) {
+        return { type: "text", text: progressUpdate.text };
+      }
+      return block;
+    }
     if (type === "tool_use") {
       const id = normalizeOptionalString(block.id) ?? "";
       const name = normalizeOptionalString(block.name) ?? "";

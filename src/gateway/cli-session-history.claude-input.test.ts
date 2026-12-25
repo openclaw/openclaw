@@ -354,3 +354,38 @@ it.each([
   );
   expect(message).toMatchObject({ role: "assistant", stopReason: expected });
 });
+
+function signedAs(kind: string): string {
+  const field = (number: number, bytes: number[]) => [(number << 3) | 2, bytes.length, ...bytes];
+  const label = [...new TextEncoder().encode(kind)];
+  const metadata = field(1, [0x08, 0x14, 0x18, 0x02, 0x38, 0x01, ...field(8, label)]);
+  const bytes = [0x08, 0x04, ...field(2, [...metadata, ...field(2, [1, 2, 3, 4])])];
+  return btoa(String.fromCharCode(...bytes));
+}
+
+it("shows a Claude Code progress update in the saved chat instead of hiding it as thinking", () => {
+  const note = "Yes, the videos are included.";
+  const message = parseClaudeCliHistoryEntry(
+    {
+      type: "assistant",
+      message: {
+        role: "assistant",
+        model: "claude-sonnet-4-5",
+        content: [
+          { type: "thinking", thinking: note, signature: signedAs("narration") },
+          { type: "thinking", thinking: "Hidden reasoning.", signature: signedAs("thinking") },
+          { type: "text", text: "The photo backup is complete." },
+        ],
+      },
+    },
+    "native-session",
+    1,
+    new Map(),
+    { reseedMode: "recover" },
+  );
+  expect(message?.content).toEqual([
+    { type: "text", text: note },
+    { type: "thinking", thinking: "Hidden reasoning.", signature: signedAs("thinking") },
+    { type: "text", text: "The photo backup is complete." },
+  ]);
+});
