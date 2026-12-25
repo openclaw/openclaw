@@ -24,7 +24,7 @@ const primary = `${loginProvider}/ready`;
 const accountWrites = [
   /^models\.auth(?:Login|Logout|OrderSet|ProfileRename|SetApiKey)$/u,
   /^config\.(?:apply|patch|set)$/u,
-  /^openclaw\.setup\.(?:(?:auth|prepare|activate)\.start|verify)$/u,
+  /^openclaw\.setup\.(?!options$|detect$)/u,
   /^wizard\.(?:start|next|cancel)$/u,
 ];
 
@@ -88,6 +88,7 @@ async function beginSignIn(page: Page, fixture: LoginFixture, entry: Entry, arti
       await connect.waitFor();
       await card.screenshot({ path: path.join(artifactDir, "first-run-connected-connect.png") });
     }
+    expect(writes).toEqual([]);
     await connect.click();
   }
   const modal = page.getByRole("dialog");
@@ -115,7 +116,7 @@ async function beginSignIn(page: Page, fixture: LoginFixture, entry: Entry, arti
   await providerPage.getByRole("heading", { name: "Authorize fixture account" }).waitFor();
   expect(writes.filter((method) => method !== "wizard.next")).toEqual(["models.authLogin"]);
   expect(fixture.loginAgents.at(-1)).toBe("main");
-  return providerPage;
+  return { providerPage, writes };
 }
 
 async function finishSignIn(page: Page, providerPage: Page): Promise<void> {
@@ -183,30 +184,34 @@ function defineLeaveCase(entry: Entry, name: string) {
         const before = await expectAccountState(fixture, initial);
         await suite.withPage(pageOptions, async ({ page }) => {
           const reconnect = Promise.withResolvers<void>();
-          let activeSocket: WebSocketRoute | undefined;
+          let gatewaySocket: WebSocketRoute | undefined;
           let holdReconnect = false;
           if (entry !== "first-run") {
-            const gatewaySocket = new URL(loginOrigin);
-            gatewaySocket.protocol = "wss:";
-            await page.routeWebSocket(`${gatewaySocket.origin}/**`, async (socket) => {
+            const url = new URL(loginOrigin);
+            url.protocol = "wss:";
+            await page.routeWebSocket(`${url.origin}/**`, async (socket) => {
               if (holdReconnect) {
                 await reconnect.promise;
               }
-              socket.connectToServer();
-              activeSocket = socket;
+              gatewaySocket = socket.connectToServer();
             });
           }
 
-          const providerPage = await beginSignIn(page, fixture, entry, suite.artifactDir);
+          const { providerPage, writes } = await beginSignIn(
+            page,
+            fixture,
+            entry,
+            suite.artifactDir,
+          );
           if (entry === "first-run") {
             await page.reload();
           } else {
             // Offline emulation can leave an established WebSocket open. Drop the
             // transport and hold its replacement until the wizard reports the loss.
-            expect(activeSocket).toBeDefined();
+            expect(gatewaySocket).toBeDefined();
             holdReconnect = true;
             try {
-              await activeSocket!.close({ code: 1012, reason: "fixture browser link loss" });
+              await gatewaySocket!.close({ code: 3999, reason: "fixture browser link loss" });
               await page
                 .getByRole("dialog")
                 .getByText("Disconnected. Waiting to reconnect…", { exact: true })
@@ -218,6 +223,8 @@ function defineLeaveCase(entry: Entry, name: string) {
           }
           await waitForControlUiGatewayReady(page, 30_000);
           await finishSignIn(page, providerPage);
+          expect(writes.filter((method) => method !== "wizard.next")).toEqual(["models.authLogin"]);
+          expect(fixture.requests.filter((path) => path === "/token")).toHaveLength(1);
           const after = await expectAccountState(fixture, [...initial, `${loginProvider}:default`]);
           await fs.writeFile(
             path.join(suite.artifactDir, `${entry}-accounts.json`),
