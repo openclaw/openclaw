@@ -166,8 +166,10 @@ export function prepareTalkConnectionClose(
     async drain() {
       try {
         beginClose();
-        await persistence.drain();
+        // ATL-3029: settle Talk cleanup before draining persistence, which seals
+        // state-DB read admission that the cleanup itself still needs.
         await pending;
+        await persistence.drain();
       } catch (error) {
         if (error instanceof GatewayRetainedWorkTimeoutError) {
           log.warn(error.message);
