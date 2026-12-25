@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-tui";
 import chalk from "chalk";
 import { sanitizeRenderableLine } from "../tui-formatters.js";
+import { stableWindowStart } from "./list-window.js";
 import { SelectListInput } from "./select-list-input.js";
 
 export interface FilterableSelectItem extends SelectItem {
@@ -21,6 +22,10 @@ interface FilterableSelectListTheme extends SelectListTheme {
 }
 
 export class FilterableSelectList extends SelectListInput implements Component, Focusable {
+  stableWindow = false;
+  private visibleItems: FilterableSelectItem[] = [];
+  private selectedIndex = 0;
+  private windowStart?: number;
   private selectList?: SelectList;
   private allItems: Array<{ item: FilterableSelectItem; searchText: string }> = [];
 
@@ -62,11 +67,10 @@ export class FilterableSelectList extends SelectListInput implements Component, 
   private updateFilter(): void {
     const query = this.input.getValue().normalize("NFC");
     const items = fuzzyFilter(this.allItems, query, (entry) => entry.searchText);
-    this.selectList = new SelectList(
-      items.map((entry) => entry.item),
-      this.maxVisible,
-      this.theme,
-    );
+    this.visibleItems = items.map((entry) => entry.item);
+    this.selectedIndex = 0;
+    this.windowStart = undefined;
+    this.selectList = new SelectList(this.visibleItems, this.maxVisible, this.theme);
   }
 
   override invalidate(): void {
@@ -76,27 +80,53 @@ export class FilterableSelectList extends SelectListInput implements Component, 
 
   render(width: number): string[] {
     const safeWidth = Math.max(0, width);
-    const rows = this.selectList?.render(safeWidth) ?? [this.theme.noMatch("Loading sessions...")];
+    let list = this.selectList;
+    if (this.stableWindow && list) {
+      const start = stableWindowStart(
+        this.windowStart,
+        this.selectedIndex,
+        this.visibleItems.length,
+        this.maxVisible,
+      );
+      this.windowStart = start;
+      const window = this.visibleItems.slice(start, start + this.maxVisible);
+      list = new SelectList(window, Math.max(1, window.length), this.theme);
+      list.setSelectedIndex(this.selectedIndex - start);
+    }
+    const rows = list?.render(safeWidth) ?? [this.theme.noMatch("Loading sessions...")];
     return [
       this.renderInput(safeWidth, this.theme.filterLabel("Filter: ")),
-      chalk.dim("─".repeat(safeWidth)),
+      ...(this.stableWindow ? [] : [chalk.dim("─".repeat(safeWidth))]),
       ...rows.map((line) => truncateToWidth(line, safeWidth, "")),
     ];
   }
 
+  private moveSelection(step: number): void {
+    if (!this.stableWindow) {
+      this.selectList?.handleInput(step < 0 ? "\x1b[A" : "\x1b[B");
+      return;
+    }
+    const n = this.visibleItems.length;
+    if (n > 0) {
+      this.selectedIndex = (this.selectedIndex + step + n) % n;
+    }
+  }
+
   handleInput(keyData: string): void {
     if (matchesKey(keyData, "up") || matchesKey(keyData, "ctrl+p")) {
-      this.selectList?.handleInput("\x1b[A");
+      this.moveSelection(-1);
       return;
     }
 
     if (matchesKey(keyData, "down") || matchesKey(keyData, "ctrl+n")) {
-      this.selectList?.handleInput("\x1b[B");
+      this.moveSelection(1);
       return;
     }
 
     if (matchesKey(keyData, "enter")) {
-      const selected = this.selectList?.getSelectedItem();
+      const selected = this.stableWindow
+        ? this.visibleItems[this.selectedIndex]
+        : this.selectList?.getSelectedItem();
       if (selected) {
         this.onSelect?.(selected);
       }

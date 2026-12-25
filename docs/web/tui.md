@@ -247,6 +247,14 @@ Previews are off by default inside tmux and GNU Screen. Sixel is not supported. 
 
 If the TUI is hard to read, set `OPENCLAW_THEME=light` or `OPENCLAW_THEME=dark` before you start it.
 
+## Screen reader mode
+
+Start with `openclaw tui --screen-reader` or `openclaw chat --screen-reader`. To enable it for every TUI session, set the optional boolean `ui.tui.screenReader` to `true`. The default is off.
+
+The TUI announces that the mode is on. Messages have speaker labels, tools report their state in words, and static status text replaces the spinner. Streaming replies appear one completed terminal row at a time. Short replies appear when they finish. The cursor follows the active option in pickers and questions.
+
+A side answer from `/btw` opens in an overlay. Use the arrow or Page Up/Page Down keys to read it, `c` to copy it, or Esc or Enter to close it. Closing an overlay or resizing the terminal can redraw earlier messages.
+
 ## Options
 
 | Option                       | Default                                                      | Effect                                                         |
@@ -258,6 +266,7 @@ If the TUI is hard to read, set `OPENCLAW_THEME=light` or `OPENCLAW_THEME=dark` 
 | `--tls-fingerprint <sha256>` | None                                                         | Expected certificate fingerprint for a pinned `wss://` Gateway |
 | `--session <key>`            | `main`, or `global` with global scope                        | Session to open                                                |
 | `--deliver`                  | Off                                                          | Deliver replies to the chat channel                            |
+| `--screen-reader`            | `ui.tui.screenReader`, otherwise off                         | Enable [screen reader mode](#screen-reader-mode)               |
 | `--thinking <level>`         | None                                                         | Thinking level for messages you send                           |
 | `--message <text>`           | None                                                         | Send a message after connecting                                |
 | `--timeout-ms <ms>`          | `agents.defaults.timeoutSeconds`                             | Agent timeout                                                  |

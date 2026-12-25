@@ -52,6 +52,14 @@ import { CustomEditor } from "./components/custom-editor.js";
 import { QueuedMessages } from "./components/queued-messages.js";
 import { editorTheme, tuiTheme as theme } from "./theme/theme.js";
 import {
+  createA11yStatusReporter,
+  formatElapsed,
+  noForcedRender,
+  TUI_BELL,
+  type TuiA11y,
+  withTuiA11y,
+} from "./tui-a11y.js";
+import {
   createTuiProgramStatusReporter,
   formatTuiActivityStatusLabel,
   isTuiBusyActivityStatus,
@@ -60,6 +68,7 @@ import {
 import { createTuiAuthChildOwner } from "./tui-auth-child.js";
 import { createTuiAutocompleteProvider } from "./tui-autocomplete.js";
 import type { TuiBackend } from "./tui-backend.js";
+import { createBtwPresenter } from "./tui-btw-overlay.js";
 import { createTuiBusyQueue } from "./tui-busy-queue.js";
 import { hasLocalClipboardDisplay, readLocalClipboardImage } from "./tui-clipboard-local.js";
 import {
@@ -547,6 +556,18 @@ async function runTuiUnlocked(
     }
   };
   const config = opts.config ?? getRuntimeConfigSnapshot() ?? (await loadFallbackConfig());
+  return await withTuiA11y({ flag: opts.screenReader, config }, (a11y) =>
+    runConfiguredTui(opts, previousConsoleSubsystemFilter, config, isLocalMode, a11y),
+  );
+}
+
+async function runConfiguredTui(
+  opts: RunTuiOptions,
+  previousConsoleSubsystemFilter: string[] | null,
+  config: OpenClawConfig,
+  isLocalMode: boolean,
+  a11y: TuiA11y,
+): Promise<TuiResult> {
   const cliInvocation = resolveCurrentOpenClawCliInvocation([]);
   const resolveUsableCwd = () => tryProcessCwd() ?? cliInvocation.cwd;
   const initialSessionInput = (opts.session ?? "").trim();
@@ -571,7 +592,6 @@ async function runTuiUnlocked(
   const startupSubmitQueue = createTuiStartupSubmitQueue();
   let remediationShown = false;
   const localRunIds = createTuiRunIdTracker();
-  const localBtwRunIds = createTuiRunIdTracker();
 
   const deliverDefault = opts.deliver ?? false;
   const thinkingLevelOverride = normalizeThinkLevel(opts.thinking);
@@ -735,6 +755,7 @@ async function runTuiUnlocked(
           requestRender: () => tui.requestRender(),
         }
       : undefined,
+    a11y.screenReader,
   );
   const connectionNotices: string[] = [];
   const addConnectionNotice = (text: string) => {
@@ -749,7 +770,8 @@ async function runTuiUnlocked(
       chatLog.addSystem(notice, { coalesceConsecutive: true });
     }
   };
-  let editor = new CustomEditor(tui, editorTheme);
+  const newEditor = () => new CustomEditor(tui, editorTheme, a11y.screenReader);
+  let editor = newEditor();
   const sessionEditors = new Map<string, CustomEditor>();
   const pendingImagesByEditor = new WeakMap<CustomEditor, TuiPendingImageAttachment[]>();
   const failedImageDrafts = new WeakMap<
@@ -1146,7 +1168,7 @@ async function runTuiUnlocked(
         if (!sessionEditors.has(visibleEditorKey)) {
           sessionEditors.set(visibleEditorKey, editor);
         }
-        showEditor(nextEditor ?? new CustomEditor(tui, editorTheme));
+        showEditor(nextEditor ?? newEditor());
         applyAutocompleteProvider();
       }
       sessionEditors.delete(nextKey);
@@ -1167,16 +1189,6 @@ async function runTuiUnlocked(
   let statusTimer: NodeJS.Timeout | undefined;
   let statusStartedAt = 0;
   let lastActivityStatus = state.activityStatus;
-
-  const formatElapsed = (startMs: number) => {
-    const totalSeconds = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
-    if (totalSeconds < 60) {
-      return `${totalSeconds}s`;
-    }
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    return `${minutes}m ${seconds}s`;
-  };
 
   let waitingTick = 0;
   let waitingPhrases: string[] | undefined;
@@ -1203,6 +1215,11 @@ async function runTuiUnlocked(
     statusLoader = undefined;
   };
 
+  const a11yBell = a11y.screenReader ? () => tui.terminal.write(TUI_BELL) : undefined;
+  const a11yStatus = a11yBell
+    ? createA11yStatusReporter({ addLine: (t) => chatLog.addSystem(t), bell: a11yBell })
+    : undefined;
+
   const stopStatusTimeout = () => {
     clearTimeout(state.statusTimeout ?? undefined);
     state.statusTimeout = null;
@@ -1228,7 +1245,8 @@ async function runTuiUnlocked(
       isConnected: state.isConnected,
       runOutcome,
     });
-    if (isTuiBusyActivityStatus(state.activityStatus)) {
+    a11yStatus?.update(state.activityStatus);
+    if (!a11y.screenReader && isTuiBusyActivityStatus(state.activityStatus)) {
       if (lastActivityStatus !== state.activityStatus) {
         statusStartedAt = Date.now();
       }
@@ -1380,7 +1398,7 @@ async function runTuiUnlocked(
     );
   };
 
-  const { openOverlay, closeOverlay } = createOverlayHandlers(tui, () => editor);
+  const { openOverlay, closeOverlay } = createOverlayHandlers(tui, () => editor, a11yBell);
   const promptContext = {
     client,
     chatLog,
@@ -1393,6 +1411,7 @@ async function runTuiUnlocked(
   const questions = createTuiQuestionController({
     ...promptContext,
     onPendingChange: (text) => questionStatus.setText(theme.accent(text)),
+    screenReader: a11y.screenReader,
   });
   const reportQuestionRefreshError = () => {
     if (exitRequested) {
@@ -1408,10 +1427,13 @@ async function runTuiUnlocked(
       }
     });
   const pluginApprovals = createTuiPluginApprovalController(promptContext);
-  const btw = {
-    showResult: chatLog.showBtw.bind(chatLog),
-    clear: chatLog.dismissBtw.bind(chatLog),
-  };
+  const btw = createBtwPresenter({
+    screenReader: a11y.screenReader,
+    chatLog,
+    tui,
+    openOverlay,
+    closeOverlay,
+  });
 
   function showEditor(next: CustomEditor) {
     if (editor === next) {
@@ -1534,7 +1556,7 @@ async function runTuiUnlocked(
   } = createEventHandlers({
     chatLog,
     btw,
-    tui,
+    tui: a11y.screenReader ? noForcedRender(tui) : tui,
     state,
     localMode: isLocalMode,
     setActivityStatus,
@@ -1546,9 +1568,9 @@ async function runTuiUnlocked(
     isLocalRunId: localRunIds.has,
     forgetLocalRunId: localRunIds.forget,
     clearLocalRunIds: localRunIds.clear,
-    isLocalBtwRunId: localBtwRunIds.has,
-    forgetLocalBtwRunId: localBtwRunIds.forget,
-    clearLocalBtwRunIds: localBtwRunIds.clear,
+    isLocalBtwRunId: btw.isRunId,
+    forgetLocalBtwRunId: btw.forgetRunId,
+    clearLocalBtwRunIds: btw.clearRunIds,
     pauseMessageQueue: (scope) => busyQueue.pause(scope),
   });
   let localCliInstance:
@@ -1651,7 +1673,7 @@ async function runTuiUnlocked(
     }
     let target = sessionEditors.get(targetKey);
     if (!target) {
-      target = new CustomEditor(tui, editorTheme);
+      target = newEditor();
       sessionEditors.set(targetKey, target);
     }
     return target;
@@ -1989,6 +2011,7 @@ async function runTuiUnlocked(
     exitRequested = true;
     osc5522Clipboard.dispose();
     startupSubmitQueue.cancel();
+    btw.clearRunIds();
     authAbort.abort();
     const sessionMemoryClosed = sessionMemory.close();
     const authChildClosed = authChild.close();
@@ -2060,7 +2083,7 @@ async function runTuiUnlocked(
       const agent = currentAgentId;
       const source = editorKey(agent, currentSessionKey);
       const previous = editor;
-      const draft = new CustomEditor(tui, editorTheme);
+      const draft = newEditor();
       sessionEditors.set(source, previous);
       showEditor(draft);
       applyAutocompleteProvider();
@@ -2094,11 +2117,12 @@ async function runTuiUnlocked(
     clearMessageQueue: () => busyQueue.clear(),
     pauseMessageQueue: (scope) => busyQueue.pause(scope),
     setActivityStatus,
+    screenReader: a11y.screenReader,
     onEmojiShortcodesChanged: applyAutocompleteProvider,
     noteLocalRunId: localRunIds.note,
-    noteLocalBtwRunId: localBtwRunIds.note,
+    noteLocalBtwRunId: btw.noteRunId,
     forgetLocalRunId: localRunIds.forget,
-    forgetLocalBtwRunId: localBtwRunIds.forget,
+    forgetLocalBtwRunId: btw.forgetRunId,
     consumeCompletedRunForPendingSend,
     isRunObserved,
     flushPendingHistoryRefreshIfIdle,
