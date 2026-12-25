@@ -8,6 +8,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     inferenceBinding: _inferenceBinding,
     systemEventAccount: _systemEventAccount,
     ownerTransferPending: _ownerTransferPending,
+    scopeLimit: _scopeLimit,
     sourceConversation: _sourceConversation,
     streamSandbox: _streamSandbox,
     skillLibrarySelections: _skillLibrarySelections,
