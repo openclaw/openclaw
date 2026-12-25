@@ -128,36 +128,6 @@ describe("Google lazy realtime voice", () => {
     expect(calls().map(([value]) => value)).toEqual(values);
   });
 
-  it("passes held results and their withdrawal to the loaded provider", async () => {
-    const delivery = Promise.resolve();
-    const withdrawToolResult = vi.fn(() => true);
-    loaded.bridge.withdrawToolResult = withdrawToolResult;
-    loaded.bridge.heldToolResultDelivery = vi.fn(() => delivery);
-    const bridge: typeof loaded.bridge = createLazyRealtimeBridge().bridge;
-
-    expect(bridge.heldToolResultDelivery?.("call-1")).toBeUndefined();
-    expect(bridge.withdrawToolResult?.("call-1")).toBe(false);
-    await bridge.connect();
-    expect(bridge.heldToolResultDelivery?.("call-1")).toBe(delivery);
-    expect(bridge.withdrawToolResult?.("call-1")).toBe(true);
-    expect(withdrawToolResult).toHaveBeenCalledExactlyOnceWith("call-1");
-    await bridge.close();
-  });
-
-  it("passes a submitted text to the loaded provider and refuses it before", async () => {
-    const accepted = Promise.resolve();
-    const submitUserMessage = vi.fn(() => accepted);
-    loaded.bridge.submitUserMessage = submitUserMessage;
-    const bridge: typeof loaded.bridge = createLazyRealtimeBridge().bridge;
-    const options = { signal: new AbortController().signal };
-
-    expect(() => bridge.submitUserMessage?.("Speak this", options)).toThrow("not connected");
-    await bridge.connect();
-    expect(bridge.submitUserMessage?.("Speak this", options)).toBe(accepted);
-    expect(submitUserMessage).toHaveBeenCalledExactlyOnceWith("Speak this", options);
-    await bridge.close();
-  });
-
   it("copies lazy audio and evicts oldest chunks to enforce the byte limit", async () => {
     const { bridge } = createLazyRealtimeBridge();
     const backing = Buffer.alloc(2 * 1024 * 1024, 0x02);

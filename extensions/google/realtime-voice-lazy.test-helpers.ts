@@ -2,11 +2,7 @@ import type { RealtimeVoiceBridge } from "openclaw/plugin-sdk/realtime-voice";
 import { vi, type Mock } from "vitest";
 
 type MockRealtimeBridge = {
-  bridge: RealtimeVoiceBridge & {
-    submitUserMessage?: (text: string, options?: { signal?: AbortSignal }) => void | Promise<void>;
-    heldToolResultDelivery?: (callId: string) => Promise<void> | undefined;
-    withdrawToolResult?: (callId: string) => boolean;
-  };
+  bridge: RealtimeVoiceBridge;
   connect: Mock<RealtimeVoiceBridge["connect"]>;
   sendAudio: Mock<RealtimeVoiceBridge["sendAudio"]>;
   sendUserMessage: Mock<NonNullable<RealtimeVoiceBridge["sendUserMessage"]>>;
@@ -22,7 +18,7 @@ export function createMockRealtimeBridge(
   const sendUserMessage = vi.fn<NonNullable<RealtimeVoiceBridge["sendUserMessage"]>>();
   const triggerGreeting = vi.fn<NonNullable<RealtimeVoiceBridge["triggerGreeting"]>>();
   const close = vi.fn<RealtimeVoiceBridge["close"]>();
-  const bridge: MockRealtimeBridge["bridge"] = {
+  const bridge: RealtimeVoiceBridge = {
     supportsToolResultContinuation: false,
     supportsToolResultSuppression: false,
     connect,

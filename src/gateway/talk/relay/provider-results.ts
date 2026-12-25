@@ -1,8 +1,5 @@
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
-import type {
-  InternalRealtimeVoiceBridge,
-  InternalRealtimeVoiceToolResultOptions,
-} from "../../../talk/provider-internal.js";
+import type { RealtimeVoiceToolResultOptions } from "../../../talk/provider-types.js";
 import {
   broadcastToOwner,
   hasRelayAgentRunRegistrations,
@@ -11,12 +8,9 @@ import {
   type RelaySession,
 } from "./state.js";
 
-export const CANCELLED_CONSULT_MESSAGE =
-  "OpenClaw cancelled this consult before completion. Do not restart it.";
-
 export function suppressedToolResultOptions(
   session: RelaySession,
-): InternalRealtimeVoiceToolResultOptions | undefined {
+): RealtimeVoiceToolResultOptions | undefined {
   return session.bridge.bridge.supportsToolResultSuppression === false
     ? undefined
     : { suppressResponse: true };
@@ -84,63 +78,11 @@ export function trackToolResultCompletion(
   return tracked;
 }
 
-function submitAndConfirmProviderToolResult(
-  session: RelaySession,
-  providerCallId: string,
-  result: unknown,
-  options?: InternalRealtimeVoiceToolResultOptions,
-): void | Promise<void> {
-  const bridge: InternalRealtimeVoiceBridge = session.bridge.bridge;
-  return (
-    session.bridge.submitToolResult(providerCallId, result, options) ??
-    bridge.heldToolResultDelivery?.(providerCallId)
-  );
-}
-
-function submitReplaceableProviderToolResult(params: {
-  session: RelaySession;
-  providerCallId: string;
-  result: unknown;
-  options?: InternalRealtimeVoiceToolResultOptions;
-  signal?: AbortSignal;
-}): void | Promise<void> {
-  const { session, providerCallId, signal } = params;
-  const submitCancellation = () =>
-    submitAndConfirmProviderToolResult(
-      session,
-      providerCallId,
-      buildRealtimeVoiceAgentCancelProviderResult(CANCELLED_CONSULT_MESSAGE),
-      suppressedToolResultOptions(session),
-    );
-  if (signal?.aborted) {
-    return submitCancellation();
-  }
-  const submission = submitAndConfirmProviderToolResult(
-    session,
-    providerCallId,
-    params.result,
-    params.options,
-  );
-  if (!submission || !signal) {
-    return submission;
-  }
-  const bridge: InternalRealtimeVoiceBridge = session.bridge.bridge;
-  let withdrawn = false;
-  const withdraw = () => {
-    withdrawn = bridge.withdrawToolResult?.(providerCallId) === true;
-  };
-  signal.addEventListener("abort", withdraw, { once: true });
-  return submission
-    .finally(() => signal.removeEventListener("abort", withdraw))
-    .then(() => (withdrawn ? submitCancellation() : undefined));
-}
-
 export function submitFinalProviderToolResult(params: {
   session: RelaySession;
   callId: string;
   result: unknown;
-  options?: InternalRealtimeVoiceToolResultOptions;
-  signal?: AbortSignal;
+  options?: RealtimeVoiceToolResultOptions;
   onAccepted?: () => void;
 }): void | Promise<void> {
   const epoch = params.session.toolResultEpoch;
@@ -158,7 +100,8 @@ export function submitFinalProviderToolResult(params: {
   if (pending) {
     return pending;
   }
-  const submit = () => submitReplaceableProviderToolResult({ ...params, providerCallId });
+  const submit = () =>
+    params.session.bridge.submitToolResult(providerCallId, params.result, params.options);
   const working = params.session.pendingWorkingToolResults.get(params.callId);
   const submitAfterWorking = async () => {
     if (relaySessions.get(params.session.id) !== params.session) {
@@ -169,10 +112,11 @@ export function submitFinalProviderToolResult(params: {
         return false;
       }
       const cancellationEpoch = params.session.toolResultEpoch;
-      await submitAndConfirmProviderToolResult(
-        params.session,
+      await params.session.bridge.submitToolResult(
         providerCallId,
-        buildRealtimeVoiceAgentCancelProviderResult(CANCELLED_CONSULT_MESSAGE),
+        buildRealtimeVoiceAgentCancelProviderResult(
+          "OpenClaw cancelled this consult before completion. Do not restart it.",
+        ),
         suppressedToolResultOptions(params.session),
       );
       if (
@@ -209,22 +153,11 @@ export function submitFinalProviderToolResult(params: {
     accept();
     return;
   }
-  const completion = submission.then(
-    (submitted) => {
-      if (submitted !== false) {
-        accept();
-      }
-    },
-    (error: unknown) => {
-      if (
-        relaySessions.get(params.session.id) !== params.session ||
-        params.session.toolResultEpoch === epoch ||
-        params.session.toolCalls.hasCancelled(params.callId)
-      ) {
-        throw error;
-      }
-    },
-  );
+  const completion = submission.then((submitted) => {
+    if (submitted !== false) {
+      accept();
+    }
+  });
   return trackToolResultCompletion(
     params.session.pendingProviderToolResults,
     params.callId,

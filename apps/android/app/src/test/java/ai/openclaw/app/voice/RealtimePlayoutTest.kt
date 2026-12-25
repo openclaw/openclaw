@@ -45,7 +45,7 @@ class RealtimePlayoutTest {
   private fun session(id: String) =
     RealtimePlayout.Session(
       onState = { _, _ -> },
-      onMark = { mark, discarded -> acknowledgements += "$id/$mark${if (discarded) "/discarded" else ""}" },
+      onMark = { mark -> acknowledgements += "$id/$mark" },
       onFailure = { error -> failures += "$id/$error" },
     )
 
@@ -197,7 +197,7 @@ class RealtimePlayoutTest {
     scheduler.runCurrent()
     playout.clear(session)
     scheduler.runCurrent()
-    assertEquals(listOf("session/first", "session/second/discarded"), acknowledgements)
+    assertEquals(listOf("session/first", "session/second"), acknowledgements)
   }
 
   @Test
@@ -205,7 +205,7 @@ class RealtimePlayoutTest {
     PlayoutAudioTrack.presentedFrames = 0
     var releasedAtAcknowledgement = false
     val owner =
-      RealtimePlayout.Session({ _, _ -> }, { _, _ ->
+      RealtimePlayout.Session({ _, _ -> }, {
         releasedAtAcknowledgement = PlayoutAudioTrack.track?.state == AudioTrack.STATE_UNINITIALIZED
       }, { error(it) })
     playout.audio(owner, ByteArray(100), statusOwner)
@@ -382,34 +382,6 @@ class RealtimePlayoutTest {
   }
 
   @Test
-  fun aMarkReportsOnlyAudioThatALocalClearReallyLost() {
-    PlayoutAudioTrack.presentedFrames = 0
-    PlayoutAudioTrack.timestampFrames = 0
-    playout.clear(session)
-    playout.mark(session, "idle")
-    scheduler.runCurrent()
-    playout.audio(session, ByteArray(4_800), statusOwner)
-    playout.clear(session)
-    playout.mark(session, "queued")
-    scheduler.runCurrent()
-    playout.audio(session, ByteArray(4_800), statusOwner)
-    scheduler.runCurrent()
-    playout.clear(session)
-    playout.mark(session, "playing")
-    playout.mark(session, "next")
-    scheduler.runCurrent()
-    playout.audio(session, ByteArray(4_800), statusOwner)
-    scheduler.runCurrent()
-    playout.clear(session, requested = true)
-    playout.mark(session, "requested")
-    scheduler.runCurrent()
-    assertEquals(
-      listOf("idle", "queued/discarded", "playing/discarded", "next", "requested").map { "session/$it" },
-      acknowledgements,
-    )
-  }
-
-  @Test
   fun oldClearCannotFlushTheReplacementTrack() {
     val replacement = session("replacement")
     playout.audio(replacement, ByteArray(100), statusOwner)
@@ -431,7 +403,7 @@ class RealtimePlayoutTest {
   fun cancellationStopsAlreadyQueuedAcknowledgements() {
     val acknowledged = mutableListOf<String>()
     val owner =
-      RealtimePlayout.Session({ _, _ -> }, { name, _ ->
+      RealtimePlayout.Session({ _, _ -> }, { name ->
         acknowledged += name
         job.cancel()
       }, { error(it) })

@@ -159,10 +159,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
   private readonly input: GoogleLiveInputAudio;
   private readonly output: GoogleLiveOutputAudio;
   private readonly queued = createRealtimeVoiceAudioQueue("reject-newest");
-  private readonly calls = new Map<
-    string,
-    { name: string; sending: boolean; held?: ReturnType<typeof createDeferred<undefined>> }
-  >();
+  private readonly calls = new Map<string, { name: string; sending: boolean }>();
   private reattaching?: ReturnType<
     typeof createDeferred<InteractionWebSocketConnection | undefined>
   >;
@@ -460,16 +457,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
     }
     call.sending = true;
     try {
-      let socket = this.session;
-      if (!this.connected) {
-        const held = createDeferred<undefined>();
-        call.held = held;
-        socket = await Promise.race([this.reattaching?.promise, held.promise]);
-        if (call.held !== held) {
-          return;
-        }
-        call.held = undefined;
-      }
+      const socket = this.connected ? this.session : await this.reattaching?.promise;
       if (!socket || this.closing) {
         throw new DuplexError("Gemini Live Duplex closed before submitting the tool result");
       }
@@ -485,17 +473,6 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
       this.fail(error);
       throw error;
     }
-  }
-
-  withdrawToolResult(callId: string): boolean {
-    const call = this.calls.get(callId);
-    if (!call?.held) {
-      return false;
-    }
-    call.held.resolve(undefined);
-    call.held = undefined;
-    call.sending = false;
-    return true;
   }
 
   close(): Promise<void> {

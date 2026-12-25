@@ -628,14 +628,9 @@ it.each<[name: string, frames: unknown[], expected: string[]]>([
   ],
 ])("emits commentary once for %s", (_name, frames, expected) => {
   const commentaryTexts: string[] = [];
-  const onHeldTextStart = vi.fn();
-  const parser = createClaudeParser({
-    onCommentaryText: (text) => commentaryTexts.push(text),
-    onHeldTextStart,
-  });
+  const parser = createClaudeParser({ onCommentaryText: (text) => commentaryTexts.push(text) });
   finishFrames(parser, init("session-commentary"), ...frames);
   expect(commentaryTexts).toEqual(expected);
-  expect(onHeldTextStart).toHaveBeenCalledTimes(expected.length);
 });
 
 it("delivers completed shared-prefix results before settlement and retains retry boundaries", () => {

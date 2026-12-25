@@ -456,7 +456,6 @@ class TalkModeManager internal constructor(
 
   @Volatile
   private var realtimeOutputSuppressed = false
-  private var realtimeOutputDiscarded = false
 
   @Volatile
   private var playbackEnabled = true
@@ -1082,10 +1081,8 @@ class TalkModeManager internal constructor(
       playbackEnabled = enabled
     }
     if (!enabled) {
-      synchronized(realtimeCapturePauseLock) {
-        chimeJob?.cancel()
-        stopRealtimePlayback()
-      }
+      synchronized(realtimeCapturePauseLock) { chimeJob?.cancel() }
+      stopRealtimePlayback()
       cancelActivePlayback()
     }
   }
@@ -1865,7 +1862,6 @@ class TalkModeManager internal constructor(
         }
 
         "audio" -> {
-          if (realtimeOutputSuppressed || !playbackEnabled) realtimeOutputDiscarded = true
           if (realtimeOutputSuppressed) return
           if (turnId.isNullOrBlank()) return
           val statusOwner = realtimeOutputStatusOwner(turnId)
@@ -1893,8 +1889,7 @@ class TalkModeManager internal constructor(
           if (cancelsTurn && !turnId.isNullOrBlank() && activeTurnId != null && turnId != activeTurnId) return
           // Provider clears flush the sink; only turn.cancelled acknowledges cancellation.
           val pending = pendingRealtimeOutputClear.takeIf { cancelsTurn && !turnId.isNullOrBlank() }
-          val cleared = stopRealtimePlayback(owner, requested = true)
-          realtimeOutputDiscarded = false
+          val cleared = stopRealtimePlayback(owner)
           afterDispatch = {
             cleared.invokeOnCompletion { error -> pending?.complete(if (error == null) turnId else null) }
           }
@@ -1902,8 +1897,7 @@ class TalkModeManager internal constructor(
 
         "mark" -> {
           val markName = obj["markName"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty) ?: return
-          afterDispatch = owner?.let { realtimePlayout.mark(it, markName, realtimeOutputDiscarded) }
-          realtimeOutputDiscarded = false
+          afterDispatch = owner?.let { realtimePlayout.mark(it, markName) }
         }
 
         "transcript" -> {
@@ -2011,7 +2005,7 @@ class TalkModeManager internal constructor(
             }
           }
         },
-        onMark = { markName, discarded ->
+        onMark = { markName ->
           workScope.launch {
             try {
               if (isCurrent() && owner.active) {
@@ -2019,7 +2013,6 @@ class TalkModeManager internal constructor(
                   buildJsonObject {
                     put("sessionId", JsonPrimitive(sessionId))
                     put("markName", JsonPrimitive(markName))
-                    if (lease.supportsCapability("talk-mark-discarded")) put("discarded", JsonPrimitive(discarded))
                   }
                 // The lease binds the physical socket; the enqueue check binds its live relay.
                 lease.request("talk.session.acknowledgeMark", params.toString(), 8_000) { enqueue ->
@@ -2040,12 +2033,9 @@ class TalkModeManager internal constructor(
     return owner
   }
 
-  private fun stopRealtimePlayback(
-    owner: RealtimePlayout.Session? = realtimePlayoutSession,
-    requested: Boolean = false,
-  ): Deferred<Unit> =
+  private fun stopRealtimePlayback(owner: RealtimePlayout.Session? = realtimePlayoutSession): Deferred<Unit> =
     synchronized(realtimeCapturePauseLock) {
-      audioRetirement.retire(cleanup = owner?.takeIf { realtimePlayoutDelegate.isInitialized() }?.let { realtimePlayout.clear(it, requested = requested) })
+      audioRetirement.retire(cleanup = owner?.takeIf { realtimePlayoutDelegate.isInitialized() }?.let { realtimePlayout.clear(it) })
     }
 
   private fun stopRealtimeRelay(
@@ -2077,7 +2067,6 @@ class TalkModeManager internal constructor(
     realtimeAppendJob = null
     if (!preserveVoiceChange) realtimeCapturePause = null
     realtimeOutputSuppressed = false
-    realtimeOutputDiscarded = false
     realtimeOutputTurn = null
     pendingRealtimeOutputClear?.cancel()
     pendingRealtimeOutputClear = null

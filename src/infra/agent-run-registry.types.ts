@@ -87,7 +87,6 @@ export type AgentRunContext = {
       wait?: "approval" | "user_input" | "agent_messages" | "children" | "external";
     };
   };
-  openText?: { itemId?: string };
   lastActiveAt?: number;
   delegatedAuthority?: AgentRunDelegatedAuthority;
   assertSourceCurrent?: () => void;

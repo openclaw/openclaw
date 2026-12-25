@@ -1,11 +1,9 @@
-import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ as PCM,
   resamplePcm,
   resolveConfiguredRealtimeVoiceProvider,
   type RealtimeVoiceTool,
-  type RealtimeVoiceToolResultOptions,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLazyGoogleRealtimeVoiceProvider } from "./realtime-voice-lazy.js";
@@ -1068,223 +1066,6 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     });
   });
 
-  const PREFER_SILENT: RealtimeVoiceToolResultOptions & { preferSilent: boolean } = {
-    preferSilent: true,
-  };
-
-  it.each([
-    { label: "a consult", model: "gemini-4-live", name: CONSULT, scheduling: "SILENT" },
-    { label: "a consult on a blocking model", model: undefined, name: CONSULT },
-    { label: "another tool", model: "gemini-4-live", name: "lookup" },
-  ])("applies a silent preference to $label", async ({ model, name, scheduling }) => {
-    const bridge = await openBridge({ providerConfig: { model }, onToolCall: vi.fn() });
-    callTool("call-1", name);
-
-    void bridge.submitToolResult("call-1", { result: "ok" }, PREFER_SILENT);
-
-    expect(session.sendToolResponse).toHaveBeenCalledExactlyOnceWith({
-      functionResponses: [
-        {
-          id: "call-1",
-          name,
-          response: { result: "ok" },
-          ...(scheduling ? { scheduling } : {}),
-        },
-      ],
-    });
-  });
-
-  it("does not silence an interim consult result", async () => {
-    const bridge = await openBridge({
-      providerConfig: { model: "gemini-4-live" },
-      onToolCall: vi.fn(),
-    });
-    callTool("call-1", CONSULT);
-
-    void bridge.submitToolResult(
-      "call-1",
-      { status: "working" },
-      { ...PREFER_SILENT, willContinue: true },
-    );
-
-    expect(session.sendToolResponse).toHaveBeenCalledExactlyOnceWith({
-      functionResponses: [
-        {
-          id: "call-1",
-          name: CONSULT,
-          response: { status: "working" },
-          scheduling: "WHEN_IDLE",
-          willContinue: true,
-        },
-      ],
-    });
-  });
-
-  it("keeps a silent consult result silent through a reconnect", async () => {
-    vi.useFakeTimers();
-    const bridge = await connectBridge({
-      providerConfig: { model: "gemini-4-live" },
-      onToolCall: vi.fn(),
-    });
-    disconnectWithTools([{ id: "call-1", name: CONSULT, args: {} }]);
-
-    void bridge.submitToolResult("call-1", { result: "ok" }, PREFER_SILENT);
-    expect(session.sendToolResponse).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(250);
-    activate();
-
-    expect(session.sendToolResponse).toHaveBeenCalledExactlyOnceWith({
-      functionResponses: [
-        { id: "call-1", name: CONSULT, response: { result: "ok" }, scheduling: "SILENT" },
-      ],
-    });
-  });
-
-  it.each([
-    { label: "accepts once it is sent", end: "sent", outcome: "resolved" },
-    { label: "rejects when sending fails", end: "refused", outcome: "rejected" },
-    { label: "rejects when the call closes first", end: "closed", outcome: "rejected" },
-    { label: "settles when Google cancels the call", end: "cancelled", outcome: "resolved" },
-  ])("$label: a final result queued for a reconnect", async ({ end, outcome }) => {
-    vi.useFakeTimers();
-    const bridge = (await connectBridge({ onToolCall: vi.fn(), onError })) as Awaited<
-      ReturnType<typeof connectBridge>
-    > & { heldToolResultDelivery: (callId: string) => Promise<void> | undefined };
-    disconnectWithTools();
-    const settled = vi.fn();
-    expect(bridge.submitToolResult("call-1", { result: "ok" })).toBeUndefined();
-    void expectDefined(bridge.heldToolResultDelivery("call-1"), "held result").then(
-      () => settled("resolved"),
-      () => settled("rejected"),
-    );
-    await vi.advanceTimersByTimeAsync(250);
-    expect(settled).not.toHaveBeenCalled();
-
-    if (end === "refused") {
-      session.sendToolResponse.mockImplementationOnce(() => {
-        throw new Error("socket refused");
-      });
-    }
-    if (end === "closed") {
-      void bridge.close();
-    } else {
-      const resumed = connection().callbacks;
-      resumed.onopen();
-      resumed.onmessage({
-        setupComplete: {},
-        ...(end === "cancelled" ? { toolCallCancellation: { ids: ["call-1"] } } : {}),
-      });
-    }
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(settled).toHaveBeenCalledExactlyOnceWith(outcome);
-    expect(bridge.heldToolResultDelivery("call-1")).toBeUndefined();
-  });
-
-  type TextSubmittingBridge = Awaited<ReturnType<typeof connectBridge>> & {
-    submitUserMessage: (text: string, options?: { signal?: AbortSignal }) => void | Promise<void>;
-  };
-
-  it("sends a submitted text at once while connected", async () => {
-    const bridge = (await connectBridge()) as TextSubmittingBridge;
-    activate();
-
-    expect(bridge.submitUserMessage("Speak this")).toBeUndefined();
-
-    expect(session.sendRealtimeInput).toHaveBeenCalledExactlyOnceWith({ text: "Speak this" });
-    void bridge.close();
-    expect(() => bridge.submitUserMessage("Too late")).toThrow("cannot take a text message");
-  });
-
-  it.each([
-    { label: "sent in order", end: "sent", outcome: "resolved", texts: 1 },
-    { label: "refused by the socket", end: "refused", outcome: "rejected", texts: 1 },
-    { label: "dropped when the call closes", end: "closed", outcome: "rejected", texts: 0 },
-    { label: "dropped with the session context", end: "reset", outcome: "rejected", texts: 0 },
-    { label: "taken back", end: "aborted", outcome: "resolved", texts: 0 },
-  ])("holds a submitted text for a reconnect until it is $label", async (testCase) => {
-    vi.useFakeTimers();
-    const bridge = (await connectBridge({ onToolCall: vi.fn(), onError })) as TextSubmittingBridge;
-    disconnectWithTools();
-    const controller = new AbortController();
-    const settled = vi.fn();
-    void bridge.submitToolResult("call-1", { result: "ok" });
-    void Promise.resolve(
-      bridge.submitUserMessage("Speak this", { signal: controller.signal }),
-    ).then(
-      () => settled("resolved"),
-      () => settled("rejected"),
-    );
-    await vi.advanceTimersByTimeAsync(250);
-    expect(settled).not.toHaveBeenCalled();
-
-    if (testCase.end === "refused") {
-      session.sendRealtimeInput.mockImplementationOnce(() => {
-        throw new Error("socket refused");
-      });
-    }
-    if (testCase.end === "closed") {
-      void bridge.close();
-    } else if (testCase.end === "reset") {
-      connection().callbacks.onmessage({ sessionResumptionUpdate: { resumable: false } });
-      connection().callbacks.onclose({ code: 1011, reason: "temporary" });
-    } else {
-      if (testCase.end === "aborted") {
-        controller.abort();
-      }
-      activate();
-    }
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(settled).toHaveBeenCalledExactlyOnceWith(testCase.outcome);
-    expect(session.sendRealtimeInput).toHaveBeenCalledTimes(testCase.texts);
-    if (testCase.texts > 0) {
-      expect(session.sendToolResponse.mock.invocationCallOrder[0]).toBeLessThan(
-        session.sendRealtimeInput.mock.invocationCallOrder[0] ?? 0,
-      );
-    }
-  });
-
-  it("refuses a text beyond the reconnect buffer without ending the call", async () => {
-    vi.useFakeTimers();
-    const bridge = (await connectBridge({ onToolCall: vi.fn(), onClose })) as TextSubmittingBridge;
-    disconnectWithTools();
-
-    expect(() => bridge.submitUserMessage("x".repeat(1024 * 1024 + 1))).toThrow(
-      "Google Live reconnect input buffer limit exceeded",
-    );
-    void bridge.submitToolResult("call-1", { result: "ok" });
-    await vi.advanceTimersByTimeAsync(250);
-    activate();
-
-    expect(session.sendToolResponse).toHaveBeenCalledOnce();
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it("replaces a result withdrawn from the reconnect queue", async () => {
-    vi.useFakeTimers();
-    const bridge = await connectBridge({ onToolCall: vi.fn() });
-    disconnectWithTools();
-    const withdrawable = bridge as typeof bridge & {
-      heldToolResultDelivery: (callId: string) => Promise<void> | undefined;
-      withdrawToolResult: (callId: string) => boolean;
-    };
-    void bridge.submitToolResult("call-1", { result: "stale" });
-    const stale = expectDefined(withdrawable.heldToolResultDelivery("call-1"), "held result");
-    expect(withdrawable.withdrawToolResult("call-1")).toBe(true);
-    await stale;
-    void bridge.submitToolResult("call-1", { status: "cancelled" });
-    await vi.advanceTimersByTimeAsync(250);
-    activate();
-
-    expect(session.sendToolResponse).toHaveBeenCalledExactlyOnceWith({
-      functionResponses: [
-        expect.objectContaining({ id: "call-1", response: { status: "cancelled" } }),
-      ],
-    });
-    expect(withdrawable.withdrawToolResult("call-1")).toBe(false);
-  });
-
   it("fails closed when resumable tool responses exceed the reconnect buffer", async () => {
     vi.useFakeTimers();
     const bridge = await connectBridge({
@@ -1296,7 +1077,7 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     onError.mockClear();
 
     expect(() => bridge.submitToolResult("call-1", { result: "x".repeat(1024 * 1024) })).toThrow(
-      "Google Live reconnect input buffer limit exceeded",
+      "Google Live reconnect tool-response buffer limit exceeded",
     );
 
     expect(onError).toHaveBeenCalledOnce();

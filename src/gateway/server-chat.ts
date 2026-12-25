@@ -11,6 +11,7 @@ import {
 } from "../agents/agent-run-terminal-outcome.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.js";
 import { isActiveEmbeddedRunId } from "../agents/embedded-agent-runner/runs.js";
+import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
 import { readToolValidationErrorSummary } from "../agents/tool-error-summary.js";
 import { normalizeVerboseLevel } from "../auto-reply/thinking.js";
 import { normalizeAgentPlanSteps } from "../channels/streaming.js";
@@ -22,8 +23,10 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { logError, logWarn } from "../logger.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
 import {
   isProviderErrorDetailsEnabled,
+  renderProviderErrorWithoutDetails,
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
@@ -42,7 +45,7 @@ import type {
 } from "./server-broadcast-types.js";
 import { createAgentTextDelivery, type LivePayloadOptions } from "./server-chat-agent-text.js";
 import {
-  projectPublicLifecycleChatError,
+  projectLifecycleChatErrorDetail,
   readChatErrorKind,
   resolveChatErrorKindFromError,
 } from "./server-chat-error-kind.js";
@@ -84,6 +87,7 @@ import {
 } from "./session-request-agent.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionSubscriptionKeys } from "./session-subscription-keys.js";
+import { formatForLog } from "./ws-log.js";
 
 export {
   createChatAbortMarker,
@@ -530,8 +534,17 @@ export function createAgentEventHandler({
               });
               return;
             }
-            const { errorMessage, errorDetail, showProviderDetails } =
-              projectPublicLifecycleChatError(evt.data, terminalError);
+            const publicNotice = resolvePublicLifecycleErrorNotice(evt.data);
+            const errorDetail = projectLifecycleChatErrorDetail(evt.data, publicNotice);
+            const errorMessage =
+              publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
+            const showProviderDetails = isProviderErrorDetailsEnabled(
+              getRuntimeConfigSnapshot() ?? undefined,
+              "direct",
+            );
+            if (!showProviderDetails && errorDetail) {
+              delete errorDetail.providerErrorMessagePreview;
+            }
             const payload = {
               ...terminalPayload,
               state: "error" as const,
@@ -542,7 +555,16 @@ export function createAgentEventHandler({
                     message,
                   }
                 : {}),
-              errorMessage,
+              errorMessage: errorMessage
+                ? (renderCodexAppServerFailureCopy(errorMessage) ??
+                  (showProviderDetails
+                    ? errorMessage
+                    : publicNotice
+                      ? stripProviderErrorDetails(errorMessage)
+                      : typeof evt.data.errorNotice === "string"
+                        ? stripProviderErrorDetails(evt.data.errorNotice)
+                        : renderProviderErrorWithoutDetails(errorMessage, errorDetail)))
+                : undefined,
               ...(terminalErrorKind && { errorKind: terminalErrorKind }),
               ...(terminalSuppressErrorNotice ? { suppressErrorNotice: true } : {}),
               ...(errorDetail ? { errorDetail } : {}),

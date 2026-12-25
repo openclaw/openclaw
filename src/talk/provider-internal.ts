@@ -15,7 +15,6 @@ import type {
   RealtimeVoiceBrowserSession,
   RealtimeVoiceProviderCapabilities,
   RealtimeVoiceProviderConfig,
-  RealtimeVoiceToolResultOptions,
 } from "./provider-types.js";
 
 const INTERNAL_REALTIME_VOICE_PROVIDER = Symbol.for("openclaw.internal.realtime-voice-provider.v1");
@@ -35,16 +34,6 @@ export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCap
   supportsWebRTCVideo?: boolean;
   /** A non-default browser signaling protocol must be advertised by the connecting client. */
   browserSessionProtocol?: string;
-};
-
-export type InternalRealtimeVoiceToolResultOptions = RealtimeVoiceToolResultOptions & {
-  preferSilent?: boolean;
-};
-
-export type InternalRealtimeVoiceBridge = RealtimeVoiceBridge & {
-  submitUserMessage?: (text: string, options?: { signal?: AbortSignal }) => void | Promise<void>;
-  heldToolResultDelivery?: (callId: string) => Promise<void> | undefined;
-  withdrawToolResult?: (callId: string) => boolean;
 };
 
 export function resolveRealtimeVoiceProviderBrain(

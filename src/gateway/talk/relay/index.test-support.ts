@@ -23,7 +23,6 @@ export function createRelayEventRecorder() {
     opts?: { dropIfSlow?: boolean };
   }> = [];
   const context = {
-    logGateway: { warn: vi.fn() },
     broadcastToConnIds: (
       event: string,
       payload: unknown,

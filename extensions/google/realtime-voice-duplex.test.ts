@@ -1,9 +1,6 @@
 import { PassThrough } from "node:stream";
 import { ApiError, APIWebSocketError } from "@google/genai";
-import {
-  REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ as PCM,
-  type RealtimeVoiceToolResultOptions,
-} from "openclaw/plugin-sdk/realtime-voice";
+import { REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ as PCM } from "openclaw/plugin-sdk/realtime-voice";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cancelGoogleDuplexBrowserSession } from "./realtime-voice-duplex.js";
 import { createLazyGoogleRealtimeVoiceProvider } from "./realtime-voice-lazy.js";
@@ -162,10 +159,7 @@ describe("Google Live Duplex relay", () => {
     await expect(bridge.submitToolResult("call", {}, { willContinue: true })).rejects.toThrow(
       "final result",
     );
-    const silent: RealtimeVoiceToolResultOptions & { preferSilent: boolean } = {
-      preferSilent: true,
-    };
-    await bridge.submitToolResult("call", { ok: true }, silent);
+    await bridge.submitToolResult("call", { ok: true });
     expect(socket.send).toHaveBeenCalledWith({
       event_type: "function_result",
       call_id: "call",
@@ -224,41 +218,6 @@ describe("Google Live Duplex relay", () => {
     });
     await vi.waitFor(() => expect(bridge.isConnected()).toBe(true));
     expect(onReady).toHaveBeenCalledOnce();
-    const closed = bridge.close();
-    next.events.end({ event_type: "interaction.completed" });
-    await closed;
-  });
-
-  it("replaces a result withdrawn while the transport reattaches", async () => {
-    const { bridge, socket, onError } = setup();
-    const next = makeSocket();
-    interactions.connect.mockResolvedValueOnce(socket).mockResolvedValueOnce(next);
-    socket.events.write({ event_type: "interaction.connected" });
-    await bridge.connect();
-    socket.events.write({ event_type: "function_call", call_id: "lookup", name: "consult" });
-    socket.events.end({ event_type: "interaction.requires_reconnection" });
-    await vi.waitFor(() => expect(interactions.connect).toHaveBeenCalledTimes(2));
-
-    const withdrawable = bridge as typeof bridge & {
-      withdrawToolResult: (callId: string) => boolean;
-    };
-    const stale = bridge.submitToolResult("lookup", { result: "stale" });
-    expect(withdrawable.withdrawToolResult("lookup")).toBe(true);
-    await stale;
-    const replacement = bridge.submitToolResult("lookup", { status: "cancelled" });
-    next.events.write({ event_type: "interaction.connected" });
-    await replacement;
-
-    expect(next.send.mock.calls.map(([event]) => event)).toEqual([
-      {
-        event_type: "function_result",
-        call_id: "lookup",
-        name: "consult",
-        result: { status: "cancelled" },
-      },
-    ]);
-    expect(withdrawable.withdrawToolResult("lookup")).toBe(false);
-    expect(onError).not.toHaveBeenCalled();
     const closed = bridge.close();
     next.events.end({ event_type: "interaction.completed" });
     await closed;

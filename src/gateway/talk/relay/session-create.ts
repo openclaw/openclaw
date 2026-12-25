@@ -34,8 +34,8 @@ import {
   registerTalkRealtimeRelayAgentRun,
   prepareTalkRealtimeRelayAgentControl,
 } from "./operations.js";
-import { RelayPlaybackBoundary } from "./playback.js";
 import { submitFinalProviderToolResult, suppressedToolResultOptions } from "./provider-results.js";
+import { RelaySpeechQueue } from "./speech-queue.js";
 import {
   pruneInactiveRelayAgentRuns,
   resetTalkRealtimeRelayContinuity,
@@ -133,11 +133,16 @@ export function createTalkRealtimeRelaySession(
     const relay = relayRef.current;
     return relay && relaySessions.get(relay.id) === relay ? relay : undefined;
   };
-  const playback = new RelayPlaybackBoundary((markName) => emit({ type: "mark", markName }));
+  const speech = new RelaySpeechQueue({
+    epoch: () => getActiveRelay()?.toolResultEpoch,
+    isConnected: () => bridgeRef.current?.bridge.isConnected() === true,
+    isContinuous: () => bridgeRef.current?.bridge.outputAudioMode === "continuous",
+    warn: (message) => params.context.logGateway.warn(message),
+  });
   const clearPlayback = (reason?: RelayClearReason) => {
+    speech.noteOutputCleared();
     const turnId = playbackTurnId;
     playbackTurnId = undefined;
-    playback.interrupted();
     const audioReason = reason === "session.continuity.reset" ? "clear" : (reason ?? "clear");
     emit(
       { type: "clear", ...(reason ? { reason } : {}) },
@@ -239,7 +244,6 @@ export function createTalkRealtimeRelaySession(
     provider: outputOwnership.bind(
       params.provider,
       params.controlSource === "none" ? undefined : runAgentConsult,
-      (completed) => playback.responseEnded(completed),
     ),
     capabilities: params.capabilities,
     cfg: params.cfg,
@@ -279,6 +283,7 @@ export function createTalkRealtimeRelaySession(
         if (!outputTurnId) {
           return;
         }
+        speech.noteOutputAudio(audio.byteLength);
         const outputAudioTargetMs = bridgeRef.current?.bridge.outputAudioTargetMs;
         for (let offset = 0; offset < audio.byteLength; offset += RELAY_OUTPUT_AUDIO_FRAME_BYTES) {
           const frame = audio.subarray(
@@ -286,7 +291,6 @@ export function createTalkRealtimeRelaySession(
             Math.min(offset + RELAY_OUTPUT_AUDIO_FRAME_BYTES, audio.byteLength),
           );
           playbackTurnId = outputTurnId;
-          playback.queued(frame.byteLength);
           emit(
             {
               type: "audio",
@@ -331,7 +335,7 @@ export function createTalkRealtimeRelaySession(
         ready = false;
         currentOutputItemId = undefined;
         outputOwnership.resetContinuity();
-        playback.release();
+        speech.noteOutputCleared();
         const activeTurnId = relay.harness.talk.activeTurnId;
         if (!activeTurnId || (playbackTurnId && playbackTurnId !== activeTurnId)) {
           clearPlayback(activeTurnId ? undefined : event.type);
@@ -398,6 +402,7 @@ export function createTalkRealtimeRelaySession(
       if (disposition === "ignore") {
         return;
       }
+      speech.noteResponseSettled();
       if (disposition === "cancelled") {
         currentOutputItemId = undefined;
         return;
@@ -498,13 +503,12 @@ export function createTalkRealtimeRelaySession(
       if (!outputTurnId) {
         return;
       }
+      speech.noteResponseSettled();
       const providerCallId = toolCall.callId;
       const relayCallId = adoptRelayProviderToolCallId(relay, providerCallId);
       if (!relayCallId) {
         return;
       }
-      playback.toolCalled(relayCallId);
-      playback.toolCalled(providerCallId);
       let shouldSubmitWorkingResult = false;
       if (toolCall.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
         const forcedConsult = relay.harness.forcedConsults.recordNativeConsult(
@@ -637,7 +641,6 @@ export function createTalkRealtimeRelaySession(
     harness,
     capabilities: params.capabilities,
     outputOwnership,
-    playback,
     sessionTarget: params.sessionTarget,
     expiresAtMs,
     cleanupTimer: setTimeout(() => {
@@ -662,6 +665,8 @@ export function createTalkRealtimeRelaySession(
     pendingWorkingToolResults: new Map(),
     forcedTerminalProviderResults: new Map(),
     toolResultEpoch: 0,
+    speech,
+    steeredReplies: new Map(),
     ...(params.cfg ? { voiceConfig: params.cfg } : {}),
     voiceSessionCreated: false,
     voiceTranscriptSeq: 0,
@@ -669,7 +674,6 @@ export function createTalkRealtimeRelaySession(
     transcriptReadiness,
     runAuthority: params.runAuthority,
     failSession,
-    reportError: (error) => emitError(realtimeRelayIssue(publicError(error).message, "response")),
   };
   relayRef.current = relay;
   adoptTalkRealtimeRelaySession(relay, {

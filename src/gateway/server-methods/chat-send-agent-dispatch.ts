@@ -53,6 +53,7 @@ import { updateChatRunProvider } from "../chat-abort.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
 import { prepareGatewaySkillLibraryTurn } from "../skill-library-authoring.js";
+import { followSteeredTalkConsult } from "../talk/relay/operations.js";
 import { formatForLog } from "../ws-log.js";
 import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
 import { armAbortedPartialFallback } from "./chat-aborted-partial.js";
@@ -80,10 +81,6 @@ import { createChatSendReplyDispatch } from "./chat-send-reply-dispatch.js";
 import { finalizeChatSendDispatchedReplies } from "./chat-send-reply-finalization.js";
 import { createAcceptedChatSendRetry, waitForAcceptedChatSendRetry } from "./chat-send-retry.js";
 import { finalizeChatSendSourceReplies } from "./chat-send-source-finalization.js";
-import {
-  beginSteeredConsultReply,
-  type SteeredConsultReplyHandle,
-} from "./chat-send-steered-consult-reply.js";
 import { registerChatSendToolEventRecipients } from "./chat-send-tool-event-recipients.js";
 import { createChatSendTurnAdoptionLifecycle } from "./chat-send-turn-adoption.js";
 import { applyChatSendManagedMedia } from "./chat-send-user-turn.js";
@@ -223,7 +220,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     cfg.messages?.queue,
   );
   let acceptedMessageInjection = false;
-  let steeredConsult: SteeredConsultReplyHandle | undefined;
   const dispatchDisposition = {
     isSteered: () => acceptedMessageInjection || queuedFollowup.isSteered(),
     isEnqueued: queuedFollowup.isEnqueued,
@@ -558,15 +554,12 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   abortSignal: activeRunAbort.controller.signal,
                   getProviderLoginConfig: context.getRuntimeConfig,
                   onFollowupQueueDisposition: queuedFollowup.onQueueDisposition,
-                  onActiveRunSteerAccepted: (steeredRunId) => {
-                    steeredConsult?.cancel();
-                    steeredConsult = beginSteeredConsultReply({
-                      ctx,
-                      requesterConnId: client?.connId,
+                  onActiveRunSteerAccepted: (steeredRunId) =>
+                    followSteeredTalkConsult({
+                      connId: client?.connId,
                       consultRunId: clientRunId,
                       steeredRunId,
-                    });
-                  },
+                    }),
                   onQueuedFollowupReplyBatch: queuedFollowup.onQueuedFollowupReplyBatch,
                   turnAdoptionLifecycle: queuedFollowup.lifecycle,
                   images: replyOptionImages,
@@ -683,24 +676,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             payloads: notices,
             completion: { kind: "progress" },
           });
-        }
-      }
-      if (steeredConsult) {
-        const handle = steeredConsult;
-        steeredConsult = undefined;
-        if (
-          dispatchResult.deferredToActiveRun === "steer" &&
-          !context.chatRunState.hasAbortMarker(clientRunId)
-        ) {
-          await persistGatewayUserTurnTranscriptBestEffort();
-          admission.sourceRef.adapter.pendingReplyAfterAdoption = true;
-          const outcome = await handle.submitReply(activeRunAbort.controller.signal);
-          if (outcome.kind !== "completed" && !context.chatRunState.hasAbortMarker(clientRunId)) {
-            dispatchErrorLifecycle.publishSteeredConsultFailure(outcome);
-            return;
-          }
-        } else {
-          handle.cancel();
         }
       }
       if (acceptedMessageInjection || queuedFollowup.isEnqueued() || queuedFollowup.isTerminal()) {
@@ -905,7 +880,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     })
     .catch((error: unknown) => {
       injection.finishDecision?.();
-      steeredConsult?.cancel();
       diagnostics.finish(dispatchDisposition);
       return dispatchErrorLifecycle.handleError(error);
     });

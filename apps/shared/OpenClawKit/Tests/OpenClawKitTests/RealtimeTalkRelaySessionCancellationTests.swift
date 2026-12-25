@@ -153,40 +153,6 @@ struct RealtimeTalkRelaySessionCancellationTests {
         #expect(speakingStates == [true, false, true])
     }
 
-    @Test(arguments: ["stale", "idle"])
-    func `audio lost to a non applied cancellation is reported with the next mark`(
-        status: String) async throws
-    {
-        let requests = RealtimeRelayStartupRequestLog()
-        let session = makeTestRelaySession(
-            transport: RealtimeTalkRelayTransport(
-                subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
-                request: { method, params, _ in
-                    await requests.record(method: method, params: params)
-                    return Data("{\"ok\":true,\"status\":\"\(status)\"}".utf8)
-                },
-                supportsDiscardedMarks: { true }),
-            pcmPlayer: DrainingPCMStreamingAudioPlayer())
-        defer { session.stop() }
-        session._test_setRelaySessionId("relay-1")
-
-        await session._test_handleGatewayEvent(outputAudioEvent(turnId: "turn-1"))
-        #expect(session.cancelOutput())
-        let cancellation = try #require(session._test_outputCancellationTask())
-        await cancellation.value
-        await session._test_handleGatewayEvent(playbackMarkEvent("cut"))
-        try await requests.waitForRequestCount(2)
-        await session._test_handleGatewayEvent(outputAudioEvent(turnId: "turn-1"))
-        await session._test_handleGatewayEvent(playbackMarkEvent("late"))
-        try await requests.waitForRequestCount(3)
-        await session._test_handleGatewayEvent(playbackMarkEvent("next"))
-        try await requests.waitForRequestCount(4)
-
-        let marks = await requests.snapshot().dropFirst()
-        #expect(marks.map { $0.params?["markName"]?.stringValue } == ["cut", "late", "next"])
-        #expect(marks.map { $0.params?["discarded"]?.boolValue } == [true, true, false])
-    }
-
     @Test func `cancellation without active identified output is a no-op`() async {
         var speakingStates: [Bool] = []
         let session = self.makeIdleCancellationSession { speakingStates.append($0) }

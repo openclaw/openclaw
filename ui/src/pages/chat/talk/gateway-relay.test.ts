@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { GATEWAY_SERVER_CAPS } from "../../../../../packages/gateway-protocol/src/server-capabilities.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { waitForFast } from "../../../test-helpers/wait-for.ts";
 import { consultRunResult } from "./consult.test-support.ts";
@@ -435,49 +434,6 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
 
     expect(requestCallsFor(client, "talk.session.acknowledgeMark")).toEqual([
       ["talk.session.acknowledgeMark", { sessionId: "relay-1", markName: "mark-1" }],
-    ]);
-    void transport.stop();
-  });
-
-  it("tells a Gateway that asks for it whether the audio before a mark was played", async () => {
-    vi.useFakeTimers();
-    const request = async (method: string) =>
-      method === "talk.session.cancelOutput" ? { ok: true } : defaultRelayResponse(method);
-    const client = Object.assign(createClient(undefined, request), {
-      hello: { features: { capabilities: [GATEWAY_SERVER_CAPS.TALK_MARK_DISCARDED] } },
-    });
-    const { transport } = await startRelay(client);
-    const mark = async (markName: string) => {
-      relayEvent({ type: "mark", markName });
-      await vi.advanceTimersByTimeAsync(0);
-    };
-    emitAudio(zeroPcmBase64(24000));
-    await mark("played");
-    audioClock.currentTime = 1;
-    await vi.advanceTimersByTimeAsync(1000);
-    emitAudio(zeroPcmBase64(24000));
-    await mark("cleared");
-    relayEvent({ type: "clear" });
-    await vi.advanceTimersByTimeAsync(1000);
-    await mark("after-clear");
-    for (let index = 0; index < 4_097; index += 1) {
-      emitAudio();
-    }
-    await mark("overflowed");
-    emitAudio();
-    await mark("still-overflowed");
-    relayEvent({ type: "clear" });
-    await mark("recovered");
-
-    expect(
-      requestCallsFor(client, "talk.session.acknowledgeMark").map(([, params]) => params),
-    ).toEqual([
-      { sessionId: "relay-1", markName: "played", discarded: false },
-      { sessionId: "relay-1", markName: "cleared", discarded: true },
-      { sessionId: "relay-1", markName: "after-clear", discarded: false },
-      { sessionId: "relay-1", markName: "overflowed", discarded: true },
-      { sessionId: "relay-1", markName: "still-overflowed", discarded: true },
-      { sessionId: "relay-1", markName: "recovered", discarded: false },
     ]);
     void transport.stop();
   });

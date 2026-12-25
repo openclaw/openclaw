@@ -92,8 +92,8 @@ const GOOGLE_REALTIME_RECONNECT_MAX_ATTEMPTS = 3;
 const GOOGLE_REALTIME_RECONNECT_BASE_DELAY_MS = 250;
 const GOOGLE_REALTIME_RECONNECT_MAX_DELAY_MS = 2_000;
 const GOOGLE_REALTIME_MAX_TOOL_CALL_IDS = 1_024;
-const GOOGLE_REALTIME_MAX_HELD_INPUTS = 1_024;
-const GOOGLE_REALTIME_MAX_HELD_INPUT_BYTES = 1024 * 1024;
+const GOOGLE_REALTIME_MAX_PENDING_TOOL_RESPONSES = 1_024;
+const GOOGLE_REALTIME_MAX_PENDING_TOOL_RESPONSE_BYTES = 1024 * 1024;
 const GOOGLE_REALTIME_MAX_PENDING_TRANSCRIPT_BYTES = 256 * 1024;
 const GOOGLE_REALTIME_TRANSCRIPT_OVERFLOW_MESSAGE =
   "Google Live transcript exceeded the 256 KiB UTF-8 pending buffer limit";
@@ -404,13 +404,9 @@ type GoogleLiveConnectionAttempt = {
   cancel: () => void;
 };
 
-type GoogleToolResultOptions = RealtimeVoiceToolResultOptions & { preferSilent?: boolean };
-
-type GoogleHeldInput = {
-  send: (session: Session) => void;
+type GooglePendingToolResponse = {
+  payload: FunctionResponse;
   byteLength: number;
-  functionCall?: { id: string; name: string };
-  settlement?: ReturnType<typeof createDeferred<void>>;
 };
 
 class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
@@ -432,8 +428,8 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   private responseInterrupted = false;
   private pendingFunctionNames = new Map<string, string>();
   private seenFunctionCallIds = new Set<string>();
-  private heldInputs: GoogleHeldInput[] = [];
-  private heldInputBytes = 0;
+  private pendingToolResponses: GooglePendingToolResponse[] = [];
+  private pendingToolResponseBytes = 0;
   private readonly audioFormat: RealtimeVoiceAudioFormat;
   private readonly model: string;
   private resumptionHandle: string | undefined;
@@ -665,48 +661,14 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     if (!normalized || !this.session || !this.connected || !this.sessionConfigured) {
       return;
     }
-    this.sendText(this.session, normalized);
-  }
-
-  private sendText(session: Session, text: string): void {
     if (isGemini31LiveModel(this.model)) {
-      session.sendRealtimeInput({ text });
+      this.session.sendRealtimeInput({ text: normalized });
       return;
     }
-    session.sendClientContent({
-      turns: [{ role: "user", parts: [{ text }] }],
+    this.session.sendClientContent({
+      turns: [{ role: "user", parts: [{ text: normalized }] }],
       turnComplete: true,
     });
-  }
-
-  submitUserMessage(text: string, options?: { signal?: AbortSignal }): void | Promise<void> {
-    const signal = options?.signal;
-    const normalized = text.trim();
-    if (!normalized || signal?.aborted) {
-      return;
-    }
-    if (
-      this.terminalError ||
-      this.intentionallyClosed ||
-      this.closeNotified ||
-      isGoogleLiveTranslateModel(this.model)
-    ) {
-      throw new Error("Google Live cannot take a text message in this session");
-    }
-    if (this.session && this.connected && this.sessionConfigured) {
-      this.sendText(this.session, normalized);
-      return;
-    }
-    const settlement = createDeferred();
-    const held: GoogleHeldInput = {
-      send: (session) => this.sendText(session, normalized),
-      byteLength: Buffer.byteLength(normalized, "utf8"),
-      settlement,
-    };
-    this.holdForReconnect(held);
-    const withdraw = () => this.releaseHeldInput(held);
-    signal?.addEventListener("abort", withdraw, { once: true });
-    return settlement.promise.finally(() => signal?.removeEventListener("abort", withdraw));
   }
 
   triggerGreeting(instructions?: string): void {
@@ -720,7 +682,11 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     throw error;
   }
 
-  submitToolResult(callId: string, result: unknown, options?: GoogleToolResultOptions): void {
+  submitToolResult(
+    callId: string,
+    result: unknown,
+    options?: RealtimeVoiceToolResultOptions,
+  ): void {
     const name = this.pendingFunctionNames.get(callId);
     if (!name) {
       if (this.seenFunctionCallIds.has(callId)) {
@@ -748,8 +714,6 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       functionResponse.scheduling = FunctionResponseScheduling.WHEN_IDLE;
       if (options?.willContinue === true) {
         functionResponse.willContinue = true;
-      } else if (options?.preferSilent === true) {
-        functionResponse.scheduling = FunctionResponseScheduling.SILENT;
       }
     } else if (options?.willContinue === true) {
       this.rejectToolResult(
@@ -776,7 +740,6 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       );
     }
 
-    const final = options?.willContinue !== true;
     try {
       const session = this.session;
       if (session && (!this.resumingSession || this.sessionConfigured)) {
@@ -784,16 +747,9 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
           functionResponses: [normalizedResponse],
         });
       } else {
-        const settlement = final ? createDeferred() : undefined;
-        settlement?.promise.catch(() => {});
-        this.holdForReconnect({
-          send: (target) => target.sendToolResponse({ functionResponses: [normalizedResponse] }),
-          byteLength: Buffer.byteLength(serializedResponse, "utf8"),
-          functionCall: { id: callId, name },
-          settlement,
-        });
+        this.queueToolResponseForReconnect(normalizedResponse, serializedResponse);
       }
-      if (final) {
+      if (options?.willContinue !== true) {
         this.pendingFunctionNames.delete(callId);
       }
     } catch (error) {
@@ -806,26 +762,6 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       }
       throw sendError;
     }
-  }
-
-  private findHeldToolResult(callId: string): GoogleHeldInput | undefined {
-    return this.heldInputs.find(
-      ({ functionCall, settlement }) => functionCall?.id === callId && settlement,
-    );
-  }
-
-  heldToolResultDelivery(callId: string): Promise<void> | undefined {
-    return this.findHeldToolResult(callId)?.settlement?.promise;
-  }
-
-  withdrawToolResult(callId: string): boolean {
-    const held = this.findHeldToolResult(callId);
-    if (!held?.functionCall) {
-      return false;
-    }
-    this.pendingFunctionNames.set(callId, held.functionCall.name);
-    this.releaseHeldInput(held);
-    return true;
   }
 
   acknowledgeMark(_markName?: string): void {}
@@ -926,7 +862,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     }
     this.sessionConfigured = true;
     this.reconnectAttempts = 0;
-    if (!this.flushHeldInputs()) {
+    if (!this.flushPendingToolResponses()) {
       return;
     }
     this.resumingSession = false;
@@ -1111,7 +1047,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         continue;
       }
       const removedPendingCall = this.pendingFunctionNames.delete(callId);
-      const removedQueuedResponse = this.removeHeldToolResponses(callId);
+      const removedQueuedResponse = this.removePendingToolResponses(callId);
       if (!removedPendingCall && !removedQueuedResponse) {
         continue;
       }
@@ -1126,59 +1062,60 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   private resetToolCallOwnership(): void {
     this.pendingFunctionNames.clear();
     this.seenFunctionCallIds.clear();
-    const unsent = this.heldInputs;
-    this.heldInputs = [];
-    this.heldInputBytes = 0;
-    for (const { settlement } of unsent) {
-      settlement?.reject(
-        this.terminalError ?? new Error("Google Live lost the session before sending this input"),
-      );
-    }
+    this.pendingToolResponses = [];
+    this.pendingToolResponseBytes = 0;
   }
 
-  private holdForReconnect(input: GoogleHeldInput): void {
+  private queueToolResponseForReconnect(payload: FunctionResponse, serialized: string): void {
+    const payloadBytes = Buffer.byteLength(serialized, "utf8");
     if (
-      this.heldInputs.length >= GOOGLE_REALTIME_MAX_HELD_INPUTS ||
-      this.heldInputBytes + input.byteLength > GOOGLE_REALTIME_MAX_HELD_INPUT_BYTES
+      this.pendingToolResponses.length >= GOOGLE_REALTIME_MAX_PENDING_TOOL_RESPONSES ||
+      this.pendingToolResponseBytes + payloadBytes > GOOGLE_REALTIME_MAX_PENDING_TOOL_RESPONSE_BYTES
     ) {
-      throw new Error("Google Live reconnect input buffer limit exceeded");
+      throw new Error("Google Live reconnect tool-response buffer limit exceeded");
     }
-    this.heldInputs.push(input);
-    this.heldInputBytes += input.byteLength;
+    this.pendingToolResponses.push({ payload, byteLength: payloadBytes });
+    this.pendingToolResponseBytes += payloadBytes;
   }
 
-  private releaseHeldInput(input: GoogleHeldInput): void {
-    const index = this.heldInputs.indexOf(input);
-    if (index < 0) {
-      return;
+  private removePendingToolResponses(callId: string): boolean {
+    const retained: GooglePendingToolResponse[] = [];
+    let removed = false;
+    for (const response of this.pendingToolResponses) {
+      if (response.payload.id === callId) {
+        this.pendingToolResponseBytes -= response.byteLength;
+        removed = true;
+      } else {
+        retained.push(response);
+      }
     }
-    this.heldInputs.splice(index, 1);
-    this.heldInputBytes -= input.byteLength;
-    input.settlement?.resolve();
+    this.pendingToolResponses = retained;
+    return removed;
   }
 
-  private removeHeldToolResponses(callId: string): boolean {
-    const removed = this.heldInputs.filter(({ functionCall }) => functionCall?.id === callId);
-    for (const response of removed) {
-      this.releaseHeldInput(response);
-    }
-    return removed.length > 0;
-  }
-
-  private flushHeldInputs(): boolean {
+  private flushPendingToolResponses(): boolean {
     const session = this.session;
     if (!session) {
       return false;
     }
     try {
-      for (let input = this.heldInputs[0]; input; input = this.heldInputs[0]) {
-        input.send(session);
-        this.releaseHeldInput(input);
+      while (this.pendingToolResponses.length > 0) {
+        const response = this.pendingToolResponses[0];
+        if (!response) {
+          break;
+        }
+        session.sendToolResponse({
+          functionResponses: [response.payload],
+        });
+        this.pendingToolResponses.shift();
+        this.pendingToolResponseBytes -= response.byteLength;
       }
       return true;
     } catch (error) {
       this.failConnection(
-        error instanceof Error ? error : new Error("Failed to flush held Google Live input"),
+        error instanceof Error
+          ? error
+          : new Error("Failed to flush Google Live function responses"),
       );
       return false;
     }

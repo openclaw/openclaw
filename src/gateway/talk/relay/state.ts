@@ -12,16 +12,14 @@ import type {
   ClientVoiceSessionWriter,
 } from "../../../talk/client-voice-session-source.js";
 import type { createClientVoiceTranscriptReadiness } from "../../../talk/client-voice-transcript-readiness.js";
-import type {
-  InternalRealtimeVoiceProviderCapabilities,
-  InternalRealtimeVoiceToolResultOptions,
-} from "../../../talk/provider-internal.js";
+import type { InternalRealtimeVoiceProviderCapabilities } from "../../../talk/provider-internal.js";
 import type {
   RealtimeVoiceAudioClearReason,
   RealtimeVoiceAgentConsultRunner,
   RealtimeVoiceBrowserAudioContract,
   RealtimeVoiceProviderConfig,
   RealtimeVoiceTool,
+  RealtimeVoiceToolResultOptions,
 } from "../../../talk/provider-types.js";
 import type { RealtimeVoiceSessionHarness } from "../../../talk/realtime-session-harness.js";
 import type { RealtimeVoiceBridgeSession } from "../../../talk/session-runtime.js";
@@ -31,7 +29,7 @@ import type { GatewayRequestContext } from "../../server-methods/shared-types.js
 import type { TalkClientRunAuthority } from "../client-run-authority.js";
 import type { TalkAgentConsultAuthority } from "../client-tool-authority.js";
 import type { PreparedTalkSessionTarget } from "../session-target.types.js";
-import type { RelayPlaybackBoundary } from "./playback.js";
+import type { RelaySpeechQueue } from "./speech-queue.js";
 import type { RelayToolCallLedger } from "./tool-call-ledger.js";
 
 export const RELAY_SESSION_TTL_MS = 30 * 60 * 1000;
@@ -93,12 +91,10 @@ type TalkRealtimeRelayEvent = TalkRealtimeRelayEventData & { talkEvent?: TalkEve
 
 export type ForcedTerminalProviderResult = {
   result: unknown;
-  options?: InternalRealtimeVoiceToolResultOptions;
+  options?: RealtimeVoiceToolResultOptions;
   turnId: string;
   epoch: number;
   nativeCallIds?: readonly string[];
-  signal?: AbortSignal;
-  withdrawSpeech?: () => void;
 };
 
 export type RelayAgentControlProviderSubmission = {
@@ -218,7 +214,6 @@ export class TalkRealtimeRelayOutputOwnership {
   bind(
     provider: RealtimeVoiceProviderPlugin,
     runAgentConsult: RealtimeVoiceAgentConsultRunner | undefined,
-    onResponseEnded?: (completed: boolean) => void,
   ): RealtimeVoiceProviderPlugin {
     return {
       ...provider,
@@ -247,7 +242,6 @@ export class TalkRealtimeRelayOutputOwnership {
             request.onEvent?.(event);
           },
           onResponseDone: (outcome) => {
-            onResponseEnded?.(outcome.status === "completed");
             if (this.suppressingOutput) {
               if (this.finish(outcome.responseId) !== "ignore") {
                 this.cancelledTerminal = { responseId: outcome.responseId };
@@ -277,15 +271,14 @@ export type RelayAgentRunRegistration = {
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
-  lost?: boolean;
 };
 
-export type RelayWaitingLaterText = {
-  signal: AbortSignal;
-  tail: Promise<unknown> | undefined;
-  texts: string[];
-  dropped: number;
-  done: Promise<void>;
+/** Follows the active run that one or more consults were steered into. */
+export type SteeredReplies = {
+  readonly isCurrent: boolean;
+  add: (callId: string) => void;
+  holds: (callId: string) => boolean;
+  stop: () => void;
 };
 
 export type RelaySession = {
@@ -302,28 +295,23 @@ export type RelaySession = {
   harness: RealtimeVoiceSessionHarness;
   capabilities?: InternalRealtimeVoiceProviderCapabilities;
   outputOwnership: TalkRealtimeRelayOutputOwnership;
-  playback: RelayPlaybackBoundary;
   sessionTarget: PreparedTalkSessionTarget;
   expiresAtMs: number;
   cleanupTimer: ReturnType<typeof setTimeout>;
   activeAgentRuns: Map<string, RelayAgentRun>;
   unspokenAnswers?: Map<string, (writer: ClientVoiceSessionWriter) => Promise<void>>;
-  spokenSteeredReplies?: Map<string, Set<string>>;
-  pendingSteeredReplies?: Map<string, Promise<unknown>>;
-  finalsBeforeReplies?: Map<string, unknown>;
-  steeredSpeech?: Promise<unknown>;
-  waitingLaterText?: RelayWaitingLaterText;
   provider: string;
   activeAgentToolCalls: Map<string, RelayAgentRunRegistration>;
   toolCalls: RelayToolCallLedger;
   providerToolCallIds: Map<string, string>;
   relayToolCallIdsByProviderId: Map<string, string>;
-  acceptedToolResults?: Set<string>;
   pendingFinalToolResults: Map<string, Promise<void>>;
   pendingProviderToolResults: Map<string, Promise<void>>;
   pendingWorkingToolResults: Map<string, Promise<void>>;
   forcedTerminalProviderResults: Map<string, ForcedTerminalProviderResult>;
   toolResultEpoch: number;
+  speech: RelaySpeechQueue;
+  steeredReplies: Map<string, SteeredReplies>;
   voiceConfig?: OpenClawConfig;
   voiceSessionSource?: ClientVoiceSessionSource;
   voiceSessionCreated: boolean;
@@ -339,7 +327,6 @@ export type RelaySession = {
     runTranscript?: (run: () => boolean) => boolean;
   };
   failSession: (message: string) => void;
-  reportError: (error: unknown) => void;
 };
 
 export type CreateTalkRealtimeRelaySessionParams = {
@@ -533,18 +520,11 @@ export function retireRelayAgentRuns(session: RelaySession, reason?: string): vo
   session.activeAgentToolCalls.clear();
 }
 
-export function markRelayAgentCallsLost(session: RelaySession): void {
-  for (const registration of session.activeAgentToolCalls.values()) {
-    registration.lost = true;
-  }
-}
-
 export function resetTalkRealtimeRelayContinuity(
   session: RelaySession,
   reason = "session.continuity.reset",
 ): TalkEvent | undefined {
   session.toolResultEpoch += 1;
-  markRelayAgentCallsLost(session);
   const retiredCallIds = new Set<string>([
     ...session.activeAgentToolCalls.keys(),
     ...session.toolCalls.cancelledCallIds(),

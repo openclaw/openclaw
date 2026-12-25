@@ -64,7 +64,6 @@ import {
   type AcceptedChatSendFailureDisposition,
 } from "./chat-send-retry.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
-import type { SteeredConsultOutcome } from "./chat-send-steered-consult-reply.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
@@ -476,59 +475,6 @@ export function createChatSendDispatchErrorLifecycle(params: {
     }
   };
 
-  const publishFailure = (failure: {
-    error: ReturnType<typeof errorShape>;
-    errorMessage: string;
-    errorKind?: "state_contention";
-    cancelled: boolean;
-    terminationFields: ReturnType<typeof resolveAgentRunErrorLifecycleFields>;
-    endedAt?: number;
-  }) => {
-    if (!isSourceCurrent()) {
-      return;
-    }
-    const { cancelled, error, errorKind, errorMessage, terminationFields } = failure;
-    setGatewayDedupeEntry({
-      dedupe: context.dedupe,
-      key: `chat:${clientRunId}`,
-      session: captureJobSession(),
-      entry: {
-        ts: Date.now(),
-        ok: cancelled,
-        payload: cancelled
-          ? buildAbortedChatSendPayload({
-              runId: clientRunId,
-              stopReason: terminationFields.stopReason,
-              endedAt: failure.endedAt ?? Date.now(),
-            })
-          : {
-              runId: clientRunId,
-              status: "error" as const,
-              summary: errorMessage,
-              ...terminationFields,
-            },
-        ...(cancelled ? {} : { error }),
-      },
-    });
-    broadcastError(
-      { errorMessage, errorKind, stopReason: terminationFields.stopReason },
-      cancelled,
-    );
-  };
-
-  const publishSteeredConsultFailure = (
-    outcome: Exclude<SteeredConsultOutcome, { kind: "completed" }>,
-  ) => {
-    const cancelled = outcome.kind === "aborted";
-    const errorMessage = cancelled ? "aborted" : outcome.errorMessage;
-    publishFailure({
-      error: errorShape(ErrorCodes.UNAVAILABLE, errorMessage),
-      errorMessage,
-      cancelled,
-      terminationFields: cancelled ? { aborted: true, stopReason: "aborted" } : {},
-    });
-  };
-
   const recordCommittedFailure = async () => {
     if (!suppressLifecycle) {
       await recordInputFailure(userTurnRecorder, params.pendingInput);
@@ -646,15 +592,38 @@ export function createChatSendDispatchErrorLifecycle(params: {
       if (agentTerminalOwnedAtDispatchReject && !cancelled && !terminationFields.aborted) {
         await recordCommittedFailure();
       }
-      const publish = () =>
-        publishFailure({
-          error: errorShapeFromError(ErrorCodes.UNAVAILABLE, err, { message: errorMessage }),
-          errorMessage,
-          errorKind,
-          cancelled,
-          terminationFields,
-          endedAt: pendingDispatchLifecycleError?.endedAt,
+      const publish = () => {
+        if (!isSourceCurrent()) {
+          return;
+        }
+        const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, err, { message: errorMessage });
+        setGatewayDedupeEntry({
+          dedupe: context.dedupe,
+          key: `chat:${clientRunId}`,
+          session: captureJobSession(),
+          entry: {
+            ts: Date.now(),
+            ok: cancelled,
+            payload: cancelled
+              ? buildAbortedChatSendPayload({
+                  runId: clientRunId,
+                  stopReason: terminationFields.stopReason,
+                  endedAt: pendingDispatchLifecycleError?.endedAt ?? Date.now(),
+                })
+              : {
+                  runId: clientRunId,
+                  status: "error" as const,
+                  summary: errorMessage,
+                  ...terminationFields,
+                },
+            ...(cancelled ? {} : { error }),
+          },
         });
+        broadcastError(
+          { errorMessage, errorKind, stopReason: terminationFields.stopReason },
+          cancelled,
+        );
+      };
       if (pendingDispatchLifecycleError || params.isReplyDispatchRun?.()) {
         publishDispatchError = publish;
       } else {
@@ -842,7 +811,6 @@ export function createChatSendDispatchErrorLifecycle(params: {
     classifyFailure,
     finalize,
     handleError,
-    publishSteeredConsultFailure,
     recordCommittedFailure,
     recordUnstartedFailure,
     settleTerminalPersistence,

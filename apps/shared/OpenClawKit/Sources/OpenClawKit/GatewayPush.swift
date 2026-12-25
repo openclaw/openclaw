@@ -20,7 +20,6 @@ public enum GatewayServerCapability: String, CaseIterable, Sendable {
     case nodePermissionErrors = "node-permission-errors"
     case talkChatSettings = "talk-chat-settings"
     case talkSessionCloseDisposition = "talk-session-close-disposition"
-    case talkMarkDiscarded = "talk-mark-discarded"
 }
 
 extension HelloOk {

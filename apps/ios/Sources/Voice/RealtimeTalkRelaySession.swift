@@ -146,9 +146,6 @@ extension RealtimeTalkRelayTransport {
             supportsCloseDisposition: {
                 await gateway.supportsServerCapability(.talkSessionCloseDisposition, ifCurrentRoute: route) == true
             },
-            supportsDiscardedMarks: {
-                await gateway.supportsServerCapability(.talkMarkDiscarded, ifCurrentRoute: route) == true
-            },
             makeConsultCompletionSubscription: {
                 await gateway.makeServerEventSubscription(matching: {
                     GatewayPush.event($0).isTerminalChatEvent

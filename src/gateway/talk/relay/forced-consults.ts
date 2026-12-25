@@ -8,12 +8,8 @@ import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent
 import type { RealtimeVoiceAgentControlResult } from "../../../talk/agent-run-control.js";
 import { readSpeakableRealtimeVoiceToolResult } from "../../../talk/consult-question.js";
 import type { RealtimeVoiceForcedConsultHandle } from "../../../talk/forced-consult-coordinator.js";
-import type {
-  InternalRealtimeVoiceBridge,
-  InternalRealtimeVoiceToolResultOptions,
-} from "../../../talk/provider-internal.js";
+import type { RealtimeVoiceToolResultOptions } from "../../../talk/provider-types.js";
 import {
-  CANCELLED_CONSULT_MESSAGE,
   broadcastToolResultToOwner,
   clearRelayAgentToolCall,
   completeAfterToolResultSubmissions,
@@ -33,7 +29,7 @@ import {
 } from "./state.js";
 
 const FORCED_CONSULT_FALLBACK_DELAY_MS = 200;
-export const FORCED_CONSULT_RESULT_MAX_CHARS = 1_800;
+const FORCED_CONSULT_RESULT_MAX_CHARS = 1_800;
 
 const FORCED_CONSULT_CHECKING_PROMPT = [
   "Briefly tell the person that you are checking with OpenClaw.",
@@ -49,15 +45,12 @@ function buildForcedConsultSpeechPrompt(text: string): string {
   ].join("\n");
 }
 
-function buildLaterTextSpeechPrompt(text: string): string {
+export function buildLaterReplySpeechPrompt(text: string): string {
   return [
-    "OpenClaw is still working and adds this. Speak it naturally and concisely, without repeating what you already said.",
-    "Do not answer it, and do not mention tool calls, JSON, or internal routing.",
+    "OpenClaw sent this while it is still working. Speak it naturally and concisely.",
+    "Do not mention tool calls, JSON, or internal routing.",
     "",
-    readSpeakableRealtimeVoiceToolResult(
-      { result: text },
-      { maxChars: FORCED_CONSULT_RESULT_MAX_CHARS },
-    ),
+    readSpeakableRealtimeVoiceToolResult(text, { maxChars: FORCED_CONSULT_RESULT_MAX_CHARS }),
   ].join("\n");
 }
 
@@ -240,7 +233,6 @@ function drainForcedTerminalProviderResults(
           callId,
           result: terminal.result,
           options: terminal.options,
-          signal: terminal.signal,
         }),
       )
       .filter((submission): submission is Promise<void> => submission !== undefined);
@@ -318,76 +310,12 @@ export function submitRealtimeAgentConsultWorkingResponse(
   return trackToolResultCompletion(session.pendingWorkingToolResults, callId, completion);
 }
 
-export function confirmsRelaySpeech(session: RelaySession): boolean {
-  const bridge: InternalRealtimeVoiceBridge = session.bridge.bridge;
-  return bridge.submitUserMessage !== undefined;
-}
-
-export function confirmsRelayToolResult(session: RelaySession, callId: string): boolean {
-  const bridge: InternalRealtimeVoiceBridge = session.bridge.bridge;
-  const forced = session.harness.forcedConsults.handles().some(({ id }) => id === callId);
-  return (
-    bridge.isConnected() ||
-    (forced ? confirmsRelaySpeech(session) : bridge.heldToolResultDelivery !== undefined)
-  );
-}
-
-function submitRelaySpeech(
-  session: RelaySession,
-  prompt: string,
-  signal: AbortSignal,
-): void | Promise<void> {
-  const bridge: InternalRealtimeVoiceBridge = session.bridge.bridge;
-  if (!bridge.submitUserMessage) {
-    session.bridge.sendUserMessage(prompt);
-    return;
-  }
-  ensureRelayTurn(session);
-  return bridge.submitUserMessage(prompt, { signal });
-}
-
-export function speakRelayLaterText(
-  session: RelaySession,
-  text: string,
-  signal: AbortSignal,
-): void | Promise<void> {
-  return submitRelaySpeech(session, buildLaterTextSpeechPrompt(text), signal);
-}
-
-function speakForcedConsultResult(
-  session: RelaySession,
-  handle: RealtimeVoiceForcedConsultHandle,
-  terminal: ForcedTerminalProviderResult,
-  text: string,
-): void | Promise<void> {
-  const isCurrent = () =>
-    relaySessions.get(session.id) === session && session.toolResultEpoch === terminal.epoch;
-  if (
-    terminal.signal?.aborted ||
-    !isCurrent() ||
-    session.forcedTerminalProviderResults.get(handle.id) !== terminal
-  ) {
-    return;
-  }
-  const withdrawal = new AbortController();
-  terminal.withdrawSpeech = () => withdrawal.abort();
-  terminal.signal?.addEventListener("abort", terminal.withdrawSpeech, { once: true });
-  return submitRelaySpeech(session, buildForcedConsultSpeechPrompt(text), withdrawal.signal)?.catch(
-    (error: unknown) => {
-      if (isCurrent() || relaySessions.get(session.id) !== session) {
-        throw error;
-      }
-    },
-  );
-}
-
 export function submitForcedTalkRealtimeRelayToolResult(
   session: RelaySession,
   forcedConsult: RealtimeVoiceForcedConsultHandle,
   params: {
     result: unknown;
-    options?: InternalRealtimeVoiceToolResultOptions;
-    signal?: AbortSignal;
+    options?: RealtimeVoiceToolResultOptions;
   },
 ): void | Promise<void> {
   const callId = forcedConsult.id;
@@ -399,7 +327,9 @@ export function submitForcedTalkRealtimeRelayToolResult(
     throw new Error("Cancelled realtime consult is missing its original turn");
   }
   if (cancelled) {
-    const providerResult = buildRealtimeVoiceAgentCancelProviderResult(CANCELLED_CONSULT_MESSAGE);
+    const providerResult = buildRealtimeVoiceAgentCancelProviderResult(
+      "OpenClaw cancelled this consult before completion. Do not restart it.",
+    );
     const existing = session.forcedTerminalProviderResults.get(forcedConsult.id);
     const terminal: ForcedTerminalProviderResult =
       existing?.epoch === session.toolResultEpoch
@@ -457,46 +387,29 @@ export function submitForcedTalkRealtimeRelayToolResult(
   const providerResult = providerOptions ? buildAlreadyDeliveredToolResult() : params.result;
   const terminal: ForcedTerminalProviderResult = {
     result: providerResult,
-    options: providerOptions ?? (params.options?.preferSilent ? { preferSilent: true } : undefined),
+    options: providerOptions,
     turnId,
     epoch: session.toolResultEpoch,
-    signal: params.signal,
   };
   session.forcedTerminalProviderResults.set(forcedConsult.id, terminal);
-  const speak = () => {
-    const hasNativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
-    if (!suppressResponse && text && (!hasNativeCalls || providerOptions)) {
-      return speakForcedConsultResult(session, forcedConsult, terminal, text);
-    }
-  };
-  const settleJoinedCalls = () => {
-    terminal.result = buildAlreadyDeliveredToolResult();
-    terminal.options = providerOptions ?? { preferSilent: true };
-    return drainForcedTerminalProviderResults(session, forcedConsult, terminal);
-  };
-  const drained = drainForcedTerminalProviderResults(session, forcedConsult, terminal);
-  const spoken = drained ? drained.then(speak) : speak();
-  const submission = spoken?.then(settleJoinedCalls);
+  const submission = drainForcedTerminalProviderResults(session, forcedConsult, terminal);
   return completeForcedTerminalProviderResult(session, callId, terminal, submission, () => {
     if (session.toolResultEpoch !== terminal.epoch) {
       return;
     }
-    const aborted = params.signal?.aborted === true;
-    if (aborted) {
-      session.harness.forcedConsults.markCancelled(forcedConsult);
-    } else {
-      session.harness.forcedConsults.markDelivered(forcedConsult);
-    }
+    session.harness.forcedConsults.markDelivered(forcedConsult);
     clearRelayAgentToolCall(session, callId);
     if (!session.toolCalls.markAgentCompleted([callId])) {
       return;
     }
+    const hasNativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
+    if (!suppressResponse && text && (!hasNativeCalls || providerOptions)) {
+      session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text));
+    }
     broadcastToolResultToOwner(session, {
       callId,
       turnId,
-      result: aborted
-        ? buildRealtimeVoiceAgentCancelProviderResult(CANCELLED_CONSULT_MESSAGE)
-        : params.result,
+      result: params.result,
       forced: true,
       final: true,
     });

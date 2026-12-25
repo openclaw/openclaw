@@ -1,0 +1,245 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { emitAgentEvent } from "../../../infra/agent-events.js";
+import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
+import { RUN_FAILURE_FALLBACK_SUMMARY } from "../../../shared/run-failure-notice.js";
+import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
+import { useRelayFixtures } from "./fixture.test-support.js";
+import {
+  createIdleRelayProvider,
+  ensureActiveRelayTurnId,
+  makeRelayTransport,
+} from "./index.test-support.js";
+import {
+  cancelTalkRealtimeRelayTurn,
+  followSteeredTalkConsult,
+  submitTalkRealtimeRelayToolResult,
+} from "./operations.js";
+import type { RelayAgentRunRegistration, RelaySession } from "./state.js";
+
+vi.mock(import("../../../talk/client-voice-session.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  resolveClientVoiceRunBinding: vi.fn(),
+}));
+
+const LATER_PREFIX = "OpenClaw sent this while it is still working.";
+const PLAYBACK_MS = 1_000;
+
+describe("steered realtime relay consults", () => {
+  const createRelay = useRelayFixtures();
+  let request: Parameters<RealtimeVoiceProviderPlugin["createBridge"]>[0];
+  let bridge: ReturnType<typeof createBridge>;
+  let relay: RelaySession;
+  let runId: string;
+  let runs = 0;
+
+  function createBridge() {
+    return makeRelayTransport({
+      sendUserMessage: vi.fn<(text: string) => void>(),
+      supportsToolResultSuppression: true,
+    });
+  }
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    runId = `active-run-${++runs}`;
+    bridge = createBridge();
+    const provider = createIdleRelayProvider((input) => {
+      request = input;
+      return bridge;
+    });
+    ({ relay } = await createRelay({ provider }));
+    ensureActiveRelayTurnId(relay.id);
+    voiceBound(true);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function voiceBound(bound: boolean) {
+    vi.mocked(resolveClientVoiceRunBinding).mockReturnValue(
+      bound ? ({ voiceSessionId: relay.id } as never) : undefined,
+    );
+  }
+
+  function startConsult(callId: string) {
+    request.onToolCall?.({
+      itemId: `item-${callId}`,
+      callId,
+      name: "openclaw_agent_consult",
+      args: { question: callId },
+    });
+    relay.activeAgentToolCalls.set(callId, {
+      run: { runId: `run-${callId}`, sessionKey: "agent:main:main" },
+    } as RelayAgentRunRegistration);
+  }
+
+  function steer(callId: string) {
+    startConsult(callId);
+    followSteeredTalkConsult({
+      connId: relay.connId,
+      consultRunId: `run-${callId}`,
+      steeredRunId: runId,
+    });
+  }
+
+  function emit(stream: string, data: Record<string, unknown>) {
+    emitAgentEvent({ runId, stream, data });
+  }
+
+  function reply(text: string) {
+    emit("assistant", { text, delta: text, itemId: text });
+    emit("tool", { phase: "start", name: "exec" });
+  }
+
+  async function end(data: Record<string, unknown> = { phase: "end" }) {
+    emit("lifecycle", data);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  function submit(callId: string, result: unknown) {
+    void submitTalkRealtimeRelayToolResult({
+      relaySessionId: relay.id,
+      connId: relay.connId,
+      callId,
+      result,
+    });
+  }
+
+  async function playResponse() {
+    request.onAudio(Buffer.alloc(48 * PLAYBACK_MS));
+    request.onResponseDone?.({ status: "completed" });
+    await vi.advanceTimersByTimeAsync(PLAYBACK_MS + 250);
+  }
+
+  const results = () =>
+    bridge.submitToolResult.mock.calls.map(([callId, result, options]) => [
+      callId,
+      result,
+      ...(options ? [options] : []),
+    ]);
+  const laterTexts = () =>
+    bridge.sendUserMessage.mock.calls.map(([text]) => {
+      expect(text).toContain(LATER_PREFIX);
+      return text.split("\n").at(-1);
+    });
+  const delivered = expect.objectContaining({ status: "already_delivered" });
+  const silent = { suppressResponse: true };
+
+  it("answers the consult, then speaks later replies and the closing message in turn", async () => {
+    startConsult("first");
+    steer("second");
+    submit("second", { result: "" });
+    expect(results()).toEqual([]);
+
+    reply("The answer");
+    expect(results()).toEqual([["second", { result: "The answer" }]]);
+    reply("Halfway done");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(laterTexts()).toEqual([]);
+
+    await playResponse();
+    expect(laterTexts()).toEqual(["Halfway done"]);
+    emit("assistant", { text: "All done", delta: "All done", itemId: "closing" });
+    await end();
+    submit("first", { result: "All done" });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(results()).toHaveLength(1);
+
+    await playResponse();
+    expect(results().slice(1)).toEqual([["first", { result: "All done" }]]);
+    expect(laterTexts()).toEqual(["Halfway done"]);
+    expect(relay.steeredReplies.size).toBe(0);
+  });
+
+  it("gives the reply to the newest of several consults steered into one run", async () => {
+    steer("second");
+    steer("third");
+    reply("The answer");
+    expect(results()).toEqual([
+      ["second", delivered, silent],
+      ["third", { result: "The answer" }],
+    ]);
+  });
+
+  it("starts at the paragraph that was open when the consult was steered", () => {
+    steer("second");
+    emit("assistant", { text: "Before.\n\nThe answer", delta: " answer" });
+    emit("tool", { phase: "start", name: "exec" });
+    expect(results()).toEqual([["second", { result: "The answer" }]]);
+  });
+
+  it("speaks completed CLI replies and preambles once", async () => {
+    steer("second");
+    emit("assistant", { text: "The answer", delta: "The answer" });
+    emit("assistant", { completedText: "The answer" });
+    emit("item", { kind: "preamble", phase: "end", progressText: "Checking the rest" });
+    await playResponse();
+    expect(results()).toEqual([["second", { result: "The answer" }]]);
+    expect(laterTexts()).toEqual(["Checking the rest"]);
+  });
+
+  it.each([
+    { bound: true, expected: [["second", delivered, silent]] },
+    { bound: false, expected: [["second", { result: "Final text" }]] },
+  ])("leaves the final text to the run's own consult (%j)", async ({ bound, expected }) => {
+    voiceBound(bound);
+    steer("second");
+    emit("assistant", { text: "Final text", delta: "Final text" });
+    await end();
+    await playResponse();
+    expect(results()).toEqual(expected);
+  });
+
+  it("reports a failed run when no other consult does", async () => {
+    voiceBound(false);
+    steer("second");
+    await end({ phase: "error", error: "boom", executionSettled: true });
+    expect(results()).toEqual([["second", { error: RUN_FAILURE_FALLBACK_SUMMARY }]]);
+  });
+
+  it("drops waiting replies when the run is aborted", async () => {
+    steer("second");
+    reply("The answer");
+    reply("Halfway done");
+    steer("third");
+    await end({ phase: "end", aborted: true, stopReason: "stop" });
+    await playResponse();
+    expect(laterTexts()).toEqual([]);
+    expect(results().slice(1)).toEqual([
+      ["third", expect.objectContaining({ status: "cancelled" }), silent],
+    ]);
+  });
+
+  it("stops following when the turn is cancelled", async () => {
+    steer("second");
+    reply("The answer");
+    reply("Halfway done");
+    void cancelTalkRealtimeRelayTurn({ relaySessionId: relay.id, connId: relay.connId });
+    request.onResponseDone?.({ status: "cancelled" });
+    reply("Never spoken");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(results()).toHaveLength(1);
+    expect(laterTexts()).toEqual([]);
+    expect(relay.steeredReplies.size).toBe(0);
+  });
+
+  it("points to the chat when replies arrive faster than they can be spoken", async () => {
+    steer("second");
+    for (const text of ["one", "two", "three", "four", "five", "six"]) {
+      reply(text);
+    }
+    for (let turn = 0; turn < 6; turn++) {
+      await playResponse();
+    }
+    expect(results()).toEqual([["second", { result: "one" }]]);
+    expect(laterTexts()).toEqual(["two", "three", "four", "There are more messages in the chat."]);
+  });
+
+  it("submits results directly when nothing was steered", async () => {
+    startConsult("first");
+    request.onAudio(Buffer.alloc(48 * PLAYBACK_MS));
+    submit("first", { result: "Done" });
+    expect(results()).toEqual([["first", { result: "Done" }]]);
+  });
+});

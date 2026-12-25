@@ -27,15 +27,9 @@ const loadGoogleRealtimeVoiceProvider = createLazyRuntimeSurface(
 const GOOGLE_REALTIME_LAZY_MAX_PENDING_USER_MESSAGES = 128;
 const GOOGLE_REALTIME_LAZY_MAX_PENDING_USER_MESSAGE_BYTES = 256 * 1024;
 
-type GoogleRealtimeVoiceBridge = RealtimeVoiceBridge & {
-  submitUserMessage?: (text: string, options?: { signal?: AbortSignal }) => void | Promise<void>;
-  heldToolResultDelivery?: (callId: string) => Promise<void> | undefined;
-  withdrawToolResult?: (callId: string) => boolean;
-};
-
 function createLazyGoogleRealtimeVoiceBridge(
   req: RealtimeVoiceBridgeCreateRequest,
-): GoogleRealtimeVoiceBridge {
+): RealtimeVoiceBridge {
   const model = normalizeOptionalString(req.providerConfig.model) ?? "";
   const duplex = isGoogleLiveDuplexModel(model);
   let bridgeReady = false;
@@ -141,12 +135,6 @@ function createLazyGoogleRealtimeVoiceBridge(
           pendingUserMessages.push(text);
           pendingUserMessageBytes += messageBytes;
         },
-    submitUserMessage: duplex
-      ? undefined
-      : (text, options) => {
-          const bridge: GoogleRealtimeVoiceBridge = requireBridge();
-          return bridge.submitUserMessage?.(text, options);
-        },
     triggerGreeting: duplex
       ? undefined
       : (instructions) => {
@@ -172,14 +160,6 @@ function createLazyGoogleRealtimeVoiceBridge(
         return undefined;
       }
       return requireBridge().submitToolResult(callId, result, options);
-    },
-    heldToolResultDelivery: (callId) => {
-      const bridge: GoogleRealtimeVoiceBridge | undefined = lifecycle.bridge;
-      return bridge?.heldToolResultDelivery?.(callId);
-    },
-    withdrawToolResult: (callId) => {
-      const bridge: GoogleRealtimeVoiceBridge | undefined = lifecycle.bridge;
-      return bridge?.withdrawToolResult?.(callId) ?? false;
     },
     acknowledgeMark: () => {},
     close: lifecycle.close,

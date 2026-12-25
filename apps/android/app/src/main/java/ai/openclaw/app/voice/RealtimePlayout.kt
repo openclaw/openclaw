@@ -29,16 +29,13 @@ internal class RealtimePlayout(
 ) {
   class Session(
     val onState: (Boolean, Any?) -> Unit,
-    val onMark: (String, Boolean) -> Unit,
+    val onMark: (String) -> Unit,
     val onFailure: (String) -> Unit,
   ) {
     @Volatile var active = true
       internal set
 
     @Volatile internal var epoch = 0L
-
-    // Owned by the playout actor: audio lost since the last mark, reported with the next one.
-    internal var lostAudio = false
   }
 
   private sealed interface Command {
@@ -53,7 +50,6 @@ internal class RealtimePlayout(
       val session: Session,
       val epoch: Long,
       val name: String,
-      val discarded: Boolean,
     ) : Command
 
     data class RefreshState(
@@ -64,7 +60,6 @@ internal class RealtimePlayout(
     data class Clear(
       val session: Session,
       val acknowledge: Boolean,
-      val requested: Boolean,
       val completion: CompletableDeferred<Unit>,
     ) : Command
   }
@@ -72,7 +67,6 @@ internal class RealtimePlayout(
   private data class Mark(
     val name: String,
     val frame: Long,
-    val discarded: Boolean,
   )
 
   // Epoch changes and admission share one lock: new audio can never overtake its clear.
@@ -91,7 +85,6 @@ internal class RealtimePlayout(
   private var owner: Session? = null
   private var statusOwner: Any? = null
   private var writtenFrames = 0L
-  private var markedFrames = 0L
   private val timestamp = AudioTimestamp()
   private var approximateEndMs = 0L
   private var timestampOriginNs = 0L
@@ -135,11 +128,7 @@ internal class RealtimePlayout(
             }
             when (command) {
               is Command.Audio -> {
-                if (!command.session.active) continue
-                if (command.epoch != command.session.epoch) {
-                  command.session.lostAudio = true
-                  continue
-                }
+                if (!command.session.active || command.epoch != command.session.epoch) continue
                 try {
                   write(command)
                 } catch (error: CancellationException) {
@@ -152,15 +141,12 @@ internal class RealtimePlayout(
 
               is Command.Mark -> {
                 if (!command.session.active) continue
-                val discarded = command.discarded || command.session.lostAudio
-                command.session.lostAudio = false
                 if (owner === command.session) {
-                  marks += Mark(command.name, writtenFrames, discarded)
-                  markedFrames = writtenFrames
+                  marks += Mark(command.name, writtenFrames)
                   // An interrupted mark acknowledges only after the queued clear has flushed audio.
                   if (command.epoch == command.session.epoch) poll()
                 } else {
-                  command.session.onMark(command.name, discarded)
+                  command.session.onMark(command.name)
                 }
               }
 
@@ -179,7 +165,6 @@ internal class RealtimePlayout(
               is Command.Clear -> {
                 try {
                   if (owner === command.session) retire(command.acknowledge)
-                  if (command.requested) command.session.lostAudio = false
                   command.completion.complete(Unit)
                 } catch (error: RuntimeException) {
                   command.completion.completeExceptionally(error)
@@ -205,8 +190,7 @@ internal class RealtimePlayout(
   fun mark(
     session: Session,
     name: String,
-    discarded: Boolean = false,
-  ) = offer(session, 0) { Command.Mark(session, session.epoch, name, discarded) }
+  ) = offer(session, 0) { Command.Mark(session, session.epoch, name) }
 
   fun refreshState(
     session: Session,
@@ -240,17 +224,15 @@ internal class RealtimePlayout(
     return null
   }
 
-  /** [requested] marks a clear from the Gateway, which already knows that the audio before it is gone. */
   fun clear(
     session: Session,
     acknowledge: Boolean = true,
-    requested: Boolean = false,
   ): CompletableDeferred<Unit> =
     synchronized(mailboxLock) {
       session.epoch++
       if (!acknowledge) session.active = false
       CompletableDeferred<Unit>().also { completion ->
-        if (!commands.trySend(Command.Clear(session, acknowledge, requested, completion)).isSuccess) completion.cancel()
+        if (!commands.trySend(Command.Clear(session, acknowledge, completion)).isSuccess) completion.cancel()
       }
     }
 
@@ -311,10 +293,7 @@ internal class RealtimePlayout(
         }
       }
     }
-    if (!command.session.active || command.epoch != command.session.epoch) {
-      command.session.lostAudio = true
-      return
-    }
+    if (!command.session.active || command.epoch != command.session.epoch) return
     command.session.onState(true, statusOwner)
   }
 
@@ -353,7 +332,7 @@ internal class RealtimePlayout(
     val waitingForPresentation = if (hasTimestamp) futureNs > 0 else remainingMs > 0
     val ready = marks.filter { it.frame <= presented }
     marks.removeAll(ready.toSet())
-    if (session.active) ready.forEach { session.onMark(it.name, it.discarded) }
+    if (session.active) ready.forEach { session.onMark(it.name) }
     stalledMs = if (headPosition > lastHeadPosition || waitingForPresentation) 0 else stalledMs + if (periodic) 20 else 0
     lastHeadPosition = headPosition
     if (presented >= writtenFrames && !waitingForPresentation) {
@@ -379,8 +358,6 @@ internal class RealtimePlayout(
 
   private fun retire(acknowledge: Boolean) {
     val session = owner
-    val interrupted = isPlaying
-    if (interrupted && writtenFrames > markedFrames) session?.lostAudio = true
     try {
       track?.let { output ->
         runCatching { output.pause() }
@@ -393,7 +370,6 @@ internal class RealtimePlayout(
       gain = 1f
       owner = null
       writtenFrames = 0
-      markedFrames = 0
       approximateEndMs = 0
       timestamp.nanoTime = 0
       lastHeadPosition = 0
@@ -401,9 +377,9 @@ internal class RealtimePlayout(
       isPlaying = false
       session?.onState(false, statusOwner)
       statusOwner = null
-      val retired = marks.toList()
+      val discarded = marks.toList()
       marks.clear()
-      if (acknowledge && session?.active == true) retired.forEach { session.onMark(it.name, it.discarded || interrupted) }
+      if (acknowledge && session?.active == true) discarded.forEach { session.onMark(it.name) }
     }
   }
 }

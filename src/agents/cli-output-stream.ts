@@ -157,9 +157,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       return;
     }
     if (classifyClaudeCommentary) {
-      if (!pendingClaudeText.trim() && delta.trim()) {
-        params.onHeldTextStart?.();
-      }
       pendingClaudeText += delta;
       return;
     }

@@ -1230,15 +1230,11 @@ describe("talk.session unified handlers", () => {
       turnId: "turn-old",
     });
 
-    for (const mark of [
-      { markName: "audio-mark-1" },
-      { markName: "audio-mark-2", discarded: true },
-      { markName: "audio-mark-3", discarded: false },
-    ]) {
-      const markRespond = await action("acknowledgeMark", mark, "3-mark");
-      expectRelayCall(mocks.acknowledgeTalkRealtimeRelayMark, mark);
-      expectRespondOk(markRespond, { ok: true });
-    }
+    const markRespond = await action("acknowledgeMark", { markName: "audio-mark-1" }, "3-mark");
+    expectRelayCall(mocks.acknowledgeTalkRealtimeRelayMark, {
+      markName: "audio-mark-1",
+    });
+    expectRespondOk(markRespond, { ok: true });
 
     let acceptToolResult!: () => void;
     mocks.submitTalkRealtimeRelayToolResult.mockReturnValueOnce(

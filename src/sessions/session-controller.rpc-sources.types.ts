@@ -45,7 +45,6 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   projectSessionTerminalObservedAt?: number;
   projectSessionTerminalPersistence?: Promise<void>;
   kind?: "chat-send" | "agent";
-  pendingReplyAfterAdoption?: true;
 };
 
 export type RpcSourceRef = Readonly<{ input: SessionControllerInput; adapter: RpcSourceAdapter }>;

@@ -79,6 +79,5 @@ export const GATEWAY_SERVER_CAPS = {
   TASK_SUGGESTIONS_ACCEPT_MODES: "taskSuggestions.acceptModes",
   TALK_CHAT_SETTINGS: "talk-chat-settings",
   TALK_SESSION_CLOSE_DISPOSITION: "talk-session-close-disposition",
-  TALK_MARK_DISCARDED: "talk-mark-discarded",
   UPDATE_RUN_CONSENT_IDENTITY: "update-run-consent-identity-v1",
 } as const;
