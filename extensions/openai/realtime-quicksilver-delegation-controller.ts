@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   RealtimeVoiceAgentConsultRunner,
@@ -573,7 +574,12 @@ export class OpenAIQuicksilverDelegationController {
   }
 
   private appendConsultResult(delegationId: string, text: string, binding?: ConsultBinding): void {
-    if (!this.sendAppend(text, "speakable", delegationId)) {
+    const delivery = this.options.onDelegationConsultDelivery;
+    const eventIds =
+      binding && delivery && isOpenAIGptLiveApiModel(this.options.model)
+        ? new Set<string>()
+        : undefined;
+    if (!this.sendAppend(text, "speakable", delegationId, this.options.getSocket(), eventIds)) {
       this.revokeRequesterFinal();
     } else if (binding) {
       // A successful steer keeps the run but changes the item that receives
@@ -581,12 +587,15 @@ export class OpenAIQuicksilverDelegationController {
       if (this.lastVoiceRequest?.id === delegationId) {
         this.lastVoiceRequest.answer = { text, binding };
       }
-      if (this.options.onDelegationConsultDelivery && isOpenAIGptLiveApiModel(this.options.model)) {
-        // Public events carry deltas only. Finalize earlier speech separately
-        // from the readback, without consuming the next consult's context.
-        this.transcript.beginPublicReadback({ onTranscript: this.options.onTranscript });
+      const deliver = () => delivery?.({ delegationItemId: delegationId, ...binding });
+      if (eventIds) {
+        this.transcript.beginPublicReadback(
+          { eventIds, deliver },
+          { onTranscript: this.options.onTranscript },
+        );
+      } else {
+        deliver();
       }
-      this.options.onDelegationConsultDelivery?.({ delegationItemId: delegationId, ...binding });
     }
   }
 
@@ -619,6 +628,7 @@ export class OpenAIQuicksilverDelegationController {
     channel: "speakable" | "commentary",
     delegationId?: string,
     socket = this.options.getSocket(),
+    eventIds?: Set<string>,
   ): boolean {
     if (channel === "speakable") {
       this.transcript.endPublicReadback({ onTranscript: this.options.onTranscript });
@@ -634,16 +644,17 @@ export class OpenAIQuicksilverDelegationController {
       ) {
         return false;
       }
-      socket.send(
-        JSON.stringify(
-          buildOpenAIQuicksilverContextAppend({
-            model: this.options.model,
-            text: chunk,
-            channel,
-            delegationId,
-          }),
-        ),
-      );
+      const append = buildOpenAIQuicksilverContextAppend({
+        model: this.options.model,
+        text: chunk,
+        channel,
+        delegationId,
+      });
+      const eventId = eventIds ? randomUUID() : undefined;
+      if (eventId) {
+        eventIds?.add(eventId);
+      }
+      socket.send(JSON.stringify(eventId ? { ...append, event_id: eventId } : append));
     }
     return true;
   }

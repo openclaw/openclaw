@@ -11,7 +11,7 @@ export type OpenAIQuicksilverInboundEvent =
     }
   | { kind: "audio-cleared" }
   | { kind: "audio"; data: string }
-  | { kind: "transcript-delta"; role: "user" | "assistant"; text: string }
+  | { kind: "transcript-delta"; role: "user" | "assistant"; text: string; clientEventId?: string }
   | { kind: "transcript-done"; role: "user" | "assistant"; text: string }
   | { kind: "delegation"; id: string; prompt?: string; userTurnId?: string }
   | { kind: "error"; fatalAuth: boolean }
@@ -95,7 +95,14 @@ const liveSchemas = new Map<string, z.ZodType<OpenAIQuicksilverInboundEvent>>([
   ],
   [
     "session.output_transcript.delta",
-    liveTranscriptSchema.transform(({ delta }) => transcriptDelta("assistant", delta)),
+    liveTranscriptSchema
+      .extend({ client_event_id: z.string().nullish() })
+      .transform(({ delta, client_event_id }) => ({
+        kind: "transcript-delta",
+        role: "assistant",
+        text: delta,
+        ...(client_event_id ? { clientEventId: client_event_id } : {}),
+      })),
   ],
   [
     "session.output_audio.delta",
