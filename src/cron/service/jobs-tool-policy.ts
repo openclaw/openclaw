@@ -84,6 +84,7 @@ export function resolveCronRequesterExecutionRevision(job: CronStoredJob): strin
     ownerProfileId: _ownerProfileId,
     ownerTransferPending: _ownerTransferPending,
     toolsAllowProvenance: _toolsAllowProvenance,
+    scopeLimit: _scopeLimit,
     ...executableJob
   } = job;
   return resolveCronJobRunRevision(executableJob);
@@ -97,7 +98,6 @@ function cronTaskRevision(job: CronStoredJob, previous: CronStoredJob): string {
   return resolveCronOperatorExecutionRevision({
     ...job,
     name: previous.payload.kind === "agentTurn" ? job.name : previous.name,
-    scopeLimit: undefined,
     ...(isTimeScheduledJob(previous) && isTimeScheduledJob(job)
       ? {
           schedule: previous.schedule,
@@ -140,7 +140,9 @@ export function applyCronSaver(params: {
     cronTaskChanged(previousJob, job);
   delete job.ownerTransferPending;
   if (!saver.scopeLimit) {
-    delete job.scopeLimit;
+    if (changed || previousJob.enabled === job.enabled) {
+      delete job.scopeLimit;
+    }
   } else if (changed) {
     job.scopeLimit = saver.scopeLimit;
   }
