@@ -1,12 +1,12 @@
 import { note } from "../../packages/terminal-core/src/note.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
-import { quoteCliArg } from "../cli/quote-cli-arg.js";
+import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { summarizeBackupSchedules } from "../cron/backup-command.js";
 import { resolveCronJobsStorePathFromConfig } from "../cron/store/paths.js";
 import { loadCronJobsStoreWithConfigJobsReadOnly } from "../cron/store/read-only.js";
-import { resolveUserPath } from "../infra/home-dir.js";
+import { resolveUserPath, withUserPathBaseDirectory } from "../infra/home-dir.js";
 import {
   readBackupRuns,
   summarizeBackupFreshness,
@@ -67,8 +67,10 @@ export async function noteBackupDoctorHint(
       resolveCronJobsStorePathFromConfig(cfg, env),
       env,
     );
+    const jobsById = new Map(loaded.store.jobs.map((job) => [job.id, job]));
     const schedules = summarizeBackupSchedules(loaded.store.jobs);
     const targets = summarizeBackupTargets(runs);
+    const quoteGit = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
     const now = Date.now();
     hints.push(
       ...schedules.flatMap((schedule) => {
@@ -76,36 +78,55 @@ export async function noteBackupDoctorHint(
           return [];
         }
         const git = schedule.mode === "git";
-        const destination = git ? resolveUserPath(schedule.target, env) : schedule.target;
+        const job = jobsById.get(schedule.id);
+        const payload = job?.payload.kind === "command" ? job.payload : undefined;
+        const commandEnv = payload?.env ? { ...env, ...payload.env } : env;
+        const destination = git
+          ? withUserPathBaseDirectory(payload?.cwd || undefined, () =>
+              resolveUserPath(schedule.target, commandEnv),
+            )
+          : schedule.target;
         const target = targets.find(
           (entry) =>
             entry.kind === (git ? "git" : "archive") &&
             entry.target === destination &&
             entry.namespace === schedule.namespace,
         );
-        const failed = target?.latest.status === "failed";
+        const cronAt = job?.state.lastRunAtMs;
+        const cronEnd =
+          cronAt === undefined ? undefined : cronAt + (job?.state.lastDurationMs ?? 0);
+        const cronFailed =
+          job?.state.lastRunStatus === "error" &&
+          (cronEnd === undefined || !target?.latestOk || cronEnd >= target.latestOk.createdAt);
+        const ledgerFailed = target?.latest.status === "failed";
+        const failed = ledgerFailed || cronFailed;
         const stale = !target?.latestOk || now - target.latestOk.createdAt > 3 * schedule.everyMs;
-        if (failed && target.latest.id === failure?.id) {
+        if (ledgerFailed && target.latest.id === failure?.id) {
           failure = undefined;
         }
         if (git && destination === push?.archivePath) {
           push = undefined;
         }
-        if (git && !failed && target?.latest.pushFailed) {
-          return [gitPushHint(destination)];
-        }
+        const entryHints =
+          git && !failed && target?.latest.pushFailed ? [gitPushHint(destination)] : [];
         if (!failed && !stale) {
-          return [];
+          return entryHints;
         }
+        const error =
+          ledgerFailed && (!cronFailed || cronAt === undefined || target.latest.createdAt >= cronAt)
+            ? target.latest.error
+            : (job?.state.lastError ?? target?.latest.error);
         const label = git ? "Git" : "offsite";
         const reason = failed
-          ? terminalText`The newest ${label} backup attempt to ${schedule.target} failed${target.latest.error ? `: ${target.latest.error}` : "."}`
+          ? terminalText`The newest ${label} backup attempt to ${schedule.target} failed${error ? `: ${error}` : "."}`
           : target?.latestOk
             ? terminalText`The newest successful ${label} backup to ${schedule.target} is older than three scheduled intervals.`
             : terminalText`No successful ${label} backup to ${schedule.target} is recorded.`;
-        const command = git ? "openclaw backup git log --repository" : "openclaw storage test";
-        const check = formatCliCommand(terminalText`${command} ${quoteCliArg(destination)}`);
-        return [`${reason}\nCheck the destination with ${check}.`];
+        const command = git
+          ? terminalText`openclaw backup git log --repository ${quoteGit(destination)}`
+          : terminalText`openclaw storage test ${schedule.target}`;
+        entryHints.push(`${reason}\nCheck the destination with ${formatCliCommand(command)}.`);
+        return entryHints;
       }),
     );
   }

@@ -8,21 +8,34 @@ import { recordBackupRunOutcome as record } from "../state/backup-run-records.js
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { noteBackupDoctorHint } from "./backup-health.js";
 
-it("tracks failures, push supersession, and edited Git schedules", async () => {
+it("tracks failures, push supersession, cron errors, and edited Git schedules", async () => {
   await withOpenClawTestState({}, async ({ env, path }) => {
-    const repo = path("repo");
-    const job = buildBackupScheduleJob({
+    const cwd = path("srv");
+    const repo = path("srv", "my repo");
+    const baseJob = buildBackupScheduleJob({
       mode: "git",
-      repository: repo + sep,
+      repository: `my repo${sep}`,
       everyMs: 60_000,
       scope: { kind: "all" },
       push: true,
       excludeSecrets: true,
     });
-    await saveCronJobsStore(resolveCronJobsStorePathFromConfig({}, env), {
-      version: 1,
-      jobs: [{ ...job, id: "git", createdAtMs: 1, updatedAtMs: 1, state: {} }],
-    });
+    const saveJob = (state: Record<string, unknown> = {}) =>
+      saveCronJobsStore(resolveCronJobsStorePathFromConfig({}, env), {
+        version: 1,
+        jobs: [
+          {
+            ...baseJob,
+            payload:
+              baseJob.payload.kind === "command" ? { ...baseJob.payload, cwd } : baseJob.payload,
+            id: "git",
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            state,
+          },
+        ],
+      });
+    await saveJob();
     const hints = () => captureStdout(() => noteBackupDoctorHint(env, {}));
     const t = Date.now();
     const git = { env, kind: "git", archivePath: repo, status: "ok" } as const;
@@ -39,12 +52,14 @@ it("tracks failures, push supersession, and edited Git schedules", async () => {
     expect(superseded).toContain("busy");
     expect(superseded).not.toContain("requested push failed");
     await record({ ...archive, status: "ok", createdAt: t });
-    await record({ ...git, target: "abc", createdAt: t - 24e4 });
-    expect(await hints()).toContain("three scheduled intervals");
+    await record({ ...git, target: "abc", pushFailed: true, createdAt: t - 24e4 });
+    expect(await hints()).toMatch(/requested push failed.*three.*scheduled intervals/su);
     await record({ ...git, createdAt: t - 2, pushFailed: true });
     expect(await hints()).toContain("requested push failed");
     await record({ ...git, createdAt: t - 1, status: "failed", error: "locked" });
-    expect(await hints()).toMatch(/locked.*openclaw backup git log/su);
+    expect(await hints()).toMatch(
+      /locked.*openclaw backup git log --repository.*'[^']*my.*repo'/su,
+    );
     await record({ ...git, createdAt: t + 1, pushFailed: true });
     expect((await hints()).match(/requested push failed/gu)).toHaveLength(1);
     await record({ ...git, createdAt: t + 2, status: "failed", error: "locked" });
@@ -52,6 +67,15 @@ it("tracks failures, push supersession, and edited Git schedules", async () => {
     expect(failure.match(/locked/gu)).toHaveLength(1);
     expect(failure).not.toContain("requested push failed");
     await record({ ...git, createdAt: t + 3, target: "def" });
+    expect(await hints()).toBe("");
+    await saveJob({
+      lastRunStatus: "error",
+      lastRunAtMs: t + 10,
+      lastDurationMs: 5,
+      lastError: "timed out",
+    });
+    expect(await hints()).toContain("failed: timed out");
+    await record({ ...git, createdAt: t + 20, target: "ghi" });
     expect(await hints()).toBe("");
   });
 });
