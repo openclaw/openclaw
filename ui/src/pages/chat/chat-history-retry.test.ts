@@ -597,6 +597,9 @@ describe("shared chat history transient recovery", () => {
     [30_250, "denial"],
     [30_750, "answer"],
     [30_750, "denial"],
+    [30_750, "changed leaf"],
+    [30_750, "hidden"],
+    [30_750, "different run"],
   ] as const)(
     "settles a shared retry for a pane joining at %i ms (%s)",
     async (joinAt, outcome) => {
@@ -608,6 +611,7 @@ describe("shared chat history transient recovery", () => {
       const initial = loadChatHistory(first, { deferBranches: true });
       await vi.advanceTimersByTimeAsync(joinAt);
       expect(isChatHistoryRetrying(first)).toBe(true);
+      expect(history()).toHaveLength(joinAt === 30_750 ? 2 : 1);
       const joined = loadChatHistory(second, { deferBranches: true });
       expect(isChatHistoryRetrying(second)).toBe(true);
       retireChatHistoryRead(first, true);
@@ -618,17 +622,23 @@ describe("shared chat history transient recovery", () => {
       await Promise.all([initial, joined]);
       const waiting = getChatHistoryLoadState(second);
       expect(waiting).toMatchObject({ phase: "failed", retryable: true });
+      if (outcome === "changed leaf") {
+        second.chatDisplayedLeafEntryId = "replaced";
+      } else if (outcome === "hidden") {
+        retireChatHistoryRead(second, true);
+      }
+      const savedRun = outcome === "different run" ? "other" : "run";
       const id = history()[1].id;
       socket.emitMessage(
-        outcome === "answer"
+        outcome !== "denial"
           ? gatewaySuccessFrame(id, {
-              sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+              sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: savedRun },
               messages: [
                 {
                   role: "assistant",
                   content: "Saved reply",
                   stopReason: "stop",
-                  __openclaw: { id: "saved", seq: 1, runId: "run" },
+                  __openclaw: { id: "saved", seq: 1, runId: savedRun },
                 },
               ],
             })
@@ -639,12 +649,13 @@ describe("shared chat history transient recovery", () => {
       expect(getChatHistoryLoadState(first).phase).toBe("pending-presentation");
       expect(first.chatMessages).toEqual([]);
       expect(isChatHistoryRetrying(second)).toBe(false);
-      if (joinAt > 30_500) {
+      if (outcome !== "answer" && outcome !== "denial") {
         expect(getChatHistoryLoadState(second)).toBe(waiting);
         expect(second.chatMessages).toEqual([]);
       } else if (outcome === "answer") {
         expect(getChatHistoryLoadState(second).phase).toBe("committed");
-        expect(second.chatMessages.at(-1)).toMatchObject({ content: "Saved reply" });
+        expect(second.chatMessages).toMatchObject([{ content: "Saved reply" }]);
+        expect(second.chatRunId).toBeNull();
       } else {
         expect(getChatHistoryLoadState(second)).toMatchObject({
           phase: "failed",
@@ -2500,18 +2511,23 @@ describe("shared chat history transient recovery", () => {
   });
 
   it.each([
-    [100, "consumed", true, false],
-    [100, "empty", true, false],
-    [30_200, "consumed", true, false],
-    [30_200, "empty", true, false],
-    [30_750, "consumed", true, false],
-    [30_750, "empty", true, false],
-    [100, "empty", false, false],
-    [100, "consumed", true, true],
-    [100, "empty", true, true],
+    [100, "consumed", "navigate", "timely"],
+    [100, "empty", "navigate", "timely"],
+    [30_200, "consumed", "navigate", "timely"],
+    [30_200, "empty", "navigate", "timely"],
+    [30_750, "consumed", "navigate", "timely"],
+    [30_750, "empty", "navigate", "timely"],
+    [100, "empty", "unchanged", "timely"],
+    [100, "consumed", "admission", "timely"],
+    [100, "empty", "admission", "timely"],
+    [30_750, "consumed", "navigate", "late"],
+    [30_750, "empty", "navigate", "late"],
+    [30_750, "addition", "admission", "late"],
   ] as const)(
-    "preserves a shared reader's newer pending page (join=%i, receipt=%s, navigation=%s, admission=%s)",
-    async (joinAt, receipt, navigate, waitAdmission) => {
+    "recovers a shared answer and preserves a newer pending page (%i ms, %s, %s, %s)",
+    async (joinAt, receipt, selection, delivery) => {
+      const navigate = selection !== "unchanged";
+      const waitAdmission = selection === "admission";
       const { client, socket, reads, reply } = await connectHistoryClient();
       const a = makeChatHost({
         client,
@@ -2572,6 +2588,11 @@ describe("shared chat history transient recovery", () => {
       expect(
         shared.every((frame) => JSON.stringify(frame.params.inputRunIds) === '["first"]'),
       ).toBe(true);
+      if (delivery === "late") {
+        await vi.advanceTimersByTimeAsync(60_000 - joinAt);
+        await Promise.all([firstLoad, secondLoad]);
+        expect(getChatHistoryLoadState(b).phase).toBe("failed");
+      }
       socket.emitMessage(
         gatewaySuccessFrame(shared.at(-1)!.id, {
           sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
@@ -2583,7 +2604,10 @@ describe("shared chat history transient recovery", () => {
               __openclaw: { id: "saved", seq: 1, runId: "run" },
             },
           ],
-          pendingInputs: { items: [], total: 0, queuedCount: 0 },
+          pendingInputs:
+            receipt === "addition"
+              ? { items: [{ ...first, id: "stale", runId: "stale" }], total: 3, queuedCount: 3 }
+              : { items: [], total: 0, queuedCount: 0 },
           inputReceipts:
             receipt === "consumed"
               ? [{ runId: "first", state: "consumed", consumedByEventId: "saved" }]
@@ -2593,8 +2617,17 @@ describe("shared chat history transient recovery", () => {
         }),
       );
       await Promise.all([firstLoad, secondLoad]);
-      expect(b.chatMessages).toContainEqual(expect.objectContaining({ content: "Finished" }));
-      expect(getChatPendingInputs(a)?.queuedInputs).toEqual([]);
+      if (delivery === "late") {
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.dynamicImportSettled();
+      }
+      for (const pane of [a, b]) {
+        expect(pane.chatMessages).toMatchObject([{ content: "Finished" }]);
+        expect(getChatHistoryLoadState(pane).phase).toBe("committed");
+      }
+      expect(getChatPendingInputs(a)?.queuedInputs.map((item) => item.runId)).toEqual(
+        receipt === "addition" ? ["stale"] : [],
+      );
       expect(getChatPendingInputs(b)?.queuedInputs.map((item) => item.runId)).toEqual(
         navigate ? (receipt === "consumed" ? ["later"] : ["first", "later"]) : [],
       );
@@ -2602,6 +2635,7 @@ describe("shared chat history transient recovery", () => {
         expect(getChatPendingInputs(b)?.page).toEqual(newer);
         expect(readChatHistoryState(b, "next")?.stateRevision.pendingInputs).toBeUndefined();
       }
+      expect(history()).toHaveLength(shared.length + Number(navigate));
       expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
     },
   );
@@ -2828,76 +2862,6 @@ describe("shared chat history transient recovery", () => {
     expect(view?.queuedInputs.map((item) => item.runId)).toEqual(expected);
     expect(view?.queuedCount).toBe(expected.length);
     expect(readChatHistoryState(state, "old")).toBeUndefined();
-  });
-
-  it("does not replay a retained response to a pane that joined after dispatch", async () => {
-    const { client, socket, reads, reply } = await connectHistoryClient();
-    const a = makeChatHost({
-      client,
-      connected: true,
-      sessionKey: "main",
-      currentSessionId: "s",
-      chatRunId: "run",
-      chatMessagesBySession: new Map(),
-    });
-    const b = makeChatHost({
-      client,
-      connected: true,
-      sessionKey: "main",
-      currentSessionId: "s",
-      chatRunId: "run",
-      chatMessagesBySession: new Map(),
-    });
-    b.sessions = a.sessions;
-    const { first, later } = queuedPair();
-    for (const host of [a, b]) {
-      applyChatPendingInputs(host, { items: [first], total: 1, queuedCount: 1 });
-    }
-    const history = () => reads().filter((frame) => frame.method === "chat.history");
-    const firstLoad = loadChatHistory(a, { deferBranches: true });
-    await vi.advanceTimersByTimeAsync(30_750);
-    reply(history()[0].id, []);
-    const secondLoad = loadChatHistory(b, { deferBranches: true });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(history()).toHaveLength(2);
-    const newer = { items: [first, later], total: 2, queuedCount: 2 };
-    const navigation = loadChatPendingInputs(b);
-    await vi.dynamicImportSettled();
-    const page = history().at(-1)!;
-    expect(page.params.limit).toBe(20);
-    socket.emitMessage(gatewaySuccessFrame(page.id, { sessionId: "s", pendingInputs: newer }));
-    await navigation;
-    await vi.advanceTimersByTimeAsync(29_250);
-    await Promise.all([firstLoad, secondLoad]);
-    expect(getChatHistoryLoadState(b).phase).toBe("failed");
-    socket.emitMessage(
-      gatewaySuccessFrame(history()[1].id, {
-        sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
-        messages: [
-          {
-            role: "assistant",
-            content: "Finished",
-            stopReason: "stop",
-            __openclaw: { id: "saved", seq: 1, runId: "run" },
-          },
-        ],
-        pendingInputs: { items: [], total: 0, queuedCount: 0 },
-        inputReceipts: [{ runId: "first", state: "consumed", consumedByEventId: "saved" }],
-        deltaCursor: "next",
-        stateRevision: { pendingInputs: "old" },
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.dynamicImportSettled();
-    expect(a.chatMessages).toContainEqual(expect.objectContaining({ content: "Finished" }));
-    expect(b.chatMessages).not.toContainEqual(expect.objectContaining({ content: "Finished" }));
-    expect(getChatHistoryLoadState(b).phase).toBe("failed");
-    expect(getChatPendingInputs(b)?.queuedInputs.map((item) => item.runId)).toEqual([
-      "first",
-      "later",
-    ]);
-    expect(getChatPendingInputs(b)?.page).toEqual(newer);
-    expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
   });
 
   it("keeps a newer shared-reader page while a superseding history read starts", async () => {

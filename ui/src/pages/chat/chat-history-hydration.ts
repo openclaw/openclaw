@@ -341,8 +341,8 @@ export async function hydrateChatHistory(
       {
         isCurrent,
         signal: read.signal,
+        onDispatch: inputSnapshot.issue,
         captureRun: (pending) => {
-          inputSnapshot.issue();
           recovery = pending && ownsTurn() ? pending : undefined;
           return pending ? recovery && turn : captureChatHistoryRun(state, isCurrent);
         },

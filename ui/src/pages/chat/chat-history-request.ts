@@ -70,7 +70,7 @@ type SharedChatHistoryResponse = ChatHistoryResponse & {
 type SharedChatHistoryRequest = {
   controller: AbortController;
   deadline: AbortController;
-  retrying?: boolean;
+  retry?: "pending" | "retained";
   subscribers: Set<SharedChatHistoryConsumer>;
   promise: Promise<SharedChatHistoryResponse>;
 };
@@ -80,6 +80,7 @@ type SharedChatHistoryConsumer = {
   isCurrent: () => boolean;
   signal?: AbortSignal;
   run?: ChatHistoryRunObservation;
+  onDispatch?: () => void;
   captureRun?: (afterTimeout: boolean) => ChatHistoryRunObservation | undefined;
   onRetry?: () => void;
 };
@@ -96,7 +97,10 @@ type SharedChatHistoryArgs = [
   sessionKey: string,
   requestAgentId: string | undefined,
   consumerOwner: object,
-  consumerObservation: Pick<SharedChatHistoryConsumer, "isCurrent" | "signal" | "onRetry"> & {
+  consumerObservation: Pick<
+    SharedChatHistoryConsumer,
+    "isCurrent" | "signal" | "onRetry" | "onDispatch"
+  > & {
     captureRun?: (recovery?: ChatHistoryRecovery) => ChatHistoryRunObservation | undefined;
   },
   cursor?: string,
@@ -186,8 +190,14 @@ export function requestSharedHistory(
       let retain = false;
       const retry = afterTimeout && method === "chat.history";
       for (const entry of subscribers) {
+        if (!initial) {
+          entry.onDispatch?.();
+        }
         entry.run = initial?.owner === entry.owner ? initial.run : entry.captureRun?.(retry);
         retain ||= retry && Boolean(entry.run);
+      }
+      if (retain && shared) {
+        shared.retry = "retained";
       }
       const observation =
         initial?.observation ??
@@ -230,7 +240,7 @@ export function requestSharedHistory(
       request: attempt,
       onRetry: () => {
         if (shared) {
-          shared.retrying = true;
+          shared.retry = "pending";
         }
         for (const entry of subscribers) {
           entry.onRetry?.();
@@ -250,7 +260,10 @@ export function requestSharedHistory(
       ? { ...response, observation: { ...response.observation, run: consumer.run } }
       : response,
   );
-  if (pending.retrying) {
+  if (pending.retry === "retained") {
+    consumer.run = consumer.captureRun?.(true);
+  }
+  if (pending.retry) {
     consumer.onRetry?.();
   }
   return racePromiseWithAbortSignal(result, pending.deadline.signal, (signal) => signal.reason);
