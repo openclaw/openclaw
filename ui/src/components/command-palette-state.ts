@@ -47,6 +47,7 @@ import { CommandPaletteModes, paletteDraftShape } from "./command-palette-mode.t
 import {
   buildCommandPaletteSessionItems,
   listCommandPaletteSessions,
+  relatedChatItems,
   searchPaletteWords,
   SESSION_SEARCH_SCOPE,
   type PaletteSessionListSource,
@@ -66,6 +67,19 @@ export type CommandPaletteProperties = {
   desktopAvailable: boolean;
   custodianAvailable: boolean;
 };
+
+type SessionSearchStatus =
+  | "words"
+  | "archive"
+  | "finding"
+  | "related"
+  | "plugin"
+  | "model"
+  | "platform"
+  | "storage"
+  | "busy"
+  | "documents"
+  | null;
 
 type CatalogLoad = {
   client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
@@ -153,8 +167,9 @@ export class CommandPaletteState {
   private readonly catalogEntries = new Map<CommandPaletteCatalogSource, CommandPaletteItem[]>();
   private readonly catalogFailures = new Set<CommandPaletteCatalogSource>();
   private sessionSearchRead: { promise: Promise<void> } | undefined;
-  private sessionSearchFailed = false;
+  private sessionSearchStatus: SessionSearchStatus = null;
   private sessionSearchPartial = false;
+  private refreshRelated?: () => void;
   private sessionSearchIndexing = false;
   private sessionSearchTruncation: "more" | "none-recent" | null = null;
 
@@ -166,10 +181,10 @@ export class CommandPaletteState {
   } | null = null;
   private sessionSearchId = 0;
   private readonly sessionSearchInFlight = new Map<
-    PaletteSessionListSource,
+    PaletteSessionListSource | "related",
     {
       client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
-      done: ReturnType<ApplicationContext["sessions"]["list"]>;
+      done: Promise<unknown>;
     }
   >();
   private catalogLoad?: CatalogLoad;
@@ -240,6 +255,10 @@ export class CommandPaletteState {
   readonly handleGatewayEvent: Parameters<ApplicationContext["gateway"]["subscribeEvents"]>[0] = (
     event,
   ) => {
+    if (event.event === "sessions.search.changed") {
+      this.refreshRelated?.();
+      return;
+    }
     const invalidation = modelCatalogEventInvalidation(event);
     const cron = this.context && isCronInventoryInvalidation(event);
     if (invalidation === "clear") {
@@ -425,6 +444,7 @@ export class CommandPaletteState {
   };
 
   private invalidateSessionSearch() {
+    this.refreshRelated = undefined;
     if (this.sessionSearchTimer !== null) {
       globalThis.clearTimeout(this.sessionSearchTimer);
       this.sessionSearchTimer = null;
@@ -441,7 +461,7 @@ export class CommandPaletteState {
     this.invalidateSessionSearch();
     this.sessionItems = [];
     this.sessionSearchRead = undefined;
-    this.sessionSearchFailed = false;
+    this.sessionSearchStatus = null;
     this.sessionSearchPartial = false;
     this.sessionSearchIndexing = false;
     this.sessionSearchTruncation = null;
@@ -632,7 +652,7 @@ export class CommandPaletteState {
     if (activeSearchTiming) {
       this.activeSearchTiming = { requestId, handle: activeSearchTiming };
     }
-    this.sessionSearchFailed = false;
+    this.sessionSearchStatus = null;
     let searchOutcome: "ok" | "error" | "timeout" = "ok";
     const scope = gatewayPresentationScope(gateway);
     const isCurrent = () =>
@@ -641,9 +661,9 @@ export class CommandPaletteState {
       this.open &&
       gateway.snapshot.client === client &&
       gateway.snapshot.phase === "connected";
-    const readSessionList = async (
-      source: PaletteSessionListSource,
-      options: Parameters<ApplicationContext["sessions"]["list"]>[0],
+    const readLatest = async <T>(
+      source: PaletteSessionListSource | "related",
+      read: () => Promise<T>,
     ) => {
       const previous = this.sessionSearchInFlight.get(source);
       if (previous?.client === client) {
@@ -652,7 +672,7 @@ export class CommandPaletteState {
       if (!isCurrent()) {
         return null;
       }
-      const current = { client, done: sessions.list(options) };
+      const current = { client, done: read() };
       this.sessionSearchInFlight.set(source, current);
       try {
         return await current.done;
@@ -660,6 +680,23 @@ export class CommandPaletteState {
         if (this.sessionSearchInFlight.get(source) === current) {
           this.sessionSearchInFlight.delete(source);
         }
+      }
+    };
+    const reportFailure = (error: unknown) => {
+      if (isCurrent()) {
+        this.sessionItems = [];
+        this.refreshRelated = undefined;
+        const reason = asNullableRecord(asNullableRecord(error)?.details)?.relatedChats;
+        this.sessionSearchStatus =
+          reason === "plugin" ||
+          reason === "model" ||
+          reason === "platform" ||
+          reason === "storage" ||
+          reason === "busy" ||
+          reason === "documents"
+            ? reason
+            : "related";
+        this.changed();
       }
     };
     let transcriptPending = true;
@@ -674,7 +711,10 @@ export class CommandPaletteState {
       transcriptPending = false;
     });
     try {
-      const reads = listCommandPaletteSessions(readSessionList, search);
+      const reads = listCommandPaletteSessions(
+        (source, options) => readLatest(source, () => sessions.list(options)),
+        search,
+      );
       const result = await reads.live;
       if (!isCurrent() || !result) {
         return;
@@ -699,6 +739,7 @@ export class CommandPaletteState {
         }
       }
       let transcriptResult = await transcriptSearch;
+      const canFindRelatedChats = transcriptResult?.relatedChatsAvailable;
       let archivedRows: typeof visibleRows | undefined;
       const buildItems = () =>
         buildCommandPaletteSessionItems({
@@ -744,9 +785,72 @@ export class CommandPaletteState {
         listed && !transcriptResult?.results.length && !transcriptResult?.sessions?.length
           ? listed
           : buildItems();
+      if (canFindRelatedChats && !this.sessionItems.length && !this.sessionSearchPartial) {
+        if (this.sessionSearchIndexing) {
+          this.sessionSearchTruncation = "more";
+        }
+        this.sessionSearchRead = undefined;
+        this.sessionSearchStatus = "finding";
+        this.changed();
+        const archived = await reads.archived;
+        if (!isCurrent()) {
+          return;
+        }
+        if (!archived) {
+          this.sessionSearchStatus = "archive";
+          searchOutcome = "error";
+        } else if (this.sessionItems.length) {
+          this.sessionSearchStatus = null;
+        } else {
+          const readRelated = () =>
+            readLatest("related", () =>
+              searchVisibleSessionTranscripts({
+                client,
+                query: search,
+                listOptions: SESSION_SEARCH_SCOPE,
+                relatedChats: true,
+              }),
+            );
+          const refresh = async () => {
+            let changed: boolean;
+            this.refreshRelated = () => {
+              changed = true;
+            };
+            let delay = 500;
+            while (isCurrent()) {
+              changed = false;
+              const related = await readRelated();
+              if (!related || !isCurrent()) {
+                return;
+              }
+              if (changed && !related.indexing) {
+                continue;
+              }
+              this.sessionItems = relatedChatItems(related.sessions);
+              this.sessionSearchStatus = related.indexing ? "finding" : null;
+              this.changed();
+              if (!related.indexing) {
+                this.refreshRelated = () => {
+                  void refresh().catch(reportFailure);
+                };
+                return;
+              }
+              await new Promise<void>((resolve) => {
+                globalThis.setTimeout(resolve, delay);
+              });
+              delay = Math.min(5000, delay * 2);
+            }
+          };
+          await refresh();
+        }
+      }
     } catch (error) {
       if (isCurrent()) {
-        this.sessionSearchFailed = true;
+        if (this.sessionSearchStatus === "finding") {
+          reportFailure(error);
+        } else {
+          this.sessionSearchStatus = "words";
+        }
         searchOutcome = classifyControlUiErrorOutcome(error) ?? "error";
       }
     } finally {
@@ -885,7 +989,7 @@ export class CommandPaletteState {
       catalogSearchPending: Boolean(this.catalogLoad?.pending.size),
       skillSearchFailed: this.gateway.connected && this.catalogFailures.has("skills"),
       pluginSearchFailed: this.gateway.connected && this.catalogFailures.has("plugins"),
-      sessionSearchFailed: this.sessionSearchFailed,
+      sessionSearchStatus: this.sessionSearchStatus,
       sessionSearchPartial: this.sessionSearchPartial,
       sessionSearchIndexing: this.sessionSearchIndexing,
       sessionSearchTruncation: this.sessionSearchTruncation,

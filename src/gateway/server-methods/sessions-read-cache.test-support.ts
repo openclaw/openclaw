@@ -42,7 +42,10 @@ export function profileSessionEntry(
 }
 const initializing = new WeakMap<GatewayRequestContext, Promise<void>>();
 afterEach(disposeSessionReadContexts);
-export function initializeSessionReadContext(context: GatewayRequestContext) {
+export function initializeSessionReadContext(
+  context: GatewayRequestContext,
+  waitForPostReadyWork?: () => Promise<void>,
+) {
   if (getSessionRowProjection(context)) {
     return Promise.resolve();
   }
@@ -51,6 +54,7 @@ export function initializeSessionReadContext(context: GatewayRequestContext) {
     const placements = context.workerSessionPlacementService;
     pending = createSessionRowProjection({
       cfg: context.getRuntimeConfig(),
+      waitForPostReadyWork,
       getConfig: context.getRuntimeConfig,
       getPolicyConfig: context.getCommittedRuntimeConfig ?? context.getRuntimeConfig,
       getModelCatalog: () =>

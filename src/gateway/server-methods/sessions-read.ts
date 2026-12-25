@@ -25,6 +25,8 @@ import {
   normalizeAgentIdSelectorStrict,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { readGatewayDeviceRevocationSignal } from "../device-revocation.js";
 import { errorShapeFromError } from "../error-shape.js";
 import { hasOperatorBoundary, operatorSessionCap } from "../operator-role-policy.js";
 import { readSessionMemberProfile } from "../session-member-profile.js";
@@ -50,6 +52,7 @@ import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
 import { transcriptWorkerMemoryErrorMessage } from "../worker-overload-error.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { PERSONAL_PIN_PROFILE_REQUIRED, prepareSessionPinRead } from "./session-pin-requester.js";
+import { RelatedSearchError } from "./session-related-search.js";
 import { sessionsListHandler } from "./sessions-list.js";
 import { sessionMaintenanceHandlers } from "./sessions-maintenance.js";
 import { sessionByKeyReadHandlers } from "./sessions-read-by-key.js";
@@ -64,6 +67,7 @@ function sessionSearchError(error: unknown) {
     throw error;
   }
   return errorShapeFromError(ErrorCodes.UNAVAILABLE, error, {
+    details: error instanceof RelatedSearchError ? { relatedChats: error.reason } : undefined,
     message:
       transcriptWorkerMemoryErrorMessage(error, "sessions.search") ?? formatErrorMessage(error),
   });
@@ -136,6 +140,16 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           query,
           limit: params.limit,
           scope: params.scope,
+          relatedSignal: params.scope.relatedChats
+            ? AbortSignal.any(
+                [
+                  options.signal,
+                  getAsyncWorkSignal(),
+                  client?.connectionSignal,
+                  readGatewayDeviceRevocationSignal(options.hasCurrentClientAuthority),
+                ].filter((signal) => signal !== undefined),
+              )
+            : undefined,
           context,
           client: client ?? null,
           onPhase: timing?.mark,

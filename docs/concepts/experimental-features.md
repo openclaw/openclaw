@@ -8,9 +8,9 @@ read_when:
   - You want one place to find the currently documented experimental flags
 ---
 
-Experimental features are previews. They can change faster than stable features, and most are off by default. Try them in a small setup first.
+Experiments can change quickly. Most are off by default. Try them in a small setup first.
 
-All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, but need no Labs switch. Native plugin UI is on for enabled plugins. To turn off user-installed browser code, use the [advanced opt-out](/plugins/feature-plugins#enable-custom-plugin-ui).
+[Plugin APIs](/plugins/sdk-overview#api-stability) are experimental. Enabled plugins include native UI. You can [disable user-installed browser code](/plugins/feature-plugins#enable-custom-plugin-ui).
 
 ## Currently documented flags
 
@@ -21,13 +21,12 @@ All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, bu
 | This computer’s desktop | `desktop.host.enabled`                                                  | You want to watch or control the Gateway host through its VNC or Screen Sharing server                                            | [Desktop](/gateway/configuration-reference#desktop)                                                        |
 | OpenClaw ID             | `gateway.openclawId.enabled`                                            | You want to open this claw from your other devices through OpenClaw ID, without opening a port                                    | [OpenClaw ID remote access](#openclaw-id-remote-access)                                                    |
 | Speech bubbles          | `gateway.controlUi.experimental.chatBubbles`                            | You want to try conversation bubbles and compact activity; Home defaults on while the lab is enabled                              | [Chat](/web/control-ui/chat)                                                                               |
+| Find chats by meaning   | `agents.defaults.experimental.localEmbeddings`                          | Word search finds nothing                                                                                                         | [Chat search](#find-chats-by-meaning)                                                                      |
 | Usage-ranked tool index | `agents.defaults.experimental.usageRankedToolIndex`                     | You want frequently and recently used tools to take priority in bounded prompt indexes                                            | [Usage-ranked tool index](#usage-ranked-tool-index)                                                        |
 
 ## Control UI Labs
 
-Open **Settings → Labs** to switch experiments on or off. A change saves to the Gateway config and applies without a restart.
-
-Labs includes Audio recordings, Speech bubbles, Decision assistance, Composer predictions, Usage-ranked tool index, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop.
+**Settings → Labs** saves changes immediately without a restart.
 
 - **Audio recordings** is off by default. Turn it on to [send mic clips](/web/control-ui/chat#send-a-recording) to compatible models. When off, the mic dictates text; you can still upload files and play recordings.
 - **Cloud device desktop** controls access to existing desktop-capable workers. Changing a profile’s `settings.desktop` affects only newly provisioned workers.
@@ -41,6 +40,10 @@ These features have left Labs:
 | <a id="templates" />Templates     | On, at **Customize → Templates**                                              | `gateway.controlUi.experimental.templates: false` hides discovery and Add. Existing agents are unaffected. See [Templates](/cli/templates). |
 | <a id="code-mode" />Code Mode     | `"auto"` when `tools.codeMode` is unset: only models whose catalog prefers it | **Settings → Agents → Agent defaults → Tools** (Auto or Off). See [Code Mode](/tools/code-mode).                                            |
 | <a id="tool-search" />Tool Search | On when `tools.toolSearch` is unset                                           | **Settings → Agents → Agent defaults → Tools**. See [Tool Search](/tools/tool-search).                                                      |
+
+## Find chats by meaning
+
+Enables [ONNX](/plugins/onnx) and [downloads a local model](/plugins/sdk-runtime/models#local-embeddings). Leave search open for a related chat. Restarts rebuild the index. Incognito chats stay out.
 
 ## Usage-ranked tool index
 

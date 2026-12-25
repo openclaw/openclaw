@@ -20,6 +20,8 @@ import { capturePluginStateOperationModuleSource } from "./plugin-state-operatio
 import { PluginTrustRefusalError } from "./plugin-trust.js";
 import {
   capturePluginLifecycleAuthority,
+  capturePluginRegistryLifecycleEpoch,
+  capturePluginRegistryLifecycleSignal,
   getPluginRecordRegistry,
   getPluginRegistryResourceOwner,
   isPluginRecordActive,
@@ -128,6 +130,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
       }
       return resolvePluginRuntime(owner);
     };
+    const inactiveRuntime = () => new Error(`Plugin "${pluginId}" runtime is no longer active.`);
     const assertRuntimeCurrent = () => {
       if (
         !capturePluginLifecycleAuthority(currentRegistry(), record, {
@@ -136,7 +139,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           admittedRuntime: true,
         })?.()
       ) {
-        throw new Error(`Plugin "${pluginId}" runtime is no longer active.`);
+        throw inactiveRuntime();
       }
     };
     const evaluateDecision = async <Evaluation, Outcome>(
@@ -379,6 +382,35 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
               assertRuntimeCurrent,
             ),
           );
+        }
+        if (prop === "embeddings") {
+          const embeddings: PluginRuntime["embeddings"] = getRuntimeProperty();
+          if (!embeddings) {
+            return undefined;
+          }
+          const admission = (signal?: AbortSignal) => {
+            const owner = currentRegistry();
+            const lifetime = capturePluginRegistryLifecycleSignal(
+              owner,
+              capturePluginRegistryLifecycleEpoch(owner),
+              { scopedRuntime: true },
+            );
+            if (!lifetime) {
+              throw inactiveRuntime();
+            }
+            return {
+              signal: signal ? AbortSignal.any([signal, lifetime]) : lifetime,
+              assertCurrent: assertRuntimeCurrent,
+            };
+          };
+          return {
+            search: async (input) =>
+              runWithCurrentPluginScope(() =>
+                embeddings.search({ ...input, ...admission(input.signal) }),
+              ),
+            embed: async (text, options) =>
+              runWithCurrentPluginScope(() => embeddings.embed(text, admission(options?.signal))),
+          } satisfies NonNullable<PluginRuntime["embeddings"]>;
         }
         if (prop === "decisions") {
           return {

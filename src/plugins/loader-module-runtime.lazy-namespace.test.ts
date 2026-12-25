@@ -265,11 +265,13 @@ describe("createLazyPluginRuntime namespace proxies", () => {
   });
 
   it("keeps Object.prototype methods scoped to the facade before and after initialization and retirement", async () => {
+    const embed = vi.fn<NonNullable<PluginRuntime["embeddings"]>["embed"]>(async () => null);
     const loadWebMedia = vi.fn(async () => ({ buffer: Buffer.from("ok"), kind: "image" }));
     const { resolvePath } = stubRuntimeModule(
       () =>
         ({
           media: { loadWebMedia },
+          embeddings: { embed, search: vi.fn() },
         }) as unknown as Partial<PluginRuntime>,
     );
     const runtime = createLazyPluginRuntime({});
@@ -295,7 +297,15 @@ describe("createLazyPluginRuntime namespace proxies", () => {
     expect(loadWebMedia).toHaveBeenCalledTimes(1);
     expect(facade.valueOf()).toBe(facade);
 
+    const capability = api.runtime.embeddings!;
+    await capability.embed("A question about a bicycle");
+    const signal = embed.mock.calls[0]?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
     markPluginRegistryRetired(builder.registry);
+    expect(signal?.aborted).toBe(true);
+    await expect(capability.embed("Another question")).rejects.toThrow(
+      "runtime is no longer active",
+    );
     expect(() =>
       (facade.valueOf() as PluginRuntime["media"]).loadWebMedia("https://example.test/b.png"),
     ).toThrow("runtime is no longer active");

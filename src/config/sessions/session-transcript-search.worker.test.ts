@@ -9,7 +9,10 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
-import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import {
+  observeHostDataSql,
+  trackSqliteStatementExecutions,
+} from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { resolveCliDatabaseProcessRole } from "../../cli/database-process-role.js";
 import * as processRole from "../../infra/database-engine/admission-scope.js";
@@ -25,6 +28,7 @@ import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.
 import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import * as agentWorkerStore from "../../state/openclaw-agent-worker-store.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -42,6 +46,7 @@ import {
   waitForSessionTranscriptIndexReconcile,
 } from "./session-transcript-reconcile.js";
 import { searchSessionTranscripts } from "./session-transcript-search.js";
+import { readSearchExchanges } from "./session-transcript-search.worker.js";
 import {
   clearDatabaseWorkerIdleRetirement,
   historyLane,
@@ -83,6 +88,45 @@ async function searchFixture(
     request: { ...scope, query: "needle", sessionKeys: [sessionKey] },
   };
 }
+
+it("reads bounded samples from the start, middle and end of a long chat", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const database = { agentId: "main", path: state.statePath("samples.sqlite"), env: state.env };
+    const session = { sessionKey: "agent:main:samples", sessionId: "samples" };
+    async function write(roles: string[]) {
+      await replaceTranscriptEvents({ ...session, ...database, storePath: database.path }, [
+        { type: "session", id: session.sessionId, version: 3 },
+        ...roles.map((role, i) =>
+          timedMessageEvent(String(i), i ? String(i - 1) : null, i + 1, {
+            role,
+            content: String(i),
+          }),
+        ),
+      ]);
+      await waitForSessionTranscriptIndexReconcile(database);
+    }
+    await write(Array.from({ length: 96 }, (_, i) => (i % 2 ? "assistant" : "user")));
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      const reads = trackSqliteStatementExecutions(
+        requireNativeSqliteDatabase(db),
+        ["fts"],
+        (sql) => (sql.includes('"session_transcript_fts"') ? "fts" : null),
+      );
+      try {
+        expect(readSearchExchanges(db, [session])).toEqual([["0\n1", "48\n49", "94\n95"]]);
+        expect(reads.rowCounts.fts).toBeLessThan(96);
+      } finally {
+        reads.restore();
+      }
+    }, database);
+    const roles = Array.from({ length: 52 }, () => "toolResult");
+    roles.splice(15, 4, "user", "assistant", "user", "assistant");
+    await write(roles);
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      expect(readSearchExchanges(db, [session])).toEqual([["15", "18"]]);
+    }, database);
+  });
+});
 
 it("reenters the cold projection writer and keeps search independent of foreground readers", async (context) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

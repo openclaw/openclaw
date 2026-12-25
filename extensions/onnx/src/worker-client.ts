@@ -96,6 +96,11 @@ export class InferenceWorkerClient {
     return reply.results;
   }
 
+  async embed(texts: string[], signal: AbortSignal) {
+    const reply = await this.enqueue({ kind: "embed", texts }, signal);
+    return reply.vectors;
+  }
+
   async warm(models: string[], signal: AbortSignal): Promise<void> {
     await this.enqueue({ kind: "warm", models }, signal);
   }
@@ -115,6 +120,10 @@ export class InferenceWorkerClient {
     return this.stopping;
   }
 
+  private enqueue(
+    request: Extract<Operation, { kind: "embed" }>,
+    signal: AbortSignal,
+  ): Promise<Extract<OperationReply, { kind: "vectors" }>>;
   private enqueue(
     request: Extract<Operation, { kind: "classify" }>,
     signal: AbortSignal,
@@ -194,8 +203,16 @@ export class InferenceWorkerClient {
   }
 
   private start(request: Operation): void {
-    const child = spawn(process.execPath, resolveRuntimeWorkerArgv(this.workerUrl), {
-      env: resolveRuntimeWorkerEnv(this.workerUrl, workerEnv()),
+    const args = resolveRuntimeWorkerArgv(this.workerUrl);
+    const env = workerEnv();
+    if (request.kind === "embed") {
+      env.MALLOC_ARENA_MAX = "2";
+      if (!process.versions.bun) {
+        args.unshift("--expose-gc");
+      }
+    }
+    const child = spawn(process.execPath, args, {
+      env: resolveRuntimeWorkerEnv(this.workerUrl, env),
       shell: false,
       windowsHide: true,
       stdio: ["ignore", "ignore", "ignore", "ipc"],

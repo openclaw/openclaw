@@ -10,6 +10,7 @@ import {
   Loading,
   onSettled,
 } from "solid-js";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
 import {
   LearnMoreLink,
@@ -26,6 +27,12 @@ import {
   currentConfigObject,
   resolveEditableSnapshotConfig,
 } from "../../lib/config/config-state-model.ts";
+import {
+  loadPluginCatalog,
+  runPluginConfigMutation,
+  setPluginEnabled,
+  type PluginMutationResult,
+} from "../../lib/plugins/index.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
@@ -136,6 +143,45 @@ export function LabsPage() {
     const retired = lifetime.promise;
     const work = (async () => {
       try {
+        if (featureId === "localEmbeddings" && value === true) {
+          const client = gateway.snapshot.client;
+          if (!client) {
+            throw new Error(t("labsPage.saveFailed"));
+          }
+          const connection = gatewayPresentationScope(gateway);
+          const sameConnection = () =>
+            context.gateway === gateway &&
+            context.runtimeConfig === runtimeConfig &&
+            gateway.snapshot.client === client &&
+            gateway.snapshot.phase === "connected" &&
+            gatewayPresentationScope(gateway) === connection;
+          const { plugins } = await loadPluginCatalog(client);
+          if (!sameConnection()) {
+            return;
+          }
+          const onnx = plugins.find((plugin) => plugin.id === "onnx");
+          if (!onnx?.installed || !onnx.enabled) {
+            const { value: result, refreshError } = await runPluginConfigMutation(
+              runtimeConfig,
+              client,
+              (current) =>
+                onnx?.installed
+                  ? setPluginEnabled(current, "onnx", true)
+                  : current.request<PluginMutationResult>("plugins.install", {
+                      source: "official",
+                      pluginId: "onnx",
+                      enable: true,
+                    }),
+              { canDispatch: sameConnection },
+            );
+            if (!sameConnection()) {
+              return;
+            }
+            if (refreshError || result.restartRequired || !result.plugin.enabled) {
+              throw new Error(t("labsPage.localEmbeddings.unavailable"));
+            }
+          }
+        }
         let reported = false;
         const patched = await runtimeConfig.patch(
           { raw, note: `labs: update ${featureId}` },
@@ -250,7 +296,9 @@ export function LabsPage() {
                           ? "desktop.host.enabled"
                           : props.feature.id === "openclawId"
                             ? "gateway.openclawId.enabled"
-                            : "cloudWorkers.desktop"
+                            : props.feature.id === "localEmbeddings"
+                              ? "agents.defaults.experimental.localEmbeddings"
+                              : "cloudWorkers.desktop"
             }
             title={props.feature.title()}
             checked={checked()}

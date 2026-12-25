@@ -2,6 +2,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, test, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { notifyPreparedModelRuntimePublication } from "../../agents/prepared-model-runtime.publication-events.js";
 import type { AgentToolGatewayRequestCaller } from "../../agents/tools/in-process-gateway.js";
@@ -24,10 +25,13 @@ import {
   removeSessionMember,
 } from "../../config/sessions/session-sharing-store.js";
 import { readSessionTranscriptIndexStatus } from "../../config/sessions/session-transcript-projection-writer.js";
+import { markRebuild } from "../../config/sessions/session-transcript-reconcile.fixtures.test-support.js";
+import { reconcileSessionTranscriptIndexes } from "../../config/sessions/session-transcript-reconcile.js";
 import * as transcriptSearch from "../../config/sessions/session-transcript-search.js";
 import * as sessionTargets from "../../config/sessions/targets-runtime.js";
 import { timedMessageEvent } from "../../config/sessions/transcript-message.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as embeddings from "../../embeddings/local.js";
 import { getSessionRowSelectionMetrics } from "../../infra/gateway-work-metrics.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
@@ -53,6 +57,7 @@ import {
   sessionReadHandlers,
   disposeSessionReadContexts,
 } from "./sessions-read-cache.test-support.js";
+import * as projected from "./sessions-search-projected.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -670,6 +675,239 @@ test("scope search reaches beyond 200 sessions and four agents with bounded matc
     expect(result.payload?.sessions).toHaveLength(1);
     expect(result.payload).not.toHaveProperty("indexing");
     expect(result.payload).not.toHaveProperty("truncated");
+  });
+});
+
+test("only ranks accessible chats while the local embeddings lab is enabled", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("title-reader@example.test").id;
+    const context = requestContext({
+      agents: { entries: { main: {}, work: {} } },
+    });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const key = await seed("main", "faucet", owner, "How do I fix a slow leak?", {
+      displayName: undefined,
+      autoLabel: "Leaking faucet",
+    });
+    await seed("main", "private", "other", "Faucet repair", { visibility: "draft" });
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const encode = vi.spyOn(embeddings, "encodeLocalTexts").mockImplementation(async (texts) => {
+      if (texts[0]?.includes("Replace a washer")) {
+        started.resolve();
+        await finish.promise;
+        return { model: "hs", vectors: [Float32Array.of(0, 1)] };
+      }
+      return {
+        model: "hs",
+        vectors: texts.map((text) => {
+          if (text === "tap washer") {
+            return Float32Array.of(0.6, 0.8);
+          }
+          return Float32Array.of(
+            text === "too weak" ? 0.565 : text === "dripping tap" ? 0.5661 : 1,
+            0,
+          );
+        }),
+      };
+    });
+    const request = {
+      query: "dripping tap",
+      scope: { ...paletteScope, relatedChats: true as const },
+    };
+    const disabled = await search(context, identifiedClient(owner), request);
+    expect(disabled.payload).toEqual({ results: [], sessions: [] });
+    expect(encode).not.toHaveBeenCalled();
+    const enabled = requestContext({
+      agents: {
+        entries: { main: {}, work: {} },
+        defaults: { experimental: { localEmbeddings: true } },
+      },
+    });
+    setRuntimeConfigSnapshot(enabled.getRuntimeConfig());
+    const pluginsReady = Promise.withResolvers<void>();
+    const waitForPlugins = vi.fn(() => pluginsReady.promise);
+    await initializeSessionReadContext(enabled, waitForPlugins);
+    const words = { query: request.query, scope: paletteScope };
+    const client = identifiedClient(owner);
+    const legacy = await search(enabled, client, words);
+    client.connect.caps = [GATEWAY_CLIENT_CAPS.SESSION_RELATED_CHATS];
+    const current = await search(enabled, client, words);
+    expect(legacy.payload).not.toHaveProperty("relatedChatsAvailable");
+    expect(current.payload).toEqual({ ...legacy.payload, relatedChatsAvailable: true });
+    await expect.poll(() => waitForPlugins.mock.calls.length).toBeGreaterThan(0);
+    expect((await search(enabled, client, request)).payload).toMatchObject({ indexing: true });
+    expect(encode).not.toHaveBeenCalled();
+    pluginsReady.resolve();
+    const lookup = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
+    const matches = async (query: string) => {
+      const result = await search(enabled, client, { ...request, query });
+      expect(result.ok, result.error?.message).toBe(true);
+      return result.payload?.sessions?.map((row) => row.key);
+    };
+    await expect.poll(() => matches(request.query)).toEqual([key]);
+    const last = await seed("work", "last", owner, "Replace a washer");
+    sessionChanges.emit({ agentId: "work", sessionKey: last });
+    await started.promise;
+    const settled = await search(enabled, client, {
+      query: "too weak",
+      scope: { ...request.scope, agentId: "main" },
+    });
+    expect.soft(settled.payload).toEqual({ results: [], sessions: [] });
+    const read = projected.readSearchTexts;
+    vi.spyOn(projected, "readSearchTexts").mockImplementationOnce((...args) => {
+      finish.resolve();
+      return read(...args);
+    });
+    const partial = await search(enabled, client, { ...request, query: "tap washer" });
+    expect(partial.payload).toMatchObject({ sessions: [{ key }], indexing: true });
+    expect(await matches("tap washer")).toEqual([last]);
+    expect(
+      encode.mock.calls.some(([texts]) =>
+        texts.includes("Leaking faucet\nHow do I fix a slow leak?"),
+      ),
+    ).toBe(true);
+    expect(await matches("too weak")).toEqual([]);
+    const scope = resolveSqliteTranscriptScope({
+      agentId: "main",
+      sessionKey: key,
+      sessionId: "main-faucet",
+    });
+    runOpenClawAgentWriteTransaction(
+      (database) => replaceSqliteTranscriptEventsInTransaction(database, scope, []),
+      { agentId: "main" },
+    );
+    expect(await matches(request.query)).toEqual([]);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+});
+
+test("a settled related search refreshes when its transcript finishes rebuilding", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("rebuild-reader@example.test").id;
+    const context = requestContext({
+      agents: { entries: { main: {} }, defaults: { experimental: { localEmbeddings: true } } },
+    });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const key = await seed("main", "tap", owner, "A dripping tap");
+    const options = { agentId: "main" };
+    runOpenClawAgentWriteTransaction(({ db }) => markRebuild(db, "main-tap"), options);
+    const broadcast = vi.fn();
+    context.broadcastToConnIds = broadcast;
+    const client = identifiedClient(owner);
+    client.connId = "reader";
+    client.connectionSignal = new AbortController().signal;
+    vi.spyOn(embeddings, "encodeLocalTexts").mockResolvedValue({
+      model: "hs",
+      vectors: [Float32Array.of(1)],
+    });
+    const find = () =>
+      search(context, client, {
+        query: "leaky faucet",
+        scope: { agentId: "main", relatedChats: true },
+      });
+    await expect.poll(async () => (await find()).payload).toEqual({ results: [], sessions: [] });
+    expect(broadcast).not.toHaveBeenCalled();
+    await reconcileSessionTranscriptIndexes(options);
+    await expect
+      .poll(() => broadcast.mock.calls)
+      .toEqual([
+        [
+          "sessions.search.changed",
+          {},
+          new Set(["reader"]),
+          { sessionKeys: [key], agentId: "main" },
+        ],
+      ]);
+    expect((await find()).payload?.sessions?.map((row) => row.key)).toEqual([key]);
+  });
+});
+
+test("a failed chat store only prevents a complete miss in searches that include it", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("search-reader@example.test").id;
+    const context = requestContext({
+      agents: {
+        entries: { main: {}, work: {}, empty: {}, blank: {} },
+        defaults: { experimental: { localEmbeddings: true } },
+      },
+    });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const client = identifiedClient(owner);
+    const key = await seed("main", "faucet", owner, "Leaking faucet", { displayName: undefined });
+    const unavailable = await seed("work", "flowers", owner, "Garden");
+    await seed("blank", "new", owner);
+    const read = projected.readSearchTexts;
+    const reads = vi.spyOn(projected, "readSearchTexts").mockImplementation(async (...args) => {
+      const result = await read(...args);
+      for (const row of args[1]) {
+        if (row.key === unavailable) {
+          args[4]?.add(row.key);
+          result.delete(row);
+        }
+      }
+      return result;
+    });
+    const encode = vi.spyOn(embeddings, "encodeLocalTexts").mockImplementation(async (texts) => ({
+      model: "hs",
+      vectors: texts.map((text) => Float32Array.of(text === "plants" ? 0 : 1)),
+    }));
+    const find = (query: string, agentId?: string) =>
+      search(context, client, { query, scope: { agentId, relatedChats: true } });
+    await expect
+      .poll(() => find("plants"))
+      .toMatchObject({
+        ok: false,
+        error: { details: { relatedChats: "documents" } },
+      });
+    expect((await find("plants", "main")).payload?.sessions).toEqual([]);
+    expect((await find("dripping tap")).payload?.sessions).toMatchObject([
+      { key, derivedTitle: "Leaking faucet" },
+    ]);
+    sessionChanges.emit({ agentId: "main", sessionKey: key });
+    expect.soft((await find("plants", "main")).payload).toMatchObject({ indexing: true });
+    reads.mockRejectedValueOnce(new Error("History unavailable"));
+    expect(await find("dripping tap", "main")).toMatchObject({
+      ok: false,
+      error: { details: { relatedChats: "documents" } },
+    });
+    encode.mockClear().mockResolvedValueOnce(null);
+    expect((await find("plants", "empty")).payload).toEqual({ results: [], sessions: [] });
+    expect((await find("plants", "blank")).payload).toEqual({ results: [], sessions: [] });
+    expect(encode).not.toHaveBeenCalled();
+  });
+});
+
+test("a model download failure only affects chats that still need indexing", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("blank-reader@example.test").id;
+    const context = requestContext({
+      agents: {
+        entries: { main: {}, work: {} },
+        defaults: { experimental: { localEmbeddings: true } },
+      },
+    });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const client = identifiedClient(owner);
+    await seed("work", "flowers", owner, "Garden", { updatedAt: 1 });
+    await seed("main", "blank", owner, undefined, { updatedAt: Date.now() + 1000 });
+    const started = Promise.withResolvers<void>();
+    vi.spyOn(embeddings, "encodeLocalTexts").mockImplementation(async (_, admission) => {
+      started.resolve();
+      admission.onUnavailable?.("model");
+      return null;
+    });
+    const find = (agentId: string) =>
+      search(context, client, { query: "plants", scope: { agentId, relatedChats: true } });
+    await find("work");
+    await started.promise;
+    await expect
+      .poll(() => find("work"))
+      .toMatchObject({
+        ok: false,
+        error: { details: { relatedChats: "model" } },
+      });
+    expect((await find("main")).payload).toEqual({ results: [], sessions: [] });
   });
 });
 

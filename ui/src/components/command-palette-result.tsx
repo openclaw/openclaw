@@ -168,7 +168,9 @@ export function CommandPaletteResult(props: {
           <span
             class={["cmd-palette__item-title", { "cmd-palette__item-title--archived": archived() }]}
           >
-            {highlightMatch(props.item.label, props.query)}
+            {props.item.category === "related"
+              ? props.item.label
+              : highlightMatch(props.item.label, props.query)}
           </span>
           <Show when={session()?.updatedAt}>
             {(updatedAt) => (

@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ApplicationContext } from "../app/context.ts";
@@ -543,6 +544,100 @@ describe("CommandPalette search", () => {
     pressKey(paletteInput(palette), "ArrowDown");
     await palette.updateComplete;
     expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain("Needle Bravo");
+  });
+
+  it("labels related chats only on misses and ignores a late reply after an exact match", async () => {
+    const exact = createSessionResult("agent:main:tap", "Dripping tap");
+    const stale = createDeferred<typeof exact>();
+    const rebuilding = createDeferred<typeof exact>();
+    const archive = createDeferred<typeof exact>();
+    let wordReads = 0;
+    const extra = vi
+      .fn()
+      .mockRejectedValueOnce({ details: { relatedChats: "model" } })
+      .mockResolvedValueOnce({ ...exact, sessions: [] })
+      .mockReturnValueOnce(rebuilding.promise)
+      .mockResolvedValueOnce({ ...exact, sessions: [], indexing: true })
+      .mockResolvedValueOnce({ ...exact, indexing: true })
+      .mockReturnValue(stale.promise);
+    const { palette, context, query, emit } = await mountSearch({
+      methods: ["sessions.search"],
+      request: (method, params) => {
+        if (method !== "sessions.search") {
+          return { models: [] };
+        }
+        if (isRecord(params) && isRecord(params.scope) && params.scope.relatedChats) {
+          return extra();
+        }
+        if (isRecord(params) && params.query === "leaky fixture") {
+          wordReads++;
+          return { results: [], sessions: [], indexing: true, relatedChatsAvailable: true };
+        }
+        return { results: [], sessions: [], truncated: true, relatedChatsAvailable: true };
+      },
+    });
+    context.sessions.list = async (options) => {
+      if (options?.search === "missing archive" && options.archivedFilter) {
+        return archive.promise;
+      }
+      if (options?.search === "leaky fixture" && options.archivedFilter) {
+        return createSessionResult("agent:main:archive", "Old portrait notes");
+      }
+      return options?.search === "dripping tap" && !options.archivedFilter
+        ? exact
+        : { ...exact, count: 0, sessions: [] };
+    };
+    await searchPalette(palette, "missing archive");
+    const filters = () => palette.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter");
+    filters()[2]!.click();
+    await palette.updateComplete;
+    expect(query(".cmd-palette__no-results")).not.toBeNull();
+    archive.reject(new Error("Archive unavailable"));
+    await settlePalette(palette, 0);
+    expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
+    filters()[0]!.click();
+    await palette.updateComplete;
+    expect(palette.textContent).toContain("OpenClaw couldn’t finish the search.");
+    await searchPalette(palette, "missing model");
+    expect(palette.textContent).toContain("huggingface.co");
+    expect(palette.textContent).toContain("No matching messages in recent history.");
+    await searchPalette(palette, "leaky fixture");
+    expect(palette.textContent).toContain("More matches may exist.");
+    await settlePalette(palette, 60_000);
+    expect(extra).toHaveBeenCalledTimes(2);
+    emit("sessions.search.changed");
+    await settlePalette(palette, 0);
+    emit("sessions.search.changed");
+    rebuilding.resolve({ ...exact, sessions: [] });
+    await settlePalette(palette, 0);
+    expect(findPaletteOption(palette, "Dripping tap")).toBeUndefined();
+    await settlePalette(palette, 500);
+    expect(query(".cmd-palette__group-label")?.textContent).toContain("Related chats");
+    expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
+    expect(wordReads).toBe(1);
+    expect(extra).toHaveBeenCalledTimes(5);
+    expect(palette.textContent).toContain("Keep search open");
+    filters()[2]!.click();
+    await palette.updateComplete;
+    expect(palette.textContent).not.toContain("Keep search open");
+    expect(palette.textContent).toContain("More matches may exist.");
+    filters()[1]!.click();
+    await palette.updateComplete;
+    expect(palette.textContent).toContain("Keep search open");
+    filters()[0]!.click();
+    await settlePalette(palette, 1000);
+    await searchPalette(palette, "leaking faucet");
+    await searchPalette(palette, "leaking faucet repair");
+    expect(extra).toHaveBeenCalledTimes(6);
+    await searchPalette(palette, "dripping tap");
+    emit("sessions.search.changed");
+    stale.resolve(createSessionResult("agent:main:old", "Old result"));
+    await settlePalette(palette, 0);
+    expect(extra).toHaveBeenCalledTimes(6);
+    expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
+    expect(query(".cmd-palette__group-label")?.textContent).not.toContain("Related chats");
+    expect(findPaletteOption(palette, "Old result")).toBeUndefined();
+    expect(palette.textContent).not.toContain("Keep search open");
   });
 
   it.each(["titles", "messages"])(

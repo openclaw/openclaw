@@ -186,7 +186,37 @@ function PaletteSearch(props: {
   optionElements: Map<string, HTMLElement>;
 }) {
   const current = () => props.readProps();
-  const sessionSearchPending = () => isPending(props.sessionRead);
+  const sessionSearchPending = () =>
+    current().sessionSearchStatus === "finding"
+      ? current().filter !== "messages"
+      : isPending(props.sessionRead);
+  const relatedNotice = () => {
+    if (current().filter === "messages") {
+      return null;
+    }
+    switch (current().sessionSearchStatus) {
+      case "finding":
+        return t("palette.findingRelated");
+      case "archive":
+        return t("palette.searchFailed");
+      case "plugin":
+        return t("palette.relatedPluginMissing");
+      case "model":
+        return t("palette.relatedModelFailed");
+      case "platform":
+        return t("palette.relatedUnsupported");
+      case "storage":
+        return t("palette.relatedStorageFailed");
+      case "busy":
+        return t("palette.relatedBusy");
+      case "documents":
+        return t("palette.relatedHistoryFailed");
+      case "related":
+        return t("palette.relatedFailed");
+      default:
+        return null;
+    }
+  };
   const catalogSearchPending = () =>
     Boolean(current().searchQuery.trim()) &&
     current().mode !== "compose" &&
@@ -206,7 +236,8 @@ function PaletteSearch(props: {
       current().remoteSearchOffline ? t("palette.searchOffline") : null,
       skillSearchFailed() ? t("palette.skillSearchFailed") : null,
       pluginSearchFailed() ? t("palette.pluginSearchFailed") : null,
-      current().sessionSearchFailed
+      relatedNotice(),
+      current().sessionSearchStatus === "words"
         ? t("palette.searchFailed")
         : current().sessionSearchPartial
           ? t("palette.searchPartial")
@@ -225,7 +256,8 @@ function PaletteSearch(props: {
     !current().modelSearchError &&
     !skillSearchFailed() &&
     !pluginSearchFailed() &&
-    !current().sessionSearchFailed &&
+    current().sessionSearchStatus !== "words" &&
+    !relatedNotice() &&
     !current().sessionSearchPartial &&
     !current().sessionSearchIndexing;
   return (

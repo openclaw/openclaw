@@ -95,6 +95,7 @@ Run `openclaw infer embedding providers` to see providers on this host.
 | `mistral`        | [mistral](/plugins/reference/mistral)               | [Install separately](/plugins/reference/mistral#distribution)        |
 | `ollama`         | [ollama](/plugins/reference/ollama)                 | Included in OpenClaw                                                 |
 | `omlx`           | [omlx](/plugins/reference/omlx)                     | Included in OpenClaw                                                 |
+| `onnx`           | [onnx](/plugins/onnx)                               | [Install separately](/plugins/onnx)                                  |
 | `openai`         | [openai](/plugins/reference/openai)                 | Included in OpenClaw                                                 |
 | `qianfan`        | [qianfan](/plugins/reference/qianfan)               | [Install separately](/plugins/reference/qianfan#distribution)        |
 | `voyage`         | [voyage](/plugins/reference/voyage)                 | [Install separately](/plugins/reference/voyage#distribution)         |

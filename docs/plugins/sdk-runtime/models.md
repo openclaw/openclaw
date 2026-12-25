@@ -10,6 +10,40 @@ sidebarTitle: "Model helpers"
 
 Call a model, resolve model-selection policy, and resolve provider auth without importing host internals. Part of the [Plugin runtime helpers](/plugins/sdk-runtime) reference.
 
+## Local embeddings
+
+Plugins can use the experimental `api.runtime.embeddings` API while [Find chats by meaning](/concepts/experimental-features#find-chats-by-meaning) is on in Labs, and the API may change or disappear.
+
+Turning this on installs or enables the [ONNX plugin](/plugins/onnx). The first comparison downloads [hs-embed-1 and its tokenizer](https://huggingface.co/hindsight-ai/hs-embed-1/tree/241c31fa81801ed1fedc5370a008b89d8ccba025) (187 MB). The plugin includes the [ONNX runtime](https://registry.npmjs.org/onnxruntime-node/1.31.1) and supporting files (116 MB, checked 2026-12-24). Use an Apple silicon Mac or a supported Linux or Windows computer with an x64 or Arm64 processor. Allow access to `huggingface.co` and `registry.npmjs.org` for the download. OpenClaw checks the files before using them. Chat search and plugin comparisons run locally.
+
+Pass only documents the caller can read. Check access again before showing a result.
+
+```ts
+const result = await api.runtime.embeddings?.search({
+  query,
+  documents: pages.map(({ title, body }) => ({ title, text: body })),
+  limit: 5,
+  signal,
+});
+```
+
+Each entry in `result.hits` has an `index` into the supplied array and a cosine `score`. Choose
+`minScore` for your own data. The call waits for the supplied documents to be indexed.
+Keep keyword results if the capability is absent. Both calls return `null` when
+disabled, busy, unavailable or cancelled through `signal`. Cancelling a call
+can leave a shared download running. A retired plugin can no longer use the
+capability. Its calls can reject, so discard the handle on shutdown.
+
+OpenClaw keeps document digests and vectors in memory only. Chat search compares the title and up to three exchanges from the beginning, middle and end. Deleting or resetting a chat removes its vectors.
+Turning off **Find chats by meaning** or restarting OpenClaw clears the cache.
+Only documents supplied in the current call can appear in the results.
+
+For a single vector use `api.runtime.embeddings?.embed(text, { signal })`.
+Compare only vectors with the same returned model identity. Split long pages into
+short passages. This implementation keeps the first 511 tokens and the last one
+when an input exceeds 512 tokens. The service shares a local worker across
+callers and never reads a plugin's data on its own.
+
 ## Requester-admitted model catalog
 
 Check `api.runtime.capabilities?.includes("requester-model-catalog-v1")` before

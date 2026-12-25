@@ -236,7 +236,11 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     }
     return result;
   }
+  let relatedIndex:
+    | ReturnType<typeof import("./server-methods/session-related-search.js").createRelatedIndex>
+    | undefined;
   function remove(id: string) {
+    relatedIndex?.remove(id);
     archive.forget(id);
     transcriptUpdates.remove(id);
     pendingLinks.delete(id);
@@ -276,6 +280,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     childRows.replace(row);
     creators.update(previous, row);
     if (previous && previous.generation !== row.generation) {
+      relatedIndex?.remove(rowId);
       transcriptUpdates.remove(rowId);
     }
     rows.set(rowId, row);
@@ -684,6 +689,8 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   });
   function dispose() {
     disposed = true;
+    relatedIndex?.dispose();
+    relatedIndex = undefined;
     revisions.dispose();
     registryRead.dispose();
     disposeRefresh();
@@ -751,7 +758,17 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       needsRowFactsPreparation: rowFacts.needsPreparation,
       prepareRowFacts: rowFacts.prepare,
     });
+  const { createRelatedIndex } = await import("./server-methods/session-related-search.js");
+  relatedIndex = createRelatedIndex(
+    rows,
+    byKey,
+    () =>
+      !disposed &&
+      (params.getConfig?.() ?? cfg).agents?.defaults?.experimental?.localEmbeddings === true,
+    params.waitForPostReadyWork,
+  );
   const projection = {
+    relatedIndex,
     readRestoredCompletion: restoredRuns.restore(rows.values()),
     readSidebarMoveAncestors: (): ReadonlySet<string> => {
       const parents = new Set<records.EntryRow>();

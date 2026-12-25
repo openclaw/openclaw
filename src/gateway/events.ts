@@ -60,6 +60,7 @@ export const GATEWAY_EVENTS = [
   "worktrees.branches.changed",
   "projects.checkoutOptions.changed",
   "sessions.processes.changed",
+  "sessions.search.changed",
   "socket.drain",
   "controlUi.sessionPullRequests.changed",
   "plugins.controlUi.changed",

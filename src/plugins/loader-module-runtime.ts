@@ -51,6 +51,7 @@ import {
 import type { OpenClawPluginDefinition } from "./types.js";
 
 const LAZY_RUNTIME_NAMESPACE_PROPERTIES = {
+  embeddings: true,
   decisions: true,
   gateway: true,
   agent: true,

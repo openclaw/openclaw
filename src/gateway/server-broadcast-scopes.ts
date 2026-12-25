@@ -85,6 +85,7 @@ const EVENT_SCOPE_GUARDS: Record<string, string[]> = {
   "sessions.catalog.host": [READ_SCOPE],
   "sessions.changed": [SESSION_READ_SCOPE],
   "sessions.processes.changed": [SESSION_READ_SCOPE],
+  "sessions.search.changed": [SESSION_READ_SCOPE],
   "controlUi.sessionPullRequests.changed": [SESSION_READ_SCOPE],
   "plugins.controlUi.changed": [SESSION_READ_SCOPE],
   "mcp.app.resourceUpdated": [READ_SCOPE],

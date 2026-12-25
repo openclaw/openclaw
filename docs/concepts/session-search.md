@@ -15,7 +15,7 @@ Control UI.
 Only user and assistant text is searchable. Tool results, reasoning, and images are
 not. New messages are searchable at once.
 
-For meaning-based recall and saved memory files, use
+For agent recall by meaning and saved memory files, use
 [`memory_search`](/concepts/memory-search) instead. Its
 [experimental session-memory corpus](/concepts/memory-search#session-memory-search)
 covers transcripts too.
@@ -67,6 +67,7 @@ Excerpts are not masked and can contain credentials.
 - Title search ignores punctuation, so `per session communi` finds **Per-session communication controls**.
 - In the command palette, exact titles come first, followed by the newest match. When the list is full, one older, shorter title can appear next.
 - If no active chat or message matches, the command palette checks a limited set of titles and excerpts for partial words and common typos. Try `court dep` for **courtyard deposit** or `tram deposit` for words in separate messages in the same chat. Select an excerpt to open that message.
+- Turn on [Find chats by meaning](/concepts/experimental-features#find-chats-by-meaning) in **Settings → Labs** to see a related chat when word search finds nothing.
 - The command palette includes sessions that an agent created and that you put in a sidebar group. It leaves out ungrouped spawned sessions and subagent runs.
 - Archived transcripts in cold storage are not searched. Open the session to restore it and make it searchable.
 

@@ -129,6 +129,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
           }
           return createSessionRowProjection({
             cfg: getRuntimeConfig(),
+            waitForPostReadyWork: params.waitForPostReadyWork,
             getConfig: getRuntimeConfig,
             getPolicyConfig: gatewayRequestContext.getCommittedRuntimeConfig ?? getRuntimeConfig,
             getModelCatalog: () =>

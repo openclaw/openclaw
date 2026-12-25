@@ -4,6 +4,7 @@ import type { ClassificationInput, ClassificationResult } from "./models/types.j
 export type WorkerRequest =
   | { kind: "init"; config: WorkerConfig }
   | { kind: "classify"; model: string; inputs: ClassificationInput[] }
+  | { kind: "embed"; texts: string[] }
   | { kind: "warm"; models: string[] };
 
 export type WorkerErrorCode =
@@ -15,6 +16,7 @@ export type WorkerErrorCode =
 
 export type WorkerReply =
   | { kind: "results"; results: ClassificationResult[] }
+  | { kind: "vectors"; vectors: number[][] }
   | { kind: "warmed" }
   | { kind: "error"; code: WorkerErrorCode };
 

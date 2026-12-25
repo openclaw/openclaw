@@ -11,6 +11,7 @@ import { captureLifecycleDatabaseScope } from "../../config/sessions/session-acc
 import { searchSessionTranscripts } from "../../config/sessions/session-transcript-search.js";
 import { transcriptSearchLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import type { SessionStoreTarget } from "../../config/sessions/targets.js";
+import { localEmbeddingsEnabled } from "../../embeddings/local.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { filterSessionEntries, type SessionListFilterParams } from "../session-list-filters.js";
@@ -19,12 +20,12 @@ import {
   getSessionRowProjection,
   requireSessionRowProjection,
 } from "../session-row-projection-access.js";
-import { deriveSessionTitle } from "../session-utils-core.js";
-import { resolveGatewaySessionDisplayName } from "../session-utils-display.js";
+import type { SelectionRow } from "../session-row-selection-facts.js";
 import {
   prepareProjectedSessionList,
   prepareSessionSearchIdentityNames,
 } from "../session-utils-list.js";
+import { sessionSearchTitle } from "./session-related-search.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 export async function searchProjectedSessionTranscripts(params: {
@@ -34,12 +35,14 @@ export async function searchProjectedSessionTranscripts(params: {
   personalPins?: ReadonlyMap<string, number> | null;
   context: GatewayRequestContext;
   client: GatewayClient | null;
+  relatedSignal: AbortSignal | undefined;
   onPhase?: (
     phase: "prepareSelection" | "select" | "transcripts" | "titles" | "rows" | "response",
   ) => void;
   onResult: (result: SessionsSearchResult) => void;
 }) {
   const projection = requireSessionRowProjection(params.context);
+  const { relatedChats, ...scope } = params.scope;
   const selection = {
     metadataOnly: !params.scope.search?.trim() && params.scope.hasBoard === undefined,
     includeCatalog: true,
@@ -48,7 +51,7 @@ export async function searchProjectedSessionTranscripts(params: {
   const select = (deviceFilter: SessionListFilterParams["deviceFilter"]) => {
     const { prepared, presentation, filters } = prepareProjectedSessionList({
       projection,
-      opts: params.scope,
+      opts: scope,
       deviceFilter,
       personalPins: params.personalPins,
       context: params.context,
@@ -77,10 +80,15 @@ export async function searchProjectedSessionTranscripts(params: {
       store.rows.set(row.key, row);
       stores.set(row.storeTarget.storePath, store);
     }
-    return { stores, presentation };
+    return {
+      stores,
+      presentation,
+      revision: relatedChats ? projection.disclosureRevision : undefined,
+    };
   };
   const limit = params.limit ?? 10;
   const sameSelection = (previous: ReturnType<typeof select>, current: ReturnType<typeof select>) =>
+    previous.revision === current.revision &&
     previous.stores.size === current.stores.size &&
     [...previous.stores].every(([path, store]) => {
       const next = current.stores.get(path);
@@ -88,7 +96,16 @@ export async function searchProjectedSessionTranscripts(params: {
         next !== undefined &&
         store.target.agentId === next.target.agentId &&
         store.rows.size === next.rows.size &&
-        [...store.rows].every(([key, row]) => next.rows.get(key)?.generation === row.generation)
+        [...store.rows].every(([key, row]) => {
+          const currentRow = next.rows.get(key);
+          return (
+            currentRow?.generation === row.generation &&
+            (!relatedChats ||
+              currentRow.entry === row.entry ||
+              (currentRow.entry.incognito === row.entry.incognito &&
+                sessionSearchTitle(currentRow) === sessionSearchTitle(row)))
+          );
+        })
       );
     });
   const matchingHits = (
@@ -109,23 +126,61 @@ export async function searchProjectedSessionTranscripts(params: {
           right.hit.timestamp - left.hit.timestamp ||
           left.hit.messageId.localeCompare(right.hit.messageId),
       );
-  return projection.withSelectionPreparation(async (deviceFilter) => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      params.onPhase?.("prepareSelection");
-      do {
-        await projection.prepareSelection(selection);
-        if (params.scope.search?.trim()) {
-          searchIdentities = await prepareSessionSearchIdentityNames(projection, params.scope);
-        }
-      } while (
-        projection.needsSelectionPreparation(selection) ||
-        (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
+  const prepare = async (deviceFilter: SessionListFilterParams["deviceFilter"]) => {
+    params.onPhase?.("prepareSelection");
+    do {
+      await projection.prepareSelection(selection);
+      if (params.scope.search?.trim()) {
+        searchIdentities = await prepareSessionSearchIdentityNames(projection, params.scope);
+      }
+    } while (
+      projection.needsSelectionPreparation(selection) ||
+      (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
+    );
+    params.onPhase?.("select");
+    return select(deviceFilter);
+  };
+  const signal = params.relatedSignal;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let prior: ReturnType<typeof select> | undefined;
+    let related: Awaited<ReturnType<typeof projection.relatedIndex.search>> | undefined;
+    if (signal) {
+      signal.throwIfAborted();
+      const selected = await projection.withSelectionPreparation(prepare, scope.environmentId);
+      if (
+        selected.revision === undefined ||
+        !localEmbeddingsEnabled(params.context.getRuntimeConfig())
+      ) {
+        params.onResult({ results: [], sessions: [] });
+        return;
+      }
+      prior = selected;
+      params.onPhase?.("titles");
+      const candidates = Array.from(selected.stores.values()).flatMap((store) =>
+        Array.from(store.rows.values()),
       );
-      params.onPhase?.("select");
-      const selected = select(deviceFilter);
-      params.onPhase?.("transcripts");
+      const { connId, connectionSignal } = params.client ?? {};
+      signal.throwIfAborted();
+      if (connId && connectionSignal) {
+        const { broadcastToConnIds } = params.context;
+        projection.relatedIndex.watchRebuilds(connectionSignal, candidates, (row) =>
+          broadcastToConnIds("sessions.search.changed", {}, new Set([connId]), {
+            sessionKeys: [row.key],
+            agentId: row.agentId,
+          }),
+        );
+      }
+      related = await projection.relatedIndex.search(params.query, candidates, signal);
+      signal.throwIfAborted();
+    }
+    const published = await projection.withSelectionPreparation(async (deviceFilter) => {
+      const selected = prior ?? (await prepare(deviceFilter));
+      if (!relatedChats) {
+        params.onPhase?.("transcripts");
+      }
+      const transcriptStores = relatedChats ? [] : selected.stores;
       const pages = await Promise.all(
-        Array.from(selected.stores, async ([path, { target, rows }]) => ({
+        Array.from(transcriptStores, async ([path, { target, rows }]) => ({
           path,
           page: await searchSessionTranscripts(
             {
@@ -151,83 +206,36 @@ export async function searchProjectedSessionTranscripts(params: {
         projection.needsSelectionPreparation(selection) ||
         (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
       ) {
-        continue;
+        return false;
       }
       params.onPhase?.("select");
       const current = select(deviceFilter);
       if (!sameSelection(selected, current)) {
-        continue;
+        return false;
       }
       const hits = matchingHits(current, pages);
       const matches = hits.slice(0, limit);
-      const matchedRows = new Set(matches.map(({ row }) => row));
-      type HitRow = (typeof matches)[number]["row"];
-      const untitledByStore = new Map<SessionStoreTarget, HitRow[]>();
+      const matchedRows = new Set(related?.rows ?? matches.map(({ row }) => row));
+      const untitled: SelectionRow[] = [];
       const rowsWithCurrentHits = new Set(
         matches
           .filter(({ hit, row }) => hit.sessionId === row.entry.sessionId)
           .map(({ row }) => row),
       );
-      for (const row of rowsWithCurrentHits) {
-        if (
-          isIncognitoSessionKey(row.key) ||
-          deriveSessionTitle(
-            row.entry,
-            undefined,
-            resolveGatewaySessionDisplayName(row.key, row.entry),
-          )
-        ) {
+      for (const row of related?.rows ?? rowsWithCurrentHits) {
+        if (isIncognitoSessionKey(row.key) || sessionSearchTitle(row)) {
           continue;
         }
-        const store = current.stores.get(row.storeTarget.storePath)!.target;
-        const rows = untitledByStore.get(store);
-        if (rows) {
-          rows.push(row);
-        } else {
-          untitledByStore.set(store, [row]);
-        }
+        untitled.push(row);
       }
-      const titles = new Map<HitRow, string>();
-      if (untitledByStore.size) {
+      if (untitled.length) {
         params.onPhase?.("titles");
-        const { withSessionHistoryWorkerDatabase } =
-          await import("../../config/sessions/session-transcript-worker-runtime.js");
-        const signal = getAsyncWorkSignal();
-        await Promise.all(
-          Array.from(untitledByStore, async ([store, rows]) => {
-            const { path, env } = captureLifecycleDatabaseScope({
-              agentId: store.agentId,
-              databaseAgentId: store.agentId,
-              path: store.storePath,
-            });
-            const read = await withSessionHistoryWorkerDatabase(
-              { agentId: store.agentId, path, env },
-              (worker) =>
-                worker.readSearchTitles(
-                  {
-                    env,
-                    sessions: rows.map((row) => ({
-                      sessionKey: row.key,
-                      sessionId: row.entry.sessionId,
-                    })),
-                  },
-                  signal,
-                ),
-              transcriptSearchLane,
-            ).catch(() => {
-              signal?.throwIfAborted();
-              return [];
-            });
-            for (const [index, title] of read.entries()) {
-              if (title) {
-                titles.set(rows[index]!, title);
-              }
-            }
-          }),
-        );
       }
+      const titles = untitled.length
+        ? await readSearchTexts(current.stores, untitled, false)
+        : undefined;
       params.onPhase?.("rows");
-      const published = await withReadySessionRows(
+      return withReadySessionRows(
         projection,
         () => {
           projection.setArchivePageSize(matchedRows.size);
@@ -248,6 +256,10 @@ export async function searchProjectedSessionTranscripts(params: {
           if (!sameSelection(selected, refreshed)) {
             return false;
           }
+          if (relatedChats && !localEmbeddingsEnabled(params.context.getRuntimeConfig())) {
+            params.onResult({ results: [], sessions: [] });
+            return true;
+          }
           const sessions = [...matchedRows].flatMap((target) => {
             const record = read.describe({
               ...target,
@@ -262,7 +274,8 @@ export async function searchProjectedSessionTranscripts(params: {
             if (!row) {
               return [];
             }
-            const title = row.sessionId === target.entry.sessionId ? titles.get(target) : undefined;
+            const title =
+              row.sessionId === target.entry.sessionId ? titles?.get(target)?.[0] : undefined;
             return [row.derivedTitle || !title ? row : { ...row, derivedTitle: title }];
           });
           const archivedTranscriptsExcluded = pages.reduce(
@@ -272,7 +285,19 @@ export async function searchProjectedSessionTranscripts(params: {
           params.onResult({
             results: matches.map((match) => match.hit),
             sessions,
-            ...(pages.some(({ page }) => page.indexing) ? { indexing: true } : {}),
+            ...(!relatedChats &&
+            !matches.length &&
+            refreshed.stores.size > 0 &&
+            hasGatewayClientCap(
+              params.client?.connect.caps,
+              GATEWAY_CLIENT_CAPS.SESSION_RELATED_CHATS,
+            ) &&
+            localEmbeddingsEnabled(params.context.getRuntimeConfig())
+              ? { relatedChatsAvailable: true as const }
+              : {}),
+            ...(related?.indexing || pages.some(({ page }) => page.indexing)
+              ? { indexing: true }
+              : {}),
             ...(archivedTranscriptsExcluded ? { archivedTranscriptsExcluded } : {}),
             ...(hits.length > limit || pages.some(({ page }) => page.truncated)
               ? { truncated: true }
@@ -282,10 +307,73 @@ export async function searchProjectedSessionTranscripts(params: {
         },
         { selection },
       );
-      if (published) {
-        return;
-      }
+    }, scope.environmentId);
+    if (published) {
+      return;
     }
-    throw new Error("Session search scope changed while reading; retry the request");
-  }, params.scope.environmentId);
+  }
+  throw new Error("Session search scope changed while reading; retry the request");
+}
+
+export async function readSearchTexts(
+  stores: ReadonlyMap<string, { target: SessionStoreTarget }>,
+  requested: SelectionRow[],
+  exchanges: boolean,
+  signal = getAsyncWorkSignal(),
+  failed?: Set<string>,
+) {
+  const titles = new Map<SelectionRow, string[] | null>();
+  const byStore = new Map<SessionStoreTarget, SelectionRow[]>();
+  for (const row of requested) {
+    const store = stores.get(row.storeTarget.storePath)!.target;
+    const group = byStore.get(store) ?? [];
+    group.push(row);
+    byStore.set(store, group);
+  }
+  const { withSessionHistoryWorkerDatabase } =
+    await import("../../config/sessions/session-transcript-worker-runtime.js");
+  await Promise.all(
+    Array.from(byStore, async ([store, rows]) => {
+      const { path, env } = captureLifecycleDatabaseScope({
+        agentId: store.agentId,
+        databaseAgentId: store.agentId,
+        path: store.storePath,
+      });
+      signal?.throwIfAborted();
+      const read = await withSessionHistoryWorkerDatabase(
+        { agentId: store.agentId, path, env },
+        (worker) =>
+          worker.readSearchTitles(
+            {
+              env,
+              ...(exchanges ? { exchanges: true as const } : {}),
+              sessions: rows.map((row) => ({
+                sessionKey: row.key,
+                sessionId: row.entry.sessionId,
+              })),
+            },
+            signal,
+          ),
+        transcriptSearchLane,
+      ).catch((error: unknown) => {
+        signal?.throwIfAborted();
+        if (exchanges && !failed) {
+          throw error;
+        }
+        if (failed) {
+          for (const row of rows) {
+            failed.add(row.key);
+          }
+        }
+        return [];
+      });
+      signal?.throwIfAborted();
+      for (const [index, title] of read.entries()) {
+        if (title !== undefined) {
+          titles.set(rows[index]!, typeof title === "string" ? [title] : title);
+        }
+      }
+    }),
+  );
+  return titles;
 }

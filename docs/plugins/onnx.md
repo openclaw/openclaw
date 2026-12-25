@@ -9,8 +9,8 @@ read_when:
 # Local ONNX decision models
 
 The installable **ONNX** plugin runs classifiers on the Gateway host's CPU. It
-does not send state or questions to a remote service. Models download only when
-you run the download command.
+does not send state or questions to a remote service. Classifier models download only when
+you run the download command. [Find chats by meaning](/concepts/experimental-features#find-chats-by-meaning) in Labs uses a separate model and downloads it automatically on first use.
 
 See [Decision models](/concepts/decision-models) for the model role, rubric
 examples, and provider-neutral plugin API.
@@ -56,7 +56,7 @@ Select the role globally or for one agent:
 | ----------------- | ------- | ------------------------ | -------------------------------------------- |
 | `modelDir`        | string  | `<stateDir>/models/onnx` | Directory for model files, grouped by model. |
 | `threads`         | integer | `2`                      | CPU threads for inference, from 1 to 8.      |
-| `maxLoadedModels` | integer | `2`                      | Models kept in memory, from 1 to 5.          |
+| `maxLoadedModels` | integer | `2`                      | Classifiers kept in memory, from 1 to 5.     |
 
 The `download`, `verify`, and `probe` commands also accept `--model-dir <path>`.
 
@@ -123,7 +123,8 @@ in ordinary state text.
 
 ## Loading and deadlines
 
-Up to `maxLoadedModels` selected models load at startup. When the limit is reached,
+Chat search can briefly load one extra model outside this limit.
+Up to `maxLoadedModels` selected classifiers load at startup. When the limit is reached,
 loading another model removes the least recently used one. If agents use several
 models, raise `maxLoadedModels` when memory permits.
 
