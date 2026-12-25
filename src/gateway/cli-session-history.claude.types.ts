@@ -31,6 +31,8 @@ export type ClaudeCliProjectEntry = {
   };
 };
 
+export type ClaudeHistoryPosition = { offset: number; lines: number };
+
 export type ClaudeHistoryEntryVisitor = (
   entry: ClaudeCliProjectEntry,
   lineNumber: number,

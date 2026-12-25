@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readCliImageTurnContext } from "../agents/cli-image-turn-correlation.js";
+import { readClaudeReplyContent } from "../agents/cli-output-claude-content.js";
 import { isClaudeToolUseBlockType } from "../agents/cli-output-records.js";
 import type { CliSessionReseedReceipt } from "../config/sessions.js";
 import { normalizeCliSessionReseedReceipt } from "../config/sessions/cli-session-binding.js";
@@ -13,7 +14,10 @@ import {
   resolveClaudeCliPromptTextCandidates,
   resolveClaudeCliSessionFilePathAsync,
 } from "./cli-session-history.claude.js";
-import type { ClaudeCliProjectEntry } from "./cli-session-history.claude.types.js";
+import type {
+  ClaudeCliProjectEntry,
+  ClaudeHistoryPosition,
+} from "./cli-session-history.claude.types.js";
 
 const OVERSIZED_JSONL_LINE_CHARS = 1024 * 1024;
 const OVERSIZED_HISTORY_PLACEHOLDER =
@@ -25,6 +29,15 @@ export type ClaudeCliHistoryParams = {
   throughCheckpointId?: string;
   localSessionId?: string;
   reseedReceipt?: CliSessionReseedReceipt;
+};
+
+export type ClaudeHistoryCheckpoint = {
+  position: ClaudeHistoryPosition;
+  entryId: string;
+  toolNames: Map<string, string>;
+  finalSourceSendId: unknown;
+  sourceReplyDelivered: boolean;
+  turnExternalId: unknown;
 };
 
 function readFinalSourceSendId(block: Message): unknown {
@@ -124,9 +137,13 @@ function projectOversizedClaudeEntry(entry: ClaudeCliProjectEntry): ClaudeCliPro
   };
 }
 
+export class ClaudeHistoryRewrittenError extends Error {}
+
 export async function resolveClaudeCliHistorySource(
   params: ClaudeCliHistoryParams,
-): Promise<readonly [filePath: string, cacheKey: string, byteLength: number] | undefined> {
+): Promise<
+  readonly [filePath: string, cacheKey: string, byteLength: number, appendKey: string] | undefined
+> {
   const candidate = await resolveClaudeCliSessionFilePathAsync(params);
   if (!candidate) {
     return undefined;
@@ -134,18 +151,17 @@ export async function resolveClaudeCliHistorySource(
   try {
     const filePath = await fs.promises.realpath(candidate);
     const stats = await fs.promises.stat(filePath);
-    const sourceFingerprint = [stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs].join(
-      ":",
-    );
-    const cacheKey = JSON.stringify([
+    const appendKey = JSON.stringify([
       filePath,
-      sourceFingerprint,
+      stats.dev,
+      stats.ino,
       params.cliSessionId,
       params.localSessionId?.trim() || null,
       normalizeCliSessionReseedReceipt(params.reseedReceipt),
       ...(params.throughCheckpointId ? [params.throughCheckpointId] : []),
     ]);
-    return [filePath, cacheKey, stats.size];
+    const cacheKey = JSON.stringify([appendKey, stats.size, stats.mtimeMs, stats.ctimeMs]);
+    return [filePath, cacheKey, stats.size, appendKey];
   } catch {
     return undefined;
   }
@@ -156,18 +172,35 @@ export async function visitClaudeCliSessionMessages(
   params: ClaudeCliHistoryParams,
   visit: (message: Message, responseId?: string) => void,
   byteLength?: number,
+  resume?: ClaudeHistoryCheckpoint,
+  onCheckpoint?: (checkpoint: ClaudeHistoryCheckpoint) => void,
 ): Promise<boolean> {
   const messages: Message[] = [];
-  const toolNames = new Map<string, string>();
+  const position = { offset: 0, lines: 0, ...resume?.position };
+  const toolNames = resume?.toolNames ?? new Map<string, string>();
   const reseedState = createClaudeReseedImportState(params);
+  reseedState.inspectedFirstUser = resume !== undefined;
   let previousResponseId: string | undefined;
-  let finalSourceSendId: unknown;
-  let sourceReplyDelivered = false;
-  let turnExternalId: unknown;
+  let { finalSourceSendId, sourceReplyDelivered, turnExternalId } = resume ?? {
+    finalSourceSendId: undefined,
+    sourceReplyDelivered: false,
+    turnExternalId: undefined,
+  };
+  let resumed = resume === undefined;
   const complete = await visitClaudeCliProjectEntries(
     filePath,
     params.throughCheckpointId,
     (decoded, lineNumber, lineChars) => {
+      if (
+        resume &&
+        !resumed &&
+        (decoded.uuid !== resume.entryId || lineNumber !== resume.position.lines + 1)
+      ) {
+        throw new ClaudeHistoryRewrittenError();
+      }
+      resumed = true;
+      const before = { finalSourceSendId, sourceReplyDelivered, turnExternalId };
+      const pastFirstUser = reseedState.inspectedFirstUser;
       let parsedMessage: Message | null = null;
       try {
         let entry =
@@ -240,6 +273,16 @@ export async function visitClaudeCliSessionMessages(
         if (messages.length > 1) {
           visit(redactClaudeCliHistoryMessage(messages.shift()!), previousResponseId);
         }
+        if (
+          onCheckpoint &&
+          messages[0] === parsedMessage &&
+          typeof decoded.uuid === "string" &&
+          lineNumber === position.lines + 1 &&
+          pastFirstUser &&
+          (decoded.type === "user" || !readClaudeReplyContent(decoded.message?.content).supported)
+        ) {
+          onCheckpoint({ position: { ...position }, entryId: decoded.uuid, toolNames, ...before });
+        }
         previousResponseId =
           decoded.type === "assistant" && typeof decoded.message?.id === "string"
             ? decoded.message.id
@@ -247,7 +290,11 @@ export async function visitClaudeCliSessionMessages(
       }
     },
     byteLength,
+    position,
   );
+  if (!resumed) {
+    throw new ClaudeHistoryRewrittenError();
+  }
   if (complete) {
     for (const message of messages) {
       visit(redactClaudeCliHistoryMessage(message), previousResponseId);

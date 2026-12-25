@@ -29,6 +29,8 @@ import {
 } from "./cli-session-history-index-policy.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import {
+  ClaudeHistoryRewrittenError,
+  type ClaudeHistoryCheckpoint,
   resolveClaudeCliHistorySource,
   visitClaudeCliSessionMessages,
 } from "./cli-session-history.claude-snapshot.js";
@@ -65,19 +67,44 @@ type CachedIndex = {
   readWindow?: TranscriptReadWindow;
   displaySource?: string;
   leafEventId: string | null;
+  readers: number;
+  retired: boolean;
+  resume?: ResumePoint;
+};
+type ClaudeSource = NonNullable<Awaited<ReturnType<typeof resolveClaudeCliHistorySource>>>;
+type ResumePoint = {
+  source: ClaudeSource;
+  checkpoint: ClaudeHistoryCheckpoint;
+  coverage: ReturnType<typeof nativeAnswerCoverage>;
 };
 const indexes = new Map<string, CachedIndex>();
 const pendingBuilds = new Map<string, Promise<void>>();
 const MAX_INDEXES = 8;
+const CHECKPOINT_BYTES = 1024 * 1024;
+
+function closeUnused(cached: CachedIndex): void {
+  if (cached.retired && cached.readers === 0) {
+    cached.index.close();
+  }
+}
+
+function isSameOrLonger(source: ClaudeSource, earlier: ClaudeSource): boolean {
+  return source[3] === earlier[3] && (source[1] === earlier[1] || source[2] > earlier[2]);
+}
+
+function detach(identity: string): CachedIndex | undefined {
+  const cached = indexes.get(identity);
+  indexes.delete(identity);
+  cached?.release();
+  return cached;
+}
 
 function retire(identity: string): void {
-  const cached = indexes.get(identity);
-  if (!cached) {
-    return;
+  const cached = detach(identity);
+  if (cached) {
+    cached.retired = true;
+    closeUnused(cached);
   }
-  indexes.delete(identity);
-  cached.release();
-  cached.index.close();
 }
 
 function nativeAnswerCoverage() {
@@ -109,6 +136,15 @@ function nativeAnswerCoverage() {
   return {
     covered,
     flush,
+    rewind(index: number) {
+      current = undefined;
+      covered.clear();
+      for (const [key, group] of groups) {
+        if (group.indices.at(-1)! >= index) {
+          groups.delete(key);
+        }
+      }
+    },
     observe(message: Record<string, unknown>, responseId: string | undefined, index: number) {
       const key = resolveImportedExternalIdentityKey(asOptionalRecord(message["__openclaw"]));
       if (!responseId || !key || message.role !== "assistant") {
@@ -218,17 +254,28 @@ export async function prepareCliSessionHistoryReader(
     JSON.stringify([value.generation, value.updatedAt, value.indexedSeq, value.leafEventId]);
   const localRevision = revision ? revisionKey(revision) : undefined;
   const key = JSON.stringify([localRevision, source[1], params.entry?.sessionStartedAt]);
-  let cached = revision?.database ? indexes.get(identity) : undefined;
-  if (cached && (cached.database !== revision?.database || cached.key !== key)) {
-    retire(identity);
-    cached = undefined;
-  }
+  const findCached = () => {
+    const found = revision?.database ? indexes.get(identity) : undefined;
+    return found?.database === revision?.database && found?.key === key ? found : undefined;
+  };
+  let cached = findCached();
   const buildKey = revision?.database ? JSON.stringify([identity, key]) : undefined;
   const findPending = () => (buildKey ? pendingBuilds.get(buildKey) : undefined);
   for (let pending = findPending(); !cached && pending; pending = findPending()) {
     await pending;
-    const built = indexes.get(identity);
-    cached = built?.database === revision?.database && built?.key === key ? built : undefined;
+    cached = findCached();
+  }
+  const stale = cached || !revision?.database ? undefined : indexes.get(identity);
+  let grown: CachedIndex | undefined;
+  if (
+    stale?.readers === 0 &&
+    stale.database === revision?.database &&
+    stale.resume &&
+    isSameOrLonger(source, stale.resume.source)
+  ) {
+    grown = detach(identity);
+  } else if (stale) {
+    retire(identity);
   }
   const assertCurrent = async () => {
     if (!revision || !readRevision) {
@@ -242,17 +289,24 @@ export async function prepareCliSessionHistoryReader(
       throw new SessionTranscriptProjectionUnavailableError(params.sessionId!, "window-changed");
     }
   };
-  if (!cached) {
-    const index =
-      params.entry?.incognito === true
+  while (!cached) {
+    const resume = grown?.resume;
+    const index: CliHistoryIndex =
+      grown?.index ??
+      (params.entry?.incognito === true
         ? new MemoryCliSessionHistoryIndex()
-        : new CliSessionHistoryIndex();
+        : new CliSessionHistoryIndex());
     const build = createDeferredCore();
     if (buildKey) {
       pendingBuilds.set(buildKey, build.promise);
     }
     try {
-      const coverage = nativeAnswerCoverage();
+      const coverage = resume?.coverage ?? nativeAnswerCoverage();
+      if (resume) {
+        index.rewind?.();
+        coverage.rewind(index.importedCount);
+      }
+      let checkpoint = resume?.checkpoint;
       const complete = await visitClaudeCliSessionMessages(
         source[0],
         native,
@@ -261,6 +315,15 @@ export async function prepareCliSessionHistoryReader(
           index.appendImported(message);
         },
         source[2],
+        checkpoint,
+        index.mark &&
+          ((next) => {
+            const last = checkpoint?.position.offset ?? 0;
+            if (next.position.offset - last >= CHECKPOINT_BYTES) {
+              index.mark?.();
+              checkpoint = next;
+            }
+          }),
       );
       if (!complete || !index.importedCount) {
         index.close();
@@ -331,7 +394,12 @@ export async function prepareCliSessionHistoryReader(
       const currentSource = await resolveClaudeCliHistorySource(native);
       await assertCurrent();
       index.finish(coverage.covered);
-      if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
+      if (
+        activeSource &&
+        revision?.database &&
+        currentSource &&
+        isSameOrLonger(currentSource, source)
+      ) {
         cached = {
           database: revision?.database,
           key,
@@ -339,20 +407,36 @@ export async function prepareCliSessionHistoryReader(
           readWindow,
           displaySource,
           leafEventId,
+          readers: 0,
+          retired: false,
+          resume: checkpoint && { source, checkpoint, coverage },
           release: registerNodeSqliteDisposeCallback(sqlPublicationAnchor(revision.database), () =>
             retire(identity),
           ),
         };
+        retire(identity);
         indexes.set(identity, cached);
         while (indexes.size > MAX_INDEXES) {
           retire(indexes.keys().next().value!);
         }
       } else {
-        cached = { key, index, readWindow, displaySource, leafEventId, release: () => {} };
+        cached = {
+          key,
+          index,
+          readWindow,
+          displaySource,
+          leafEventId,
+          readers: 0,
+          retired: true,
+          release: () => {},
+        };
       }
     } catch (error) {
       index.close();
-      throw error;
+      if (!grown || !(error instanceof ClaudeHistoryRewrittenError)) {
+        throw error;
+      }
+      grown = undefined;
     } finally {
       if (buildKey) {
         pendingBuilds.delete(buildKey);
@@ -365,6 +449,7 @@ export async function prepareCliSessionHistoryReader(
     indexes.set(identity, cached);
   }
   const index = cached.index;
+  cached.readers++;
   const indexCursorSource = createTranscriptDisplaySource([key]);
   let canonicalAnchorPage = false;
   const sequence = (message: unknown) => {
@@ -488,9 +573,8 @@ export async function prepareCliSessionHistoryReader(
   const prepared = {
     readIndexedMessage,
     dispose: () => {
-      if (!cached.database) {
-        index.close();
-      }
+      cached.readers--;
+      closeUnused(cached);
     },
     sequence,
     applyPagination(historyPage: ChatHistoryPage) {

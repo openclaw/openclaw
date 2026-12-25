@@ -481,9 +481,11 @@ export function orderCliHistoryRows<T extends CliHistoryOrderRow>(rows: readonly
 export type CliHistoryIndex = {
   readonly count: number;
   readonly importedCount: number;
+  mark?: () => void;
+  rewind?: () => void;
   appendLocal: (messages: readonly { message: unknown; seq: number }[]) => void;
   appendImported: (message: unknown) => void;
-  finish: () => void;
+  finish: (covered?: ReadonlyMap<number, number>) => void;
   rows: (
     start: number,
     end: number,
