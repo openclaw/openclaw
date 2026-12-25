@@ -641,8 +641,13 @@ describe("runDaemonRestart health checks", () => {
     });
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
 
-    await expect(runDaemonRestart()).rejects.toThrow("Gateway restart timed out");
+    const { formatCliCommand } = await import("../command-format.js");
+    const error = await expectRestartError(runDaemonRestart());
 
+    expect(error.message).toContain("Gateway restart timed out");
+    expect(error.hints).toEqual([
+      formatCliCommand("openclaw gateway status --deep --no-probe --port 19773"),
+    ]);
     expect(log).toHaveBeenCalledWith(
       expect.stringContaining("waiting for gateway port 19773 to become healthy"),
     );
