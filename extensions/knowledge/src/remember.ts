@@ -8,7 +8,7 @@ import {
 } from "./claim-occurrence.js";
 import { inspectEvidence } from "./evidence-files.js";
 import { id as recordId, type Envelope, type Evidence, type LoadedRecord } from "./model.js";
-import type { ClaimInput, Receipt } from "./mutation-contract.js";
+import { missingClaimFields, type ClaimInput, type Receipt } from "./mutation-contract.js";
 import {
   citationKey,
   occurrenceEvidence,
@@ -293,7 +293,9 @@ export function planRemember(
     for (const r of claims) {
       if (
         !matchesClaim(r, item.kind, text, entities) ||
-        (resolved && !sameSet(r.metadata.dependencies ?? [], resolved.dependencies ?? []))
+        (resolved &&
+          (!sameSet(r.metadata.dependencies ?? [], resolved.dependencies ?? []) ||
+            missingClaimFields(resolved, r.metadata, true).size > 0))
       ) {
         continue;
       }

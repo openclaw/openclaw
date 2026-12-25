@@ -1,31 +1,9 @@
 import { recordOccurrence } from "./claim-occurrence.js";
 import type { Envelope, LoadedRecord } from "./model.js";
-import { ClaimInput, type ClaimCorrectionWrite } from "./mutation-contract.js";
+import { ClaimInput, missingClaimFields, type ClaimCorrectionWrite } from "./mutation-contract.js";
 import { claimTitle } from "./remember.js";
 import { expandEvidence } from "./source-descriptors.js";
 import { readSourceDescriptor } from "./source-records.js";
-
-export function missingClaimFields(before: Envelope, after: Envelope, quoted = false) {
-  const missing = new Set<string>();
-  for (const [key, value] of Object.entries(before)) {
-    if (
-      key !== "occurred_at" &&
-      Object.hasOwn(ClaimInput.properties, key) &&
-      !Object.hasOwn(after, key) &&
-      (!Array.isArray(value) || value.length > 0)
-    ) {
-      missing.add(key);
-    }
-  }
-  if (quoted) {
-    for (const key of ["source_page", "source_event", "attribution_confidence", "continuity"]) {
-      missing.delete(key);
-    }
-  } else if (recordOccurrence(before) && !recordOccurrence(after)) {
-    missing.add("occurred_at");
-  }
-  return missing;
-}
 
 export function checkClaimReplacement(
   before: Envelope,
@@ -33,6 +11,9 @@ export function checkClaimReplacement(
   change: ClaimCorrectionWrite,
 ) {
   const missing = missingClaimFields(before, after, "userExcerpt" in change);
+  if (!("userExcerpt" in change) && recordOccurrence(before) && !recordOccurrence(after)) {
+    missing.add("occurred_at");
+  }
   const clear = "clear" in change ? (change.clear ?? []) : [];
   const invalid = clear.filter((key) => !missing.delete(key));
   if (missing.size || invalid.length) {

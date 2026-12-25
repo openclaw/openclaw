@@ -12,7 +12,6 @@ import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
-import { missingClaimFields } from "./claim-correction-write.js";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
@@ -22,6 +21,7 @@ import type { LoadedRecord } from "./model.js";
 import {
   SavePage,
   ClaimInput,
+  missingClaimFields,
   RelationshipInput,
   type Receipt,
   type WithdrawInput,

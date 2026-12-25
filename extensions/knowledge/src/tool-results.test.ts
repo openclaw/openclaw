@@ -929,6 +929,7 @@ it("keeps a promise linked through owner merging, rescheduling and delivery", as
     title: "Drawing delivery",
     body: "Alex will deliver the drawings.",
     claim_kind: "commitment",
+    subject_hint: "Drawing delivery",
     entities: currentFields.entities,
     dependencies: [s.meeting.id],
     attribution: "Delivery chat",
@@ -993,10 +994,24 @@ it("keeps a promise linked through owner merging, rescheduling and delivery", as
     "missing dependency links",
   );
   expect((await s.detail(singleSubject.id)).lifecycle).toBe("active");
-  const completeOutcome = await s.saveClaim({ ...outcome, dependencies: [s.meeting.id] });
+  const missingHint = await s.saveClaim({
+    ...outcome,
+    title: "A drawings delivered",
+    dependencies: [s.meeting.id],
+  });
+  await expect(finishDrawings()).rejects.toThrow("subject_hint");
+  expect((await s.detail(drawingPromise.id)).lifecycle).toBe("active");
+  const completeOutcome = await s.saveClaim({
+    ...outcome,
+    title: "Z drawings delivered",
+    dependencies: [s.meeting.id],
+    subject_hint: "Drawing delivery",
+  });
   await finishDrawings();
   expect((await s.detail(drawingPromise.id)).metadata.superseded_by).toBe(completeOutcome.id);
   expect((await s.detail(completeOutcome.id)).metadata.dependencies).toEqual([s.meeting.id]);
+  expect((await s.detail(completeOutcome.id)).metadata.subject_hint).toBe("Drawing delivery");
+  expect((await s.detail(missingHint.id)).metadata.subject_hint).toBeUndefined();
 });
 
 it("corrects a deadline from retained source lines and replays the generated receipt", async () => {
