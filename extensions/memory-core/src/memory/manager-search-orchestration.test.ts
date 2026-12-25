@@ -642,6 +642,7 @@ describe("memory index", () => {
     });
     const maintenance = {
       adoptReindexRetryState: vi.fn(),
+      takeReindexRetryStateForMaintenance: () => manager.takeReindexRetryStateForMaintenance(),
       syncBackground: vi.fn(maintenanceWork.run),
       close: vi.fn(async () => {}),
     };

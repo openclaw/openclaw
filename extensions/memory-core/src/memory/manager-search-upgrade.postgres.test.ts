@@ -101,7 +101,7 @@ describe("PostgreSQL memory format upgrade", () => {
           purpose,
           runInBackgroundContext: fixture.run,
         });
-        assert(manager?.sync, error ?? "Expected memory manager");
+        assert(manager, error ?? "Expected memory manager");
         return manager;
       };
       state.olderFormat = true;
