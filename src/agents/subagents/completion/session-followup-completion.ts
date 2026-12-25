@@ -71,6 +71,9 @@ export function withFollowupSuccessor<T>(successor: FollowupSuccessor, run: () =
   return custody.run ? custody.run(invoke) : invoke();
 }
 
+export const COMMAND_DID_NOT_RESUME =
+  "The command did not resume the chat. Check its result before running it again.";
+
 export class SessionFollowupCompletion<
   Request extends FollowupCompletionRequest = FollowupRequest,
 > implements FollowupCompletionOwner<Request> {
@@ -280,8 +283,7 @@ export class SessionFollowupCompletion<
                 ? { status: "ok", terminalReply: { disposition: "silent" } }
                 : {
                     status: "error",
-                    error:
-                      "The command did not resume the chat. Check its result before running it again.",
+                    error: COMMAND_DID_NOT_RESUME,
                   },
             );
           }

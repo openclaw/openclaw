@@ -6,6 +6,7 @@ import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   SessionEventReceipt,
   SessionEventTarget,
+  YieldedSourceReply,
 } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
@@ -105,6 +106,7 @@ export interface ProcessSession {
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
+  yieldedSourceReply?: YieldedSourceReply;
   runWaitsForExit?: true;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
@@ -359,7 +361,12 @@ function queueProcessChange(session: ProcessSession) {
   );
 }
 
-export function waitForExecYieldWake(runId: string, sessionKey: string, signal: AbortSignal) {
+export function waitForExecYieldWake(
+  runId: string,
+  sessionKey: string,
+  signal: AbortSignal,
+  sourceReply?: YieldedSourceReply,
+) {
   const sessions = yieldWaiters.get(runId);
   if (
     signal.aborted ||
@@ -370,11 +377,17 @@ export function waitForExecYieldWake(runId: string, sessionKey: string, signal: 
   }
   const listenerSets: Set<(adopted: boolean) => void>[] = [];
   const wake = createDeferredCore<boolean>();
-  let pending = sessions.size;
+  const waiting = Array.from(sessions.keys());
+  let pending = waiting.length;
   const finish = (adopted: boolean) => {
     abortListener[Symbol.dispose]();
     for (const listeners of listenerSets) {
       listeners.delete(settled);
+    }
+    for (const session of waiting) {
+      if (session.yieldedSourceReply === sourceReply) {
+        delete session.yieldedSourceReply;
+      }
     }
     wake.resolve(adopted);
   };
@@ -384,10 +397,11 @@ export function waitForExecYieldWake(runId: string, sessionKey: string, signal: 
     }
   };
   const abortListener = addAbortListener(signal, () => finish(false));
-  for (const session of sessions.keys()) {
+  for (const session of waiting) {
     const listeners = (session.yieldWakeListeners ??= new Set());
     listeners.add(settled);
     listenerSets.push(listeners);
+    session.yieldedSourceReply = sourceReply;
   }
   return wake.promise;
 }
@@ -412,6 +426,7 @@ function detachYieldWaiter(session: ProcessSession) {
     yieldWaiters.delete(runId);
   }
   delete session.yieldWaiterRunId;
+  delete session.yieldedSourceReply;
 }
 
 export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {

@@ -598,7 +598,10 @@ async function notifyOnExit(
                     target.assertCurrent?.(),
                   )
               : async () => ({ target }),
-            options: eventOptions,
+            options: {
+              ...eventOptions,
+              readYieldedSourceReply: () => session.yieldedSourceReply,
+            },
           };
           const release = readSessionEventTargetOperatorAuthority(target)?.retain?.();
           session.exitNoticeStored = stored;

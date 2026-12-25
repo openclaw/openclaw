@@ -59,6 +59,10 @@ import { projectToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
+import type {
+  QueuedFollowupReplyBatch,
+  QueuedFollowupReplyDelivery,
+} from "../get-reply-options.types.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import {
@@ -80,6 +84,7 @@ import type {
   SessionEventOutcome,
   SessionEventReceipt,
   SessionEventTarget,
+  YieldedSourceReply,
 } from "./session-event-contract.js";
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
@@ -627,6 +632,18 @@ export function enqueueSessionEventForHost(
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliver = delivery.deliver;
+  // Read once: a wake that yields again answers after its own command has settled.
+  let yieldedSourceReply: YieldedSourceReply | undefined;
+  const sourceReply = () => (yieldedSourceReply ??= options.readYieldedSourceReply?.());
+  const answerSourceOr = (fallback: QueuedFollowupReplyDelivery): QueuedFollowupReplyDelivery =>
+    Object.assign(
+      async (batch: QueuedFollowupReplyBatch) => (sourceReply()?.deliver ?? fallback)(batch),
+      {
+        ownsCompletion: (channel: string | undefined) =>
+          sourceReply()?.deliver.ownsCompletion?.(channel) === true,
+        onYielded: (runId: string) => sourceReply()?.deliver.onYielded?.(runId),
+      },
+    );
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
     await readAgentDeletionJournalStatusInWorker(agentId, { env }, signal);
@@ -1018,7 +1035,7 @@ export function enqueueSessionEventForHost(
             }
           },
         },
-        onQueuedFollowupReplyBatch: async (batch) => {
+        onQueuedFollowupReplyBatch: answerSourceOr(async (batch) => {
           if (batch.completion.kind === "failed") {
             failure ??= batch.completion.error;
           } else if (batch.completion.kind === "aborted") {
@@ -1032,7 +1049,7 @@ export function enqueueSessionEventForHost(
             failure ??= error instanceof Error ? error : String(error);
             throw error;
           }
-        },
+        }),
         turnAdoptionLifecycle: {
           admission: "exclusive",
           abortSignal: signal,

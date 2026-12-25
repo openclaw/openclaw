@@ -36,6 +36,8 @@ import type { ReplyOperationObservation } from "../../sessions/reply-operation-s
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import type { QueuedFollowupReplyDelivery } from "../get-reply-options.types.js";
+import type { ReplyPayload } from "../reply-payload.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 
 export type SessionEventOutcome = {
@@ -71,6 +73,11 @@ export type SessionEventOutcome = {
   deliverySuppressionReason?: NormalizeReplySkipReason;
   admissionDeferred?: boolean;
   admissionDeferredReason?: CronRunOutcome["admissionDeferredReason"];
+};
+/** Returns the wake's answer to the request that yielded for it. */
+export type YieldedSourceReply = {
+  deliver: QueuedFollowupReplyDelivery;
+  finals: ReplyPayload[];
 };
 export type SessionEventReceipt = {
   id: string;
@@ -134,6 +141,7 @@ export type SessionEventOptions = {
   internalPluginId?: string;
   sourceRunId?: string;
   execResultStored?: boolean;
+  readYieldedSourceReply?: () => YieldedSourceReply | undefined;
   completedToolCall?: InputProvenance["completedToolCall"];
   mcpTask?: true;
   handoffLane?: ReplyRunLane;
