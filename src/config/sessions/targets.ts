@@ -15,6 +15,7 @@ import {
 } from "../../routing/session-key.js";
 import { agentEngineInput } from "../../state/openclaw-agent-db-engine.js";
 import {
+  createOpenClawAgentDatabasePathMatcher,
   includesOpenClawAgentDatabasePath,
   isSameOpenClawAgentDatabasePath,
 } from "../../state/openclaw-agent-db.paths.js";
@@ -218,6 +219,7 @@ function resolveAllAgentSessionStoreTargets(
     return validatedStorePath ? [{ ...target, storePath: validatedStorePath }] : [];
   });
   let nativeOwners: ReadonlyMap<string, string | undefined> | undefined;
+  let configuredPathFor: ((pathname: string) => string | undefined) | undefined;
   const discoveredTargets = agentsRoots.flatMap((agentsDir) => {
     try {
       const realAgentsRoot = getRealAgentsRoot(agentsDir);
@@ -248,10 +250,16 @@ function resolveAllAgentSessionStoreTargets(
         }
         nativeOwners ??= resolveConfiguredAgentDatabaseOwners(cfg, env, false);
         const database = resolveUnsuffixedSqliteTargetFromSessionStorePath(discovered.storePath);
-        const configured = nativeOwners.has(database.path);
+        const exists = fsSync.existsSync(database.path);
+        let configuredPath = nativeOwners.has(database.path) ? database.path : undefined;
+        if (!configuredPath && exists) {
+          configuredPathFor ??= createConfiguredPathLookup(nativeOwners.keys());
+          configuredPath = configuredPathFor(database.path);
+        }
+        const configured = configuredPath !== undefined;
         const owner =
-          configured || agentEngineInput() || !fsSync.existsSync(database.path)
-            ? nativeOwners.get(database.path)
+          configuredPath !== undefined || agentEngineInput() || !exists
+            ? nativeOwners.get(configuredPath ?? database.path)
             : resolveDatabaseOwner(database.path, params.readCandidates);
         if (!owner || owner === discovered.agentId || (configured && recoveryCandidates)) {
           return [discovered];
@@ -284,6 +292,17 @@ function resolveAllAgentSessionStoreTargets(
       readCandidates: params.readCandidates,
     },
   );
+}
+
+function createConfiguredPathLookup(configuredPaths: Iterable<string>) {
+  const identity = createOpenClawAgentDatabasePathMatcher().createIndex();
+  const paths = new Map<string, string>();
+  for (const pathname of configuredPaths) {
+    if (fsSync.existsSync(pathname)) {
+      paths.set(identity(pathname), pathname);
+    }
+  }
+  return (pathname: string) => paths.get(identity(pathname));
 }
 
 export type ExistingAgentSessionStoreTargetResolver = (

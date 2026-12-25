@@ -7,6 +7,9 @@ import { createOpenClawAgentDatabasePathMatcher } from "./openclaw-agent-db.path
 // Directory names are hints only. Keep explicit claims, including conflicts, intact.
 export function createAgentDatabaseOwnerLookup(
   targets: readonly { agentId: string; path: string }[],
+  resolveConflict: (file: string) => string = (file) => {
+    throw new Error(`SQLite path aliases multiple core database owners: ${file}`);
+  },
 ) {
   const identity = createOpenClawAgentDatabasePathMatcher().createIndex();
   const owners = new Map<string, string | null>();
@@ -17,10 +20,7 @@ export function createAgentDatabaseOwnerLookup(
   }
   return (file: string) => {
     const owner = owners.get(identity(file));
-    if (owner === null) {
-      throw new Error(`SQLite path aliases multiple core database owners: ${file}`);
-    }
-    return owner;
+    return owner === null ? resolveConflict(file) : owner;
   };
 }
 

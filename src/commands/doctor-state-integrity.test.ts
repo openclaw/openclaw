@@ -299,6 +299,27 @@ describe("doctor state integrity", () => {
     expect(text).toContain('Deleting agent "scribe" can also remove the chats in ');
   });
 
+  it("keeps checking other folders when one agent folder is broken", async () => {
+    createAgentDir("main");
+    createAgentDir("former");
+    createAgentDir("leftover");
+    openOpenClawAgentDatabase({
+      agentId: "scribe",
+      path: path.join(stateDir, "agents", "former", "agent", "openclaw-agent.sqlite"),
+    });
+    await closeOpenClawAgentDatabasesAsync(stateDir);
+    const broken = path.join(stateDir, "agents", "broken");
+    fs.mkdirSync(path.join(broken, "sessions"), { recursive: true });
+    fs.writeFileSync(path.join(broken, "sessions", "sessions.json"), "{}");
+    fs.writeFileSync(path.join(broken, "agent"), "");
+
+    const text = await runStateIntegrityText({ agents: { entries: { main: {} } } });
+
+    expect(text).toContain("Could not check who owns every agent folder");
+    expect(text).toContain('belongs to agent "scribe"');
+    expect(text).toContain("openclaw agents delete leftover");
+  });
+
   it("still reports a left-over folder with the same name as a skipped one elsewhere", async () => {
     createAgentDir("main");
     createAgentDir("former");

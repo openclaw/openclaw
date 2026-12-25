@@ -211,6 +211,24 @@ it("keeps the configured agent for an older store that belongs to another agent"
   ]);
 });
 
+it("keeps the folder name when several agents claim one older store", async () => {
+  const root = dirs.make("state-boundary-competing-owner-");
+  const file = path.join(root, "agents", "former", "agent", "openclaw-agent.sqlite");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  {
+    using db = new DatabaseSync(file);
+    seedLegacyAgentFixture(db, "scribe");
+  }
+  const { targets } = await discoverDatabases(
+    root,
+    { agents: { entries: { former: {}, writer: { agentDir: path.dirname(file) } } } },
+    { OPENCLAW_STATE_DIR: root },
+  );
+  expect(targets.filter(({ kind }) => kind === "agent")).toEqual([
+    expect.objectContaining({ path: file, agentId: "former" }),
+  ]);
+});
+
 it("leaves a deleted agent's kept store alone in another folder", async () => {
   const root = dirs.make("state-boundary-deleted-owner-");
   const shared = path.join(root, "state", "openclaw.sqlite");

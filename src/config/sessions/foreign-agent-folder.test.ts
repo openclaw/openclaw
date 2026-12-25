@@ -75,6 +75,14 @@ it("starts and repairs without a warning once the folder is set again", async ()
   expect(await startAndRepair(config({ scribe: { agentDir: folder } }), env)).toEqual([]);
 });
 
+it("does not warn about a folder that its owner uses through a link", async () => {
+  const { env, folder } = await formerFolder();
+  const link = path.resolve(folder, "../../../linked");
+  fs.symlinkSync(folder, link, "junction");
+
+  expect(await startAndRepair(config({ scribe: { agentDir: link } }), env)).toEqual([]);
+});
+
 it("repairs beside an old session index once the folder is set again", async () => {
   const { env, folder } = await formerFolder();
   const sessions = path.join(folder, "../sessions");

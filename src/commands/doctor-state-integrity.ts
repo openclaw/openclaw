@@ -627,13 +627,19 @@ export async function noteStateIntegrity(
   }
 
   const foreign = new Set<string>();
-  resolveAllAgentSessionStoreTargetsSync(cfg, {
-    env,
-    onForeignTarget: ({ storePath }, warning) => {
-      foreign.add(path.resolve(storePath, "../.."));
-      warnings.push(`- ${warning}`);
-    },
-  });
+  try {
+    resolveAllAgentSessionStoreTargetsSync(cfg, {
+      env,
+      onForeignTarget: ({ storePath }, warning) => {
+        foreign.add(path.resolve(storePath, "../.."));
+        warnings.push(`- ${warning}`);
+      },
+    });
+  } catch (error) {
+    warnings.push(
+      `- Could not check who owns every agent folder: ${shortenHomeInString(formatErrorMessage(error))}. Check that path and its permissions, then rerun openclaw doctor.`,
+    );
+  }
   const orphanAgentDirs = listOrphanAgentDirs(cfg, stateDir, (agentsRoot, error) => {
     warnings.push(
       `- Could not scan ${shortenHomePath(agentsRoot)} for orphan agent directories: ${shortenHomeInString(formatErrorMessage(error))}. Check the directory's permissions and owner, then rerun openclaw doctor.`,
