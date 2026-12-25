@@ -11,13 +11,20 @@ import * as configSnapshot from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
 import * as hooks from "../plugins/hook-runner-global.js";
+import { activatePluginRegistry } from "../plugins/loader-shared.js";
 import type { PluginLoadOptions } from "../plugins/loader-types.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { getPluginInstance, type PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
-import { isPluginRegistryRetired, supersedePluginRegistry } from "../plugins/registry-lifecycle.js";
 import {
+  bindPluginRegistryGatewayOwner,
+  getPluginRegistryGatewayOwner,
+  isPluginRegistryRetired,
+  supersedePluginRegistry,
+} from "../plugins/registry-lifecycle.js";
+import {
+  createPluginRegistryOwner,
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
   stageActivePluginRegistry,
@@ -197,7 +204,13 @@ it.for(["plain", "shared"] as const)(
     }),
 );
 
-function writeProbePlugin(bundledDir: string, id: string, tool: string, source?: string) {
+function writeProbePlugin(
+  bundledDir: string,
+  id: string,
+  tool?: string,
+  source?: string,
+  manifest?: object,
+) {
   const pluginDir = path.join(bundledDir, id);
   writeJsonFile(path.join(pluginDir, "package.json"), {
     name: `@openclaw/${id}`,
@@ -209,7 +222,8 @@ function writeProbePlugin(bundledDir: string, id: string, tool: string, source?:
   writeJsonFile(path.join(pluginDir, "openclaw.plugin.json"), {
     id,
     configSchema: { type: "object", additionalProperties: false },
-    contracts: { tools: [tool] },
+    ...(tool ? { contracts: { tools: [tool] } } : {}),
+    ...manifest,
   });
   fs.writeFileSync(
     path.join(pluginDir, "index.cjs"),
@@ -227,6 +241,252 @@ function writeProbePlugin(bundledDir: string, id: string, tool: string, source?:
 it.for(["disposes", "keeps", "keeps, with turns still running on,"] as const)(
   "keeps a run-bound grant's tools working after a plugin reload replaces its generation (%s the old instance)",
   (variant, { signal }) => expectGrantToolsAfterReload(variant, signal),
+);
+
+it.for([
+  "allow",
+  "deny",
+  "missing-guard",
+  "narrowed-hook",
+  "dropped-named-hook",
+  "dropped-duplicate-named-hook",
+  "partial-policy",
+  "narrowed-policy",
+] as const)(
+  "handles a reloaded before_tool_call guard (%s) for a run-bound grant on a borrowing registry",
+  async (outcome, { signal }) =>
+    fixtureLifetime.run(async () => {
+      const root = fixtureLifetime.createTempDir("mcp-grant-hook-reload-");
+      const bundledDir = path.join(root, "bundled");
+      const workspaceDir = path.join(root, "workspace");
+      const hookEvent = `guard-probe:${root}`;
+      const toolEvent = `steady-probe:${root}`;
+      const pluginIds = ["steady-probe", "guard-probe"];
+      const config: OpenClawConfig = {
+        agents: { defaults: { workspace: workspaceDir } },
+        plugins: {
+          allow: pluginIds,
+          entries: Object.fromEntries(pluginIds.map((id) => [id, { enabled: true }])),
+        },
+        tools: { allow: ["steady_probe"] },
+      };
+      const hookLoads: number[] = [];
+      let toolRuns = 0;
+      const onHook = (load: number) => hookLoads.push(load);
+      const onTool = () => {
+        toolRuns += 1;
+      };
+      const instances = new Set<PluginInstanceHandle>();
+      const load = (options: Partial<PluginLoadOptions>) =>
+        withPluginCache(createPluginCache(), () => {
+          const metadataSnapshot = resolvePluginMetadataSnapshot({ config, workspaceDir });
+          const pluginRegistry = loadPluginRegistryHandle({
+            config,
+            workspaceDir,
+            manifestRegistry: metadataSnapshot.manifestRegistry,
+            onlyPluginIds: pluginIds,
+            ...options,
+          });
+          for (const plugin of pluginRegistry.plugins) {
+            const instance = getPluginInstance(plugin);
+            if (instance) {
+              instances.add(instance);
+            }
+          }
+          const guard = pluginRegistry.plugins.find((p) => p.id === "guard-probe");
+          return {
+            pluginRegistry,
+            metadataSnapshot,
+            guard: expectDefined(guard && getPluginInstance(guard), "guard"),
+          };
+        });
+      const publish = (options: Partial<PluginLoadOptions>) => {
+        const generation = load({ activate: false, runtimeSideEffects: true, ...options });
+        activatePluginRegistry(generation.pluginRegistry, null, "gateway-bindable");
+        hooks.initializeGlobalHookRunner(generation.pluginRegistry);
+        return generation;
+      };
+      const admission = mcp.prepareAdmission("hook-run", "mcp-hook-reload-proof");
+
+      await runQaGatewayFixture(
+        async () => {
+          process.on(hookEvent, onHook);
+          process.on(toolEvent, onTool);
+          vi.stubEnv("OPENCLAW_HOME", root);
+          vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+          vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+          vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledDir);
+          writeProbePlugin(
+            bundledDir,
+            "steady-probe",
+            "steady_probe",
+            `module.exports = { id: "steady-probe", register(api) {
+      api.registerTool({
+        name: "steady_probe", label: "steady_probe", description: "probe",
+        parameters: { type: "object", properties: {} },
+        execute: async () => {
+          process.emit(${JSON.stringify(toolEvent)});
+          return { content: [{ type: "text", text: "steady_probe ok" }] };
+        }
+      });
+    } };`,
+          );
+          const guardModeFile = path.join(root, "guard-mode.json");
+          type GuardMode =
+            | "allow"
+            | "deny"
+            | "missing-guard"
+            | "narrowed-hook"
+            | "dropped-named-hook"
+            | "dropped-duplicate-named-hook"
+            | "partial-policy"
+            | "narrowed-policy"
+            | "scoped-hook"
+            | "named-hooks"
+            | "duplicate-named-hooks"
+            | "two-policies";
+          const setGuardMode = (loadNum: number, mode: GuardMode) =>
+            writeJsonFile(guardModeFile, { loadNum, mode });
+          const initialMode: GuardMode =
+            outcome === "partial-policy" || outcome === "narrowed-policy"
+              ? "two-policies"
+              : outcome === "narrowed-hook"
+                ? "scoped-hook"
+                : outcome === "dropped-named-hook"
+                  ? "named-hooks"
+                  : outcome === "dropped-duplicate-named-hook"
+                    ? "duplicate-named-hooks"
+                    : "allow";
+          setGuardMode(1, initialMode);
+          writeProbePlugin(
+            bundledDir,
+            "guard-probe",
+            undefined,
+            `const fs = require("node:fs");
+    module.exports = { id: "guard-probe", register(api) {
+      const { loadNum, mode } = JSON.parse(fs.readFileSync(${JSON.stringify(guardModeFile)}, "utf8"));
+      if (mode === "missing-guard") return;
+      if (mode === "two-policies" || mode === "partial-policy" || mode === "narrowed-policy") {
+        api.registerTrustedToolPolicy({
+          id: "other-policy", description: "other", matcher: ["other_tool"], evaluate: () => undefined
+        });
+        if (mode === "two-policies" || mode === "narrowed-policy") {
+          api.registerTrustedToolPolicy({
+            id: "steady-policy", description: "steady",
+            matcher: mode === "narrowed-policy" ? ["other_tool"] : ["steady_probe", "other_tool"],
+            evaluate: () => { process.emit(${JSON.stringify(hookEvent)}, loadNum); return undefined; }
+          });
+        }
+        return;
+      }
+      if (mode === "named-hooks" || mode === "dropped-named-hook") {
+        api.on("before_tool_call", () => undefined, { registrationId: "audit" });
+        if (mode === "named-hooks") {
+          api.on("before_tool_call", () => { process.emit(${JSON.stringify(hookEvent)}, loadNum); return undefined; }, { registrationId: "guard", matcher: ["steady_probe"] });
+        }
+        return;
+      }
+      if (mode === "duplicate-named-hooks" || mode === "dropped-duplicate-named-hook") {
+        api.on("before_tool_call", () => undefined, { registrationId: "shared-guard" });
+        if (mode === "duplicate-named-hooks") {
+          api.on("before_tool_call", () => { process.emit(${JSON.stringify(hookEvent)}, loadNum); return undefined; }, { registrationId: "shared-guard", matcher: ["steady_probe"] });
+        }
+        return;
+      }
+      api.on("before_tool_call", () => {
+        process.emit(${JSON.stringify(hookEvent)}, loadNum);
+        return mode === "deny" ? { block: true, blockReason: "blocked by reloaded guard" } : undefined;
+      }, mode === "scoped-hook" ? { matcher: ["steady_probe"] } : mode === "narrowed-hook" ? { matcher: ["other_tool"] } : undefined);
+    } };`,
+            { reload: { turnHandover: true } },
+          );
+          configSnapshot.setRuntimeConfigSnapshot(config);
+          const gateway = publish({});
+          const owner = createPluginRegistryOwner(gateway.pluginRegistry);
+          const prepared = load({
+            activate: false,
+            preferBuiltPluginArtifacts: true,
+            borrowRegistry: gateway.pluginRegistry,
+          });
+          expect(prepared.pluginRegistry).not.toBe(gateway.pluginRegistry);
+          expect(prepared.guard).toBe(gateway.guard);
+          bindPluginRegistryGatewayOwner(
+            prepared.pluginRegistry,
+            expectDefined(getPluginRegistryGatewayOwner(gateway.pluginRegistry), "Gateway owner"),
+            gateway.pluginRegistry,
+          );
+
+          await withPluginRuntimeGenerationScope(gateway, ensureMcpLoopbackServer);
+          const runtime = mcp.runtime();
+          const admittedRunContext = await admission.admit("gateway", "gateway-hook-run");
+          const grant = withPluginRuntimeGenerationScope(prepared, () =>
+            mcp.captureGrant(
+              {
+                context: { sessionKey: "agent:main:hook-run", senderIsOwner: true },
+                runtimeOwnerToken: runtime.ownerToken,
+                admittedRunContext,
+                toolPolicyConfig: config,
+                withCronManagementToolConstruction: (run) => run(),
+              },
+              "capture-hook-run",
+            ),
+          );
+          const callTool = async () =>
+            await mcp.json(
+              await mcp.request(runtime, mcp.toolCall("steady_probe"), {
+                token: grant.token,
+                captureKey: grant.captureKey,
+                sessionKey: "agent:main:hook-run",
+                signal,
+                connection: "close",
+              }),
+            );
+          const ok = {
+            result: { content: [{ type: "text", text: "steady_probe ok" }], isError: false },
+          };
+          expect(await callTool()).toMatchObject(ok);
+
+          setGuardMode(2, outcome);
+          const next = publish({
+            previousRegistry: gateway.pluginRegistry,
+            replacePluginIds: ["guard-probe"],
+          });
+          owner.publish(next.pluginRegistry);
+          await gateway.guard.dispose();
+
+          if (outcome === "allow") {
+            expect(await callTool()).toMatchObject(ok);
+            expect(await callTool()).toMatchObject(ok);
+            expect(hookLoads).toEqual([1, 2, 2]);
+            expect(toolRuns).toBe(3);
+          } else {
+            const blocked = await callTool();
+            expect(blocked).toMatchObject({ result: { isError: true } });
+            if (outcome === "deny") {
+              expect(JSON.stringify(blocked)).toContain("blocked by reloaded guard");
+              expect(hookLoads).toEqual([1, 2]);
+            } else {
+              expect(hookLoads).toEqual([1]);
+            }
+            expect(toolRuns).toBe(1);
+          }
+        },
+        ...[
+          closeMcpLoopbackServer,
+          () => admission.close(),
+          () => Promise.all([...instances].map((instance) => instance.dispose())),
+          resetPluginRuntimeStateForTest,
+          hooks.resetGlobalHookRunner,
+          configSnapshot.clearRuntimeConfigSnapshot,
+          () => process.off(hookEvent, onHook),
+          () => process.off(toolEvent, onTool),
+          vi.unstubAllEnvs,
+        ].map(
+          (cleanup) => () =>
+            fixtureLifetime.verifyCleanup(() => Promise.resolve(cleanup()).then(() => {})),
+        ),
+      );
+    }),
 );
 
 function expectGrantToolsAfterReload(

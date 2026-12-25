@@ -161,6 +161,29 @@ struct OnboardingDashboardHandoffTests {
             output: output)
     }
 
+    @Test func `a verified browser Gateway completes setup before Finish without a local Gateway`() async throws {
+        let url = try #require(URL(string: "wss://studio.example"))
+        await TestIsolation.withUserDefaultsValues([
+            onboardingSeenKey: nil,
+            onboardingVersionKey: nil,
+            connectionModeKey: nil,
+            primaryGatewayDeferredFingerprintKey: nil,
+        ]) {
+            let seen = AppStateStore.shared.onboardingSeen
+            defer { AppStateStore.shared.onboardingSeen = seen }
+            let state = AppState(preview: true)
+            state.connectionMode = .unconfigured
+            let view = OnboardingView(state: state)
+
+            view.didSaveBrowserGateway(MacGatewayProfile(id: "studio", name: "Studio", url: url))
+
+            #expect(AppDefaults.standard.bool(forKey: onboardingSeenKey))
+            #expect(AppDefaults.standard.integer(forKey: onboardingVersionKey) == currentOnboardingVersion)
+            #expect(ConnectionModeResolver.resolve(root: [:]).mode == .unconfigured)
+            #expect(!view.finishState.didFinish)
+        }
+    }
+
     @Test func `saving a primary route clears browser completion and restores AI verification`() {
         let state = AppState(preview: true)
         state.connectionMode = .remote
