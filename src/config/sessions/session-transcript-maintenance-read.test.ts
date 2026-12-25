@@ -1053,8 +1053,31 @@ it("replays a rewound chat from the index and keeps the full read when a return 
       expect(read("next")).toBeUndefined();
       expect(navigationSpy).not.toHaveBeenCalled();
 
+      const side = { ...message("side", "kept"), appendMode: "side" };
+      const selectSide = { ...rewind, parentId: "side", targetId: "side" };
+      await replaceTranscriptEvents(scope, [
+        ...start,
+        message("skipped", "kept"),
+        side,
+        selectSide,
+        message("next", "side"),
+      ]);
+      expect(read("next")).toBe("kept");
+      expect(navigationSpy).not.toHaveBeenCalled();
+
       for (const [name, events, damage] of [
         ["no rewind marker", returnThrough()],
+        [
+          "ordinary sibling",
+          [
+            ...start,
+            message("skipped", "kept"),
+            message("side", "kept"),
+            selectSide,
+            message("next", "side"),
+          ],
+        ],
+        ["unselected side", [...start, message("skipped", "kept"), side, message("next", "side")]],
         ["label", returnThrough(label, rewind)],
         ["reset", [...start, reset, rewind, message("next", "kept")]],
         ["append parent", returnThrough({ ...rewind, appendParentId: "kept" })],
