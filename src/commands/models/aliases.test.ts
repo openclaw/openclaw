@@ -148,9 +148,10 @@ it("removes a configured slash-form alias while preserving model settings", asyn
   });
 });
 
-it("rejects blank removal without clearing a built-in alias opt-out", async () => {
+it("rejects blank removal before opening a config write", async () => {
   configureModels({ "openai/gpt-5.4": { alias: "" } });
   await expect(modelsAliasesRemoveCommand("  ", runtime)).rejects.toThrow("Alias cannot be empty");
+  expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
   expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
 });
 
