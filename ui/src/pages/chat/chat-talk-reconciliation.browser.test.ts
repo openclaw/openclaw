@@ -311,7 +311,7 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
     final: false,
   });
   setEntries(conversation.entries);
-  await flush();
+  flush();
   expect(speech()).toHaveLength(0);
   conversation = updateRealtimeTalkConversation(conversation, {
     ...delivery,
@@ -1801,3 +1801,63 @@ it.each([440, 1280])(
     await checkFrames(answer);
   },
 );
+
+it("keeps the next call’s question below a growing tool row from the prior call", async () => {
+  await page.viewport(440, 900);
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:900px;width:100%";
+  document.body.append(fixture);
+  const paneId = "talk-old-progress";
+  const runId = "talk-realtime-consult-previous";
+  const now = Date.now();
+  const text = "What’s next?";
+  const result = (id: string, time: number) =>
+    toolResult(id, "web_search", "News", time, { __openclaw: { id, runId } });
+  const props = createChatProps({
+    paneId,
+    transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+    messages: [
+      nativeMessage("user", "Fetch news", now - 3000, { id: "first" }),
+      result("one", now - 2000),
+    ],
+    realtimeTalkActive: true,
+    showToolCalls: true,
+    readRealtimeTalkConversation: () => [
+      {
+        role: "user",
+        id: "new",
+        text,
+        isStreaming: false,
+        afterMessageId: "one",
+        transcriptId: "voice:next:1",
+      },
+    ],
+  });
+  const order = () =>
+    [
+      ...fixture!.querySelectorAll(
+        ".agent-chat__voice-turn-text, .chat-text, .chat-activity-group",
+      ),
+    ].map((row) =>
+      row.classList.contains("chat-activity-group") ? "tools" : row.textContent?.trim(),
+    );
+  renderChatPropsInto(fixture, props);
+  await expect.poll(order).toEqual(["Fetch news", "tools", text]);
+  props.messages = [...props.messages, result("two", now - 1000)];
+  renderChatPropsInto(fixture, props);
+  flush();
+  expect(order()).toEqual(["Fetch news", "tools", text]);
+  props.messages = [
+    ...props.messages,
+    nativeMessage(
+      "user",
+      text,
+      now,
+      { id: "voice:next:1" },
+      { provenance: { kind: "realtime_voice", sourceChannel: "talk" } },
+    ),
+  ];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelector(".agent-chat__voice-turn")).toBeNull();
+  expect(order()).toEqual(["Fetch news", "tools", text]);
+});

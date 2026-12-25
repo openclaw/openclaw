@@ -102,13 +102,19 @@ export function placeTalkCaptions(
       if (!runId) {
         continue;
       }
-      let to = answerRun ? from - 1 : from;
+      const progressEnd = answerRun ? from - 1 : from;
+      let to = progressEnd;
       while (
         to > 0 &&
         persistedMessageEntryId(result[to - 1]) !== anchor &&
         talkProgressRunId(result[to - 1]) === runId
       ) {
         to--;
+      }
+      // A caption anchored inside an earlier run's activity follows the whole
+      // row, including tool results added while the caption was saving.
+      if (to < progressEnd && to > 0 && talkProgressRunId(result[to - 1]) === runId) {
+        continue;
       }
       if (answerRun && previousId) {
         const before = to ? persistedMessageEntryId(result[to - 1]) : null;
