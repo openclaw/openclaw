@@ -27,6 +27,7 @@ import {
   retryBudgetExhausted,
   shouldSkipPersistedLifecycleStatusUpdate,
   shouldSyncWorkboardLifecycleStatus,
+  workboardLifecycleRunMatches,
 } from "./store-card-helpers.js";
 import { isWorkboardClaimReclaimable, secondsToDurationMs } from "./store-constants.js";
 import type {
@@ -305,7 +306,8 @@ export class WorkboardStore extends WorkboardNotificationStore {
               (input.association.acceptedAt !== undefined &&
                 input.association.acceptedAt >= launch.preparedAt)) &&
             cardSessionKey(card) === input.association.expectedSessionKey &&
-            cardRunId(card) === input.association.expectedRunId);
+            cardRunId(card) === input.association.expectedRunId &&
+            workboardLifecycleRunMatches(card, input.association.runId));
         if (!associationIsCurrent) {
           return undefined;
         }
