@@ -9,7 +9,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveSessionStoreAgentId } from "../gateway/session-store-key.js";
+import { resolveSessionStoreIdentity } from "../gateway/session-store-key.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { scheduledNoticeBatches, scheduledNoticePreparations } from "../infra/scheduled-notice.js";
@@ -280,22 +280,13 @@ export async function runCronSessionTurn(
         readOwnerReadOnly:
           policy?.mode === "account"
             ? async () => {
-                // Resolve main aliases relative to the creator, not the retargeted job.
-                const ownerAgentId =
-                  parseAgentSessionKey(policy.ownerSessionKey)?.agentId ?? job.owner?.agentId;
-                const sessionKey =
-                  policy.ownerSessionKey === "global" && params.cfg.session?.scope === "global"
-                    ? "global"
-                    : resolveCronAgentSessionKey({
-                        sessionKey: policy.ownerSessionKey,
-                        agentId: ownerAgentId ?? params.agentId,
-                        cfg: params.cfg,
-                        mainKey: params.cfg.session?.mainKey,
-                      });
-                const agentId =
-                  sessionKey === "global"
-                    ? resolveSessionStoreAgentId(params.cfg, sessionKey, ownerAgentId)
-                    : (parseAgentSessionKey(sessionKey)?.agentId ?? ownerAgentId ?? params.agentId);
+                // The saved scheduling address survives retargeting and session scope changes.
+                const { agentId, canonicalKey: sessionKey } = resolveSessionStoreIdentity({
+                  cfg: params.cfg,
+                  agentId: job.owner?.agentId,
+                  sessionKey: policy.ownerSessionKey,
+                  preserveQualifiedAddress: true,
+                });
                 const owner = await readSessionEntryInWorker({
                   agentId,
                   sessionKey,
