@@ -8,16 +8,14 @@ import {
 } from "./forced-consults.js";
 import { submitTalkRealtimeRelayToolResult } from "./operations.js";
 import { suppressedToolResultOptions } from "./provider-results.js";
-import { relaySessions, type RelayAgentRunRegistration, type RelaySession } from "./state.js";
-
-const streamedRegistrations = new WeakSet<RelayAgentRunRegistration>();
+import { relaySessions, type RelaySession } from "./state.js";
 
 async function submitRelayResult(
   session: RelaySession,
   callId: string,
   result: unknown,
   options: Parameters<typeof submitTalkRealtimeRelayToolResult>[0]["options"],
-): Promise<void> {
+): Promise<boolean> {
   try {
     await submitTalkRealtimeRelayToolResult({
       relaySessionId: session.id,
@@ -26,10 +24,12 @@ async function submitRelayResult(
       result,
       options,
     });
+    return true;
   } catch (error) {
     session.context.logGateway.warn(
       `realtime relay steered reply was not delivered: ${formatErrorMessage(error)}`,
     );
+    return false;
   }
 }
 
@@ -58,10 +58,10 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
   }
   session.steeredRun = registration.run;
   session.outputOwnership.orderSpeech();
-  if (streamedRegistrations.has(registration)) {
+  if (registration.steeredReplies) {
     return;
   }
-  streamedRegistrations.add(registration);
+  const replies: string[] = (registration.steeredReplies = []);
   const { signal } = target;
   const epoch = session.toolResultEpoch;
   if (!forcedConsult && session.bridge.bridge.supportsToolResultSuppression) {
@@ -75,8 +75,16 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
       );
   }
   const deliver = (text: string) => {
-    if (text.trim()) {
-      void submitRelayResult(session, callId, { result: text }, { willContinue: true });
+    const reply = text.trim();
+    if (reply) {
+      replies.push(reply);
+      void submitRelayResult(session, callId, { result: text }, { willContinue: true }).then(
+        (sent) => {
+          if (!sent) {
+            replies.splice(replies.indexOf(reply), 1);
+          }
+        },
+      );
     }
   };
   let cursor: { itemId?: string; text: string; start: number } | undefined;
@@ -143,6 +151,13 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
       }
       if (!delivered && typeof data.progressText === "string") {
         deliver(data.progressText);
+        if (typeof data.itemId === "string") {
+          cursor = {
+            itemId: data.itemId,
+            text: data.progressText,
+            start: data.progressText.length,
+          };
+        }
       }
     } else if (
       (stream === "tool" || (stream === "item" && data.kind === "tool")) &&

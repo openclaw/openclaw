@@ -305,6 +305,17 @@ export function acknowledgeTalkRealtimeRelayMark(params: {
   getRelaySession(params.relaySessionId, params.connId).bridge.acknowledgeMark(params.markName);
 }
 
+function omitSteeredReplies(result: unknown, replies: readonly string[]): unknown {
+  const text = readSpeakableRealtimeVoiceToolResult(result, { maxChars: Number.MAX_SAFE_INTEGER });
+  if (!text) {
+    return result;
+  }
+  const remaining = replies
+    .reduce((rest, reply) => rest.replace(`\n\n${reply}\n\n`, "\n\n"), `\n\n${text}\n\n`)
+    .trim();
+  return remaining && remaining !== text ? { result: remaining } : result;
+}
+
 export function submitTalkRealtimeRelayToolResult(params: {
   relaySessionId: string;
   connId: string;
@@ -333,10 +344,15 @@ export function submitTalkRealtimeRelayToolResult(params: {
   const forcedConsult = session.harness.forcedConsults
     .handles()
     .find((handle) => handle.id === params.callId);
+  const steeredReplies = session.activeAgentToolCalls.get(params.callId)?.steeredReplies;
+  const agentResult =
+    steeredReplies && params.options?.willContinue !== true
+      ? omitSteeredReplies(params.result, steeredReplies)
+      : params.result;
 
   if (forcedConsult) {
     return submitForcedTalkRealtimeRelayToolResult(session, forcedConsult, {
-      result: params.result,
+      result: agentResult,
       options: params.options,
     });
   }
@@ -379,9 +395,9 @@ export function submitTalkRealtimeRelayToolResult(params: {
   const speak = session.activeAgentToolCalls.get(params.callId)?.speakSteeredResult;
   const text =
     speak && !params.options?.suppressResponse
-      ? readSpeakableRealtimeVoiceToolResult(params.result, { maxChars: Number.MAX_SAFE_INTEGER })
+      ? readSpeakableRealtimeVoiceToolResult(agentResult, { maxChars: Number.MAX_SAFE_INTEGER })
       : undefined;
-  const result = text ? buildAlreadyDeliveredToolResult() : params.result;
+  const result = text ? buildAlreadyDeliveredToolResult() : agentResult;
   const options = text ? { ...params.options, suppressResponse: true } : params.options;
   const final = options?.willContinue !== true;
   const turnId = ensureRelayTurn(session);

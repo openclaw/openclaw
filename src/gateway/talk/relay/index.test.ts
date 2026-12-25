@@ -1893,6 +1893,27 @@ describe("talk realtime gateway relay", () => {
       },
     );
 
+    it.each([
+      { start: "forced", final: "Starting\n\nChecking\n\nAll done", last: "Starting\n\nAll done" },
+      { start: "native", final: "Starting\n\nChecking\n\nAll done", last: "Starting\n\nAll done" },
+      { start: "forced", final: "Checking", last: "Checking" },
+    ] as const)("speaks each reply once ($start, final=$final)", async ({ start, final, last }) => {
+      const fixture = await createSteered(start);
+      fixture.followUp();
+      fixture.reply("Checking");
+      fixture.reply("Checking");
+      await fixture.finalAnswer(final);
+      await fixture.finishSpeaking();
+      await fixture.finishSpeaking();
+      const sent =
+        start === "native"
+          ? fixture.bridge.submitToolResult.mock.calls.slice(1).map(([, result]) => result)
+          : fixture.sendUserMessage.mock.calls.map(([text]) => ({
+              result: text.split("internal routing.\n\n")[1],
+            }));
+      expect(sent).toEqual([{ result: "Checking" }, { result: last }]);
+    });
+
     it("keeps streamed reply boundaries across tool calls and cumulative snapshots", async () => {
       const fixture = await createSteered("forced");
       const emit = (stream: string, data: Record<string, unknown>) =>
