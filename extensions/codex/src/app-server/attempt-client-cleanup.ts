@@ -270,13 +270,14 @@ async function canCodexClientServeOtherThreads(
   signal: AbortSignal,
 ): Promise<boolean> {
   try {
-    await client.request("configRequirements/read", undefined, {
-      timeoutMs: CODEX_APP_SERVER_REFUSAL_CHECK_TIMEOUT_MS,
-      signal,
-    });
+    await client.request(
+      "config/read",
+      { includeLayers: false },
+      { timeoutMs: CODEX_APP_SERVER_REFUSAL_CHECK_TIMEOUT_MS, signal },
+    );
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return isCodexAppServerOverloadError(error);
   }
 }
 

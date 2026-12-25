@@ -260,23 +260,36 @@ describe("startCodexAttemptThread", () => {
       skillErrors: [{ path: "/project/SKILL.md", message: "invalid frontmatter" }],
       keeps: true,
     },
-    { name: "retires a client that refuses every thread", refusesAll: true, keeps: false },
-  ])("$name", async ({ skillErrors = [], refusesAll = false, keeps }) => {
+    {
+      name: "keeps the shared client when it is too busy to confirm its configuration",
+      sharedConfigErrorCode: -32_001,
+      keeps: true,
+    },
+    {
+      name: "retires a client whose shared configuration refuses every thread",
+      sharedConfigErrorCode: -32_603,
+      keeps: false,
+    },
+  ])("$name", async ({ skillErrors = [], sharedConfigErrorCode, keeps }) => {
     const paths = createAttemptPaths(tempRoots);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(paths.agentDir, "custom-state"));
     const results: Record<string, unknown> = {
       ...createCodexInferenceReadResponses(),
       "skills/list": { data: [{ cwd: paths.workspaceDir, skills: [], errors: skillErrors }] },
-      "configRequirements/read": { requirements: null },
     };
     const retained = createClientHarness({
       onWrite: (line, send) => {
-        const { id, method } = JSON.parse(line) as { id?: number; method: string };
+        const { id, method, params } = JSON.parse(line) as {
+          id?: number;
+          method: string;
+          params?: { cwd?: string };
+        };
         if (id === undefined || method === "initialize") {
           return;
         }
-        if (method === "thread/start" && refusesAll) {
-          delete results["configRequirements/read"];
+        if (sharedConfigErrorCode && method === "config/read" && !params?.cwd) {
+          send({ id, error: { code: sharedConfigErrorCode, message: "shared refusal" } });
+          return;
         }
         const result = results[method];
         send(result ? { id, result } : { id, error: { code: -32_600, message: "refused" } });
