@@ -200,8 +200,6 @@ it("counts confirmed replies and polls with the other sends", () => {
   });
   expectSummary([confirmed("reply"), sends.sent], "Sent 2 messages");
   expectSummary([confirmed("poll"), confirmed("reply"), sends.blocked], "2 sent · 1 failed");
-  const lost = { ...channel({ error: "The connection closed." }), args: { action: "reply" } };
-  expectSummary([{ ...lost, isError: true }, sends.sent], "1 sent · 1 unconfirmed");
 });
 
 it("keeps an explicit channel failure apart from an unconfirmed send", () => {
@@ -230,14 +228,10 @@ it("reads a recipient's outcome from the payload as well as the send result", ()
   expectSummary([{ ...call, details: { ...call.details, results } }], "2 sent · 2 not sent");
 });
 
-it.each([
-  ["message", undefined],
-  ["mcp__openclaw__message", undefined],
-  ["dispatch_action", "message"],
-  ["dispatch_action", "mcp__openclaw__message"],
-])(
-  "keeps the counts of a broadcast whose saved receipt was shortened (%s, %s)",
-  (name, dispatched) => {
+it.each(["message", "mcp__openclaw__message", "dispatch_action"])(
+  "keeps the counts of a broadcast whose saved %s receipt was shortened",
+  (name) => {
+    const dispatched = name === "dispatch_action";
     const outcomes = Array.from({ length: 200 }, (): TargetOutcome => "sent");
     const call = broadcast(...outcomes, "failed", "queued");
     const receipt = { broadcastTargets: { sent: 200, failed: 1, queued: 1 } };
@@ -245,8 +239,8 @@ it.each([
       dispatched
         ? {
             name,
-            args: { id: dispatched, args: call.args },
-            details: { tool: { name: dispatched }, result: { details: call.details } },
+            args: { id: "message", args: call.args },
+            details: { tool: { name: "message" }, result: { details: call.details } },
           }
         : { ...call, name },
     ];

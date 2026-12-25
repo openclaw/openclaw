@@ -217,9 +217,8 @@ function sanitizeToolResultDetailsForPersistence(details: unknown, toolName: str
   const receipt = dispatched
     ? asOptionalObjectRecord(asOptionalObjectRecord(src.result)?.details)
     : src;
-  const name = dispatched ?? toolName;
   const broadcastTargets =
-    receipt && typeof name === "string" && stripOpenClawMcpToolPrefix(name) === "message"
+    receipt && (dispatched ?? stripOpenClawMcpToolPrefix(toolName)) === "message"
       ? readBroadcastTargets(receipt)
       : undefined;
   if (broadcastTargets) {

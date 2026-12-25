@@ -59,8 +59,7 @@ function projectOperationReceipt(
   }
   const dispatched = isToolCallDispatcherName(toolName);
   const tool = dispatched ? readRecord(details.tool) : undefined;
-  const calledName = dispatched ? tool?.name : toolName;
-  const name = typeof calledName === "string" ? stripOpenClawMcpToolPrefix(calledName) : undefined;
+  const name = dispatched ? tool?.name : stripOpenClawMcpToolPrefix(toolName);
   const receipt = dispatched ? readRecord(readRecord(details.result)?.details) : details;
   if (!receipt) {
     return;

@@ -145,14 +145,10 @@ export function readMessageDelivery(
   if (confirmed) {
     return { state: "sent" };
   }
-  const preview = fact?.status === "dryRun" || result.dryRun === true;
-  if (
-    !action ||
-    (action !== "send" && action !== "broadcast" && (preview || outcome === "succeeded"))
-  ) {
+  if (action !== "send" && action !== "broadcast") {
     return undefined;
   }
-  return { state: preview ? "dryRun" : "unknown" };
+  return { state: fact?.status === "dryRun" || result.dryRun === true ? "dryRun" : "unknown" };
 }
 
 export function readSendState(
