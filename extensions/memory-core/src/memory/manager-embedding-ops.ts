@@ -186,16 +186,15 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     }
 
     const missingChunks = missingCandidates.map((candidate) => candidate.chunk);
-    const signal = this.syncSignal;
     const batchResult = this.batch.enabled
       ? await runMemoryEmbeddingBatchTimeoutRetry({
-          signal,
+          signal: this.cliSignal,
           onRetry: () =>
             log.warn(`memory embeddings: ${provider.id} batch timed out; retrying once`),
           run: () =>
             batchEmbed({
               agentId: this.agentId,
-              signal,
+              ...(this.cliSignal ? { signal: this.cliSignal } : {}),
               chunks: formatMemoryEmbeddingChunks(
                 missingChunks,
                 provider.model,
@@ -211,7 +210,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
             }),
         })
       : null;
-    signal.throwIfAborted();
+    this.cliSignal?.throwIfAborted();
     if (batchResult?.kind === "success") {
       if (this.batchFailure.count > 0) {
         log.debug("memory embeddings: batch recovered; resetting failure count");
@@ -259,7 +258,11 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     }
     const structured = inputs.some((input) => typeof input !== "string");
     const label = structured ? "structured batch" : "batch";
-    const signal = this.syncSignal;
+    const backgroundSignal = this.backgroundEmbeddingController?.signal;
+    const signal =
+      this.cliSignal && backgroundSignal
+        ? AbortSignal.any([this.cliSignal, backgroundSignal])
+        : (this.cliSignal ?? backgroundSignal);
     const requestItems = inputs.map((input, index) => ({
       input,
       cacheCandidate: cacheCandidates?.[index],
@@ -318,7 +321,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         },
       });
     } catch (err) {
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
       provider.weightsChanged?.throwIfAborted();
       if (!structured) {
         log.debug("memory embeddings: batch failed", {

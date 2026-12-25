@@ -297,7 +297,6 @@ function createMemoryEmbeddingOwner(generation: MemorySemanticProviderGeneration
     syncProviderGeneration: generation,
     cache: { enabled: false },
     settings: { sync: {} },
-    syncController: new AbortController(),
     markEmbeddingProviderFailure: () => {},
   }) as {
     settings: {

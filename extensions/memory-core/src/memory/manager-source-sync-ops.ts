@@ -254,7 +254,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       await this.indexQueuedFiles(indexItems, params.progress);
     } else {
       const tasks = indexItems.map(({ entry }) => async () => {
-        this.syncSignal.throwIfAborted();
+        this.cliSignal?.throwIfAborted();
         await this.indexFile(entry, "memory");
         this.advanceSyncProgress(params.progress);
       });

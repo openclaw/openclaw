@@ -10,6 +10,7 @@ export type MemoryReloadState = {
   adapters: Set<MemoryEmbeddingProviderAdapter>;
 };
 export type MemoryManagerLifecycle = {
+  gatewaySignal?: AbortSignal;
   reload?: MemoryReloadState;
   prepare?: (reload: MemoryReloadState) => ReloadHandle["drain"];
 };

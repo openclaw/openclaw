@@ -45,7 +45,6 @@ import {
   type MemoryIndexIdentityState,
 } from "./manager-reindex-state.js";
 import type { MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
-import { MemoryManagerClosingError } from "./manager-sync-control.js";
 
 const EMBEDDING_PROBE_CACHE_TTL_MS = 30_000;
 const log = createSubsystemLogger("memory");
@@ -210,9 +209,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       try {
         await this.syncAdmitted({ reason: "embedding-bootstrap-recovery", force: true });
       } catch (err) {
-        if (err instanceof MemoryManagerClosingError) {
-          throw err;
-        }
+        this.cliSignal?.throwIfAborted();
         const message = redactSensitiveText(formatErrorMessage(err), { mode: "tools" });
         log.warn(`memory sync failed (embedding-bootstrap-recovery): ${message}`);
         activeFailure = this.markEmbeddingBootstrapFailure(err, { retainProvider: true });
@@ -728,7 +725,11 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
             this.providerUnavailableReason ?? "No embedding provider available (FTS-only mode)",
         });
       }
-      const signal = this.cliSignal ?? getAsyncWorkSignal();
+      const workSignal = getAsyncWorkSignal();
+      const signal =
+        this.cliSignal && workSignal
+          ? AbortSignal.any([this.cliSignal, workSignal])
+          : (this.cliSignal ?? workSignal);
       try {
         await this.probeEmbeddingProvider(this.provider, this.providerRuntime, signal);
         await this.forgetEmbeddingRefusal();

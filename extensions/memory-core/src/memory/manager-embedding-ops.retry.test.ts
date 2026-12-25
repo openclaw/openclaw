@@ -56,7 +56,6 @@ function createEmbeddingQueryRetryHarness(
     settings: {},
     resolveEmbeddingTimeout: () => timeoutMs,
     markEmbeddingProviderFailure: vi.fn(),
-    syncController: new AbortController(),
   }) as EmbeddingQueryRetryHarness;
 }
 
