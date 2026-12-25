@@ -17,6 +17,7 @@ import {
   composeSessionSourceAssertion,
   releaseSessionSourceAuthorities,
 } from "../config/sessions/session-source-authority.js";
+import { isConfiguredSessionStoreAgentId } from "../config/sessions/targets-configured-agents.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
@@ -55,6 +56,7 @@ import {
   prepareSessionParticipantSystemTurnAuthority,
 } from "./session-delegated-operator-source.js";
 import {
+  isBrowserSessionStop,
   isDirectSessionReadMethod,
   isSessionTargetMethod,
   sessionMethodDatabaseAdmission,
@@ -544,6 +546,9 @@ export async function resolveSessionMutationAuthorizationAsync({
         sessionKey: target.sessionKey,
         agentId: input.agentId,
         allowMissing: true,
+        reuseAdmittedStore:
+          isBrowserSessionStop(params.method, params.requestParams, params.client) &&
+          isConfiguredSessionStoreAgentId(cfg, input.agentId),
         followLifecycle: params.method === "chat.send",
         followTranscript: params.method === "chat.send",
         sessionAccessOnly,

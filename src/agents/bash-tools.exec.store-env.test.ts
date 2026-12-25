@@ -162,6 +162,19 @@ const runGateway = (params: ExecParams) =>
     ...params,
   });
 
+it("preserves stored Docker config but rejects command overrides before dispatch", async () => {
+  vi.stubEnv("DOCKER_CONFIG", undefined);
+  await writeEntries({ DOCKER_CONFIG: "/operator/docker" });
+  await runGateway({ command: "echo ok" });
+  expect(mocks.spawnInputs[0]?.env?.DOCKER_CONFIG).toBe("/operator/docker");
+  expect(mocks.gatewayParams[0]?.requestedEnv?.DOCKER_CONFIG).toBe("/operator/docker");
+  await expect(
+    runGateway({ command: "echo ok", env: { DOCKER_CONFIG: "/request/docker" } }),
+  ).rejects.toThrow("DOCKER_CONFIG");
+  expect(mocks.gatewayParams).toHaveLength(1);
+  expect(mocks.spawnInputs).toHaveLength(1);
+});
+
 it("strips malformed XML arg-value suffixes from exec command and routing options", async () => {
   const workdir = tempDirs.make("openclaw-exec-xml-");
   const tool = createExecTool({ host: "gateway", security: "full", ask: "off" });

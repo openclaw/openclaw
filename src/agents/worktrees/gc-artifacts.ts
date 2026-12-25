@@ -45,13 +45,14 @@ import type { ManagedWorktreeRecord, WorktreeMutationGuard } from "./types.js";
 const log = createSubsystemLogger("agents/worktrees");
 
 const ARTIFACT_RETRY_DELAY_MS = 30 * 60_000;
+const MAX_SNAPSHOT_RETRY_DELAY_MS = 24 * 60 * 60_000;
 export type WorktreeOrphanCleanup = {
   failures: Map<string, { dev: number; ino: number; error: unknown; retryAt: number }>;
   nextRetirement?: string;
   nextSnapshotId?: string;
   failedSnapshots?: Map<
     string,
-    Pick<ManagedWorktreeRecord, "removedAt" | "snapshotRef"> & { retryAt: number }
+    Pick<ManagedWorktreeRecord, "removedAt" | "snapshotRef"> & { retryAt: number; delay: number }
   >;
 };
 
@@ -313,14 +314,13 @@ export async function collectRetiredWorktreeArtifacts({
             break;
           }
           const failure = orphanCleanup.failedSnapshots?.get(record.id);
-          const retryAt =
+          const previousFailure =
             delayFailures &&
-            failure &&
-            failure.removedAt === record.removedAt &&
-            failure.snapshotRef === record.snapshotRef
-              ? failure.retryAt
+            failure?.removedAt === record.removedAt &&
+            failure?.snapshotRef === record.snapshotRef
+              ? failure
               : undefined;
-          if (retryAt !== undefined && performance.now() < retryAt) {
+          if (previousFailure && performance.now() < previousFailure.retryAt) {
             progress.record(
               "snapshots",
               "deferred",
@@ -413,13 +413,15 @@ export async function collectRetiredWorktreeArtifacts({
           } catch (error) {
             const outcome = progress.error("snapshots", error, record.id);
             if (delayFailures && outcome === "failed") {
-              const delay =
-                retryAt === undefined ? ARTIFACT_RETRY_DELAY_MS : 2 * ARTIFACT_RETRY_DELAY_MS;
+              const delay = previousFailure
+                ? Math.min(2 * previousFailure.delay, MAX_SNAPSHOT_RETRY_DELAY_MS)
+                : ARTIFACT_RETRY_DELAY_MS;
               orphanCleanup.failedSnapshots ??= new Map();
               orphanCleanup.failedSnapshots.set(record.id, {
                 removedAt: record.removedAt,
                 snapshotRef: record.snapshotRef,
                 retryAt: performance.now() + delay,
+                delay,
               });
               pruneMapToMaxSize(orphanCleanup.failedSnapshots, 4096);
             }

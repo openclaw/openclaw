@@ -1,8 +1,11 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
+import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
+import { copyProviderFailure } from "../../../packages/ai/src/utils/provider-failure.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import {
+  captureApiRejection,
   extractErrorHttpStatus,
   formatTransportErrorCopy,
   isPublicProviderFailureCode,
@@ -80,7 +83,8 @@ export function resolveReplyFailoverFacts(
     : route.errorIsProviderDiagnostic
       ? routeError
       : undefined;
-  const body = route ? undefined : readStringField(asOptionalRecord(error), "errorBody");
+  const source = route ? undefined : asOptionalRecord(error);
+  const body = readStringField(source, "errorBody");
   const diagnosticStatus = extractErrorHttpStatus(providerDiagnostic ?? "")?.code;
   const providerStatus = described.status ?? diagnosticStatus;
   const providerRuntimeFailureKind =
@@ -95,6 +99,10 @@ export function resolveReplyFailoverFacts(
       { providerPlugin: null },
     );
   const { status, reason, transportCopy } = resolveTransportFacts(rawError, described);
+  const projection = reason === "format" && source ? projectProviderError(source) : undefined;
+  if (projection && source) {
+    copyProviderFailure(projection, source);
+  }
   const failedModels = transportCopy ? resolveConnectionFailureModels(error, described) : "";
   const classification = reason ? ({ kind: "reason", reason } as const) : null;
   const storageCopy = renderAssistantRequestFailureCopy({
@@ -157,8 +165,9 @@ export function resolveReplyFailoverFacts(
       (error instanceof AgentHarnessModelRequestPolicyError ? error.message : undefined) ??
       (reason === "format"
         ? renderAssistantFormatFailureCopy(
-            { errorMessage: rawError, errorCode: described.code },
+            { errorMessage: rawError, errorCode: described.code, errorBody: projection?.errorBody },
             reason,
+            projection && { failure: captureApiRejection(rawError, source, projection) },
           )
         : transportCopy
           ? `⚠️ ${failedModels ? `${failedModels} request failed: ` : ""}${transportCopy} Check the conversation for any completed work before trying again.`

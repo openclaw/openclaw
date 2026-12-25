@@ -195,7 +195,7 @@ describe("runNodeDaemonInstall", () => {
       commands: ["fixture.read"],
     });
     mocks.isSystemdUserServiceAvailable.mockResolvedValue(true);
-    mocks.resolveSystemdUserServiceAccount.mockReturnValue("pi");
+    mocks.resolveSystemdUserServiceAccount.mockResolvedValue("pi");
     mocks.readSystemdUserLingerStatus.mockResolvedValue({ user: "pi", linger: "no" });
   });
 
@@ -419,6 +419,63 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
+    { name: "keeps credentials the saved Gateway still references", expected: "installed" },
+    { name: "prefers credentials from the shell", shell: "rotated", expected: "rotated" },
+    { name: "drops credentials the saved Gateway no longer references", removed: true },
+    { name: "drops credentials installed for another Gateway", installedHost: "old host" },
+  ])("on reinstall $name", async ({ shell, removed, installedHost, expected }) => {
+    const env = (value?: string) => ({
+      CF_ACCESS_CLIENT_ID: value && `${value}-id`,
+      CF_ACCESS_CLIENT_SECRET: value && `${value}-secret`,
+    });
+    const ref = (id: string) => ({ source: "env", provider: "default", id });
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [
+        NODE_RUNTIME_PATH,
+        "node",
+        "run",
+        "--host",
+        installedHost ?? "saved-gateway.local",
+        "--port",
+        "443",
+        "--tls",
+        "--display-name",
+        "--port=8443",
+      ],
+      environment: {
+        CF_ACCESS_CLIENT_ID: "installed-id",
+        CF_ACCESS_CLIENT_SECRET: "installed-secret",
+        OPENCLAW_GATEWAY_TOKEN: "stale-token",
+      },
+    });
+    mocks.loadNodeHostConfig.mockResolvedValue({
+      gateway: {
+        host: "saved-gateway.local",
+        port: 443,
+        tls: true,
+        ...(removed
+          ? {}
+          : {
+              cloudflareAccess: {
+                clientId: ref("CF_ACCESS_CLIENT_ID"),
+                clientSecret: ref("CF_ACCESS_CLIENT_SECRET"),
+              },
+            }),
+      },
+    });
+
+    await withEnvAsync({ ...env(shell), OPENCLAW_GATEWAY_TOKEN: undefined }, () =>
+      runNodeDaemonInstall({ force: true }),
+    );
+
+    expect(installedPlan().environment).toMatchObject({
+      ...env(expected),
+      OPENCLAW_GATEWAY_TOKEN: undefined,
+    });
+  });
+
+  it.each([
     [{ tls: false, tlsFingerprint: TLS_FINGERPRINT }, "--no-tls cannot be combined"],
     [{ tlsFingerprint: "sha256:abc123" }, "Invalid TLS fingerprint"],
     [{ port: "abc" }, "Invalid --port"],
@@ -512,7 +569,7 @@ describe("runNodeDaemonInstall", () => {
     });
     await runNodeDaemonInstall({ force, json });
     const warning =
-      "Systemd lingering is disabled for pi. The node service will stop when you log out. Run: sudo loginctl enable-linger pi";
+      "Systemd lingering is disabled for pi. The node service can stop after the last login session ends. Run: sudo loginctl enable-linger pi";
     const message = force
       ? expect.stringContaining("Service command:")
       : "Node service already loaded.";
@@ -563,6 +620,14 @@ describe("runNodeDaemonStatus", () => {
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue(null);
     mocks.service.readRuntime.mockResolvedValue({ status: "running" });
+  });
+
+  it("keeps spaces and empty arguments distinct in the service command", async () => {
+    useLinuxPlatform();
+    const programArguments = ["node", "Build Box", ""];
+    mocks.service.readCommand.mockResolvedValue({ programArguments });
+    await runNodeDaemonStatus();
+    expect(output("log")).toContain("Command: node 'Build Box' ''");
   });
 
   it.each([

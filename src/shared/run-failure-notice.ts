@@ -51,6 +51,12 @@ export const SESSION_REFRESH_GUIDANCE = formatRunFailurePresentationText(
   SESSION_REFRESH_PRESENTATION,
 );
 
+export const RUNNER_OFFLINE_PRESENTATION = {
+  title: "The device runner is offline.",
+  description: "Reconnect it, retry later, or bring the session back to this gateway.",
+  recoveries: ["retry"],
+} satisfies RunFailurePresentation;
+
 export const STATE_CONTENTION_PRESENTATION = {
   title: "Your request was interrupted while the server was busy.",
   description: "Check its status before trying again.",

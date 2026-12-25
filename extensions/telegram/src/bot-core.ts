@@ -124,6 +124,7 @@ export async function createTelegramBotCore(
       accountThrottler.chatActions.sendChatAction(chatId, action, threadParams, () =>
         bot.api.sendChatAction(chatId, action, threadParams),
       ),
+    getNextAllowedDelayMs: accountThrottler.chatActions.getNextAllowedDelayMs,
     isSuspended: accountThrottler.chatActions.isSuspended,
     reset: accountThrottler.chatActions.reset,
   };

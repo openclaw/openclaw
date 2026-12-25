@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { lstatSync } from "node:fs";
-import { isMainThread } from "node:worker_threads";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -392,15 +391,9 @@ function withFreshOpenClawStateDatabaseReadOnly<T>(
   const prepared = requiresArtifactPreservingSnapshot(pathname)
     ? prepareSqliteReadOnlyLocationSync(pathname, undefined, REUSE_IMAGE)
     : undefined;
-  return withOpenClawStateReadOnlyLocation(
-    operation,
-    pathname,
-    prepared ?? pathname,
-    undefined,
-    undefined,
-    undefined,
-    !isMainThread && !getOpenClawDatabaseMaintenanceScope(),
-  );
+  // Only a reader pool or explicit scope can join database shutdown. An
+  // unrelated worker can outlive the file and keep its old WAL open.
+  return withOpenClawStateReadOnlyLocation(operation, pathname, prepared ?? pathname);
 }
 
 export function withOpenClawStateDatabaseReadOnly<T>(

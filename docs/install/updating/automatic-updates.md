@@ -84,7 +84,7 @@ openclaw node start
 npx -y openclaw@latest node install --force
 ```
 
-Pairing, the Gateway address, the name, and session hosting are kept. If you installed the service with `--auth-from-env`, set the same credentials in the environment and add that flag again.
+Pairing, the Gateway address, the name, session hosting, and saved Cloudflare Access credentials are kept. If you installed the service with `--auth-from-env`, set the same credentials in the environment and add that flag again.
 
 **Node in a terminal.** Stop it there, run `openclaw update`, then run `openclaw node run`. Repeat other options such as `--session-host`, but leave out pairing codes and join links: the pairing is saved. If you started it with `npx`, skip `openclaw update` and run `npx -y openclaw@latest node run`.
 
