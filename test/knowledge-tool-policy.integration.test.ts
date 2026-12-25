@@ -6,7 +6,7 @@ import { expectDefined, isRecord } from "@openclaw/normalization-core";
 import { Check } from "typebox/value";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { loadCodexDynamicToolBuildTestFixture } from "../extensions/codex/test-api.js";
-import { afterTest, createToolResultsFixture } from "../extensions/knowledge/test-api.js";
+import { createToolResultsFixture } from "../extensions/knowledge/test-api.js";
 import {
   captureAgent,
   makeCall,
@@ -90,8 +90,6 @@ import { resolveMemoryAudienceFromEntry } from "../src/plugins/memory-audience.j
 import { resetPluginRuntimeStateForTest } from "../src/plugins/runtime.js";
 import { shareVitestModuleGraphWithBundledPlugin } from "../src/plugins/test-helpers/vitest-plugin-host-graph.js";
 import { acquireStandalonePluginToolRegistry } from "../src/plugins/tools.js";
-import { closeOpenClawStateDatabaseByPathAsync } from "../src/state/openclaw-state-db.js";
-import { resolveDatabasePath } from "../src/state/openclaw-state-db.paths.js";
 
 vi.mock("../src/agents/participation-access-request.js", async (importOriginal) => {
   const actual =
@@ -102,17 +100,8 @@ vi.mock("../src/agents/participation-access-request.js", async (importOriginal) 
   };
 });
 
-const createRegisteredFixture = createToolResultsFixture();
+const register = createToolResultsFixture();
 const progress = "knowledge_memory_import_progress";
-
-async function register() {
-  const createdFixture = await createRegisteredFixture();
-  const databasePath = resolveDatabasePath({
-    env: { ...process.env, OPENCLAW_STATE_DIR: createdFixture.f.stateDir },
-  });
-  afterTest(() => closeOpenClawStateDatabaseByPathAsync(databasePath));
-  return createdFixture;
-}
 
 it("prioritizes correction alongside new saves and their supporting reads", async () => {
   const { f } = await register();
