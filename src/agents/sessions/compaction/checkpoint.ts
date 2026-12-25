@@ -723,7 +723,6 @@ export function createColdCheckpointRequest(params: {
     },
   );
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
-  let useLargerReply: boolean | undefined;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
       role: "user",
@@ -737,20 +736,19 @@ export function createColdCheckpointRequest(params: {
     const isNative = nativeToolNames(params.model, params.tools, deferred);
     const paired = isNative ? dropSupersededPlaceholders(history, isNative) : history;
     const requestTokens = estimateMessageTokenPressure(request);
-    const { largerReply } = params;
-    if (useLargerReply === undefined) {
-      const historyTokens = paired.reduce(
-        (sum, { message }) => sum + estimateMessageTokenPressure(message),
-        0,
-      );
-      const largerRoom = (largerReply?.promptTokens ?? 0) - requestTokens;
-      useLargerReply =
-        largerReply !== undefined &&
-        (historyTokens <= largerRoom ||
-          (historyTokens > params.promptTokens - requestTokens &&
-            fitColdHistory(paired, largerRoom).messages.length > 0));
-    }
-    const larger = useLargerReply ? largerReply : undefined;
+    const historyTokens = paired.reduce(
+      (sum, { message }) => sum + estimateMessageTokenPressure(message),
+      0,
+    );
+    const largerRoom = (params.largerReply?.promptTokens ?? 0) - requestTokens;
+    const larger =
+      params.largerReply &&
+      retryHistoryLimit === Number.POSITIVE_INFINITY &&
+      (historyTokens <= largerRoom ||
+        (historyTokens > params.promptTokens - requestTokens &&
+          fitColdHistory(paired, largerRoom).messages.length > 0))
+        ? params.largerReply
+        : undefined;
     const { messages: fitted, dropped } = fitColdHistory(
       paired,
       Math.min(retryHistoryLimit, (larger?.promptTokens ?? params.promptTokens) - requestTokens),

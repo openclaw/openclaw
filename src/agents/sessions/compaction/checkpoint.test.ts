@@ -861,6 +861,7 @@ describe("checkpoint compaction", () => {
       promptTokens?: number;
       largerReply?: { maxTokens: number; promptTokens: number };
       onMaxTokens?: (maxTokens: number | undefined) => void;
+      replies?: string[];
     } = {},
   ) {
     const pathEntries = messages.map((message, index) => ({
@@ -877,7 +878,7 @@ describe("checkpoint compaction", () => {
       const stream = createAssistantMessageEventStream();
       const message = {
         role: "assistant",
-        content: [{ type: "text", text: checkpointText() }],
+        content: [{ type: "text", text: options.replies?.shift() ?? checkpointText() }],
         api: model.api,
         provider: model.provider,
         model: model.id,
@@ -1112,6 +1113,26 @@ describe("checkpoint compaction", () => {
     });
     expect(limits).toEqual([expected]);
     expect(sent.slice(0, -1)).toEqual(history.slice(-kept));
+  });
+
+  it("keeps all history when retry guidance no longer fits beside the larger reply", async () => {
+    const history: AgentMessage[] = [
+      { role: "user", content: "OLD ".repeat(1_000), timestamp: 1 },
+      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+    ];
+    const full = (await sendCold(history)).reduce(
+      (sum, message) => sum + estimateMessageTokenPressure(message),
+      0,
+    );
+    const limits: Array<number | undefined> = [];
+    const sent = await sendCold(history, {
+      promptTokens: full + 5_000,
+      largerReply: { maxTokens: 24_000, promptTokens: full },
+      onMaxTokens: (maxTokens) => limits.push(maxTokens),
+      replies: ["No headings."],
+    });
+    expect(limits).toEqual([24_000, 16_000]);
+    expect(sent.slice(0, -1)).toEqual(history);
   });
 
   it("shortens the older of two relocated results first", async () => {
