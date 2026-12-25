@@ -588,9 +588,7 @@ actor MacGatewayProfileStore {
         case .authRateLimited:
             return .connectionFailed(error.localizedDescription)
         case _ where credentials.personalTailscaleAuthentication == true:
-            return .connectionFailed(String(localized: """
-            Sign in to Tailscale again or turn off “Sign in with my Tailscale account” in Gateways.
-            """))
+            return .connectionFailed(String(format: String(localized: "Sign in to %@"), "Tailscale"))
         case _ where credentials.browserSession != nil:
             return .connectionFailed(String(localized: "Sign in again in Connection → Gateways."))
         case .authTokenMissing:
