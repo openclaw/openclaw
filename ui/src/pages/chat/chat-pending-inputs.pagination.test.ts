@@ -519,6 +519,188 @@ describe("server-owned pending input pagination", () => {
     },
   );
 
+  it.each([
+    "page",
+    "delta",
+    "failed",
+    "newer navigation",
+    "newer history",
+    "repeated",
+    "row only",
+    "receipt only",
+    "still queued",
+    "empty",
+    "complete",
+    "consumed",
+    "pending",
+    "foreign",
+  ] as const)("refreshes Latest in place when navigation overlaps history (%s)", async (kind) => {
+    const original = createDeferred<unknown>();
+    const reread = createDeferred<unknown>();
+    const first = queuedInput("first", 22);
+    const later = queuedInput("later", 23);
+    const cancelled = { ...first, state: "cancelled" as const, queued: undefined };
+    const oldPage = { items: [first], total: 21, queuedCount: 1, nextBefore: 21 };
+    const earlier = { items: [input], total: 22, queuedCount: 2 };
+    const latest = { items: [first, later], total: 22, queuedCount: 2, nextBefore: 21 };
+    const updated = { ...latest, items: [cancelled, later], queuedCount: 1 };
+    const newer = {
+      ...latest,
+      items: [first, later, queuedInput("third", 24)],
+      total: 23,
+      queuedCount: 3,
+    };
+    const cancellation = { runId: "first", state: "pending", cancelled: true } as const;
+    const stillQueued = (runId: string) => ({ runId, state: "pending", queued: true }) as const;
+    const params: { limit: number; pendingBefore?: number; inputRunIds?: string[] }[] = [];
+    let ordinary = 0;
+    let latestReads = 0;
+    const controls = new Map<string, ChatInputReceipts | undefined>([
+      ["empty", undefined],
+      ["complete", undefined],
+      ["consumed", [{ runId: "first", state: "consumed", consumedByEventId: "saved" }]],
+      ["pending", [stillQueued("first")]],
+      ["foreign", [{ ...cancellation, runId: "later" }]],
+    ]);
+    const unchanged = controls.has(kind);
+    const fromLatest =
+      unchanged || kind === "row only" || kind === "receipt only" || kind === "still queued";
+    const selections = kind === "repeated" ? 2 : 1;
+    const host = makeHost(
+      (query: (typeof params)[number]) => {
+        params.push(query);
+        if (query.limit !== 20) {
+          return ++ordinary === 1
+            ? original.promise
+            : {
+                sessionId,
+                messages: [],
+                pendingInputs: newer,
+                inputReceipts: [stillQueued("first"), stillQueued("later")],
+              };
+        }
+        if (query.pendingBefore === 21) {
+          return {
+            sessionId,
+            pendingInputs: latestReads ? earlier : { ...earlier, total: 21, queuedCount: 1 },
+            inputReceipts: query.inputRunIds?.map(stillQueued),
+          };
+        }
+        return ++latestReads <= selections
+          ? {
+              sessionId,
+              pendingInputs: latest,
+              inputReceipts: query.inputRunIds?.map(stillQueued),
+            }
+          : reread.promise;
+      },
+      { chatMessage: "Draft", chatMessagesBySession: new Map() },
+    );
+    applyChatPendingInputs(host, oldPage);
+    if (!fromLatest) {
+      await loadChatPendingInputs(host, 21);
+      expect(getChatPendingInputs(host)?.before).toBe(21);
+    }
+    if (kind === "delta") {
+      setChatHistoryCursor(host, "previous");
+    }
+    const loading = loadChatHistory(host, { deferBranches: true });
+    expect(params.at(-1)).toMatchObject({
+      limit: 80,
+      inputRunIds: ["first"],
+      ...(kind === "delta" ? { cursor: "previous" } : {}),
+    });
+    if (fromLatest) {
+      await loadChatPendingInputs(host, 21);
+      expect(getChatPendingInputs(host)?.before).toBe(21);
+    }
+    await loadChatPendingInputs(host);
+    if (kind === "repeated") {
+      await loadChatPendingInputs(host, 21);
+      await loadChatPendingInputs(host);
+    }
+    expectPage(host, latest);
+    const calls = params.length;
+    const stalePage =
+      kind === "complete"
+        ? { items: [first], total: 1, queuedCount: 1 }
+        : unchanged || kind === "receipt only"
+          ? { items: [], total: 0, queuedCount: 0 }
+          : { ...oldPage, items: [cancelled], queuedCount: 0 };
+    original.resolve({
+      ...(kind === "delta" ? { kind: "delta", deltaCursor: "next" } : { sessionId }),
+      messages: [],
+      sessionInfo: { key: sessionKey, sessionId },
+      pendingInputs: kind === "receipt only" || kind === "pending" ? undefined : stalePage,
+      inputReceipts: unchanged
+        ? controls.get(kind)
+        : kind === "row only"
+          ? undefined
+          : [cancellation],
+    });
+    await loading;
+    await vi.dynamicImportSettled();
+    expectPage(host, latest);
+    if (unchanged) {
+      expect(params).toHaveLength(calls);
+      expect(readChatInputRunIds(host)).toEqual(
+        kind === "consumed" ? ["later"] : ["first", "later"],
+      );
+      expect(host.request.mock.calls.every(([method]) => method === "chat.history")).toBe(true);
+      return;
+    }
+    expect(readChatInputRunIds(host)).toEqual(["first", "later"]);
+    expect(params).toHaveLength(calls + 1);
+    expect(params.at(-1)).toMatchObject({ limit: 20, inputRunIds: ["first", "later"] });
+    expect(params.at(-1)).not.toHaveProperty("pendingBefore");
+    if (kind === "newer navigation") {
+      await loadChatPendingInputs(host, 21);
+    }
+    if (kind === "newer history") {
+      await loadChatHistory(host, { deferBranches: true });
+    }
+    if (kind === "failed") {
+      reread.reject(new Error("Latest unavailable"));
+    } else {
+      reread.resolve({
+        sessionId,
+        pendingInputs: kind === "still queued" ? latest : updated,
+        inputReceipts: [
+          kind === "still queued" ? stillQueued("first") : cancellation,
+          stillQueued("later"),
+        ],
+      });
+    }
+    await vi.dynamicImportSettled();
+    const stale = kind === "newer navigation" || kind === "newer history";
+    const changed = !stale && kind !== "failed" && kind !== "still queued";
+    expectPage(
+      host,
+      kind === "newer navigation"
+        ? earlier
+        : kind === "newer history"
+          ? newer
+          : changed
+            ? updated
+            : latest,
+      kind === "newer navigation" ? 21 : undefined,
+    );
+    const expected =
+      kind === "newer history"
+        ? ["first", "later", "third"]
+        : changed
+          ? ["later"]
+          : ["first", "later"];
+    expect(readChatInputRunIds(host)).toEqual(expected);
+    expect(getChatPendingInputs(host)?.queuedCount).toBe(expected.length);
+    expect(getChatPendingInputs(host)?.error).toBe(
+      kind === "failed" ? "Latest unavailable" : undefined,
+    );
+    expect(params).toHaveLength(calls + (stale ? 2 : 1));
+    expect(host.chatMessage).toBe("Draft");
+    expect(host.request.mock.calls.every(([method]) => method === "chat.history")).toBe(true);
+  });
+
   it.each(["connection", "owner", "own-only"] as const)(
     "does not refresh a selected cursor outside the original page owner (%s)",
     async (kind) => {

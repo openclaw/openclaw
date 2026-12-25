@@ -252,6 +252,9 @@ export function applyChatPendingInputs(
       view.request = undefined;
     }
     if (view.before === undefined) {
+      if (view.request?.kind === "refresh") {
+        view.request = undefined;
+      }
       view.page = displayPage;
       view.error = undefined;
     } else if (!view.request) {

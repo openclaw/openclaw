@@ -34,6 +34,7 @@ import {
   clearChatPendingInputs,
   getChatPendingInputs,
   loadChatPendingInputs,
+  loadOwnCancelledInputs,
 } from "./chat-pending-inputs.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 import {
@@ -1311,6 +1312,125 @@ describe("shared chat history transient recovery", () => {
       });
     return { state, history, finish, socket, reply, reads };
   }
+
+  it.each([
+    "committed",
+    "live final",
+    "live receipt",
+    "detached",
+    "own-only",
+    "absent",
+    "pending",
+    "consumed",
+  ] as const)(
+    "revalidates a cancellation on Latest only for accepted late history (%s)",
+    async (kind) => {
+      const { state, history, finish, socket, reply, reads } = await activeHistory();
+      const { first, later } = queuedPair();
+      const pending = (runId: string) => ({ runId, state: "pending", queued: true });
+      const cancelled = { ...first, state: "cancelled", queued: undefined };
+      const receipt = { runId: "first", state: "pending", cancelled: true };
+      const latest = { items: [first, later], total: 22, queuedCount: 2, nextBefore: 21 };
+      applyChatPendingInputs(state, { items: [first], total: 21, queuedCount: 1, nextBefore: 21 });
+      const navigate = async (before?: number) => {
+        const loading = loadChatPendingInputs(state, before);
+        await vi.dynamicImportSettled();
+        const page = history().at(-1)!;
+        expect(page.params.limit).toBe(20);
+        socket.emitMessage(
+          gatewaySuccessFrame(page.id, {
+            sessionId: "s",
+            pendingInputs: before ? { items: [], total: 21, queuedCount: 1 } : latest,
+            inputReceipts: [pending("first")],
+          }),
+        );
+        await loading;
+        expect(getChatPendingInputs(state)?.before).toBe(before);
+      };
+      await navigate(21);
+      const loading = loadChatHistory(state, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(31_000);
+      const [initial, retry] = history().filter((frame) => frame.params.limit === 80);
+      expect(retry.params.inputRunIds).toEqual(["first"]);
+      reply(initial.id, []);
+      await navigate();
+      if (kind === "live final" || kind === "live receipt") {
+        finish();
+      }
+      await vi.advanceTimersByTimeAsync(29_125);
+      await loading;
+      if (kind === "detached") {
+        retireChatHistoryRead(state);
+      }
+      if (kind === "own-only") {
+        await loadOwnCancelledInputs(state);
+        expect(getChatPendingInputs(state)?.ownOnly).toBe(true);
+      }
+      const prior = history();
+      socket.emitMessage(
+        gatewaySuccessFrame(retry.id, {
+          sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+          messages: [
+            {
+              role: "assistant",
+              content: "Saved",
+              stopReason: "stop",
+              __openclaw: { id: "saved", seq: 1, runId: "run" },
+            },
+          ],
+          pendingInputs:
+            kind === "absent" ||
+            kind === "pending" ||
+            kind === "consumed" ||
+            kind === "live receipt"
+              ? undefined
+              : { items: [cancelled], queuedCount: 0, total: 1 },
+          inputReceipts:
+            kind === "absent"
+              ? undefined
+              : kind === "pending"
+                ? [pending("first")]
+                : kind === "consumed"
+                  ? [{ runId: "first", state: "consumed", consumedByEventId: "saved" }]
+                  : [receipt],
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      const view = getChatPendingInputs(state)!;
+      expect(view.page).toEqual(
+        kind === "own-only" ? { items: [], total: 0, queuedCount: 0 } : latest,
+      );
+      expect(view.queuedInputs.map((item) => item.id)).toEqual(
+        kind === "own-only" ? [] : kind === "consumed" ? ["later"] : ["first", "later"],
+      );
+      if (kind === "committed") {
+        expect(getChatHistoryLoadState(state).phase).toBe("committed");
+        expect(state.chatMessages.at(-1)).toMatchObject({ content: "Saved" });
+        expect(history()).toHaveLength(prior.length + 1);
+        const refresh = history().at(-1)!;
+        expect(refresh.params).toMatchObject({ limit: 20, inputRunIds: ["first", "later"] });
+        expect(refresh.params).not.toHaveProperty("pendingBefore");
+        socket.emitMessage(
+          gatewaySuccessFrame(refresh.id, {
+            sessionId: "s",
+            pendingInputs: { ...latest, items: [cancelled, later], queuedCount: 1 },
+            inputReceipts: [receipt, pending("later")],
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(view.queuedInputs.map((item) => item.id)).toEqual(["later"]);
+        expect(view.queuedCount).toBe(1);
+        expect(history()).toHaveLength(prior.length + 1);
+      } else {
+        expect(history()).toEqual(prior);
+        if (kind === "live final" || kind === "live receipt") {
+          expect(state.chatMessages.at(-1)).toMatchObject({ content: "Live" });
+        }
+      }
+      expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    },
+  );
 
   it.each([
     "foreground",

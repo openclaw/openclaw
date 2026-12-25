@@ -142,13 +142,30 @@ function captureInputs(state: ChatHistoryHost) {
         : undefined;
       return {
         receipts,
-        apply(refreshSelected = false) {
+        apply(refreshSelected = false, refreshLatest = false) {
           if (!owned() || view?.ownOnly) {
             return;
           }
           const page = issued?.() ? result.pendingInputs : undefined;
           const items = page?.items.filter((input) => input.queued);
-          if (refreshSelected && view?.before !== undefined) {
+          if (
+            view &&
+            ((refreshSelected && view.before !== undefined) ||
+              (refreshLatest &&
+                view.before === undefined &&
+                (result.pendingInputs?.items.some(
+                  (row) =>
+                    row.state === "cancelled" &&
+                    view.queuedInputs.some((item) => item.id === row.id),
+                ) ||
+                  result.inputReceipts?.some(
+                    (receipt) =>
+                      receipt.state === "pending" &&
+                      receipt.cancelled &&
+                      ids.includes(receipt.runId) &&
+                      view.queuedInputs.some((item) => item.runId === receipt.runId),
+                  ))))
+          ) {
             void requestPendingInputPage(state, view.before, "refresh");
           }
           applyChatPendingInputs(state, page && items?.length ? { ...page, items } : undefined, {
@@ -570,7 +587,7 @@ export async function hydrateChatHistory(
       state.chatQueueModeOverride = response.sessionInfo?.queueMode;
       state.chatEffectiveQueueMode = response.sessionInfo?.effectiveQueueMode;
       if (partial) {
-        return partial.apply(!recovered);
+        return partial.apply(!recovered, true);
       }
       applyChatPendingInputs(state, response.pendingInputs, {
         queriedRunIds: inputRunIds,
