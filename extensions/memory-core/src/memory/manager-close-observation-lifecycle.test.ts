@@ -87,7 +87,7 @@ const observerFailure = new Error("observer retirement failed");
 describe("MemoryIndexManager observation close lifecycle", () => {
   let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
   const managers: MemoryIndexManager[] = [];
-  let opened = 0;
+  let agentCount = 0;
   beforeAll(async () => {
     state = await createOpenClawTestState({ label: "memory-manager-observation-close" });
     await configureMemoryCoreStateForTests();
@@ -113,7 +113,7 @@ describe("MemoryIndexManager observation close lifecycle", () => {
   });
 
   async function open(beforeWorkerClose: (fields: CloseFields) => void | Promise<void>) {
-    const agentId = `observation-close-${opened++}`;
+    const agentId = `observation-close-${agentCount++}`;
     const cfg: OpenClawConfig = {
       plugins: { enabled: false },
       agents: { defaults: { workspace: state.workspaceDir }, entries: { [agentId]: {} } },
