@@ -166,6 +166,7 @@ export async function dispatchCapturedChatSlashCommand(
 
   const targetIsCurrent = () => !request?.signal.aborted && isCurrent();
   const submittedAt = Date.now();
+  const usagePublicationOwner = host.usagePublicationOwner;
   let refreshCard: UsageCostCardRefresher | undefined;
   let result: Awaited<ReturnType<typeof executeSlashCommand>>;
   try {
@@ -186,6 +187,7 @@ export async function dispatchCapturedChatSlashCommand(
       defaultAgentId: resolveUiDefaultAgentId(host),
       agentId: target.agentId,
       ownsModelOverride: () => isChatCommandModelCacheOwnerCurrent(host, target),
+      usagePublicationOwner,
     });
   } catch (err) {
     if (targetIsCurrent()) {
@@ -257,7 +259,7 @@ export async function dispatchCapturedChatSlashCommand(
     await host.refreshCurrentChat?.();
   }
 
-  if (usageCostCardMessageId && targetIsCurrent()) {
+  if (usageCostCardMessageId && usagePublicationOwner && targetIsCurrent()) {
     void runUsageCostCardRefresh({
       host,
       client: target.client,
@@ -265,7 +267,9 @@ export async function dispatchCapturedChatSlashCommand(
       agentId: result.usageCostRefresh?.agentId,
       cardMessageId: usageCostCardMessageId,
       refreshCard,
+      usagePublicationOwner,
       commitRevision: result.usageCostRefresh?.commitRevision,
+      commitDuringRead: result.usageCostRefresh?.commitDuringRead,
       isCurrent: targetIsCurrent,
     });
   }

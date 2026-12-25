@@ -1,8 +1,8 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ChatCommandHost } from "./chat-commands.ts";
 import { publishChatSessionProjectionMessages } from "./history-merge.ts";
+import type { UsagePublicationOwner } from "./usage-publication-owner.ts";
 
 const USAGE_COST_REFRESH_BUDGET_MS = 15_000;
 
@@ -20,37 +20,11 @@ export type UsageCostRefreshOptions = {
   agentId: string | undefined;
   cardMessageId: string;
   refreshCard: UsageCostCardRefresher;
+  usagePublicationOwner: UsagePublicationOwner;
   commitRevision?: number;
+  commitDuringRead?: boolean;
   isCurrent: () => boolean;
 };
-
-export type UsageCommitWatch = {
-  revisionFor: (agentId: string) => number;
-  stop: () => void;
-};
-
-export function startUsageCommitWatch(client: GatewayBrowserClient): UsageCommitWatch {
-  const revisions = new Map<string, number>();
-  const unsubscribe = client.addEventListener((event) => {
-    if (event.event !== "chat.metadata.changed") {
-      return;
-    }
-    const publication = asOptionalRecord(event.payload);
-    const publishedAgentId = publication?.agentId;
-    const usageUpdatedAt = publication?.usageUpdatedAt;
-    if (typeof publishedAgentId !== "string" || typeof usageUpdatedAt !== "number") {
-      return;
-    }
-    if (publication?.usageRefreshFailed === true) {
-      return;
-    }
-    revisions.set(publishedAgentId, Math.max(revisions.get(publishedAgentId) ?? 0, usageUpdatedAt));
-  });
-  return {
-    revisionFor: (agentId) => revisions.get(agentId) ?? 0,
-    stop: unsubscribe,
-  };
-}
 
 export function runUsageCostCardRefresh(options: UsageCostRefreshOptions): Promise<void> {
   return refreshUsageCostCardInBackground(options);
@@ -58,30 +32,16 @@ export function runUsageCostCardRefresh(options: UsageCostRefreshOptions): Promi
 
 async function refreshUsageCostCardInBackground(options: UsageCostRefreshOptions): Promise<void> {
   const deadline = Date.now() + USAGE_COST_REFRESH_BUDGET_MS;
-  const commitRevision = options.commitRevision ?? 0;
-  let lastUsageUpdatedAt = commitRevision;
-  let publicationPending = commitRevision > 0;
+  const owner = options.usagePublicationOwner;
+  let lastCommitted = options.commitRevision ?? owner.committedRevision(options.agentId);
+  let publicationPending = options.commitDuringRead ?? false;
   let notifyPublication: (() => void) | undefined;
-  const unsubscribe = options.client.addEventListener((event) => {
-    if (event.event !== "chat.metadata.changed") {
+  const unsubscribe = owner.subscribe(() => {
+    const committed = owner.committedRevision(options.agentId);
+    if (committed <= lastCommitted) {
       return;
     }
-    const publication = asOptionalRecord(event.payload);
-    const publishedAgentId = publication?.agentId;
-    const usageUpdatedAt = publication?.usageUpdatedAt;
-    if (typeof publishedAgentId !== "string" || typeof usageUpdatedAt !== "number") {
-      return;
-    }
-    if (publication?.usageRefreshFailed === true) {
-      return;
-    }
-    if (options.agentId !== undefined && publishedAgentId !== options.agentId) {
-      return;
-    }
-    if (usageUpdatedAt <= lastUsageUpdatedAt) {
-      return;
-    }
-    lastUsageUpdatedAt = usageUpdatedAt;
+    lastCommitted = committed;
     publicationPending = true;
     const notify = notifyPublication;
     notifyPublication = undefined;

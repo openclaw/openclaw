@@ -88,6 +88,7 @@ import {
 } from "./sidebar-layout.ts";
 import type { RunOutputUsage } from "./tool-stream-contract.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
+import { buildUsagePublicationOwner } from "./usage-publication-owner.ts";
 
 registerChatComposerEnglish();
 
@@ -189,6 +190,7 @@ export function createPageState(
   } satisfies Partial<ChatPageHost>;
   const state = Object.assign(createChatErrorState(), presentedFields, {
     uploadConfig: context.config,
+    usagePublicationOwner: buildUsagePublicationOwner(context.gateway),
     outboxRecovery: {
       gateway: context.gateway,
       retainedAttachmentIds: (attachments: readonly ChatAttachment[]) =>

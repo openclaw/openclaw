@@ -56,7 +56,7 @@ import {
   patchChatCommandSessionSettings,
   selectedGlobalScope,
 } from "./chat-settings-patches.ts";
-import { startUsageCommitWatch } from "./chat-usage-cost-refresh.ts";
+import type { UsagePublicationOwner } from "./usage-publication-owner.ts";
 
 registerChatCommandResultsEnglish();
 
@@ -66,7 +66,7 @@ type SlashCommandResult = {
   trackRunId?: string;
   pendingInputRunId?: string;
   failed?: boolean;
-  usageCostRefresh?: { agentId?: string; commitRevision?: number };
+  usageCostRefresh?: { agentId?: string; commitRevision?: number; commitDuringRead?: boolean };
 };
 
 type SlashCommandContext = {
@@ -80,6 +80,7 @@ type SlashCommandContext = {
   defaultAgentId?: string;
   agentId?: string;
   ownsModelOverride?: () => boolean;
+  usagePublicationOwner?: UsagePublicationOwner;
 };
 
 function commandFailure(key: string, error: unknown): SlashCommandResult {
@@ -650,20 +651,18 @@ async function executeUsageCost(
     assertCurrentSlashCommand(context);
     const agentId = resolveSelectedAgentId(sessionKey, context);
     const agentQuery = agentId ? { agentId } : {};
-    const commitWatch = startUsageCommitWatch(client);
-    try {
-      const [lifetime, usageWindow] = await requestUsageCostReads(client, sessionKey, agentQuery);
-      assertCurrentSlashCommand(context);
-      const cacheFresh = !usageWindow.cacheStatus || usageWindow.cacheStatus.status === "fresh";
-      return {
-        content: renderUsageCostCard(lifetime, usageWindow, sessionKey),
-        usageCostRefresh: cacheFresh
-          ? undefined
-          : { agentId, commitRevision: commitWatch.revisionFor(agentId ?? "") },
-      };
-    } finally {
-      commitWatch.stop();
-    }
+    const publicationOwner = context.usagePublicationOwner;
+    const commitBaseline = publicationOwner?.committedRevision(agentId) ?? 0;
+    const [lifetime, usageWindow] = await requestUsageCostReads(client, sessionKey, agentQuery);
+    assertCurrentSlashCommand(context);
+    const cacheFresh = !usageWindow.cacheStatus || usageWindow.cacheStatus.status === "fresh";
+    const commitRevision = publicationOwner?.committedRevision(agentId) ?? commitBaseline;
+    return {
+      content: renderUsageCostCard(lifetime, usageWindow, sessionKey),
+      usageCostRefresh: cacheFresh
+        ? undefined
+        : { agentId, commitRevision, commitDuringRead: commitRevision > commitBaseline },
+    };
   } catch (err) {
     return commandFailure("chat.commandResults.usage.failed", err);
   }

@@ -21,6 +21,7 @@ import type { ChatExportResult } from "./export.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 import type { ChatScrollHost } from "./scroll.ts";
 import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
+import type { UsagePublicationOwner } from "./usage-publication-owner.ts";
 
 export type ChatCommandDispatchResult =
   | "completed"
@@ -44,6 +45,7 @@ export type ChatCommandHost = Parameters<typeof handleAbortChat>[0] &
     forkChatSession?: (title?: string) => Promise<ChatCommandDispatchResult>;
     confirmConversationReset?: () => Promise<boolean>;
     exportCurrentChat?: () => Promise<ChatExportResult> | ChatExportResult;
+    usagePublicationOwner?: UsagePublicationOwner;
   } & UiSessionDefaultsHost &
   ChatScrollHost;
 
