@@ -30,6 +30,7 @@ import {
 } from "../../../sessions/user-turn-transcript.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import {
   registerProviderPlugin,
@@ -92,7 +93,10 @@ import {
   createEngineRequestedCompactionBoundary,
   createRequestBoundaryCompaction,
 } from "./request-boundary-compaction.js";
-import { isRequestBoundaryCompactedMessage } from "./request-boundary-signal.js";
+import {
+  isRequestBoundaryCompactedMessage,
+  RequestBoundaryCompactedSignal,
+} from "./request-boundary-signal.js";
 import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
@@ -1030,6 +1034,25 @@ describe("history guard compaction at the request boundary", () => {
     },
   );
 
+  it("summarizes for the history limit after an optional summary was cut off in the same run", async () => {
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 14; i++) {
+      await appendTurn(writer, i);
+    }
+    const manager = await open(scope);
+    const f = await run(manager);
+    replies = ["length", "length"];
+    await expect(f.prepareRequest(120_000)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(2);
+    for (let i = 14; i < 18; i++) {
+      await appendTurn(manager, i);
+    }
+    replies = ["summary"];
+    await expect(f.prepareRequest(100)).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(requests.map(isSummaryRequest)).toEqual([true, true, true]);
+    expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+  });
+
   it("does not send a normal request when guard summarization fails", async () => {
     const { scope, writer } = await stored();
     for (let i = 0; i < 16; i++) {
@@ -1038,7 +1061,7 @@ describe("history guard compaction at the request boundary", () => {
     const manager = await open(scope);
     const f = await run(manager);
     replies = ["done", "done"];
-    await expect(f.prepareRequest(100)).rejects.toThrow("History maintenance could not summarize");
+    await expect(f.prepareRequest(100)).rejects.toThrow(HISTORY_SUMMARY_FAILED_MESSAGE);
     expect(manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
     expect(requests.every(isSummaryRequest)).toBe(true);
     expect((await open(scope)).getEntries().some((entry) => entry.type === "compaction")).toBe(

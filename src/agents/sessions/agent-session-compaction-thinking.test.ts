@@ -152,3 +152,37 @@ it.each([true, false, undefined])(
     expect(restored.messages.at(-1)).toMatchObject({ role: "assistant", content: expected });
   },
 );
+
+it.each([
+  { reasoning: true, contextWindow: 199_999, expected: 16_000 },
+  { reasoning: true, contextWindow: 200_000, expected: 24_000 },
+  { reasoning: false, contextWindow: 200_000, expected: 16_000 },
+])(
+  "allows $expected summary tokens (thinking: $reasoning, window: $contextWindow)",
+  async ({ reasoning, contextWindow, expected }) => {
+    const model = { ...testModel, reasoning, contextWindow, maxTokens: 64_000 };
+    const sessionManager = SessionManager.inMemory();
+    for (const [index, turn] of ["old", "latest"].entries()) {
+      await sessionManager.appendMessageAsync({
+        role: "user",
+        content: `${turn} prompt`,
+        timestamp: index * 2 + 1,
+      });
+      await sessionManager.appendMessageAsync(createAssistant(model, `${turn} answer`));
+    }
+    streamMocks.streamSimple.mockImplementation((activeModel) =>
+      textStream(activeModel, checkpointText(), "stop", 30),
+    );
+    const { session } = await createTestSession({
+      model,
+      sessionManager,
+      settingsManager: SettingsManager.inMemory({
+        compaction: { enabled: true, reserveTokens: 20_000, keepRecentTokens: 1 },
+        retry: { enabled: false },
+      }),
+    });
+
+    expect((await session[agentSessionAutomaticCompaction]()).status).toBe("completed");
+    expect(streamMocks.streamSimple.mock.calls[0]?.[2]?.maxTokens).toBe(expected);
+  },
+);

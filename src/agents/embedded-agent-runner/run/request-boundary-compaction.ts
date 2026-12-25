@@ -10,6 +10,7 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import {
   deferBoundaryMaintenanceOnce,
   isEngineCompactionDeclined,
@@ -518,12 +519,7 @@ export function createRequestBoundaryCompaction(params: {
     }
     const continueWithoutCompaction = (compactionError?: Error) => {
       if (historyGuard.shouldCompact) {
-        throw (
-          compactionError ??
-          new Error(
-            "History maintenance could not summarize the conversation before its history limit. Saved history has not been deleted; retry to continue.",
-          )
-        );
+        throw compactionError ?? new Error(HISTORY_SUMMARY_FAILED_MESSAGE);
       }
       if (overWindow) {
         if (compactionError !== undefined) {
@@ -533,7 +529,7 @@ export function createRequestBoundaryCompaction(params: {
       }
       return undefined;
     };
-    if (failed) {
+    if (failed && !historyGuard.shouldCompact) {
       return continueWithoutCompaction();
     }
     if (!overWindow && params.isToolBoundarySafe?.() !== true) {

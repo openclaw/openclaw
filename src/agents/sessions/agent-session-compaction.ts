@@ -510,8 +510,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         systemPrompt,
         tools,
       }).fixedTokens;
-      const servingWindow =
-        checkpointContextWindow(model, requestBudget?.contextWindow) ?? Number.POSITIVE_INFINITY;
+      const knownWindow = checkpointContextWindow(model, requestBudget?.contextWindow);
+      const servingWindow = knownWindow ?? Number.POSITIVE_INFINITY;
       const { messages: sessionMessages } = this.agent.state;
       const { lastUsageIndex, usageTokens } = estimateContextTokens(sessionMessages);
       const measuredResponse =
@@ -536,7 +536,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       const coldOptions: SimpleStreamOptions = {
         apiKey: auth.apiKey,
         headers: auth.headers,
-        maxTokens: compactionSummaryMaxTokens(model, reserveTokens),
+        maxTokens: compactionSummaryMaxTokens(model, reserveTokens, knownWindow),
       };
       if (model.reasoning && compactionThinkingLevel) {
         coldOptions.reasoning = resolveAgentReasoningOption(model, compactionThinkingLevel);
