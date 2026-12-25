@@ -88,7 +88,7 @@ describe("createLaneTextDeliverer", () => {
     await expect(deliver(harness, "photo", { payload })).rejects.toBe(mediaError);
   });
 
-  it("keeps text on late voice media so blocked voice sends can fall back", async () => {
+  it("sends late voice media as a chosen file, not as speech", async () => {
     const harness = streamedHarness();
     const voice = { mediaUrl: "https://example.com/note.ogg", audioAsVoice: true };
     expectPreviewFinalized(
@@ -96,7 +96,7 @@ describe("createLaneTextDeliverer", () => {
         payload: { ...voice, text: "stale voice fallback" },
       }),
     );
-    expectSentPayload(harness, { ...voice, spokenText: "resolved voice fallback" }, true);
+    expectSentPayload(harness, voice, true);
   });
 
   it("keeps inline buttons on the streamed text instead of late media", async () => {

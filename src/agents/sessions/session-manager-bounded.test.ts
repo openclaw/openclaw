@@ -1,8 +1,7 @@
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   appendTranscriptEvent,
@@ -12,6 +11,7 @@ import {
   readSessionTranscriptVisibleMessageDeltaCore,
   readSessionTranscriptWatermark,
   readTranscriptRawDelta,
+  rewindSessionToMessage,
   SessionTranscriptProjectionUnavailableError,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
@@ -26,6 +26,7 @@ import {
 import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
+import { useAgentDatabaseDirectories } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -35,6 +36,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import { repairRejectedThinkingReplayInSessionManager } from "../embedded-agent-runner/thinking-replay-repair.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
@@ -59,15 +61,7 @@ vi.mock("node:crypto", async (importOriginal) => {
   };
 });
 
-const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
-  afterEach(async () => {
-    for (const dir of tempDirs.dirs) {
-      await closeOpenClawAgentDatabasesAsync(dir);
-      closeOpenClawAgentDatabasesForTest(dir);
-    }
-    cleanup();
-  }),
-);
+const tempDirs = useAgentDatabaseDirectories();
 
 async function createSessionScope(sessionId: string, filename = "sessions.json") {
   const dir = tempDirs.make("openclaw-session-manager-");
@@ -83,7 +77,12 @@ async function createSessionScope(sessionId: string, filename = "sessions.json")
         agentId: scope.agentId,
         path: resolveSessionTranscriptDatabasePath(scope),
       }),
-    appendText: (eventId: string, role: "user" | "assistant", content: string, parentId?: string) =>
+    appendText: (
+      eventId: string,
+      role: "user" | "assistant",
+      content: string,
+      parentId?: string | null,
+    ) =>
       appendTranscriptMessage(scope, {
         cwd: dir,
         eventId,
@@ -792,6 +791,76 @@ it.each([
   expect(manager.removeTrailingEntries((entry) => entry.id === removableId)).toBe(1);
   await reconcile(scope);
   expect(() => openWindow(4)).not.toThrow();
+});
+
+it.each(["a revised answer", "rejected thinking"])(
+  "keeps a large chat readable after %s",
+  async (cause) => {
+    const { dir, scope, openDatabase } = await createSessionScope("large-go-back");
+    const manager = await SessionManager.openAsync(scope, dir);
+    const question = await manager.appendMessageAsync(
+      makeUserMessage("x".repeat(SYNC_REBUILD_MAX_BYTES + 1), 1),
+    );
+    assert(question);
+    await manager.appendMessageAsync({
+      ...buildAssistantMessage("answer"),
+      content: [
+        { type: "thinking", thinking: "private", thinkingSignature: "sig_bad" },
+        { type: "text", text: "answer" },
+      ],
+    });
+    if (cause === "rejected thinking") {
+      expect(
+        await repairRejectedThinkingReplayInSessionManager({ sessionManager: manager }),
+      ).toEqual({ repaired: true });
+    } else {
+      await manager.appendLeafControlAsync({ targetId: question, appendParentId: question });
+    }
+
+    expect(
+      openDatabase()
+        .db.prepare(
+          "SELECT needs_rebuild, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
+        )
+        .get(scope.sessionId),
+    ).toEqual({ needs_rebuild: 0, leaf_event_id: manager.getLeafId() });
+    const context = readSessionTranscriptBoundedActiveContextCore(scope, {
+      maxBytes: 2 * SYNC_REBUILD_MAX_BYTES,
+      maxEvents: 4,
+    });
+    expect(
+      context.events.flatMap((event) => {
+        const { message } = event as { message?: { role: string; content: unknown } };
+        return message?.role === "assistant" ? [message.content] : [];
+      }),
+    ).toEqual(cause === "rejected thinking" ? [[{ type: "text", text: "answer" }]] : []);
+    expect(context.activeLeafEntryId).toBe(manager.getLeafId());
+  },
+);
+
+it("rewinds a large chat that began with a captured reply without a rebuild", async () => {
+  const { scope, openDatabase, appendText } = await createSessionScope("captured-reply-first");
+  await appendTranscriptEvent(scope, {
+    type: "custom",
+    id: "captured",
+    appendMode: "side",
+    customType: "openclaw.conversation-turn-reply",
+  });
+  await appendText("question", "user", "x".repeat(SYNC_REBUILD_MAX_BYTES + 1));
+  await appendText("answer", "assistant", "kept answer");
+  await appendText("next", "user", "rewound question");
+  await reconcile(scope);
+
+  expect(await rewindSessionToMessage({ ...scope, entryId: "next" })).toMatchObject({
+    status: "created",
+  });
+  expect(
+    openDatabase()
+      .db.prepare(
+        "SELECT needs_rebuild, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
+      )
+      .get(scope.sessionId),
+  ).toEqual({ needs_rebuild: 0, leaf_event_id: "answer" });
 });
 
 it("preserves inactive siblings when the bounded active branch fits its limits", async () => {

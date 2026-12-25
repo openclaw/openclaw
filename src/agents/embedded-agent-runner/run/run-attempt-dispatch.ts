@@ -35,6 +35,7 @@ import { createToolTerminalObserver } from "../../tool-terminal-outcome.js";
 import { preparePluginHarnessWorkspace, resolveHarnessWorkspace } from "../../workspace-sandbox.js";
 import { appendRecreatedNotice, settleRecreatedNotice } from "../../worktrees/recreated-notice.js";
 import { log } from "../logger.js";
+import { beginThinkingAttempt } from "../provider-prompt-state.js";
 import { remapExplicitSkillSelectionPath, remapSkillReferencePaths } from "../sandbox-skills.js";
 import { preparePluginHarnessSkills } from "../skill-runtime.js";
 import { prepareEmbeddedThinking } from "../utils.js";
@@ -96,6 +97,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     resolveRunAttemptAuthProfileStore,
   } = preparedRuntime;
   const runtime = preparedRuntime.snapshot();
+  if (runtime.thinking.kind === "resolved" && !runtime.pluginHarnessOwnsTransport) {
+    beginThinkingAttempt(params.runId, runtime.attemptedThinking, runtime.thinking.level);
+  }
   const ceiling = runAdmission.readRunOperatorAuthority(params)?.participationCeiling;
   assertParticipationRuntime(ceiling, runtime.agentHarness.id);
   const effectiveModel = attachModelProviderRuntimePluginHandle(

@@ -315,7 +315,7 @@ const contextGuards = installEmbeddedAttemptContextGuards({
   getPrePromptMessageCount: () => initialMessages,
   getPromptCache: () => undefined,
   getPromptCacheRetention: () => "none",
-  getServerToolClearingEnabled: () => false,
+  getSkipsClientPruning: () => false,
   toolResultPromptProjectionState: projectionState,
   getSystemPrompt: () => systemPrompt,
   isOpenAIResponsesApi: true,

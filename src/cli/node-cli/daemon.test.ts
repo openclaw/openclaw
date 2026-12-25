@@ -419,6 +419,113 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
+    { name: "keeps credentials the saved Gateway still references", expected: "installed" },
+    { name: "prefers credentials from the shell", shell: "rotated", expected: "rotated" },
+    { name: "drops credentials the saved Gateway no longer references", removed: true },
+    { name: "drops credentials installed for another Gateway", installedHost: "old host" },
+  ])("on reinstall $name", async ({ shell, removed, installedHost, expected }) => {
+    const env = (value?: string) => ({
+      CF_ACCESS_CLIENT_ID: value && `${value}-id`,
+      CF_ACCESS_CLIENT_SECRET: value && `${value}-secret`,
+    });
+    const ref = (id: string) => ({ source: "env", provider: "default", id });
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [
+        NODE_RUNTIME_PATH,
+        "node",
+        "run",
+        "--host",
+        installedHost ?? "saved-gateway.local",
+        "--port",
+        "443",
+        "--tls",
+        "--display-name",
+        "--port=8443",
+      ],
+      environment: {
+        CF_ACCESS_CLIENT_ID: "installed-id",
+        CF_ACCESS_CLIENT_SECRET: "installed-secret",
+        OPENCLAW_GATEWAY_TOKEN: "stale-token",
+      },
+    });
+    mocks.loadNodeHostConfig.mockResolvedValue({
+      gateway: {
+        host: "saved-gateway.local",
+        port: 443,
+        tls: true,
+        ...(removed
+          ? {}
+          : {
+              cloudflareAccess: {
+                clientId: ref("CF_ACCESS_CLIENT_ID"),
+                clientSecret: ref("CF_ACCESS_CLIENT_SECRET"),
+              },
+            }),
+      },
+    });
+
+    await withEnvAsync({ ...env(shell), OPENCLAW_GATEWAY_TOKEN: undefined }, () =>
+      runNodeDaemonInstall({ force: true }),
+    );
+
+    expect(installedPlan().environment).toMatchObject({
+      ...env(expected),
+      OPENCLAW_GATEWAY_TOKEN: undefined,
+    });
+  });
+
+  it.each<{
+    name: string;
+    service?: Record<string, string>;
+    shell?: Record<string, string>;
+    stops?: boolean;
+    force?: boolean;
+  }>([
+    { name: "stops when only the shell has a home", shell: { OPENCLAW_HOME: "b" }, stops: true },
+    {
+      name: "stops when only the service has a home",
+      service: { OPENCLAW_HOME: "b" },
+      stops: true,
+    },
+    { name: "accepts the default home written out", shell: { OPENCLAW_HOME: "a" }, stops: false },
+    {
+      name: "accepts another home with the same state directory",
+      service: { OPENCLAW_STATE_DIR: "b/.openclaw-work" },
+      shell: { OPENCLAW_HOME: "b", OPENCLAW_STATE_DIR: "b/.openclaw-work" },
+      stops: false,
+    },
+    {
+      name: "without --force leaves a loaded service alone",
+      shell: { OPENCLAW_HOME: "b" },
+      force: false,
+    },
+  ])("on reinstall $name", async ({ shell, service, stops, force = true }) => {
+    const env = (values: Record<string, string> = {}): Record<string, string> =>
+      Object.fromEntries(
+        Object.entries({ HOME: "a", ...values }).map(([key, value]) => [key, path.resolve(value)]),
+      );
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: env(service),
+    });
+
+    await withEnvAsync(
+      { OPENCLAW_HOME: undefined, OPENCLAW_STATE_DIR: undefined, ...env(shell) },
+      () => runNodeDaemonInstall({ force }),
+    );
+
+    expect(mocks.service.install).toHaveBeenCalledTimes(stops === false ? 1 : 0);
+    expect(mocks.runtime.exit).toHaveBeenCalledTimes(stops ? 1 : 0);
+    if (stops) {
+      const message = mocks.runtime.error.mock.calls.join("\n");
+      expect(message).toContain(path.resolve("a", ".openclaw"));
+      expect(message).toContain(path.resolve("b", ".openclaw"));
+    }
+  });
+
+  it.each([
     [{ tls: false, tlsFingerprint: TLS_FINGERPRINT }, "--no-tls cannot be combined"],
     [{ tlsFingerprint: "sha256:abc123" }, "Invalid TLS fingerprint"],
     [{ port: "abc" }, "Invalid --port"],

@@ -9,6 +9,7 @@ import {
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
 import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
+import { normalizePathForComparison, resolveStateDir } from "../../config/paths.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
@@ -31,6 +32,7 @@ import {
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
 } from "../../daemon/runtime-pin-state.js";
+import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
@@ -38,6 +40,7 @@ import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-as
 import { formatErrorMessage } from "../../infra/errors.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
+import { retainNodeHostCloudflareAccessEnv } from "../../node-host/gateway-cloudflare-access.js";
 import { defaultRuntime } from "../../runtime.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
@@ -141,6 +144,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
   const installEnv: NodeJS.ProcessEnv = {
     ...process.env,
+    OPENCLAW_HOME: process.env.OPENCLAW_HOME,
     OPENCLAW_WRAPPER:
       process.env.OPENCLAW_WRAPPER ?? existingManagedCommand?.environment?.OPENCLAW_WRAPPER,
   };
@@ -228,6 +232,20 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     }
     return;
   }
+  const serviceState = resolveStateDir(mergeGatewayServiceEnv(process.env, existingServiceCommand));
+  const shellState = resolveStateDir(process.env);
+  if (
+    existingManagedCommand &&
+    normalizePathForComparison(serviceState) !== normalizePathForComparison(shellState)
+  ) {
+    fail(
+      `The node service uses the pairing in ${serviceState}, but this shell uses ${shellState}. The service was not changed.`,
+      [
+        `To use ${shellState} instead, pair a node from this shell if it has none. If the Gateway uses Cloudflare Access, set its variables in this shell. Then run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
+      ],
+    );
+    return;
+  }
 
   const recordedRuntime =
     opts.runtime === undefined && !pinnedRuntimePath && !installEnv.OPENCLAW_WRAPPER?.trim()
@@ -309,6 +327,14 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       delete environment.OPENCLAW_GATEWAY_TOKEN;
       delete environment.OPENCLAW_GATEWAY_PASSWORD;
     }
+  }
+  if (cloudflareAccess && existingManagedCommand) {
+    retainNodeHostCloudflareAccessEnv({
+      value: cloudflareAccess,
+      gateway: { host, port },
+      environment,
+      installed: existingManagedCommand,
+    });
   }
   const installationMessage = [
     `OpenClaw ${VERSION}`,

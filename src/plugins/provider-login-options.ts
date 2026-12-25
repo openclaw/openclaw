@@ -182,7 +182,7 @@ export function groupedApiKeyChoices(choices: readonly ProviderAuthChoiceMetadat
   );
 }
 
-export function listProviderLoginOptions(
+function listProviderLoginOptions(
   choices: readonly ProviderAuthChoiceMetadata[],
 ): ProviderLoginOption[] {
   const setupKeys = groupedApiKeyChoices(choices);

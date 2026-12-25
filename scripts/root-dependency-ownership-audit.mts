@@ -23,6 +23,10 @@ const DYNAMIC_CONSTANT_IMPORT_PATTERNS = [
 ];
 const ROOT_OWNED_EXTENSION_RUNTIME_DEPENDENCIES = new Map([
   [
+    "@opentelemetry/api",
+    "keep at root; one version must satisfy both @anthropic-ai/sdk and @modelcontextprotocol/client and server, or npm installs an extra copy inside each MCP package",
+  ],
+  [
     "@opentelemetry/semantic-conventions",
     "keep at root; the bundled Mistral runtime in @openclaw/ai imports these constants even though only the diagnostics plugin imports them directly in repository source",
   ],

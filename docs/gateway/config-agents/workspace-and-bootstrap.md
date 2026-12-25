@@ -28,7 +28,7 @@ Optional octal string: `"0600"`, `"0620"`, `"0640"`, or `"0660"`. Per-agent over
 
 Plugins can read this setting. Bundled memory ignores it, and files under
 `memory/session-backfill/` are always `0600`. Stable releases through
-`2026.12.15` also use it for Dreaming output. See
+that still include Dreaming use it for Dreaming output. See
 [Existing Dreaming data](/concepts/memory#existing-dreaming-data).
 
 ## `agents.defaults.cwd`
