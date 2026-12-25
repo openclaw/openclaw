@@ -245,6 +245,11 @@ export type ClawHubPackageVersion = {
     createdAt: number;
     changelog: string;
     icon?: string | null;
+    pluginManifestSummary?: {
+      presentation?: { displayName?: string; shortDescription?: string; longDescription?: string };
+      recommendedPrompts?: string[];
+      icon?: string | null;
+    } | null;
     distTags?: string[];
     files?: Array<{
       path: string;
@@ -446,6 +451,7 @@ export async function fetchClawHubPackageVersion(
   params: ClawHubFetchOptions & {
     name: string;
     version: string;
+    retryTransientReads?: boolean;
   },
 ): Promise<ClawHubPackageVersion> {
   return await fetchClawHubJson<ClawHubPackageVersion>({
@@ -456,6 +462,7 @@ export async function fetchClawHubPackageVersion(
     token: params.token,
     timeoutMs: params.timeoutMs,
     signal: params.signal,
+    retryTransientReads: params.retryTransientReads,
   });
 }
 

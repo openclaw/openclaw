@@ -439,7 +439,14 @@ describe("plugin management Gateway mutation handlers", () => {
   ] as const)(
     "returns the %s plugin with its catalog relation",
     async (method, params, plugin, id) => {
-      managementMocks[method].mockResolvedValue({ plugin, application });
+      managementMocks[method].mockResolvedValue({
+        plugin: {
+          ...plugin,
+          clawhubFamily: "bundle-plugin",
+          clawhubRelease: { packageName: "community/workboard", version: "1.2.3" },
+        },
+        application,
+      });
       expectResponse(await callHandler(`plugins.${method}`, params), {
         runtime: application,
         plugin: { ...plugin, catalogId: id },

@@ -53,6 +53,7 @@ import { listPluginServiceHealthFailures } from "../../plugins/service-health.js
 import { validatePluginSkillPath } from "../../skills/loading/plugin-skill-bundle.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { catalogHandlers } from "./catalog.js";
+import { pluginForClient } from "./plugin-release-fields.js";
 import { readArchivedApp } from "./plugins-archived-app.js";
 import { pluginCredentialHandlers } from "./plugins.credentials.js";
 import { respondError } from "./response.js";
@@ -124,7 +125,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
   "plugins.list": defineValidatedGatewayHandler(
     "plugins.list",
     validatePluginsListParams,
-    async ({ params, respond, context }) => {
+    async ({ params, respond, context, client }) => {
       const catalog = await listManagedPlugins({
         config: context.getRuntimeConfig(),
         cachedCatalogOnly: true,
@@ -155,7 +156,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
                 : undefined;
             const failure = failures.get(plugin.id);
             const error = failure ? `${failure.serviceId}: ${failure.error}` : record?.error;
-            return Object.assign({}, plugin, {
+            return Object.assign({}, pluginForClient(plugin, client?.connect.caps), {
               compatibilityNotices: buildPluginSdkDeprecationNotices(plugin.id),
               catalogId: pluginCatalogId(plugin),
               runtime: {
@@ -263,6 +264,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
         true,
         {
           ...inspected,
+          plugin: pluginForClient(inspected.plugin, client?.connect.caps),
           ...(canInspectRetentions
             ? {
                 runtimeRetention: predecessors.length
@@ -476,7 +478,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
             ];
       const [[remoteResult], local] = await Promise.all([
         Promise.allSettled(remoteRequest),
-        listManagedPlugins({ config, cachedCatalogOnly: true }),
+        listManagedPlugins({ config, cachedCatalogOnly: true, prepareReleaseFor: identity }),
       ]);
       const localPlugin = findLocalPluginByIdentity(local, identity.identity, identity.origin);
       let remoteError: string | undefined;

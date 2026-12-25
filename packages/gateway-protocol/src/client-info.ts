@@ -112,6 +112,7 @@ export const GATEWAY_CLIENT_CAPS = {
   SESSION_EVENT_FIELD_REFS: "session-event-field-refs",
   SHUTDOWN_UPDATE_RUN_ID: "shutdown-update-run-id",
   PLUGIN_APPROVALS: "plugin-approvals",
+  PLUGIN_CLAWHUB_RELEASE: "plugin-clawhub-release",
   PRESENCE_DELTAS: "presence-deltas",
   PRESENCE_ON_DEMAND: "presence-on-demand",
   TASK_SUGGESTIONS: "task-suggestions",

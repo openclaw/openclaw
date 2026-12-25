@@ -46,6 +46,7 @@ export function readInstalledPluginOverview(
         | "recommendedPrompts"
       >
     | undefined,
+  recommendedPrompts = manifest?.recommendedPrompts,
 ): PluginsInspectResult["overview"] {
   if (!manifest) {
     return undefined;
@@ -72,9 +73,7 @@ export function readInstalledPluginOverview(
       buildPluginCapabilitySummary({ manifest, origin: manifest.origin }).declared,
       manifest.uiCapabilities,
     ),
-    ...(manifest.recommendedPrompts !== undefined
-      ? { recommendedPrompts: manifest.recommendedPrompts }
-      : {}),
+    ...(recommendedPrompts !== undefined ? { recommendedPrompts } : {}),
     ...(readme.ok ? { readme: readme.contents.toString("utf8") } : {}),
     ...(repositoryUrl ? { repositoryUrl } : {}),
     ...(documentationUrl ? { documentationUrl } : {}),

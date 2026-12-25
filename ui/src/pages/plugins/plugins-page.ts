@@ -77,6 +77,10 @@ export function createPluginsPage(options: {
     routeData: () => routeData,
     uninstalling: uninstallingSelection,
     selectInstalled: (pluginId) => mcpLogin.select(pluginId),
+    refreshInstalledIcon: (pluginId) => {
+      icons.installed.invalidate(pluginId);
+      icons.installed.load(pluginId);
+    },
     findCatalogEntry: (id) => discovery.findEntry(id),
   });
   const { showDetails, showCatalogDetail } = details;
@@ -256,9 +260,32 @@ export function createPluginsPage(options: {
   });
   const catalogTask = createPluginsInventoryRequest(gateway, publish, {
     onComplete: (result, refreshInspection) => {
-      replaceResult(result);
-      if (surface === "settings" && (refreshInspection || !details.inspection.receipt())) {
-        void showDetails(activeRoutePluginId());
+      const selected = surface === "settings" ? activeRoutePluginId() : null;
+      const owner = selected && state.result?.plugins.find((plugin) => plugin.id === selected);
+      // Detail, catalog and tool reads share the selected row's lifetime. Retain
+      // that object for an identical loader snapshot, never for a changed install.
+      const incoming = owner && result.plugins.find((plugin) => plugin.id === selected);
+      const reuse =
+        !refreshInspection &&
+        owner &&
+        incoming &&
+        state.result?.generation === result.generation &&
+        JSON.stringify(owner) === JSON.stringify(incoming);
+      replaceResult(
+        reuse && owner !== incoming
+          ? {
+              ...result,
+              plugins: result.plugins.map((entry) => (entry === incoming ? owner : entry)),
+            }
+          : result,
+      );
+      if (
+        surface === "settings" &&
+        (refreshInspection ||
+          !details.inspection.receipt() ||
+          (owner && !state.result?.plugins.includes(owner)))
+      ) {
+        void showDetails(selected);
       }
     },
     onError: (error) => {
@@ -573,7 +600,7 @@ export function createPluginsPage(options: {
       });
     }
     if (state.result?.generation === result?.generation) {
-      icons.installed.reconcile(result);
+      icons.installed.reconcile(result, state.result);
     } else {
       icons.installed.reset();
     }

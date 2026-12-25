@@ -12,6 +12,8 @@ export type ClawHubPluginInstallRecordFields = {
   clawhubUrl: string;
   clawhubPackage: string;
   clawhubFamily: "code-plugin" | "bundle-plugin";
+  clawhubBundleManifestVersion?: string | null;
+  clawhubReleasePresentation?: PluginInstallRecord["clawhubReleasePresentation"];
   clawhubChannel?: ClawHubPackageChannel;
   clawhubTrustDisposition?: "clean" | "review-recommended" | "review-required" | "blocked";
   clawhubTrustScanStatus?: string;
@@ -98,6 +100,12 @@ export function buildClawHubPluginInstallRecordFields(
     clawhubUrl: fields.clawhubUrl,
     clawhubPackage: fields.clawhubPackage,
     clawhubFamily: fields.clawhubFamily,
+    ...(fields.clawhubBundleManifestVersion !== undefined
+      ? { clawhubBundleManifestVersion: fields.clawhubBundleManifestVersion }
+      : {}),
+    ...(fields.clawhubReleasePresentation
+      ? { clawhubReleasePresentation: fields.clawhubReleasePresentation }
+      : {}),
     ...(fields.clawhubChannel ? { clawhubChannel: fields.clawhubChannel } : {}),
     ...(fields.clawhubTrustDisposition
       ? { clawhubTrustDisposition: fields.clawhubTrustDisposition }

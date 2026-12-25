@@ -45,15 +45,14 @@ export function PluginReadmeWell(props: {
   const expanded = () => toggled() ?? Boolean(props.expanded);
   const [overflows, setOverflows] = createSignal(false);
   const bodyId = `plugin-readme-${createUniqueId()}`;
-  createResizeObserver(
-    () => [body],
-    () => {
-      const limit = Number.parseFloat(
-        getComputedStyle(well).getPropertyValue("--plugin-readme-clamp"),
-      );
-      setOverflows(body.scrollHeight > limit + 24);
-    },
-  );
+  const measure = () => {
+    const limit = Number.parseFloat(
+      getComputedStyle(well).getPropertyValue("--plugin-readme-clamp"),
+    );
+    setOverflows(body.scrollHeight > limit + 24);
+  };
+  onSettled(measure);
+  createResizeObserver(() => [body], measure);
   return (
     <div
       ref={(element) => (well = element)}
@@ -100,18 +99,31 @@ export function renderPluginDetailShell(props: {
   readme?: JSX.Element;
   sidebar?: JSX.Element;
   recommendations?: JSX.Element;
+  recoveryLayout?: boolean;
+  afterPanel?: JSX.Element;
+  deferredRecommendations?: JSX.Element;
   panel: JSX.Element;
   notices?: JSX.Element;
 }): JSX.Element {
   let heading!: HTMLHeadingElement;
   onSettled(() => props.registerHeading?.(heading));
   const titleId = () => `${props.id}-title`;
+  const readme = () =>
+    props.readme ? (
+      <section class="plugin-catalog-detail__readme-section">
+        <h2 class="settings-section__heading oc-settings-section-title">
+          {t("pluginsPage.detailTabs.readme")}
+        </h2>
+        <PluginReadmeWell>{props.readme}</PluginReadmeWell>
+      </section>
+    ) : undefined;
   return (
     <section
       class={[
         "plugin-catalog-detail plugin-catalog-detail--rail",
         {
-          "plugin-catalog-detail--no-sidebar": !props.sidebar,
+          // Installed metadata can arrive after the example buttons are already visible.
+          "plugin-catalog-detail--no-sidebar": !props.sidebar && !props.recoveryLayout,
         },
       ]}
       aria-labelledby={titleId()}
@@ -123,11 +135,22 @@ export function renderPluginDetailShell(props: {
             {props.icon}
           </div>
         ) : undefined}
-        <div class="plugin-catalog-detail__heading">
+        <div
+          class="plugin-catalog-detail__heading"
+          style={
+            props.recoveryLayout ? { "align-self": "start", contain: "inline-size" } : undefined
+          }
+        >
           <div class="plugin-catalog-detail__name">
             <div class="plugin-catalog-detail__title-row">
               <h1
                 id={titleId()}
+                title={props.recoveryLayout ? props.name : undefined}
+                style={
+                  props.recoveryLayout
+                    ? { "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis" }
+                    : undefined
+                }
                 ref={(element) => (heading = element)}
                 aria-label={props.headingContent ? props.name : undefined}
               >
@@ -141,26 +164,22 @@ export function renderPluginDetailShell(props: {
       </div>
       <div class="plugin-catalog-detail__content">
         <div class="plugin-catalog-detail__main">
+          {props.recoveryLayout ? props.recommendations : undefined}
           {props.notices ? (
             <div class="plugin-catalog-detail__notices">{props.notices}</div>
           ) : undefined}
           {props.summary ? (
             <p class="plugin-catalog-detail__summary">{props.summary}</p>
           ) : undefined}
-          {props.recommendations}
+          {props.recoveryLayout ? undefined : props.recommendations}
           <section class="plugin-catalog-detail__panel">{props.panel}</section>
-          {props.readme ? (
-            <section class="plugin-catalog-detail__readme-section">
-              <h2 class="settings-section__heading oc-settings-section-title">
-                {t("pluginsPage.detailTabs.readme")}
-              </h2>
-              <PluginReadmeWell>{props.readme}</PluginReadmeWell>
-            </section>
-          ) : undefined}
+          {props.afterPanel}
+          {readme()}
         </div>
         {props.sidebar ? (
           <aside class="plugin-catalog-detail__sidebar">{props.sidebar}</aside>
         ) : undefined}
+        {props.deferredRecommendations}
       </div>
     </section>
   );

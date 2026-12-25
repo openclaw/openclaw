@@ -65,7 +65,12 @@ export async function prepareClawHubInstalledRetention(params: {
       installPolicyRequest,
       logger: params.install.logger ?? {},
     });
-    if (validated.ok && validated.version === params.version) {
+    const expectedVersion =
+      retained.record.clawhubFamily === "bundle-plugin" &&
+      retained.record.clawhubBundleManifestVersion !== undefined
+        ? (retained.record.clawhubBundleManifestVersion ?? undefined)
+        : params.version;
+    if (validated.ok && validated.version === expectedVersion) {
       const { dependencies } = normalizePluginDependencySpecs(
         readInstalledPackageManifest(retained.installPath) ?? {},
       );

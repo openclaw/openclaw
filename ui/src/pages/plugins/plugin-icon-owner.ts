@@ -75,11 +75,21 @@ export class PluginIconOwner {
   readonly isLoading = (key: string): boolean => this.requests.has(key);
   readonly isUnavailable = (key: string): boolean => this.misses.has(key);
 
-  reconcile(result: PluginListResult | null) {
-    const eligiblePluginIds = new Set(
-      (result?.plugins ?? []).filter((plugin) => plugin.hasIcon).map((plugin) => plugin.id),
-    );
-    this.reconcileKeys(eligiblePluginIds);
+  reconcile(result: PluginListResult | null, previous: PluginListResult | null) {
+    const prior = new Map(previous?.plugins.map((plugin) => [plugin.id, plugin.clawhubRelease]));
+    const reusable = new Set<string>();
+    for (const plugin of result?.plugins ?? []) {
+      const before = prior.get(plugin.id);
+      const after = plugin.clawhubRelease;
+      if (
+        plugin.hasIcon &&
+        before?.packageName === after?.packageName &&
+        before?.version === after?.version
+      ) {
+        reusable.add(plugin.id);
+      }
+    }
+    this.reconcileKeys(reusable);
   }
 
   reconcileKeys(eligiblePluginIds: ReadonlySet<string>) {

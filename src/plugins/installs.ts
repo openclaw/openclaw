@@ -53,6 +53,7 @@ export function artifactKey(record: Readonly<Record<string, unknown>> | undefine
     ...record,
     spec,
     ...UNSET_PLUGIN_INSTALL_TIMESTAMPS,
+    clawhubReleasePresentation: undefined,
   });
 }
 

@@ -95,11 +95,14 @@ async function verifyInstalledPackageRetention(
     | "recovery-disposal"
     | "mixed-recovery"
     | "selector-mixed"
+    | "display-only"
     | "active-call"
     | "worker-exit",
 ) {
   const cleanupRetry =
-    scenario === "worker-exit" || scenario === "selector-mixed" ? undefined : scenario;
+    scenario === "worker-exit" || scenario === "selector-mixed" || scenario === "display-only"
+      ? undefined
+      : scenario;
   const bootstrap = await import("./server-plugin-bootstrap.js");
   const root = makeTrackedTempDir("openclaw-gateway-plugin-ledger-reload", tempDirs);
   const stateDir = path.join(root, "state");
@@ -325,7 +328,12 @@ async function verifyInstalledPackageRetention(
       ...installFields
     }: Pick<
       PluginInstallRecord,
-      "installedAt" | "integrity" | "version" | "spec" | "resolvedSpec"
+      | "installedAt"
+      | "integrity"
+      | "version"
+      | "spec"
+      | "resolvedSpec"
+      | "clawhubReleasePresentation"
     > = {}) =>
       writePersistedInstalledPluginIndex(
         loadInstalledPluginIndex({
@@ -334,8 +342,14 @@ async function verifyInstalledPackageRetention(
           workspaceDir,
           installRecords: {
             "installed-probe": {
-              source: "npm",
-              spec: `installed-probe@${version}`,
+              ...(scenario === "display-only"
+                ? {
+                    source: "clawhub" as const,
+                    spec: "clawhub:installed-probe",
+                    clawhubPackage: "installed-probe",
+                    integrity: "a".repeat(64),
+                  }
+                : { source: "npm" as const, spec: `installed-probe@${version}` }),
               version,
               installPath: packageDir,
               ...installFields,
@@ -495,6 +509,58 @@ async function verifyInstalledPackageRetention(
     }
     const first = await probe("installed-probe");
     expect(first.helper).toBe("A");
+    if (scenario === "display-only") {
+      const installed = runtime.pluginRuntime.registry.plugins.find(
+        (record) => record.id === "installed-probe",
+      );
+      assert.ok(installed);
+      const instance = getPluginInstance(installed);
+      assert.ok(instance);
+      const previous = await readPersistedInstalledPluginIndexInstallRecordsAsync({ env });
+      assert.ok(previous);
+      const presentation = {
+        packageName: "installed-probe",
+        version: "1.0.0",
+        displayName: "Published probe",
+      };
+      await writeInstall({ clawhubReleasePresentation: presentation });
+      const next = await readPersistedInstalledPluginIndexInstallRecordsAsync({ env });
+      assert.ok(next);
+      const before = withPluginInstallRecords(validated.config, previous);
+      const after = withPluginInstallRecords(validated.config, next);
+      const plan = buildGatewayReloadPlan(
+        diffConfigPaths(before, after),
+        resolvePluginInstallReloadMetadata(before, after),
+      );
+      expect(plan.reloadPlugins).toBe(true);
+      expect(resolveRuntimeReloadPaths(plan)).toEqual([]);
+      const release = createDeferredCore();
+      const call = instance.run(async () => {
+        await release.promise;
+        return "completed";
+      });
+      try {
+        const result = await reload(
+          validated.config,
+          [],
+          "metadata",
+          undefined,
+          validated.config,
+          resolveRuntimeReloadPaths(plan),
+        );
+        expect(result.runtime.pluginIds).toEqual([]);
+        expect(
+          runtime.pluginMetadataSnapshot?.index.installRecords["installed-probe"]
+            ?.clawhubReleasePresentation,
+        ).toEqual(presentation);
+        expect(await probe("installed-probe")).toEqual(first);
+        expect(instance.acceptingCalls).toBe(true);
+      } finally {
+        release.resolve();
+        expect(await call).toBe("completed");
+      }
+      return;
+    }
     if (scenario === "selector-mixed") {
       const previousRecords = await readPersistedInstalledPluginIndexInstallRecordsAsync({ env });
       assert.ok(previousRecords);
@@ -1102,3 +1168,6 @@ it("reloads an installed plugin after its preparation worker exits", () =>
 
 it("retains an unchanged installed plugin when its selector and a sibling configuration change", () =>
   verifyInstalledPackageRetention("defaulted", "selector-mixed"));
+
+it("publishes a display-only receipt while keeping an admitted call and instance", () =>
+  verifyInstalledPackageRetention("defaulted", "display-only"));

@@ -38,6 +38,7 @@ export type PluginCatalogDetailProps = {
   registerInstallAction?: PluginInstallActionProps["registerInstallAction"];
   registerIcon?: (readId: () => string) => () => void;
   onAskPlugin?: () => void;
+  prompts?: readonly string[];
   onSelectPrompt?: (prompt: string) => void;
   promptBusy?: boolean;
   promptBlockedReason?: string | null;
@@ -192,7 +193,7 @@ function CatalogDetailContent(props: {
             <PluginRecommendedPrompts
               id={loaded().plugin.id}
               name={loaded().plugin.catalog.name}
-              prompts={loaded().detail.recommendedPrompts}
+              prompts={props.state.prompts}
               iconUrl={artwork(iconUrl())}
               registerIcon={props.state.registerIcon}
               busy={props.state.busy || props.state.promptBusy}

@@ -929,3 +929,108 @@ it.each(["settled", "navigated", "hub-adopted"] as const)(
     expect(find('[aria-label="Uninstall Calendar"]')).toBeNull();
   },
 );
+
+it("restarts a selected inspection when loader inventory replaces its row", async () => {
+  const old = deferred<ReturnType<typeof createInspectResult>>();
+  const current = deferred<ReturnType<typeof createInspectResult>>();
+  const plugin = createPlugin({
+    origin: "global",
+    version: "1.2.3",
+    clawhubPackage: "workboard",
+    clawhubFamily: "bundle-plugin",
+  });
+  let inspections = 0;
+  const fixture = pageFixture({
+    "plugins.inspect": () => (++inspections === 1 ? old.promise : current.promise),
+  });
+  Object.assign(fixture.context, {
+    agents: { state: { agentsList: null } },
+    agentSelection: { state: { selectedId: "main" } },
+  });
+  const path = "/settings/plugins/workboard";
+  const { page } = await fixture.mount(path, createResult(plugin));
+  await fixture.waitForCall("plugins.inspect");
+  const gateway = fixture.context.gateway;
+  const fresh = { ...plugin, description: "Fresh inventory" };
+  page.routeData = {
+    location: fixture.route(path).location,
+    inventory: {
+      gateway,
+      gatewaySnapshot: gateway.snapshot,
+      generation: gateway.snapshot.pluginCapabilities?.generation,
+      signal: new AbortController().signal,
+      result: Promise.resolve({ value: createResult(fresh) }),
+    },
+  };
+  await waitForText(page, "Fresh inventory");
+  expect(fixture.calls("plugins.list")).toHaveLength(0);
+  await waitForSolid(() => expect(inspections).toBe(2));
+  const inspection = (text: string) =>
+    createInspectResult({
+      plugin: {
+        ...fresh,
+        description: text,
+        clawhubRelease: {
+          packageName: "workboard",
+          version: "1.2.3",
+          recommendedPrompts: [text + " prompt"],
+        },
+      },
+      source: { kind: "clawhub", packageName: "workboard" },
+    });
+  current.resolve(inspection("Active details"));
+  await waitForText(page, "Active details prompt");
+  old.resolve(inspection("Stale details"));
+  await settlePlugins();
+  expect(page.textContent).toContain("Active details prompt");
+  expect(page.textContent).not.toContain("Stale details");
+  expect(inspections).toBe(2);
+});
+
+it("keeps pending tool details when the loader returns an equivalent installed row", async () => {
+  const tools = deferred<unknown>();
+  const plugin = createPlugin({ origin: "global", version: "1.2.3" });
+  const fixture = pageFixture({
+    "plugins.inspect": () =>
+      createInspectResult({
+        plugin,
+        declared: { ...createInspectResult().declared, tools: ["workboard_review"] },
+      }),
+    "tools.catalog": () => tools.promise,
+  });
+  fixture.emit(fixture.client, true, {
+    hello: gatewayHelloForMethods(["plugins.inspect", "plugins.list", "tools.catalog"]),
+  });
+  const path = "/settings/plugins/workboard";
+  const { page } = await fixture.mount(path, createResult(plugin));
+  await waitForText(page, "workboard_review");
+  const gateway = fixture.context.gateway;
+  page.routeData = {
+    location: fixture.route(path).location,
+    inventory: {
+      gateway,
+      gatewaySnapshot: gateway.snapshot,
+      generation: gateway.snapshot.pluginCapabilities?.generation,
+      signal: new AbortController().signal,
+      result: Promise.resolve({ value: createResult(structuredClone(plugin)) }),
+    },
+  };
+  await settlePlugins();
+  tools.resolve({
+    groups: [
+      {
+        pluginId: plugin.id,
+        tools: [
+          {
+            id: "workboard_review",
+            label: "Review tasks",
+            fullDescription: "Check workboard assignments.",
+          },
+        ],
+      },
+    ],
+  });
+  await waitForText(page, "Review tasks");
+  expect(fixture.calls("plugins.inspect")).toHaveLength(1);
+  expect(fixture.calls("tools.catalog")).toHaveLength(1);
+});

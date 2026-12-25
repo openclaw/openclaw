@@ -8,10 +8,14 @@ import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { inspectPlugin } from "../../lib/plugins/capability-consent-error.ts";
 import { loadPluginDiscoveryDetail, type PluginDiscoveryEntry } from "../../lib/plugins/index.ts";
 import { pluginRowKey } from "./plugin-row-message.tsx";
-import type {
-  createPluginsPageState,
-  PluginsPageCatalogDetail,
-  PluginsPageDetail,
+import {
+  canRecoverInstalledClawHubRelease,
+  installedClawHubFamily,
+  inspectedClawHubRelease,
+  matchingClawHubRelease,
+  type createPluginsPageState,
+  type PluginsPageCatalogDetail,
+  type PluginsPageDetail,
 } from "./plugins-page-model.ts";
 import type { PluginsRouteData } from "./route-data.ts";
 import type { PluginToolPreview } from "./tool-preview.tsx";
@@ -50,6 +54,7 @@ export function createPluginDetailReads(options: {
   routeData: () => PluginsRouteData | undefined;
   uninstalling: () => boolean;
   selectInstalled: (pluginId: string | null) => void;
+  refreshInstalledIcon: (pluginId: string) => void;
   findCatalogEntry: (id: string) => PluginDiscoveryEntry | undefined;
 }) {
   const inspectionReceipt = createReadReceipt();
@@ -70,7 +75,10 @@ export function createPluginDetailReads(options: {
     const gateway = options.gateway();
     const canInspect = !pluginId || state.busy[pluginRowKey(pluginId)] !== "uninstall";
     const current = state.detail;
-    const previous = current?.pluginId === pluginId ? current : null;
+    const previous =
+      current?.pluginId === pluginId && (!current?.release || current.release.owner === plugin)
+        ? current
+        : null;
     const initial = pluginId
       ? {
           ...previous,
@@ -90,13 +98,29 @@ export function createPluginDetailReads(options: {
     }
     const { client } = scope;
     let ownedDetail: PluginsPageDetail = initial;
-    const isCurrent = () => gateway.isCurrent(scope) && state.detail === ownedDetail;
+    const isCurrent = () =>
+      gateway.isCurrent(scope) &&
+      state.detail === ownedDetail &&
+      state.result?.plugins.includes(plugin);
     const publish = (patch: Partial<PluginsPageDetail>) => {
       if (!isCurrent()) {
         return;
       }
+      const verified = patch.release?.plugin.clawhubRelease;
+      const prior =
+        ownedDetail.release?.plugin.clawhubRelease ??
+        matchingClawHubRelease(plugin, verified?.packageName);
       ownedDetail = { ...ownedDetail, ...patch };
       setState({ detail: ownedDetail });
+      // Another client may have prepared the release before our first inspection.
+      if (
+        verified &&
+        plugin.hasIcon &&
+        (prior?.packageName !== verified.packageName || prior.version !== verified.version) &&
+        isCurrent()
+      ) {
+        options.refreshInstalledIcon(plugin.id);
+      }
     };
     const tools =
       isGatewayMethodAdvertised({ hello: gateway.snapshot?.hello }, "tools.catalog") === true
@@ -111,11 +135,29 @@ export function createPluginDetailReads(options: {
       if (!isCurrent()) {
         return;
       }
+      let release = inspectedClawHubRelease(plugin, inspected);
+      const localCatalog = plugin.catalogId?.startsWith("local_");
+      const catalogForInstall = (detail: PluginsPageDetail["catalog"]) =>
+        !release ||
+        release.plugin.version === plugin.version ||
+        (detail &&
+          detail.plugin.id === plugin.catalogId &&
+          (localCatalog
+            ? detail.detail.origin === "local" &&
+              detail.plugin.local.installed &&
+              detail.plugin.local.pluginId === plugin.id
+            : detail.detail.origin === "clawhub" &&
+              detail.detail.packageName === plugin.clawhubPackage &&
+              detail.detail.selectedRelease?.version === release.plugin.version))
+          ? detail
+          : undefined;
+      const initialCatalog = catalogForInstall(inspected.catalog ?? initial.catalog);
       publish({
+        release,
         inspection: inspected,
         tools: undefined,
-        catalog: inspected.catalog ?? initial.catalog,
-        catalogLoading: Boolean(plugin.catalogId && !inspected.catalog && !initial.catalog),
+        catalog: initialCatalog,
+        catalogLoading: Boolean(plugin.catalogId && !initialCatalog),
       });
       void tools.then((toolCatalog) => {
         if (!toolCatalog) {
@@ -136,20 +178,46 @@ export function createPluginDetailReads(options: {
         }
         publish({ tools: [...toolDetails.values()] });
       });
-      if (!plugin.catalogId) {
+      const catalogId = plugin.catalogId;
+      if (!catalogId) {
         return;
       }
-      try {
-        const catalogDetail = await loadPluginDiscoveryDetail(
-          client,
-          plugin.catalogId,
-          undefined,
-          plugin.version,
-        );
-        publish({ catalog: catalogDetail, catalogLoading: false });
-      } catch {
-        publish({ catalogLoading: false });
+      const loadCatalog = (version?: string) =>
+        loadPluginDiscoveryDetail(client, catalogId, undefined, version).catch(() => undefined);
+      const requestedVersion = release?.plugin.version ?? plugin.version;
+      let catalogDetail = await loadCatalog(requestedVersion);
+      if (!isCurrent()) {
+        return;
       }
+      if (
+        !matchingClawHubRelease(plugin, inspected.source?.packageName) &&
+        !release?.plugin.clawhubRelease &&
+        requestedVersion === plugin.version &&
+        canRecoverInstalledClawHubRelease(plugin, inspected) &&
+        installedClawHubFamily(plugin, catalogDetail, inspected) !== "code-plugin"
+      ) {
+        const prepared = await inspectPlugin(client, plugin.id).catch(() => undefined);
+        if (!isCurrent()) {
+          return;
+        }
+        const recovered = prepared && inspectedClawHubRelease(plugin, prepared);
+        if (
+          recovered &&
+          prepared.source?.packageName === inspected.source?.packageName &&
+          prepared.source?.integrity === inspected.source?.integrity
+        ) {
+          release = recovered;
+          const recoveredCatalog = catalogForInstall(catalogDetail ?? initialCatalog);
+          publish({ inspection: prepared, release, catalog: recoveredCatalog });
+          if (!localCatalog && release.plugin.version !== requestedVersion && !recoveredCatalog) {
+            catalogDetail = await loadCatalog(release.plugin.version);
+          }
+        }
+      }
+      publish({
+        catalog: catalogForInstall(catalogDetail ?? initialCatalog),
+        catalogLoading: false,
+      });
     } catch {}
   }
   async function showCatalogDetail(id: string | null): Promise<void> {

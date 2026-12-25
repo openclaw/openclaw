@@ -194,6 +194,43 @@ describe("plugin management Gateway handlers", () => {
     });
   });
 
+  it.each([false, true])(
+    "negotiates ClawHub release fields for list and inspect (opted in: %s)",
+    async (optedIn) => {
+      const release = {
+        packageName: "workboard",
+        version: "1.2.3",
+        recommendedPrompts: ["Plan a review."],
+      };
+      const plugin = { ...workboard, version: release.version, clawhubRelease: release };
+      inventory([{ ...plugin, clawhubFamily: "bundle-plugin" }]);
+      managementMocks.inspect.mockResolvedValue({ plugin });
+      const client = {
+        connect: { caps: optedIn ? ["plugin-clawhub-release"] : [] },
+      } as NonNullable<GatewayRequestHandlerOptions["client"]>;
+      const list = await callHandler("plugins.list", {}, undefined, client);
+      const inspect = await callHandler(
+        "plugins.inspect",
+        { pluginId: plugin.id },
+        undefined,
+        client,
+      );
+      expect(list.ok).toBe(true);
+      expect(inspect.ok).toBe(true);
+      const row = (list.response as { plugins: unknown[] }).plugins[0];
+      const detail = (inspect.response as { plugin: unknown }).plugin;
+      if (optedIn) {
+        expect(row).toMatchObject({ clawhubFamily: "bundle-plugin", clawhubRelease: release });
+        expect(detail).toMatchObject({ clawhubRelease: release });
+      } else {
+        expect(row).not.toHaveProperty("clawhubFamily");
+        expect(row).not.toHaveProperty("clawhubRelease");
+        expect(detail).not.toHaveProperty("clawhubRelease");
+      }
+      expect(plugin.clawhubRelease).toBe(release);
+    },
+  );
+
   it("reports the loaded version only when the caller opts in", async () => {
     inventory([{ ...workboard, enabled: true, state: "enabled", version: "0.13.0" }]);
     const registry = createEmptyPluginRegistry();

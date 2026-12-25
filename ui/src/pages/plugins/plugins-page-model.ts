@@ -16,7 +16,95 @@ registerPluginManagementEnglish();
 
 export type PluginMutationAction = "install" | "enable" | "disable" | "uninstall";
 
+export type InspectedClawHubRelease = { owner: PluginCatalogItem; plugin: PluginCatalogItem };
+
+export function matchingClawHubRelease(
+  plugin: Pick<PluginCatalogItem, "version" | "clawhubRelease">,
+  packageName: string | undefined,
+) {
+  const release = plugin.clawhubRelease;
+  return release && release.packageName === packageName && release.version === plugin.version
+    ? release
+    : undefined;
+}
+
+export function installedClawHubFamily(
+  owner: PluginCatalogItem,
+  catalog?: PluginDiscoveryDetailResult | null,
+  inspection?: PluginsInspectResult | null,
+) {
+  const fromClawHub = inspection
+    ? inspection.plugin.id === owner.id && inspection.source?.kind === "clawhub"
+    : Boolean(owner.clawhubPackage);
+  return (
+    owner.clawhubFamily ??
+    (matchingClawHubRelease(owner, owner.clawhubPackage)
+      ? "bundle-plugin"
+      : fromClawHub
+        ? catalog?.plugin.catalog.family
+        : undefined)
+  );
+}
+
+export function canRecoverInstalledClawHubRelease(
+  owner: PluginCatalogItem,
+  inspection: PluginsInspectResult,
+): boolean {
+  const { plugin, source } = inspection;
+  return (
+    owner.installed &&
+    owner.clawhubFamily !== "code-plugin" &&
+    plugin.installed &&
+    plugin.id === owner.id &&
+    source?.kind === "clawhub" &&
+    Boolean(source.packageName) &&
+    (owner.clawhubPackage
+      ? source.packageName === owner.clawhubPackage
+      : Boolean(owner.catalogId?.startsWith("local_") && source.integrity)) &&
+    (Boolean(source.integrity) || (Boolean(owner.version) && plugin.version === owner.version))
+  );
+}
+
+export function inspectedClawHubRelease(
+  owner: PluginCatalogItem,
+  inspection: PluginsInspectResult,
+): InspectedClawHubRelease | undefined {
+  const { plugin } = inspection;
+  const release = matchingClawHubRelease(plugin, inspection.source?.packageName);
+  if (
+    !plugin.version ||
+    !canRecoverInstalledClawHubRelease(owner, inspection) ||
+    (!release &&
+      (plugin.version !== owner.version ||
+        matchingClawHubRelease(owner, inspection.source?.packageName)))
+  ) {
+    return undefined;
+  }
+  return {
+    owner,
+    plugin: {
+      ...owner,
+      version: plugin.version,
+      name: plugin.name,
+      description: plugin.description ?? owner.description,
+      clawhubRelease: release,
+      recommendedPrompts:
+        release?.recommendedPrompts ??
+        inspection.overview?.recommendedPrompts ??
+        owner.recommendedPrompts,
+    },
+  };
+}
+
+export function presentedInstalledPlugin(
+  owner: PluginCatalogItem,
+  release?: InspectedClawHubRelease,
+) {
+  return release?.owner === owner ? release.plugin : owner;
+}
+
 export type PluginsPageDetail = {
+  release?: InspectedClawHubRelease;
   catalog?: PluginDiscoveryDetailResult;
   catalogLoading?: boolean;
   tools?: PluginToolPreview[];

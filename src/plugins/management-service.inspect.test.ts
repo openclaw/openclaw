@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   createConfigResolutionFacts,
   setConfigResolutionFacts,
@@ -6,8 +7,13 @@ import {
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { McpServerConfig } from "../config/types.mcp.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as clawhubClient from "../infra/clawhub-client.js";
 import * as bundleMcp from "./bundle-mcp.js";
+import { joinLocalPluginDetail } from "./catalog-discovery.js";
+import { parseClawHubReleasePresentation } from "./clawhub-release-presentation.js";
 import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
+import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "./installed-plugin-index-record-reader.js";
+import { writePersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import {
   emptyMetadataSnapshot,
   hostedFeedDiffsEntry,
@@ -18,6 +24,7 @@ import { makeEmptyPluginMetadataOwners } from "./plugin-metadata-empty.test-supp
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
+import { createInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 
 const mocks = vi.hoisted(() => ({
   metadata: vi.fn(),
@@ -50,6 +57,7 @@ const { clearManagedPluginCatalogCache } = await import("./management-catalog.js
 const { inspectManagedPlugin, listManagedPlugins } = await import("./management-service.js");
 
 describe("managed plugin inspection", () => {
+  const dirs = useAutoCleanupTempDirTracker(afterEach);
   afterEach(() => {
     vi.restoreAllMocks();
     resetConfigRuntimeState();
@@ -63,6 +71,455 @@ describe("managed plugin inspection", () => {
     mocks.officialCatalog.mockResolvedValue({ source: "hosted", entries: [] });
     mocks.mcpAuth.mockReset();
     mocks.remoteDetail.mockReset();
+  });
+
+  it.each(["agent", "claude", "codex", "cursor"] as const)(
+    "lists and inspects cached %s bundle presentation without a release lookup",
+    async (bundleFormat) => {
+      const id = "map-tools";
+      const version = "1.0.0";
+      const packageName = "@partner/maps";
+      const metadata = metadataSnapshot({
+        id,
+        name: "Local name",
+        enabled: false,
+        origin: "global",
+        packageVersion: version,
+        installRecord: {
+          source: "clawhub",
+          clawhubFamily: "bundle-plugin",
+          clawhubPackage: packageName,
+          version,
+          installPath: "/tmp/" + id,
+          clawhubReleasePresentation: {
+            packageName,
+            version,
+            displayName: "Partner Maps",
+            shortDescription: "Release summary",
+            longDescription: "Release detail",
+            recommendedPrompts: ["Plan my route."],
+          },
+        },
+      });
+      Object.assign(metadata.plugins[0]!, {
+        format: "bundle",
+        bundleFormat,
+        version,
+        recommendedPrompts: ["Local prompt"],
+        contracts: { tools: ["local_tool"] },
+      });
+      mocks.metadata.mockReturnValue(metadata);
+      mocks.remoteDetail.mockRejectedValue(new Error("offline"));
+      const config = { plugins: { entries: { [id]: { enabled: false } } } };
+      const listing = await listManagedPlugins({
+        config,
+        env: {},
+        cachedCatalogOnly: true,
+        officialCatalog: { entries: [] },
+      });
+      const inspection = await inspectManagedPlugin({ config, env: {}, pluginId: id });
+      expect(listing.plugins[0]).toMatchObject({
+        id,
+        name: "Partner Maps",
+        description: "Release summary",
+        version,
+        recommendedPrompts: ["Plan my route."],
+      });
+      expect(inspection.plugin).toMatchObject({
+        id,
+        name: "Partner Maps",
+        description: "Release detail",
+        version,
+        enabled: false,
+      });
+      expect(inspection.overview?.recommendedPrompts).toEqual(
+        listing.plugins[0]?.recommendedPrompts,
+      );
+      expect(inspection.declared.tools).toEqual(["local_tool"]);
+      expect(inspection.source).toMatchObject({ kind: "clawhub", packageName });
+      expect(mocks.remoteDetail).not.toHaveBeenCalled();
+    },
+  );
+
+  it("uses the loaded native format instead of a legacy listing family", async () => {
+    const id = "maps";
+    const metadata = metadataSnapshot({
+      id,
+      enabled: true,
+      origin: "global",
+      categories: ["tools"],
+      installRecord: {
+        source: "clawhub",
+        clawhubFamily: "bundle-plugin",
+        clawhubPackage: "maps",
+        clawhubUrl: "https://clawhub.ai",
+        version: "1.2.3",
+      },
+    });
+    Object.assign(metadata.plugins[0]!, { format: "openclaw", version: "1.2.3" });
+    mocks.metadata.mockReturnValue(metadata);
+    mocks.remoteDetail.mockRejectedValue(new Error("offline"));
+    const list = await listManagedPlugins({
+      config: {},
+      env: {},
+      cachedCatalogOnly: true,
+      officialCatalog: { entries: [] },
+    });
+    expect(list.plugins[0]).toMatchObject({ id, clawhubFamily: "code-plugin" });
+    expect(list.plugins[0]?.clawhubRelease).toBeUndefined();
+  });
+
+  it.each([
+    "same",
+    "calendar-pin",
+    "calendar-row",
+    "alias",
+    "moving-tag",
+    "pinned",
+    "unpinned",
+    "npm-pack",
+    "local-prompts",
+    "historical",
+    "no-version",
+    "no-hint",
+  ])(
+    "recovers only the digest-matched prompts of a persisted pre-presentation receipt: %s",
+    async (scenario) => {
+      const stateDir = dirs.make("openclaw-legacy-release-");
+      const id = "maps";
+      const packageName = scenario === "alias" ? "maps" : "@partner/maps";
+      const version =
+        scenario === "no-version" || scenario === "no-hint"
+          ? undefined
+          : scenario === "calendar-pin"
+            ? "2026.12"
+            : "1.2.3";
+      const published =
+        scenario === "same" ? "1.2.3" : scenario === "calendar-pin" ? "2026.12" : "1.2.5";
+      const selector =
+        scenario === "moving-tag"
+          ? "@latest"
+          : ["pinned", "no-version", "calendar-pin"].includes(scenario)
+            ? `@${published}`
+            : "";
+      const localPrompts = scenario === "local-prompts" ? ["Local fallback."] : undefined;
+      const digest = "a".repeat(64);
+      const baseUrl = "https://registry.example.test";
+      const installRecord = {
+        source: "clawhub" as const,
+        clawhubUrl: baseUrl,
+        clawhubFamily: "bundle-plugin" as const,
+        clawhubPackage: packageName,
+        ...(version ? { version } : {}),
+        artifactKind: scenario === "npm-pack" ? ("npm-pack" as const) : ("legacy-zip" as const),
+        integrity: `sha256-${Buffer.from(digest, "hex").toString("base64")}`,
+        spec: `clawhub:@partner/maps${selector}`,
+        installPath: "/tmp/maps",
+      };
+      await writePersistedInstalledPluginIndex(
+        createInstalledPluginIndex({ installRecords: { [id]: installRecord }, plugins: [] }),
+        { stateDir },
+      );
+      const records = await readPersistedInstalledPluginIndexInstallRecordsAsync({ stateDir });
+      expect(records?.[id]).toEqual(installRecord);
+      const metadata = metadataSnapshot({
+        id,
+        enabled: false,
+        origin: "global",
+        categories: ["tools"],
+        installRecord: records![id],
+      });
+      Object.assign(metadata.plugins[0]!, {
+        format: "bundle",
+        version,
+        recommendedPrompts: localPrompts,
+      });
+      mocks.metadata.mockReturnValue(metadata);
+      const catalog = await vi.importActual<typeof import("../infra/clawhub-plugin-catalog.js")>(
+        "../infra/clawhub-plugin-catalog.js",
+      );
+      mocks.remoteDetail.mockImplementation(catalog.fetchClawHubPluginDetail);
+      const response = (returnedVersion: string) => ({
+        package: {
+          name: packageName,
+          family: "bundle-plugin",
+          displayName: "Latest name",
+          latestVersion: "2.0.0",
+        },
+        version: {
+          version: returnedVersion,
+          sha256hash:
+            scenario !== "npm-pack" && returnedVersion === published ? digest : "b".repeat(64),
+          ...(scenario === "npm-pack"
+            ? {
+                artifact: {
+                  kind: "npm-pack",
+                  sha256: returnedVersion === published ? digest : "c".repeat(64),
+                },
+              }
+            : {}),
+          pluginManifestSummary: {
+            configFields: [],
+            bundledSkills: [],
+            mcpServers: [],
+            presentation: {
+              displayName: "Release Maps",
+              longDescription: "Verified release description",
+            },
+            recommendedPrompts: ["Plan an itinerary."],
+          },
+        },
+        versions: {
+          items:
+            scenario === "historical"
+              ? [{ version: "2.0.0" }, { version: published }, { version }]
+              : [],
+        },
+      });
+      const history = {
+        items:
+          scenario === "historical"
+            ? [{ version: "2.0.0" }, { version: published }, { version: "1.2.3" }]
+            : scenario === "calendar-row"
+              ? [{ version: "2026.12" }, { version: published }]
+              : [{ version: published }],
+        nextCursor: null,
+      };
+      const request = vi
+        .spyOn(clawhubClient, "fetchClawHubJson")
+        .mockImplementation(async ({ path }) =>
+          path?.endsWith("/versions")
+            ? history
+            : path?.includes("/versions/")
+              ? response(path.split("/").at(-1) ?? "")
+              : {
+                  package: {
+                    name: packageName,
+                    tags: { latest: "2.0.0" },
+                    stats: { versions: history.items.length },
+                  },
+                },
+        );
+      const inspect = () => inspectManagedPlugin({ config: {}, env: {}, pluginId: id });
+      const cold = await inspect();
+      expect(cold.overview?.recommendedPrompts).toEqual(localPrompts);
+      expect(
+        request.mock.calls.filter(
+          ([params]) => params.path?.includes("/versions") || params.path?.endsWith("/detail"),
+        ),
+      ).toHaveLength(0);
+      const list = await listManagedPlugins({
+        config: {},
+        env: {},
+        cachedCatalogOnly: true,
+        officialCatalog: { entries: [] },
+      });
+      expect(list.plugins[0]).toMatchObject({
+        id,
+        hasIcon: true,
+        ...(version ? { version } : {}),
+        clawhubFamily: "bundle-plugin",
+      });
+      expect(list.plugins[0]?.recommendedPrompts).toEqual(localPrompts);
+      expect(list.plugins[0]?.clawhubRelease).toBeUndefined();
+      expect(cold.plugin.clawhubRelease).toBeUndefined();
+      expect(request.mock.calls.every(([params]) => !params.path?.includes("/versions"))).toBe(
+        true,
+      );
+      const prepare = () =>
+        listManagedPlugins({
+          config: {},
+          env: {},
+          cachedCatalogOnly: true,
+          officialCatalog: { entries: [] },
+          prepareReleaseFor: { origin: "local", identity: id },
+        });
+      const [first, concurrent] = await Promise.all([prepare(), prepare()]);
+      const calls = request.mock.calls.length;
+      const refreshed = await listManagedPlugins({
+        config: {},
+        env: {},
+        cachedCatalogOnly: true,
+        officialCatalog: { entries: [] },
+      });
+      expect(refreshed.plugins[0]).toMatchObject({ id, version: published, hasIcon: true });
+      const result = await inspect();
+      await inspect();
+      expect(request).toHaveBeenCalledTimes(calls);
+      expect(result.plugin).toMatchObject({
+        version: published,
+        name: "Release Maps",
+        description: "Verified release description",
+      });
+      expect(result.overview?.recommendedPrompts).toEqual(["Plan an itinerary."]);
+      const verified = {
+        packageName,
+        version: published,
+        recommendedPrompts: ["Plan an itinerary."],
+      };
+      for (const local of [first, concurrent]) {
+        const plugin = local.plugins[0];
+        if (!plugin) {
+          throw new Error("Missing installed mirror row");
+        }
+        const joined = joinLocalPluginDetail({ plugin, local, inspection: result });
+        expect(joined.detail.recommendedPrompts).toEqual(["Plan an itinerary."]);
+        expect(plugin).toMatchObject({
+          name: "Release Maps",
+          version: published,
+          clawhubRelease: verified,
+        });
+      }
+      expect(result.plugin.clawhubRelease).toEqual(verified);
+      expect(refreshed.plugins[0]?.clawhubRelease).toEqual(verified);
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({
+          baseUrl,
+          path: `/api/v1/packages/${encodeURIComponent(packageName)}/versions/${published}`,
+          skipAuth: true,
+        }),
+      );
+      request.mockImplementation(async ({ path }) =>
+        path?.endsWith("/versions")
+          ? history
+          : {
+              ...response(published),
+              version: {
+                ...response(published).version,
+                sha256hash: scenario === "npm-pack" ? digest : "b".repeat(64),
+                artifact: { kind: "npm-pack", sha256: "b".repeat(64) },
+              },
+            },
+      );
+      clearManagedPluginCatalogCache();
+      await prepare();
+      expect((await inspect()).overview?.recommendedPrompts).toEqual(localPrompts);
+      expect((await inspect()).plugin.clawhubRelease).toBeUndefined();
+      request.mockImplementation(async ({ path }) =>
+        path?.endsWith("/versions") ? history : response("2.0.0"),
+      );
+      clearManagedPluginCatalogCache();
+      await prepare();
+      expect((await inspect()).overview?.recommendedPrompts).toEqual(localPrompts);
+      expect((await inspect()).plugin.clawhubRelease).toBeUndefined();
+      expect(await readPersistedInstalledPluginIndexInstallRecordsAsync({ stateDir })).toEqual(
+        records,
+      );
+    },
+  );
+
+  it.each([
+    ["1.2.3", "1.2.3"],
+    [undefined, "1.2.3"],
+    [undefined, undefined],
+  ])(
+    "returns the installed version only for runtime callers (bundle manifest: %s, package: %s)",
+    async (manifestVersion, packageVersion) => {
+      const id = "maps";
+      const version = manifestVersion ? "1.2.4" : "1.2.5";
+      const metadata = metadataSnapshot({
+        id,
+        enabled: false,
+        origin: "global",
+        packageVersion,
+        installRecord: {
+          source: "clawhub",
+          clawhubFamily: "bundle-plugin",
+          clawhubPackage: id,
+          version,
+          installPath: "/tmp/maps",
+          clawhubBundleManifestVersion: manifestVersion ?? null,
+          clawhubReleasePresentation: {
+            packageName: id,
+            version,
+            displayName: "Published Maps",
+          },
+        },
+      });
+      Object.assign(metadata.plugins[0]!, { format: "bundle", version: manifestVersion });
+      mocks.metadata.mockReturnValue(metadata);
+      const list = (runtimeVersion: boolean) =>
+        listManagedPlugins({
+          config: {},
+          env: {},
+          runtimeVersion,
+          cachedCatalogOnly: true,
+          officialCatalog: { entries: [] },
+        });
+      expect((await list(false)).plugins[0]).toMatchObject({ id, version, name: "Published Maps" });
+      const runtime = (await list(true)).plugins[0];
+      expect(runtime).toMatchObject({ id, name: "Published Maps" });
+      const installedVersion = manifestVersion ?? packageVersion;
+      if (installedVersion) {
+        expect(runtime).toMatchObject({ version: installedVersion });
+      } else {
+        expect(runtime).not.toHaveProperty("version");
+      }
+      expect(
+        (await inspectManagedPlugin({ config: {}, env: {}, pluginId: id })).plugin,
+      ).toMatchObject({ id, version, name: "Published Maps" });
+    },
+  );
+
+  it("merges a partial release with local fields for a versionless bundle", async () => {
+    const id = "maps";
+    const version = "1.0.0";
+    const release = parseClawHubReleasePresentation({
+      packageName: id,
+      version,
+      response: {
+        package: { name: id, family: "bundle-plugin", displayName: "Latest name" },
+        version: {
+          version,
+          pluginManifestSummary: {
+            presentation: { displayName: "  ", shortDescription: "Pinned summary" },
+            recommendedPrompts: [42],
+          },
+        },
+      },
+    });
+    const metadata = metadataSnapshot({
+      id,
+      name: "Local name",
+      enabled: false,
+      origin: "global",
+      installRecord: {
+        source: "clawhub",
+        clawhubFamily: "bundle-plugin",
+        clawhubPackage: id,
+        version,
+        installPath: "/tmp/maps",
+        clawhubReleasePresentation: release,
+      },
+    });
+    Object.assign(metadata.plugins[0]!, {
+      format: "bundle",
+      bundleFormat: "cursor",
+      recommendedPrompts: ["Local prompt"],
+    });
+    mocks.metadata.mockReturnValue(metadata);
+    const listing = await listManagedPlugins({
+      config: {},
+      env: {},
+      cachedCatalogOnly: true,
+      officialCatalog: { entries: [] },
+    });
+    const inspection = await inspectManagedPlugin({ config: {}, env: {}, pluginId: id });
+    expect(listing.plugins[0]).toMatchObject({
+      id,
+      name: "Local name",
+      description: "Pinned summary",
+      version,
+      recommendedPrompts: ["Local prompt"],
+    });
+    expect(inspection.plugin).toMatchObject({
+      id,
+      name: "Local name",
+      description: "Pinned summary",
+      version,
+    });
+    expect(inspection.overview?.recommendedPrompts).toEqual(["Local prompt"]);
+    expect(inspection.plugin.clawhubRelease).toEqual({ packageName: id, version });
   });
 
   it.each([true, false])(

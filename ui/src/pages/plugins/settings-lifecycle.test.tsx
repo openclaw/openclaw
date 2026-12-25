@@ -66,6 +66,77 @@ async function selectSettingAction(row: Element, value: "ask" | "reset") {
   flush();
 }
 
+it.each(["exact", "stale", "missing"])(
+  "uses %s installed ClawHub bundle detail rather than the latest package summary or icon",
+  (state) => {
+    const plugin = createPlugin({
+      origin: "global",
+      version: "1.0.0",
+      description: state === "missing" ? undefined : "Installed summary",
+    });
+    const catalog = createDiscoveryDetail(plugin);
+    Object.assign(catalog.plugin.catalog, {
+      family: "bundle-plugin",
+      latestVersion: "2.0.0",
+      summary: "Wrong latest summary",
+      imageUrl: "https://images.example.org/latest.png",
+    });
+    const inspection = createInspectResult({
+      source: { kind: "clawhub", packageName: plugin.id },
+      plugin: {
+        ...plugin,
+        version: state === "stale" ? "2.0.0" : plugin.version,
+        description: state === "missing" ? undefined : "Installed detail",
+      },
+    });
+    const { container } = mount({
+      result: createResult(plugin),
+      inspection,
+      catalog,
+      catalogIconUrls: { "https://images.example.org/latest.png": "/wrong-latest.png" },
+    });
+    expect(container.textContent).not.toContain("Wrong latest summary");
+    expect(container.querySelector('img[src="/wrong-latest.png"]')).toBeNull();
+    if (state === "missing") {
+      expect(container.textContent).not.toContain("Installed detail");
+    } else {
+      expect(container.textContent).toContain(
+        state === "exact" ? "Installed detail" : "Installed summary",
+      );
+    }
+  },
+);
+
+it.each([
+  ["bundle-plugin", "code-plugin", false],
+  ["code-plugin", "bundle-plugin", true],
+] as const)(
+  "uses installed %s provenance for presentation when ClawHub lists %s",
+  (clawhubFamily, listingFamily, showsListing) => {
+    const plugin = createPlugin({
+      origin: "global",
+      clawhubFamily,
+      clawhubPackage: "@example/workboard",
+      description: undefined,
+    });
+    const catalog = createDiscoveryDetail(plugin);
+    const imageUrl = "https://images.example.org/current.png";
+    Object.assign(catalog.plugin.catalog, {
+      family: listingFamily,
+      summary: "Current package summary",
+      imageUrl,
+    });
+    const { container } = mount({
+      result: createResult(plugin),
+      inspection: null,
+      catalog,
+      catalogIconUrls: { [imageUrl]: "/current.png" },
+    });
+    expect(container.textContent?.includes("Current package summary")).toBe(showsListing);
+    expect(Boolean(container.querySelector('img[src="/current.png"]'))).toBe(showsListing);
+  },
+);
+
 it("keeps the missing connection notice when a single app has a separate ID", async () => {
   const restoreDialog = installDialogPolyfill();
   const abort = new AbortController();
@@ -360,5 +431,48 @@ it.each([false, true])(
       known,
     );
     expect(container.querySelector(".plugin-editor .settings-loading-skeleton")).toBeNull();
+  },
+);
+
+it.each(["native", "local", "npm", "listed path", "pending npm"] as const)(
+  "keeps %s introduction and README in the main Settings column",
+  (kind) => {
+    const plugin = createPlugin({
+      origin: "global",
+      version: "1.0.0",
+      description: "Installed introduction",
+      ...(kind !== "local" ? { clawhubPackage: "workboard" } : {}),
+      ...(kind === "native" ? { clawhubFamily: "code-plugin" as const } : {}),
+    });
+    const catalog = createDiscoveryDetail(plugin);
+    const { container } = mount({
+      result: createResult(plugin),
+      catalog: { ...catalog, detail: { ...catalog.detail, readme: "# Installed guide" } },
+      inspection:
+        kind === "pending npm"
+          ? null
+          : createInspectResult({
+              plugin,
+              source:
+                kind === "native"
+                  ? { kind: "clawhub", packageName: "workboard" }
+                  : kind === "npm"
+                    ? { kind: "npm", packageName: "@openclaw/workboard" }
+                    : { kind: "path" },
+            }),
+    });
+    const main = container.querySelector(".plugin-catalog-detail__main");
+    expect(main?.querySelector(".plugin-catalog-detail__summary")?.textContent).toBe(
+      "Installed introduction",
+    );
+    expect(
+      main?.querySelector(".plugin-catalog-detail__summary + .plugin-catalog-detail__panel"),
+    ).not.toBeNull();
+    expect(main?.querySelector(".plugin-catalog-detail__readme-section")?.textContent).toContain(
+      "Installed guide",
+    );
+    expect(
+      container.querySelector<HTMLElement>(".plugin-catalog-detail__sidebar")?.style.minHeight,
+    ).toBe("");
   },
 );

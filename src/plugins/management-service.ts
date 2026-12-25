@@ -62,6 +62,7 @@ import {
   firstPluginError,
   compareCatalogEntries,
   projectPluginCatalogCategoryFacts,
+  prepareInstalledClawHubRelease,
   resolveInstalledPluginPresentation,
   resolveInstalledHostedOfficialEntry,
   resolveOfficialEntryById,
@@ -183,6 +184,7 @@ export const listManagedPlugins = withManagedPluginCache(
     officialCatalog?: OfficialCatalogResult;
     metadata?: PluginMetadataSnapshot;
     cachedCatalogOnly?: boolean;
+    prepareReleaseFor?: { origin: "clawhub" | "local"; identity: string };
     runtimeVersion?: boolean;
   }): Promise<PluginsListResult> => {
     const sourceConfig = resolvePluginActivationSourceConfig({ config: params.config });
@@ -233,7 +235,9 @@ export const listManagedPlugins = withManagedPluginCache(
       >
     >();
     let categoryTargetCount = 0;
-    const plugins = metadata.index.plugins.map((record): ManagedPluginCatalogEntry => {
+    const buildInstalledEntry = async (
+      record: (typeof metadata.index.plugins)[number],
+    ): Promise<ManagedPluginCatalogEntry> => {
       const enabled = isEnabled(record.pluginId);
       const manifest = metadata.byPluginId.get(record.pluginId);
       const localCatalog = normalizeManifestCatalog(manifest?.catalog);
@@ -278,15 +282,40 @@ export const listManagedPlugins = withManagedPluginCache(
         hostedListingAuthoritative && catalog?.featured === true
           ? normalizeFeaturedAt(officialEntry?.featuredAt)
           : undefined;
-      const presentation = resolveInstalledPluginPresentation({
+      const remoteIcon = resolveInstalledPluginClawHubIconSource({ installRecord, clawhubPackage });
+      const discoveryClawHubPackage =
+        remoteIcon?.baseUrl === discoveryRegistry ? remoteIcon.packageName : undefined;
+      const presentationInput = {
         record,
         manifest,
+        installRecord,
         officialEntry,
         hostedListingAuthoritative,
-      });
+      };
+      let presentation = resolveInstalledPluginPresentation(presentationInput);
+      const releaseTarget = params.prepareReleaseFor;
+      if (
+        presentation.legacyRelease &&
+        releaseTarget &&
+        releaseTarget.identity ===
+          (releaseTarget.origin === "local" ? record.pluginId : discoveryClawHubPackage)
+      ) {
+        await prepareInstalledClawHubRelease(presentation.legacyRelease);
+        presentation = resolveInstalledPluginPresentation(presentationInput);
+      }
+      // Runtime inspection compares files on disk with the loaded plugin. A
+      // registry release is not an installed version when both files omit it.
+      const { version: displayVersion, ...display } = presentation.plugin;
+      const catalogVersion =
+        params.runtimeVersion &&
+        (manifest?.format ?? record.format) === "bundle" &&
+        record.origin !== "bundled"
+          ? (manifest?.version ?? record.packageVersion)
+          : displayVersion;
       const plugin: ManagedPluginCatalogEntry = {
         id: record.pluginId,
-        name: presentation.name,
+        ...display,
+        ...(catalogVersion ? { version: catalogVersion } : {}),
         installed: true,
         enabled,
         state: error
@@ -298,27 +327,23 @@ export const listManagedPlugins = withManagedPluginCache(
               : "disabled",
         removable,
         hasNativeUi: manifest ? Boolean(manifest.controlUi) : undefined,
-        recommendedPrompts: manifest?.recommendedPrompts,
+        recommendedPrompts: presentation.recommendedPrompts,
       };
       Object.assign(plugin, projectPluginCatalogCategoryFacts(manifest, enabled));
       if (record.packageName) {
         plugin.packageName = record.packageName;
       }
-      const remoteIcon = resolveInstalledPluginClawHubIconSource({ installRecord, clawhubPackage });
-      const discoveryClawHubPackage =
-        remoteIcon?.baseUrl === discoveryRegistry ? remoteIcon.packageName : undefined;
       if (discoveryClawHubPackage) {
         plugin.clawhubPackage = discoveryClawHubPackage;
       }
-      if (presentation.description) {
-        plugin.description = presentation.description;
-      }
-      const catalogVersion =
-        params.runtimeVersion && manifest?.format === "bundle" && record.origin !== "bundled"
-          ? (manifest.version ?? presentation.version)
-          : presentation.version;
-      if (catalogVersion) {
-        plugin.version = catalogVersion;
+      if (installRecord?.source === "clawhub" && record.origin !== "bundled") {
+        const installedFormat = manifest?.format ?? record.format;
+        plugin.clawhubFamily =
+          installedFormat === "openclaw"
+            ? "code-plugin"
+            : installedFormat === "bundle"
+              ? "bundle-plugin"
+              : installRecord.clawhubFamily;
       }
       if (kind) {
         plugin.kind = kind;
@@ -346,7 +371,10 @@ export const listManagedPlugins = withManagedPluginCache(
       if (!installedIconsById.has(normalizedPluginId)) {
         installedIconsById.set(
           normalizedPluginId,
-          Boolean(resolvePluginIconSource({ metadata, pluginId: record.pluginId }) || remoteIcon),
+          Boolean(
+            resolvePluginIconSource({ metadata, pluginId: record.pluginId }) ||
+            (presentation.clawhubBundle ? presentation.hasReleaseIconSource : remoteIcon),
+          ),
         );
         if (record.origin !== "bundled" && remoteIcon) {
           installedToolBrandSources.set(normalizedPluginId, remoteIcon);
@@ -393,7 +421,8 @@ export const listManagedPlugins = withManagedPluginCache(
         }
       }
       return plugin;
-    });
+    };
+    const plugins = await Promise.all(metadata.index.plugins.map(buildInstalledEntry));
     const toolBrandPluginIds = new Set<string>();
     await Promise.all(
       [...installedToolBrandSources].map(async ([pluginId, source]) => {
@@ -576,7 +605,7 @@ export const inspectManagedPlugin = withManagedPluginCache(
         ...(pendingReview.trust ? { trust: pendingReview.trust } : {}),
       };
     }
-    const officialCatalog = await loadOfficialCatalog();
+    const officialCatalog = await loadOfficialCatalog(record?.format === "bundle");
 
     if (record) {
       const manifest = metadata.byPluginId.get(pluginId);
@@ -591,6 +620,14 @@ export const inspectManagedPlugin = withManagedPluginCache(
         installRecord,
         officialEntries: prepareCatalogEntries(officialCatalog.entries),
         bundledOfficialEntries: prepareCatalogEntries(listOfficialExternalPluginCatalogEntries()),
+      });
+      const presentation = resolveInstalledPluginPresentation({
+        record,
+        manifest,
+        installRecord,
+        officialEntry,
+        hostedListingAuthoritative:
+          Boolean(clawhubPackage) && officialCatalog.hostedFeaturedAuthoritative === true,
       });
       const spec = installRecord?.resolvedSpec ?? installRecord?.spec;
       const packageName = installRecord?.clawhubPackage ?? record.packageName;
@@ -630,13 +667,8 @@ export const inspectManagedPlugin = withManagedPluginCache(
         ok: true,
         plugin: {
           id: pluginId,
-          ...resolveInstalledPluginPresentation({
-            record,
-            manifest,
-            officialEntry,
-            hostedListingAuthoritative:
-              Boolean(clawhubPackage) && officialCatalog.hostedFeaturedAuthoritative === true,
-          }),
+          ...presentation.plugin,
+          ...(presentation.longDescription ? { description: presentation.longDescription } : {}),
           origin: record.origin,
           installed: true,
           enabled,
@@ -645,7 +677,7 @@ export const inspectManagedPlugin = withManagedPluginCache(
         ...summary,
         declared,
         components: projectInstalledPluginComponents({ manifest, declared, config: params.config }),
-        overview: readInstalledPluginOverview(manifest),
+        overview: readInstalledPluginOverview(manifest, presentation.recommendedPrompts),
         credentials: manifest
           ? resolvePluginCredentialDescriptors(manifest).map((descriptor) =>
               inspectPluginCredentialPresence(params.config, descriptor, env),

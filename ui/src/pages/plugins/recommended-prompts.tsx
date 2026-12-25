@@ -10,6 +10,7 @@ registerEnglishCatalog(registerPluginManagementEnglish);
 export function PluginPromptMention(props: {
   id: string;
   name: string;
+  compactName?: boolean;
   iconUrl?: string;
   registerIcon?: (readId: () => string) => () => void;
   onIconError?: () => void;
@@ -30,7 +31,21 @@ export function PluginPromptMention(props: {
           class="plugin-prompt-mention__icon"
         />
       </span>
-      <span>{props.name}</span>
+      <span
+        title={props.compactName ? props.name : undefined}
+        style={
+          props.compactName
+            ? {
+                "max-width": "7rem",
+                "white-space": "nowrap",
+                overflow: "hidden",
+                "text-overflow": "ellipsis",
+              }
+            : undefined
+        }
+      >
+        {props.name}
+      </span>
     </span>
   );
 }
@@ -38,6 +53,7 @@ export function PluginPromptMention(props: {
 export function PluginRecommendedPrompts(props: {
   id: string;
   name: string;
+  compactName?: boolean;
   prompts?: readonly string[];
   iconUrl?: string;
   registerIcon?: (readId: () => string) => () => void;
@@ -72,6 +88,7 @@ export function PluginRecommendedPrompts(props: {
                   <PluginPromptMention
                     id={props.id}
                     name={props.name}
+                    compactName={props.compactName}
                     iconUrl={props.iconUrl}
                     registerIcon={props.registerIcon}
                     onIconError={props.onIconError}

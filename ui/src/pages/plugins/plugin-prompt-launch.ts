@@ -4,11 +4,13 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
+import { inspectPlugin } from "../../lib/plugins/capability-consent-error.ts";
 import {
   loadPluginDiscoveryDetail,
   type PluginCatalogItem,
   type PluginDiscoveryDetailResult,
   type PluginMutationResult,
+  type PluginsInspectResult,
 } from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
@@ -18,8 +20,30 @@ import { pluginRowKey, type PluginRowMessage } from "./plugin-row-message.tsx";
 import type { createPluginsConsent } from "./plugins-consent.ts";
 import {
   installRequestForDiscoveryDetail,
+  installedClawHubFamily,
+  inspectedClawHubRelease,
+  matchingClawHubRelease,
+  presentedInstalledPlugin,
   type createPluginsPageState,
 } from "./plugins-page-model.ts";
+
+function requiresBundleRelease(
+  owner: PluginCatalogItem,
+  catalog: PluginDiscoveryDetailResult | null | undefined,
+  inspection?: PluginsInspectResult | null,
+) {
+  // An npm install can have a public bundle listing. Only a matching installed
+  // receipt may disambiguate it; missing source data is not evidence of npm.
+  const npm =
+    inspection?.source?.kind === "npm" &&
+    inspection.plugin.installed &&
+    inspection.plugin.id === owner.id &&
+    inspection.plugin.version === owner.version &&
+    owner.packageName &&
+    inspection.source.packageName === owner.packageName &&
+    !inspection.plugin.clawhubRelease;
+  return installedClawHubFamily(owner, catalog, npm ? inspection : undefined) === "bundle-plugin";
+}
 
 export function createPluginPromptLaunch(host: {
   context: ApplicationContext;
@@ -52,16 +76,44 @@ export function createPluginPromptLaunch(host: {
     linked: boolean;
     confirmation: AbortController | null;
   } | null = null;
+  const findInstalled = (
+    catalog: PluginDiscoveryDetailResult | null | undefined,
+    pluginId = catalog?.plugin.local.installed ? catalog.plugin.local.pluginId : undefined,
+  ) => {
+    const plugins = host.state.result?.plugins;
+    if (pluginId) {
+      return plugins?.find((plugin) => plugin.installed && plugin.id === pluginId);
+    }
+    return catalog
+      ? plugins?.find((plugin) => plugin.installed && plugin.catalogId === catalog.plugin.id)
+      : undefined;
+  };
   const selected = () => {
     const catalog = host.state.detail?.catalog ?? host.state.catalogDetail?.result;
-    const pluginId = host.state.detail?.pluginId ?? catalog?.plugin.local.pluginId;
-    const installed = host.state.result?.plugins.find(
-      (plugin) => plugin.id === pluginId && plugin.installed,
-    );
-    const prompts =
-      installed?.recommendedPrompts ??
-      host.state.detail?.inspection?.overview?.recommendedPrompts ??
-      catalog?.detail.recommendedPrompts;
+    const owner = findInstalled(catalog, host.state.detail?.pluginId);
+    const installed = owner && presentedInstalledPlugin(owner, host.state.detail?.release);
+    const inspection = host.state.detail?.inspection;
+    const localPrompts =
+      installed &&
+      inspection &&
+      (!installed.clawhubPackage ||
+        inspection.source?.kind !== "clawhub" ||
+        (inspection.plugin.installed &&
+          inspection.source.packageName === installed.clawhubPackage)) &&
+      inspection.plugin.id === installed.id &&
+      inspection.plugin.version === installed.version
+        ? inspection.overview?.recommendedPrompts
+        : undefined;
+    const prompts = installed
+      ? (matchingClawHubRelease(installed, installed.clawhubPackage)?.recommendedPrompts ??
+        installed.recommendedPrompts ??
+        localPrompts ??
+        (requiresBundleRelease(installed, catalog, inspection)
+          ? undefined
+          : catalog?.detail.recommendedPrompts))
+      : host.state.result && !host.state.detail && !catalog?.plugin.local.installed
+        ? catalog?.detail.recommendedPrompts
+        : undefined;
     return { catalog, installed, prompts };
   };
   const blockedReasonFor = (installed?: PluginCatalogItem): string | null => {
@@ -221,6 +273,9 @@ export function createPluginPromptLaunch(host: {
     }
   };
   return {
+    get prompts() {
+      return selected().prompts;
+    },
     blockedReason() {
       const { installed, prompts } = selected();
       return prompts?.length ? blockedReasonFor(installed) : null;
@@ -295,8 +350,60 @@ export function createPluginPromptLaunch(host: {
       resolving = controller;
       host.publish();
       let catalog: PluginDiscoveryDetailResult;
+      let installed: PluginCatalogItem | undefined;
+      let prompt: string | undefined;
       try {
         catalog = await loadPluginDiscoveryDetail(scope.client, catalogId, controller.signal);
+        if (!isCurrent() || catalog.plugin.id !== catalogId) {
+          return;
+        }
+        const owner = findInstalled(catalog);
+        if (owner?.catalogId && owner.catalogId !== catalogId) {
+          return;
+        }
+        let installedBundle = owner && requiresBundleRelease(owner, catalog);
+        let verified: PluginCatalogItem["clawhubRelease"];
+        installed = owner;
+        if (
+          installedBundle &&
+          owner?.clawhubPackage &&
+          owner.clawhubPackage === catalog.detail.packageName
+        ) {
+          verified = matchingClawHubRelease(owner, owner.clawhubPackage);
+          if (!verified) {
+            const read = await inspectPlugin(scope.client, owner.id);
+            if (!isCurrent() || findInstalled(catalog) !== owner) {
+              return;
+            }
+            if (read.plugin.id !== owner.id || !read.plugin.installed) {
+              return;
+            }
+            installedBundle = requiresBundleRelease(owner, catalog, read);
+            if (installedBundle) {
+              installed = inspectedClawHubRelease(owner, read)?.plugin;
+              verified = installed && matchingClawHubRelease(installed, owner.clawhubPackage);
+            }
+          }
+        }
+        if (catalog.detail.remoteError) {
+          if (
+            !verified ||
+            !catalog.plugin.local.installed ||
+            catalog.plugin.local.pluginId !== owner?.id
+          ) {
+            reportLookupFailure();
+            return;
+          }
+        } else if (catalog.detail.origin !== "clawhub") {
+          return;
+        }
+        const publishedPrompts = installedBundle
+          ? verified?.recommendedPrompts
+          : catalog.detail.recommendedPrompts;
+        const encoder = new TextEncoder();
+        prompt = publishedPrompts?.find(
+          (text) => bytesToHex(sha256(encoder.encode(text))) === example,
+        );
       } catch {
         reportLookupFailure();
         return;
@@ -306,30 +413,11 @@ export function createPluginPromptLaunch(host: {
           host.publish();
         }
       }
-      if (!isCurrent() || catalog.plugin.id !== catalogId) {
-        return;
-      }
-      if (catalog.detail.remoteError) {
-        reportLookupFailure();
-        return;
-      }
-      if (catalog.detail.origin !== "clawhub") {
-        return;
-      }
-      const encoder = new TextEncoder();
-      const prompt = catalog.detail.recommendedPrompts?.find(
-        (text) => bytesToHex(sha256(encoder.encode(text))) === example,
-      );
-      if (prompt) {
-        const installed = host.state.result?.plugins.find(
-          (plugin) =>
-            plugin.installed &&
-            (plugin.catalogId === catalogId ||
-              (catalog.plugin.local.installed && plugin.id === catalog.plugin.local.pluginId)),
-        );
-        if (installed || !catalog.plugin.local.installed) {
-          await select(prompt, { catalog, installed }, true);
+      if (isCurrent() && prompt) {
+        if (!installed && catalog.plugin.local.installed) {
+          return;
         }
+        await select(prompt, { catalog, installed }, true);
       }
     },
   };

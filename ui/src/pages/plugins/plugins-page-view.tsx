@@ -325,10 +325,12 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
         </Show>
         <PluginSettingsDetail
           {...shared()}
+          prompts={page().recommendedPrompts.prompts}
           promptBusy={page().recommendedPrompts.pending}
           pluginId={detailProps.pluginId}
           installProgress={page().consent.getActiveInstall(pluginRowKey(detailProps.pluginId))}
           inspection={inspection() ?? null}
+          release={page().state.detail?.release}
           onConnectProvider={
             inspection()?.plugin.id === detailProps.pluginId &&
             inspection()?.providerSignIn &&
@@ -457,14 +459,14 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
           }}
         />
       )}
-      {page().surface !== "discovery" && !detailPluginId() && (
-        <SettingsPageHeader
-          registerHeading={page().registerRemovalHeading}
-          title={t("tabs.plugins")}
-          subtitle={t("pluginsPage.settingsDescription")}
-        />
-      )}
       <SettingsWorkspace>
+        {page().surface !== "discovery" && !detailPluginId() && (
+          <SettingsPageHeader
+            registerHeading={page().registerRemovalHeading}
+            title={t("tabs.plugins")}
+            subtitle={t("pluginsPage.settingsDescription")}
+          />
+        )}
         {PluginRowMessageView(page().state.pageNotice ?? undefined)}
         {page().surface === "discovery" ? (
           <div ref={(element) => (catalogPanel = element)} {...pluginsHubPanel("plugins")}>
@@ -492,6 +494,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                     registerInstallAction={page().registerInstallAction}
                     registerIcon={page().icons.register}
                     onAskPlugin={onAskPlugin()}
+                    prompts={page().recommendedPrompts.prompts}
                     onSelectPrompt={(prompt) => void page().recommendedPrompts.select(prompt)}
                     promptBusy={page().recommendedPrompts.pending}
                     promptBlockedReason={page().recommendedPrompts.blockedReason()}

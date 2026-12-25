@@ -118,6 +118,11 @@ With `plugin-runtime-version`, send `runtimeVersion: true` to `plugins.list` for
 plugin's `runtime.version`. It can differ from the installed version after a failed reload.
 Omit `runtimeVersion` on older Gateways.
 
+Advertise `plugin-clawhub-release` in `connect.caps` to receive `clawhubFamily` and
+`clawhubRelease` when available on plugin entries from `plugins.list`, `plugins.install`
+and `plugins.setEnabled`. `plugins.inspect` can also return `plugin.clawhubRelease`.
+Without that client capability, the Gateway omits these fields for older clients.
+
 When the Control UI searches the catalog, ClawHub records the search text and result counts,
 without identities. Set `CLAWHUB_DISABLE_TELEMETRY` on the Gateway to turn this and install
 labels off.

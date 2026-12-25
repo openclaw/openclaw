@@ -87,7 +87,7 @@ import {
   resolveRecordedClawHubPackage,
   runPluginUpdateWithClawHubLease,
 } from "./update-template-lifecycle.js";
-import { reconcileRetainedSpec, reconcileUnchangedUpdate } from "./update-unchanged.js";
+import { reconcileRetainedClawHubRecord, reconcileUnchangedUpdate } from "./update-unchanged.js";
 
 export async function updateNpmInstalledPlugins(
   params: UpdateInstalledPluginsParams,
@@ -345,15 +345,24 @@ async function runInstalledPluginUpdate(
       installedManifest = readInstalledPackageManifest(installPath) as PackageManifest | undefined;
       currentVersion =
         typeof installedManifest?.version === "string" ? installedManifest.version : undefined;
+      // Legacy receipts use the root package version first. New receipts distinguish
+      // a published version from an embedded (or intentionally absent) version.
       if (
-        !currentVersion &&
         record.source === "clawhub" &&
-        record.clawhubFamily === "bundle-plugin"
+        record.clawhubFamily === "bundle-plugin" &&
+        (!currentVersion || record.clawhubBundleManifestVersion !== undefined)
       ) {
         const bundleFormat = detectBundleManifestFormat(installPath);
         const bundle = bundleFormat && loadBundleManifest({ rootDir: installPath, bundleFormat });
         if (bundle?.ok && bundle.manifest.id === pluginId) {
-          currentVersion = bundle.manifest.version;
+          currentVersion =
+            bundle.manifest.version ??
+            (record.clawhubPackage &&
+            record.integrity &&
+            record.clawhubBundleManifestVersion === null
+              ? record.version
+              : undefined) ??
+            currentVersion;
         }
       }
     } catch (err) {
@@ -647,7 +656,13 @@ async function runInstalledPluginUpdate(
 
     const nextVersion = result.version ?? (await readInstalledPackageVersion(result.targetDir));
     if (record.source === "clawhub" && "unchanged" in result && result.unchanged) {
-      const retainedConfig = reconcileRetainedSpec(next, pluginId, record, recordSpec);
+      const retainedConfig = reconcileRetainedClawHubRecord(
+        next,
+        pluginId,
+        record,
+        recordSpec,
+        result.clawhub.clawhubReleasePresentation,
+      );
       changed ||= retainedConfig !== next;
       next = retainedConfig;
     } else {

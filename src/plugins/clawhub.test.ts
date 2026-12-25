@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import JSZip from "jszip";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { captureClawHubResponse } from "../infra/clawhub.test-support.js";
 import { withExtractedArchiveRoot } from "../infra/install-flow.js";
 import { createZipCentralDirectoryArchive } from "../test-utils/zip-central-directory-fixture.js";
 import { clawHubSecurityResponse, clawHubVersionMetadata } from "./clawhub.test-fixtures.js";
@@ -215,6 +216,163 @@ beforeEach(() => {
       });
     },
   );
+});
+
+it("continues to the archive without retrying a transient optional presentation failure", async () => {
+  const { fetchClawHubPackageVersion } = await vi.importActual<
+    typeof import("../infra/clawhub-packages.js")
+  >("../infra/clawhub-packages.js");
+  const version = "2026.3.22";
+  mockPackage({ family: "bundle-plugin" });
+  mocks.fetchArtifact.mockResolvedValue({
+    version: { version, compatibility: {}, sha256hash: DEMO_ARCHIVE_SHA256 },
+  });
+  mocks.installArchive.mockResolvedValue({
+    ok: true,
+    pluginId: "demo",
+    targetDir: "/tmp/demo",
+    version,
+  });
+  mocks.fetchVersion.mockImplementation(fetchClawHubPackageVersion);
+  const started = Promise.withResolvers<void>();
+  const request = captureClawHubResponse(() => {
+    started.resolve();
+    return new Response("unavailable", { status: 503, headers: { "Retry-After": "60" } });
+  });
+  vi.useFakeTimers();
+  try {
+    const result = installDemo({ baseUrl: "https://registry.example.test" });
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(240_000);
+    expectInstallSuccess(await result);
+    expect(request.url().pathname).toBe(`/api/v1/packages/demo/versions/${version}`);
+    expect(request.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.download).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["offline", "empty"])(
+  "records the selected release for an unpinned bundle when presentation is %s",
+  async (scenario) => {
+    const version = "1.2.3";
+    mocks.latestVersion.mockReturnValue(version);
+    mockPackage({ family: "bundle-plugin", latestVersion: version });
+    mocks.fetchArtifact.mockResolvedValue({
+      version: { version, compatibility: {}, sha256hash: DEMO_ARCHIVE_SHA256 },
+    });
+    if (scenario === "offline") {
+      mocks.fetchVersion.mockRejectedValue(new Error("offline"));
+    } else {
+      mocks.fetchVersion.mockResolvedValue({
+        package: { name: "demo", family: "bundle-plugin" },
+        version: { version },
+      });
+    }
+    mocks.installArchive.mockResolvedValue({
+      ok: true,
+      pluginId: "demo",
+      targetDir: "/tmp/demo",
+      version,
+      artifactInspection: { format: "cursor", mapped: [], unavailable: [] },
+    });
+    const result = expectInstallSuccess(await installDemo());
+    expect(result.clawhub).toMatchObject({
+      clawhubPackage: "demo",
+      clawhubFamily: "bundle-plugin",
+      version,
+      clawhubBundleManifestVersion: version,
+      integrity: DEMO_ARCHIVE_INTEGRITY,
+    });
+    expect(result.clawhub.clawhubReleasePresentation).toBeUndefined();
+  },
+);
+
+it.each(["available", "offline", "wrong-version", "wrong-package"])(
+  "installs a pinned bundle independently of presentation availability: %s",
+  async (scenario) => {
+    const version = "2026.3.22";
+    mocks.parseSpec.mockReturnValue({ name: "demo", version });
+    mocks.latestVersion.mockReturnValue("2026.4.1");
+    mockPackage({ family: "bundle-plugin", displayName: "Latest release name" });
+    mocks.fetchArtifact.mockResolvedValue({
+      version: { version, compatibility: {}, sha256hash: DEMO_ARCHIVE_SHA256 },
+    });
+    if (scenario === "offline") {
+      mocks.fetchVersion.mockRejectedValue(new Error("version metadata unavailable"));
+    } else {
+      mocks.fetchVersion.mockResolvedValue({
+        package: { family: "bundle-plugin", name: scenario === "wrong-package" ? "other" : "demo" },
+        version: {
+          version: scenario === "wrong-version" ? "2026.4.1" : version,
+          pluginManifestSummary: { presentation: { displayName: "Pinned name" } },
+        },
+      });
+    }
+    mocks.installArchive.mockResolvedValue({
+      ok: true,
+      pluginId: "demo",
+      targetDir: "/tmp/demo",
+      version,
+    });
+    const result = await installDemo();
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      throw new Error(result.error);
+    }
+    expect(mocks.fetchVersion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: "demo", version }),
+    );
+    expect(result.clawhub.clawhubReleasePresentation).toEqual(
+      scenario === "available"
+        ? { packageName: "demo", version, displayName: "Pinned name" }
+        : undefined,
+    );
+  },
+);
+
+it("installs the pinned historical bundle when the latest listing is native", async () => {
+  const version = "2026.3.22";
+  mocks.parseSpec.mockReturnValue({ name: "demo", version });
+  mocks.latestVersion.mockReturnValue("2026.4.1");
+  mockPackage({ family: "code-plugin", displayName: "Native latest" });
+  mocks.fetchArtifact.mockResolvedValue({
+    package: { name: "demo", family: "bundle-plugin" },
+    version: { version, compatibility: {}, sha256hash: DEMO_ARCHIVE_SHA256 },
+  });
+  mocks.fetchVersion.mockResolvedValue({
+    package: { name: "demo", family: "bundle-plugin" },
+    version: {
+      version,
+      pluginManifestSummary: {
+        presentation: { displayName: "Old bundle" },
+        recommendedPrompts: ["Map it."],
+      },
+    },
+  });
+  mocks.installArchive.mockResolvedValue({
+    ok: true,
+    pluginId: "demo",
+    targetDir: "/tmp/demo",
+    version: "1.2.3",
+    artifactInspection: { format: "cursor", mapped: [], unavailable: [] },
+  });
+  expect(await installDemo()).toMatchObject({
+    ok: true,
+    version,
+    clawhub: {
+      version,
+      clawhubFamily: "bundle-plugin",
+      clawhubBundleManifestVersion: "1.2.3",
+      clawhubReleasePresentation: {
+        packageName: "demo",
+        version,
+        displayName: "Old bundle",
+        recommendedPrompts: ["Map it."],
+      },
+    },
+  });
 });
 
 it("restores missing dependencies without replacing the retained ClawHub plugin", async () => {
