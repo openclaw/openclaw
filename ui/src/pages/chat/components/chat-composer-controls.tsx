@@ -12,6 +12,7 @@ import {
   KEYBOARD_SHORTCUT_COMBOS,
 } from "../../../lib/keyboard-shortcut-contract.ts";
 import { projectApplicationConfig } from "../../../lib/reactive/application.ts";
+import { createTimeout } from "../../../lib/reactive/timers.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
@@ -411,15 +412,14 @@ export function renderChatPrimaryActionsSolid(
   // idle Talk button that inherits its slot for a brief window. Typing
   // a follow-up is unaffected because Send replaces Talk then.
   const [talkGuardUntil, setTalkGuardUntil] = createSignal(0);
-  let talkGuardTimer: ReturnType<typeof setTimeout> | undefined;
+  const talkGuardExpiry = createTimeout(() => setTalkGuardUntil(0), STOP_TO_TALK_GUARD_MS);
   const armStopToTalkGuard = (event: MouseEvent) => {
     // Keyboard activation (detail 0) has no pointer handoff to guard.
     if (event.detail === 0) {
       return;
     }
     setTalkGuardUntil(Date.now() + STOP_TO_TALK_GUARD_MS);
-    clearTimeout(talkGuardTimer);
-    talkGuardTimer = setTimeout(() => setTalkGuardUntil(0), STOP_TO_TALK_GUARD_MS);
+    talkGuardExpiry.schedule();
   };
   const talkGuarded = () => talkGuardUntil() > Date.now();
   const microphonePicker = (
