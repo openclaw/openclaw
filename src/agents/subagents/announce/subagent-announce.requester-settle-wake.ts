@@ -496,7 +496,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       parentOnly,
       yieldedFinalDeliverable: admissionMarker.yieldedFinalDeliverable,
       descendantsUnsettled: !pauseNotice && currentDescendants.unsettled,
-      children: completionRows,
+      children: [...completionRows, ...coveredBatches.flat()],
       pendingMembers,
       requesterIsSubagent: requesterDepth >= 1,
       completionChannel: directOrigin?.channel,
@@ -711,17 +711,20 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     ) {
       return false;
     }
-    await completeBatch(
-      settledBatch,
-      state,
-      delivery,
-      requesterEntry.sessionId,
-      directIdempotencyKey,
-    );
-    if (delivery.delivered) {
-      for (const batch of coveredBatches) {
-        await settleCoveredBatch(batch, requester);
+    try {
+      if (delivery.delivered) {
+        for (const batch of coveredBatches) {
+          await settleCoveredBatch(batch, requester);
+        }
       }
+    } finally {
+      await completeBatch(
+        settledBatch,
+        state,
+        delivery,
+        requesterEntry.sessionId,
+        directIdempotencyKey,
+      );
     }
     return settledDelivery.delivered;
   } finally {

@@ -14,10 +14,7 @@ import {
   type DeliveryContext,
 } from "../../../utils/delivery-context.shared.js";
 import { hasSubagentControllerInput } from "../registry/subagent-controller-inputs.js";
-import {
-  hasConsumedRequesterInput,
-  isSubagentDeliveryClosed,
-} from "../registry/subagent-delivery-state.js";
+import { isSubagentDeliveryClosed } from "../registry/subagent-delivery-state.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { hasRequesterWakeForRun } from "../registry/subagent-registry-read.js";
 import type {
@@ -94,7 +91,6 @@ function readDeliveredYieldWakes(rows: readonly SubagentRunRecord[]): DeliveredY
     const required = entries.filter((entry) => entry.expectsCompletionMessage === true);
     return required.length > 0 &&
       required.every(isDelivered) &&
-      !entries.every(hasConsumedRequesterInput) &&
       entries.every(
         (entry) =>
           isRequesterSettleMemberReady(entry) &&

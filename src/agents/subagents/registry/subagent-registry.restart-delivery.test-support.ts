@@ -198,6 +198,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
 
   it.each([
     { name: "a later turn answered something else", turn: "later", status: "done", wakes: 1 },
+    { name: "five results wait", turn: "later", status: "done", pile: true, wakes: 1 },
     { name: "a later turn is still running", turn: "later", busy: true, wakes: 1 },
     { name: "the newer turn fails", turn: "later", status: "done", fails: true, wakes: 2 },
     { name: "the newer turn is stopped", turn: "later", busy: true, stopped: true, wakes: 1 },
@@ -207,7 +208,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
     { name: "the newer result waits for a sibling", turn: "later", sibling: true, wakes: 1 },
     { name: "the newer result waits for a nested child", turn: "later", nested: true, wakes: 1 },
     { name: "nothing was delivered", turn: "later", status: "done", delivery: "pending", wakes: 2 },
-  ] as const)("gives two saved child results $wakes turns when $name", async (scenario) => {
+  ] as const)("gives saved child results $wakes turns when $name", async (scenario) => {
     const { sessionStore, sessionStorePath } = getFixture();
     const facts: {
       name: string;
@@ -220,12 +221,14 @@ export function registerRequesterRestartDeliveryTests<Response>({
       nested?: boolean;
       stopped?: boolean;
       fails?: boolean;
+      pile?: boolean;
     } = scenario;
     const hasRunningChild = facts.sibling || facts.nested;
     const olderStarts = hasRunningChild || facts.stopped;
     const at = (second: number) => Date.now() - 60_000 + second * 1_000;
     const wake = { status: "dispatching" as const, attemptCount: 1, rearmGeneration: 1 };
-    const children = ["first", "second"].map((name) => visibleChild(`saved-${name}`));
+    const names = ["first", "second", ...(facts.pile ? ["third", "fourth", "fifth"] : [])];
+    const children = names.map((name) => visibleChild(`saved-${name}`));
     const sibling = visibleChild("saved-sibling");
     const turnRunId = scenario.turn === "yielded" ? "yielded-turn-1" : "later-turn";
     const saveParent = async (entry: SessionEntry) => {
@@ -376,11 +379,14 @@ export function registerRequesterRestartDeliveryTests<Response>({
     }
     if (scenario.wakes === 1) {
       expect(getRequesterWakeCalls()[0]?.params?.idempotencyKey).toContain(
-        children[olderStarts ? 0 : 1]!.runId,
+        children.at(olderStarts ? 0 : -1)!.runId,
       );
     }
     if (scenario.wakes === 1 && !olderStarts) {
       expect(await readPendingOwed(queued)).toBeUndefined();
+      for (const child of children) {
+        expect(getRequesterWakeCalls()[0]?.params?.message).toContain(child.runId);
+      }
     }
     const saved = loadSubagentRegistryFromSqlite();
     for (const [index, child] of children.entries()) {
