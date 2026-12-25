@@ -134,6 +134,42 @@ it("keeps Reply unchecked and disabled until split mode resolves without saving 
   expect(runtimeConfig.patchForm).not.toHaveBeenCalled();
 });
 
+it("shows setup before a realtime provider is configured", async () => {
+  const { page, runtimeConfig } = createTalkMutationHarness({
+    provider: null,
+    model: null,
+    speakerVoice: null,
+    catalogRequest: (_index, catalog) => ({
+      ...catalog,
+      realtime: {
+        ...catalog.realtime,
+        ready: false,
+        activeProvider: null,
+        providers: [catalog.realtime.providers[1]!],
+      },
+    }),
+  });
+  const setup = () => page.querySelector<HTMLButtonElement>(".talk-provider-setup");
+  await waitForSolid(() => expect(setup()?.disabled).toBe(false));
+  expect(realtimeProviderPicker(page)).toBeNull();
+  expect(page.textContent).not.toContain("Provider default");
+  expect(page.textContent).not.toContain("GPT-Live locks the voice");
+
+  setup()?.click();
+  flush();
+  const picker = realtimeProviderPicker(page);
+  expect(picker?.params.options).toEqual(
+    expect.arrayContaining([expect.objectContaining({ value: "xai" })]),
+  );
+  expect(page.textContent).not.toContain("Provider default");
+  await choosePickerValue(picker!, "xai");
+  expect(runtimeConfig.patchForm).toHaveBeenCalledWith(realtimePath("provider"), "xai");
+  setTalkRealtimeConfig(page, { provider: "xai" });
+  flush();
+  expect(modelPicker(page)).not.toBeNull();
+  expect(readVoiceOptions(page)).toContain("xai-active");
+});
+
 it("locks every curated picker while config is saving", async () => {
   const { page } = await readyTalk({ configSaving: true, speakerVoice: "marin" });
   expect(page.querySelectorAll("select").length).toBeGreaterThan(0);

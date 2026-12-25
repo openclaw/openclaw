@@ -1,4 +1,7 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, it } from "vitest";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
   dispatchOpenAiTalkEvent,
@@ -25,6 +28,112 @@ type TalkWindow = Window & {
 };
 
 suite.define(() => {
+  it("presents provider setup before a realtime provider is selected", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const catalog = {
+        realtime: {
+          ready: false,
+          activeProvider: null,
+          providers: [{ id: "xai", label: "xAI Grok Voice", configured: false }],
+        },
+      };
+      const gateway = await installMockGateway(page, {
+        methodDelays: { "talk.catalog": "forever" },
+        methodResponses: {
+          "config.get": {
+            exists: true,
+            ...configSnapshot({ talk: { realtime: {} } }, "no-realtime-provider"),
+          },
+          "config.schema": configSchema({
+            type: "object",
+            properties: { talk: { type: "object", additionalProperties: true } },
+          }),
+          "voicewake.get": { triggers: [] },
+          "talk.catalog": catalog,
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/talk`);
+      const liveVoice = page
+        .locator(".settings-section")
+        .filter({ has: page.getByRole("heading", { name: "Live voice", exact: true }) });
+      const setup = liveVoice.getByRole("button", { name: "Set up", exact: true });
+      const setupRow = liveVoice
+        .locator(".settings-row")
+        .filter({ has: page.getByRole("button", { name: "Set up", exact: true }) });
+      const provider = liveVoice.getByRole("button", { name: /^Provider(?::|$)/u });
+      const capture = async (stage: string) => {
+        const proofStage = process.env.OSS_PROOF_STAGE;
+        const proofDir = process.env.OSS_TASK_CACHE;
+        if (!proofStage || !proofDir) {
+          return;
+        }
+        const frame = await takeControlUiScreenshotFrame(page, page.locator(".talk-page"), [], {
+          scrollTo: setup,
+          animations: "disabled",
+        });
+        const target = path.join(proofDir, "pr-evidence");
+        await mkdir(target, { recursive: true });
+        await writeFile(path.join(target, `${stage}.png`), frame.png);
+      };
+      await liveVoice.locator(".talk-provider-setup:disabled").waitFor();
+      await capture("loading");
+      const loadingBounds = await setupRow.boundingBox();
+      const loadingSection = await liveVoice.boundingBox();
+      await gateway.setMethodDelay("talk.catalog", null);
+      await liveVoice.locator(".talk-provider-setup:enabled").waitFor();
+      const settledBounds = await setupRow.boundingBox();
+      expect(loadingBounds).not.toBeNull();
+      expect(settledBounds?.height).toBe(loadingBounds?.height);
+      expect(settledBounds?.y).toBe(loadingBounds?.y);
+      expect((await liveVoice.boundingBox())?.height).toBe(loadingSection?.height);
+      await capture("settled");
+      expect(await provider.count()).toBe(0);
+      expect(await liveVoice.getByText("Provider default").count()).toBe(0);
+      await setup.click();
+      await provider.click();
+      const xai = page.getByRole("option", { name: /xAI Grok Voice/u });
+      await xai.waitFor();
+      await xai.click();
+      const save = await gateway.waitForRequest("config.set");
+      const raw = requireString(requireRecord(save.params).raw, "saved config");
+      expect(JSON.parse(raw)).toMatchObject({ talk: { realtime: { provider: "xai" } } });
+    });
+  });
+
+  it.each([400, 820, 1280])(
+    "keeps Live voice stable when an automatic provider arrives at %i px",
+    async (width) => {
+      await suite.withPage({ viewport: { width, height: 900 } }, async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          methodDelays: { "talk.catalog": "forever" },
+          methodResponses: {
+            "config.get": {
+              exists: true,
+              ...configSnapshot({ talk: { realtime: {} } }, "automatic-provider"),
+            },
+            "config.schema": configSchema({
+              type: "object",
+              properties: { talk: { type: "object", additionalProperties: true } },
+            }),
+            "voicewake.get": { triggers: [] },
+            "talk.catalog": videoTalkCatalog("openai"),
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}settings/talk`);
+        const section = page
+          .locator(".settings-section")
+          .filter({ has: page.getByRole("heading", { name: "Live voice", exact: true }) });
+        await section.locator(".talk-provider-setup:disabled").waitFor();
+        const before = await section.boundingBox();
+        await gateway.setMethodDelay("talk.catalog", null);
+        await section.getByRole("button", { name: /^Provider(?::|$)/u }).waitFor();
+        expect(before).not.toBeNull();
+        expect((await section.boundingBox())?.height).toBe(before?.height);
+        expect(await section.locator(".talk-provider-setup").count()).toBe(0);
+      });
+    },
+  );
+
   it("keeps the composer free of voice settings while preserving agent-requested voice changes", async () => {
     await suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const clientSession = {
