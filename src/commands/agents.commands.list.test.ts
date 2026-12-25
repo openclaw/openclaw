@@ -277,7 +277,7 @@ async function listProviders(cfg: OpenClawConfig = {}, bindings: AgentRouteBindi
 
 const plugin = (
   id: string,
-  config: Partial<Plugin["config"]> = {},
+  config: Partial<Plugin["config"]>,
   accounts: ChannelAccountSnapshot[] = [{ accountId: "default" }],
   label = id,
 ): Plugin => ({
@@ -460,6 +460,16 @@ describe("agent provider inventories", () => {
       }),
     ]);
     await expect(listProviders()).rejects.toThrow("plugin crash");
+  });
+
+  it("keeps explicit routes visible when the channel plugin is unavailable", async () => {
+    providerMocks.normalize.mockReturnValue(null);
+    expect(await listProviders({}, [route("AcmeChat", "work")])).toMatchObject([
+      {
+        routes: ["acmechat work"],
+        providers: ["acmechat work: unknown"],
+      },
+    ]);
   });
 
   it("renders canonical account scopes, deduplicating aliases without merging wildcard diagnostics", async () => {

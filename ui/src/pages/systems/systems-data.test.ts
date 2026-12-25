@@ -1,13 +1,10 @@
-import type { EnvironmentSummary, SessionPlacement } from "@openclaw/gateway-protocol";
+import type { EnvironmentSummary } from "@openclaw/gateway-protocol";
 import { afterEach, expect, it, vi } from "vitest";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
-import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import {
-  indexSystemsAttachedSessions,
   loadSystemsInventory,
   projectSystemsInventory,
   type SystemsInventory,
@@ -34,14 +31,6 @@ const inventory: SystemsInventory = {
   gatewaySampledAtMs: 1,
   errors: {},
 };
-const timing = { generation: 1, createdAtMs: 1, updatedAtMs: 2, stateChangedAtMs: 2 };
-const active = createActiveSessionPlacement({ environmentId: "worker:active" });
-function session(key: string, fields: Partial<GatewaySessionRow> = {}): GatewaySessionRow {
-  return { key, kind: "direct", updatedAt: 1, ...fields };
-}
-function reclaimedPlacement(environmentId: string): SessionPlacement {
-  return { state: "reclaimed", ...timing, environmentId };
-}
 
 it("omits completed worker history while keeping running workers and unresolved cleanup", () => {
   const states = ["attached", "destroying", "orphaned", "destroyed", "failed"] as const;
@@ -57,86 +46,12 @@ it("omits completed worker history while keeping running workers and unresolved 
       tunnelStatus: "stopped",
     },
   }));
-  const rows = projectSystemsInventory({ ...inventory, environments: workers }, [
-    session("archived", { placement: reclaimedPlacement("worker:destroyed"), archivedAt: 2 }),
-  ]);
+  const rows = projectSystemsInventory({ ...inventory, environments: workers });
   expect(rows.map((row) => row.environment.id)).toEqual([
     "worker:attached",
     "worker:destroying",
     "worker:orphaned",
   ]);
-});
-
-it("uses placement before exec bindings and keeps offline runner identity", () => {
-  const placed = session("placed", {
-    execNode: "headless",
-    placement: { ...active, runner: { kind: "device", deviceId: "offline", status: "offline" } },
-  });
-  const bound = session("bound", { execNode: "headless" });
-  const local = session("local", { placement: { state: "local", ...timing } });
-  const rows = projectSystemsInventory(inventory, [placed, bound, local]);
-  expect(rows[0]?.sessions).toEqual([{ kind: "gateway", session: local }]);
-  expect(rows[1]?.sessions).toEqual([{ kind: "exec-binding", session: bound }]);
-  expect(rows[2]?.sessions).toEqual([{ kind: "runner", session: placed }]);
-  expect(rows[3]?.sessions).toEqual([{ kind: "placement", session: placed }]);
-});
-
-it("retains only recorded terminal references and never guesses a prior device or Gateway fallback", () => {
-  const reclaimed = session("reclaimed", {
-    placement: reclaimedPlacement("worker:retained"),
-    execNode: "headless",
-  });
-  const failed = session("failed", {
-    placement: { state: "failed", ...timing, recoveryError: "Provisioning failed" },
-  });
-  const requested = session("requested", {
-    placement: { state: "requested", ...timing },
-    execNode: "headless",
-  });
-  const moved = session("moved", {
-    placement: active,
-    placementMove: { target: { kind: "device", deviceId: "headless" }, updatedAtMs: 2 },
-  });
-  const rows = projectSystemsInventory(inventory, [reclaimed, failed, requested, moved]);
-  expect(rows[0]?.sessions).toEqual([]);
-  expect(rows[1]?.sessions).toEqual([]);
-  expect(rows[4]?.sessions).toEqual([{ kind: "retained-placement", session: reclaimed }]);
-  expect(rows[3]?.sessions).toEqual([{ kind: "placement", session: moved }]);
-});
-
-it("does not name ambiguous, previous-generation, or other-worker attachments", () => {
-  const named = session("named", { sessionId: "named-id", placement: active });
-  const sessions = [
-    named,
-    session("other-worker", {
-      sessionId: "other-id",
-      placement: { ...active, environmentId: "worker:other" },
-    }),
-    session("previous-generation", {
-      sessionId: "current-id",
-      previousSessionId: "previous-id",
-      placement: active,
-    }),
-    session("retained", {
-      sessionId: "retained-id",
-      placement: reclaimedPlacement("worker:active"),
-    }),
-    ...[1, 2, 3].map((number) =>
-      session(`duplicate-${number}`, { sessionId: "duplicate-id", placement: active }),
-    ),
-  ];
-  const selected = projectSystemsInventory(inventory, sessions).find(
-    (row) => row.environment.id === "worker:active",
-  );
-  const matches = indexSystemsAttachedSessions(
-    ["named-id", "other-id", "previous-id", "retained-id", "duplicate-id"],
-    selected?.sessions,
-  );
-  expect(matches?.get("named-id")).toBe(named);
-  expect(matches?.get("duplicate-id")).toBeNull();
-  for (const id of ["other-id", "previous-id", "retained-id"]) {
-    expect(matches?.get(id)).toBeUndefined();
-  }
 });
 
 function setup(...responses: unknown[]) {

@@ -35,8 +35,11 @@ function instructionsFor(question: GeminiDecisionBatch["questions"][string]): st
     : "";
 }
 
-export function supportsGeminiDecisionBatch(batch: DecisionBatchV2): batch is GeminiDecisionBatch {
-  if (!validateDecisionBatchV2(batch) || batch.state.type === "list") {
+export function supportsGeminiDecisionBatch(
+  batch: DecisionBatchV2,
+  options: Parameters<typeof validateDecisionBatchV2>[1],
+): batch is GeminiDecisionBatch {
+  if (!validateDecisionBatchV2(batch, options) || batch.state.type === "list") {
     return false;
   }
   if (batch.state.type === "text" && !batch.state.text) {
@@ -60,8 +63,8 @@ function encodeInput(state: GeminiDecisionBatch["state"]) {
     return JSON.stringify(state.value);
   }
   const [prefix = "", data = ""] = state.dataUri.split(",", 2);
-  const image = { type: "image", data, mime_type: prefix.slice(5).split(";", 1)[0] };
-  return state.text ? [{ type: "text", text: state.text }, image] : [image];
+  const media = { type: state.type, data, mime_type: prefix.slice(5).split(";", 1)[0] };
+  return state.text ? [{ type: "text", text: state.text }, media] : [media];
 }
 
 function encodeQuestions(batch: GeminiDecisionBatch) {

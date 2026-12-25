@@ -1,9 +1,15 @@
+import { readdir } from "node:fs/promises";
 import type { Command } from "commander";
 import { detectCurrentSqliteCapabilities, nodeRuntimeFailure } from "../../../node-sqlite.mjs";
 import { TRIAGE_EXTERNAL_AGENTS } from "../../commands/triage-handoff.js";
+import { resolveConfigPath, resolveLegacyStateDirs, resolveStateDir } from "../../config/paths.js";
 import { isTruthyEnvValue } from "../../infra/env.js";
+import { hasErrnoCode } from "../../infra/errno.js";
+import { pathMayExistSync } from "../../infra/path-existence.js";
+import { resolveLegacyProfileMigrationExceptions } from "../../infra/state-migrations.profile-scope.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { formatErrorMessage as formatError, runCommandWithRuntime } from "../cli-utils.js";
+import { formatCliCommand } from "../command-format.js";
 import { listExplicitOptionFlagsExcept } from "../command-options.js";
 import { isDoctorMachineOutput } from "../doctor-output-mode.js";
 import { formatCliJsonFailure } from "../failure-output.js";
@@ -24,6 +30,23 @@ const CLIENT_CREDENTIALS_ALLOWED_OPTION_NAMES = new Set([
   "nonInteractive",
   "json",
 ]);
+
+async function isFreshDoctorInstall(): Promise<boolean> {
+  if (pathMayExistSync(resolveConfigPath())) {
+    return false;
+  }
+  const { profileWorkspace } = resolveLegacyProfileMigrationExceptions({});
+  const legacyPaths = profileWorkspace ? [profileWorkspace] : resolveLegacyStateDirs();
+  if (legacyPaths.some(pathMayExistSync)) {
+    return false;
+  }
+  try {
+    const entries = await readdir(resolveStateDir());
+    return entries.every((name) => ["bin", "logs", "tools"].includes(name));
+  } catch (error) {
+    return hasErrnoCode(error, "ENOENT");
+  }
+}
 
 function exitDoctorError(error: unknown, json: boolean): never {
   if (json) {
@@ -273,6 +296,13 @@ export function registerMaintenanceCommands(
             deep: Boolean(opts.deep),
           });
           exitCliAfterOutput(defaultRuntime, jsonImpliesLint ? 0 : exitCode);
+        }
+        if (
+          listExplicitOptionFlagsExcept(command, new Set()).length === 0 &&
+          (await isFreshDoctorInstall())
+        ) {
+          defaultRuntime.log(`Run \`${formatCliCommand("openclaw onboard")}\` to set up OpenClaw.`);
+          exitCliAfterOutput(defaultRuntime, 0);
         }
         return await runCommandWithRuntime(defaultRuntime, async () => {
           const { doctorCommand } = await import("../../commands/doctor.js");

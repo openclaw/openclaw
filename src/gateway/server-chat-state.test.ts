@@ -6,6 +6,7 @@ import {
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import type { AgentAssistantSourceReceipt } from "../infra/agent-events.js";
 import * as codeRegions from "../shared/text/code-regions.js";
+import { createAssistantTextStream } from "./agent-event-assistant-text.js";
 import { projectInFlightRunSnapshot } from "./chat-inflight-snapshot.js";
 import {
   createChatAbortMarker,
@@ -756,6 +757,7 @@ describe("assistant text projection", () => {
       " context\nVisible",
     ],
     ["media directive", "Opening\nMEDIA", ":./model.png\nVisible"],
+    ["speech after publication", "Opening", "[[tts:text]]Spoken only.[[/tts:text]]Done", "Done"],
     ["code literal", "`", "[[reply_to_current]]`", "`"],
     ["media URL", "Opening\nMEDIA:prose ./model.png ", "https://example.com/a.png\n"],
   ])("preserves prepared source for %s", (_name, prefix, suffix, expected = suffix) => {
@@ -783,6 +785,53 @@ describe("assistant text projection", () => {
     state.retireBuffer("reply", ["selected"]);
     expectUpdate({ itemId: "selected", text: "Same.", replace: true, replaceable: true }, "");
     expectUpdate({ itemId: "new", text: "Same.", replace: true, replaceable: true }, "Same.");
+  });
+
+  it("replaces pre-tool narration on a shared item ID and retires the saved answer completely", () => {
+    const runId = "acp-pretool-replace";
+    const itemId = "req-1:acp:assistant";
+    const events = [
+      {
+        itemId,
+        text: "Checking reminders...",
+        delta: "Checking reminders...",
+        replaceable: true,
+      },
+      {
+        itemId,
+        text: "Set for ",
+        delta: "",
+        replace: true,
+        replaceable: true,
+      },
+      {
+        itemId,
+        text: "Set for 8:00 AM.",
+        delta: "8:00 AM.",
+        replaceable: true,
+      },
+    ];
+    const httpStream = createAssistantTextStream(false);
+    for (const event of events) {
+      state.updateBuffer(runId, event);
+      expect(httpStream.update(event).replacement).not.toBe("unrepresentable");
+    }
+    expect(state.resolveBuffer(runId)).toMatchObject({
+      text: "Set for 8:00 AM.",
+      suppress: false,
+    });
+    expect(projectInFlightRunSnapshot({ chatRunState: state, runId }).text).toBe(
+      "Set for 8:00 AM.",
+    );
+    expect(httpStream.complete("Set for 8:00 AM.", "")).toBe("Set for 8:00 AM.");
+
+    state.retireBuffer(runId, [itemId]);
+    expect(state.resolveBuffer(runId)).toMatchObject({ text: "", suppress: true });
+    expect(projectInFlightRunSnapshot({ chatRunState: state, runId }).text ?? "").toBe("");
+    expect(state.resolveBuffer(runId, { final: true })).toMatchObject({
+      text: "Set for 8:00 AM.",
+      displayText: "",
+    });
   });
 
   it.each(["anonymous", "native"])("aligns %s deltas after empty items", (kind) => {
@@ -955,6 +1004,11 @@ describe("assistant text projection", () => {
   });
 
   it.each([
+    {
+      name: "speech-only block across updates",
+      frames: ["[[tt", "[[tts:text]]Spoken only.", "[[tts:text]]Spoken only.[[/tts:text]]Done"],
+      visible: ["", "", "Done"],
+    },
     {
       name: "closing backtick",
       frames: ["before `[[reply_to_current]]", `before ${directive} after`],

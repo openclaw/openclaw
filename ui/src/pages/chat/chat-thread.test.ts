@@ -484,6 +484,63 @@ describe("collapseCompletedTurnWork", () => {
     expect(messageRecord(requireGroup(items[3])).content).toBe("All done.");
   });
 
+  it("folds OpenAI work across a background wait only after the resumed answer", () => {
+    const start = openAIMessage("Building the preview.", 2_000, {
+      phase: "commentary",
+      __openclaw: { runId: "build", recordTimestampMs: 2_500 },
+    });
+    const check = openAIMessage("Checking the links.", 5_000, {
+      phase: "commentary",
+      __openclaw: { runId: "check", continuation: { source: "exec" } },
+    });
+    const waiting = [
+      nativeUser("build", "Check the preview", 1_000),
+      start,
+      openAIMessage(
+        [{ type: "toolCall", id: "pause", name: "sessions_yield", arguments: {} }],
+        3_000,
+        { runId: "build", stopReason: "toolUse" },
+      ),
+      {
+        ...toolResult("pause", 4_000),
+        toolName: "sessions_yield",
+        runId: "build",
+        content: JSON.stringify({ status: "yielded", acknowledgment: "Waiting for the build." }),
+      },
+    ];
+    const answer = openAIMessage("All links passed.", 6_000, {
+      phase: "final_answer",
+      __openclaw: { runId: "check", recordTimestampMs: 7_000 },
+      stopReason: "stop",
+    });
+    const messages = [...waiting, check, answer];
+    for (const history of [
+      waiting,
+      [...waiting, check],
+      [...waiting, check, { ...answer, stopReason: "aborted" }],
+      [...waiting, check, { ...answer, provider: "anthropic", model: "claude-opus-4-6" }],
+    ]) {
+      expect(collapsedItems({ messages: history }).some((item) => item.kind === "work-group")).toBe(
+        false,
+      );
+    }
+    expect(collapsedItems({ messages }, true).some((item) => item.kind === "work-group")).toBe(
+      false,
+    );
+    for (const history of [messages, [waiting[0], start, check, answer]]) {
+      const completed = collapsedItems({ messages: history });
+      const summaries = completed.filter((item) => item.kind === "work-group");
+      expect(summaries).toMatchObject([{ replyRunId: "build", durationMs: 6_000 }]);
+      expect(messagesIn(summaries[0]!.groups)).toEqual([start, check]);
+      const acknowledgment = expect.objectContaining({
+        openclawHandoff: expect.objectContaining({ resumedAt: 5_000 }),
+      });
+      expect(messagesIn(groupsIn(completed))).toEqual(
+        history === messages ? [waiting[0], acknowledgment, answer] : [waiting[0], answer],
+      );
+    }
+  });
+
   it("keeps completed work expanded for non-dashboard session", () => {
     const sessionKey = "agent:main::dashboard:malformed";
 

@@ -24,6 +24,7 @@ import { loadPluginManifest } from "../../src/plugins/manifest.js";
 import { runProviderStaticCatalog } from "../../src/plugins/provider-discovery.js";
 import { attachModelProviderRuntimePluginHandle } from "../../src/plugins/provider-hook-runtime.js";
 import { registerSingleProviderPlugin } from "../../src/test-utils/plugin-registration.js";
+import { expectedProfileThinking } from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const provider = "vercel-ai-gateway";
@@ -193,12 +194,7 @@ it("carries the registered Opus default into the Vercel Messages request", async
     } else if (target === proxy || target === alias) {
       expect(selected).toStrictEqual(fallback);
     } else if (preparedModelProfile === alternate) {
-      expect(selected).toStrictEqual({
-        requestedLevel: "low",
-        level: "low",
-        supported: true,
-        requestedProfileDefault: true,
-      });
+      expect(selected).toStrictEqual(expectedProfileThinking("low", "low", true));
     }
     const thinking = mapThinkingLevelForProvider(selected.level, target);
     const result = await runWithAiTransportHost(host, async () => {

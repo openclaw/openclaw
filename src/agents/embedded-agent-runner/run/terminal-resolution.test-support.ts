@@ -138,6 +138,7 @@ export function makeTerminalInput(input: TerminalInputOverrides = {}): TerminalI
       replyDeliveryState: "missing",
       sourceReplyDeliveryState: "missing",
       timedOutDuringPrompt: false,
+      answeredBeforeCommandTimeout: false,
       hasSuccessfulFinalAssistantAfterPromptTimeout: false,
       hasPartialAssistantTextAfterPromptTimeout: false,
       finalAssistantMessageRawText: undefined,

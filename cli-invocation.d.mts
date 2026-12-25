@@ -46,7 +46,9 @@ export function getWindowsNativeRedirectStartup():
     }>
   | undefined;
 export function resolveStandaloneNpmCliPath(): string | undefined;
-export function resolveRuntimeScriptEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
+export function resolveRuntimeScriptEnv<Env extends NodeJS.ProcessEnv>(
+  env: Env,
+): Env & { BUN_BE_BUN?: string };
 export function resolveStandaloneSidecarRoot(executable?: string): string | undefined;
 export function resolveOpenClawCliInvocation(params?: {
   execPath?: string;

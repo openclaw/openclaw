@@ -25,6 +25,11 @@ targets already retained by the lane need no worker cleanup request. Family
 discovery still closes unretained siblings; revocation, native-close qualification,
 worker retirement, and admission byte accounting keep their existing owners.
 
+Subagent registry writes obtain their initial host grant before opening the native
+write transaction. The FIFO row owner and write-ID sequence remain authoritative;
+terminal-event admission and the final commit grant stay inside the transaction.
+The initial host admission wait therefore does not hold the native writer.
+
 Plugin model catalog publication uses the agent database writer queue. Credential
 cleanup joins those same queues before inspecting candidate catalogs, so an earlier
 publication settles before a clean-catalog decision. Later publications revalidate
@@ -448,8 +453,11 @@ retains its clone-first transfer and byte-copy space admission.
 
 Generic scoped SQLite reads share at most four process slots, matched by captured
 runtime generation, environment, working directory, and spawn-broker owner.
-Compatible requests serialize on their slot and pass their database identity,
-command, and artifact-preserving scope on every request. Closing a caller scope
+Each request runs on a free compatible slot, launches another slot within the
+limit, or waits for the next released slot; a busy slot never queues a read while
+another is free. Under host memory pressure, requests queue on a compatible slot
+instead of launching more processes. Requests carry no slot affinity: each passes
+its database identity, command, and artifact-preserving scope. Closing a caller scope
 cancels and joins its reads; it does not close an idle pooled process. Each read
 releases its native readers before its reply. These independent processes do not
 receive the Gateway's shared-memory writer invalidations, so their local admission
@@ -512,7 +520,7 @@ Each `openEngineStore` caller supplies `inspectSqlite()` with explicit
 whether an engine switch is safe. See
 [`admission-scope.ts`](https://github.com/openclaw/openclaw/blob/main/src/infra/database-engine/admission-scope.ts),
 [`open.ts`](https://github.com/openclaw/openclaw/blob/main/src/infra/database-engine/open.ts),
-and [Database engines](https://docs.openclaw.ai/reference/database-engines#anchors-and-backups).
+and [PostgreSQL operator guide](https://docs.openclaw.ai/gateway/postgresql#backup-and-restore).
 
 The [generated inventory](worker-access-inventory.md)
 classifies static call sites, not observed query counts:
@@ -525,8 +533,8 @@ classifies static call sites, not observed query counts:
 | T3        | CLI, Doctor, or developer one-shots.                                           |
 | W         | SQL executing inside workers.                                                  |
 
-`pnpm check:database-workers` checks compatibility boundaries and credential
-writers. Mark a worker-only module `*.worker.ts`, or record it in `workerModules` in
+`pnpm check:database-worker-ratchet` prevents new main-thread debt. Mark a
+worker-only module `*.worker.ts`, or record it in `workerModules` in
 [`database-worker-inventory.mjs`](https://github.com/openclaw/openclaw/blob/main/scripts/database-worker-inventory.mjs)
 with evidence for every caller. A filename or an async function alone does not
 prove worker execution. Update the generator's evidence, not its generated page.
@@ -709,7 +717,7 @@ Personal credential and GitHub publication owners are concrete examples:
 [`user-model-account-authority.ts`](https://github.com/openclaw/openclaw/blob/main/src/state/user-model-account-authority.ts)
 and [`github-publication-receipts.ts`](https://github.com/openclaw/openclaw/blob/main/src/state/github-publication-receipts.ts).
 The credential writer-custody guard checks reviewed writer edges and table DML
-sinks through `pnpm check:database-workers`. It catches unregistered writers that
+sinks through the database worker ratchet. It catches unregistered writers that
 would bypass receipt publication; it does not certify every database writer.
 See [`personal-credential-writer-guard.mts`](https://github.com/openclaw/openclaw/blob/main/scripts/lib/personal-credential-writer-guard.mts).
 
@@ -1725,7 +1733,7 @@ This changes no schemas, retention, stored bytes, or update behavior.
 
 ## Live T1 and deprecated compatibility
 
-The [worker inventory](worker-access-inventory.md) reports live **T1** separately from
+`pnpm check:database-worker-ratchet` reports live **T1** separately from
 **T1-compat** (deprecated-only synchronous compatibility). T1 remains a
 conservative inventory of bundled-reachable or unproven runtime/mixed SQL;
 T1-compat is not worker execution or a runtime speedup. The combined count still
@@ -1763,9 +1771,9 @@ service singletons, the check follows the public type member back to its reviewe
 implementation. Calling or escaping that member from ordinary bundled code still
 fails the check.
 
-Both the inventory generator and `pnpm check:database-workers` reject bundled
-callers of deprecated-only boundaries. Use `--staged` with the check to inspect
-the index. Shared kernels may have both worker and deprecated
+The same check runs from the inventory generator and the worker ratchet, including
+staged-source checks. Adding a bundled caller fails even if another T1 call is
+removed in the same change. Shared kernels may have both worker and deprecated
 callers, but no unproven main-thread caller. Worker callers alone do not prove
 that. The generated inventory lists the largest live owners and the lexical
 API/operation at each remaining T1 site, including conservative residuals.
@@ -3324,7 +3332,9 @@ safety. Reviewed mixed modules use named operation paths, optionally narrowed to
 a variable initializer, rather than line numbers. Initializer exceptions exclude
 nested function bodies; unreviewed sites retain their conservative classification. Trace every
 production caller before adding an operation exception, and update existing
-reviewed overrides instead of shadowing them with worker-module entries.
+reviewed overrides instead of shadowing them with worker-module entries. The
+ratchet applies the same classification rules to the base and candidate sources,
+so metadata corrections alone do not offset unrelated T1 growth.
 
 Maintenance overrides require actual boot or one-shot caller evidence. Lazy
 database admission, idle-close cleanup, restart signal/retry paths, and CLI
@@ -5947,11 +5957,14 @@ Physical page reclamation releases the session writer permit between vacuum unit
 so queued foreground writers receive their FIFO turn before the next unit. Each
 connection starts with eight-page units and adjusts toward a 25 ms hold target,
 capped at 512 pages. Periodic and cold reclamation retain their existing total
-page budgets. Archive selection, file
-removal, and row deletion retain their existing shared permit, with disk pressure
-rechecked after admission. Page limits do not bound checkpoint copying or storage
-latency. Slow transaction diagnostics include commit and rollback time on both
-the main thread and workers, naming the database and operation when supplied.
+page budgets. Cold maintenance counts time in the writer queue against its
+one-second budget. When the writer becomes available, an expired request skips
+the checkpoint and vacuum. A later pass can reclaim the remaining pages.
+Archive selection, file removal, and row deletion keep their shared permit.
+Disk pressure is rechecked after admission. Page limits do not bound checkpoint
+copying or storage latency. Slow transaction diagnostics include commit and
+rollback time on both the main thread and workers, naming the database and
+operation when supplied.
 
 Session upstream-link adoption and native initialization writes use the existing
 shared-state writer. Callers capture the physical store and input before yielding;
@@ -7457,7 +7470,7 @@ through the existing transport; it does not grant authority from a worker snapsh
 Writer-entry custody covers login, import, setup, provider persistence, OAuth
 claim and settlement, logout, external-CLI synchronization, secrets apply and
 rollback, Doctor and relocation, catalog writes, and generic machine-state writes
-that accept the credential key. The custody guard checks the reviewed entry
+that accept the credential key. The custody ratchet checks the reviewed entry
 edges, including released synchronous SDK writers, whose signatures remain
 unchanged. Their synchronous reader still reaches the native auth JSON primitives,
 so those static T1 sites remain SDK compatibility debt. The Codex final guard no

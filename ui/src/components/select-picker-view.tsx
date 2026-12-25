@@ -167,7 +167,12 @@ export function PickerContent<Option extends PickerOption>(props: {
     { lazy: true },
   );
   const rows = createMemo(
-    () => sections().flatMap((section) => (section.expanded ? section.options : [])),
+    () => {
+      const visibleSections = sections();
+      return visibleSections.length === 1 && visibleSections[0]?.expanded
+        ? visibleSections[0].options
+        : visibleSections.flatMap((section) => (section.expanded ? section.options : []));
+    },
     {
       lazy: true,
       equals: (a, b) => a?.length === b.length && a.every((option, index) => option === b[index]),

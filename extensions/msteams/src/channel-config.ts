@@ -137,6 +137,7 @@ function deleteExplicitMSTeamsAccount(params: {
 
 export const msteamsConfigAdapter = {
   ...msteamsBaseConfigAdapter,
+  isEnabled: (account: ResolvedMSTeamsAccount) => account.enabled,
   setAccountEnabled: (params: { cfg: OpenClawConfig; accountId: string; enabled: boolean }) =>
     patchMSTeamsAccountConfig({
       cfg: params.cfg,

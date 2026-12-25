@@ -47,6 +47,46 @@ const MAX_TRANSCRIPT_SCAN_BYTES = 64 * 1024 * 1024;
 const MAX_TRANSCRIPT_PAGE_BYTES = 20 * 1024 * 1024;
 const NODE_INVOKE_TIMEOUT_MS = 30_000;
 const NODE_CATALOG_LIST_RESPONSE_TIMEOUT_MS = 20_000;
+const NODE_INVOKE_UNAVAILABLE_MESSAGE = "Paired node Claude sessions are unavailable";
+const MISSING_SCOPE_NAME_PATTERN = /^[a-z0-9._-]+$/i;
+const LEGACY_MISSING_SCOPE_PATTERN = /^missing scope:\s*([a-z0-9._-]+)$/i;
+
+function readGatewayMissingScope(error: unknown): string | undefined {
+  if (!(error instanceof Error) || error.name !== "GatewayClientRequestError" || !isRecord(error)) {
+    return undefined;
+  }
+  const gatewayCode =
+    typeof error.gatewayCode === "string"
+      ? error.gatewayCode
+      : typeof error.code === "string"
+        ? error.code
+        : undefined;
+  if (gatewayCode !== "FORBIDDEN" && gatewayCode !== "INVALID_REQUEST") {
+    return undefined;
+  }
+  if (
+    isRecord(error.details) &&
+    error.details.code === "MISSING_SCOPE" &&
+    typeof error.details.missingScope === "string"
+  ) {
+    const scope = error.details.missingScope.trim();
+    if (MISSING_SCOPE_NAME_PATTERN.test(scope)) {
+      return scope;
+    }
+  }
+  const legacyMatch = LEGACY_MISSING_SCOPE_PATTERN.exec(error.message.trim());
+  return legacyMatch?.[1];
+}
+
+function createNodeInvokeFailedError(error: unknown): { code: string; message: string } {
+  const missingScope = readGatewayMissingScope(error);
+  return {
+    code: "NODE_INVOKE_FAILED",
+    message: missingScope
+      ? `${NODE_INVOKE_UNAVAILABLE_MESSAGE}: missing scope: ${missingScope}`
+      : NODE_INVOKE_UNAVAILABLE_MESSAGE,
+  };
+}
 const CLAUDE_HISTORY_IMPORT_MAX_ITEMS = 200;
 const CLAUDE_HISTORY_IMPORT_MAX_BYTES = 512 * 1024;
 
@@ -356,7 +396,7 @@ export async function listClaudeSessionCatalog(params: {
       const unavailable: ClaudeSessionCatalogHost = Object.assign({}, common, {
         error: {
           code: "NODE_INVOKE_FAILED",
-          message: "Paired node Claude sessions are unavailable",
+          message: NODE_INVOKE_UNAVAILABLE_MESSAGE,
         },
       });
       const eventualHost = Promise.resolve()
@@ -375,7 +415,11 @@ export async function listClaudeSessionCatalog(params: {
           });
           return Object.assign({}, common, parseCatalogPage(unwrapNodePayload(raw)));
         })
-        .catch(() => unavailable);
+        .catch((error: unknown) =>
+          Object.assign({}, common, {
+            error: createNodeInvokeFailedError(error),
+          }),
+        );
       publishSessionCatalogHost(params, eventualHost);
       try {
         return await withTimeout(eventualHost, NODE_CATALOG_LIST_RESPONSE_TIMEOUT_MS, {

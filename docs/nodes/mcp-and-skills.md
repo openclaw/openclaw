@@ -38,76 +38,33 @@ Gateway:
 }
 ```
 
-The headless node host runs the MCP client: it starts command-based servers or
-connects to remote ones such as `internalApi`, then publishes their tools to the
-Gateway. The Gateway needs no matching server entry or plugin. Calls route
-through `mcp.tools.call.v1`; when the model worker runs on the same node, it can
-call admitted tools directly.
+The node host starts or connects to these servers and publishes their tools to the Gateway. The Gateway needs no matching entry or plugin.
 
-For a remote server protected by OAuth, supply an externally obtained bearer
-token through the `Authorization` header, as in `internalApi`. The node host
-skips server entries that request an OpenClaw-managed OAuth flow by setting
-`auth: "oauth"` or an `oauth` block.
+For a remote server that uses OAuth, get a bearer token yourself and pass it in the `Authorization` header, as in `internalApi`. The node host skips entries with `auth: "oauth"` or an `oauth` block.
 
-A node-hosted tool can ask the user a question during a call. Enable
-`mcp.apps.enabled` on the node and Gateway and restart both. The Gateway shows
-the form or URL prompt in the session that called the tool. The node rejects a
-prompt if overlapping calls make its requester ambiguous. See [MCP Apps](/cli/mcp/apps)
-for the Gateway listener and reverse proxy settings.
+A tool can ask you a question during a call. To allow this, set `mcp.apps.enabled` on both the node and the Gateway and restart both. The question appears in the session that called the tool. See [MCP Apps](/cli/mcp/apps).
 
-Node hosts declare `mcp.tools.call.v1` at pairing even when no MCP server is
-configured, so adding, removing, or filtering servers needs no re-pairing.
-Restart `openclaw node run` or `openclaw node restart` to apply node MCP config
-changes; the node host does not watch this config.
+Restart the node after you change its MCP config, with `openclaw node restart` or by running `openclaw node run` again. You do not need to pair again.
 
-The node publishes model-visible tools. A server can reserve a tool for its app
-by setting `_meta.ui.visibility` to `["app"]`. Server `toolFilter` entries use
-the same [raw names, probe aliases, and wildcard rules](/cli/mcp/registry) as
-Gateway-hosted servers.
+`toolFilter` follows the same [name and wildcard rules](/cli/mcp/registry) as on the Gateway. Tools whose `_meta.ui.visibility` is `["app"]` are not shown to the model.
 
-Each tool descriptor is limited to 1 MiB serialized and all descriptors to
-10 MiB; tools over these budgets are not published or callable.
-
-Server tool-list changes apply live. If an MCP connection closes or its session
-expires, the node withdraws that server's tools and reconnects; the failed call
-is not replayed.
+Each tool description is limited to 1 MiB, and all of them together to 10 MiB. Tools above these limits are not published. If a server disconnects, its tools disappear until the node reconnects. The failed call is not repeated.
 
 If a node warns that an MCP server's cleanup could not be confirmed, check that
 server process on the node.
 
-Gateway operators can ignore all agent-visible tools published by paired nodes,
-including node-hosted MCP tools, with
-`gateway.nodes.pluginTools.enabled: false`. Exact command denies such as
-`gateway.nodes.commands.deny: ["mcp.tools.call.v1"]` also block execution.
+On the Gateway, `gateway.nodes.pluginTools.enabled: false` ignores all tools that nodes publish. To block only MCP calls, use `gateway.nodes.commands.deny: ["mcp.tools.call.v1"]`.
 
 ## Node-hosted skills
 
-Install skills under the node machine's active OpenClaw skills directory,
-`~/.openclaw/skills` by default. `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`, and
-`OPENCLAW_CONFIG_PATH` move that active profile. `OPENCLAW_STATE_DIR` takes
-precedence for skills; otherwise, `skills/` is beside the path printed by
-`openclaw config file`. The node host publishes valid `SKILL.md` files after it
-connects, and agents see them only while that node stays connected. Each skill
-directory name must match the `name` frontmatter field.
+Install skills in the skills directory on the node, `~/.openclaw/skills` by default. With `OPENCLAW_STATE_DIR`, it is `skills/` in that directory. Otherwise, it is next to the file printed by `openclaw config file`. Each skill directory name must match the `name` field in its `SKILL.md`. Agents see these skills only while the node is connected.
 
-The initial node pairing approves skill publication; changing skills needs no
-re-pairing or Gateway config change. Restart `openclaw node run` or
-`openclaw node restart` after changing node skill files; the node host does not
-watch the skills directory.
+Restart the node after you change skill files. You do not need to pair again.
 
-Skill files and referenced binaries stay on the node. The agent reads the
-advertised `node://.../SKILL.md` location with the normal `read` tool. Runtimes
-without it can run `cat SKILL.md` through `exec host=node node=<node-id>` with
-the advertised `node://.../skills/<name>` directory as `workdir`; referenced
-files and binaries use the same target and workdir. `file_fetch` does not accept
-node skill locators. The publishing node must have approved `system.run`, and
-the agent's exec policy must allow `host=node`; otherwise the skill is hidden
-from that agent. Native Claude CLI turns receive node-hosted skills too.
+The files stay on the node. The agent reads the listed `node://.../SKILL.md` path with the `read` tool and runs the skill's programs with `exec host=node node=<node-id>`, using the skill's `node://` directory as `workdir`. `file_fetch` does not accept these paths. The node must have `system.run` approved, and the agent's exec policy must allow `host=node`. Otherwise the agent does not see the skill.
 
-Set `nodeHost.skills.enabled: false` on the node to stop publication. Gateway
-operators can ignore skills from every paired node with
-`gateway.nodes.allowSkills: false`.
+To stop publishing, set `nodeHost.skills.enabled: false` on the node. To ignore skills from all nodes, set `gateway.nodes.allowSkills: false` on the Gateway.
 
 ## Local model inference
 
-A desktop or server node can expose chat-capable models from an Ollama server running on that node. Agents use the Ollama plugin's `node_inference` tool to discover installed models and run a bounded prompt remotely; the Gateway does not need direct network access to Ollama. See [Ollama node-local inference](/providers/ollama#node-local-inference) for setup, model filtering, and direct verification commands.
+A node can offer chat models from an Ollama server that runs on it. Agents use the Ollama plugin's `node_inference` tool to find the models and run a prompt. The Gateway does not need network access to Ollama. See [Ollama node-local inference](/providers/ollama#node-local-inference).

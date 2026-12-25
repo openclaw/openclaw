@@ -224,6 +224,7 @@ export function buildGatewaySessionSnapshot(params: {
   }
   if (sessionRow.key === "global" && !params.agentId) {
     delete session.goal;
+    delete session.goalRunState;
   }
   if ((sessionRow.key === "global" || sessionRow.key === "unknown") && !params.agentId) {
     delete session.swarm;

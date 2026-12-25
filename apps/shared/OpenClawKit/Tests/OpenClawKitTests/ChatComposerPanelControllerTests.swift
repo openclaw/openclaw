@@ -8,22 +8,40 @@ import UIKit
 struct ChatComposerPanelControllerTests {
     /// The keyboard rises with the picker's exit, so focus is asked for as it starts to leave, not once it is gone.
     @Test func `closing picker returns focus before sheet is gone`() {
+        let (window, editor) = Self.editor()
+        defer { window.isHidden = true }
         let panels = ChatComposerPanelController()
+        panels.editor = editor
         panels.toggle(.model, composerFocused: true)
 
         panels.dismiss()
-        #expect(panels.focusRequest == 1)
+        #expect(editor.isFirstResponder)
+    }
 
+    @Test func `chat keeps the keyboard's room until the picker is gone`() {
+        let panels = ChatComposerPanelController()
+        panels.keyboardInset = 294
+        panels.toggle(.model, composerFocused: true)
+        panels.keyboardInset = 0
+        #expect(panels.heldKeyboardInset == 294)
+
+        panels.dismiss()
+        #expect(panels.heldKeyboardInset == 294)
+        #expect(panels.keepsComposerOpen)
         panels.pickerDidDismiss()
-        #expect(panels.focusRequest == 1)
+        #expect(panels.heldKeyboardInset == nil)
+        #expect(!panels.keepsComposerOpen)
     }
 
     @Test func `closing picker opened without keyboard leaves focus alone`() {
+        let (window, editor) = Self.editor()
+        defer { window.isHidden = true }
         let panels = ChatComposerPanelController()
+        panels.editor = editor
         panels.toggle(.model, composerFocused: false)
         panels.dismiss()
         panels.pickerDidDismiss()
-        #expect(panels.focusRequest == 0)
+        #expect(!editor.isFirstResponder)
     }
 
     /// A tap outside dismisses the sheet through UIKit; the reporter has to speak before the sheet is gone.
@@ -33,24 +51,27 @@ struct ChatComposerPanelControllerTests {
         defer { window.isHidden = true }
         var events: [String] = []
         let sheet = UIHostingController(rootView: Color.clear.background(
-            SheetWillDismissReporter { events.append("leaving") }))
+            SheetDismissalReporter(willLeave: { events.append("leaving") }, isGone: { events.append("gone") })))
         sheet.modalPresentationStyle = .pageSheet
         await Self.present(sheet, from: root)
 
         await withCheckedContinuation { done in
             root.dismiss(animated: true) {
-                events.append("gone")
+                events.append("dismissed")
                 done.resume()
             }
         }
-        #expect(events == ["leaving", "gone"])
+        #expect(events.first == "leaving")
+        #expect(events.contains("gone"))
+        #expect(events.count == 3)
     }
 
     @Test func `sheet reporter ignores pages pushed inside the sheet`() async {
         let (window, root) = Self.window()
         defer { window.isHidden = true }
         var leaves = 0
-        let page = UIHostingController(rootView: Color.clear.background(SheetWillDismissReporter { leaves += 1 }))
+        let page = UIHostingController(rootView: Color.clear.background(
+            SheetDismissalReporter(willLeave: { leaves += 1 }, isGone: { leaves += 1 })))
         let sheet = UINavigationController(rootViewController: page)
         await Self.present(sheet, from: root)
 
@@ -66,6 +87,13 @@ struct ChatComposerPanelControllerTests {
         window.rootViewController = root
         window.makeKeyAndVisible()
         return (window, root)
+    }
+
+    private static func editor() -> (UIWindow, UITextView) {
+        let (window, root) = Self.window()
+        let editor = UITextView()
+        root.view.addSubview(editor)
+        return (window, editor)
     }
 
     private static func present(_ sheet: UIViewController, from root: UIViewController) async {

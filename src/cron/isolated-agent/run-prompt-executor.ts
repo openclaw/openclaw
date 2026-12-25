@@ -75,7 +75,12 @@ const cronEmbeddedRuntimeLoader = createLazyImportLoader<CronEmbeddedRuntime>(
 export function createCronPromptExecutor(
   params: Omit<
     CronRunExecutionParams,
-    "commandBody" | "isAborted" | "agentVerboseDefault" | "runStartedAt" | "onPromptCompleted"
+    | "commandBody"
+    | "workspaceNotice"
+    | "isAborted"
+    | "agentVerboseDefault"
+    | "runStartedAt"
+    | "onPromptCompleted"
   > & {
     resolvedVerboseLevel: VerboseLevel;
     onPromptCompleted: (run: CronCompletedPromptRun) => void;
@@ -149,7 +154,11 @@ export function createCronPromptExecutor(
     })
       ? params.liveSelection
       : undefined;
-  return async (promptText: string, runStartedAt: number): Promise<CronCompletedPromptRun> => {
+  return async (
+    promptText: string,
+    runStartedAt: number,
+    workspaceNotice?: string,
+  ): Promise<CronCompletedPromptRun> => {
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
     let canReusePreparedSession = preparedSessionAvailable;
     preparedSessionAvailable = false;
@@ -362,6 +371,9 @@ export function createCronPromptExecutor(
             messageActionTurnCapability: cronAdmission.messageActionTurnCapability,
             config: params.cfgWithAgentDefaults,
             prompt: promptText,
+            runtimeContextFragments: workspaceNotice
+              ? [{ kind: "runtime-instruction" as const, text: workspaceNotice }]
+              : undefined,
             inputProvenance: params.inputProvenance,
             finalizePromptForResolvedTools,
             model: modelOverride,
@@ -392,12 +404,14 @@ export function createCronPromptExecutor(
                 model: modelOverride,
               });
             },
-            onExecutionPhase: (info) =>
-              params.onExecutionPhase?.({
+            onExecutionPhase: (info) => {
+              runOptions.observeMeteredPhase?.(info.phase);
+              return params.onExecutionPhase?.({
                 ...info,
                 provider: providerOverride,
                 model: modelOverride,
-              }),
+              });
+            },
             bootstrapContextMode,
             bootstrapContextRunKind: "cron",
             bootstrapPromptWarningSignaturesSeen,
@@ -408,6 +422,7 @@ export function createCronPromptExecutor(
             fastModeAutoProgressState,
             isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
             modelRoutingProvenance: runOptions.modelRoutingProvenance,
+            modelWorkState: runOptions.modelWorkState,
             contextEngineLogicalTurnLease: runOptions.contextEngineLogicalTurnLease,
             onContextEngineTurnCandidate: runOptions.onContextEngineTurnCandidate,
             userTurnTranscriptRecorder,
@@ -549,6 +564,7 @@ export function createCronPromptExecutor(
           provider: providerOverride,
           agentHarnessRuntimeOverride: sessionRuntimeOverride,
           modelThinkingCapability: plan.modelThinkingCapability,
+          requestedThinkLevel: plan.requestedThinkLevel,
           requestedRouteResolution: "resolved",
           modelFallbacksOverride: runOptions.modelFallbacksOverride,
           resolvedModelSelection: runOptions.resolvedModelSelection,

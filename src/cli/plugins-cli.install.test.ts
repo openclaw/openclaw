@@ -571,6 +571,15 @@ describe("plugins cli install", () => {
     expect(configWriteMock).not.toHaveBeenCalled();
   });
 
+  it("labels a ClawHub install on this host as started from the CLI", async () => {
+    setTty(false);
+    primeSuccessfulClawHubPluginInstall();
+
+    await installAccepted("clawhub:demo");
+
+    expect(mockCallArg(installClawHub)).toMatchObject({ clawhubInstallSource: "openclaw-cli" });
+  });
+
   it("preserves invocation-wide policy acknowledgement across the ClawHub lifecycle lease", async () => {
     setTty(false);
     primeSuccessfulClawHubPluginInstall();
@@ -824,7 +833,7 @@ describe("plugins cli install", () => {
           );
 
           expect(runtimeErrors.at(-1)).toContain(
-            `Use \`${prefix} plugins update <id-or-npm-spec>\` to upgrade the tracked plugin, or rerun install with \`--force\` to replace it.`,
+            `Rerun install with \`--force\` to replace it. To upgrade the tracked plugin instead, stop the Gateway, run \`${prefix} plugins update <id-or-npm-spec>\`, then start the Gateway again, even if the update fails.`,
           );
           expect(runtimeErrors.at(-1)).not.toContain("Also not a valid hook pack");
           expect(configWriteMock).not.toHaveBeenCalled();
@@ -866,6 +875,13 @@ describe("plugins cli install", () => {
   });
 
   it.each([
+    [
+      "local",
+      installPath,
+      installPathHooks,
+      "invalid plugin destination",
+      "invalid_install_target",
+    ],
     ["local", installPath, installPathHooks, "plugin security scan failed", "security_scan_failed"],
     [
       "npm",
@@ -875,7 +891,7 @@ describe("plugins cli install", () => {
       "security_scan_blocked",
     ],
   ] as const)(
-    "does not bypass a %s security refusal or fall back to hooks",
+    "does not fall back to hooks after a %s refusal (case %#)",
     async (source, installer, hooks, error, code) => {
       mockInstallFailure(installer, error, code);
       const raw = source === "local" ? createTempDirectory("openclaw-local-plugin-") : "npm:demo";

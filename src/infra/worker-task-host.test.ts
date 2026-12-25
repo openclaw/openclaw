@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { MessageChannel } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import * as postgres from "./postgres-sync/pool.js";
+import { onWorkerRequestMetrics } from "./worker-request-diagnostics.js";
 import { createWorkerTaskHost } from "./worker-task-host.js";
 import type { WorkerTaskContext } from "./worker-task-transport.js";
 
@@ -32,6 +33,25 @@ it("names the failed usage operation without executing caller code or exposing u
   expect(describe(input("overview"), new URL("file:///workers/custom.worker.js"))).toBe(
     "extension.usage-cost",
   );
+});
+
+it.each([
+  ["session-transcript", "session-entry-read", "session-entry-read"],
+  ["session-transcript", "history-page", "history-page"],
+  ["session-transcript", "agent:main:private-session", "execute"],
+  ["session-transcript", undefined, "task"],
+  ["openclaw-state-read", "sessionRows.sharedFacts", "sessionRows"],
+  ["openclaw-state-read", "voicewake.triggers", "voicewake"],
+])("records %s operation %s as metric label %s", (worker, operation, label) => {
+  const labels: string[] = [];
+  const stop = onWorkerRequestMetrics((_kind, requestClass) => labels.push(requestClass));
+  try {
+    const url = new URL(`file:///workers/${worker}.worker.js`);
+    createWorkerTaskHost().createTaskObserver!(url)(operation).completed();
+    expect(new Set(labels)).toEqual(new Set([label]));
+  } finally {
+    stop();
+  }
 });
 
 it.each(["warm", "admission", "postgres"] as const)(

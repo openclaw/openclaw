@@ -106,6 +106,7 @@ export async function resolveSignalAccessState(params: {
   sender: SignalSender;
   groupId?: string;
   isGroup?: boolean;
+  isReaction?: boolean;
   cfg?: Pick<OpenClawConfig, "accessGroups" | "commands">;
   hasControlCommand?: boolean;
   readStoreAllowFrom?: () => Promise<string[]>;
@@ -137,7 +138,7 @@ export async function resolveSignalAccessState(params: {
       id: isGroup ? (params.groupId ?? "unknown") : params.sender.raw,
     },
     contextBinding: params.contextBinding,
-    ...(isGroup ? { event: { mayPair: false } } : {}),
+    event: { mayPair: !isGroup && !params.isReaction },
     dmPolicy: params.dmPolicy,
     groupPolicy: params.groupPolicy,
     policy: { groupAllowFromFallbackToAllowFrom: true },

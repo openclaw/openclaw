@@ -1,11 +1,12 @@
 /* @vitest-environment jsdom */
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { t } from "../../../i18n/index.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import * as toolOutputFormatting from "../../../lib/chat/tool-output.ts";
+import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import { mountSolid as mountComponent } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createGatewayBrowserClientFixture } from "../chat-application-context.test-support.ts";
@@ -88,11 +89,7 @@ const actions = (root: ParentNode) => root.querySelector(".chat-tool-output__act
 const expectText = (root: ParentNode, text: string) =>
   waitForSolid(() => expect(textOf(root)).toBe(text));
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ clearBody: true, unstubGlobals: true });
 
 describe("tool output inspection", () => {
   it.each([

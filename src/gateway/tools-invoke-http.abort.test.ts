@@ -1,7 +1,11 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import {
   prepareSystemAgentRunAdmission,
   readAdmittedRunOperatorAuthority,
@@ -19,6 +23,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { bindPluginToolCallbacks } from "../plugins/tool-factory-runtime.js";
+import * as agentExecution from "../state/openclaw-agent-execution.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureCanonicalUserProfileForOpenClawIdIdentity } from "../state/user-profile-openclaw-id.js";
 import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
@@ -33,6 +38,7 @@ import {
   setOpenClawIdTunnelPrincipalResolver,
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
@@ -63,6 +69,7 @@ vi.mock("./http-utils.js", async (importOriginal) => ({
   authorizeScopedGatewayHttpRequestOrReply: lifecycle.authorize,
 }));
 
+// mock-isolation: Exercise HTTP cancellation with an inert tool, without loading the plugin catalog.
 vi.mock("./tool-resolution.js", () => ({
   resolveGatewayScopedTools: () => {
     lifecycle.resolve();
@@ -375,18 +382,11 @@ describe("POST /tools/invoke request cancellation", () => {
     const stateOptions = { label: "http-tool-child-authority", prepareProfileCatalog: true };
     await withOpenClawTestState(stateOptions, async () => {
       const cfg: OpenClawConfig = {
-        gateway: {
-          roles: {
-            default: "writer",
-            definitions: {
-              writer: {
-                sessions: { others: "write" },
-                agents: ["main"],
-                scopes: ["operator.write"],
-              },
-            },
-          },
-        },
+        gateway: gatewayWithRole("writer", {
+          sessions: { others: "write" },
+          agents: ["main"],
+          scopes: ["operator.write"],
+        }),
       };
       setRuntimeConfigSnapshot(cfg);
       const person = ensureProfileForEmail("http-tool-operator@example.test");
@@ -579,6 +579,33 @@ describe("POST /tools/invoke request cancellation", () => {
         setOpenClawIdTunnelPrincipalLookup(undefined);
       }
     });
+  });
+
+  it("stops waiting for session database preparation when the HTTP client disconnects", async ({
+    signal,
+  }) => {
+    const reading = createDeferred();
+    const preparation = createDeferred();
+    const handled = createDeferred();
+    using pending = vi.spyOn(agentExecution, "getPendingOpenClawAgentDatabasePreparation");
+    pending.mockImplementationOnce(() => {
+      reading.resolve();
+      return preparation.promise;
+    });
+    lifecycle.handled.mockImplementationOnce(() => handled.resolve());
+    const controller = new AbortController();
+    const response = invokeAbortProbe(controller.signal);
+    try {
+      await awaitGateBeforeSettlement(reading.promise, response, "Session lookup did not start");
+      controller.abort();
+      await expect(response).rejects.toThrow();
+      await withinTest(handled.promise, signal);
+      expect(lifecycle.execute).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      preparation.resolve();
+      await response.catch(() => undefined);
+    }
   });
 
   it("aborts the running tool when its HTTP client disconnects", async () => {

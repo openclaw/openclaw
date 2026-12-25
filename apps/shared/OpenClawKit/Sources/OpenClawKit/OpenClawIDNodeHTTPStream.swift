@@ -1,7 +1,6 @@
 import Foundation
 
 public actor OpenClawIDNodeHTTPStream {
-    private let tunnel: OpenClawIDNodeTunnel
     private let reader: OpenClawIDNodeFrameReader
     private let stream: any OpenClawIDNodeStream
     private var head: Task<OpenClawIDNodeTunnelCodec.ResponseHead, Error>?
@@ -9,8 +8,7 @@ public actor OpenClawIDNodeHTTPStream {
     private var finishedBody = false
     private var canceled = false
 
-    private init(tunnel: OpenClawIDNodeTunnel, stream: any OpenClawIDNodeStream) {
-        self.tunnel = tunnel
+    private init(stream: any OpenClawIDNodeStream) {
         self.stream = stream
         self.reader = OpenClawIDNodeFrameReader(stream: stream)
     }
@@ -23,7 +21,7 @@ public actor OpenClawIDNodeHTTPStream {
         let stream = try await tunnel.openStream()
         do {
             try await openClawIDNodeDeadline(.seconds(10), clock: .init()) { try await stream.write(bytes) }
-            return OpenClawIDNodeHTTPStream(tunnel: tunnel, stream: stream)
+            return OpenClawIDNodeHTTPStream(stream: stream)
         } catch {
             await stream.reset(code: 4)
             await stream.stop(code: 4)
@@ -67,7 +65,6 @@ public actor OpenClawIDNodeHTTPStream {
         guard !self.canceled else { throw OpenClawIDNodeTransportError.closed }
         if let head = self.head { return try await self.waitForHead(head) }
         let reader = self.reader
-        let tunnel = self.tunnel
         let task = Task {
             try await openClawIDNodeDeadline(.seconds(120), clock: .init()) {
                 guard let bytes = try await reader.next(limit: OpenClawIDNodeTunnelProtocol.maximumHeadBytes) else {
@@ -75,7 +72,6 @@ public actor OpenClawIDNodeHTTPStream {
                 }
                 let response = try OpenClawIDNodeTunnelCodec.responseHead(bytes)
                 guard response.status != 101 else { throw OpenClawIDNodeTransportError.invalidHead }
-                await tunnel.received()
                 return response
             }
         }
@@ -105,11 +101,9 @@ public actor OpenClawIDNodeHTTPStream {
         _ = try await self.responseHead()
         let reader = self.reader
         do {
-            let bytes = try await openClawIDNodeDeadline(.seconds(120), clock: .init()) {
+            return try await openClawIDNodeDeadline(.seconds(120), clock: .init()) {
                 try await reader.next(limit: OpenClawIDNodeTunnelProtocol.maximumHTTPDataBytes)
             }
-            if bytes != nil { await self.tunnel.received() }
-            return bytes
         } catch {
             await self.cancel()
             throw error
