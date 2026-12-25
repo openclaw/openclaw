@@ -4,6 +4,7 @@ import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import type { createTranscriptIdentityReader } from "./session-accessor.sqlite-read.js";
 import type { createTranscriptIdentityInserter } from "./session-accessor.sqlite-transcript-identity.js";
 import type { readTranscriptAppendStateInTransaction } from "./session-accessor.sqlite-transcript-state.js";
+import type { SessionTranscriptBranchPathReader } from "./session-transcript-active-path-repoint.js";
 import type { createTranscriptIndexAppenderInTransaction } from "./session-transcript-index.js";
 import type {
   createTranscriptEventInserter,
@@ -31,6 +32,7 @@ export type TranscriptAppendOptions = {
   touchMutation?: boolean;
   independentMessageProjection?: boolean;
   persistActorMutation?: boolean;
+  readBranchPath?: SessionTranscriptBranchPathReader;
 };
 
 export type TranscriptAppendCursor = {

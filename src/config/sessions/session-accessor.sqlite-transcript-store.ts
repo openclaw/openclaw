@@ -68,6 +68,7 @@ import {
   writableSessionActorNavigation,
 } from "./session-actor-transaction.js";
 import type { PriorWorkspaceRewriteRows } from "./session-prior-workspace-boundary.js";
+import { repointSessionTranscriptActivePathInTransaction } from "./session-transcript-active-path-repoint.js";
 import {
   publishForwardTranscriptAppendFromActor,
   publishIndeterminateTranscriptAppend,
@@ -86,6 +87,10 @@ import { scheduleTranscriptProjectionReconcile } from "./session-transcript-reco
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import { createTranscriptEventInserter, transcriptSerializedBytes } from "./transcript-payload.js";
+import {
+  isSessionTranscriptLeafControl,
+  isSessionTranscriptSideAppendEntry,
+} from "./transcript-tree.js";
 
 export {
   rewriteSqliteTranscriptEventRowsInTransaction,
@@ -248,6 +253,9 @@ export function appendTranscriptEventInTransaction(
         withoutSqliteDatabaseWriteScope(database.db, () => JSON.stringify(persistedEvent));
       const serializedBytes = transcriptSerializedBytes(database.db, eventJson);
       let projectionNeedsRebuild = false;
+      const isLeafControl = isSessionTranscriptLeafControl(persistedEvent);
+      const extendsActivePath =
+        !isLeafControl && !isSessionTranscriptSideAppendEntry(persistedEvent);
       let flushProjectionWithMutation: ((update: TranscriptWindowUpdate) => void) | undefined;
       let accepted = true;
       preserveSessionEntryCacheAcrossWrite(database, () => {
@@ -293,14 +301,28 @@ export function appendTranscriptEventInTransaction(
           database.db,
           scope.sessionId,
         );
-        projectionNeedsRebuild = cursor.appendToIndex.append({
-          preparedPayload: row.preparedPayload,
-          serializedBytes,
-          seq,
-          event: persistedEvent,
-          eventId: identity?.eventId ?? null,
-          createdAt,
-        });
+        const repointed =
+          isLeafControl &&
+          cursor.appendToIndex.repoint((state) =>
+            repointSessionTranscriptActivePathInTransaction(
+              database.db,
+              scope.sessionId,
+              persistedEvent,
+              seq,
+              state,
+              options.readBranchPath,
+            ),
+          );
+        projectionNeedsRebuild =
+          !repointed &&
+          cursor.appendToIndex.append({
+            preparedPayload: row.preparedPayload,
+            serializedBytes,
+            seq,
+            event: persistedEvent,
+            eventId: identity?.eventId ?? null,
+            createdAt,
+          });
         if (!cursor.deferWrites) {
           if (
             actor?.window &&
@@ -406,17 +428,20 @@ export function appendTranscriptEventInTransaction(
           ).updatedAt;
         }
       }
-      cursor.rowTranscript = projectionNeedsRebuild
-        ? undefined
-        : (projectSessionRowTranscriptFields(
-            persistedEvent,
-            previewMessage,
-            serializedBytes,
-            seq,
-            priorAssistant,
-            markerFacts,
-          ) ??
-          (isCompaction && previousDisplay ? { ...previousDisplay, indexedSeq: seq } : undefined));
+      cursor.rowTranscript =
+        projectionNeedsRebuild || !extendsActivePath
+          ? undefined
+          : (projectSessionRowTranscriptFields(
+              persistedEvent,
+              previewMessage,
+              serializedBytes,
+              seq,
+              priorAssistant,
+              markerFacts,
+            ) ??
+            (isCompaction && previousDisplay
+              ? { ...previousDisplay, indexedSeq: seq }
+              : undefined));
       if (windowExists || windowUpdatedAt !== createdAt) {
         cursor.windowUpdatedAt = windowUpdatedAt;
       }
@@ -428,10 +453,10 @@ export function appendTranscriptEventInTransaction(
             persistActorMutation: options.persistActorMutation,
             writeActorMutation: flushProjectionWithMutation,
             projectionReady: !projectionNeedsRebuild,
-            forwardSearchAppend: !projectionNeedsRebuild,
+            forwardSearchAppend: !projectionNeedsRebuild && extendsActivePath,
           });
         });
-      } else if (projectionNeedsRebuild && !batch) {
+      } else if ((projectionNeedsRebuild || !extendsActivePath) && !batch) {
         publishIndeterminateTranscriptAppend(database, scope.sessionKey);
       } else if (actor && !batch) {
         publishForwardTranscriptAppendFromActor(database, actor, scope.sessionId, scope.sessionKey);

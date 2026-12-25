@@ -10,7 +10,10 @@ import {
 } from "../../../config/sessions/session-accessor.sqlite-scope.js";
 import { appendTranscriptEventSnapshotSync } from "../../../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
 import { appendPreparedTranscriptEvent } from "../../../config/sessions/session-transcript-event.js";
-import { sessionTranscriptIndexNeedsReconcile } from "../../../config/sessions/session-transcript-index.js";
+import {
+  markSessionTranscriptIndexDirtyInTransaction,
+  sessionTranscriptIndexNeedsReconcile,
+} from "../../../config/sessions/session-transcript-index.js";
 import { waitForSessionTranscriptProjection } from "../../../config/sessions/session-transcript-reconcile.js";
 import { resolveSessionTranscriptActiveLeafEntryId } from "../../../config/sessions/transcript-tree.js";
 import { selectVisibleTranscriptEvents } from "../../../config/sessions/transcript-visible-events.js";
@@ -29,7 +32,10 @@ import {
   trackAsyncWork,
 } from "../../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
-import { openOpenClawAgentDatabase } from "../../../state/openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../../../state/openclaw-agent-db.js";
 import { observeMainThreadSql } from "../../../test-utils/main-thread-sql-spies.test-support.js";
 import {
   withOpenClawTestState,
@@ -660,6 +666,10 @@ describe("runEmbeddedAttemptSettledPhase", () => {
             event: Parameters<typeof appendTranscriptEventSnapshotSync>[1],
           ) => {
             const needsReconcile = vi.fn();
+            runOpenClawAgentWriteTransaction(
+              ({ db }) => markSessionTranscriptIndexDirtyInTransaction(db, target.sessionId),
+              toDatabaseOptions(resolveSqliteTranscriptScope(target)),
+            );
             expect(
               appendTranscriptEventSnapshotSync(
                 target,

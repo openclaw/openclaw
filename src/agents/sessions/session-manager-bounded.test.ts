@@ -16,6 +16,11 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "../../config/sessions/session-accessor.sqlite-active-context.js";
+import {
+  resolveSqliteTranscriptScope,
+  toDatabaseOptions,
+} from "../../config/sessions/session-accessor.sqlite-scope.js";
+import { appendTranscriptEventsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionTranscriptDatabasePath } from "../../config/sessions/session-accessor.transcript-target.js";
 import {
@@ -75,7 +80,12 @@ async function createSessionScope(sessionId: string, filename = "sessions.json")
         agentId: scope.agentId,
         path: resolveSessionTranscriptDatabasePath(scope),
       }),
-    appendText: (eventId: string, role: "user" | "assistant", content: string, parentId?: string) =>
+    appendText: (
+      eventId: string,
+      role: "user" | "assistant",
+      content: string,
+      parentId?: string | null,
+    ) =>
       appendTranscriptMessage(scope, {
         cwd: dir,
         eventId,
@@ -784,6 +794,67 @@ it.each([
   expect(manager.removeTrailingEntries((entry) => entry.id === removableId)).toBe(1);
   await reconcile(scope);
   expect(() => openWindow(4)).not.toThrow();
+});
+
+it.each([
+  { name: "a revised answer", copies: [], targetId: "question", kept: ["question"] },
+  {
+    name: "rejected thinking",
+    copies: ["copy"],
+    targetId: "copy",
+    kept: ["question", "copy"],
+  },
+])("keeps a large chat readable after $name", async ({ copies, targetId, kept }) => {
+  const { scope, openDatabase, appendText } = await createSessionScope("large-go-back");
+  await appendText("question", "user", "x".repeat(SYNC_REBUILD_MAX_BYTES + 1), null);
+  await appendText("answer", "assistant", "taken back", "question");
+  const transcriptScope = resolveSqliteTranscriptScope(scope);
+  for (const id of copies) {
+    const copy = {
+      type: "message",
+      id,
+      parentId: "question",
+      appendMode: "side",
+      message: { role: "assistant", content: "copied answer" },
+    };
+    runOpenClawAgentWriteTransaction(
+      (database) => appendTranscriptEventsInTransaction(database, transcriptScope, [copy]),
+      toDatabaseOptions(transcriptScope),
+    );
+  }
+  await appendTranscriptEvent(scope, { type: "leaf", id: "back", parentId: "answer", targetId });
+
+  expect(
+    openDatabase()
+      .db.prepare(
+        "SELECT needs_rebuild, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
+      )
+      .get(scope.sessionId),
+  ).toEqual({ needs_rebuild: 0, leaf_event_id: targetId });
+  const context = readSessionTranscriptBoundedActiveContextCore(scope, {
+    maxBytes: 2 * SYNC_REBUILD_MAX_BYTES,
+    maxEvents: 4,
+  });
+  expect(context.events.map((event) => (event as { id?: string }).id)).toEqual([
+    scope.sessionId,
+    ...kept,
+  ]);
+});
+
+it("indexes every hidden record saved before a chat's first message", async () => {
+  const { scope, openDatabase } = await createSessionScope("hidden-records-only");
+  for (const id of ["first", "second"]) {
+    await appendTranscriptEvent(scope, { type: "custom", id, appendMode: "side", customType: "x" });
+  }
+  await reconcile(scope);
+
+  expect(
+    openDatabase()
+      .db.prepare(
+        "SELECT event_seq FROM session_transcript_active_events WHERE session_id = ? ORDER BY active_position",
+      )
+      .all(scope.sessionId),
+  ).toHaveLength(2);
 });
 
 it("preserves inactive siblings when the bounded active branch fits its limits", async () => {

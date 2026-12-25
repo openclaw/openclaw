@@ -19,6 +19,7 @@ import {
 import { prepareSessionTranscriptProjectionAppend } from "./session-transcript-projection-append.js";
 import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import { transcriptEventResetNavigationSql, transcriptPredicateSql } from "./transcript-payload.js";
+import { isSessionTranscriptSideAppendEntry } from "./transcript-tree.js";
 
 type CachedHistoryProjection = {
   generation: string;
@@ -100,7 +101,7 @@ function extendVisibleHistoryProjection(
       return undefined;
     }
     const event: unknown = JSON.parse(row.event_json);
-    if (!isRecord(event) || event.type === "reset") {
+    if (!isRecord(event) || event.type === "reset" || isSessionTranscriptSideAppendEntry(event)) {
       return undefined;
     }
     if (row.message_position === null) {

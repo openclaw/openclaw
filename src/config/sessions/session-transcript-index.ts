@@ -38,6 +38,7 @@ import {
 } from "./session-transcript-projection-rebuild.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
+import { isSessionTranscriptSideAppendEntry } from "./transcript-tree.js";
 type TranscriptIndexDatabase = Pick<
   OpenClawAgentKyselyDatabase,
   | "session_windows"
@@ -329,10 +330,15 @@ export function createTranscriptIndexAppenderInTransaction(
   prepared?: { state: ReturnType<typeof readSessionTranscriptProjectionState> },
 ): {
   append: (params: TranscriptIndexAppend) => boolean;
+  repoint: (
+    apply: (
+      state: Readonly<SessionTranscriptProjectionState>,
+    ) => SessionTranscriptProjectionState | undefined,
+  ) => boolean;
   flushRows: () => void;
   flush: (windowUpdate?: TranscriptWindowUpdate) => TranscriptWindowPostimage | undefined;
   readPostimage: () =>
-    | { state: Readonly<SessionTranscriptProjectionState>; flushed: boolean }
+    | { state: Readonly<SessionTranscriptProjectionState>; flushed: boolean; forward: boolean }
     | undefined;
 } {
   const actor = readSessionActorTransactionState({ db }, { sessionId });
@@ -344,6 +350,7 @@ export function createTranscriptIndexAppenderInTransaction(
   let updateWatermark: ReturnType<typeof createWatermarkWriter> | undefined;
   let persisted = initial !== undefined;
   let pendingUpdatedAt: number | undefined;
+  let forward = true;
   const pendingActiveRows: PreparedSessionTranscriptProjection["activeRows"] = [];
   const pendingFtsRows: TranscriptIndexEntry[] = [];
   const flushPostgres = isPostgresSqlConnection(db)
@@ -417,6 +424,7 @@ export function createTranscriptIndexAppenderInTransaction(
         message_position: append.activeRow.messagePosition,
       });
     }
+    forward &&= !isSessionTranscriptSideAppendEntry(params.event);
     const nextWatermark = {
       ...append.cursor,
       needsRebuild: false,
@@ -431,6 +439,26 @@ export function createTranscriptIndexAppenderInTransaction(
   };
   return {
     append: appendEvent,
+    repoint(apply) {
+      if (
+        !watermark ||
+        watermark.needsRebuild ||
+        hasUnclassifiedEvents ||
+        pendingUpdatedAt !== undefined
+      ) {
+        return false;
+      }
+      const next = apply(watermark);
+      if (!next) {
+        return false;
+      }
+      watermark = next;
+      forward = false;
+      if (actor) {
+        actor.transcript.projection = { ...next, hasUnclassifiedEvents: false };
+      }
+      return true;
+    },
     flushRows,
     flush(windowUpdate) {
       if (flushPostgres) {
@@ -470,6 +498,7 @@ export function createTranscriptIndexAppenderInTransaction(
       return {
         state: watermark,
         flushed: persisted && pendingUpdatedAt === undefined && pendingActiveRows.length === 0,
+        forward,
       };
     },
   };
@@ -526,7 +555,7 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
     removedMessageIds?: readonly string[];
     retainedActiveCount?: number;
   },
-): void {
+): SessionTranscriptProjectionState {
   const kysely = getIndexKysely(db);
   const incremental = params.retainedActiveCount !== undefined;
   let retainedCount: number;
@@ -593,17 +622,15 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
     : params.next.activeRows.slice(retainedCount);
   insertActive(rowsToInsert);
   insertFts(rowsToInsert.flatMap((row) => (row.ftsEntry ? [row.ftsEntry] : [])));
-  createWatermarkWriter(
-    db,
-    sessionId,
-  )({
+  const state = {
     activeEventCount: params.next.activeRows.length + (incremental ? retainedCount : 0),
     activeMessageCount: params.next.activeMessageCount,
     indexedSeq: params.next.indexedSeq,
     leafEventId: params.next.leafEventId,
     needsRebuild: false,
-    updatedAt: Date.now(),
-  });
+  };
+  createWatermarkWriter(db, sessionId)({ ...state, updatedAt: Date.now() });
+  return state;
 }
 
 function rebuildSessionTranscriptIndexInTransaction(db: EngineConnection, sessionId: string): void {
