@@ -81,7 +81,7 @@ export interface ProcessSession {
     observe: (resumeTaskCleanup?: () => Promise<void>) => Promise<void>;
     setTaskRunId?: (taskRunId: string | undefined) => Promise<void>;
     setWakeRetired?: (retired: boolean) => Promise<void>;
-    cancel: (assertCurrent?: () => void) => void;
+    cancel: (assertCurrent?: () => void) => Promise<void>;
     remove: () => void;
     finalize: () => Promise<void>;
     drain: () => Promise<void>;
