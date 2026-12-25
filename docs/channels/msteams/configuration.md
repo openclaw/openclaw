@@ -130,6 +130,8 @@ Keys are under `channels.msteams`. Most can also be set under `accounts.<id>`.
 | `feedbackReflection`              | `true`                          | Follow-up after negative feedback.                                                                                                                                        |
 | `feedbackReflectionCooldownMs`    | -                               | Minimum time between those follow-ups.                                                                                                                                    |
 
+With `streaming.chunkMode` set to `newline`, adjacent paragraphs share a message when they fit within `textChunkLimit`, including the blank line between them. For example, with a 14-character limit, `Alpha`, `Beta`, and `Gamma` separated by blank lines produce two messages: `Alpha` and `Beta` together, then `Gamma`.
+
 **Team and channel overrides**
 
 Set these under `teams.<teamId>` or `teams.<teamId>.channels.<conversationId>`. The channel value wins.
