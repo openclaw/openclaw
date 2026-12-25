@@ -23,12 +23,13 @@ export class BtwOverlay implements Component, Focusable {
   focused = false;
   private readonly question: Text;
   private readonly answer: string;
-  private readonly lead: Text;
+  private readonly display: string;
+  private layout?: { width: number; rows: string[]; starts: number[] };
+  private anchor = 0;
   private noticeText = "";
   private scroll = 0;
   private pageSize = 1;
   private answerRow = 0;
-  private lastAnswerRow = 0;
 
   constructor(
     params: BtwOverlayParams,
@@ -41,21 +42,33 @@ export class BtwOverlay implements Component, Focusable {
   ) {
     this.answer = sanitizeTerminalControlsAndBinary(params.text);
     const display = sanitizeRenderableText(params.text).trim() || "(no output)";
-    this.lead = new Text(
-      `${params.isError ? "btw error" : "Your btw answer"}: ${display}`,
-      0,
-      0,
-    );
+    this.display = `${params.isError ? "btw error" : "Your btw answer"}: ${display}`;
     this.question = new Text(`Question: ${sanitizeRenderableLine(params.question)}`, 0, 0);
   }
 
   invalidate() {
-    this.lead.invalidate();
     this.question.invalidate();
   }
 
   render(width: number): string[] {
-    const answerLines = this.lead.render(width);
+    if (this.layout?.width !== width) {
+      const rows: string[] = [];
+      const starts: number[] = [];
+      let sourceOffset = 0;
+      for (const line of this.display.replace(/\t/g, "   ").split(/\r\n|\r|\n/u)) {
+        let from = 0;
+        for (const row of wrapTextWithAnsi(line, Math.max(1, width))) {
+          const start = Math.max(from, line.indexOf(row, from));
+          rows.push(row);
+          starts.push(sourceOffset + start);
+          from = start + row.length;
+        }
+        sourceOffset += line.length + 1;
+      }
+      this.layout = { width, rows, starts };
+      this.answerRow = Math.max(0, starts.findLastIndex((start) => start <= this.anchor));
+    }
+    const answerLines = this.layout.rows;
     const height = Math.max(1, this.actions.rows?.() ?? (process.stdout.rows || 24));
     const notice = this.noticeText ? [truncateToWidth(this.noticeText, width, "")] : [];
     const detailRoom = Math.max(0, height - notice.length - 1);
@@ -66,8 +79,6 @@ export class BtwOverlay implements Component, Focusable {
     const showRange = answerLines.length > available && available > 1;
     const room = Math.max(1, available - (showRange ? 1 : 0));
     this.pageSize = room;
-    this.lastAnswerRow = Math.max(0, answerLines.length - 1);
-    this.answerRow = Math.min(this.answerRow, this.lastAnswerRow);
     this.scroll = stableWindowStart(this.scroll, this.answerRow, answerLines.length, room);
     const shown = answerLines.slice(this.scroll, this.scroll + Math.min(room, available));
     const status = showRange
@@ -105,12 +116,16 @@ export class BtwOverlay implements Component, Focusable {
             : matchesKey(data, "pageUp")
               ? -this.pageSize
               : 0;
-      const next = Math.max(0, Math.min(this.lastAnswerRow, this.answerRow + step));
+      const lastRow = Math.max(0, (this.layout?.rows.length ?? 1) - 1);
+      const next = Math.max(0, Math.min(lastRow, this.answerRow + step));
       if (step && (next !== this.answerRow || this.noticeText)) {
         if (Math.abs(step) > 1) {
           this.scroll = Math.max(0, this.scroll + next - this.answerRow);
         }
-        this.answerRow = next;
+        if (next !== this.answerRow) {
+          this.anchor = this.layout?.starts[next] ?? this.anchor;
+          this.answerRow = next;
+        }
         this.noticeText = "";
         this.actions.requestRender();
       }

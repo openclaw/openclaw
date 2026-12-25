@@ -51,13 +51,17 @@ describe("side question presentation", () => {
     vi.useFakeTimers();
     const { presenter, chatLog } = setup();
     presenter.noteRunId("answered");
+    vi.advanceTimersByTime(55_000);
     presenter.noteRunId("empty");
     presenter.showResult({ ...answer, runId: "answered" });
     presenter.forgetRunId("answered", "empty");
-    vi.advanceTimersByTime(60_000);
+    vi.advanceTimersByTime(5_000);
+    expect(chatLog.addSystem.mock.calls).toEqual([["Asking side question"], ["Asking side question"]]);
+    vi.advanceTimersByTime(55_000);
     presenter.forgetRunId("empty", "empty");
     presenter.forgetRunId("empty", "empty");
     expect(chatLog.addSystem.mock.calls).toEqual([
+      ["Asking side question"],
       ["Asking side question"],
       ["Still waiting for a side answer."],
       ["btw ended without an answer."],
@@ -68,12 +72,15 @@ describe("side question presentation", () => {
     vi.useFakeTimers();
     const { presenter, chatLog } = setup();
     const h = createTuiCommandHandlersHarness({
-      sendChat: vi.fn().mockResolvedValue({ runId: "accepted", status: "in_flight" }),
+      sendChat: vi.fn(async () => {
+        vi.advanceTimersByTime(55_000);
+        return { runId: "accepted", status: "in_flight" as const };
+      }),
     });
     h.noteLocalBtwRunId.mockImplementation(presenter.noteRunId);
     h.forgetLocalBtwRunId.mockImplementation(presenter.forgetRunId);
     await h.handleCommand("/btw status?");
-    vi.advanceTimersByTime(60_000);
+    vi.advanceTimersByTime(5_000);
     expect(chatLog.addSystem.mock.calls).toEqual([
       ["Asking side question"],
       ["Still waiting for a side answer."],

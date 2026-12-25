@@ -1063,8 +1063,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       }
       if (isBtw) {
         if (rekeyed) {
-          forgetRunId?.(runId);
-          noteLocalBtwRunId?.(acceptedRunId);
+          noteLocalBtwRunId?.(acceptedRunId, runId);
         }
         return;
       }

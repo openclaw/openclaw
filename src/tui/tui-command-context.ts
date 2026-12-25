@@ -34,7 +34,7 @@ export type CommandHandlerContext = {
     requestSelection?: { sessionKey: string; agentId: string },
   ) => boolean;
   noteLocalRunId?: (runId: string) => void;
-  noteLocalBtwRunId?: (runId: string) => void;
+  noteLocalBtwRunId?: (runId: string, previousRunId?: string) => void;
   forgetLocalRunId?: (runId: string) => void;
   forgetLocalBtwRunId?: (runId: string, outcome?: "empty") => void;
   consumeCompletedRunForPendingSend?: (runId: string) => boolean;

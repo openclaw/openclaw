@@ -105,6 +105,22 @@ describe("BtwOverlay", () => {
     expect(cursorRow(overlay)).toBe("Your btw answer: alpha bravo charlie delta echo");
   });
 
+  it("keeps the same passage across repeated widening and narrowing", () => {
+    const answer = Array.from({ length: 48 }, (_, i) => `word-${i}`).join(" ");
+    const { overlay } = make(undefined, false, answer);
+    const focus = (width: number) =>
+      strip(overlay.render(width).find((row) => row.includes(CURSOR_MARKER)) ?? "");
+    focus(16);
+    for (let i = 0; i < 8; i++) {
+      overlay.handleInput("\x1b[B");
+    }
+    const narrow = focus(16);
+    const firstWord = narrow.split(" ")[0];
+    expect(firstWord).toMatch(/^word-\d+$/u);
+    expect(focus(44).split(" ")).toContain(firstWord);
+    expect(focus(16)).toBe(narrow);
+  });
+
   it("bounds a wrapped question and keeps focus visible on tiny terminals", async () => {
     let height = 4;
     const overlay = new BtwOverlay(

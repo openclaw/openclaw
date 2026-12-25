@@ -662,15 +662,16 @@ describe("tui command handlers", () => {
       status === "in_flight" ? "/btw continue detached" : "/side finish detached",
     );
     const sent = firstMockArg(h.sendChat, "sendChat") as { runId: string };
-    expect(h.forgetLocalBtwRunId).toHaveBeenCalledWith(sent.runId);
     expect(h.state).toMatchObject({ activeChatRunId: "run-main", pendingSubmit: null });
     if (status === "in_flight") {
       expect(h.noteLocalBtwRunId).toHaveBeenCalledWith(sent.runId);
-      expect(h.noteLocalBtwRunId).toHaveBeenCalledWith("accepted-btw");
+      expect(h.noteLocalBtwRunId).toHaveBeenCalledWith("accepted-btw", sent.runId);
+      expect(h.forgetLocalBtwRunId).not.toHaveBeenCalled();
       expectUnused(h.noteLocalRunId, h.addUser);
       expect(h.state.sessionProjection).toBeUndefined();
       expect(h.setActivityStatus).not.toHaveBeenCalled();
     } else {
+      expect(h.forgetLocalBtwRunId).toHaveBeenCalledWith(sent.runId);
       expect(h.forgetLocalBtwRunId).toHaveBeenCalledWith("accepted-btw");
     }
     if (status === "error") {

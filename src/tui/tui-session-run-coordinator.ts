@@ -23,7 +23,7 @@ export function createTuiRunIdTracker<T = void>() {
       }
     },
     get: (runId: string) => runIds.get(runId),
-    hasValue: (value: T) => Array.from(runIds.values()).includes(value),
+    values: () => runIds.values(),
     forget: (runId: string) => void runIds.delete(runId),
     has: (runId: string) => runIds.has(runId),
     clear: () => runIds.clear(),

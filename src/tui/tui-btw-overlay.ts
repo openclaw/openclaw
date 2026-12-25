@@ -17,13 +17,35 @@ export function createBtwPresenter(deps: {
   openOverlay: TUI["showOverlay"];
   closeOverlay: (handle: OverlayHandle) => void;
 }) {
-  const runs = createTuiRunIdTracker<"waiting" | "answered">();
+  const runs = createTuiRunIdTracker<{ answered: boolean; remindAt?: number }>();
   let handle: OverlayHandle | undefined;
   let waiting: ReturnType<typeof setTimeout> | undefined;
 
   const stopWaiting = () => {
     clearTimeout(waiting);
     waiting = undefined;
+  };
+  const scheduleNotice = () => {
+    stopWaiting();
+    let next = Infinity;
+    for (const run of runs.values()) {
+      next = Math.min(next, run?.remindAt ?? Infinity);
+    }
+    if (!Number.isFinite(next)) {
+      return;
+    }
+    waiting = setTimeout(() => {
+      const now = Date.now();
+      for (const run of runs.values()) {
+        if (run?.remindAt !== undefined && run.remindAt <= now) {
+          delete run.remindAt;
+          deps.chatLog.addSystem("Still waiting for a side answer.");
+        }
+      }
+      deps.tui.requestRender();
+      scheduleNotice();
+    }, Math.max(0, next - Date.now()));
+    waiting.unref();
   };
   const clear = () => {
     if (!deps.screenReader) {
@@ -37,29 +59,34 @@ export function createBtwPresenter(deps: {
   return {
     clear,
     isRunId: runs.has,
-    noteRunId: (runId: string) => {
-      runs.note(runId, "waiting");
-      if (deps.screenReader && !waiting) {
-        deps.chatLog.addSystem("Asking side question");
-        waiting = setTimeout(() => {
-          waiting = undefined;
-          deps.chatLog.addSystem("Still waiting for a side answer.");
-          deps.tui.requestRender();
-        }, BTW_ANSWER_TIMEOUT_MS);
-        waiting.unref();
+    noteRunId: (runId: string, previousRunId?: string) => {
+      if (previousRunId) {
+        if (runs.has(previousRunId)) {
+          const run = runs.get(previousRunId);
+          runs.forget(previousRunId);
+          runs.note(runId, run);
+        }
+        return;
       }
+      if (runs.has(runId)) {
+        return;
+      }
+      if (!deps.screenReader) {
+        runs.note(runId);
+        return;
+      }
+      runs.note(runId, { answered: false, remindAt: Date.now() + BTW_ANSWER_TIMEOUT_MS });
+      deps.chatLog.addSystem("Asking side question");
+      scheduleNotice();
     },
     forgetRunId: (runId: string, outcome?: "empty") => {
-      if (deps.screenReader && outcome === "empty" && runs.get(runId) === "waiting") {
+      const run = runs.get(runId);
+      if (outcome === "empty" && run && !run.answered) {
         deps.chatLog.addSystem("btw ended without an answer.");
       }
       runs.forget(runId);
-      if (waiting) {
-        queueMicrotask(() => {
-          if (!runs.hasValue("waiting")) {
-            stopWaiting();
-          }
-        });
+      if (run?.remindAt !== undefined) {
+        scheduleNotice();
       }
     },
     clearRunIds: () => {
@@ -71,11 +98,11 @@ export function createBtwPresenter(deps: {
         deps.chatLog.showBtw(params);
         return;
       }
-      if (runId && runs.has(runId)) {
-        runs.note(runId, "answered");
-      }
-      if (waiting && !runs.hasValue("waiting")) {
-        stopWaiting();
+      const run = runId ? runs.get(runId) : undefined;
+      if (run) {
+        run.answered = true;
+        delete run.remindAt;
+        scheduleNotice();
       }
       clear();
       handle = deps.openOverlay(
