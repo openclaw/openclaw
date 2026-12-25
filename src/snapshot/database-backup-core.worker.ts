@@ -183,6 +183,7 @@ export async function capturePostgresSchema(params: {
   assertCurrent: () => void;
 }): Promise<PostgresExportEnvelope> {
   const { client, descriptor, anchor } = params;
+  await client.query("SET quote_all_identifiers = off");
   let schema: string | undefined;
   const marker = params.prune
     ? JSON.stringify({
@@ -333,6 +334,7 @@ export async function verifyPostgresCaptureOnConnection(
 ) {
   signal?.throwIfAborted();
   const { schema, source, verification } = manifest;
+  await db.query("SET quote_all_identifiers = off");
   if (!schema) {
     throw new Error("Expected a PostgreSQL server capture.");
   }
@@ -430,7 +432,7 @@ async function assertCaptureHasNoExternalDependents(client: Client, schema: stri
          CASE WHEN coalesce(rule.ev_class, trig.tgrelid, def.adrelid) IS NULL THEN d.classid ELSE 'pg_catalog.pg_class'::regclass END,
          coalesce(rule.ev_class, trig.tgrelid, def.adrelid, d.objid), d.objsubid
        ) dependent
-      WHERE d.deptype <> 'i' AND dependent.schema IS DISTINCT FROM $1
+      WHERE d.deptype <> 'i' AND dependent.schema IS DISTINCT FROM pg_catalog.quote_ident($1)
       LIMIT 1`,
     [schema],
   );
@@ -519,6 +521,9 @@ export async function pruneOrphanedPostgresCaptures(
   { singleConnection, config }: { singleConnection?: boolean; config?: OpenClawConfig } = {},
 ) {
   const manualOnly = params.manualOnly ?? (singleConnection ? "capacity" : undefined);
+  if (!manualOnly) {
+    await client.query("SET quote_all_identifiers = off");
+  }
   const assertCurrent = async () => {
     await params.assertCurrent();
     params.signal?.throwIfAborted();

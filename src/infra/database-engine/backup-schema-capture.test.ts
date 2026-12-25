@@ -954,12 +954,27 @@ async function markRetiring(client: Client, schema: string) {
 
 it
   .skipIf(!connection)
-  .each(["published", "staged", "marker-only", "view after rename", "statistics after rename"])(
+  .each([
+    "published",
+    "quoted names",
+    "staged",
+    "marker-only",
+    "view after rename",
+    "statistics after rename",
+  ])(
   "keeps a capture and its external reporting object until the dependency is removed (%s)",
   (phase) =>
     withSeededWorkboard(async (seeded) => {
       const { client, namespaces } = seeded;
-      const old = await captureDoctorServer(seeded);
+      assert(connection);
+      const url = new URL(connection);
+      const quoted = phase === "quoted names";
+      if (quoted) {
+        url.searchParams.set("options", "-c quote_all_identifiers=on");
+      }
+      const capture = () =>
+        captureDoctorServer(seeded, undefined, quoted ? url.toString() : connection);
+      const old = await capture();
       await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
       const reporting = `reporting_${randomUUID().replaceAll("-", "")}`;
       namespaces.add(reporting);
@@ -988,7 +1003,7 @@ it
         await markRetiring(client, old.schema);
         await fs.rm(directory, { recursive: true });
       }
-      const run = () => withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
+      const run = () => withDoctorRetention({ maxAgeDays: 1 }, capture);
       const rename = fs.rename;
       const late = afterRename
         ? vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
