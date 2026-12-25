@@ -1,5 +1,5 @@
 import { resolveGroupToolPolicy } from "../../agents/agent-tools.policy.js";
-import { getFinishedSession } from "../../agents/bash-process-registry.js";
+import { getFinishedSession, matchesProcessOwner } from "../../agents/bash-process-registry.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -308,8 +308,10 @@ export function createCronPromptExecutor(
               const session = getFinishedSession(id);
               return (
                 session &&
-                session.agentId === params.agentId &&
-                session.sessionKey === params.runSessionKey &&
+                matchesProcessOwner(session, {
+                  agentId: params.agentId,
+                  sessionKey: params.runSessionKey,
+                }) &&
                 isSuccessfulCronExecExit(session.terminalStatus, session)
               );
             });

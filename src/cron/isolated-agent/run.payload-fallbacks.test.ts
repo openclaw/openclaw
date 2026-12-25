@@ -1,11 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  addSession,
-  deleteSession,
-  getExecYieldResume,
-  markExited,
-} from "../../agents/bash-process-registry.js";
+import { addSession, deleteSession } from "../../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
+import { awaitExecsForYield, maybeNotifyOnExit } from "../../agents/bash-tools.exec-notify.js";
+import { settleExecProcessExit } from "../../agents/bash-tools.exec-settlement.js";
 import type { RunModelWorkState } from "../../agents/embedded-agent-runner/run/retry-budget.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import {
@@ -164,8 +161,24 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
             outcome: "success",
             result: { details: { status: "running", sessionId: session.id } },
           });
-          markExited(session, exitCode, null, "completed", "exit");
-          getExecYieldResume(session)?.exits.push("Command finished");
+          await awaitExecsForYield([session]);
+          await settleExecProcessExit({
+            session,
+            outcome: {
+              status: "completed",
+              exitCode,
+              exitSignal: null,
+              exitReason: "exit",
+              durationMs: 1,
+              aggregated: "",
+              timedOut: false,
+            },
+            notifyOnExit: (finished, status) => maybeNotifyOnExit(finished, status, false),
+            failureOutcome: (error) => {
+              throw error;
+            },
+          });
+          expect(session.sessionKey).toBeUndefined();
           return { payloads: [], meta: { yielded: true, agentMeta: {} } };
         },
       );

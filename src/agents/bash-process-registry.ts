@@ -782,7 +782,7 @@ export function settleNotifyOnExit(session: ProcessSession) {
   delete session.notifyOnExitRemoval;
 }
 
-function matchesProcessOwner(
+export function matchesProcessOwner(
   session: ProcessSession,
   reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
 ): boolean {
