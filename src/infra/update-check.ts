@@ -574,7 +574,7 @@ export async function fetchNpmTagVersion(
 ): Promise<NpmTagStatus> {
   const { tag, ...options } = params;
   const runNpm =
-    options.command || options.runCommand || options.registryUrl
+    options.command || "runCommand" in options || options.registryUrl
       ? undefined
       : createNpmMetadataCommandRunner();
   const runCommand: typeof runNpm =

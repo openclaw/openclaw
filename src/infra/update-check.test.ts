@@ -72,7 +72,7 @@ it.each([
       (await checkUpdateStatus({ root: null, includeRegistry: true })).registry?.latestVersion,
   },
 ])("allows slow registry metadata for $name", async ({ run }) => {
-  vi.spyOn(executablePath, "resolveExecutablePath").mockReturnValue(undefined);
+  vi.spyOn(executablePath, "isExecutableFile").mockReturnValue(false);
   vi.useFakeTimers();
   vi.stubGlobal(
     "fetch",
@@ -251,7 +251,7 @@ it("stops the npm lookup when the caller cancels", async () => {
 });
 
 it.skipIf(process.versions.bun)("checks the public registry when npm is missing", async () => {
-  vi.spyOn(executablePath, "resolveExecutablePath").mockReturnValue(undefined);
+  vi.spyOn(executablePath, "isExecutableFile").mockReturnValue(false);
   registryReply("latest", { json: { version: "2026.6.7" } });
 
   const { registry } = await checkUpdateStatus({ root: null, includeRegistry: true });
@@ -575,7 +575,7 @@ it("formats branch, detached tag, and non-git installs", () => {
 it.each(["beta", "latest"])(
   "uses the available beta-channel target when %s fails",
   async (failedTag) => {
-    vi.spyOn(executablePath, "resolveExecutablePath").mockReturnValue(undefined);
+    vi.spyOn(executablePath, "isExecutableFile").mockReturnValue(false);
     const selectedTag = failedTag === "beta" ? "latest" : "beta";
     for (const tag of ["beta", "latest"]) {
       registryReply(

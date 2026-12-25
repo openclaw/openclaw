@@ -9,9 +9,10 @@ import {
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
 import { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
-import { resolveExecutablePath } from "./executable-path.js";
+import { isExecutableFile } from "./executable-path.js";
 import { cancelUnreadResponseBody } from "./http-body.js";
 import { tryReadJson } from "./json-files.js";
+import { type NodeNpm, resolveNodeNpm } from "./node-npm.js";
 import { resolveNpmCommand } from "./npm-command.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
@@ -58,14 +59,15 @@ export type NpmMetadataCommandRunner = (
   code: number | null;
 }>;
 
-export function createNpmMetadataCommandRunner(npm?: {
-  command: string;
-  node: string;
-}): NpmMetadataCommandRunner | undefined {
-  const baseEnv = withNodeRuntimePath(process.env, npm?.node ?? process.execPath);
-  if (!npm && !process.versions.bun && !resolveExecutablePath("npm", { env: baseEnv })) {
+export function createNpmMetadataCommandRunner(
+  selected?: NodeNpm,
+): NpmMetadataCommandRunner | undefined {
+  const npm =
+    selected ?? (process.versions.bun ? undefined : resolveNodeNpm(process.execPath, process.env));
+  if (!selected && npm && !isExecutableFile(npm.command)) {
     return undefined;
   }
+  const baseEnv = withNodeRuntimePath(process.env, npm?.node ?? process.execPath);
   return async (argv, options) => {
     const command = [...(npm ? [npm.command] : resolveNpmCommand([])), ...argv.slice(1)];
     const result = await runCommandWithTimeout(command, {
