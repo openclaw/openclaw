@@ -557,6 +557,7 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
   >;
   startedAt: number;
   target: ReplyMessageInjectionTarget;
+  onActiveRunSteerAccepted?: (targetRunId: string) => void;
 }): Promise<boolean> {
   const { context, ctx, session } = params;
   const { agentId, cfg, clientRunId, entry, sessionKey, storePath } = session;
@@ -566,6 +567,12 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
     attempt: params.attempt,
     target: params.target,
     inboundAudio: hasInboundAudio(finalizedCtx),
+    onOutcome: (outcome) => {
+      const steeredRunId = params.attempt.targetRunId ?? params.target.runId;
+      if (outcome === "accepted" && steeredRunId) {
+        params.onActiveRunSteerAccepted?.(steeredRunId);
+      }
+    },
   });
   if (finalization.status === "rejected") {
     return false;

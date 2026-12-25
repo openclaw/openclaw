@@ -358,6 +358,41 @@ describe("steered realtime relay consults", () => {
     expect(bridge.sendUserMessage.mock.calls).toEqual([answer, answer]);
   });
 
+  it.each([false, true])(
+    "sends a rejected answer before later text (forced: %s)",
+    async (forced) => {
+      startConsult("second");
+      const { forcedConsults } = relay.harness;
+      if (forced) {
+        forcedConsults.markStarted(forcedConsults.prepare("Which Wi-Fi?", { id: "second" })!);
+      }
+      follow("second");
+      const send = forced ? bridge.sendUserMessage : bridge.submitToolResult;
+      const reject = () => {
+        throw new Error("provider rejected");
+      };
+      send.mockImplementationOnce(reject).mockImplementationOnce(reject);
+      reply("The answer");
+      await vi.advanceTimersByTimeAsync(0);
+      for (const text of ["Checking the rest", "Almost done"]) {
+        reply(text);
+        await playResponse();
+      }
+      const sent = forced
+        ? bridge.sendUserMessage.mock.calls.map(([text]) => text)
+        : results().map(([, result]) => (result as { result: string }).result);
+      expect(sent).toEqual([
+        expect.stringMatching(/The answer$/),
+        expect.stringMatching(/The answer\n\nChecking the rest$/),
+        expect.stringMatching(/The answer\n\nChecking the rest\n\nAlmost done$/),
+      ]);
+      reply("One more thing");
+      await playResponse();
+      expect(bridge.sendUserMessage.mock.lastCall?.[0]).toMatch(/\nOne more thing$/);
+      expect(bridge.sendUserMessage.mock.lastCall?.[0]).not.toContain("The answer");
+    },
+  );
+
   it("answers the newest consult when the provider rejects closing an older one", async () => {
     steer("second");
     steer("third");

@@ -56,7 +56,7 @@ export class SteeredReplyFollower implements SteeredReplies {
   private lastReply: string | undefined;
   private waitingTexts: string[] | undefined;
   private readonly waitingAnswers = new Set<{ recipient?: string; callIds: string[] }>();
-  private readonly rejectedAnswers = new Map<string, unknown>();
+  private readonly rejectedAnswers = new Map<string, string>();
   private waitingLaterEntries = 0;
   private preambleOpen = false;
   private ended = false;
@@ -269,23 +269,31 @@ export class SteeredReplyFollower implements SteeredReplies {
       this.session.speech.noteResponseExpected();
       return open.map((callId, index) =>
         index === open.length - 1
-          ? this.answer(callId, { result: texts.join("\n\n") })
+          ? this.answer(callId, texts.join("\n\n"))
           : this.settle(callId, buildAlreadyDeliveredToolResult(), true),
       );
     }
     const text = laterTexts.join("\n\n");
     if (text) {
       this.session.speech.noteResponseExpected();
+      const rejected = this.stillOpen([...this.rejectedAnswers.keys()]);
+      if (rejected.length > 0) {
+        return rejected.map((callId, index) => {
+          const answer = this.rejectedAnswers.get(callId)!;
+          return this.answer(callId, index < rejected.length - 1 ? answer : `${answer}\n\n${text}`);
+        });
+      }
       this.session.bridge.sendUserMessage(buildLaterReplySpeechPrompt(text));
     }
     return [];
   }
 
-  private async answer(callId: string, result: unknown): Promise<void> {
+  /** An answer the provider rejects is sent again with the next reply, or when the run ends. */
+  private async answer(callId: string, text: string): Promise<void> {
     try {
-      await this.settle(callId, result);
+      await this.settle(callId, { result: text });
     } catch (error) {
-      this.rejectedAnswers.set(callId, result);
+      this.rejectedAnswers.set(callId, text);
       throw error;
     }
   }
@@ -331,7 +339,7 @@ export class SteeredReplyFollower implements SteeredReplies {
         }
         return open.map((callId, index) =>
           rejected.includes(callId)
-            ? this.settle(callId, this.rejectedAnswers.get(callId))
+            ? this.settle(callId, { result: this.rejectedAnswers.get(callId) })
             : this.settle(callId, result, silent || index < open.length - 1),
         );
       },

@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 import * as cliRunner from "../agents/cli-runner.js";
 import { createSteeredCliMessageInjection } from "../agents/cli-runner/execute-plugin.steered-transcript.js";
 import { attachCliReplyBackend } from "../agents/cli-runner/execution-target.js";
+import { admitCliRunParams } from "../agents/cli-runner/run-admission.js";
 import { captureCliRunToolAuthority } from "../agents/cli-runner/tool-authority.js";
 import { runWithCliTurn } from "../agents/cli-runner/turn-admission.js";
 import {
@@ -23,6 +24,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import {
   captureSessionControllerSettlement,
   getCurrentSessionControllerOwner,
@@ -35,9 +37,12 @@ import { controlTalkAgentRun } from "../talk/agent-run-control.js";
 import { createOrResumeClientVoiceSession } from "../talk/client-voice-session.js";
 import { clientVoiceSessionTesting } from "../talk/client-voice-session.test-support.js";
 import type { RealtimeVoiceBridge } from "../talk/provider-types.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { observeGatewayRunExecution } from "./agent-command.test-helpers.js";
+import { QuestionManager } from "./question-manager.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
+import { requestParams } from "./server-methods/question.test-support.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 import { createTalkClientAgentConsultRunner } from "./talk/client-agent-consult.js";
@@ -497,7 +502,8 @@ function mockCliTurn(finalText: string, injectable = true) {
   const started = createDeferredCore();
   const finish = createDeferredCore();
   runCliAgent.mockImplementation(async (input) =>
-    runWithCliTurn(input, async (params) => {
+    runWithCliTurn(input, async (candidate) => {
+      const params = await admitCliRunParams(candidate, "main");
       using policy = captureCliRunToolAuthority(params, {
         agentId: "main",
         workspaceDir: params.workspaceDir!,
@@ -613,8 +619,13 @@ async function toolCall(question: string, relaySessionId: string) {
   return { callId, runId: expectDefined(runId as string | undefined, "consult run ID") };
 }
 
-it("speaks the answer to a voice consult that was steered into the running one", async () => {
+it.each([
+  { pendingQuestion: false, name: "steered into the running one" },
+  { pendingQuestion: true, name: "steered past a pending question" },
+])("speaks the answer to a voice consult $name", async ({ pendingQuestion }) => {
   await prepare({});
+  const questionManager = new QuestionManager(createTestGatewayScheduler());
+  context.questionManager = questionManager;
   const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
   const provider = createIdleRelayProvider();
   const createBridge = provider.createBridge;
@@ -647,11 +658,19 @@ it("speaks the answer to a voice consult that was steered into the running one",
   const active = await toolCall("Start the long voice task", relaySessionId);
   await cli.started;
   try {
+    const runId = expectDefined(cli.runId(), "active CLI run ID");
+    if (pendingQuestion) {
+      const question = expectDefined(requestParams.questions[0], "question");
+      questionManager.request({
+        ...requestParams,
+        questions: [question, { ...question, questionId: "second" }],
+        timeoutMs: 60_000,
+        requesterRun: getAgentRunContext(runId)?.delegatedAuthority?.operationalRunInstance,
+      });
+    }
     const steered = await toolCall("STEERED_QUESTION", relaySessionId);
     await vi.waitFor(() => expect(relay.steeredReplies.size).toBe(1));
     expect(cli.writes()).toBe(1);
-
-    const runId = expectDefined(cli.runId(), "active CLI run ID");
     const text = "STEERED_INTERIM_REPLY";
     emitAgentEvent({ runId, stream: "assistant", data: { text, delta: text } });
     emitAgentEvent({ runId, stream: "tool", data: { phase: "start", name: "read" } });

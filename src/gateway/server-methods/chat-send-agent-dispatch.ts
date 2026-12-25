@@ -418,6 +418,12 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             workspacePreparation.assertCurrent();
           }
           const assertWorkspaceRunOwnership = workspacePreparation?.assertCurrent;
+          const onActiveRunSteerAccepted = (steeredRunId: string) =>
+            followSteeredTalkConsult({
+              connId: client?.connId,
+              consultRunId: clientRunId,
+              steeredRunId,
+            });
           if (messageInjectionAttempt) {
             using _ = diagnostics.scope("detail.run_admission.steer_finalize");
             const injected = await finalizeAcceptedChatSendMessageInjection({
@@ -429,6 +435,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               session,
               startedAt: admissionStartedAt,
               target: messageInjectionTarget!,
+              onActiveRunSteerAccepted,
             });
             assertWorkspaceRunOwnership?.();
             if (injected) {
@@ -554,12 +561,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   abortSignal: activeRunAbort.controller.signal,
                   getProviderLoginConfig: context.getRuntimeConfig,
                   onFollowupQueueDisposition: queuedFollowup.onQueueDisposition,
-                  onActiveRunSteerAccepted: (steeredRunId) =>
-                    followSteeredTalkConsult({
-                      connId: client?.connId,
-                      consultRunId: clientRunId,
-                      steeredRunId,
-                    }),
+                  onActiveRunSteerAccepted,
                   onQueuedFollowupReplyBatch: queuedFollowup.onQueuedFollowupReplyBatch,
                   turnAdoptionLifecycle: queuedFollowup.lifecycle,
                   images: replyOptionImages,
