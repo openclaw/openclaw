@@ -311,6 +311,10 @@ export async function runCliFallbackCandidate(
               assertCurrent: assertSettlementCurrent,
             })
           : current;
+        // CLI tooling reads the session entry and MCP also considers the exec override.
+        // Keep both projections local to the admitted scheduled turn.
+        const scheduledReadOnly =
+          params.preparedRunAdmission?.executionGrant?.scheduledOwnerReadOnly;
         const candidateResult = await runCliAgentWithLifecycle({
           runId: params.runId,
           lifecycleGeneration: params.lifecycleGeneration,
@@ -446,7 +450,12 @@ export async function runCliFallbackCandidate(
               : {}),
             sessionKey,
             sessionTarget,
-            sessionEntry,
+            sessionEntry: scheduledReadOnly
+              ? {
+                  ...(sessionEntry ?? { sessionId: turn.followupRun.run.sessionId, updatedAt: 0 }),
+                  permissionMode: "read-only",
+                }
+              : sessionEntry,
             chatType:
               normalizeChatType(turn.followupRun.originatingChatType) ??
               normalizeChatType(turn.sessionCtx.ChatType) ??
@@ -483,7 +492,9 @@ export async function runCliFallbackCandidate(
             modelContextTokens: selectedModelEntry?.contextTokens,
             contextWindow: sessionEntry?.contextWindow,
             provider: params.cliExecutionProvider,
-            execOverrides: turn.followupRun.run.execOverrides,
+            execOverrides: scheduledReadOnly
+              ? { ...turn.followupRun.run.execOverrides, mode: "deny" }
+              : turn.followupRun.run.execOverrides,
             bashElevated: turn.followupRun.run.bashElevated,
             model: params.model,
             thinkLevel: params.candidateThinkLevel,

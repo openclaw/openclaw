@@ -17,6 +17,8 @@ import {
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { resolveSqliteScope } from "../../config/sessions/session-accessor.sqlite-scope.js";
+import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -467,6 +469,43 @@ it.each(["ordinary", "rejected-clear", "room-event"] as const)(
     expect(state.runCliAgentMock).toHaveBeenCalledOnce();
     expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
     expect(readBinding()).toEqual(binding);
+  },
+);
+
+it.each([true, false])(
+  "uses the admitted owner restriction (%s) rather than stale destination permissions for CLI and MCP",
+  async (restricted) => {
+    useCliFallback();
+    const followupRun = createCliFollowupRun();
+    followupRun.run.scheduledAutomation = {
+      ...TEST_SCHEDULED_TURN,
+      ...(restricted ? { ownerReadOnly: true as const } : {}),
+      admissionSource: "requester-schedule",
+      job: makeCronJob({ sessionTarget: "session:daily", wakeMode: "now" }),
+    };
+    followupRun.run.permissionMode = "read-only";
+    const entry: SessionEntry = { sessionId: "session", updatedAt: 1, permissionMode: "workspace" };
+    state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+    const result = await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun }),
+      getActiveSessionEntry: () => entry,
+    });
+    expect(result.kind).toBe("success");
+    const run = state.runCliAgentMock.mock.calls[0]?.[0];
+    assert(run);
+    expect(run.sessionEntry?.permissionMode).toBe(restricted ? "read-only" : "workspace");
+    expect(run.execOverrides?.mode).toBe(restricted ? "deny" : undefined);
+    expect(
+      buildCliMcpGrantContext({
+        run,
+        config: run.config ?? {},
+        requireExplicitMessageTarget: true,
+        agentId: "main",
+        modelProvider: "anthropic",
+        modelId: CLI.model,
+      }).execSession?.permissionMode,
+    ).toBe(restricted ? "read-only" : "workspace");
+    expect(entry.permissionMode).toBe("workspace");
   },
 );
 
