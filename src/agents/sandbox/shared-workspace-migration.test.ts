@@ -1495,7 +1495,7 @@ it.each(["docker", "podman"] as const)(
     config.agents!.defaults!.sandbox!.backend = backend;
     const execute = vi.mocked(execContainer).getMockImplementation()!;
     vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
-      if (engine.id === backend && args[0] === "info") {
+      if (engine.id === backend && args[0] === "ps") {
         throw new Error("configured engine unavailable");
       }
       return await execute(engine, args, options);
