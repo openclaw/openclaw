@@ -125,9 +125,9 @@ export function renderChatModelAccountControl(
     return undefined;
   }
   const currentInventory = accountInventory(params, selection);
-  const provider = params.model.includes("/")
-    ? normalizeChatModelProviderId(params.model.slice(0, params.model.indexOf("/")))
-    : "";
+  const separator = params.model.indexOf("/");
+  const provider =
+    separator < 0 ? "" : normalizeChatModelProviderId(params.model.slice(0, separator));
   const selectAccount = (value: string, event: MouseEvent) => {
     event.stopPropagation();
     if (!currentInventory.isCurrent() || params.ownsSelection?.() === false || params.disabled) {

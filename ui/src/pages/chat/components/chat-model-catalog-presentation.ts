@@ -76,22 +76,21 @@ export function resolveChatModelPickerLabel(
 ): string {
   if (!entry) {
     const { model, profile } = splitTrailingAuthProfile(fallbackLabel);
-    if (profile?.startsWith("personal:")) {
-      return t("chat.modelControls.savedPersonalAccountModel", { model });
-    }
+    return profile?.startsWith("personal:")
+      ? t("chat.modelControls.savedPersonalAccountModel", { model })
+      : fallbackLabel;
   }
   const label =
-    entry && normalizeChatModelProviderId(entry.provider) === "openai"
+    normalizeChatModelProviderId(entry.provider) === "openai"
       ? entry.name.trim() || fallbackLabel
       : fallbackLabel;
-  if (runtimeId !== "codex" || !entry) {
+  if (runtimeId !== "codex") {
     return label;
   }
-  const runtimeIds = new Set([
-    entry.agentRuntime?.id,
-    ...(entry.runtimeChoices ?? []).map((choice) => choice.agentRuntime.id),
-  ]);
-  return runtimeIds.has("openclaw") && runtimeIds.has("codex") ? `${label} codex` : label;
+  const supportsRuntime = (id: string) =>
+    entry.agentRuntime?.id === id ||
+    entry.runtimeChoices?.some((choice) => choice.agentRuntime.id === id);
+  return supportsRuntime("openclaw") && supportsRuntime("codex") ? `${label} codex` : label;
 }
 
 export function resolveChatModelSnapshot(

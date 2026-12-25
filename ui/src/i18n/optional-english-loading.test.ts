@@ -402,7 +402,9 @@ it("keeps sidebar and chat actions readable before and after the Sessions page l
   );
   expect(manager.t("sessionsView.goal")).toBe("Ziel");
   expect(en.sessionsView).toBe(sessionsView);
-  expect(manager.t("profilePage.modelAccounts.loadMore")).toBe("Load more saved accounts");
+  expect(manager.t("profilePage.modelAccounts.loadMore")).toBe(
+    "profilePage.modelAccounts.loadMore",
+  );
   expect(manager.t("profilePage.modelAccounts.inventoryFailed")).toBe(
     "Couldn’t load saved accounts. Refresh to try again.",
   );
@@ -425,6 +427,7 @@ it("keeps sidebar and chat actions readable before and after the Sessions page l
   expect(en.sessionsView).toBe(sessionsView);
 
   await import("../pages/profile/model-accounts.tsx");
+  expect(manager.t("profilePage.modelAccounts.loadMore")).toBe("Load more saved accounts");
   expect(manager.t("profilePage.modelAccounts.connectAction")).toBe("Sign in");
 });
 
