@@ -675,6 +675,12 @@ describe("ask_user", () => {
       ["Staging (Recommended)", "Production"],
     ],
     [
+      "as one answer when it asks about an option",
+      ["Staging", "Production"],
+      "Staging, how would that work?",
+      ["Staging, how would that work?"],
+    ],
+    [
       "as a list before a recommended option with the same words",
       ["Staging, Production (Recommended)", "Staging", "Production"],
       "Staging, Production",

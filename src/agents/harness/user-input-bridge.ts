@@ -252,24 +252,27 @@ export function buildAgentHarnessUserInputAnswers(
   questions: readonly AgentHarnessUserInputQuestion[],
   inputText: string,
 ): AgentHarnessUserInputAnswers {
-  return parseAgentHarnessUserInputAnswers(questions, inputText, false);
+  return readUserInputAnswers(questions, inputText, normalizeAgentHarnessUserInputAnswers);
 }
 
-export function parseAgentHarnessUserInputAnswers(
+export function buildAskUserAnswers(
   questions: readonly AgentHarnessUserInputQuestion[],
   inputText: string,
-  recommendedSuffixOptional: boolean,
+): AgentHarnessUserInputAnswers {
+  return readUserInputAnswers(questions, inputText, readAskUserAnswer);
+}
+
+function readUserInputAnswers(
+  questions: readonly AgentHarnessUserInputQuestion[],
+  inputText: string,
+  readAnswer: (answer: string, question: AgentHarnessUserInputQuestion) => string[],
 ): AgentHarnessUserInputAnswers {
   const answers: AgentHarnessUserInputAnswers["answers"] = {};
   if (questions.length === 1) {
     const question = questions[0];
     if (question) {
       answers[question.id] = {
-        answers: normalizeAgentHarnessUserInputAnswers(
-          inputText,
-          question,
-          recommendedSuffixOptional,
-        ),
+        answers: readAnswer(inputText, question),
       };
     }
     return { answers };
@@ -285,9 +288,7 @@ export function parseAgentHarnessUserInputAnswers(
       keyed.get(String(index + 1));
     const answer = key ?? fallbackLines[index] ?? "";
     answers[question.id] = {
-      answers: answer
-        ? normalizeAgentHarnessUserInputAnswers(answer, question, recommendedSuffixOptional)
-        : [],
+      answers: answer ? readAnswer(answer, question) : [],
     };
   });
   return { answers };
@@ -296,43 +297,18 @@ export function parseAgentHarnessUserInputAnswers(
 function normalizeAgentHarnessUserInputAnswers(
   answer: string,
   question: AgentHarnessUserInputQuestion,
-  recommendedSuffixOptional: boolean,
 ): string[] {
-  const normalize = (text: string) =>
-    (recommendedSuffixOptional ? matchRecommendedOption(text, question) : undefined) ??
-    normalizeAgentHarnessUserInputAnswer(text, question);
   if (!question.multiSelect) {
-    const normalized = normalize(answer);
+    const normalized = normalizeAgentHarnessUserInputAnswer(answer, question);
     return normalized ? [normalized] : [];
   }
   const declaredAnswer = normalizeAgentHarnessUserInputOption(answer, question);
   if (declaredAnswer) {
     return [declaredAnswer];
   }
-  if (
-    question.isOther &&
-    question.presentation !== "form" &&
-    question.answerFormat !== "lines" &&
-    question.options?.length
-  ) {
-    const everyPartIsOption = answer
-      .split(/[,;\n]/u)
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .every(
-        (part) =>
-          normalizeAgentHarnessUserInputOption(part, question) ||
-          question.options?.some((option) => option.label.trim() === part) ||
-          (recommendedSuffixOptional && matchRecommendedOption(part, question)),
-      );
-    if (!everyPartIsOption) {
-      const custom = normalize(answer);
-      return custom ? [custom] : [];
-    }
-  }
   const normalized = answer
     .split(question.answerFormat === "lines" ? /\r?\n/u : /[,;\n]/u)
-    .map(normalize)
+    .map((part) => normalizeAgentHarnessUserInputAnswer(part, question))
     .filter((part): part is string => Boolean(part));
   return question.presentation === "form" ? normalized : [...new Set(normalized)];
 }
@@ -371,13 +347,26 @@ function normalizeAgentHarnessUserInputOption(
   return selected ? (selected.value ?? selected.label) : undefined;
 }
 
+function readAskUserAnswer(answer: string, question: AgentHarnessUserInputQuestion): string[] {
+  const matchOption = (text: string) =>
+    normalizeAgentHarnessUserInputOption(text, question) ?? matchRecommendedOption(text, question);
+  if (question.multiSelect && !normalizeAgentHarnessUserInputOption(answer, question)) {
+    const picked = answer
+      .split(/[,;\n]/u)
+      .filter((part) => part.trim())
+      .map(matchOption);
+    if (picked.every((option) => option !== undefined)) {
+      return [...new Set(picked)];
+    }
+  }
+  const value = matchOption(answer) ?? normalizeAgentHarnessUserInputAnswer(answer, question);
+  return value ? [value] : [];
+}
+
 function matchRecommendedOption(
   answer: string,
   question: AgentHarnessUserInputQuestion,
 ): string | undefined {
-  if (normalizeAgentHarnessUserInputOption(answer, question)) {
-    return undefined;
-  }
   const typed = answer.trim().toLowerCase();
   return question.options?.find(
     (option) => option.label.toLowerCase().replace(/\s+\(recommended\)$/u, "") === typed,
