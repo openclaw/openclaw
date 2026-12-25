@@ -497,7 +497,12 @@ describe("install.sh Bun runtime", () => {
         expect(pasted.stdout.split("\0").slice(0, -1)).toEqual(
           servingBuild === "missing" || servingBuild === "unknown-owner"
             ? [join(f.home, ".bun/bin/openclaw"), ...update, "status"]
-            : [realpathSync(node), resident, ...update, "--tag", target],
+            : [
+                ...(profile ? [join(f.home, ".bun/bin/openclaw")] : [realpathSync(node), resident]),
+                ...update,
+                "--tag",
+                target,
+              ],
         );
         if (profile) {
           expect(output(run)).toContain("--profile work gateway status --deep --require-rpc");

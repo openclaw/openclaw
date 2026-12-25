@@ -3983,7 +3983,7 @@ if (!matches) {
     const hasResidentLauncher = target && serving && service?.loaded && service.targetRole !== "diagnostic-only" &&
       typeof runtime === "string" && path.isAbsolute(runtime) && ["node", "bun"].includes(path.basename(runtime)) &&
       typeof launcher === "string" && path.isAbsolute(launcher) && path.basename(launcher) === "openclaw-launcher.mjs";
-    const cli = hasResidentLauncher ? quote(runtime) + " " + quote(launcher) : process.argv[2];
+    const cli = hasResidentLauncher && !process.argv[4] ? quote(runtime) + " " + quote(launcher) : process.argv[2];
     const update = "Run " + cli + process.argv[4] + " update";
     const next = hasResidentLauncher
       ? update + " --tag " + quote("file:" + target) + " to try switching."

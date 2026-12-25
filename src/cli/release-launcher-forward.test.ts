@@ -136,6 +136,14 @@ it.each(["npm", "git"] as const)(
     expect(start(["--profile", "ops"])).toBe(".openclaw-ops");
     expect(start(["--profile", "work"])).toBe("package");
 
+    // An older release would write the shared marker for a package folder, so the package applies itself.
+    const applies = ["update", "--tag", `file:${path.join(home, "package", "/")}`];
+    const applier = kind === "npm" ? "package" : ".openclaw-ops";
+    expect(start(["--profile", "ops", ...applies])).toBe(applier);
+    expect(start(["update", `--tag=${applies[2]}`], ops)).toBe(applier);
+    expect(start(applies)).toBe(".openclaw");
+    expect(start(["update", "--tag", `file:${home}`], ops)).toBe(".openclaw-ops");
+
     await reinstall();
     await update(".openclaw");
     expect(start()).toBe(".openclaw");

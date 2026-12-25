@@ -78,7 +78,7 @@ If the restart is refused because of offline maintenance, run it again. On a slo
 
 With pnpm, `openclaw update` can refuse to update a profile after you reinstall the package.
 That profile then stays on the package. Update the package with pnpm instead, which moves every
-profile that is on it.
+profile.
 
 Only profiles are kept apart this way. If your Gateways differ only in `OPENCLAW_STATE_DIR`,
 `openclaw` can still start the release of another one.

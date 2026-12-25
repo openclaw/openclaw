@@ -243,34 +243,34 @@ async function delegateInstalledPackageUpdate(
         : `Applying the installed OpenClaw ${frontend.version}. The selected Gateway release is ${frontend.selectedVersion} while checks run.`,
     );
   }
-  const timeoutMs = opts.timeoutMs ?? RUN_DEADLINE_MS;
-  const deadline = Date.now() + timeoutMs;
-  const argv = (tag?: string) => [
-    process.execPath,
-    launcher,
-    "update",
-    ...(tag ? ["--tag", tag] : []),
-    ...(opts.channel ? ["--channel", opts.channel] : []),
-    ...(opts.sha ? ["--sha", opts.sha] : []),
-    ...(opts.json ? ["--json"] : []),
-    ...(!opts.restart ? ["--no-restart"] : []),
-    ...(opts.yes ? ["--yes"] : []),
-    ...(opts.acceptCapabilities ? ["--accept-capabilities"] : []),
-    ...(opts.timeoutMs ? ["--timeout", String(Math.ceil((deadline - Date.now()) / 1000))] : []),
-  ];
   const preparationJson = Boolean(action && opts.json);
   await releaseOpenClawStateDatabaseCustody();
-  const update = (tag?: string) =>
-    runCommandWithTimeout(argv(tag), {
-      timeoutMs: deadline - Date.now(),
-      stdinFileDescriptor: process.stdin.fd,
-      outputCapture: preparationJson ? { stdout: "head", stderr: "discard" } : "discard",
-      onOutputChunk: (chunk, to) => void process[preparationJson ? "stderr" : to].write(chunk),
-      killProcessTree: true,
-    });
   const result = await applyInstalledPackage(
-    { root: opts.runningRoot, tag: installedTarget ?? opts.tag, timeoutMs, attach },
-    update,
+    opts.runningRoot,
+    { tag: installedTarget ?? opts.tag, timeoutMs: opts.timeoutMs },
+    ({ tag, timeoutMs }) => {
+      const argv = [
+        process.execPath,
+        launcher,
+        "update",
+        ...(tag ? ["--tag", tag] : []),
+        ...(opts.channel ? ["--channel", opts.channel] : []),
+        ...(opts.sha ? ["--sha", opts.sha] : []),
+        ...(opts.json ? ["--json"] : []),
+        ...(!opts.restart ? ["--no-restart"] : []),
+        ...(opts.yes ? ["--yes"] : []),
+        ...(opts.acceptCapabilities ? ["--accept-capabilities"] : []),
+        ...(timeoutMs ? ["--timeout", String(Math.ceil(timeoutMs / 1000))] : []),
+      ];
+      return runCommandWithTimeout(argv, {
+        timeoutMs: timeoutMs ?? RUN_DEADLINE_MS,
+        stdinFileDescriptor: process.stdin.fd,
+        outputCapture: preparationJson ? { stdout: "head", stderr: "discard" } : "discard",
+        onOutputChunk: (chunk, to) => void process[preparationJson ? "stderr" : to].write(chunk),
+        killProcessTree: true,
+      });
+    },
+    attach,
   );
   process.exitCode = result.code ?? 1;
   if (preparationJson && process.exitCode !== 0) {

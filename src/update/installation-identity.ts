@@ -28,6 +28,7 @@ import { resolveUpdateSqlitePath } from "../infra/update-database-path.js";
 import { readBuiltGatewayBuildId, readServingBuildVersion } from "../infra/update-git-runtime.js";
 import { detectGlobalInstallManagerForRoot } from "../infra/update-global.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
+import { appliesPackageFolder } from "../infra/update-installed-archive.js";
 import {
   prepareManagedHandoffLeaseStore,
   resolveManagedUpdateLeaseDatabasePath,
@@ -46,19 +47,13 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { VERSION } from "../version.js";
 import { usesProfileLauncher } from "./attach-launcher.js";
+import { readGitCommonDir, shellQuote } from "./git-wrapper.js";
 import { acquireUpdateLock, readTrial, removeTrial, resolvePrefix, type Trial } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
 async function resolveUpdateGitCommonDir(root: string) {
-  if ((await resolveUpdateInstallKind(root)) !== "git") {
-    return undefined;
-  }
-  const git = await runCommandWithTimeout(
-    ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs: 10_000 },
-  ).catch(ignoreMissingPath);
-  return git?.code === 0 ? git.stdout.trim() : undefined;
+  return (await resolveUpdateInstallKind(root)) === "git" && (await readGitCommonDir(root, 10_000));
 }
 
 export async function detectUpdateInstall(
@@ -111,9 +106,7 @@ export async function updateInstallationMismatch(
   const entry = installedRoot.startsWith(releases + path.sep)
     ? path.join(resolvePrefix(env), "openclaw-launcher.mjs")
     : path.join(installedRoot, "openclaw.mjs");
-  const command = [process.execPath, entry]
-    .map((value) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&"))
-    .join(" ");
+  const command = [process.execPath, entry].map(shellQuote).join(" ");
   return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. If openclaw starts another profile's version here, first reinstall the shared package (for npm: npm install -g openclaw@latest) and restart this Gateway. To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`;
 }
 
@@ -368,13 +361,17 @@ export async function resolveInstalledPackageFrontend(
   const prefix = resolvePrefix();
   const active = readPackageReleaseSlotSync(path.join(prefix, "openclaw"));
   const installed = active && (await fs.stat(root));
+  const retried = process.geteuid?.() !== 0 && (await appliesPackageFolder(root, opts.tag));
   if (
     !active ||
     !installed?.isDirectory() ||
     (opts.serviceRoot && (await realpathOrResolve(opts.serviceRoot)) !== active.releaseRoot) ||
     (await resolveUpdateInstallKind(root)) !== "package" ||
     (await resolveUpdateGitCommonDir(active.releaseRoot)) ||
-    isDeepStrictEqual(await resolveUpdateInstallationIdentity(root), { packageRoot: active.slot })
+    (!retried &&
+      isDeepStrictEqual(await resolveUpdateInstallationIdentity(root), {
+        packageRoot: active.slot,
+      }))
   ) {
     return undefined;
   }

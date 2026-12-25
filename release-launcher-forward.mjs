@@ -55,11 +55,27 @@ function rootControlsLauncherPath(launcher) {
   }
 }
 
+/** Whether this command updates from this package. An older release would write the shared marker for it. */
+function updatesFromThisPackage(root) {
+  const args = process.argv.slice(2);
+  const folder = /(?:^|\0)--tag[=\0]file:([^\0]+)/.exec(args.join("\0"))?.[1];
+  return Boolean(
+    folder &&
+    args.includes("update") &&
+    !existsSync(path.join(root, ".git")) &&
+    existsSync(folder) &&
+    realpathSync.native(folder) === realpathSync.native(root),
+  );
+}
+
 async function readLauncher(root) {
   let profile = null;
   if (existsSync(path.join(root, PROFILE_MODULE))) {
     const { LAUNCHER_PROFILE_URL } = await import("./release-launcher-profile.generated.mjs");
     profile = (await import(LAUNCHER_PROFILE_URL)).run();
+    if (profile && updatesFromThisPackage(root)) {
+      return null;
+    }
   }
   for (const marker of releaseLauncherMarkers(root, profile)) {
     try {

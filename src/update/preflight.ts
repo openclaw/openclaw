@@ -145,14 +145,12 @@ export async function preflight(params: {
         timeoutMs: 30_000,
         killProcessTree: true,
       });
-      const changes: string[] = [];
+      let dirty = status.code !== 0;
       for (const line of status.stdout.trim().split("\n").filter(Boolean)) {
         const marker = /^\?\? (\.openclaw-launcher(?:\.[\w-]+)?)$/.exec(line)?.[1];
-        if (!marker || !(await isForwardingMarker(path.join(checkout, marker), env))) {
-          changes.push(line);
-        }
+        dirty ||= !marker || !(await isForwardingMarker(path.join(checkout, marker), env));
       }
-      if (status.code !== 0 || changes.length > 0) {
+      if (dirty) {
         return refuse(
           reason,
           "This checkout has local changes. Commit your changes and retry, or run `openclaw triage` for help.",
