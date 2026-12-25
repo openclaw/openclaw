@@ -566,7 +566,10 @@ it("pushes the approval from the approved account", async () => {
   const [input, init] = expectDefined(fetchMock.mock.calls[0], "pairing push");
   expect(resolveRequestUrl(input)).toBe("https://api.line.me/v2/bot/message/push");
   expect(new Headers(init?.headers).get("authorization")).toBe("Bearer token-beta");
-  expect(JSON.parse(String(init?.body))).toEqual({
+  if (typeof init?.body !== "string") {
+    throw new Error("Expected a JSON string body for the LINE pairing push");
+  }
+  expect(JSON.parse(init.body)).toEqual({
     to: "U-paired",
     messages: [{ type: "text", text: "OpenClaw: your access has been approved." }],
   });
