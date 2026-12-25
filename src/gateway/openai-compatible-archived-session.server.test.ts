@@ -49,7 +49,6 @@ it.each([
     const history = [{ type: "message", message: { role: "user", content: "remember this" } }];
     await replaceTranscriptEvents(transcriptScope, history);
     const storedEntry = loadSessionEntry(scope);
-    // Keep the HTTP fixture's server, but execute real command preparation and admission.
     agentCommandMock.mockImplementationOnce(async (...args) =>
       agentCommandFromGatewayIngress(
         ...(args as Parameters<typeof agentCommandFromGatewayIngress>),

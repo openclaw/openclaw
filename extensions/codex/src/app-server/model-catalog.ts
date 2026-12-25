@@ -1,24 +1,42 @@
 import type { AgentHarnessModelCatalogParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import {
+  resolveOpenAICodexAuthIdentity,
+  type AuthProfileStore,
+} from "openclaw/plugin-sdk/provider-auth";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
+import { resolveCodexChatgptUserId } from "openclaw/plugin-sdk/provider-oauth-runtime";
+import { rememberCodexAccessProgramCatalog } from "./access-program.js";
 import {
   resolveCodexAppServerAuthProfileId,
   resolveCodexAppServerAuthProfileStore,
 } from "./auth-profile.js";
-import { isCodexAppServerIndeterminateRequestCancellationError } from "./client.js";
+import {
+  isCodexAppServerIndeterminateRequestCancellationError,
+  type CodexAppServerClient,
+} from "./client.js";
 import { readCodexPluginConfig } from "./config-parsing.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
-import { isCodexAppServerProxyLaunch } from "./launch-args.js";
+import { ownsCodexAppServerProcess, readCodexAppServerConfigOptions } from "./launch-args.js";
 import { buildCodexRuntimeModelParams } from "./model-runtime.js";
 import {
+  CODEX_MODEL_CACHE_TTL_MS,
   DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
   listAllCodexAppServerModels,
+  startCodexModelListing,
+  type CodexModelListing,
   type CodexAppServerModel,
 } from "./models.js";
 import { probeCodexNativeAuth } from "./native-auth.js";
-import type { CodexGetAccountResponse } from "./protocol.js";
-import { withCodexAppServerJsonClient } from "./request.js";
+import {
+  isJsonObject,
+  type CodexConfigReadResponse,
+  type CodexGetAccountResponse,
+} from "./protocol.js";
+import { withCodexAppServerJsonClient, type CodexAppServerScopedRequest } from "./request.js";
 import { isCodexResponsesOAuthCredential } from "./responses-oauth.js";
+import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
   captureSharedCodexAppServerCatalogLifetime,
   retireSharedCodexAppServerClientIfCurrent,
@@ -31,9 +49,67 @@ function isModelInputType(value: string): value is ModelInputType {
   return INPUT_TYPES.has(value);
 }
 
+function resolveSharedCatalogProfileId(
+  store: AuthProfileStore | undefined,
+  accountId: string | undefined,
+  userId: string | undefined,
+): string | undefined {
+  if (!store || !accountId) {
+    return undefined;
+  }
+  let match: string | undefined;
+  for (const [profileId, credential] of Object.entries(store.profiles)) {
+    if (credential.provider !== "openai" || credential.type === "api_key") {
+      continue;
+    }
+    const identity = resolveOpenAICodexAuthIdentity(
+      credential.type === "oauth" ? credential : { access: credential.token ?? "" },
+    );
+    const access = credential.type === "oauth" ? credential.access : (credential.token ?? "");
+    if (identity.accountId === accountId && resolveCodexChatgptUserId(access) === userId) {
+      if (match) {
+        return undefined;
+      }
+      match = profileId;
+    }
+  }
+  return match;
+}
+
+type CatalogScope = "account" | "pinned" | "unknown";
+
+async function readCatalogScope(
+  request: CodexAppServerScopedRequest,
+  localArgs?: readonly string[],
+): Promise<CatalogScope> {
+  try {
+    const response = await request<CodexConfigReadResponse>({
+      method: "config/read",
+      requestParams: { includeLayers: false, cwd: "." },
+    });
+    if (isJsonObject(response?.config)) {
+      return typeof response.config.model_catalog_json === "string" ? "pinned" : "account";
+    }
+  } catch (error) {
+    if (!(error instanceof CodexAppServerRpcError && error.method === "config/read")) {
+      throw error;
+    }
+  }
+  const pinned =
+    localArgs &&
+    readCodexAppServerConfigOptions(localArgs).some(
+      ({ name, value }) =>
+        (name === "-c" || name === "--config") && /^\s*model_catalog_json\s*=/u.test(value ?? ""),
+    );
+  return pinned ? "pinned" : "unknown";
+}
+
 function codexAppServerModelsToCatalogEntries(
   models: readonly CodexAppServerModel[],
   runtime: string,
+  scope: CatalogScope,
+  authProfileId: string | undefined,
+  accountKey: string | null | undefined,
 ): ModelCatalogEntry[] {
   return models.map((model, providerOrder) => {
     const input = model.inputModalities.filter(isModelInputType);
@@ -44,10 +120,20 @@ function codexAppServerModelsToCatalogEntries(
       name: model.displayName ?? model.id,
       providerOrder,
       nativeRuntime: runtime,
+      ...(scope === "account" &&
+        authProfileId && {
+          [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: authProfileId,
+        }),
+      ...(scope === "account" &&
+        accountKey !== undefined && {
+          [Symbol.for("openclaw.internal.native-catalog-account.v1")]: accountKey,
+        }),
       reasoning: model.supportedReasoningEfforts.length > 0,
       ...(input.length > 0 ? { input } : {}),
       ...(runtimeParams ? { params: runtimeParams } : {}),
       compat: {
+        ...(scope === "pinned" &&
+          model.serviceTiers && { supportedServiceTiers: model.serviceTiers }),
         supportsReasoningEffort: model.supportedReasoningEfforts.length > 0,
         supportedReasoningEfforts: model.supportedReasoningEfforts,
       },
@@ -55,10 +141,25 @@ function codexAppServerModelsToCatalogEntries(
   });
 }
 
-/** One harness registration owns its observations; none travel with worker snapshots. */
 export function createCodexAppServerModelCatalog(runtime: string) {
+  type Discovery = CodexModelListing & {
+    models: CodexAppServerModel[];
+    scope: CatalogScope;
+    chatgptAccountId?: string;
+    chatgptUserId?: string;
+    client: CodexAppServerClient;
+    account: string;
+    isCurrent: () => boolean;
+    accountType?: "apiKey" | "chatgpt";
+  };
+  const catalogScopes = new WeakMap<
+    CodexAppServerClient,
+    Pick<Discovery, "account" | "isCurrent" | "scope">
+  >();
   type Observation = {
     pluginConfig: unknown;
+    authProfileId?: string;
+    discovery?: Discovery;
     models?: ReadonlySet<string>;
     accountType?: "apiKey" | "chatgpt";
     authMode?: string;
@@ -103,8 +204,8 @@ export function createCodexAppServerModelCatalog(runtime: string) {
         scopes.set(params.config, observations);
       }
       const key = scopeKey(params);
+      const previous = observations.get(key);
       const observation: Observation = { pluginConfig };
-      // Revoke before any await, including failed/disabled refreshes and superseded reads.
       observations.set(key, observation);
       const configured = readCodexPluginConfig(pluginConfig);
       const discovery = configured.discovery;
@@ -112,10 +213,9 @@ export function createCodexAppServerModelCatalog(runtime: string) {
         return { entries: [] };
       }
       const options = resolveCodexAppServerRuntimeOptions({ pluginConfig: configured });
-      const ownsLocalProcess =
-        options.start.transport === "stdio" && !isCodexAppServerProxyLaunch(options.start.args);
+      const ownsLocalProcess = ownsCodexAppServerProcess(options.start);
       const authProfileStore =
-        ownsLocalProcess && options.start.homeScope === "agent"
+        options.start.homeScope === "agent"
           ? await resolveCodexAppServerAuthProfileStore({
               agentDir: params.agentDir,
               config: params.config,
@@ -124,8 +224,13 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       const authProfileId = authProfileStore
         ? resolveCodexAppServerAuthProfileId({ store: authProfileStore, config: params.config })
         : undefined;
-      // SIWC's public provider owns the account model list. Native Codex sees only a
-      // placeholder API key here, so its bundled catalog cannot describe that account.
+      observation.authProfileId = authProfileId;
+      const reusable =
+        previous &&
+        previous.pluginConfig === pluginConfig &&
+        previous.authProfileId === authProfileId
+          ? previous.discovery
+          : undefined;
       if (isCodexResponsesOAuthCredential(authProfileStore?.profiles[authProfileId ?? ""])) {
         return { entries: [] };
       }
@@ -150,40 +255,64 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             ? { authRequirement: "environment-api-key" as const }
             : {}),
         },
-        async (request, client) => {
+        async (request, client): Promise<Discovery> => {
           try {
-            // Codex serializes this read after login's delayed account/updated.
-            // Drain startup before pinning the account revision for discovery.
-            await request<CodexGetAccountResponse>({
+            const startupIsCurrent = captureSharedCodexAppServerCatalogLifetime(client);
+            let current = await request<CodexGetAccountResponse>({
               method: "account/read",
               requestParams: { refreshToken: false },
             });
+            if (!startupIsCurrent()) {
+              current = await request<CodexGetAccountResponse>({
+                method: "account/read",
+                requestParams: { refreshToken: false },
+              });
+            }
+            const account = JSON.stringify(current);
+            if (
+              reusable?.client === client &&
+              reusable.account === account &&
+              reusable.isCurrent() &&
+              performance.now() - reusable.listedAt < CODEX_MODEL_CACHE_TTL_MS
+            ) {
+              return reusable;
+            }
             const isCurrent = captureSharedCodexAppServerCatalogLifetime(client);
+            const retained = catalogScopes.get(client);
+            const scope =
+              retained?.account === account && retained.isCurrent()
+                ? retained.scope
+                : await readCatalogScope(request, ownsLocalProcess ? start.args : undefined);
+            const listing = startCodexModelListing();
             const listed = await listAllCodexAppServerModels({
               request,
               limit: 100,
               includeHidden: true,
             });
-            const models = listed.models.filter(
-              (model) =>
-                !model.hidden ||
-                params.configuredModelRefs?.some(
-                  (ref) => ref.provider === "openai" && ref.model === model.id,
-                ),
-            );
-            const account = await request<CodexGetAccountResponse>({
+            const settled = await request<CodexGetAccountResponse>({
               method: "account/read",
               requestParams: { refreshToken: false },
             });
-            const observedType = account.account?.type;
-            const accountType = account.requiresOpenaiAuth
+            const observedType = settled.account?.type;
+            const accountType = settled.requiresOpenaiAuth
               ? observedType === "apiKey" || observedType === "chatgpt"
                 ? observedType
                 : undefined
               : undefined;
-            return { models, isCurrent, accountType } as const;
+            const sameAccount = account === JSON.stringify(settled);
+            return {
+              models: listed.models,
+              scope,
+              chatgptUserId: settled.userId ?? undefined,
+              chatgptAccountId:
+                accountType === "chatgpt" ? settled.workspaceRouting?.chatgptAccountId : undefined,
+              client,
+              account,
+              isCurrent: () => sameAccount && isCurrent(),
+              ...listing,
+              accountType,
+            };
           } catch (error) {
-            // Discovery owns its deadline; retire unanswered work without aborting sibling leases.
             if (isCodexAppServerIndeterminateRequestCancellationError(error)) {
               retireSharedCodexAppServerClientIfCurrent(client);
             }
@@ -191,11 +320,23 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           }
         },
       );
-      // Publish only after the bounded operation settles; a late timed-out callback cannot publish.
       if (disposed || observations.get(key) !== observation || !result.isCurrent()) {
         return { entries: [] };
       }
-      observation.models = new Set(result.models.map((model) => model.id));
+      const { account, isCurrent, scope } = result;
+      if (scope !== "unknown") {
+        catalogScopes.set(result.client, { account, isCurrent, scope });
+      }
+      observation.discovery = result;
+      rememberCodexAccessProgramCatalog(result.client, result);
+      const models = result.models.filter(
+        (model) =>
+          !model.hidden ||
+          params.configuredModelRefs?.some(
+            (ref) => ref.provider === "openai" && ref.model === model.id,
+          ),
+      );
+      observation.models = new Set(models.map((model) => model.id));
       observation.accountType =
         !usesNativeHome ||
         (native?.mode === "api-key" && result.accountType === "apiKey") ||
@@ -203,8 +344,6 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           ? result.accountType
           : undefined;
       observation.isCurrent = result.isCurrent;
-      // A remote ChatGPT account does not distinguish OAuth from caller-supplied tokens.
-      // Carry the local mode only after its account type matches this discovery observation.
       observation.authMode =
         observation.accountType === "apiKey"
           ? "api_key"
@@ -212,15 +351,32 @@ export function createCodexAppServerModelCatalog(runtime: string) {
               (native?.mode === "oauth" || native?.mode === "token")
             ? native.mode
             : undefined;
+      const catalogProfile = ownsLocalProcess
+        ? authProfileId
+        : resolveSharedCatalogProfileId(
+            authProfileStore,
+            result.chatgptAccountId,
+            result.chatgptUserId,
+          );
       return {
-        entries: codexAppServerModelsToCatalogEntries(result.models, runtime),
+        entries: codexAppServerModelsToCatalogEntries(
+          models,
+          runtime,
+          result.scope,
+          catalogProfile,
+          result.chatgptUserId && result.chatgptAccountId
+            ? sha256Hex(JSON.stringify([result.chatgptUserId, result.chatgptAccountId]))
+            : result.accountType === "apiKey"
+              ? undefined
+              : null,
+        ),
         outcomes: [
           {
             provider: "openai",
             status: observation.accountType ? "ready" : "unavailable",
             ...(observation.accountType
               ? {
-                  modelAccessPrograms: result.models.flatMap((model) =>
+                  modelAccessPrograms: models.flatMap((model) =>
                     model.availableAccessPrograms
                       ? [
                           {

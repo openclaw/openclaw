@@ -1,8 +1,16 @@
 import { extractErrorCode, toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import { formatSqliteErrorCodeSuffix } from "../infra/sqlite-error-diagnostics.js";
-import { formatStateLeaseLoss, type StateLeaseLoss } from "../shared/state-lease-loss.js";
+import {
+  formatSqliteErrorCodeSuffix,
+  isSqliteLockError,
+} from "../infra/sqlite-error-diagnostics.js";
+import { SqliteWorkerAdmissionTimeoutError } from "../infra/sqlite-worker-error.js";
+import { formatStateLeaseLoss } from "../shared/state-lease-loss-format.js";
+import type { StateLeaseLoss } from "../shared/state-lease-loss.js";
 
-/** Renewal diagnostics omit error prose, stacks, and database paths. */
+export function isRetryableLeaseRenewalError(error: unknown): boolean {
+  return isSqliteLockError(error) || error instanceof SqliteWorkerAdmissionTimeoutError;
+}
+
 export function formatLeaseRenewalError(error: unknown): string {
   const name = toErrorObject(error, "State lease renewal failed").name;
   const code = extractErrorCode(error);
@@ -100,7 +108,7 @@ export function createOpenClawStateLeaseLostError(
   const diagnostic =
     loss?.reason === "expired" && lateByMs > 0 ? { ...loss, renewalTimerLateByMs: lateByMs } : loss;
   return new OpenClawStateLeaseError(
-    `${identity.leaseLabel ?? "state lease"} ${identity.scope}/${identity.key} was lost${diagnostic ? ` (${formatStateLeaseLoss(diagnostic)})` : ""}`,
+    `${identity.leaseLabel ?? "state lease"} ${identity.scope}/${identity.key} was lost${diagnostic ? ` (${formatStateLeaseLoss(diagnostic)})` : ""}; retry the operation`,
     { code: "OPENCLAW_STATE_LEASE_LOST", cause, loss: diagnostic },
   );
 }
@@ -126,7 +134,6 @@ export function resolveOpenClawStateLeaseOperationError(
     return settledError;
   }
   if (settledError !== operationError && authorityError instanceof OpenClawStateLeaseError) {
-    // Nested owners retain the caller's authority code and all operation/drainage causes.
     const { code, message, loss } = authorityError;
     return createOpenClawStateLeaseError(code, message, settledError, loss);
   }

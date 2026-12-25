@@ -1,6 +1,5 @@
 import type { WorkerEnvironmentRetention } from "../../plugins/worker-retention.types.js";
 
-/** Live execution check; the durable operation and provider window never renew on activity. */
 export function isWorkerRetainedWindowOpen(
   environment: { retention?: WorkerEnvironmentRetention | null } | undefined,
   nowMs = Date.now(),

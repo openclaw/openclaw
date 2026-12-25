@@ -1,4 +1,3 @@
-// Directory parser coverage uses mocked authentication and HTTP transport.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { listMatrixDirectoryPeersLive } from "./directory-live.js";
 import { resolveMatrixAuth } from "./matrix/client.js";

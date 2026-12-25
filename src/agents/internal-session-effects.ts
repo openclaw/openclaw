@@ -1,10 +1,10 @@
 import { resolveInternalSessionEffectsIdentity } from "../config/sessions/internal-session-key.js";
-/** Manages hidden sessions used for suppressed agent side effects. */
 import {
   applySessionEntryLifecycleMutation,
   createSessionEntryWithTranscript,
   deleteSessionEntryLifecycle,
   forkSessionFromParentTranscript,
+  type SessionEntryCreateWithTranscriptOptions,
 } from "../config/sessions/session-accessor.js";
 import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import {
@@ -28,7 +28,6 @@ type InternalSessionEffectsSource = Required<
   Pick<AgentRunSessionTarget, "agentId" | "sessionId" | "sessionKey" | "storePath">
 >;
 
-/** Resolves the deterministic storage target owned by one internal-effects run. */
 function resolveInternalSessionEffectsTarget(params: {
   agentId: string;
   runId: string;
@@ -62,13 +61,13 @@ function toInternalSessionEffectsTarget(
   };
 }
 
-/** Creates or reopens the hidden session owned by one internal-effects run. */
 export async function prepareInternalSessionEffectsSession(params: {
   agentId: string;
   cwd?: string;
   runId: string;
   source?: InternalSessionEffectsSource;
   commitGuard?: () => void;
+  followRegistration?: SessionEntryCreateWithTranscriptOptions["followRegistration"];
   storePath: string;
 }): Promise<InternalSessionEffectsTarget> {
   params.commitGuard?.();
@@ -117,7 +116,11 @@ export async function prepareInternalSessionEffectsSession(params: {
           updatedAt: now,
         },
       }),
-      { cwd: params.cwd, commitGuard: params.commitGuard },
+      {
+        cwd: params.cwd,
+        commitGuard: params.commitGuard,
+        followRegistration: params.followRegistration,
+      },
     );
     if (!created.ok) {
       throw new Error(`Failed to create internal session for run ${params.runId}`);
@@ -145,7 +148,6 @@ export async function prepareInternalSessionEffectsSession(params: {
   return result;
 }
 
-/** Tracks every hidden binding used by one run, including accepted compaction rotations. */
 export function createInternalSessionEffectsCleanup(params: {
   enabled: boolean;
   agentId: string;
@@ -177,14 +179,10 @@ export function createInternalSessionEffectsCleanup(params: {
     if (!targets) {
       return;
     }
-    // Compaction may rotate a private session identity. Remove every owned
-    // session only after delivery; transcript and trajectory rows cascade.
     for (const target of targets.values()) {
       try {
         await removeInternalSessionEffectsSession(target);
       } catch (error) {
-        // Cleanup remains best-effort so a terminal write failure does
-        // not replace the completed model-run result.
         params.onError(error);
       }
     }
@@ -201,7 +199,6 @@ export function createInternalSessionEffectsCleanup(params: {
   };
 }
 
-/** Hard-deletes a run-owned hidden session and its transcript rows. */
 export async function removeInternalSessionEffectsSession(
   target: AgentRunSessionTarget | undefined,
   expectedOwner?: Pick<InternalSessionEntry, "lifecycleRevision" | "activeWriterRunId">,

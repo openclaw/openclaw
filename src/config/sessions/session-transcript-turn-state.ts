@@ -8,7 +8,6 @@ import type {
 import type { SqliteSessionTurnOptions } from "./session-turn.types.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Capture ordinary transcript admission state; execution authority remains live. */
 export function buildSessionTranscriptTurnExpectedState(
   entry: SessionEntry,
 ): SessionTranscriptTurnExpectedState {
@@ -16,6 +15,17 @@ export function buildSessionTranscriptTurnExpectedState(
     abortedLastRun: entry.abortedLastRun,
     status: entry.status,
   };
+}
+
+export function adoptCommittedTranscriptTurnWriter(
+  working: SessionEntry | undefined,
+  committed: SessionEntry | undefined,
+): void {
+  if (!working || !committed || working.sessionId !== committed.sessionId) {
+    return;
+  }
+  working.lifecycleRevision = committed.lifecycleRevision;
+  working.activeWriterRunId = committed.activeWriterRunId;
 }
 
 export function sessionMatchesExpectedTranscriptTurn<T extends { entry: SessionEntry }>(
@@ -40,7 +50,13 @@ export function sessionMatchesExpectedTranscriptTurn<T extends { entry: SessionE
       (selected.entry.lifecycleRevision === expected.expectedOwner.lifecycleRevision &&
         selected.entry.activeWriterRunId === expected.expectedOwner.activeWriterRunId)) &&
     (expectedState === undefined ||
-      (selected.entry.abortedLastRun === expectedState.abortedLastRun &&
+      ((expectedState.pendingShellCall === undefined ||
+        (selected.entry.pendingShellCalls?.runId === expectedState.pendingShellCall.runId &&
+          selected.entry.pendingShellCalls.calls.some(
+            (call) => call.key === expectedState.pendingShellCall?.key,
+          ))) &&
+        // Recovery clears this flag and a run start writes false; both mean "not aborted".
+        (selected.entry.abortedLastRun ?? false) === (expectedState.abortedLastRun ?? false) &&
         (expectedState.pendingFinalDelivery === undefined ||
           isDeepStrictEqual(
             selected.entry.pendingFinalDelivery,
@@ -107,7 +123,6 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
   };
 }
 
-/** Prepare the shared entry-selection policy without opening a database. */
 export function prepareSessionTranscriptTurnEntry(options: SqliteSessionTurnOptions) {
   const initialEntry = options.initialSessionEntry
     ? structuredClone(options.initialSessionEntry)
@@ -131,7 +146,6 @@ export function prepareSessionTranscriptTurnEntry(options: SqliteSessionTurnOpti
     ) {
       return undefined;
     }
-    // A prepared creation cannot adopt a row that appeared while admission was awaiting work.
     if (initialEntry) {
       return selected ? undefined : initialEntry;
     }

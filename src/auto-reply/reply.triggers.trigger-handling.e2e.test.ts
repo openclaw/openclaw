@@ -307,14 +307,12 @@ describe("trigger handling", () => {
     async ({ command, text }) => {
       await withTempHome(async (home) => {
         const action = command.slice(1);
-        // Full runtime: the fast test bootstrap skips the real session rollover.
         const cfg = markCompleteReplyConfig(makeCfg(home), {
           runtimeMode: "full",
         });
         setRuntimeConfigSnapshot(cfg);
         onTestFinished(clearRuntimeConfigSnapshot);
         const storePath = requireSessionStorePath(cfg);
-        // Native topic commands run on the target itself: do not preempt their own turn.
         const targetSessionKey = "agent:main:telegram:group:-1001234567890:topic:42";
         await seedTargetSession(storePath, targetSessionKey, { lifecycleRevision: "before-reset" });
         const hookEvents: string[] = [];
@@ -446,6 +444,30 @@ describe("trigger handling", () => {
     },
   );
 
+  it.each(["/default", "/DEFAULT"])(
+    "%s clears a pinned session model like /model default",
+    async (command) => {
+      await withTempHome(async (home) => {
+        const cfg = makeCfg(home);
+        const storePath = requireSessionStorePath(cfg);
+        await seedTargetSession(storePath, MAIN_SESSION_KEY, {
+          providerOverride: "openai",
+          modelOverride: "gpt-5.4",
+          modelOverrideSource: "user",
+        });
+
+        const res = await runAuthorizedSmsCommand(command, cfg);
+
+        expect(maybeReplyText(res)).toContain(
+          "Session model reset to configured default (anthropic/claude-opus-4-7)",
+        );
+        const entry = loadSessionEntry({ storePath, sessionKey: MAIN_SESSION_KEY });
+        expect(entry?.providerOverride).toBeUndefined();
+        expect(entry?.modelOverride).toBeUndefined();
+      });
+    },
+  );
+
   it("enforces reset authorization, strips inline commands, and preserves unauthorized status text", async () => {
     await withTempHome(async (home) => {
       for (const command of ["/new", "/reset"] as const) {
@@ -454,7 +476,7 @@ describe("trigger handling", () => {
       await expectInlineCommandHandledAndStripped({
         home,
         getReplyFromConfig,
-        body: "please /whoami now",
+        body: "/whoami please answer now",
         stripToken: "/whoami",
         blockReplyContains: "Identity",
         requestOverrides: { SenderId: "12345" },

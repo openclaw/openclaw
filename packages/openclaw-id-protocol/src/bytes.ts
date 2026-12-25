@@ -1,16 +1,11 @@
-// Byte helpers shared by Node, browsers and Workers. No Buffer, no node:* imports.
-
-/** Byte array backed by a plain ArrayBuffer, as WebCrypto requires. */
 export type Bytes = Uint8Array<ArrayBuffer>;
 
 const HEX_RE = /^(?:[0-9a-f]{2})*$/;
 
-/** Copies any Uint8Array into a WebCrypto-compatible byte array. */
 export function toBytes(input: Uint8Array): Bytes {
   return new Uint8Array(input);
 }
 
-/** Encodes bytes as lowercase hex. */
 export function bytesToHex(bytes: Uint8Array): string {
   let out = "";
   for (const byte of bytes) {
@@ -19,7 +14,6 @@ export function bytesToHex(bytes: Uint8Array): string {
   return out;
 }
 
-/** Decodes lowercase hex. Uppercase and odd lengths are rejected so one value has one spelling. */
 export function hexToBytes(hex: string): Bytes {
   if (!HEX_RE.test(hex)) {
     throw new Error("expected lowercase hex");
@@ -31,12 +25,10 @@ export function hexToBytes(hex: string): Bytes {
   return out;
 }
 
-/** Encodes a string as UTF-8. */
 export function utf8(text: string): Bytes {
   return new TextEncoder().encode(text);
 }
 
-/** Concatenates byte arrays. */
 export function concatBytes(...parts: Uint8Array[]): Bytes {
   const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
   let offset = 0;
@@ -47,7 +39,6 @@ export function concatBytes(...parts: Uint8Array[]): Bytes {
   return out;
 }
 
-/** Constant-shape comparison of two byte arrays. */
 export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) {
     return false;
@@ -59,16 +50,14 @@ export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-/** Encodes bytes as unpadded base64url (RFC 4648 section 5). */
 export function bytesToBase64url(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) {
     binary += String.fromCharCode(byte);
   }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/[=]+$/, "");
 }
 
-/** Decodes unpadded base64url. Padding and the standard alphabet are rejected. */
 export function base64urlToBytes(text: string): Bytes {
   if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) {
     throw new Error("expected unpadded base64url");
@@ -86,7 +75,6 @@ export function base64urlToBytes(text: string): Bytes {
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-/** Encodes bytes as Crockford base32 (no padding, upper case), most significant bit first. */
 export function bytesToCrockford(bytes: Uint8Array): string {
   let out = "";
   let buffer = 0;
@@ -106,7 +94,6 @@ export function bytesToCrockford(bytes: Uint8Array): string {
   return out;
 }
 
-/** Decodes Crockford base32. Accepts lower case and the I/L->1, O->0 aliases humans type. */
 export function crockfordToBytes(text: string, byteLength: number): Bytes {
   const out = new Uint8Array(byteLength);
   let buffer = 0;

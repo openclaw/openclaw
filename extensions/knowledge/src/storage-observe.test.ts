@@ -1,6 +1,6 @@
 import { mkdir, writeFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { StorageBase } from "./storage-base.js";
@@ -8,22 +8,38 @@ import { createVault, plainAccess, useTestTempDirs } from "./test-support.js";
 
 const tempDirs = useTestTempDirs();
 
-it("reads observation metadata once per scan while retaining rename, deletion and restoration revisions", async () => {
+it("batches observations while retaining rename, deletion and restoration revisions", async () => {
   const { config, root } = await createVault(tempDirs.make("knowledge-observe-"), {
     writesEnabled: false,
   });
   let reads = 0;
+  let writerReads = 0;
+  let inserts = 0;
   class CountingStore extends SqliteIdentityStore {
     override withDatabase<T>(run: (db: DatabaseSync) => T): T {
       return super.withDatabase((db) => {
         const prepare = db.prepare.bind(db);
         db.prepare = (sql) => {
           const statement = prepare(sql);
-          if (/^SELECT .* FROM "?observations"?\b/i.test(sql)) {
+          const writer = /^SELECT/i.test(sql) && /\b(?:FROM|JOIN)\s+"?history"?\b/i.test(sql);
+          if (/^INSERT INTO "?(?:history|observations)"?\s/i.test(sql)) {
+            inserts++;
+          }
+          if (writer || /^SELECT .* FROM "?observations"? WHERE/i.test(sql)) {
             const count = <Method extends (...args: never[]) => unknown>(method: Method): Method =>
               new Proxy(method, {
                 apply(target, receiver, args) {
-                  reads++;
+                  if (writer) {
+                    writerReads++;
+                    const competitor = new DatabaseSync(config.statePath, { timeout: 0 });
+                    try {
+                      competitor.exec("BEGIN IMMEDIATE; COMMIT");
+                    } finally {
+                      competitor.close();
+                    }
+                  } else {
+                    reads++;
+                  }
                   return Reflect.apply(target, receiver, args);
                 },
               });
@@ -55,14 +71,17 @@ it("reads observation metadata once per scan while retaining rename, deletion an
       lifecycle: "active",
     })}\n---\nSynthetic note.\n`;
   const a = path.join(root, "private", "notes", "record-a.md"),
-    b = path.join(root, "private", "notes", "record-b.md");
+    b = path.join(root, "private", "notes", "record-b.md"),
+    c = path.join(root, "private", "notes", "record-c.md");
   await writeFile(a, raw("record-a"));
   await writeFile(b, raw("record-b"));
   const scan = async () => {
     reads = 0;
+    writerReads = 0;
     const result = await storage.run(access, (vault) => vault.scan());
     expect(result.issues).toEqual([]);
     expect(reads).toBe(1);
+    expect(writerReads).toBeLessThanOrEqual(1);
     return result.records
       .map(({ id, revision }) => ({ id, revision }))
       .toSorted((left, right) => left.id.localeCompare(right.id));
@@ -71,15 +90,39 @@ it("reads observation metadata once per scan while retaining rename, deletion an
     { id: "record-a", revision: 1 },
     { id: "record-b", revision: 1 },
   ]);
+  expect(inserts).toBe(2);
+  await writeFile(a, raw("record-a"));
+  expect(await scan()).toEqual([
+    { id: "record-a", revision: 1 },
+    { id: "record-b", revision: 1 },
+  ]);
+  expect(writerReads).toBe(1);
   await rename(a, a + "-renamed.md");
   await rm(b);
-  expect(await scan()).toEqual([{ id: "record-a", revision: 2 }]);
+  await writeFile(c, raw("record-c"));
+  expect(await scan()).toEqual([
+    { id: "record-a", revision: 2 },
+    { id: "record-c", revision: 1 },
+  ]);
+  await rm(c);
   await writeFile(b, raw("record-b"));
   expect(await scan()).toEqual([
     { id: "record-a", revision: 2 },
     { id: "record-b", revision: 3 },
   ]);
   store.withDatabase((db) => {
+    expect(
+      db
+        .prepare(
+          "SELECT id,provenance FROM history WHERE revision=2 OR id='record-c' ORDER BY sequence",
+        )
+        .all(),
+    ).toEqual([
+      { id: "record-a", provenance: "external-edit" },
+      { id: "record-c", provenance: "observed" },
+      { id: "record-b", provenance: "external-unavailable" },
+      { id: "record-c", provenance: "external-unavailable" },
+    ]);
     expect(
       db
         .prepare("SELECT provenance,revision FROM history WHERE id='record-b' ORDER BY sequence")

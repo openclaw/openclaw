@@ -53,7 +53,6 @@ export async function readInstalledDiagnosticState(config: string) {
 }
 
 export async function prepareInstalledCpuProfile(output: string, entry: string) {
-  // Named diagnostic artifacts must never enter the immutable install or synthetic state.
   const directory = `${output}.profiles`;
   await fs.mkdir(directory);
   const attachmentPath = path.join(directory, "main-attachment.json");
@@ -118,8 +117,6 @@ export async function collectInstalledCpuProfile(
     profile.samples.every((id) => nodeIds.has(id)),
     "CPU sample references an unknown node",
   );
-  // Native profiles choose their own epoch and may end at the last sample.
-  // Validate the preload's observations within its own clock domains.
   assert.ok(
     attachment.exitedMonotonicUs >= attachment.attachedMonotonicUs,
     "Preload monotonic interval ends before attachment",

@@ -18,6 +18,7 @@ import {
 import { linkEmail } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { clearAndRestoreTimers } from "../../test-utils/mock-cleanup.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   readPreparedCatalog,
@@ -84,10 +85,7 @@ function utilityConfig(
   );
 }
 
-afterEach(() => {
-  vi.clearAllTimers();
-  vi.useRealTimers();
-});
+afterEach(clearAndRestoreTimers);
 
 it("keeps the utility runtime on the prepared catalog's plugin generation", async () => {
   await withState(async (state) => {
@@ -149,7 +147,7 @@ it("projects utility runtimes for API, subscription, unavailable, and disabled s
     );
     expect(result.defaultModels).toEqual({
       automaticUtilityModel: "openai/gpt-5.5",
-      utilityRuntime: { id: "openclaw", kind: "api", label: "OpenClaw Default" },
+      utilityRuntime: { id: "codex", kind: "harness", label: "OpenAI Codex" },
     });
     const pinnedConfig = agentConfig(
       { ...cfg.agents?.defaults, utilityModel: "openai/gpt-5.5@openai:utility" },

@@ -12,7 +12,7 @@ import {
 } from "../infra/restart-intent.js";
 import { cleanStaleGatewayProcesses } from "../infra/restart-stale-pids.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
-import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
 import { createManagedHandoffLeaseStore } from "../infra/update-managed-service-handoff-lease.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -29,6 +29,7 @@ import {
   isLaunchctlNotLoaded,
 } from "./launchd-exec.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
+import { recordLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "./launchd-plist.js";
 import { scheduleDetachedLaunchdMaintenancePark } from "./launchd-restart-handoff.js";
 import {
@@ -49,7 +50,6 @@ import {
 
 const LAUNCH_AGENT_STOP_PORT_RELEASE_TIMEOUT_MS = LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS * 1_000;
 const LAUNCH_AGENT_STOP_PORT_RELEASE_POLL_MS = 100;
-// launchd owns the graceful-exit deadline; allow teardown bookkeeping afterward.
 const LAUNCH_AGENT_STOP_TIMEOUT_MS = (LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS + 10) * 1_000;
 
 function launchAgentStopError(serviceTarget: string, detail: string): Error {
@@ -80,7 +80,7 @@ function verifyLaunchAgentStopProbe(
   return probe.runtime.pid;
 }
 
-async function waitForLaunchAgentUnloaded(
+export async function waitForLaunchAgentUnloaded(
   serviceTarget: string,
   initialPids: readonly number[],
   assertCurrent?: () => void,
@@ -186,9 +186,6 @@ export async function stopLaunchAgent({
   const insideService = await isCurrentProcessInsideLaunchdService(label);
   const assertStopCurrent = async () => {
     assertNativeCurrent();
-    // Classify from the live lease too: losing an inherited marker cannot turn a
-    // transferred executor into a direct-original updater. The row is not a grant;
-    // both the captured caller fence and the handoff owner must still be current.
     const handoff =
       updateOwned && updateHandoff
         ? createManagedHandoffLeaseStore().read(resolveUpdateInstallRoot(updateHandoff.root))
@@ -202,8 +199,6 @@ export async function stopLaunchAgent({
       transferred ||
       (updateOwned && intentEnv.OPENCLAW_UPDATE_RUN_HANDOFF === "1")
     ) {
-      // Retain the ancestry decision after bootout; losing the label does not
-      // make a delegated updater an independent operator.
       const authorized =
         updateOwned &&
         updateHandoff &&
@@ -255,8 +250,6 @@ export async function stopLaunchAgent({
       }
       const assertServingPhysicalCurrent = () => {
         assertNativeCurrent();
-        // Published Gateways can have only a file lock. An absent SQLite owner
-        // cannot attest that the native wrapper or its serving child is unchanged.
         if (
           legacyProcess &&
           (!legacyLock ||
@@ -293,8 +286,6 @@ export async function stopLaunchAgent({
         assertServingPhysicalCurrent();
         assertOwnerMatches(currentOwner);
       };
-      // False means a verified stopped service with no serving owner. Recording
-      // failure for a serving process throws; never treat it as best-effort.
       writeGatewayServiceRestartIntentSync({
         env: intentEnv,
         service: { kind: "launchd", name: label },
@@ -307,8 +298,6 @@ export async function stopLaunchAgent({
           clearIntent = clear;
         },
       });
-      // Intent admission verifies the serving child's membership in this job.
-      // Its listener and launchd wrapper can disappear before database cleanup.
       const servingPid = owner?.pid ?? legacyLock?.pid;
       if (servingPid !== undefined) {
         stoppingPids.add(servingPid);
@@ -316,6 +305,9 @@ export async function stopLaunchAgent({
     }
     if (persistDisable) {
       await assertStopCurrent();
+      if (!updateOwned) {
+        await recordLaunchAgentOperatorDisable(serviceEnv);
+      }
       await assertServingCurrent();
       const disabled = await execLaunchctl(["disable", serviceTarget]);
       if (disabled.code === 0) {
@@ -325,8 +317,6 @@ export async function stopLaunchAgent({
       }
     }
 
-    // A stopped but loaded job can still respawn. Both stop modes must boot it out;
-    // --disable additionally preserves the operator's policy across login/reboot.
     await assertStopCurrent();
     await assertServingCurrent();
     const bootout = await execLaunchctl(["bootout", serviceTarget], LAUNCH_AGENT_STOP_TIMEOUT_MS);
@@ -337,7 +327,6 @@ export async function stopLaunchAgent({
       );
     }
   } catch (error) {
-    // Revocation can close native authority; compare-and-clear still owns only our row.
     clearIntent?.();
     throw error;
   }
@@ -365,8 +354,6 @@ export async function parkCurrentLaunchAgentForMaintenance(): Promise<boolean> {
     return false;
   }
   const serviceTarget = `${domain}/${label}`;
-  // Disable before exit so KeepAlive cannot spawn a replacement before the
-  // detached handoff can boot the current job out of launchd.
   const disable = await execLaunchctl(["disable", serviceTarget]);
   if (disable.code !== 0) {
     throw new Error(

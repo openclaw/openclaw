@@ -33,8 +33,6 @@ function detachedDom(heap: HeapSnapshot) {
   const nativeDetachedness = { unknown: 0, attached: 0, detached: 0 };
   const byName: Record<string, { count: number; selfBytes: number }> = {};
   for (let offset = 0; offset < heap.nodes.length; offset += fields.length) {
-    // V8 DOM detachedness: 0 unknown, 1 attached, 2 detached. These are native
-    // node self sizes, not retained sizes or a claim that all nodes are leaks.
     if (types[heap.nodes[offset + typeAt]!] !== "native") {
       continue;
     }
@@ -93,7 +91,6 @@ type ClosedSample = {
   fixtureRequests: number;
 };
 
-/** Callback results must be asserted through visible UI, without retained DOM handles. */
 export async function runPluginViewLeakCheck(options: {
   page: Page;
   cdp: CDPSession;
@@ -192,7 +189,6 @@ export async function runPluginViewLeakCheck(options: {
     return sample;
   };
   await save();
-  // Keep HeapProfiler enabled across snapshots so node IDs can be compared.
   await cdp.send("HeapProfiler.enable");
   try {
     await options.close();
@@ -212,8 +208,6 @@ export async function runPluginViewLeakCheck(options: {
       }
     }
     report.snapshots.final = await takeHeapSnapshot(cdp, finalFile);
-    // Preserve all primary samples, then test the fixture's intentional history
-    // separately so its retained request records are not attributed to the view.
     const releasedRequests = await page.evaluate(() => {
       const gateway = (window as Window & { openclawControlUiE2eGateway?: ControlUiMockGateway })
         .openclawControlUiE2eGateway;
@@ -229,8 +223,6 @@ export async function runPluginViewLeakCheck(options: {
       sample: await sampleClosed(rounds, 0, false),
     };
     report.snapshots.fixtureHistoryReleased = await takeHeapSnapshot(cdp, releasedFile);
-    // Resolve heap location script IDs after the primary captures; enabling the
-    // debugger earlier can affect the code/JIT population being investigated.
     const scripts: { scriptId: string; url: string; sourceMapURL?: string }[] = [];
     const onScript = (script: (typeof scripts)[number]) => {
       scripts.push({

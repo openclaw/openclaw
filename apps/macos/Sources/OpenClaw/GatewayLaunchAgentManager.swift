@@ -17,6 +17,43 @@ enum GatewayLaunchAgentManager {
         var isInferredLegacyInstall = false
         var sourcePrefix: [String]?
         var serviceAuthority: ServiceAuthority?
+        /// The resident launcher selects the release; its SQLite library stays fixed across releases.
+        var selectsRelease = false
+
+        @MainActor var usesAppManagedCLI: Bool {
+            CLIInstallPrompter.launchAgentUsesManagedCLI(programArguments: self.prefix + ["gateway"])
+        }
+
+        func usesBundledPackage(stateDirectory: URL) -> Bool {
+            guard let entry = self.prefix.last else { return false }
+            if GatewayLaunchAgentManager.bundledRuntimeReplacementError(
+                appManaged: true, installedRuntimePath: entry, stateDirectory: stateDirectory) == nil
+            { return true }
+
+            guard self.selectsRelease, let executable = self.prefix.first,
+                  URL(fileURLWithPath: executable).lastPathComponent == "bun",
+                  GatewayLaunchAgentManager.bundledRuntimeReplacementError(
+                      appManaged: true, installedRuntimePath: executable, stateDirectory: stateDirectory) == nil
+            else { return false }
+            guard let package = GatewayLaunchAgentManager.selectedReleasePackage(stateDirectory: stateDirectory),
+                  entry == package.appendingPathComponent("openclaw.mjs").path
+            else { return false }
+
+            struct InstallOwner: Decodable {
+                let schemaVersion: Int
+                let owner: String
+                let displayName: String
+                let updateHint: String
+            }
+            let marker = package.appendingPathComponent("openclaw-install-owner.json")
+            guard (try? marker.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                  let file = try? FileHandle(forReadingFrom: marker) else { return false }
+            defer { try? file.close() }
+            guard let data = try? file.read(upToCount: 16385), data.count <= 16384,
+                  let owner = try? JSONDecoder().decode(InstallOwner.self, from: data) else { return false }
+            return owner.schemaVersion == 1 && owner.owner == "macos-app" &&
+                owner.displayName.nonEmpty != nil && owner.updateHint.nonEmpty != nil
+        }
 
         /// Flags remain exact invocation custody; bundle identity uses its concrete packaged files.
         func matchesBundledRuntime(_ runtime: BundledRuntime) -> Bool {
@@ -25,9 +62,14 @@ enum GatewayLaunchAgentManager {
             guard concrete.first == runtime.bun.resolvingSymlinksInPath().path ||
                 (concrete.first == runtime.serviceBun.resolvingSymlinksInPath().path &&
                     FileManager.default.contentsEqual(atPath: runtime.serviceBun.path, andPath: runtime.bun.path)),
-                let entry = GatewayLaunchAgentManager.serviceCLIEntrypoint(concrete),
-                let sqliteLibrary,
-                URL(fileURLWithPath: sqliteLibrary).resolvingSymlinksInPath() ==
+                let entry = GatewayLaunchAgentManager.serviceCLIEntrypoint(concrete)
+            else { return false }
+            // The launcher serves a clone of a seeded package at releases/<build ID>/openclaw.
+            if self.selectsRelease {
+                return entry.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent ==
+                    runtime.root.lastPathComponent
+            }
+            guard let sqliteLibrary, URL(fileURLWithPath: sqliteLibrary).resolvingSymlinksInPath() ==
                 runtime.sqliteLibrary.resolvingSymlinksInPath()
             else { return false }
             return GatewayLaunchAgentManager.serviceCLIEntrypoints.contains {
@@ -147,7 +189,7 @@ enum GatewayLaunchAgentManager {
                     at: marker.deletingLastPathComponent(),
                     withIntermediateDirectories: true)
                 if !FileManager().fileExists(atPath: marker.path) {
-                    FileManager().createFile(atPath: marker.path, contents: nil)
+                    try Data().write(to: marker)
                 }
             } else if FileManager().fileExists(atPath: marker.path) {
                 try FileManager().removeItem(at: marker)
@@ -482,6 +524,32 @@ enum GatewayLaunchAgentManager {
         return Array(command)
     }
 
+    static func runsDirectGateway(_ job: String, authority: ServiceAuthority, stateDirectory: URL) -> Bool {
+        let lines = job.components(separatedBy: "\n")
+        guard let start = lines.firstIndex(of: "\targuments = {"),
+              let end = lines[start...].firstIndex(of: "\t}"),
+              lines[..<start].contains("\tpath = \(authority.plist.path)"),
+              lines[..<start].contains("\tstate = running")
+        else { return false }
+        let block = lines[(start + 1)..<end]
+        guard block.allSatisfy({ $0.hasPrefix("\t\t") }) else { return false }
+        let arguments = block.map { String($0.dropFirst(2)) }
+        guard let program = arguments.first, lines[..<start].contains("\tprogram = \(program)"),
+              let command = self.installedGatewayCommand(
+                  programArguments: arguments,
+                  environmentFile: authority.environment,
+                  environmentWrapper: authority.wrapper),
+              let gateway = command.firstIndex(of: "gateway"),
+              let entry = self.serviceCLIEntrypoint(Array(command[..<gateway]))?.resolvingSymlinksInPath()
+        else { return false }
+        let managed = ["runtime", "git-install/releases"].contains {
+            let root = stateDirectory.appendingPathComponent($0).resolvingSymlinksInPath()
+            return entry.path.hasPrefix(root.path + "/")
+        }
+        return self.bundledRuntimeReplacementError(
+            appManaged: managed, installedRuntimePath: command.first, stateDirectory: stateDirectory) == nil
+    }
+
     static func installedServiceCLI() -> InstalledServiceCLI? {
         let artifacts = self.generatedEnvironmentArtifacts(
             directory: self.generatedEnvironmentDirectoryURL, profile: .current)
@@ -503,7 +571,8 @@ enum GatewayLaunchAgentManager {
             environmentWrapper: environmentWrapper),
             let service = command.firstIndex(of: subcommand), service >= 2
         else { return nil }
-        let prefix = Array(command[..<service])
+        let source = Array(command[..<service])
+        let prefix = self.launcherSelectedPrefix(source)
         guard self.serviceCLIEntrypoint(prefix) != nil else { return nil }
         return InstalledServiceCLI(
             prefix: self.concreteServicePrefix(prefix),
@@ -511,10 +580,29 @@ enum GatewayLaunchAgentManager {
             environment: snapshot.environment,
             usesGeneratedEnvironment: snapshot.programArguments.first == "/bin/sh" ||
                 snapshot.programArguments.first == environmentWrapper.path,
-            sourcePrefix: prefix)
+            sourcePrefix: prefix,
+            selectsRelease: prefix != source)
     }
 
-    private static func serviceCLIEntrypoint(_ prefix: [String]) -> URL? {
+    /// A launcher service runs its selected release; name that release through the launcher's slot.
+    static func launcherSelectedPrefix(_ prefix: [String], profile: AppProfile = .current) -> [String] {
+        let launcher = profile.stateDirectoryURL().appendingPathComponent("git-install/openclaw-launcher.mjs")
+        guard let entry = prefix.last, URL(fileURLWithPath: entry).standardizedFileURL == launcher.standardizedFileURL
+        else { return prefix }
+        let slot = launcher.deletingLastPathComponent().appendingPathComponent("openclaw/openclaw.mjs")
+        return prefix.dropLast() + [slot.path]
+    }
+
+    static func selectedReleasePackage(stateDirectory: URL) -> URL? {
+        let package = stateDirectory.appendingPathComponent("git-install/openclaw").resolvingSymlinksInPath()
+        let build = package.deletingLastPathComponent().lastPathComponent
+        let releases = stateDirectory.resolvingSymlinksInPath().appendingPathComponent("git-install/releases")
+        guard !build.hasPrefix("."), package.path == releases.appendingPathComponent("\(build)/openclaw").path
+        else { return nil }
+        return package
+    }
+
+    static func serviceCLIEntrypoint(_ prefix: [String]) -> URL? {
         guard let executable = prefix.first,
               ["node", "bun"].contains(URL(fileURLWithPath: executable).lastPathComponent)
         else { return nil }
@@ -724,32 +812,18 @@ extension GatewayLaunchAgentManager {
         expectedServiceAuthority: ServiceAuthority? = nil,
         checkCurrent: (@MainActor @Sendable () async throws -> Void)? = nil) async -> String?
     {
-        // An install that pins `serviceRuntime` runs its Bun from the stable service path.
-        var finishStaging: (@Sendable (Bool) -> Void)?
-        if let serviceRuntime, args.first == "install" {
-            do { finishStaging = try await serviceRuntime.stageServiceBun() } catch {
-                return "The Gateway service runtime could not be prepared (\(error.localizedDescription)). " +
-                    "Retry, or reinstall OpenClaw.app if it keeps failing."
-            }
-        }
         let result = await self.runDaemonCommandResult(
             args,
             timeout: timeout,
             quiet: quiet,
             runtime: runtime,
+            serviceRuntime: serviceRuntime,
             installedCLI: installedCLI,
             restoring: restoring,
             legacyAuthority: legacyAuthority,
             expectedServiceAuthority: expectedServiceAuthority,
             checkCurrent: checkCurrent)
-        if case let .failure(message) = result {
-            // The installer can publish the service and then fail, so settle on what is installed.
-            let installedRoot = self.installedServiceCLI()?.prefix.last
-                .flatMap(BundledRuntime.init(serviceEntrypoint:))?.root.resolvingSymlinksInPath()
-            finishStaging?(installedRoot != nil && installedRoot == serviceRuntime?.root.resolvingSymlinksInPath())
-            return message ?? "Gateway daemon command failed"
-        }
-        finishStaging?(true)
+        if case let .failure(message) = result { return message ?? "Gateway daemon command failed" }
         return nil
     }
 
@@ -758,6 +832,7 @@ extension GatewayLaunchAgentManager {
         timeout: Double,
         quiet: Bool,
         runtime: BundledRuntime? = nil,
+        serviceRuntime: BundledRuntime? = nil,
         installedCLI: InstalledServiceCLI? = nil,
         restoring: InstalledServiceCLI? = nil,
         legacyAuthority: InstalledServiceCLI? = nil,
@@ -803,6 +878,18 @@ extension GatewayLaunchAgentManager {
         } else {
             beforeSpawn = nil
         }
+        let prepared: BundledRuntime.PreparedServiceBun?
+        do {
+            prepared = if let serviceRuntime, args.first == "install" {
+                try await serviceRuntime.prepareServiceBun()
+            } else {
+                nil
+            }
+        } catch {
+            return .failure("The Gateway service runtime could not be prepared (\(error.localizedDescription)). " +
+                "Retry, or reinstall OpenClaw.app if it keeps failing.")
+        }
+        defer { prepared?.discard() }
         let invocation = await self.daemonInvocation(runtime: runtime, installedCLI: selectedCLI)
         if args.first == "install", invocation.supportsExpectedRuntimePin {
             let intent: RuntimeIntent
@@ -820,13 +907,37 @@ extension GatewayLaunchAgentManager {
                 arguments += ["--expected-runtime-pin", expectation]
             }
         }
-        return await self.executeDaemonCommand(
+        let finishStaging: (@Sendable (Bool) -> Void)?
+        do {
+            // Preparation and runtime-intent inspection can suspend. No live executable changes
+            // until cancellation, update selection, and the originally captured custody agree.
+            if let prepared {
+                try await checkCurrent?()
+                try Task.checkCancellation()
+                if let error = beforeSpawn?() { return .failure(error) }
+                finishStaging = try prepared.publish()
+            } else {
+                finishStaging = nil
+            }
+        } catch {
+            return .failure(error.localizedDescription)
+        }
+        let result = await self.executeDaemonCommand(
             arguments,
             invocation: invocation,
             timeout: timeout,
             quiet: quiet,
             beforeSpawn: beforeSpawn,
             checkCurrent: checkCurrent)
+        if case .failure = result {
+            // The installer can publish the service and then fail, so settle on what is installed.
+            let installedRoot = self.installedServiceCLI()?.prefix.last
+                .flatMap(BundledRuntime.init(serviceEntrypoint:))?.root.resolvingSymlinksInPath()
+            finishStaging?(installedRoot != nil && installedRoot == serviceRuntime?.root.resolvingSymlinksInPath())
+        } else {
+            finishStaging?(true)
+        }
+        return result
     }
 
     private static func executeDaemonCommand(

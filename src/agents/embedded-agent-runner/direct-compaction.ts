@@ -53,8 +53,6 @@ export async function compactEmbeddedAgentSessionDirectOnce(
         throw err;
       }
       return preparation.value.fail(formatErrorMessage(err), err);
-    } finally {
-      cleanup?.restoreSkillEnvironment();
     }
   };
   void trackOwner(async () => {
@@ -72,7 +70,6 @@ export async function compactEmbeddedAgentSessionDirectOnce(
       callerResult.reject(error);
     } finally {
       try {
-        // Session retirement has already revoked authority. Its accepted work still needs tools.
         await AsyncWorkScope.runWhenAllIdle(
           () => [work],
           () => context(() => work.beginClose()),

@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-/**
- * Copies the unpacked OpenClaw Chrome extension into the browser plugin dist so
- * `openclaw browser extension path` resolves a stable location for
- * chrome://extensions "Load unpacked".
- */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,19 +32,10 @@ async function main() {
   }
   await fs.rm(outDir, { recursive: true, force: true });
   await fs.mkdir(path.dirname(outDir), { recursive: true });
-  // Ship only the runtime extension; colocated *.test.ts and *.d.ts stay out.
   await fs.cp(srcDir, outDir, {
     recursive: true,
-    filter: (source) => {
-      const basename = path.basename(source);
-      return (
-        !/(?:sidepanel|copilot|page-share)/iu.test(basename) &&
-        !source.endsWith(".test.ts") &&
-        !source.endsWith(".test-support.ts") &&
-        !source.endsWith(".test-harness.ts") &&
-        !source.endsWith(".d.ts")
-      );
-    },
+    filter: (source) =>
+      !/(?:sidepanel|copilot|page-share)/iu.test(path.basename(source)) && !source.endsWith(".ts"),
   });
 }
 

@@ -15,7 +15,7 @@ scenario:
     - The probe MCP server returns the expected tool result through the container runtime.
   docsRefs:
     - docs/install/docker.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - scripts/e2e/agent-bundle-mcp-tools-docker.sh
     - test/e2e/qa-lab/runtime/agent-bundle-mcp-tools-docker-client.ts

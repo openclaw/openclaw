@@ -119,7 +119,6 @@ export function prepareMatrixMarkdownSource(markdown: string) {
   }
   lineStarts.push(markdown.length);
   const inlineRanges = tokens.flatMap((token) => {
-    // Table-cell inline tokens have no source map because pipes belong to GFM table grammar.
     if (token.type !== "inline" || !token.map) {
       return [];
     }
@@ -134,7 +133,7 @@ export function prepareMatrixMarkdownSource(markdown: string) {
     })),
   );
   for (const match of markdown.matchAll(/^\s*\[[^\]\n]+\]:\s*.+$/gmu)) {
-    const start = match.index ?? 0;
+    const start = match.index;
     const labelEnd = match[0].indexOf("]:");
     const reference = spoilerParser.utils.normalizeReference(match[0].slice(1, labelEnd));
     if (references.has(reference)) {
@@ -198,8 +197,6 @@ function hasMatrixSpoilerMetadataCollision(
   const underlineTags = source.underlineTags.filter(
     (tag) => !isMarkdownEscaped(markdown, tag.start),
   );
-  // Matrix consumes underline tags before parsing inline code, so backticks
-  // inside their attributes cannot make a literal code region.
   const literalRanges = [
     ...source.tableRanges,
     ...codeRegions.filter(

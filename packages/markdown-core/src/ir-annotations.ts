@@ -3,7 +3,7 @@ import type {
   AssistantTranscriptRoleImageMeta,
   AssistantTranscriptRoleTokenMeta,
 } from "./assistant-transcript.js";
-import { copyHtmlTags } from "./ir-metadata.js";
+import { attachBlockMetadata, copyHtmlTags, type MarkdownIRWithMetadata } from "./ir-metadata.js";
 import { mergeAnnotationSpans, type MarkdownAnnotationSpan } from "./ir-spans.js";
 import type { MarkdownIR } from "./ir.js";
 
@@ -19,7 +19,6 @@ function rangesOverlap(
   return left.start < right.end && left.end > right.start;
 }
 
-/** Re-evaluate the first visible line after a transport creates a new message boundary. */
 export function annotateAssistantTranscriptRoleMessageBoundary(ir: MarkdownIR): MarkdownIR {
   const firstLineEnd = ir.text.indexOf("\n");
   const boundaryText = firstLineEnd === -1 ? ir.text : ir.text.slice(0, firstLineEnd);
@@ -36,13 +35,16 @@ export function annotateAssistantTranscriptRoleMessageBoundary(ir: MarkdownIR): 
     ...boundarySpan,
     type: "assistant_transcript_role",
   };
-  return copyHtmlTags(ir, {
+  const annotated: MarkdownIR = {
     ...ir,
-    // A role-looking link must not remain clickable after its label becomes a
-    // message-leading transcript header.
     links: ir.links.filter((link) => !rangesOverlap(link, annotation)),
     annotations: mergeAnnotationSpans([...(ir.annotations ?? []), annotation]),
-  });
+  };
+  const metadataIR: MarkdownIRWithMetadata = ir;
+  if (metadataIR.blocks) {
+    attachBlockMetadata(annotated, metadataIR.blocks);
+  }
+  return copyHtmlTags(ir, annotated);
 }
 
 export function appendAssistantTranscriptRoleText(
@@ -64,11 +66,34 @@ export function appendAssistantTranscriptRoleText(
   });
 }
 
-/** Image alternatives are plain text, including labels projected for annotations. */
+type ImageToken = { type: string; content?: string; markup?: string; children?: ImageToken[] };
+
+function imageAlternativeText(token: ImageToken): string {
+  if (!token.children) {
+    return token.content ?? "";
+  }
+  let text = "";
+  for (const child of token.children) {
+    if (child.type === "underline_open" || child.type === "underline_close") {
+      text += child.markup ?? "";
+      continue;
+    }
+    text +=
+      child.type === "image"
+        ? imageAlternativeText(child)
+        : child.type === "softbreak" || child.type === "hardbreak"
+          ? "\n"
+          : (child.content ?? "");
+  }
+  return text;
+}
+
 export function appendImageAlternative(
   target: AnnotationTarget,
-  meta: AssistantTranscriptRoleImageMeta["assistantTranscriptRoleImage"],
+  annotated: AssistantTranscriptRoleImageMeta["assistantTranscriptRoleImage"] | undefined,
+  token: ImageToken,
 ): void {
+  const meta = annotated ?? { text: imageAlternativeText(token), spans: [] };
   if (!meta.text) {
     return;
   }

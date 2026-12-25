@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +19,10 @@ import {
   type GatewayServiceDefinitionBackupReceipt,
 } from "../../daemon/service-stage.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service-types.js";
-import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
+import {
+  assertGatewayServiceUpdateCurrent,
+  withGatewayServiceUpdateAuthority,
+} from "../../daemon/service-update-authority.js";
 import { readGatewayServiceState, resolveGatewayService } from "../../daemon/service.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
 import { stageSystemdService } from "../../daemon/systemd-install.js";
@@ -80,6 +84,7 @@ vi.mock("../../config/io.js", async (original) => ({
 }));
 vi.mock("../../daemon/runtime-paths.js", async (original) => ({
   ...(await original<typeof import("../../daemon/runtime-paths.js")>()),
+  isVersionManagedNodePath: () => false,
   resolvePreferredNodePath: async () => process.execPath,
   resolveNodeRuntimeInfo: async () => ({
     status: "supported",
@@ -128,6 +133,11 @@ vi.mock("../../daemon/exec-file.js", async (importOriginal) => ({
   execFileUtf8: async (
     ...[command, args, options]: Parameters<typeof import("../../daemon/exec-file.js").execFileUtf8>
   ) => {
+    if (command === "loginctl") {
+      expect(args).toEqual(["show-user", os.userInfo().username, "-p", "Linger"]);
+      expect(options?.timeout).toBe(5_000);
+      return nativeResult("Linger=yes");
+    }
     if (
       command !== "systemctl" ||
       args[0] !== "--user" ||
@@ -282,7 +292,6 @@ async function fixture(
   if (cliBinDir) {
     expect(plan.environment.PATH?.split(path.delimiter)).toContain(cliBinDir);
   }
-  // The updater invokes the candidate's dist entry after the initial CLI install.
   process.argv = [process.execPath, entry];
   native.source =
     edit === "foreign-unit"
@@ -400,6 +409,7 @@ async function runStandaloneDoctor(
   running = true,
   config: OpenClawConfig = native.config,
   approveConfigRepair = false,
+  admission?: { restore: () => void; installation: () => void },
 ) {
   delete process.env.OPENCLAW_UPDATE_IN_PROGRESS;
   delete process.env.OPENCLAW_UPDATE_RUN_ID;
@@ -434,6 +444,8 @@ async function runStandaloneDoctor(
       signal: new AbortController().signal,
       warnings: [],
       settle: (operation) => operation(),
+      assertRestoreAdmission: admission?.restore,
+      assertInstallationAdmission: admission?.installation,
     });
     return;
   }
@@ -494,6 +506,11 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
         throw new Error(response().error ?? String(error), { cause: error });
       });
     }
+    if (mode === "explicit install") {
+      expect(response().warnings ?? []).not.toContainEqual(
+        expect.stringContaining("enable-linger"),
+      );
+    }
     const unit = await read(f.source);
     expect(unit).toContain("KillMode=mixed");
     expect(/^Delegate=yes$/m.test(unit)).toBe(!mode.includes("updater"));
@@ -516,6 +533,38 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
     });
     expect(await read(f.source)).toContain("# operator edit during failed activation");
     expect(systemctlCalls("restart")).toHaveLength(1);
+  });
+
+  it("Doctor restoration rereads update admission per guarded native operation, not at every native command", async () => {
+    await fixture();
+    const execute = native.systemctl.getMockImplementation()!;
+    const events: string[] = [];
+    let nativeBoundary = false;
+    native.systemctl.mockImplementation(async (env, args, ...rest) => {
+      nativeBoundary = true;
+      try {
+        rest[1]?.();
+        assertGatewayServiceUpdateCurrent();
+      } finally {
+        nativeBoundary = false;
+      }
+      events.push(`systemctl ${args[0]}`);
+      return execute(env, args, ...rest);
+    });
+    const record = (label: string) => () => {
+      events.push(nativeBoundary ? `${label} at native boundary` : label);
+    };
+    await runStandaloneDoctor("maintenance", true, native.config, false, {
+      restore: record("restore admission"),
+      installation: record("installation admission"),
+    });
+    expect(systemctlCalls("restart")).toHaveLength(1);
+    expect(events.filter((event) => event.endsWith("at native boundary"))).toEqual([]);
+    const definitionInstall = events.indexOf("systemctl daemon-reload");
+    expect(events.slice(definitionInstall - 2, definitionInstall)).toEqual([
+      "restore admission",
+      "installation admission",
+    ]);
   });
 
   it("repairs a published-driver user-prefix shim unit through the candidate installer", async () => {
@@ -628,11 +677,7 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
     const edited = f.original.replace("[Service]", "[Service]\nNice=7");
     const before = await fs.readdir(path.dirname(f.source));
     native.systemctl.mockImplementation(async (_env, args: string[]) => {
-      if (
-        args.includes(
-          "After,Wants,RestartUSec,KillMode,LoadState,TimeoutStopUSec,ControlGroup,Delegate,DelegateSubgroup",
-        )
-      ) {
+      if (args[0] === "show" && args.some((arg) => arg.split(",").includes("DelegateSubgroup"))) {
         await fs.writeFile(f.source, edited);
       }
       return nativeResult("", args[0] === "show" ? 1 : 0);
@@ -686,7 +731,6 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
       await writeFixture(source, original, 0o600);
 
       if (updater) {
-        // Published drivers invoke the candidate installer with this existing marker.
         await install();
         expect(response().ok).toBe(true);
       } else {

@@ -59,6 +59,15 @@ describe("session observer settings patches", () => {
     );
   });
 
+  it("does not infer a missing utility model from an unobserved status", () => {
+    const container = renderObserver({ sessionObserverResolvedModel: undefined });
+    expect(container.textContent).toContain("Utility model status not loaded");
+    expect(container.textContent).not.toContain("no small model");
+    expect(container.textContent).not.toContain(
+      "OpenClaw can’t show the default small model for this Gateway.",
+    );
+  });
+
   it("keeps auto and disabled selectable when explicit models are unavailable", async () => {
     const container = renderObserver({
       sessionObserverResolvedModel: { status: "unavailable" },
@@ -82,7 +91,10 @@ describe("session observer settings patches", () => {
       "false",
       "true",
     ]);
-    expect(container.textContent).toContain("Explicit model catalog unavailable");
+    expect(container.textContent).toContain("OpenClaw can’t show the list of individual models.");
+    expect(container.textContent).toContain(
+      "OpenClaw can’t show the default small model for this Gateway.",
+    );
   });
 
   it.each([

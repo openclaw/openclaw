@@ -124,7 +124,7 @@ function createInputHandoff(sharedStore = false) {
         await receipt.completeAsync!(params.completion);
       }
     } finally {
-      receipt.finish(params.disposition ?? "interrupted");
+      receipt.finish(params.disposition ?? "interrupted", "failed");
       await receipt.settled?.();
     }
     return receipt;
@@ -161,7 +161,6 @@ describe("legacy main session input handoff", () => {
     const queued = await f.accept(f.source, "queued");
     const cancelled = await f.accept(f.source, "cancelled", { disposition: "cancelled" });
     const consumed = await f.accept(f.source, "consumed", { collected: true });
-    // A crash can leave the persisted row queued after its process-local owner has disappeared.
     runOpenClawAgentWriteTransaction(({ db }) => {
       db.prepare("UPDATE session_pending_inputs SET state = 'queued' WHERE input_id = ?").run(
         queued.inputId,

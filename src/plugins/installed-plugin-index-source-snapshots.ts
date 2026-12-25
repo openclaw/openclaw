@@ -15,7 +15,6 @@ import {
   type PluginSourceSnapshotDescriptor,
 } from "./plugin-source-snapshot.types.js";
 
-/** Keep original artifact authority after its install row disappears or is rolled back. */
 export function reconcileRetiredPluginSourceSnapshots(
   previous: InstalledPluginIndex | null,
   current: InstalledPluginIndex,
@@ -46,7 +45,6 @@ export function reconcileRetiredPluginSourceSnapshots(
   }
 }
 
-/** Only acknowledged removal of the exact retired descriptor releases its durable authority. */
 export function forgetCollectedPluginSourceSnapshots(
   index: InstalledPluginIndex,
   collected: readonly PluginSourceSnapshotDescriptor[],
@@ -84,7 +82,6 @@ function snapshotState(
   };
 }
 
-/** Persist exact before/after metadata, including malformed named snapshots, for cohort rollback. */
 export function diffPluginSourceSnapshotStates(
   previous: InstalledPluginIndex | null,
   current: InstalledPluginIndex,
@@ -103,7 +100,6 @@ export function diffPluginSourceSnapshotStates(
   });
 }
 
-/** Repeated publications keep the first generation and reject an intervening unrelated writer. */
 export function foldPluginSourceSnapshotChanges(
   changes: readonly PluginSourceSnapshotIndexChange[],
 ): PluginSourceSnapshotIndexChange[] {
@@ -120,7 +116,19 @@ export function foldPluginSourceSnapshotChanges(
   return [...folded.values()];
 }
 
-/** Restore only a cohort's exact predecessor; a later snapshot publication keeps its own state. */
+export function listLaterPluginSourceSnapshotChanges(
+  current: InstalledPluginIndex | null,
+  changes: readonly PluginSourceSnapshotIndexChange[],
+): PluginSourceSnapshotIndexChange[] {
+  const currentById = new Map(current?.plugins.map((plugin) => [plugin.pluginId, plugin]));
+  return changes.filter((change) => {
+    const retained = snapshotState(currentById.get(change.pluginId));
+    return (
+      !isDeepStrictEqual(retained, change.after) && !isDeepStrictEqual(retained, change.before)
+    );
+  });
+}
+
 export function restorePluginSourceSnapshotStates(
   previous: InstalledPluginIndex | null,
   current: InstalledPluginIndex,
@@ -222,7 +230,6 @@ function projectPluginSourceSnapshotWarnings(index: InstalledPluginIndex): void 
   ];
 }
 
-/** Refreshes retain snapshots, including malformed named snapshots, only for their exact owner. */
 export function preservePluginSourceSnapshots(
   previous: InstalledPluginIndex | null,
   current: InstalledPluginIndex,
@@ -244,7 +251,6 @@ export function preservePluginSourceSnapshots(
   projectPluginSourceSnapshotWarnings(current);
 }
 
-/** Called only inside the index owner's transaction after the authoritative predecessor read. */
 export function applyPluginSourceSnapshotChanges(
   index: InstalledPluginIndex,
   revision: number,
@@ -340,7 +346,6 @@ export function applyPluginSourceSnapshotChanges(
     ) {
       continue;
     }
-    // Zero records an unpublished candidate, never a reusable installation revision.
     const descriptor = PluginSourceSnapshotDescriptorSchema.parse({
       ...candidate,
       installedRevision: 0,

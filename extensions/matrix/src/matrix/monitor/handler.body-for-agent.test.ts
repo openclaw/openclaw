@@ -66,6 +66,45 @@ describe("createMatrixRoomMessageHandler inbound body formatting", () => {
     });
   });
 
+  const fallback = "> <@alice:example.org> Bot help?\n\n";
+  const htmlFallback = `<mx-reply><blockquote><a href="https://matrix.to/#/@bot:example.org">Bot</a> help?</blockquote></mx-reply>`;
+  const botLink = '<a href="https://matrix.to/#/@bot:example.org">Bot</a>';
+  it.each([
+    { body: `${fallback}Solved.`, html: `${htmlFallback}Solved.`, turns: [] },
+    {
+      body: `${fallback}Bot, solved.`,
+      html: `${htmlFallback}${botLink}, solved.`,
+      turns: ["Bot, solved."],
+    },
+    {
+      body: "> Alice asked\n\nBot, agreed.",
+      html: `<blockquote>Alice asked</blockquote>${botLink}, agreed.`,
+      turns: ["> Alice asked\n\nBot, agreed."],
+    },
+  ])("uses only the current text of a rich reply %#", async ({ body, html, turns }) => {
+    const harness = createHarness({
+      isDirectMessage: false,
+      roomsConfig: { "*": { requireMention: true } },
+      getMemberDisplayName: async (_room, user) => names[user] ?? user,
+      client: {
+        getEvent: async () =>
+          textMessage({ eventId: "$alice", sender: "@alice:example.org", body: "Bot help?" }),
+      },
+    });
+    const event = textMessage({
+      eventId: "$bob",
+      sender: "@bob:example.org",
+      body,
+      relatesTo: { "m.in_reply_to": { event_id: "$alice" } },
+      mentions: { user_ids: [] },
+    });
+    Object.assign(event.content, { format: "org.matrix.custom.html", formatted_body: html });
+    await harness.handler(roomId, event);
+    expect(harness.runPrepared.mock.calls.map(([turn]) => turn.ctxPayload.BodyForAgent)).toEqual(
+      turns,
+    );
+  });
+
   it("keeps inbound content in the agent context, not verbose diagnostics", async () => {
     const diagnostics: string[] = [];
     const body = "private-matrix-message-contents";
@@ -77,7 +116,14 @@ describe("createMatrixRoomMessageHandler inbound body formatting", () => {
     expect(diagnostics.join("\n")).not.toContain(body);
   });
 
-  it("records formatted poll results for inbound poll response events", async () => {
+  it.each([
+    { pollThread: "$thread-root", expectedThread: "$thread-root" },
+    { pollThread: undefined, expectedThread: "$poll" },
+  ])("routes votes to $expectedThread under always", async ({ pollThread, expectedThread }) => {
+    const poll = pollStart("@bot:example.org");
+    if (pollThread) {
+      poll.content["m.relates_to"] = { rel_type: "m.thread", event_id: pollThread };
+    }
     const vote = {
       type: "m.poll.response",
       sender: "@user:example.org",
@@ -89,15 +135,20 @@ describe("createMatrixRoomMessageHandler inbound body formatting", () => {
       },
     } satisfies MatrixRawEvent;
     const { ctx, record } = await receive(vote, {
+      isDirectMessage: false,
+      roomsConfig: { "*": { requireMention: false } },
+      threadReplies: "always",
       client: {
-        getEvent: async () => pollStart("@bot:example.org"),
+        getEvent: async (_room, id) =>
+          id === "$poll" ? poll : root("@bob:example.org", "Root topic"),
         getRelations: async () => ({ events: [vote], nextBatch: null, prevBatch: null }),
-      } as unknown as Partial<MatrixClient>,
+      },
     });
     expect(ctx.RawBody).toContain("1. Pizza (1 vote)");
     expect(ctx.RawBody).toContain("Total voters: 1");
+    expect(ctx).toMatchObject({ MessageSid: "$vote1", MessageThreadId: expectedThread });
     expect(vi.mocked(record).mock.calls.at(-1)?.[0]).toMatchObject({
-      sessionKey: "agent:ops:main",
+      sessionKey: `agent:ops:main:thread:${expectedThread}`,
     });
   });
 

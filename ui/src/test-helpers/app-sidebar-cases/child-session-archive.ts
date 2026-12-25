@@ -7,6 +7,7 @@ import {
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { activateSessionMenuValue } from "../app-sidebar-menu.ts";
 import { createGatewayHarness, mountSidebar, type SidebarLifecycleState } from "../app-sidebar.ts";
+import { closeArchiveUndoToast } from "../archive-undo-window.ts";
 import { createGatewayRequestMock, createTestGatewayClient } from "../gateway-client.ts";
 import {
   answerConfirmDialog,
@@ -19,7 +20,7 @@ import "../../components/app-sidebar.tsx";
 const parentKey = "agent:main:parent";
 const childKey = "agent:main:child";
 const childSelector = `[data-session-key="${childKey}"]`;
-function session(name: string, extra: Partial<GatewaySessionRow> = {}): GatewaySessionRow {
+function session(name: string, extra: Partial<GatewaySessionRow>): GatewaySessionRow {
   return { key: `agent:main:${name}`, sessionId: `${name}-id`, kind: "direct", ...extra };
 }
 function family() {
@@ -149,10 +150,10 @@ describe("AppSidebar child session archives", () => {
     await waitForChild(sidebar);
     const archiveSession = vi.spyOn(sidebar.sessionOrganizer, "archiveSessionWithUndo");
     childButton(sidebar).click();
-    // Await the organizer's mutation and reconciliation, not just rendering.
     await archiveSession.mock.results[0]!.value;
-    await sidebar.updateComplete;
-    expect(query("[data-child-session-toggle]")).toBeNull();
+    await closeArchiveUndoToast();
+    await waitForFast(() => expect(archived).toBe(true));
+    await waitForFast(() => expect(query("[data-child-session-toggle]")).toBeNull());
     expect(query(childSelector)).toBeNull();
     await activateSessionMenuValue(sidebar, "status:all");
     await waitForChild(sidebar);

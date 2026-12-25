@@ -11,6 +11,7 @@ import zipfile
 
 mode, source, destination = sys.argv[1:]
 limit = 16 * 1024 * 1024
+entry_limit = 8192 if mode == "bundle" else 4096
 seen = set()
 total = 0
 
@@ -21,7 +22,7 @@ def admit(name, size):
     parts = name.rstrip("/").split("/")
     if any(part in ("", ".", "..") for part in parts) or PurePosixPath(name).is_absolute():
         raise ValueError("unsafe archive path")
-    if name in seen or len(seen) >= 4096 or size < 0 or size > limit:
+    if name in seen or len(seen) >= entry_limit or size < 0 or size > limit:
         raise ValueError("duplicate or oversized archive entry")
     seen.add(name)
     total += size
@@ -34,7 +35,6 @@ if mode == "bundle":
     with tarfile.open(source, "r:") as archive:
         for entry in archive:
             name = entry.name
-            # docker cp wraps the selected directory in one root component.
             if name.startswith("./"):
                 name = name[2:]
             if name in (".", "control-ui", "control-ui/") and entry.isdir():
@@ -56,8 +56,6 @@ if mode == "bundle":
                 raise ValueError("bundle links and special files are forbidden")
     if not (root / "index.html").is_file():
         raise ValueError("bundle has no index.html")
-    # Exported public UI assets must be readable by the non-root observer,
-    # independent of the host umask. They are mounted read-only afterward.
     for directory, _, names in os.walk(root):
         os.chmod(directory, 0o755)
         for name in names:

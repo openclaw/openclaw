@@ -1,4 +1,3 @@
-// Root Package Overrides tests cover root package overrides script behavior.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -54,21 +53,17 @@ describe("root package override guardrails", () => {
       path.resolve(process.cwd(), "extensions", "amazon-bedrock", "package.json"),
     );
     const bedrockRuntimeDependency = bedrockManifest.dependencies?.[packageName];
-    const npmOverride = manifest.overrides?.[packageName];
 
     expect(bedrockRuntimeDependency).toBeDefined();
     expect(manifest.dependencies).not.toHaveProperty(packageName);
-    expect(npmOverride).toBeUndefined();
     expect(pnpmWorkspace.overrides).not.toHaveProperty(packageName);
   });
 
   it("pins the node-domexception alias exactly in pnpm override metadata", () => {
-    const manifest = readRootManifest();
     const pnpmWorkspace = readPnpmWorkspaceConfig();
     const pnpmOverride = pnpmWorkspace.overrides?.["node-domexception"];
 
     expect(pnpmOverride).toBe("npm:@nolyfill/domexception@1.0.28");
-    expect(manifest.overrides).toBeUndefined();
   });
 
   it("keeps pnpm and lockfile override metadata aligned without duplicating root package policy", () => {

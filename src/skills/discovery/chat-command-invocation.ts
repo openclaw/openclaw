@@ -2,12 +2,14 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
+import { splitPromptArgs } from "../../utils/shell-argv.js";
 import type { ExplicitSkillSelection, SkillCommandSpec } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
 import {
   recordExplicitSkillSelectionFileHost,
   resolveExplicitSkillSelectionFileHost,
   resolveSkillCommandFileHost,
+  skillCommandTargetKey,
 } from "./skill-command-provenance.js";
 
 const MAX_EXPLICIT_SKILL_REFERENCES = 8;
@@ -40,7 +42,6 @@ export function mergeExplicitSkillSelections(
   return merged.size > 0 ? [...merged.values()] : undefined;
 }
 
-// Skill commands allow spaces/underscores in names but compare through dash-normalized lookup.
 function normalizeSkillCommandLookup(value: string): string {
   return normalizeLowercaseStringOrEmpty(value).replace(/[\s_]+/g, "-");
 }
@@ -53,11 +54,29 @@ function findSkillCommand(
   if (!normalized) {
     return undefined;
   }
-  return skillCommands.find(
+  const literal = normalizeLowercaseStringOrEmpty(rawName);
+  const exact = skillCommands.find(
+    (entry) =>
+      normalizeLowercaseStringOrEmpty(entry.name) === literal ||
+      normalizeLowercaseStringOrEmpty(entry.skillName) === literal,
+  );
+  if (exact) {
+    return exact;
+  }
+  const folded = skillCommands.find(
     (entry) =>
       normalizeSkillCommandLookup(entry.name) === normalized ||
       normalizeSkillCommandLookup(entry.skillName) === normalized,
   );
+  if (folded) {
+    return folded;
+  }
+  const slugMatches = skillCommands.filter(
+    (entry) =>
+      entry.librarySlug !== undefined &&
+      normalizeSkillCommandLookup(entry.librarySlug) === normalized,
+  );
+  return slugMatches.length === 1 ? slugMatches[0] : undefined;
 }
 
 function isEscapedReference(text: string, index: number): boolean {
@@ -78,7 +97,6 @@ function* skillReferenceNames(text: string): IterableIterator<string> {
   }
 }
 
-/** Returns true when text may contain an explicit `$skill-name` reference. */
 export function hasSkillReferenceCandidate(text: string): boolean {
   return !skillReferenceNames(text).next().done;
 }
@@ -106,16 +124,44 @@ export function resolveSkillCommandInvocation(params: {
   return command ? { command, args: invocation[2]?.trim() || undefined } : null;
 }
 
-export function expandBundleCommandPromptTemplate(template: string, args?: string): string {
+export function expandBundleCommandPromptTemplate(
+  template: string,
+  args?: string,
+  bundleFormat?: SkillCommandSpec["bundleFormat"],
+): string {
   const normalizedArgs = args?.trim() ?? "";
-  if (template.includes("$ARGUMENTS")) {
-    return template.replaceAll("$ARGUMENTS", () => normalizedArgs).trim();
+  if (bundleFormat !== "claude") {
+    if (template.includes("$ARGUMENTS")) {
+      return template.replaceAll("$ARGUMENTS", () => normalizedArgs).trim();
+    }
+    const rendered = template.trim();
+    return normalizedArgs ? `${rendered}\n\nUser input:\n${normalizedArgs}` : rendered;
   }
-  const rendered = template.trim();
-  return normalizedArgs ? `${rendered}\n\nUser input:\n${normalizedArgs}` : rendered;
+  let positional: string[] | undefined;
+  let usedArgs = false;
+  const rendered = template
+    .replace(
+      /(?:(?<!\\)\\)?\$(?:ARGUMENTS(?:\[(\d+)\])?|(\d+))/gu,
+      (placeholder, index: string | undefined, shorthand: string | undefined) => {
+        if (placeholder.startsWith("\\")) {
+          return placeholder.slice(1);
+        }
+        const position = index ?? shorthand;
+        const value =
+          position === undefined
+            ? normalizedArgs
+            : (positional ??= splitPromptArgs(normalizedArgs))[Number(position)];
+        if (value === undefined) {
+          return placeholder;
+        }
+        usedArgs = true;
+        return value;
+      },
+    )
+    .trim();
+  return normalizedArgs && !usedArgs ? `${rendered}\n\nUser input:\n${normalizedArgs}` : rendered;
 }
 
-/** Expands model-routed skill references while leaving unknown slash commands untouched. */
 export function expandExplicitSkillReferences(params: {
   text: string;
   skillCommands: SkillCommandSpec[];
@@ -133,34 +179,48 @@ export function expandExplicitSkillReferences(params: {
       body: expandBundleCommandPromptTemplate(
         leadingInvocation.command.promptTemplate,
         leadingInvocation.args,
+        leadingInvocation.command.bundleFormat,
       ),
       skills: [leadingInvocation.command],
     };
   }
   const available: SkillCommandSpec[] = [];
   const allCommands = params.allSkillCommands ?? params.skillCommands;
+  const isUnavailable = (candidate: SkillCommandSpec) => {
+    const target = skillCommandTargetKey(candidate);
+    return !params.skillCommands.some((cmd) => skillCommandTargetKey(cmd) === target);
+  };
   let unavailable: SkillCommandSpec | undefined;
   if (leadingSlash) {
     if (leadingInvocation) {
       available.push(leadingInvocation.command);
     } else if (allCommands !== params.skillCommands) {
-      unavailable = resolveSkillCommandInvocation({
+      const hidden = resolveSkillCommandInvocation({
         commandBodyNormalized: params.text,
         skillCommands: allCommands,
       })?.command;
+      if (hidden && isUnavailable(hidden)) {
+        unavailable = hidden;
+      }
     }
   } else {
+    const referenceable = params.skillCommands.filter((entry) => !entry.promptTemplate);
+    const allReferenceable =
+      allCommands !== params.skillCommands
+        ? allCommands.filter((entry) => !entry.promptTemplate)
+        : referenceable;
     const seen = new Set<string>();
     for (const name of skillReferenceNames(params.text)) {
-      const command = findSkillCommand(params.skillCommands, name);
+      const command = findSkillCommand(referenceable, name);
       if (command) {
-        if (!command.promptTemplate && !seen.has(command.name)) {
+        if (!seen.has(command.name)) {
           seen.add(command.name);
           available.push(command);
         }
-      } else if (allCommands !== params.skillCommands) {
-        unavailable = findSkillCommand(allCommands, name);
-        if (unavailable) {
+      } else if (allReferenceable !== referenceable) {
+        const hidden = findSkillCommand(allReferenceable, name);
+        if (hidden && isUnavailable(hidden)) {
+          unavailable = hidden;
           break;
         }
       }
@@ -190,8 +250,6 @@ export function expandExplicitSkillReferences(params: {
     );
     return `- ${skill.skillName} (SKILL.md: ${readPath})`;
   });
-  // The reference-count cap alone does not bound operator-provided names or paths.
-  // Keep both each item and the complete injected prefix within fixed prompt budgets.
   if (referenceLines.some((line) => line.length > MAX_EXPLICIT_SKILL_REFERENCE_CHARS)) {
     return {
       body: params.text,

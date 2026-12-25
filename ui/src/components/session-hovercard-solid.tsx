@@ -21,7 +21,6 @@ import { formatGitHubItemReference } from "./github-link-target.ts";
 import { PersonAvatarLink, PersonName } from "./person-activity-link-solid.tsx";
 import { personActivityLink, type PersonActivityRouting } from "./person-activity-link.ts";
 import { createHovercardControlRef, HovercardControlsContext } from "./portaled-hovercard-focus.ts";
-import { sessionAttentionSubtitle } from "./session-attention-presentation.ts";
 import { SessionGitDiff } from "./session-git-diff.tsx";
 import { participantLabel, formatSessionAge, sessionAttribution } from "./session-hovercard.ts";
 import { ProgressCardMarkdown } from "./session-progress-card-view.tsx";
@@ -171,6 +170,7 @@ const MAX_VISIBLE_PULL_REQUESTS = 10;
 type SessionHovercardAvatarAuth = { authTokens: readonly string[]; authReady: boolean };
 export type SessionHovercardInput = {
   row?: SidebarSessionHovercardRow;
+  title?: string;
   selfUserId?: string;
   avatarAuth?: SessionHovercardAvatarAuth;
   personActivity?: PersonActivityRouting;
@@ -401,7 +401,7 @@ function Header(props: SessionHovercardInput) {
           {t("sessionHovercard.linkedChannel", { channel: channel()?.channelLabel ?? "" })}
         </span>
       </Show>
-      <span class="session-hovercard__title">{props.row?.label}</span>
+      <span class="session-hovercard__title">{props.title ?? props.row?.label}</span>
       <Show when={age()}>
         <span class="session-hovercard__created-age" title={age(true)}>
           {age()}
@@ -553,12 +553,14 @@ export function SessionHovercard(props: SessionHovercardInput) {
   const commentary = () => props.progressCard?.markdown?.trim() || undefined;
   return (
     <Show
-      when={Boolean(props.row || hasContext() || hasPullRequestSection() || props.progressCard)}
+      when={Boolean(
+        props.title || props.row || hasContext() || hasPullRequestSection() || props.progressCard,
+      )}
     >
       <div class="session-hovercard">
-        <Show when={props.row || hasContext()}>
+        <Show when={props.title || props.row || hasContext()}>
           <div class="session-hovercard__top">
-            <Show when={props.row}>
+            <Show when={props.title || props.row}>
               <section class="session-hovercard__section session-hovercard__section--header">
                 <Header {...props} />
               </section>
@@ -573,16 +575,6 @@ export function SessionHovercard(props: SessionHovercardInput) {
               </section>
             </Show>
           </div>
-        </Show>
-        <Show when={props.row?.attention?.kind === "error"}>
-          <section class="session-hovercard__section session-hovercard__error">
-            <span class="session-hovercard__error-icon" aria-hidden="true">
-              <Icon name="alertTriangle" />
-            </span>
-            <span>
-              {props.row?.attention ? sessionAttentionSubtitle(props.row.attention, t) : ""}
-            </span>
-          </section>
         </Show>
         <Show when={commentary() || headsUp()}>
           <section

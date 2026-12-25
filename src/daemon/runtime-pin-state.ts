@@ -1,12 +1,16 @@
 import { z } from "zod";
 import { resolveConfigPathCandidate } from "../config/paths.js";
 import { sha256Hex } from "../infra/crypto-digest.js";
+import type { DatabaseEngineId } from "../infra/database-engine/types.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { pathEntryExists } from "../infra/path-existence.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolveNodeServiceIdentityEnvironment } from "./constants.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
+import { resolveDaemonRuntimePinStorePath } from "./runtime-pin-paths.js";
 import {
   completeUnshippedDaemonRuntimePinMigration,
+  daemonRuntimePinMigrationSourcesMatch,
   readDaemonRuntimePinValue,
   readDaemonRuntimePinMigrationReceipt,
   withDaemonRuntimePinStore,
@@ -40,8 +44,11 @@ function resolveKey({ kind, env }: PinScope) {
   return `daemon-runtime-pin:${sha256Hex(JSON.stringify([kind, process.platform, name, resolveConfigPathCandidate(env)]))}`;
 }
 const migrationPending = new Map<string, boolean>();
-export function readDaemonRuntimePinMigrationPending(env: NodeJS.ProcessEnv): boolean {
-  if (completeUnshippedDaemonRuntimePinMigration(env)) {
+export function readDaemonRuntimePinMigrationPending(
+  env: NodeJS.ProcessEnv,
+  stateEngine?: DatabaseEngineId,
+): boolean {
+  if (completeUnshippedDaemonRuntimePinMigration(env, stateEngine)) {
     return false;
   }
   const source = resolveOpenClawStateSqlitePath(env);
@@ -49,26 +56,24 @@ export function readDaemonRuntimePinMigrationPending(env: NodeJS.ProcessEnv): bo
     const receipt = readDaemonRuntimePinMigrationReceipt(env);
     migrationPending.set(
       source,
-      receipt?.phase !== "complete" ||
-        (receipt.source_state !== source && receipt.source_state !== "none/unshipped"),
+      !receipt ||
+        (receipt.source_state !== "none/unshipped" &&
+          !daemonRuntimePinMigrationSourcesMatch(receipt.source_state, source)),
     );
   }
   return migrationPending.get(source) ?? false;
 }
 
-/** Admit migration under native service custody before planning any runtime change. */
 export function withDaemonRuntimePinMigration<T>(
   env: NodeJS.ProcessEnv,
   read: () => T,
+  stateEngine?: DatabaseEngineId,
 ): Promise<T> {
   return withGatewayServiceOperationLock(env, async () => {
-    if (readDaemonRuntimePinMigrationPending(env)) {
-      const { migrateDaemonRuntimePins } =
+    if (readDaemonRuntimePinMigrationPending(env, stateEngine)) {
+      const { copyDaemonRuntimePins } =
         await import("../infra/state-migrations.daemon-runtime-pins.js");
-      const result = await migrateDaemonRuntimePins(env);
-      if (result.warnings.length) {
-        throw new Error(result.warnings.join("\n"));
-      }
+      copyDaemonRuntimePins(env);
       migrationPending.set(resolveOpenClawStateSqlitePath(env), false);
     }
     return read();
@@ -94,10 +99,10 @@ function definition(command: GatewayServiceCommandConfig | null): string | undef
   return sha256Hex(JSON.stringify([managed.programArguments, managed.workingDirectory ?? null]));
 }
 
-/** Missing definitions have no live pin. An altered definition must be intentionally re-pinned. */
 export function readDaemonRuntimePin(
   scope: PinScope,
   command: GatewayServiceCommandConfig | null,
+  previousCommands?: (pin: z.infer<typeof pinSchema>) => GatewayServiceCommandConfig[],
 ): DaemonRuntimePinSnapshot {
   const value = readPinValue(scope);
   const snapshot: DaemonRuntimePinSnapshot = {
@@ -109,7 +114,10 @@ export function readDaemonRuntimePin(
     return snapshot;
   }
   const record = recordSchema.parse(value);
-  if (record.definition !== snapshot.definition) {
+  if (
+    record.definition !== snapshot.definition &&
+    !previousCommands?.(record.pin).some((previous) => record.definition === definition(previous))
+  ) {
     throw new Error(
       "Managed service changed since its runtime pin was saved. Reinstall with an explicit --runtime or --runtime-path to select runtime intent.",
     );
@@ -117,7 +125,16 @@ export function readDaemonRuntimePin(
   return { ...snapshot, pin: record.pin };
 }
 
-/** Explicit install selection may replace obsolete metadata without adopting it. */
+export async function readDaemonRuntimePinForUninstall(scope: PinScope) {
+  if (
+    !(await pathEntryExists(resolveDaemonRuntimePinStorePath(scope.env))) &&
+    !(await pathEntryExists(resolveOpenClawStateSqlitePath(scope.env)))
+  ) {
+    return undefined;
+  }
+  return withDaemonRuntimePinMigration(scope.env, () => readDaemonRuntimePin(scope, null));
+}
+
 export function readDaemonRuntimePinForInstall(
   scope: PinScope,
   command: GatewayServiceCommandConfig | null,
@@ -129,7 +146,6 @@ export function readDaemonRuntimePinForInstall(
   };
 }
 
-/** Called while holding the native service operation lock, before any service side effect. */
 export function assertDaemonRuntimePinCurrent(
   scope: PinScope,
   expected: DaemonRuntimePinSnapshot,
@@ -139,7 +155,6 @@ export function assertDaemonRuntimePinCurrent(
   }
 }
 
-/** The native definition is verified by the caller; the synchronous transaction rejects stale writes. */
 export function commitDaemonRuntimePin(
   scope: PinScope,
   update: DaemonRuntimePinUpdate,
@@ -195,7 +210,6 @@ export function assertDaemonRuntimePinDefinition(
   }
 }
 
-/** Revalidate the inspected managed definition after acquiring native mutation custody. */
 export function assertDaemonRuntimePinPlan(
   expected: DaemonRuntimePinSnapshot,
   command: GatewayServiceCommandConfig | null,

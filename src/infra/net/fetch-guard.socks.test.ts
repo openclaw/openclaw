@@ -1,8 +1,7 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import http from "node:http";
 import { createRequire } from "node:module";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { consumeResponseBytes } from "@openclaw/normalization-core";
@@ -13,8 +12,9 @@ import {
   Response as UndiciResponse,
   setGlobalDispatcher,
 } from "undici";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   PROXY_FIXTURE_HOST as TARGET_HOST,
   PROXY_FIXTURE_PAYLOAD as PAYLOAD,
@@ -36,10 +36,11 @@ import {
 import * as undiciRuntime from "./undici-runtime.js";
 import { createHttp1EnvHttpProxyAgent, createHttp1ProxyAgent } from "./undici-runtime.js";
 
-// Undici exposes its deadline clock for tests; network I/O stays real.
 const undiciTimers: { tick: (delay: number) => void } = createRequire(import.meta.url)(
   "undici/lib/util/timers.js",
 );
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const TARGET_URL = `https://${TARGET_HOST}/media`;
 const HTTP_URL = `http://${TARGET_HOST}/media`;
@@ -123,7 +124,6 @@ it.each([
   let dispatcher: ReturnType<typeof createHttp1ProxyAgent> | undefined;
   try {
     expect(() => {
-      // JavaScript SDK callers can supply malformed constructor options.
       dispatcher = Reflect.apply(createHttp1ProxyAgent, undefined, [
         { uri: "socks5://127.0.0.1:1080", ...options },
       ]);
@@ -202,7 +202,6 @@ it("preserves TCP policy on the actual SOCKS proxy connection", async () => {
   }
 });
 
-// The dispatchers share Undici's clock, so each handshake must settle before the next row.
 it.each([
   { name: "target despite wrapper budget", stall: "target", target: 100, budget: 5_000 },
   { name: "request TLS override", stall: "target", target: 0, request: 100, budget: 5_000 },
@@ -288,7 +287,6 @@ it.each([
       }
       const outcome = undiciFetch(TARGET_URL, {
         dispatcher,
-        // Undici's explicit null/undefined timeout contract uses its 10-second default.
         signal: AbortSignal.timeout(defaultProxyTimeout ? 12_000 : 2_000),
       }).catch((error: unknown) => error);
       await Promise.race([
@@ -298,7 +296,6 @@ it.each([
         }),
       ]);
       const deadlineMs = defaultProxyTimeout ? 10_000 : 100;
-      // First initialize pending FastTimers, then expire the unchanged connector deadline.
       undiciTimers.tick(0);
       undiciTimers.tick(deadlineMs);
       expect(sawTlsHandshake).toBe(true);
@@ -352,7 +349,7 @@ it.each(["flat array", "inherited object"])(
 it("keeps supplied-env managed TLS on the HTTPS proxy hop", () =>
   withProxyFixture(async (fixture) => {
     const { httpsProxy, connections, certificate } = fixture;
-    const dir = await mkdtemp(path.join(os.tmpdir(), "openclaw-socks-ca-"));
+    const dir = tempDirs.make("openclaw-socks-ca-");
     const caFile = path.join(dir, "ca.pem");
     await writeFile(caFile, certificate);
     const dispatcher = envProxy(fixture, { httpsProxy }, undefined, {
@@ -360,15 +357,12 @@ it("keeps supplied-env managed TLS on the HTTPS proxy hop", () =>
       OPENCLAW_PROXY_ACTIVE: "1",
       OPENCLAW_PROXY_CA_FILE: caFile,
     });
-    try {
+    await withDispatcher(dispatcher, async () => {
       for (const url of [HTTP_URL, TARGET_URL]) {
         await expectPayload(dispatcher, url);
       }
       expect(connections).toEqual([`socks:${TARGET_HOST}`, `https:${TARGET_HOST}`]);
-    } finally {
-      await dispatcher.destroy();
-      await rm(dir, { recursive: true, force: true });
-    }
+    });
   }));
 
 it("routes mixed TLS proxies with HTTP/1 ALPN", () =>
@@ -470,7 +464,6 @@ it("joins an in-flight graceful close while the SOCKS response drains", () =>
     await withDispatcher(dispatcher, async () => {
       const response = await undiciFetch(`http://${TARGET_HOST}/stall`, { dispatcher });
       const first = dispatcher.close();
-      // Empty native children finish through microtasks; the SOCKS response still owns work.
       await setImmediate();
       const destroyedWhileDraining = Reflect.get(dispatcher, "destroyed");
       const second = dispatcher.close().then(

@@ -127,7 +127,6 @@ const isProcessAlive = (pid: unknown) => {
 const createWatchLockKey = (cwd: string, args: string[]) =>
   createHash("sha256").update(cwd).update("\0").update(args.join("\0")).digest("hex").slice(0, 12);
 
-/** Resolves the lock path that prevents duplicate watch-node loops. */
 const resolveWatchLockPath = (cwd: string, args: string[] = []) =>
   path.join(cwd, WATCH_LOCK_DIR, `${createWatchLockKey(cwd, args)}.json`);
 
@@ -279,8 +278,6 @@ export async function runWatchMain(): Promise<WatchExit> {
   const useChildProcessGroup = platform !== "win32" && !process.stdin?.isTTY;
   childEnv.OPENCLAW_WATCH_MODE = "1";
   childEnv.OPENCLAW_WATCH_SESSION = watchSession;
-  // The watcher owns process restarts; keep SIGUSR2/config reloads in-process
-  // so inherited launchd/systemd markers do not make the child exit and stall.
   childEnv.OPENCLAW_NO_RESPAWN = "1";
   if (args.length > 0) {
     childEnv.OPENCLAW_WATCH_COMMAND = args.join(" ");
@@ -339,8 +336,6 @@ export async function runWatchMain(): Promise<WatchExit> {
       }
       process.off("SIGINT", onSigInt);
       process.off("SIGTERM", onSigTerm);
-      // Keep ownership until physical observation retires. A replacement must
-      // not acquire the lock while this owner still has live watcher resources.
       void (async () => {
         try {
           await watcher?.close?.();
@@ -363,14 +358,9 @@ export async function runWatchMain(): Promise<WatchExit> {
     };
 
     const settleIfSignaled = (child: ChildProcess | null, signal: ProcessSignal | null) => {
-      // Windows emulates SIGTERM with unconditional termination, including
-      // ordinary requested restarts. It has no Unix completion distinction.
       if (!signal || platform === "win32") {
         return false;
       }
-      // The native implementation normally acknowledges stop with an exit
-      // code. Its signal death cannot prove its detached workers have stopped,
-      // even when we requested a restart or were already shutting down.
       try {
         forceKillWatchProcessGroup(child);
       } catch (error) {
@@ -414,8 +404,6 @@ export async function runWatchMain(): Promise<WatchExit> {
         exitSignal: ProcessSignal | null,
       ) => void,
     ) => {
-      // run-node owns Gateway draining. Give it the service budget plus time
-      // to finish its own process-group cleanup before this outer owner kills it.
       shutdownGraceMs = resolveWatchShutdownGraceMs(childArgs.slice(1));
       watchProcess = spawn(process.execPath, childArgs, {
         cwd,
@@ -503,8 +491,6 @@ export async function runWatchMain(): Promise<WatchExit> {
       if (settled) {
         return;
       }
-      // Source already started before the asynchronous watcher was loaded.
-      // Keep its exit observable until cleanup acknowledges this startup error.
       watcherStartupError = toErrorObject(err, "Non-Error rejection");
       requestShutdown(1);
     };
@@ -598,8 +584,6 @@ export async function runWatchMain(): Promise<WatchExit> {
       }
       restartRequested = true;
 
-      // A separate build can temporarily remove dist while this healthy child is
-      // still serving. Keep it alive until run-node can take ownership safely.
       if (!hasDistEntry()) {
         if (!deferredRestartActive) {
           deferredRestartActive = true;

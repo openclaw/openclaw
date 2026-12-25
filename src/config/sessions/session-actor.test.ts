@@ -8,6 +8,7 @@ import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnost
 import {
   hasSqliteWorkerOutcomeUnknown,
   SqliteWorkerError,
+  SQLITE_WORKER_MAX_MESSAGE_BYTES,
 } from "../../infra/sqlite-worker-contract.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { getOpenClawAgentDatabaseIfOpen } from "../../state/openclaw-agent-db.js";
@@ -147,7 +148,6 @@ it.each([false, true])(
         sessionId: "competitor",
         skillsSnapshot: undefined,
       });
-      // Equal route observations leave node activity as the winner's tie-breaker.
       await patchSessionEntryCore(competitor, () => ({ updatedAt: 100 }), {
         skipMaintenance: true,
         preserveActivity: true,
@@ -294,13 +294,12 @@ it.each([false, true])(
           { skipMaintenance: true, preserveActivity: true },
         );
         if (oversized) {
-          // Optional actor postimages exceeding the entry-publication envelope invalidate the replica.
           expect(actor.snapshot(authority)).toBeUndefined();
         }
         const after = oversized ? await actor.read(authority) : actor.snapshot(authority);
         expect(after?.entry).toMatchObject({ label: "published patch", updatedAt: 543 });
         expect(after?.transcript).toEqual(before.transcript);
-        expect(after?.pendingInputs).toEqual(before.pendingInputs);
+        expect(after?.hasUnconsumedInputs).toBe(before.hasUnconsumedInputs);
         expect(after?.version).toEqual({
           ...before.version,
           sequence: before.version.sequence + 1,
@@ -314,7 +313,7 @@ it.each([false, true])(
   },
 );
 
-it("recovers a transferred native commit after ordinary reply loss without replay", async () => {
+it("recovers a compact native commit with a large entry after ordinary reply loss without replay", async () => {
   await withActor(async ({ actor, commands, fault, seedTransferEntry, readEntry }) => {
     seedTransferEntry();
     fault.reply = "lost";
@@ -339,13 +338,25 @@ it("recovers a transferred native commit after ordinary reply loss without repla
 });
 
 it("does not publish a candidate when its outcome transfer is incomplete", async () => {
-  await withActor(async ({ actor, commands, fault, seedTransferEntry, readEntry }) => {
-    seedTransferEntry();
+  await withActor(async ({ actor, commands, fault, readEntry }) => {
     const before = readEntry();
     fault.incompleteOutcomeTransfer = true;
     const observer = { committed: vi.fn() };
     const result = await actor.patch(
-      activity("incomplete-transfer", 601, { phaseId: "activity" }),
+      {
+        ...activity("incomplete-transfer", 601, { phaseId: "activity" }),
+        reducers: [
+          {
+            kind: "fallback-notice",
+            notice: {
+              kind: "active",
+              selectedModel: "synthetic/selected",
+              activeModel: "synthetic/active",
+              reason: "x".repeat(SQLITE_WORKER_MAX_MESSAGE_BYTES + 1024),
+            },
+          },
+        ],
+      },
       authority,
       observer,
     );
@@ -538,7 +549,6 @@ it("releases the writer queue across phase awaits and flushes reducers on an exc
       await continuePhase.promise;
       throw new Error("Provider failed");
     });
-    // This read must finish while the phase is suspended outside the writer queue.
     await actor.read(authority);
     continuePhase.resolve();
     await expect(operation).rejects.toThrow("Provider failed");
@@ -661,12 +671,11 @@ it("admits tool appends once per transaction boundary without transferring repli
     );
     expect(result.kind).toBe("committed");
     expect(admissions.map(({ stage }) => stage)).toEqual(["transaction", "commit"]);
-    for (const request of admissions) {
+    const admissionBytes = admissions.reduce((bytes, request) => {
       const facts = isRecord(request.facts) ? request.facts.publication : undefined;
-      assert(isRecord(facts) && isRecord(facts.snapshot));
-      expect(facts.snapshot.target).toEqual(actor.target);
-      expect(serialize(facts.snapshot).byteLength).toBeLessThan(1024);
-    }
+      return bytes + serialize(facts).byteLength;
+    }, 0);
+    expect(admissionBytes).toBeLessThan(256);
     const committed = actor.snapshot(authority)!;
     expect(committed.entry).toBe(initial.entry);
     expect(Object.isFrozen(committed.entry)).toBe(true);
@@ -683,7 +692,14 @@ it("admits tool appends once per transaction boundary without transferring repli
       {
         assertCurrent() {},
         authorize(stage, _facts, publication) {
-          if (isRecord(publication) && publication.check === "fresh") {
+          if (
+            isRecord(publication) &&
+            (publication.check === "fresh" ||
+              (Array.isArray(publication.deferredChecks) &&
+                publication.deferredChecks.some(
+                  (deferred) => isRecord(deferred) && deferred.check === "fresh",
+                )))
+          ) {
             throw new Error("Fresh-message authority revoked");
           }
           if (stage === "commit") {

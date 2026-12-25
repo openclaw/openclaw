@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { ensureOpenClawAgentSchema } from "../state/openclaw-agent-db-schema.js";
+import { getOpenClawStatePredecessorSchema } from "../state/openclaw-state-schema-runtime.js";
 import { dumpGitBackupDatabase, restoreGitBackupDirectory } from "./git-backup-codec.js";
 import { expectDatabaseRows } from "./git-backup.test-support.js";
 import { createGlobalDatabase } from "./local-repository.schema.test-support.js";
@@ -25,12 +26,28 @@ const restore = (
   target = targetPath,
 ) => restoreGitBackupDirectory({ sourcePath: outputPath, targetPath: target, expectedIdentity });
 
+it("restores only the generic store schema even when table names overlap the agent schema", async () => {
+  withDatabase(sourcePath, (source) => {
+    source.exec(`
+      PRAGMA user_version = 1;
+      CREATE TABLE conversations(id INTEGER PRIMARY KEY, subject TEXT NOT NULL);
+      INSERT INTO conversations VALUES (7, 'Renewal');
+    `);
+  });
+  const identity = { role: "generic", id: "crm" } as const;
+  await dump(identity);
+  await restore(identity);
+  expectDatabaseRows(targetPath, {
+    "SELECT type, name FROM sqlite_master": [{ type: "table", name: "conversations" }],
+    "SELECT * FROM conversations": [{ id: 7, subject: "Renewal" }],
+    "PRAGMA user_version": [{ user_version: 1 }],
+  });
+});
+
 it("restores historical agent data without migration and rejects incompatible version manifests", async () => {
-  // Latest stable 2026.10.2 persisted schema 24; pin the shipped data contract.
   const version = 24;
   withDatabase(sourcePath, (source) => {
     ensureOpenClawAgentSchema(source, "main", sourcePath, version);
-    // Deployed schema-24 backups used this older index order (2026.10.2).
     source.exec(`
         DROP INDEX idx_agent_trajectory_runtime_run;
         CREATE INDEX idx_agent_trajectory_runtime_run
@@ -64,6 +81,7 @@ it("preserves TEXT, storage classes, key order, quoted DDL, and CASE triggers", 
     ["\0leading", "text\0suffix", "text\0suffix"],
     ["\nline", "", ""],
     [" space", null, null],
+    ["line\u2028separator", "paragraph\u2029separator", "paragraph\u2029separator"],
     ["shared\0left", 9_223_372_036_854_775_806n, { $int: "9223372036854775806" }],
     ["shared\0right", Buffer.from([0, 1, 2, 255]), { $hex: "000102ff" }],
     ["雪🦀\0尾", 1.25, 1.25],
@@ -125,4 +143,40 @@ it("preserves TEXT, storage classes, key order, quoted DDL, and CASE triggers", 
     restoreGitBackupDirectory({ sourcePath: outputPath, targetPath: refusedTarget }),
   ).rejects.toThrow(/incomplete input/iu);
   await expect(fs.stat(refusedTarget)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("refuses schema entries that carry statements past the first", async () => {
+  const bystanderPath = path.join(root, "bystander.sqlite");
+  withDatabase(bystanderPath, (database) => database.exec("CREATE TABLE marks (value TEXT)"));
+  createGlobalDatabase(sourcePath);
+  await dump({ role: "global" });
+  const schemaPath = path.join(outputPath, "schema.sql");
+  const smuggled = [
+    'CREATE TABLE probe AS SELECT $probe(") AS c;',
+    `ATTACH DATABASE '${bystanderPath.replaceAll("'", "''")}' AS bystander;`,
+    "INSERT INTO bystander.marks VALUES ('smuggled');",
+    "DETACH DATABASE bystander;",
+    "DROP TABLE probe;",
+    '-- "',
+    ";",
+  ].join("\n");
+  await fs.writeFile(schemaPath, `${smuggled}\n${await fs.readFile(schemaPath, "utf8")}`);
+
+  await expect(restore({ role: "global" })).rejects.toThrow(/not a single SQL statement/u);
+  await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+  expectDatabaseRows(bystanderPath, { "SELECT value FROM marks": [] });
+});
+
+it("restores a schema-41 global backup into the current state schema catalog", async () => {
+  withDatabase(sourcePath, (source) =>
+    source.exec(`${getOpenClawStatePredecessorSchema(41)}\nPRAGMA user_version = 41;
+      INSERT INTO schema_meta(meta_key, role, schema_version, created_at, updated_at)
+        VALUES ('primary', 'global', 41, 1, 1);`),
+  );
+  await dump({ role: "global" });
+  await restore({ role: "global" });
+  expectDatabaseRows(targetPath, {
+    "PRAGMA user_version": [{ user_version: 41 }],
+    "PRAGMA integrity_check": [{ integrity_check: "ok" }],
+  });
 });

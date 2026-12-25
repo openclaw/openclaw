@@ -1,4 +1,3 @@
-// Session-envelope context resolver for inbound channel turns.
 import { resolveEnvelopeFormatOptions } from "../auto-reply/envelope.js";
 import { resolveSessionStorePathCore } from "../config/sessions.js";
 import { readSessionUpdatedAtCore } from "../config/sessions/session-accessor.js";
@@ -30,7 +29,6 @@ export function resolveInboundSessionEnvelopeContext(params: {
   };
 }
 
-/** Prepares descriptive session facts before building an inbound envelope. */
 export async function resolveInboundSessionEnvelopeContextAsync(
   params: Parameters<typeof resolveInboundSessionEnvelopeContext>[0],
 ) {

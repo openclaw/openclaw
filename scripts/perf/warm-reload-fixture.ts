@@ -1,4 +1,3 @@
-// Offline synthetic state; the caller owns the new directory and Gateway lifecycle.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -8,6 +7,7 @@ import { SESSION_TOTAL_TOKENS_VERSION } from "../../src/config/sessions/types.js
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
 import { generateTeamShapeFixture, parseTeamShapeOptions } from "./team-shape-fixture.ts";
+import { teamShapeRootSessionCount } from "./team-shape-sessions.ts";
 import type { startWarmReloadAdmission } from "./warm-reload-admission.ts";
 import { seedWarmReloadPlugins } from "./warm-reload-plugins.ts";
 
@@ -23,7 +23,9 @@ export type WarmReloadFixtureOptions = {
   dashboardPaneChrome?: boolean;
   pluginActivation?: boolean;
   detailsSessionFacts?: boolean;
+  detailsSubagentActivity?: number;
   activeTargets?: boolean;
+  composerControls?: boolean;
   admission?: Pick<
     Awaited<ReturnType<typeof startWarmReloadAdmission>>,
     "origin" | "gatewayAuth" | "viewerEmail" | "peerSessions"
@@ -234,7 +236,6 @@ function transcript(
   return events;
 }
 
-/** Refuses existing state and seeds through the existing offline benchmark/storage owners. */
 export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
   if (!Number.isInteger(options.port) || options.port < 19600 || options.port > 19699) {
     throw new Error("Warm-reload Gateway port must be between 19600 and 19699");
@@ -242,6 +243,9 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
   const sessions = options.sessions ?? 3000;
   if (!Number.isSafeInteger(sessions) || sessions < 2000) {
     throw new Error("Warm-reload fixture requires at least 2000 sessions");
+  }
+  if (options.detailsSubagentActivity && !options.activeTargets) {
+    throw new Error("Ordinary child activity requires active warm-reload targets");
   }
   const stateDir = path.resolve(options.stateDir);
   const agentId = "reviewer";
@@ -359,6 +363,16 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
         },
       },
     };
+    if (options.composerControls) {
+      config.plugins.allow!.push("anthropic");
+      config.plugins.entries!.anthropic = { enabled: true };
+      config.models.providers!.anthropic = {
+        baseUrl: "https://api.anthropic.com",
+        apiKey: "synthetic-loopback-provider-key",
+        models: [],
+      };
+      config.agents.defaults!.modelPolicy = { allow: ["openai/*", "anthropic/*"] };
+    }
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
     const [
       agentDb,
@@ -399,6 +413,13 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
       id: `team-shape-session-${index}`,
       label: index === 0 ? "Warm reload verification" : "Reload proof dashboard",
     }));
+    const ordinaryChildren = options.detailsSubagentActivity
+      ? Array.from({ length: options.detailsSubagentActivity - 1 }, (_, index) => ({
+          key: `agent:${agentId}:chat:cd000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+          id: `warm-proof-child-${index}`,
+          label: `Synthetic child review ${index + 1}`,
+        }))
+      : [];
     let assignedToOperator = 0;
     let activeAssignedToOperator = 0;
     try {
@@ -482,6 +503,15 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
             target.key,
             {
               ...old.entry,
+              ...(options.composerControls
+                ? {
+                    providerOverride: "anthropic",
+                    modelOverride: "claude-haiku-5-5",
+                    modelOverrideSource: "user",
+                    thinkingLevel: "high",
+                    contextWindow: "200k",
+                  }
+                : {}),
               label: target.label,
               displayName: target.label,
               ...(options.detailsSessionFacts
@@ -553,10 +583,37 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
           });
         }, database);
       }
+      if (ordinaryChildren.length) {
+        agentDb.runOpenClawAgentWriteTransaction((owner) => {
+          for (const [index, child] of ordinaryChildren.entries()) {
+            entries.writeSessionEntry(owner, child.key, {
+              sessionId: child.id,
+              label: child.label,
+              displayName: child.label,
+              parentSessionKey: targets[0]!.key,
+              parentSessionId: targets[0]!.id,
+              spawnedBy: targets[0]!.key,
+              createdAt: now - 60_000 + index,
+              startedAt: now - 60_000 + index,
+              endedAt: now - 30_000 + index,
+              updatedAt: now - 30_000 + index,
+              status: "done",
+            });
+          }
+        }, database);
+      }
       const targetKeys = new Set(targets.map((target) => target.key));
       const inventory = Object.entries(
         entries.readSessionEntryStore(agentDb.openOpenClawAgentDatabase(database)),
       );
+      if (options.detailsSubagentActivity) {
+        const key = `agent:${agentId}:team-shape-session-${teamShapeRootSessionCount(sessions)}`;
+        const child = inventory.find(([sessionKey]) => sessionKey === key)?.[1];
+        if (!child?.label || child.parentSessionKey !== targets[0]!.key) {
+          throw new Error("Missing retained ordinary child in the warm-reload fixture");
+        }
+        ordinaryChildren.push({ key, id: child.sessionId, label: child.label });
+      }
       pinKeys = inventory.slice(2, 4).map(([key]) => key);
       const retainedParents = new Map<string, string[]>();
       for (const [key, entry] of inventory) {
@@ -588,7 +645,6 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
               key,
               {
                 ...old.entry,
-                // The first expanded category contains the real retained-run parent cohort.
                 category: child
                   ? undefined
                   : sidebarGroups[parent ? 5 : category === 5 ? 6 : category],
@@ -656,6 +712,7 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
       admission: options.admission ? "signed-in" : "token",
       otherViewers: options.admission?.peerSessions.length ?? 0,
       targets,
+      ordinaryChildren,
       dashboardEndAnchor: options.dashboardEndAnchor ?? false,
       dashboardPaneChrome: options.dashboardPaneChrome ?? false,
       dashboardOutsideOperatorRoster: options.dashboardPaneChrome ?? false,

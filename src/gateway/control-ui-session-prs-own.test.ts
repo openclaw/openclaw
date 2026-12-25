@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { syncCanonicalGitHubIdentity } from "../state/user-profile-writes.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -44,8 +45,10 @@ function frames(f: Pick<Fixture, "socket">) {
   return f.socket.send.mock.calls.map(([data]) => JSON.parse(data.toString()));
 }
 function lastSnapshot(f: Fixture) {
-  return frames(f).findLast((frame) => frame.event === "controlUi.sessionPullRequests.changed")
-    ?.payload.sessions[sessionKey];
+  return frames(f).findLast(
+    (frame) =>
+      frame.event === "controlUi.sessionPullRequests.changed" && frame.payload.sessions[sessionKey],
+  )?.payload.sessions[sessionKey];
 }
 
 async function identifyOwner(f: Fixture) {
@@ -67,15 +70,11 @@ const identityChanged = expect.objectContaining({
   payload: { reason: "profile-identity" },
 });
 function readGate() {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   return {
-    entered: entered.promise,
-    release: () => release.resolve(),
-    wait: async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    entered: enteredGate.entered,
+    release: () => enteredGate.release(),
+    wait: enteredGate.wait,
   };
 }
 function check(id: number, name: string) {
@@ -321,10 +320,8 @@ it("admits only the prepared own binding and clears withdrawn private/profile ac
       { number: 7, state: "closed", branch: "original" },
     ]);
     await f.subscriptions.pollNow();
-    // Retire the owned watcher before measuring the denied foreign subscription alone.
     await f.subscribe([]);
     await f.subscriptions.pollNow();
-    // Own-PR authorization is refreshed by the bounded load, never watcher rechecks.
     const reads = io.command.mock.calls.length;
     expect(remote.fetch).not.toHaveBeenCalled();
     const foreign = "agent:main:foreign-import";

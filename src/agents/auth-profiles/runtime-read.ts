@@ -1,31 +1,32 @@
-/** Runtime auth reads compose worker-prepared facts through the store's captured host scope. */
 import path from "node:path";
 import type { Result } from "@openclaw/normalization-core/result";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { resolveStateDir } from "../../config/paths.js";
+import { resolveSqliteInspectionSignal } from "../../infra/sqlite-readonly-worker-context.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { captureAuthProfileCredentialAuthority } from "../../state/user-model-account-authority.js";
+import {
+  AuthProfileCredentialPublicationPendingError,
+  captureAuthProfileCredentialAuthority,
+} from "../../state/user-model-account-authority.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import type {
   ExternalCliOverlayOptions,
   WithPreparedExternalAuthProfiles,
 } from "./external-auth.js";
+import { observeAuthProfileLegacySources } from "./file-state.js";
 import {
-  assertAuthProfileMigrationCandidates,
   assertAuthProfileMigrationStateAtDatabasePath,
+  prepareAuthProfileMigrationCandidates,
 } from "./legacy-source-diagnostic.js";
 import { resolveLegacyAuthProfileSourceCandidates } from "./legacy-source-files.js";
 import { getRuntimeAuthProfileStoreMutationRevisionAtDatabasePath } from "./mutation-lineage.js";
-import {
-  resolveSharedAuthStoreOwnershipAsync,
-  resolveSharedAuthStorePath as resolveSharedAuthPath,
-} from "./path-resolve.js";
+import { resolveSharedAuthStoreOwnershipAsync } from "./path-resolve.async.js";
+import { resolveSharedAuthStorePath as resolveSharedAuthPath } from "./path-resolve.js";
 import { readAuthProfileRowsReceipt } from "./persisted-rows-receipt.js";
 import { materializePreparedPersonalAuthProfile } from "./personal-profiles.js";
 import { withAuthProfileReaderCleanup } from "./reader-cleanup.js";
 import type {
-  AuthProfileReadOwner,
   LoadAuthProfileStoreOptions,
   PreparedAuthProfileStoreReads,
 } from "./runtime-read.types.js";
@@ -47,10 +48,7 @@ import {
   readSharedAuthProfileRows,
   readUserModelAuthProfileAsync,
 } from "./sqlite-read.js";
-import {
-  resolveAuthProfileDatabasePath as resolveAgentAuthPath,
-  resolveAuthProfileDatabaseOwnerId,
-} from "./sqlite.js";
+import { resolveAuthProfileDatabasePath as resolveAgentAuthPath } from "./sqlite.js";
 import type { AuthProfileReadSource } from "./store.worker-contract.js";
 import type { AuthProfileStore, AuthProfileRowRead } from "./types.js";
 
@@ -124,7 +122,7 @@ type AsyncAuthProfileStoreOptions = Omit<
 >;
 
 type AuthProfileRowsReader = Pick<
-  ReturnType<typeof prepareAgentAuthProfileRowsRead>,
+  Awaited<ReturnType<typeof prepareAgentAuthProfileRowsRead>>,
   "read" | "assertCurrent"
 >;
 
@@ -152,13 +150,11 @@ function captureReadOptions(
   };
 }
 
-/** Bind to the canonical store scope; this reader owns no mutable runtime or lifecycle state. */
 export function createAuthProfileStoreRuntimeReader({
   loadAuthProfileStoreForAgent,
   loadRuntimeAuthProfileStore,
   withPreparedExternalAuthProfiles,
 }: RuntimeReadHost) {
-  /** Capture sources once; the store owner decides which persisted facts it needs. */
   function withPreparedAuthProfileStoreReads(
     agentDir: string | undefined,
     options: AsyncAuthProfileStoreOptions | undefined,
@@ -226,29 +222,31 @@ export function createAuthProfileStoreRuntimeReader({
         sharedContext = captureOpenClawStateWorkerContext({ env });
       }
     } catch (error) {
-      // Capture now, but preserve selected-store refusal before an inherited-owner failure.
       sharedPreparationFailure = { error };
     }
     const legacySharedPath = resolveAgentAuthPath(resolveSharedMainAuthAgentDir(env));
     const agentReads = new Map(
-      [
-        ...new Set([
-          ...(needsSharedStore ? [legacySharedPath] : []),
-          ...(effectiveAgentDir ? [resolveAgentAuthPath(effectiveAgentDir)] : []),
-          ...(effectiveAgentDir && inheritedAuthDir
-            ? [resolveAgentAuthPath(inheritedAuthDir)]
-            : []),
-        ]),
-      ].map((databasePath) => [
-        databasePath,
-        prepareAgentAuthProfileRowsRead({
-          databasePath,
-          agentId: resolveAuthProfileDatabaseOwnerId(path.dirname(databasePath)),
-          env,
-        }),
-      ]),
+      await Promise.all(
+        [
+          ...new Set([
+            ...(needsSharedStore ? [legacySharedPath] : []),
+            ...(effectiveAgentDir ? [resolveAgentAuthPath(effectiveAgentDir)] : []),
+            ...(effectiveAgentDir && inheritedAuthDir
+              ? [resolveAgentAuthPath(inheritedAuthDir)]
+              : []),
+          ]),
+        ].map(
+          async (databasePath) =>
+            [
+              databasePath,
+              await prepareAgentAuthProfileRowsRead({
+                databasePath,
+                env,
+              }),
+            ] as const,
+        ),
+      ),
     );
-    // Capture every selected source before yielding, including an absent inherited database.
     const credentialProfileId =
       profileId && !isUserModelAuthProfileId(profileId) ? profileId : undefined;
     const credentialAuthorities = new Map(
@@ -296,7 +294,7 @@ export function createAuthProfileStoreRuntimeReader({
     const readOwners: Array<{
       databasePath: string;
       options: LoadAuthProfileStoreOptions;
-      owner?: AuthProfileReadOwner;
+      closeObservation?: () => void;
     }> = [];
     const rowReaders = new Map<string, AuthProfileRowsReader>();
     const readOwner = async (
@@ -304,6 +302,7 @@ export function createAuthProfileStoreRuntimeReader({
       databasePath: string,
       reader: AuthProfileRowsReader,
       requestOptions: LoadAuthProfileStoreOptions,
+      reuseInspection = false,
     ) => {
       const demand: (typeof readOwners)[number] = { databasePath, options: requestOptions };
       readOwners.push(demand);
@@ -321,8 +320,41 @@ export function createAuthProfileStoreRuntimeReader({
         throw capturedAuthority.error;
       }
       const credentialAuthority = capturedAuthority?.value;
-      const rows = rowsByPath.get(databasePath) ?? (await preparedReader.read());
+      const rows =
+        rowsByPath.get(databasePath) ??
+        (await (reuseInspection
+          ? preparedReader.read({ reuseInspection: true })
+          : preparedReader.read()));
       preparedReader.assertCurrent();
+      const persisted = loadPersistedAuthProfileStoreFromRows(rows, databasePath);
+      const hasCredentials = Object.keys(persisted?.profiles ?? {}).length > 0;
+      demand.closeObservation = observeAuthProfileLegacySources(
+        candidates.map((source) => source.path),
+        (sourcePresence, isCurrent) =>
+          prepareAuthProfileMigrationCandidates({
+            databasePath,
+            candidates,
+            hasCredentials,
+            sourcePresence,
+            assertCurrent: () => {
+              if (!isCurrent()) {
+                return false;
+              }
+              try {
+                preparedReader.assertCurrent();
+                return undefined;
+              } catch {
+                return false;
+              }
+            },
+          }),
+      );
+      await prepareAuthProfileMigrationCandidates({
+        databasePath,
+        candidates,
+        hasCredentials,
+        assertCurrent: preparedReader.assertCurrent,
+      });
       rowsByPath.set(databasePath, rows);
       const store = inCapturedScope(() =>
         loadAuthProfileStoreForAgent(
@@ -341,18 +373,14 @@ export function createAuthProfileStoreRuntimeReader({
           rows,
         ),
       );
-      demand.owner = {
-        databasePath,
-        candidates,
-        readStore: () => loadPersistedAuthProfileStoreFromRows(rows, databasePath),
-      };
       if (credentialAuthority && credentialProfileId) {
-        credentialAuthority.observe(demand.owner.readStore()?.profiles[credentialProfileId]);
+        credentialAuthority.observe(persisted?.profiles[credentialProfileId]);
       }
       stores.set(databasePath, { ok: true, value: store });
       return store;
     };
     const assertCurrent = () => {
+      resolveSqliteInspectionSignal()?.throwIfAborted();
       if (!active) {
         throw new Error("Auth profile read scope is no longer active");
       }
@@ -376,14 +404,12 @@ export function createAuthProfileStoreRuntimeReader({
         }
       }
       for (const demand of readOwners) {
-        assertAuthProfileMigrationCandidates({
-          databasePath: demand.databasePath,
-          candidates: demand.owner?.candidates ?? [],
-          hasCredentials: () => Object.keys(demand.owner?.readStore()?.profiles ?? {}).length > 0,
-          provider: demand.options.migrationProvider,
-          config: demand.options.config,
-          deferScopedRefusals: demand.options.deferScopedMigrationRefusals,
-        });
+        assertAuthProfileMigrationStateAtDatabasePath(
+          demand.databasePath,
+          demand.options.migrationProvider,
+          demand.options.config,
+          demand.options.deferScopedMigrationRefusals,
+        );
       }
     };
     const sharedPath = async () => {
@@ -435,7 +461,13 @@ export function createAuthProfileStoreRuntimeReader({
         throw new Error("Auth profile read requested an uncaptured database owner");
       }
       assertAccepting();
-      const store = await readOwner(directory, databasePath, reader, requestedOptions);
+      const store = await readOwner(
+        directory,
+        databasePath,
+        reader,
+        requestedOptions,
+        !directory || (directory === inheritedAuthDir && directory !== effectiveAgentDir),
+      );
       assertAccepting();
       assertCurrent();
       return store;
@@ -460,6 +492,9 @@ export function createAuthProfileStoreRuntimeReader({
       if (fresh) {
         rowsByPath.clear();
         stores.clear();
+        for (const demand of readOwners) {
+          demand.closeObservation?.();
+        }
         readOwners.length = 0;
         effectSources.clear();
       }
@@ -529,12 +564,12 @@ export function createAuthProfileStoreRuntimeReader({
                 }
               : agentReads.get(databasePath)!,
             capturedOptions,
+            databasePath === inheritedPath,
           );
         } catch (error) {
           if (databasePath === requestedPath) {
             throw error;
           }
-          // Composition applies the current inherited-owner refusal policy to this read's failure.
           stores.set(databasePath, { ok: false, error });
         }
       }
@@ -573,6 +608,8 @@ export function createAuthProfileStoreRuntimeReader({
                   env,
                   options: capturedOptions,
                   sharedPath,
+                  inheritedPath: async () =>
+                    inheritedAuthDir ? resolveAgentAuthPath(inheritedAuthDir) : sharedPath(),
                   runInCapturedScope: (operation) => {
                     if (!accepting) {
                       throw new Error("Auth profile read scope is no longer active");
@@ -601,10 +638,12 @@ export function createAuthProfileStoreRuntimeReader({
       return value;
     } finally {
       active = false;
+      for (const demand of readOwners) {
+        demand.closeObservation?.();
+      }
     }
   }
 
-  /** Read persisted facts off-thread; scoped overlays and live setup selection stay on the host. */
   async function loadAuthProfileStoreForRuntimeAsync(
     agentDir?: string,
     options?: AsyncAuthProfileStoreOptions,
@@ -616,7 +655,6 @@ export function createAuthProfileStoreRuntimeReader({
     return withPreparedAuthProfileStoreReads(agentDir, options, undefined, env);
   }
 
-  /** Retain admitted sources for fresh worker reads and zero-SQL checks at an external effect. */
   function withAuthProfileStoreAtEffect<T>(
     agentDir: string | undefined,
     options: AsyncAuthProfileStoreOptions,
@@ -628,7 +666,22 @@ export function createAuthProfileStoreRuntimeReader({
     return withPreparedAuthProfileStoreReads(
       agentDir,
       options,
-      (reads) => consume({ read: reads.readFreshStore, assertCurrent: reads.assertCurrent }),
+      (reads) =>
+        consume({
+          read: async () => {
+            for (;;) {
+              try {
+                return await reads.readFreshStore();
+              } catch (error) {
+                if (!(error instanceof AuthProfileCredentialPublicationPendingError)) {
+                  throw error;
+                }
+                await error.waitUntilCurrent();
+              }
+            }
+          },
+          assertCurrent: reads.assertCurrent,
+        }),
       undefined,
       true,
     );

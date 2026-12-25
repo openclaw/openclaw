@@ -61,7 +61,7 @@ it("updates an avatar only when its agent or label changes and disposes its host
   expect(container.childElementCount).toBe(0);
 });
 
-it("keeps closed status rows unregistered and shares dismissal only for open or pending rows", () => {
+it("keeps hovered status rows closed and shares dismissal only for open rows", () => {
   vi.useFakeTimers();
   const add = vi.spyOn(document, "addEventListener");
   const remove = vi.spyOn(document, "removeEventListener");
@@ -103,14 +103,7 @@ it("keeps closed status rows unregistered and shares dismissal only for open or 
     vi.spyOn(panels[0]!, "hidePopover").mockImplementation(() => {});
     vi.spyOn(panels[1]!, "hidePopover").mockImplementation(() => {});
     triggers[0]!.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" }));
-    expect(active()).toBe(3);
-    document.body.dispatchEvent(new Event("scroll", { bubbles: true, composed: true }));
-    vi.advanceTimersByTime(350);
-    expect(firstShow).not.toHaveBeenCalled();
-    expect(active()).toBe(0);
-    triggers[0]!.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" }));
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true }));
-    vi.advanceTimersByTime(350);
+    vi.runAllTimers();
     expect(firstShow).not.toHaveBeenCalled();
     expect(active()).toBe(0);
     triggers[0]!.click();

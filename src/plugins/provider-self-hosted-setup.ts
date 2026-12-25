@@ -3,23 +3,27 @@ import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import { upsertAuthProfileWithLockOrThrow } from "../agents/auth-profiles/upsert-with-lock.js";
+import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { CUSTOM_LOCAL_AUTH_MARKER, isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
+import { normalizeBaseUrl } from "../agents/provider-request-config.js";
 import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
   SELF_HOSTED_DEFAULT_COST,
-  SELF_HOSTED_DEFAULT_MAX_TOKENS,
 } from "../agents/self-hosted-provider-defaults.js";
-import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
+import { resolveVendorAlias } from "../agents/vendor-model-alias.js";
+import {
+  findConfiguredProviderModel,
+  resolveMergedModelProviderConfig,
+} from "../config/model-provider-config.js";
+import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import { listOpenClawPluginManifestMetadata } from "./manifest-metadata-scan.js";
 import { applyAuthProfileConfig } from "./provider-auth-helpers.js";
-import type {
-  ProviderAuthMethodNonInteractiveContext,
-  ProviderAuthResult,
-  ProviderNonInteractiveApiKeyResult,
-} from "./types.js";
+import type { ProviderNonInteractiveApiKeyResult } from "./provider-auth-types.js";
+import { resolveSelfHostedModelReasoning } from "./provider-self-hosted-discovery.js";
+import type { ProviderAuthMethodNonInteractiveContext, ProviderAuthResult } from "./types.js";
 
 export {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
@@ -62,6 +66,48 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
     modelId: string;
   },
 ): { config: OpenClawConfig; modelRef: string; profileId: string } {
+  const provider = resolveMergedModelProviderConfig(params.cfg, params.providerId);
+  const model = findConfiguredProviderModel(provider, params.providerId, params.modelId);
+  const savedProvider =
+    normalizeBaseUrl(provider?.baseUrl) === params.baseUrl ? provider : undefined;
+  const savedModel =
+    normalizeBaseUrl(model?.baseUrl, provider?.baseUrl) === params.baseUrl ? model : undefined;
+  const contextWindow =
+    params.contextWindow ?? savedModel?.contextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
+  const configuredModel: ModelDefinitionConfig = {
+    ...savedModel,
+    id: params.modelId,
+    name: savedModel?.name ?? params.modelId,
+    reasoning:
+      params.reasoning ?? savedModel?.reasoning ?? resolveSelfHostedModelReasoning(params.modelId),
+    input: params.input ?? savedModel?.input ?? ["text"],
+    cost: savedModel?.cost ?? SELF_HOSTED_DEFAULT_COST,
+    contextWindow,
+    maxTokens:
+      params.maxTokens ?? savedModel?.maxTokens ?? resolveDefaultModelMaxTokens(contextWindow),
+  };
+  if (!savedModel && resolveVendorAlias(params.modelId)) {
+    const declaration: Partial<ModelDefinitionConfig> = configuredModel;
+    if (params.input === undefined) {
+      delete declaration.input;
+    }
+    if (params.reasoning === undefined) {
+      delete declaration.reasoning;
+    }
+    if (params.contextWindow === undefined) {
+      delete declaration.contextWindow;
+    }
+    if (params.maxTokens === undefined) {
+      delete declaration.maxTokens;
+    }
+  }
+  const models = [...(savedProvider?.models ?? [])];
+  const modelIndex = models.findIndex((entry) => entry.id === model?.id);
+  if (modelIndex === -1) {
+    models.push(configuredModel);
+  } else {
+    models[modelIndex] = configuredModel;
+  }
   const modelRef = `${params.providerId}/${params.modelId}`;
   const profileId = `${params.providerId}:default`;
   return {
@@ -73,20 +119,11 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
         providers: {
           ...params.cfg.models?.providers,
           [params.providerId]: {
+            ...savedProvider,
             baseUrl: params.baseUrl,
             api: "openai-completions",
             apiKey: params.providerApiKey,
-            models: [
-              {
-                id: params.modelId,
-                name: params.modelId,
-                reasoning: params.reasoning ?? false,
-                input: params.input ?? ["text"],
-                cost: SELF_HOSTED_DEFAULT_COST,
-                contextWindow: params.contextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
-                maxTokens: params.maxTokens ?? SELF_HOSTED_DEFAULT_MAX_TOKENS,
-              },
-            ],
+            models,
           },
         },
       },
@@ -113,8 +150,6 @@ export async function promptAndConfigureOpenAICompatibleSelfHostedProviderAuth(
     resolveMergedModelProviderConfig(params.cfg, params.providerId)?.baseUrl?.trim() ?? "";
   const baseUrlRaw = await params.prompter.text({
     message: `${params.providerLabel} base URL`,
-    // Prefilling the default makes typed input append to it. Hint it instead, and
-    // prefill only a stored URL the operator may want to edit.
     initialValue: configuredBaseUrl || undefined,
     placeholder: params.defaultBaseUrl,
   });
@@ -130,10 +165,7 @@ export async function promptAndConfigureOpenAICompatibleSelfHostedProviderAuth(
     validate: (value) => (value?.trim() ? undefined : "Required"),
   });
 
-  const baseUrl = (baseUrlRaw?.trim() || configuredBaseUrl || params.defaultBaseUrl).replace(
-    /\/+$/,
-    "",
-  );
+  const baseUrl = normalizeBaseUrl(baseUrlRaw, configuredBaseUrl || params.defaultBaseUrl);
   const apiKey = normalizeStringifiedOptionalString(apiKeyRaw) ?? "";
   const modelId = normalizeStringifiedOptionalString(modelIdRaw) ?? "";
   const credential: AuthProfileCredential = {
@@ -169,7 +201,6 @@ function isProviderOwnedSyntheticAuthMarker(
   const matchesProvider = (provider: string) =>
     normalizeProviderId(provider) === normalizedProvider;
   const normalizedValue = resolved.key.trim();
-  // A marker is only a keyless capability when its provider's own plugin declares it.
   return listOpenClawPluginManifestMetadata().some(
     ({ origin, manifest }) =>
       origin === "bundled" &&
@@ -185,9 +216,10 @@ export async function configureOpenAICompatibleSelfHostedProviderNonInteractive(
     ctx: ProviderAuthMethodNonInteractiveContext;
   },
 ): Promise<OpenClawConfig | null> {
-  const baseUrl = (
-    normalizeOptionalSecretInput(params.ctx.opts.customBaseUrl) ?? params.defaultBaseUrl
-  ).replace(/\/+$/, "");
+  const baseUrl = normalizeBaseUrl(
+    normalizeOptionalSecretInput(params.ctx.opts.customBaseUrl),
+    params.defaultBaseUrl,
+  );
   const modelId = normalizeOptionalSecretInput(params.ctx.opts.customModelId);
   if (!modelId) {
     params.ctx.runtime.error(
@@ -218,8 +250,6 @@ export async function configureOpenAICompatibleSelfHostedProviderNonInteractive(
     providerApiKey: params.defaultApiKeyEnvVar,
     modelId,
   });
-  // Existing profiles own their credentials; recognized synthetic markers are
-  // keyless capabilities. Neither should be serialized into a new auth profile.
   if (storesCredential) {
     const credential = params.ctx.toApiKeyCredential({
       provider: params.providerId,

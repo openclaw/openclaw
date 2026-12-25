@@ -1,31 +1,34 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import type { MemorySearchManager } from "../../packages/memory-host-sdk/src/host/search-manager.types.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { normalizePluginsConfig } from "./config-state.js";
 import { withPluginHostCleanupTimeout } from "./host-hook-cleanup-timeout.js";
 import { loadPluginRegistryHandle } from "./loader.js";
-import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import {
-  assertMemoryCallerCurrent,
-  isHostMemoryAudience,
-  prepareMemoryCallerRead,
-} from "./memory-audience.js";
-import { adaptLegacyMemoryProvider, bindMemoryProvider } from "./memory-provider-adapter.js";
+  loadPluginManifestRegistryCore,
+  type PluginManifestRegistry,
+} from "./manifest-registry.js";
+import { assertMemoryCallerCurrent, isHostMemoryAudience } from "./memory-audience.js";
+import { adaptLegacyMemoryProvider } from "./memory-backend-legacy.js";
+import { resolveMemoryBackendPolicyIds } from "./memory-backend.js";
+import {
+  createMemoryBackendAccess,
+  settleMemoryProviderOpen,
+  waitForMemoryCallerRead,
+} from "./memory-provider-open.js";
 import type {
   ActiveMemoryProviderResult,
   MemoryCallerContext,
-  MemoryProviderCapabilities,
   MemoryProviderOpenParams,
+  MemoryProviderOpenResult,
 } from "./memory-provider-types.js";
 import {
   getMemoryRuntime,
   getMemoryProviderRuntime,
   getMemoryCapabilityRegistration,
+  listMemoryBackendRegistrations,
   resolveMemoryCapabilityRegistration,
   setStandaloneMemoryManagerActive,
   setStandaloneMemoryOwner,
@@ -36,6 +39,7 @@ import { runPluginCleanupScope } from "./plugin-invocation-scope.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import type {
+  MemoryBackendRegistration,
   MemoryPluginRuntime,
   MemoryProviderRuntime,
   RegisteredMemorySearchManager,
@@ -46,15 +50,13 @@ import type { PluginRegistry } from "./registry-types.js";
 type MemorySearchAuthorization = Parameters<
   NonNullable<MemoryPluginRuntime["authorizeSearchHits"]>
 >[0];
-type WorkspaceMemoryPathClassification = Parameters<
-  NonNullable<MemoryPluginRuntime["classifyWorkspaceMemoryPaths"]>
->[0];
 type MemoryRuntimeOwner = {
   runtime?: MemoryPluginRuntime;
   providerRuntime?: MemoryProviderRuntime;
   providerId?: string;
   standalone?: true;
   searchRuntimeRegistered?: boolean;
+  backends?: readonly MemoryBackendRegistration[];
   error?: string;
 };
 type AnyMemoryRuntime = MemoryPluginRuntime | MemoryProviderRuntime;
@@ -84,7 +86,6 @@ function normalizeRegisteredMemoryManager(
       ? result
       : { ...result, status: "ok" };
   };
-  // A neutral target permits wrapped methods even when the manager is frozen.
   const adapter = new Proxy(
     { readFile },
     {
@@ -96,7 +97,6 @@ function normalizeRegisteredMemoryManager(
         if (typeof value !== "function") {
           return value;
         }
-        // Registered managers may use class/private state, so calls retain the target receiver.
         return value.bind(manager);
       },
     },
@@ -106,8 +106,10 @@ function normalizeRegisteredMemoryManager(
   return adapter;
 }
 
-/** Resolves the configured memory slot to the single runtime plugin that may load memory. */
-function resolveMemoryRuntimePluginIds(config: OpenClawConfig): string[] {
+function resolveMemoryRuntimePluginIds(
+  config: OpenClawConfig,
+  loadManifests: () => PluginManifestRegistry,
+): string[] {
   const plugins = normalizePluginsConfig(config.plugins);
   const pluginId = plugins.slots.memory;
   if (!plugins.enabled || !pluginId) {
@@ -117,7 +119,15 @@ function resolveMemoryRuntimePluginIds(config: OpenClawConfig): string[] {
   if (plugins.deny.includes(policyId) || plugins.entries[policyId]?.enabled === false) {
     return [];
   }
-  return [pluginId];
+  const backendIds = resolveMemoryBackendPolicyIds({
+    ownerId: pluginId,
+    entries: plugins.entries,
+    allow: plugins.allow,
+    deny: plugins.deny,
+    manifests: loadManifests().plugins,
+    normalizeId: normalizePluginPolicyId,
+  });
+  return [pluginId, ...backendIds];
 }
 
 function listCurrentMemoryRuntimes(): AnyMemoryRuntime[] {
@@ -141,20 +151,6 @@ function assertMemoryProviderRuntime(runtime: MemoryProviderRuntime | undefined)
   }
 }
 
-function isValidMemoryProviderCapabilities(
-  capabilities: MemoryProviderCapabilities | undefined,
-): capabilities is MemoryProviderCapabilities {
-  return (
-    Array.isArray(capabilities?.sources) &&
-    capabilities.sources.length > 0 &&
-    capabilities.sources.every((source) => source === "memory" || source === "sessions") &&
-    typeof capabilities.pagination === "boolean" &&
-    Array.isArray(capabilities.candidates) &&
-    capabilities.candidates.every((kind) => kind === "trigger" || kind === "project") &&
-    typeof capabilities.projectFilter === "boolean"
-  );
-}
-
 function ensureMemoryRuntime(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -168,17 +164,21 @@ function ensureMemoryRuntime(params: {
       providerRuntime: currentProviderRuntime,
       providerId: getMemoryCapabilityRegistration()?.pluginId,
       searchRuntimeRegistered: true,
+      backends: listMemoryBackendRegistrations(),
     };
   }
-  const onlyPluginIds = resolveMemoryRuntimePluginIds(params.cfg);
+  const workspaceDir = resolveAgentWorkspaceDir(params.cfg, params.agentId);
+  let manifestRegistry: PluginManifestRegistry | undefined;
+  const loadManifests = () =>
+    (manifestRegistry ??= loadPluginManifestRegistryCore({ config: params.cfg, workspaceDir }));
+  const onlyPluginIds = resolveMemoryRuntimePluginIds(params.cfg, loadManifests);
   if (onlyPluginIds.length === 0) {
     return undefined;
   }
-  const workspaceDir = resolveAgentWorkspaceDir(params.cfg, params.agentId);
   const registry = loadPluginRegistryHandle({
     config: params.cfg,
     registrationConfigOrigin: params.cfg,
-    manifestRegistry: loadPluginManifestRegistryCore({ config: params.cfg, workspaceDir }),
+    manifestRegistry: loadManifests(),
     onlyPluginIds,
     workspaceDir,
     activate: false,
@@ -191,7 +191,6 @@ function ensureMemoryRuntime(params: {
     runtime || registeredProviderRuntime
       ? undefined
       : registry.plugins.find((entry) => entry.id === onlyPluginIds[0]);
-  // Only a successfully loaded slot owner can establish that search is not provided.
   const owner: MemoryRuntimeOwner | undefined =
     runtime || registeredProviderRuntime
       ? {
@@ -200,6 +199,7 @@ function ensureMemoryRuntime(params: {
           providerId: registration?.pluginId,
           standalone: true,
           searchRuntimeRegistered: true,
+          backends: registry.memoryBackends,
         }
       : record?.status === "error"
         ? { error: record.error ?? `Memory plugin "${record.id}" failed to load` }
@@ -243,7 +243,6 @@ function ensureMemoryRuntime(params: {
             delete slot.providerRuntime;
           }
         });
-        // Selection resets do not end the instance lifetime or remove its existing pruning callback.
         enrolledStandaloneMemoryRuntimes.add(ownedRuntime);
       }
     }
@@ -251,7 +250,6 @@ function ensureMemoryRuntime(params: {
   return owner;
 }
 
-/** Returns the active plugin-backed memory search manager for an agent. */
 export async function getActiveMemorySearchManagerCore(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -280,23 +278,15 @@ export async function getActiveMemorySearchManagerCore(params: {
   };
 }
 
-/** Applies the selected memory plugin's authorization policy to raw search hits. */
 export async function authorizeActiveMemorySearchHits(
   params: MemorySearchAuthorization,
 ): Promise<MemorySearchAuthorization["hits"]> {
   const owner = ensureMemoryRuntime(params);
-  // Session artifacts need plugin-owned identity mapping before they are safe
-  // to expose. Runtimes without that capability may still return memory hits.
   return owner?.runtime?.authorizeSearchHits
     ? await owner.runtime.authorizeSearchHits(params)
     : params.hits.filter((hit) => hit.source !== "sessions");
 }
 
-/**
- * Reports whether the selected slot owner registers the provider-neutral runtime.
- * Consumers keep their legacy manager path for every other owner, so this resolves
- * the owner the same way that path would without opening a manager.
- */
 export function isActiveMemoryProviderNative(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -304,7 +294,6 @@ export function isActiveMemoryProviderNative(params: {
   return ensureMemoryRuntime(params)?.providerRuntime !== undefined;
 }
 
-/** Resolves one selected provider; native provider failures never retry through legacy storage. */
 export async function getActiveMemoryProviderCore(
   params: MemoryProviderOpenParams,
 ): Promise<ActiveMemoryProviderResult> {
@@ -319,18 +308,12 @@ export async function getActiveMemoryProviderCore(
   ) {
     throw new Error("memory provider requires a host-minted memory audience");
   }
-  // The audience is part of the caller's authority: a stale grant never reaches open(), and
-  // the provider's own `context.assertCurrent()` before I/O rejects it too.
   const context: MemoryCallerContext = {
     ...params.context,
     assertCurrent: () => assertMemoryCallerCurrent(params.context),
   };
-  const openParams: MemoryProviderOpenParams = { ...params, context };
-  const before = prepareMemoryCallerRead(context);
-  if (before) {
-    await racePromiseWithAbortSignal(before, context.signal);
-  }
-  context.assertCurrent();
+  const { backends: _callerBackends, ...callerParams } = params;
+  await waitForMemoryCallerRead(context);
   phases.mark("memory.provider-open.runtime");
   const owner = ensureMemoryRuntime(params);
   if (!owner?.runtime && !owner?.providerRuntime) {
@@ -344,117 +327,51 @@ export async function getActiveMemoryProviderCore(
     return { provider: null, error: "memory provider identity unavailable" };
   }
   const adapter = owner.providerRuntime ? "native" : "legacy";
+  const backendAccess =
+    owner.providerRuntime && owner.backends?.length
+      ? createMemoryBackendAccess(owner.backends, callerParams)
+      : undefined;
+  const openParams: MemoryProviderOpenParams = {
+    ...callerParams,
+    context,
+    ...(backendAccess ? { backends: backendAccess.access } : {}),
+  };
   phases.mark("memory.provider-open.open");
-  const result = owner.providerRuntime
-    ? await owner.providerRuntime.open(openParams)
-    : await adaptLegacyMemoryProvider(owner.runtime!, providerId, openParams);
+  let result: MemoryProviderOpenResult;
   try {
-    phases.mark("memory.provider-open.revalidate");
-    const after = prepareMemoryCallerRead(context);
-    if (after) {
-      await racePromiseWithAbortSignal(after, context.signal);
-    }
-    context.assertCurrent();
-    if (
-      result.provider &&
-      (typeof result.provider.search !== "function" ||
-        typeof result.provider.get !== "function" ||
-        typeof result.provider.health !== "function" ||
-        typeof result.provider.close !== "function" ||
-        !isValidMemoryProviderCapabilities(result.provider.capabilities) ||
-        result.provider.capabilities.candidates.length > 0 !==
-          (typeof result.provider.candidates === "function"))
-    ) {
-      throw new Error(
-        "memory provider must implement search, get, health, close, and valid capabilities with matching candidates",
-      );
-    }
+    result = await settleMemoryProviderOpen(
+      owner.providerRuntime
+        ? await owner.providerRuntime.open(openParams)
+        : await adaptLegacyMemoryProvider(owner.runtime!, providerId, openParams),
+      providerId,
+      context,
+      params.context,
+      (owner.providerRuntime ?? owner.runtime)!,
+      phases,
+      { readOnly: params.purpose === "status" },
+    );
   } catch (error) {
-    if (result.provider && typeof result.provider.close === "function") {
-      phases.mark("memory.provider-open.close");
-      await runPluginCleanup(result.provider, () => result.provider!.close());
-    }
+    await backendAccess?.end();
     throw error;
   }
-  phases.mark("memory.provider-open.bind");
-  return {
-    ...result,
-    providerId,
-    adapter,
-    provider: result.provider
-      ? bindMemoryProvider(
-          result.provider,
-          providerId,
-          params.context,
-          owner.providerRuntime ?? owner.runtime,
-        )
-      : null,
-  };
-}
-
-/** Classifies workspace memory paths through the selected memory plugin's provenance owner. */
-export async function classifyActiveMemoryWorkspacePaths(
-  params: WorkspaceMemoryPathClassification,
-): Promise<
-  | { status: "unavailable" }
-  | { status: "unsupported" }
-  | {
-      status: "classified";
-      classifications: Array<{ relativePath: string; originClass: string }>;
+  const provider = result.provider;
+  if (backendAccess) {
+    if (provider) {
+      const closeOwner = provider.close.bind(provider);
+      provider.close = async () => {
+        try {
+          await closeOwner();
+        } finally {
+          await backendAccess.end();
+        }
+      };
+    } else {
+      await backendAccess.end();
     }
-> {
-  const owner = ensureMemoryRuntime(params);
-  if (!owner?.runtime) {
-    return { status: "unavailable" };
   }
-  if (
-    !owner.runtime.classifyWorkspaceMemoryPaths ||
-    (params.readSources !== undefined && !owner.runtime.supportsWorkspaceMemoryReadSources)
-  ) {
-    // Workspace provenance belongs to the host even when the selected search
-    // plugin does not implement classification. Missing support must not hide USER.md.
-    const { normalizeMemoryArtifactRelativePath, readMemoryArtifactProvenance } =
-      await import("../memory/memory-artifact-provenance.js");
-    const workspaceRoot =
-      params.readSources === undefined
-        ? await fs.realpath(params.workspaceDir).catch(() => undefined)
-        : undefined;
-    const classifications = await Promise.all(
-      params.relativePaths.map(async (relativePath) => {
-        let sourcePath = params.readSources?.find(
-          (source) => source.relativePath === relativePath,
-        )?.canonicalRelativePath;
-        if (params.readSources === undefined && workspaceRoot) {
-          const filePath = await fs
-            .realpath(path.resolve(params.workspaceDir, relativePath))
-            .catch(() => undefined);
-          if (filePath) {
-            sourcePath = path.relative(workspaceRoot, filePath).replaceAll(path.sep, "/");
-          }
-        }
-        const memoryPath = sourcePath && normalizeMemoryArtifactRelativePath(sourcePath);
-        if (
-          !memoryPath ||
-          memoryPath.includes("\0") ||
-          memoryPath !== sourcePath ||
-          path.posix.normalize(memoryPath) !== memoryPath
-        ) {
-          return { relativePath, originClass: "untrusted" };
-        }
-        const provenance = await readMemoryArtifactProvenance({
-          workspaceDir: params.workspaceDir,
-          relativePath: memoryPath,
-        });
-        return { relativePath, originClass: provenance?.originClass ?? "agent" };
-      }),
-    );
-    return { status: "classified", classifications };
-  }
-  const classifications = await owner.runtime.classifyWorkspaceMemoryPaths(params);
-  return { status: "classified", classifications };
+  return { ...result, providerId, adapter };
 }
 
-/** Resolves current memory backend config without constructing a manager. */
 export function resolveActiveMemoryBackendConfig(params: { cfg: OpenClawConfig; agentId: string }) {
   const owner = ensureMemoryRuntime(params);
   if (owner?.providerRuntime) {
@@ -465,10 +382,8 @@ export function resolveActiveMemoryBackendConfig(params: { cfg: OpenClawConfig; 
   return owner?.runtime ? owner.runtime.resolveMemoryBackendConfig(params) : null;
 }
 
-/** Closes all active plugin-backed memory search managers. */
 export async function closeActiveMemorySearchManagersCore(cfg?: OpenClawConfig): Promise<void> {
   void cfg;
-  // CLI cleanup retires registries first; teardown remains admitted until instance disposal.
   await Promise.all(
     listCurrentMemoryRuntimes().map(async (runtime) =>
       runPluginCleanup(runtime, () => runtime.closeAllMemorySearchManagers?.()),
@@ -478,7 +393,6 @@ export async function closeActiveMemorySearchManagersCore(cfg?: OpenClawConfig):
   setStandaloneMemoryManagerActive(false);
 }
 
-/** Closes the plugin-backed memory search manager for one agent. */
 export async function closeActiveMemorySearchManagerCore(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -502,13 +416,11 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
   };
 }
 
-type MemoryRuntimeRegistry = Pick<PluginRegistry, "memoryCapabilities" | "embeddingProviders">;
+type MemoryRuntimeRegistry = Pick<
+  PluginRegistry,
+  "memoryCapabilities" | "memoryBackends" | "embeddingProviders"
+>;
 
-/**
- * Prepare memory consumers before any changed plugin loses ordinary call admission.
- * `retiringMetadata` is the published metadata snapshot whose plugin cache this reload
- * retires; its lazily loaded registries' adapters retire even when no plugin changes.
- */
 export function prepareMemoryRuntimeReload(
   previousRegistry: MemoryRuntimeRegistry,
   nextRegistry: MemoryRuntimeRegistry,
@@ -518,13 +430,14 @@ export function prepareMemoryRuntimeReload(
     ? listPluginCacheRetiringRegistries(getPluginMetadataSnapshotCache(retiringMetadata))
     : [];
   const runtimes = (registry: MemoryRuntimeRegistry) =>
-    new Set(
-      registry.memoryCapabilities.flatMap(({ capability }) =>
+    new Set([
+      ...registry.memoryCapabilities.flatMap(({ capability }) =>
         [capability.runtime, capability.providerRuntime].filter(
           (runtime): runtime is AnyMemoryRuntime => runtime !== undefined,
         ),
       ),
-    );
+      ...registry.memoryBackends.map(({ providerRuntime }) => providerRuntime),
+    ]);
   const nextRuntimes = runtimes(nextRegistry);
   const nextAdapters = new Set(nextRegistry.embeddingProviders.map(({ provider }) => provider));
   const retiringEmbeddingProviders = [
@@ -565,8 +478,6 @@ export function prepareMemoryRuntimeReload(
         if (runtime.prepareReload) {
           return runtime.prepareReload({ retireRuntime, retiringEmbeddingProviders });
         }
-        // Legacy runtimes cannot identify dependent managers. Close them conservatively
-        // when an adapter retires so cached managers do not retain its revoked callbacks.
         if (runtime.closeAllMemorySearchManagers) {
           return { drain: () => runtime.closeAllMemorySearchManagers!(), resume() {} };
         }
@@ -586,8 +497,6 @@ export function prepareMemoryRuntimeReload(
     }
     throw error;
   }
-  // A deadline limits an operation's observation, never the cleanup retained by
-  // the Gateway owner. Final shutdown must join close() before disposing shared state.
   const close = () => {
     if (!cleanup) {
       cleanup = runPluginCleanupScope(
@@ -597,7 +506,6 @@ export function prepareMemoryRuntimeReload(
             prepared.map(({ runtime, handle }) =>
               Promise.resolve().then(() =>
                 runPluginCleanup(runtime, async () => {
-                  // Admission stays outside this catch; only admitted teardown reports faults.
                   try {
                     return await handle.drain();
                   } catch (error) {
@@ -623,8 +531,6 @@ export function prepareMemoryRuntimeReload(
     }
     return cleanup;
   };
-  // Carried-over managers may hold retiring adapters, including cached ones absent from this
-  // registry; their services restart to rebind. Without retiring adapters they keep running.
   const restartPluginIds = new Set(
     retiringEmbeddingProviders.length === 0
       ? []
@@ -643,7 +549,6 @@ export function prepareMemoryRuntimeReload(
     commit: (retained = nextRegistry) => resume(true, retained),
     rollback: () => {
       resume(false);
-      // Admission can be prepared without draining; only drained owners need service restart.
       return new Set(
         previousRegistry.memoryCapabilities.flatMap(({ pluginId, capability }) =>
           cleanup &&

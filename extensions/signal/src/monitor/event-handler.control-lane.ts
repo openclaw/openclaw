@@ -10,11 +10,12 @@ import {
 } from "openclaw/plugin-sdk/command-auth-native";
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type { SignalIngressLifecycle } from "../signal-ingress.js";
+import type { SignalSender } from "../identity.js";
+import type { SignalIngressLifecycle } from "./event-handler.types.js";
 
 export type SignalInboundEntry = {
-  /** Admission and buffered dispatch share this receipt-time snapshot. */
   cfg: OpenClawConfig;
+  sender: SignalSender;
   senderName: string;
   senderDisplay: string;
   senderRecipient: string;
@@ -36,11 +37,13 @@ export type SignalInboundEntry = {
   replyToBody?: string;
   replyToSender?: string;
   replyToIsQuote?: boolean;
+  historyImageQuotes?: Array<{ messageId: string; sender: SignalSender }>;
   turnAdoptionLifecycle?: SignalIngressLifecycle;
   channelIngress?: readonly ResolvedChannelMessageIngress[];
   resolveChannelIngress: (
     contextBinding: ChannelIngressContextBinding,
   ) => Promise<ResolvedChannelMessageIngress>;
+  cancelledQueuedCount?: number;
 };
 
 type TrackedSignalInboundLane = {
@@ -84,7 +87,7 @@ function resolveSignalInboundConversationKey(
   return conversationId ? `signal:${accountId}:${conversationId}` : null;
 }
 
-function isSignalActiveRunControlText(text: string): boolean {
+export function isSignalActiveRunControlText(text: string): boolean {
   if (isAbortRequestText(text)) {
     return true;
   }
@@ -97,7 +100,6 @@ function isSignalActiveRunControlText(text: string): boolean {
     entry.textAliases.some((candidate) => candidate.trim().toLowerCase() === alias),
   );
   if (command?.key === "queue") {
-    // Bare `/queue` only reads current settings. Every argument form can mutate them.
     return normalizedBody.slice(alias.length).trim() === "";
   }
   return command ? SIGNAL_ACTIVE_RUN_CONTROL_COMMAND_KEYS.has(command.key) : false;
@@ -132,26 +134,35 @@ export function createSignalPendingInboundRegistry(accountId: string) {
     }
   };
 
-  const cancelPendingOnAbort = (entry: SignalInboundEntry, cancelKey: (key: string) => boolean) => {
+  let cancelledCount = 0;
+  const cancelled = (entries: SignalInboundEntry[]) => {
+    cancelledCount += entries.length;
+    complete(entries);
+  };
+
+  const cancelPendingOnAbort = (
+    entry: SignalInboundEntry,
+    cancelKey: (key: string) => boolean,
+  ): number => {
     if (!entry.commandAuthorized || !isAbortRequestText(entry.commandBody)) {
-      return;
+      return 0;
     }
     const conversationKey = resolveSignalInboundConversationKey(accountId, entry);
     if (!conversationKey) {
-      return;
+      return 0;
     }
-    // Group members have distinct normal debounce keys, but stop applies to the shared session.
-    // Cancel every still-tracked sender lane before core interrupts the active run.
     const inboundKeys = new Set<string>();
     for (const tracked of trackedEntries.values()) {
       if (tracked.conversationKey === conversationKey) {
         inboundKeys.add(tracked.inboundKey);
       }
     }
+    cancelledCount = 0;
     for (const inboundKey of inboundKeys) {
       cancelKey(inboundKey);
     }
+    return cancelledCount;
   };
 
-  return { track, complete, cancelPendingOnAbort };
+  return { track, complete, cancelled, cancelPendingOnAbort };
 }

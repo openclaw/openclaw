@@ -21,16 +21,13 @@ export type {
 
 export type BlockReplyFlushContext =
   | {
-      /** Boundary that requested the flush. */
       reason: "message_end" | "terminal";
     }
   | {
-      /** Tool boundary separating pre-tool narration from the eventual answer. */
       reason: "tool_start";
       assistantMessageIndex: number;
     }
   | {
-      /** Pre-compaction delivery is safe only for a completed assistant attempt. */
       reason: "pre_compaction";
       attemptAccepted: boolean;
     };
@@ -41,33 +38,27 @@ export type EmbeddedAgentRunResult = {
   payloads?: EmbeddedAgentRunPayload[];
   meta: EmbeddedAgentRunMeta;
   diagnosticTrace?: DiagnosticTraceContext;
-  /** Suppresses confirmation text after a messaging tool successfully sends. */
   didSendViaMessagingTool?: boolean;
-  // True if message_tool_only delivered a visible reply to the current source conversation.
   didDeliverSourceReplyViaMessageTool?: boolean;
   sourceReplyDelivered?: true;
-  /** Current-input custody; unlike aggregate sends, this is reset when another input is admitted. */
   sourceReplyDeliveryState?: ReplyDeliveryState;
   didSendDeterministicApprovalPrompt?: boolean;
   messagingToolSentTexts?: string[];
   messagingToolSentMediaUrls?: string[];
   messagingToolSentTargets?: MessagingToolSend[];
-  // Message-tool replies delivered to the active internal UI source.
   messagingToolSourceReplyPayloads?: MessagingToolSourceReplyPayload[];
   acceptedSessionSpawns?: AcceptedSessionSpawn[];
-  /** An asynchronous tool task started during this run; its owner tracks completion. */
   asyncWorkStarted?: true;
-  /** Completed core yield settlement, not a requester-visible final reply. */
   requesterContinuationSettled?: true;
   successfulCronAdds?: number;
+  unfinishedPlanSaved?: true;
 };
 
 export type EmbeddedAgentCompactResult = {
   ok: boolean;
   compacted: boolean;
-  compactionKind?: "context-engine" | "native-harness" | "server-endpoint";
+  compactionKind?: "context-engine" | "native-harness";
   reason?: string;
-  /** Structured failure metadata used by model fallback classification. */
   failure?: {
     reason?: string;
     status?: number;
@@ -75,10 +66,7 @@ export type EmbeddedAgentCompactResult = {
     rawError?: string;
   };
   result?: {
-    /** Identifies summaryless provider compaction in RPC and UI consumers. */
-    kind?: "server-endpoint";
     sessionTarget?: ContextEngineSessionTarget;
-    /** Server-endpoint compaction has no transcript summary or first-kept entry. */
     summary?: string;
     firstKeptEntryId?: string;
     tokensBefore: number;

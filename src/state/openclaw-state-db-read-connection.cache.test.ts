@@ -1,6 +1,8 @@
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { constants } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
@@ -10,6 +12,7 @@ import {
 } from "../acp/runtime/session-meta-keys.js";
 import * as executionIdentityContext from "../audit/execution-identity-context.js";
 import * as sqlite from "../infra/node-sqlite.js";
+import { resolveRuntimeWorkerThreadExecArgv } from "../infra/runtime-worker-url.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../infra/sqlite-handle-lifecycle.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
@@ -36,6 +39,7 @@ import type {
 
 vi.hoisted(() => vi.resetModules());
 const worker = vi.hoisted(() => ({
+  releaseRetainedResources: vi.fn<() => void>(),
   read: vi.fn<(input: OpenClawStateReadRequest) => Promise<OpenClawStateReadReply>>(),
   explicitSqliteCloseReleasesNativeResources: true,
   decided: true,
@@ -48,12 +52,15 @@ vi.mock("../infra/bun-sqlite-library.js", async (importOriginal) => ({
     reason: "test policy",
   }),
 }));
+// mock-isolation: expose the real worker handler and its endpoint retirement callback in this isolate.
 vi.mock("../infra/worker-task-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/worker-task-server.js")>()),
   serveOwnedWorkerTasks(
     handler: (input: OpenClawStateReadRequest) => Promise<OpenClawStateReadReply>,
+    options: { releaseRetainedResources: () => void },
   ) {
     worker.read.mockImplementation(handler);
+    worker.releaseRetainedResources.mockImplementation(options.releaseRetainedResources);
   },
 }));
 import "./openclaw-state-read.worker.js";
@@ -232,6 +239,40 @@ it("rejects a replacement content marker with a newer version after warm reads",
   expect(version).toThrow(/newer schema version/iu);
 });
 
+it("closes an unscoped worker reader before the owner replaces the state database", async () => {
+  const { pathname } = fixture();
+  const entry = new URL("./openclaw-state-db-readonly.ts", import.meta.url);
+  const source = `
+    import { parentPort, workerData } from "node:worker_threads";
+    import { withOpenClawStateDatabaseReadOnly } from ${JSON.stringify(entry.href)};
+    parentPort.on("message", () => {
+      let reader;
+      const value = withOpenClawStateDatabaseReadOnly(({ db }) => {
+        reader = db;
+        return db.prepare("SELECT value FROM sample").get().value;
+      }, { path: workerData });
+      parentPort.postMessage({ value, open: reader.isOpen });
+    });
+  `;
+  const readerWorker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`), {
+    execArgv: resolveRuntimeWorkerThreadExecArgv(entry),
+    workerData: pathname,
+  });
+  const read = async () => {
+    const response = once(readerWorker, "message");
+    readerWorker.postMessage("read", []);
+    return (await response)[0];
+  };
+  try {
+    expect(await read()).toEqual({ value: 1, open: false });
+    fs.renameSync(pathname, `${pathname}.original`);
+    seed(pathname, 2, true);
+    expect(await read()).toEqual({ value: 2, open: false });
+  } finally {
+    await readerWorker.terminate();
+  }
+});
+
 it("observes peer commits and closes only the invalidated physical identity", () => {
   const first = fixture();
   const second = fixture();
@@ -272,22 +313,17 @@ it.skipIf(typeof sqlite.requireNodeSqlite().DatabaseSync.prototype.setAuthorizer
   },
 );
 
-it("reuses one idle timer and expires the reader after its last completed read", () => {
-  const { read, value } = fixture();
-  const timers = vi.spyOn(globalThis, "setTimeout");
-  const reader = read(({ db }) => db);
-  for (let index = 0; index < 3; index++) {
-    vi.advanceTimersByTime(SQLITE_IDLE_HANDLE_TTL_MS - 1);
-    expect(value()).toBe(1);
-    expect(reader.isOpen).toBe(true);
-  }
-  expect(timers.mock.calls.filter(([, delay]) => delay === SQLITE_IDLE_HANDLE_TTL_MS)).toHaveLength(
-    1,
-  );
-  vi.advanceTimersByTime(SQLITE_IDLE_HANDLE_TTL_MS - 1);
-  expect(reader.isOpen).toBe(true);
-  vi.advanceTimersByTime(1);
-  expect(reader.isOpen).toBe(false);
+it("releases only idle state readers when a shared endpoint retires", () => {
+  const held = fixture();
+  const idleReader = fixture().read(({ db }) => db);
+  const heldReader = held.read(({ db }) => {
+    worker.releaseRetainedResources();
+    expect(idleReader.isOpen).toBe(false);
+    expect(db.prepare("SELECT value FROM sample").get()?.value).toBe(1);
+    return db;
+  });
+  worker.releaseRetainedResources();
+  expect(heldReader.isOpen).toBe(false);
 });
 
 it("retries idle reader disposal while other databases remain active", () => {

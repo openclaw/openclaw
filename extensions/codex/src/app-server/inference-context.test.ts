@@ -1,8 +1,9 @@
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   CODEX_INFERENCE_GENERATION_KEY,
   createCodexInferenceContext,
 } from "./inference-context.js";
+import { createCodexInferenceDispatch } from "./inference-dispatch.js";
 import { readCodexInferenceMetadata } from "./inference-metadata.js";
 import type { JsonObject } from "./protocol.js";
 
@@ -38,7 +39,11 @@ function fixture(assertCurrent = () => {}) {
   const controller = new AbortController();
   const register = (text: string, threadId = "root") =>
     context.register({ threadId, text, signal: controller.signal, assertCurrent });
-  const prepare = context.prepare.bind(context);
+  const prepare = (...args: Parameters<typeof context.prepare>) => {
+    const prepared = context.prepare(...args);
+    prepared.retain?.(Buffer.byteLength(JSON.stringify(prepared.body)));
+    return prepared;
+  };
   const rejects = (body: JsonObject, message: string) =>
     expect(() => prepare(body)).toThrow(message);
   return { context, controller, register, prepare, rejects };
@@ -77,6 +82,101 @@ const rejectsMetadata = (...args: Parameters<typeof readCodexInferenceMetadata>)
   expect(() => readCodexInferenceMetadata(...args)).toThrow("metadata disagrees");
 
 describe("native inference context", () => {
+  it.each(["", "private"])("does not parse or serialize retained history (%j)", async (text) => {
+    const { context, controller, register } = fixture();
+    const parent = await register(text);
+    const dispatch = createCodexInferenceDispatch({ context, assertCurrent: () => {} });
+    const input = [
+      { role: "user", content: 'Synthetic text }, "model": "nested" \\ 🦞\n'.repeat(20_000) },
+    ];
+    const tools = [{ name: "inspect", description: "Synthetic schema." }];
+    const source = { ...request("root", parent.generation), input, tools };
+    const requestBytes = Buffer.from(JSON.stringify(source));
+    const parse = vi.spyOn(JSON, "parse");
+    const stringify = vi.spyOn(JSON, "stringify");
+    let prepared: Awaited<ReturnType<typeof dispatch.prepare>>;
+    try {
+      prepared = await dispatch.prepare(
+        requestBytes,
+        "/responses",
+        {},
+        controller.signal,
+        "websocket",
+      );
+      const parsedBytes = parse.mock.calls.reduce(
+        (total, [value]) => total + Buffer.byteLength(value),
+        0,
+      );
+      const serializedBytes = stringify.mock.results.reduce(
+        (total, result) =>
+          total + (typeof result.value === "string" ? Buffer.byteLength(result.value) : 0),
+        0,
+      );
+      expect(parsedBytes).toBeLessThan(1024);
+      expect(serializedBytes).toBeLessThan(1024);
+      prepared.release();
+    } finally {
+      parse.mockRestore();
+      stringify.mockRestore();
+    }
+    if (text) {
+      expect(JSON.parse(prepared.bytes.toString())).toEqual({
+        ...source,
+        instructions: "native base\n\nprivate",
+      });
+    } else {
+      expect(prepared.bytes).toBe(requestBytes);
+    }
+  });
+
+  it("keeps sampling settings within their admitted generation", async () => {
+    const { context, controller, register, prepare } = fixture();
+    const bounded = await context.register({
+      threadId: "bounded",
+      text: "",
+      signal: controller.signal,
+      assertCurrent: () => {},
+      retainPrefix: false,
+      streamParams: { maxTokens: 37, temperature: 0 },
+    });
+    const ordinary = await register("", "ordinary");
+    expect(prepare(request("bounded", bounded.generation)).body).toMatchObject({
+      max_output_tokens: 37,
+      temperature: 0,
+    });
+    const untouched = request("ordinary", ordinary.generation);
+    expect(prepare(untouched).body).toBe(untouched);
+    const replacement = await register("", "bounded");
+    expect(() => prepare(request("bounded", bounded.generation))).toThrow("current admitted");
+    expect(prepare(request("bounded", replacement.generation)).body).not.toHaveProperty(
+      "max_output_tokens",
+    );
+  });
+
+  it.each([
+    ["none", 0],
+    ["medium", undefined],
+  ] as const)(
+    "sends temperature with %s reasoning only when the API accepts it",
+    async (effort, temperature) => {
+      const { context, controller, prepare } = fixture();
+      const bounded = await context.register({
+        threadId: "bounded",
+        text: "",
+        signal: controller.signal,
+        assertCurrent: () => {},
+        retainPrefix: false,
+        streamParams: { maxTokens: 37, temperature: 0 },
+      });
+      const { body } = prepare({
+        ...request("bounded", bounded.generation),
+        reasoning: { effort },
+      });
+      expect(body.max_output_tokens).toBe(37);
+      expect(body.temperature).toBe(temperature);
+    },
+  );
+
   it("reconciles native body and HTTP metadata and rejects conflicting attribution", () => {
     const nested = {
       ...identity,
@@ -196,22 +296,42 @@ describe("native inference context", () => {
   });
 
   it("preserves parent tool declarations but uses native history after a WebSocket continuation", async () => {
-    const { context, register, prepare } = fixture();
+    const { context, controller, register, prepare } = fixture();
     const parent = await register("private");
+    const dispatch = createCodexInferenceDispatch({ context, assertCurrent: () => {} });
+    const send = async (body: JsonObject) => {
+      const prepared = await dispatch.prepare(
+        Buffer.from(JSON.stringify(body)),
+        "/responses",
+        {},
+        controller.signal,
+        "websocket",
+      );
+      prepared.release();
+    };
     const declarations = {
       type: "additional_tools",
       role: "developer",
-      tools: [{ type: "custom", name: "exec", description: "exact catalog including web.run" }],
+      tools: [{ type: "custom", name: "exec", description: "Synthetic catalog. ".repeat(20_000) }],
     };
-    prepare({
+    await send({
       ...request("root", parent.generation),
       input: [declarations, { role: "user", content: "parent task" }],
+      tools: declarations.tools,
     });
-    prepare({
-      ...request("root", parent.generation),
-      previous_response_id: "parent-response",
-      input: [{ type: "function_call_output", call_id: "call", output: "one" }],
-    });
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      await send({
+        ...request("root", parent.generation),
+        previous_response_id: "parent-response",
+        input: [{ type: "function_call_output", call_id: "call", output: "one" }],
+      });
+      expect(
+        parse.mock.calls.reduce((total, [value]) => total + Buffer.byteLength(value), 0),
+      ).toBeLessThan(1024);
+    } finally {
+      parse.mockRestore();
+    }
     parent.release();
     const fork = await forkContext(context);
     const history = [
@@ -224,20 +344,35 @@ describe("native inference context", () => {
       input: [{ ...declarations, tools: [] }, ...history],
     }).body;
     expect(prepared.input).toEqual([declarations, ...history]);
+    expect(prepared.tools).toEqual(declarations.tools);
     expect(prepared.tool_choice).toBe("none");
     expect(prepared).not.toHaveProperty("previous_response_id");
   });
 
-  it("falls back to native reconstruction when the global wire-prefix LRU evicts a session", async () => {
+  it("evicts fork snapshots when retained buffers and decoded instructions exceed the budget", async () => {
     const contexts = [fixture(), fixture(), fixture()] as const;
-    const payload = "x".repeat(11 * 1024 * 1024);
+    const text = "\u0001".repeat(4096);
+    const perSnapshot = Math.floor((32 * 1024 * 1024) / 3);
+    const payload = "x".repeat(perSnapshot - Buffer.byteLength(JSON.stringify(text)) - 4096);
     const prepareParent = async (index: 0 | 1 | 2) => {
-      const { register, prepare } = contexts[index];
-      const parent = await register("private", "parent");
-      prepare({
-        ...request("parent", parent.generation),
-        input: [{ role: "user", content: payload }],
-      });
+      const { context, controller, register } = contexts[index];
+      const parent = await register(text, "parent");
+      const dispatch = createCodexInferenceDispatch({ context, assertCurrent: () => {} });
+      const requestBytes = Buffer.from(
+        JSON.stringify({
+          ...request("parent", parent.generation),
+          input: [{ role: "user", content: payload }],
+        }),
+      );
+      const prepared = await dispatch.prepare(
+        requestBytes,
+        "/responses",
+        {},
+        controller.signal,
+        "websocket",
+      );
+      expect(prepared.bytes.length).toBeLessThan(perSnapshot);
+      prepared.release();
       parent.release();
     };
     const fork = (index: 0 | 1 | 2) =>
@@ -257,12 +392,46 @@ describe("native inference context", () => {
         ],
       };
       const prepared = contexts[index].prepare(rebuilt).body;
-      expect(prepared.instructions).toBe(
-        index === 1 ? "rebuilt\n\nprivate" : "native base\n\nprivate",
-      );
+      expect(
+        prepared.instructions === `${index === 1 ? "rebuilt" : "native base"}\n\n${text}`,
+      ).toBe(true);
       expect(prepared.input).toHaveLength(2);
       child.release();
     }
+  });
+
+  it("keeps inherited declarations charged across successive continuations", async () => {
+    const { context, register, prepare } = fixture();
+    const parent = await register("private");
+    const schema = "é".repeat((7 * 1024 * 1024) / 2);
+    prepare({
+      ...request("root", parent.generation),
+      tools: [{ type: "function", name: "fixture", description: schema }],
+      input: [{ type: "additional_tools", tools: [{ type: "custom", description: schema }] }],
+    });
+    for (const response of ["first", "second", "third"]) {
+      prepare({
+        ...request("root", parent.generation),
+        previous_response_id: response,
+        input: [],
+      });
+    }
+    const fork = await forkContext(context);
+    expect(prepare(request("fork", fork.generation)).body.instructions).toBe(
+      "native base\n\nprivate",
+    );
+    fork.release();
+
+    const other = await register("", "other");
+    prepare({
+      ...request("other", other.generation),
+      input: [{ role: "user", content: "x".repeat(19 * 1024 * 1024) }],
+    });
+    const rebuilt = await forkContext(context);
+    expect(
+      prepare({ ...request("fork", rebuilt.generation), instructions: "rebuilt" }).body
+        .instructions,
+    ).toBe("rebuilt\n\nprivate");
   });
 
   it("refreshes and removes parent instructions without rewriting native history or affecting children", async () => {

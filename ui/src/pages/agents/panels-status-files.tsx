@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, Errored, For, isPending, Loading, Show } from "solid-js";
 import type { ChannelAccountSnapshot, ChannelsStatusSnapshot } from "../../api/types.ts";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import {
   SettingsEmpty,
@@ -36,6 +37,7 @@ function resolveChannelEntries(snapshot: ChannelsStatusSnapshot | null) {
     label:
       snapshot.channelMeta?.find((entry) => entry.id === id)?.label ||
       (snapshot.channelLabels?.[id] ?? id),
+    unavailable: snapshot.partial && !snapshot.channelAccounts?.[id],
     accounts: snapshot.channelAccounts?.[id] ?? [],
   }));
 }
@@ -51,13 +53,7 @@ function summarizeChannelAccounts(accounts: ChannelAccountSnapshot[]) {
       account.probe && typeof account.probe === "object" && "ok" in account.probe
         ? Boolean(account.probe.ok)
         : false;
-    const hasRuntimeStatus =
-      typeof account.connected === "boolean" || typeof account.running === "boolean";
-    // A successful probe proves API reachability, not a live transport. Preserve it only
-    // as a fallback for passive channels that do not publish runtime status.
-    const isConnected =
-      account.connected === true || account.running === true || (!hasRuntimeStatus && probeOk);
-    if (isConnected) {
+    if (account.connected ?? account.running ?? probeOk) {
       connected += 1;
     }
     if (account.configured) {
@@ -125,10 +121,20 @@ export function AgentChannels(
         read={params.readState().channelsRead}
         retainedError={params.readState().channelsError}
       >
-        {(_pending, error) => (error ? <div class="callout danger">{error}</div> : undefined)}
+        {(pending, error) =>
+          error ? (
+            <InlineAlert tone="danger" class="agent-channel-read-error">
+              {error}
+            </InlineAlert>
+          ) : !params.readState().channelsSnapshot ? (
+            <InlineAlert tone="info">
+              {t(pending ? "common.loading" : "agents.channels.loadHint")}
+            </InlineAlert>
+          ) : undefined
+        }
       </ChannelReadBoundary>
-      {!params.readState().channelsSnapshot ? (
-        <div class="callout info">{t("agents.channels.loadHint")}</div>
+      {params.readState().channelsSnapshot?.partial ? (
+        <InlineAlert tone="warning">{t("channels.hub.partialSnapshot")}</InlineAlert>
       ) : undefined}
       <SettingsSection
         title={t("agents.channels.title")}
@@ -151,7 +157,16 @@ export function AgentChannels(
         <For
           each={entries()}
           keyed={(entry) => entry.id}
-          fallback={<SettingsEmpty message={t("agents.channels.empty")} />}
+          fallback={
+            <Show
+              when={
+                params.readState().channelsSnapshot !== null &&
+                !params.readState().channelsSnapshot?.partial
+              }
+            >
+              <SettingsEmpty message={t("agents.channels.empty")} />
+            </Show>
+          }
         >
           {(entry) => {
             const summary = createMemo(() => summarizeChannelAccounts(entry().accounts));
@@ -179,17 +194,17 @@ export function AgentChannels(
             );
             const metaParts = () => [
               entry().id,
-              configLabel(),
-              enabled(),
+              ...(entry().unavailable ? [] : [configLabel(), enabled()]),
               ...extras().map((extra) => `${extra.label}: ${extra.value}`),
             ];
             return (
               <SettingsRow
+                info
                 title={entry().label}
                 description={metaParts().join(" · ")}
                 control={
                   <>
-                    {summary().configured === 0 ? (
+                    {!entry().unavailable && summary().configured === 0 ? (
                       <a
                         class="settings-row__value"
                         href="https://docs.openclaw.ai/channels"
@@ -201,7 +216,7 @@ export function AgentChannels(
                     ) : undefined}
                     <SettingsStatus
                       kind={summary().connected > 0 ? "ok" : summary().total ? "warn" : "muted"}
-                      label={status()}
+                      label={entry().unavailable ? t("common.unknown") : status()}
                     />
                   </>
                 }

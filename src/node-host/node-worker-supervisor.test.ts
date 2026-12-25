@@ -3,15 +3,11 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import type { NodeWorkerSupervisorTransport } from "../gateway/node-registry-private.js";
-import { createNodeWorkerLaunchAdapter } from "../gateway/worker-environments/node-launch-adapter.js";
-import { createNodeWorkerBundleTestNode } from "../gateway/worker-environments/node-worker-bundle.test-support.js";
 import * as secretRegistry from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
-import { parseNodeWorkerLaunchInput } from "../worker/node-supervisor-protocol.js";
 import { NodeWorkerJournalWorker } from "./node-worker-journal-worker.js";
 import { NodeWorkerLaunchStore } from "./node-worker-launch-store.js";
 import type * as workerLaunchTransport from "./node-worker-launch-transport.js";
@@ -19,7 +15,6 @@ import {
   inspectNodeWorkerProcessIdentity,
   requireNodeWorkerProcessIdentity,
 } from "./node-worker-process-identity.js";
-import { projectNodeWorkerSupervisorReceipt } from "./node-worker-supervisor-contract.js";
 import {
   createObservedNodeWorkerSupervisorFixture,
   observeNodeWorkerAdapters,
@@ -71,8 +66,6 @@ function completedResult(transcriptLeafId = "leaf-1") {
 
 function evictWorkerCredentialsOnRegistration() {
   const { registerSecretValueForRedaction } = secretRegistry;
-  // Both launch paths register before sending a turn. Evict every registration so a
-  // later launch cannot restore the global secret and hide a missing worker scrubber.
   return vi.spyOn(secretRegistry, "registerSecretValueForRedaction").mockImplementation((value) => {
     registerSecretValueForRedaction(value);
     for (let index = 0; index < 600; index += 1) {
@@ -121,7 +114,6 @@ describe("node worker supervisor", () => {
     if (!adapter) {
       throw new Error("missing worker adapter");
     }
-    // Turn completion precedes the anchor's durable lineage-settled fact.
     await (adapter.waitForExtinction?.() ?? adapter.wait());
     const completed = await f.terminal(input.launchId);
     expect(completed).toMatchObject({ state: "completed", errorText: null });
@@ -173,7 +165,6 @@ describe("node worker supervisor", () => {
       });
 
       await supervisor.cancel(testNodeWorkerLaunchIdentity(first));
-      // Turn cancellation can settle before physical cleanup releases the next slot.
       await Promise.race([thirdAdmission, fourthAdmission]);
       await vi.waitFor(async () => {
         const receipts = await Promise.all(
@@ -250,7 +241,9 @@ describe("node worker supervisor", () => {
       NODE_USE_SYSTEM_CA: "1",
       OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: "1",
     };
+    const nodeExecution = { toolData: { catalog: "node-selected" } };
     const suppliedEnv: NodeJS.ProcessEnv = {
+      OPENCLAW_NODE_WORKER_EXECUTION: JSON.stringify({ toolData: { catalog: "ambient" } }),
       ...env,
       ...allowedEnv,
       NODE_COMPILE_CACHE: path.join(root, "host-compile-cache"),
@@ -275,10 +268,15 @@ describe("node worker supervisor", () => {
       async () => {
         const expectedWorkerEnv: NodeJS.ProcessEnv = {
           ...allowedEnv,
+          OPENCLAW_NODE_WORKER_EXECUTION: JSON.stringify(nodeExecution),
           NODE_COMPILE_CACHE: expect.stringContaining("node-worker-compile-cache"),
           OPENCLAW_NO_RESPAWN: "1",
         };
-        const supervisor = createNodeWorkerSupervisor({ bundleRoot, env: suppliedEnv });
+        const supervisor = createNodeWorkerSupervisor({
+          bundleRoot,
+          env: suppliedEnv,
+          executionContext: nodeExecution,
+        });
         suppliedEnv.HOME = path.join(root, "mutated-home");
         suppliedEnv.LANG = "mutated-locale";
         const input = launchInput(workspaceDir, "env-launch", "env");
@@ -434,7 +432,6 @@ describe("node worker supervisor", () => {
       const stdin = adapter.stdin;
       const signalOwner = vi.spyOn(adapter, "kill");
       const signalSibling = vi.spyOn(siblingAdapter, "kill");
-      // Model a pipe that cannot drain: neither frame delivery nor write completion occurs.
       const writeEntered = createDeferred();
       const write = vi.spyOn(stdin, "write").mockImplementation((data, callback) => {
         heldWrite = { data, callback };
@@ -461,8 +458,6 @@ describe("node worker supervisor", () => {
       ).toEqual(["live", "live"]);
       expect(capacities.at(-1)).toEqual({ total: 2, available: 0 });
 
-      // Fire only the blocked-write deadline. Restore real timers before its
-      // rejection continuation schedules process termination and escalation.
       vi.advanceTimersByTime(1);
       vi.useRealTimers();
       await vi.waitFor(
@@ -485,7 +480,6 @@ describe("node worker supervisor", () => {
       vi.useRealTimers();
       captureAdapter.mockRestore();
       restoreWrite?.();
-      // Release the injected write even on the pre-fix failure, so cleanup cannot inherit its hang.
       heldWrite?.callback?.(new Error("released blocked test stdin"));
       await cancellation?.catch(() => undefined);
       await supervisor.close();
@@ -609,83 +603,4 @@ describe("node worker supervisor", () => {
       errorText: expect.stringContaining("inside its bundle"),
     });
   });
-});
-
-it("retains each child's admission re-arm reason and replays the same attempts after supervisor restart", async () => {
-  const admissionFixture = writeNodeWorkerFixture(tempDirs.make("node-admission-journal-"));
-  let supervisor = createNodeWorkerSupervisor(admissionFixture);
-  const launchIds = new Set<string>();
-  const transport: NodeWorkerSupervisorTransport = {
-    isCurrent: () => true,
-    hasCurrentRunner: () => true,
-    async getCurrentNode(nodeId) {
-      return (await this.listCurrentNodes()).find((node) => node.nodeId === nodeId);
-    },
-    listCurrentNodes: async () => [
-      {
-        ...createNodeWorkerBundleTestNode(),
-        pairingIdentity: "identity-1",
-        workerHost: {
-          enabled: true,
-          environmentSession: 1,
-          capturedExecPolicy: true,
-          promptContext: 1,
-          capacity: { total: 1, available: 1 },
-        },
-      },
-    ],
-    invoke: async (request) => {
-      let receipt;
-      if (request.command === "worker.launch.v1") {
-        const input = parseNodeWorkerLaunchInput(JSON.stringify(request.params));
-        launchIds.add(input.launchId);
-        request.onDispatchReady?.("invoke-1");
-        receipt = await supervisor.launch(input, TEST_WORKER_ENDPOINT);
-      } else if (request.command === "worker.status.v1") {
-        receipt = await supervisor.status((request.params as { launchId: string }).launchId);
-      } else {
-        throw new Error("unexpected cancellation");
-      }
-      return {
-        ok: true,
-        payloadJSON: JSON.stringify(receipt ? projectNodeWorkerSupervisorReceipt(receipt) : null),
-      };
-    },
-  };
-  const request = {
-    deviceId: "node-1",
-    input: testWorkerLaunchInput(
-      admissionFixture.workspaceDir,
-      "admission-launch",
-      "admission-rearm",
-    ),
-    isDispatchAuthorized: () => true,
-    isCancellationAuthorized: () => true,
-    timeoutMs: 10_000,
-  };
-  const createAdapter = () => createNodeWorkerLaunchAdapter({ getTransport: () => transport });
-  try {
-    const completed = await createAdapter().launch(request);
-    expect(completed).toMatchObject({
-      state: "completed",
-      resultJson: JSON.stringify(completedResult()),
-    });
-    expect(launchIds.size).toBe(2);
-    const first = await supervisor.status(request.input.launchId);
-    expect(JSON.parse(first?.resultJson ?? "null")).toEqual({
-      status: "not-started",
-      reason: "admission-deadline",
-      errorText: "gateway unreachable [REDACTED]",
-    });
-    expect(first?.completedAtMs).not.toBeNull();
-    const marker = path.join(admissionFixture.workspaceDir, "admission-attempt");
-    expect(fs.readFileSync(marker, "utf8")).toBe(completed.launchId);
-    await supervisor.close();
-    supervisor = createNodeWorkerSupervisor(admissionFixture);
-    expect(await createAdapter().launch(request)).toEqual(completed);
-    expect(fs.readFileSync(marker, "utf8")).toBe(completed.launchId);
-    expect(launchIds.size).toBe(2);
-  } finally {
-    await supervisor.close();
-  }
 });

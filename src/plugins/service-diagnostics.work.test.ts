@@ -1,8 +1,12 @@
+import { createServer } from "node:http";
 import { setImmediate as yieldImmediate } from "node:timers/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { gzipSync } from "node:zlib";
+import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
+import { emitAuditHealthSample, registerAuditHealthSource } from "../audit/audit-health.js";
 import { recordGatewayWsEvent } from "../gateway/server/ws-connection-diagnostics.js";
 import { hasInternalDiagnosticEventInterest } from "../infra/diagnostic-event-listener-presence.js";
 import {
+  emitTrustedDiagnosticEvent,
   getInternalDiagnosticEventSequence,
   resetDiagnosticEventsForTest,
   setDiagnosticsEnabledForProcess,
@@ -12,9 +16,15 @@ import {
   hasGatewayWorkMetricsListeners,
   publishGatewayWorkMetrics,
 } from "../infra/gateway-work-metrics.js";
+import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
+import { fetchWithRuntimeDispatcher } from "../infra/net/runtime-fetch.js";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "../infra/net/ssrf.js";
 import { trackWorkerRequest } from "../infra/worker-request-diagnostics.js";
-import { createPluginRuntimeCapabilityLease } from "./capability-lease.js";
-import { createPluginServiceDiagnostics } from "./service-diagnostics.js";
+import type { DiagnosticEventPayload } from "../plugin-sdk/diagnostic-runtime.js";
+import { onTrustedInternalDiagnosticEvent as onTestDiagnosticEvent } from "../plugin-sdk/plugin-test-runtime.js";
+import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
+import { createExporterDiagnosticsForTest } from "./service-diagnostics.test-support.js";
 
 afterEach(() => {
   publishGatewayWorkMetrics(undefined);
@@ -22,20 +32,90 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function createExporterDiagnostics() {
-  const lease = createPluginRuntimeCapabilityLease("diagnostics-prometheus");
-  const diagnostics = createPluginServiceDiagnostics(
-    {
-      id: "diagnostics-prometheus",
-      pluginId: "diagnostics-prometheus",
-      origin: "bundled",
-      source: "test",
-      service: { id: "diagnostics-prometheus", start() {} },
-    },
-    lease,
-  )!;
-  return { lease, diagnostics };
-}
+const createExporterDiagnostics = () => createExporterDiagnosticsForTest("diagnostics-prometheus");
+
+it("counts guarded and ambient wire bodies by family through redirects and exporter retirement", async ({
+  signal,
+}) => {
+  const payload = "synthetic stream body ".repeat(20);
+  const compressed = gzipSync(payload);
+  const listener = await reserveTestPortListener({
+    offsets: [0],
+    signal,
+    createListener: () =>
+      createServer((request, response) => {
+        if (request.url === "/redirect") {
+          response.writeHead(302, { location: "/gzip" }).end();
+        } else if (request.url === "/gzip") {
+          response.writeHead(200, { "content-encoding": "gzip" }).end(compressed);
+        } else {
+          response.end("done");
+        }
+      }),
+  });
+  const origin = `http://127.0.0.1:${listener.claim.port}`;
+  const policy = ssrfPolicyFromHttpBaseUrlAllowedOrigin(origin);
+  const { lease, diagnostics } = createExporterDiagnostics();
+  const read = diagnostics.collectOutboundHttpBodyMetrics?.().read;
+  const snapshot = () => structuredClone(read?.() ?? []);
+  const before = snapshot();
+  try {
+    const provider = async () => {
+      const { response, release } = await fetchWithSsrFGuard({
+        url: `${origin}/redirect`,
+        outboundHttpFamily: "provider",
+        policy,
+      });
+      try {
+        return await response.text();
+      } finally {
+        await release();
+      }
+    };
+    const plugin = () =>
+      withPluginRuntimePluginScope({ pluginId: "synthetic" }, async () => {
+        const { response, release } = await fetchWithSsrFGuard({ url: origin, policy });
+        try {
+          return await response.text();
+        } finally {
+          await release();
+        }
+      });
+    expect(
+      await Promise.all([
+        provider(),
+        plugin(),
+        fetchWithRuntimeDispatcher(origin).then((response) => response.text()),
+      ]),
+    ).toEqual([payload, "done", "done"]);
+    const after = snapshot();
+    expect(
+      after.map(({ family, requests, chunks, bytes }, index) => ({
+        family,
+        requests: requests - before[index]!.requests,
+        chunks: chunks - before[index]!.chunks,
+        bytes: bytes - before[index]!.bytes,
+      })),
+    ).toEqual([
+      { family: "provider", requests: 2, chunks: 1, bytes: compressed.byteLength },
+      { family: "web-fetch", requests: 0, chunks: 0, bytes: 0 },
+      { family: "media", requests: 0, chunks: 0, bytes: 0 },
+      { family: "mcp", requests: 0, chunks: 0, bytes: 0 },
+      { family: "plugin", requests: 1, chunks: 1, bytes: 4 },
+      { family: "other", requests: 1, chunks: 1, bytes: 4 },
+    ]);
+    lease.revoke();
+    expect(await plugin()).toBe("done");
+    expect(snapshot()).toEqual(after);
+  } finally {
+    lease.revoke();
+    try {
+      await listener.releaseListener();
+    } finally {
+      await listener.claim.release();
+    }
+  }
+});
 
 it("replays owner work and revokes its subscription with the exporter capability", () => {
   const { lease, diagnostics } = createExporterDiagnostics();
@@ -58,6 +138,72 @@ it("replays owner work and revokes its subscription with the exporter capability
     expect(() => diagnostics.onGatewayWorkMetrics!(received)).toThrow("no longer active");
   } finally {
     lease.revoke();
+  }
+});
+
+it("samples audit health only for interested callbacks during the exporter lease", async () => {
+  const { lease, diagnostics } = createExporterDiagnostics();
+  const legacy = vi.fn<(event: DiagnosticEventPayload) => void>();
+  const testLegacy = vi.fn<(event: DiagnosticEventPayload) => void>();
+  const ordinary = vi.fn();
+  const audit = vi.fn();
+  const excluded = vi.fn();
+  const readGauges = vi.fn(() => ({ writers: 3 }));
+  const stopSource = registerAuditHealthSource(readGauges);
+  const testOptions = { includePrivateData: false, onAuditHealth: excluded };
+  const stopTestListener = onTestDiagnosticEvent(
+    (event) => {
+      expectTypeOf(event).toEqualTypeOf<DiagnosticEventPayload>();
+      testLegacy(event);
+    },
+    undefined,
+    testOptions,
+  );
+  try {
+    expectTypeOf<NonNullable<Parameters<typeof onTestDiagnosticEvent>[2]>>().not.toHaveProperty(
+      "onAuditHealth",
+    );
+    expect(hasInternalDiagnosticEventInterest("audit.health")).toBe(false);
+    expectTypeOf(onTestDiagnosticEvent).toMatchTypeOf<typeof diagnostics.onEvent>();
+    expectTypeOf(diagnostics.onEvent).toMatchTypeOf<typeof onTestDiagnosticEvent>();
+    expectTypeOf<Parameters<typeof diagnostics.onEvent>[1]>().toEqualTypeOf<
+      Parameters<typeof onTestDiagnosticEvent>[1]
+    >();
+    diagnostics.onEvent(legacy);
+    diagnostics.onEvent(excluded, { exclude: ["log.record"] });
+    expect(hasInternalDiagnosticEventInterest("audit.health")).toBe(false);
+    emitAuditHealthSample();
+    expect(readGauges).not.toHaveBeenCalled();
+
+    diagnostics.onEvent(ordinary, { include: ["log.record"] }, { onAuditHealth: audit });
+    expect(hasInternalDiagnosticEventInterest("audit.health")).toBe(true);
+    emitAuditHealthSample();
+    emitTrustedDiagnosticEvent({ type: "log.record", level: "INFO", message: "synthetic" });
+    await waitForDiagnosticEventsDrained();
+    expect(readGauges).toHaveBeenCalledOnce();
+    expect(audit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "audit.health", writers: 3 }),
+      expect.objectContaining({ internal: true }),
+    );
+    expect(excluded).not.toHaveBeenCalled();
+    for (const listener of [ordinary, legacy, testLegacy]) {
+      expect(listener.mock.calls.map(([event]) => event.type)).toEqual(["log.record"]);
+    }
+
+    emitAuditHealthSample();
+    lease.revoke();
+    await waitForDiagnosticEventsDrained();
+    expect(audit).toHaveBeenCalledTimes(1);
+    expect(hasInternalDiagnosticEventInterest("audit.health")).toBe(false);
+    emitAuditHealthSample();
+    expect(readGauges).toHaveBeenCalledTimes(2);
+    expect(() => diagnostics.onEvent(ordinary, undefined, { onAuditHealth: audit })).toThrow(
+      "no longer active",
+    );
+  } finally {
+    stopTestListener();
+    lease.revoke();
+    stopSource();
   }
 });
 
@@ -239,13 +385,29 @@ it("delivers batched WebSocket metrics without allocating diagnostic events and 
     setDiagnosticsEnabledForProcess(false);
     expect(recordGatewayWsEvent("chat", 1)).toBe(false);
     setDiagnosticsEnabledForProcess(true);
-    // Revocation between collection and flush removes the borrowed-data consumer.
     recordGatewayWsEvent("chat", 1);
     lease.revoke();
     await yieldImmediate();
     expect(received).toHaveLength(3);
     expect(recordGatewayWsEvent("chat", 1)).toBe(false);
     expect(() => diagnostics.onGatewayWsMetrics?.(() => {})).toThrow("no longer active");
+  } finally {
+    lease.revoke();
+  }
+});
+
+it("retires cleanup and registry snapshots with the trusted exporter capability", () => {
+  const { lease, diagnostics } = createExporterDiagnostics();
+  try {
+    const cleanup = diagnostics.collectAgentCleanupMetrics?.();
+    expect(cleanup?.read()?.steps).toHaveLength(11);
+    const collector = diagnostics.collectAgentRunRegistryMetrics?.();
+    expect(collector?.read()?.contexts).toEqual(expect.any(Number));
+    lease.revoke();
+    expect(cleanup?.read()).toBeUndefined();
+    expect(() => diagnostics.collectAgentCleanupMetrics?.()).toThrow(/no longer active/);
+    expect(collector?.read()).toBeUndefined();
+    expect(() => diagnostics.collectAgentRunRegistryMetrics?.()).toThrow(/no longer active/);
   } finally {
     lease.revoke();
   }

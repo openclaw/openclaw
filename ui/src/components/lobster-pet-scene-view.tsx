@@ -63,8 +63,6 @@ function Sprite(props: LobsterPetSceneProps & { twin: boolean }) {
     const args = props;
     const twin = props.twin;
     const lane = args.scene[args.anchor] ?? args.scene.top!;
-    // On the month/day anniversary of this palette's first Lobsterdex visit,
-    // the party hat overrides whatever accessory the seed rolled.
     const dressed =
       args.anniversary && args.look.accessory !== "party"
         ? { ...args.look, accessory: "party" as const }
@@ -84,8 +82,6 @@ function Sprite(props: LobsterPetSceneProps & { twin: boolean }) {
       args.vigil ? "lobster-pet--vigil" : "",
       args.act ? `lobster-pet--act-${args.act}` : "",
     ];
-    // The twin tags along on the parent's trailing side and copies every act
-    // a beat later (--lob-act-delay feeds each act's animation-delay).
     const point = lobsterLanePoint(lane, args.spotPct);
     if (twin) {
       point.x = Math.max(lane.start, Math.min(lane.end, point.x - args.facing * 28));
@@ -96,13 +92,10 @@ function Sprite(props: LobsterPetSceneProps & { twin: boolean }) {
     const travelStyle = travel
       ? `--lob-from-x:${travel.from.x - travel.to.x}px;--lob-from-y:${travel.from.y - travel.to.y}px;--lob-travel-ms:${lobsterTravelDuration(travel)}ms${twin ? ";animation-delay:0.18s" : ""}`
       : "";
-    // Milestone honorifics come from the load-start familiarity snapshot, so
-    // a title never pops mid-visit; it is simply there next time.
     const honorific = lobsterHonorific(args.familiarityVisits);
     const baseName = args.nameOverride ?? lobsterPetName(args.look, args.seed);
     const titled = honorific ? `${honorific} ${baseName}` : baseName;
     const name = args.look.shiny ? `✦ ${titled}` : titled;
-    // The twin travels light; only the resident pet hauls the moving bindle.
     const bindle = args.movingDay && !twin;
     const title = twin
       ? `${name} Jr.`
@@ -132,7 +125,6 @@ function Sprite(props: LobsterPetSceneProps & { twin: boolean }) {
         aria-hidden="true"
         title={visual().title}
         onPointerDown={(event) => {
-          // Keep the composer focused before the context menu captures its return target.
           if (event.button === 2) {
             event.preventDefault();
           }
@@ -195,8 +187,6 @@ function Sprite(props: LobsterPetSceneProps & { twin: boolean }) {
 function Scene(args: LobsterPetSceneProps) {
   const view = createMemo(() => {
     const showSprites = args.residentEnabled && args.presence !== "out";
-    // The shell may outlive the visit while it fades, but dismissal and the
-    // visits setting silence it like everything else.
     const showShell =
       args.residentEnabled &&
       args.shellVisible &&
@@ -214,13 +204,7 @@ function Scene(args: LobsterPetSceneProps) {
       (args.residentEnabled || !stranger) &&
       !args.dismissed &&
       (args.passer.anchor === "top" || (args.floorEnabled && args.scene.floor !== null));
-    // The bottle washes ashore whether or not the pet is around; it belongs to
-    // the ledge, not the visit. Like every sprite here it is intentionally
-    // aria-hidden and pointer-only, with fortunes on the native-tooltip channel
-    // (no i18n surface); it must not join the tab order, where a surprise
-    // easter-egg button would degrade keyboard flow.
     const showBottle = args.bottle !== null && args.visitsEnabled && !args.dismissed;
-    // The abandoned shell: the pre-molt silhouette, frozen and slowly fading.
     const shellStyle = lobsterPetSpriteStyle(
       args.look,
       args.shellScale,
@@ -228,9 +212,6 @@ function Scene(args: LobsterPetSceneProps) {
       args.facing,
     );
     const shellPoint = lobsterLanePoint(args.scene[args.shellAnchor], args.shellSpotPct);
-    // A pass-through visitor: crosses the ledge once and is gone. Strangers
-    // are other lobsters (never your palette); everyone else is at most
-    // lobster-adjacent. None perch, none count for the Lobsterdex.
     const passerLook = stranger ? strangerLookFor(args.seed, args.look.palette.id) : args.look;
     const passerClasses = args.passer
       ? [
@@ -279,7 +260,6 @@ function Scene(args: LobsterPetSceneProps) {
       bottlePoint,
     };
   });
-  // dynamic owns tracking of the selected factory and retains a crossing's nodes.
   const Passer = dynamic(() => view().passerSprite);
   return (
     <Show when={args.scene.top}>
@@ -338,9 +318,6 @@ function Scene(args: LobsterPetSceneProps) {
   );
 }
 
-// Non-lobster passers ignore the perch variables and carry fixed sprite
-// proportions; strangers reuse the full look pipeline (capped size so a
-// visiting grail does not upstage the resident).
 function passerBaseStyle(
   kind: LobsterPasserKind,
   direction: 1 | -1,

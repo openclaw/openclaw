@@ -30,7 +30,6 @@ vi.mock("./update-immutable-service.js", async (importOriginal) => ({
 }));
 vi.mock("./update-immutable-layout.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-immutable-layout.js")>()),
-  // Privileged installation admission is independent of read-only inventory.
   assertImmutableDescriptorCurrent: () => {},
   directoryIdentity: () => "1:3",
 }));

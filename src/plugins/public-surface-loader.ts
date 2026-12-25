@@ -1,4 +1,3 @@
-// Loads documented plugin public surfaces while preserving lazy boundaries.
 import {
   MissingPublicSurfaceError,
   loadFacadeModuleAtLocationSync,
@@ -23,7 +22,6 @@ export function loadValidatedPublicSurfaceModule(params: {
   surfaceLabel: string;
   origin: PluginOrigin;
   pluginId?: string;
-  /** The caller already owns this immutable module generation, independently of runtime registries. */
   capturedSource?: true;
 }): object {
   const boundary = {
@@ -90,14 +88,12 @@ export function loadPluginPublicArtifactModuleSync<T extends object>(params: {
   }) as T;
 }
 
-/** Loads the first resolvable bundled public artifact from an ordered candidate list. */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Dynamic public artifact loaders use caller-supplied module surface types.
 export function loadBundledPluginPublicArtifactModuleFromCandidatesSync<T extends object>(params: {
   dirName: string;
   artifactCandidates: readonly string[];
   env?: NodeJS.ProcessEnv;
   owner?: Pick<PluginManifestRecord, "id" | "rootDir" | "source" | "origin">;
-  /** Admission pins host-retained checks to the staged candidate, independently of runtime selection. */
   retainedAt?: string;
 }): T | null {
   for (const artifactBasename of params.artifactCandidates) {
@@ -117,6 +113,7 @@ export function loadBundledPluginPublicArtifactModuleFromCandidatesSync<T extend
         pluginId: params.owner.id,
         entrySource: params.owner.source,
         artifactBasename,
+        origin: params.owner.origin,
       });
       location = resolved
         ? {

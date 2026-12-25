@@ -32,13 +32,10 @@ import {
 import type { DeepInfraSurfaceModel } from "./media-models.js";
 import { buildDeepInfraVideoModelCapabilities } from "./surface-model-catalogs.js";
 
-// Per-poll request budget; the total operation budget comes from req.timeoutMs.
 const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
 const POLL_INTERVAL_MS = 5_000;
 const MAX_POLL_ATTEMPTS = 120;
 
-// /v1/openai/videos is async: POST returns a job, GET /{id} polls until the
-// job succeeds or fails, then the result contains downloadable video URLs.
 type DeepInfraVideoJob = {
   id?: string;
   status?: "queued" | "processing" | "succeeded" | "failed";
@@ -46,6 +43,13 @@ type DeepInfraVideoJob = {
   data?: Array<{ url?: unknown } | null> | null;
   error?: string | null;
 };
+
+function isDeepInfraVideoJobComplete(payload: DeepInfraVideoJob): boolean {
+  if (payload.status === "failed") {
+    throw new Error(normalizeOptionalString(payload.error) ?? "DeepInfra video generation failed");
+  }
+  return payload.status === "succeeded";
+}
 
 async function parseVideoDataUrl(
   url: string,
@@ -77,7 +81,6 @@ async function parseVideoDataUrl(
     throw new Error("DeepInfra video response returned malformed data URL base64");
   }
   const buffer = Buffer.from(canonicalBase64, "base64");
-  // The provider label is untrusted: sniff only bytes, without filename or MIME hints.
   const detectedMime = await detectMime({ buffer });
   if (!detectedMime || mediaKindFromMime(detectedMime) !== "video") {
     throw new Error("DeepInfra video response: malformed video response");
@@ -89,7 +92,6 @@ async function parseVideoDataUrl(
   };
 }
 
-// First entry of videoGenModels is the default; rest fill the allowlist.
 export function buildDeepInfraVideoGenerationProvider(options?: {
   videoGenModels?: readonly DeepInfraSurfaceModel[];
 }): VideoGenerationProvider {
@@ -121,16 +123,10 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
       }
       const model = normalizeDeepInfraModelRef(req.model, defaultModel);
       const providerConfig = req.cfg?.models?.providers?.deepinfra;
-      // Canonical `baseUrl` only; legacy `nativeBaseUrl`/`/v1/inference` values are
-      // migrated by `openclaw doctor --fix` (doctor-contract-api.ts), never remapped here.
       const configuredBaseUrl = normalizeDeepInfraBaseUrl(
         providerConfig?.baseUrl,
         DEEPINFRA_BASE_URL,
       );
-      // The native /v1/inference video route is retired; appending the OpenAI
-      // videos path to it would target a URL no host serves, so fail closed before
-      // sending anything. The message must not echo the configured URL (it may
-      // carry credentials).
       if (configuredBaseUrl.includes("/v1/inference")) {
         throw new Error(
           'DeepInfra video generation requires an OpenAI-compatible endpoint, but models.providers.deepinfra.baseUrl targets the retired native /v1/inference surface. Run "openclaw doctor --fix" (api.deepinfra.com migrates automatically; custom hosts must set baseUrl to an OpenAI-compatible videos endpoint).',
@@ -164,7 +160,6 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
       }
       const duration = req.durationSeconds;
       if (typeof duration === "number" && Number.isFinite(duration)) {
-        // /v1/openai/videos names the duration field `seconds` (VideoGenerationIn).
         body.seconds = duration <= 6.5 ? 5 : 8;
       }
       const seed = asSafeIntegerInRange(bodyOptions.seed, { min: 0, max: 4_294_967_295 });
@@ -199,34 +194,23 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
       if (!jobId) {
         throw new Error("DeepInfra video generation response missing job id");
       }
-      if (submitted.status === "failed") {
-        throw new Error(
-          normalizeOptionalString(submitted.error) ?? "DeepInfra video generation failed",
-        );
-      }
-
-      const completed =
-        submitted.status === "succeeded"
-          ? submitted
-          : await pollProviderOperationJson<DeepInfraVideoJob>({
-              url: `${baseUrl}/videos/${encodeURIComponent(jobId)}`,
-              headers,
-              deadline,
-              defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
-              fetchFn: fetch,
-              maxAttempts: MAX_POLL_ATTEMPTS,
-              pollIntervalMs: POLL_INTERVAL_MS,
-              requestFailedMessage: "DeepInfra video status request failed",
-              timeoutMessage: `DeepInfra video generation job ${jobId} did not finish in time`,
-              allowPrivateNetwork,
-              dispatcherPolicy,
-              auditContext: "deepinfra-video-status",
-              isComplete: (payload) => payload.status === "succeeded",
-              getFailureMessage: (payload) =>
-                payload.status === "failed"
-                  ? (normalizeOptionalString(payload.error) ?? "DeepInfra video generation failed")
-                  : undefined,
-            });
+      const completed = isDeepInfraVideoJobComplete(submitted)
+        ? submitted
+        : await pollProviderOperationJson<DeepInfraVideoJob>({
+            url: `${baseUrl}/videos/${encodeURIComponent(jobId)}`,
+            headers,
+            deadline,
+            defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+            fetchFn: fetch,
+            maxAttempts: MAX_POLL_ATTEMPTS,
+            pollIntervalMs: POLL_INTERVAL_MS,
+            requestFailedMessage: "DeepInfra video status request failed",
+            timeoutMessage: `DeepInfra video generation job ${jobId} did not finish in time`,
+            allowPrivateNetwork,
+            dispatcherPolicy,
+            auditContext: "deepinfra-video-status",
+            isComplete: isDeepInfraVideoJobComplete,
+          });
 
       let videoUrl: string | undefined;
       for (const entry of completed.data ?? []) {
@@ -244,7 +228,6 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
         videoUrl.startsWith("data:")
           ? videoUrl
           : new URL(videoUrl, baseUrl).href;
-      // Some models return the MP4 inline as a data: URL, others a hosted https URL.
       const dataAsset = await parseVideoDataUrl(
         normalizedUrl,
         resolveGeneratedMediaMaxBytes(req.cfg, "video"),

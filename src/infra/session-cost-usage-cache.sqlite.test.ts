@@ -28,26 +28,23 @@ import {
   createUsagePartitionWrites,
 } from "./session-cost-usage-cache.fixtures.test-support.js";
 import {
-  readSessionCostUsageRollupRowsInDatabase,
+  hasRetiredSessionCostUsageCacheEntriesInDatabase,
+  retireLegacySessionCostUsageCacheInDatabase,
   writeSessionCostUsageRollupsInDatabase,
-  type SessionCostUsageDeferredMetadata,
 } from "./session-cost-usage-cache.kernel.js";
 import { isSessionCostUsageRefreshRunning } from "./session-cost-usage-cache.sqlite.js";
 import {
   readSessionCostUsageRollupRows,
   pruneUsageCostRollupsForTest,
-  readSessionCostUsageRollupEntry,
 } from "./session-cost-usage-cache.test-support.js";
 import * as fixtures from "./session-cost-usage-fixtures.test-support.js";
 import * as partitions from "./session-cost-usage-partitions.js";
-import { projectSessionCostSummaries } from "./session-cost-usage-projection.js";
 import { decodeUsageCostRollup, encodeUsageCostRollup } from "./session-cost-usage-rollup-codec.js";
 import {
   appendSessionUsageRollupContribution,
   createSessionUsageRollupData,
 } from "./session-cost-usage-rollup.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
-import { loadSessionCostSummariesFromCache } from "./session-cost-usage.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -78,11 +75,7 @@ async function cacheSession(
   await fs.promises.writeFile(sessionFile, record);
   await refreshCostUsageCacheForAgent(options);
   const row = expectDefined(readSessionCostUsageRollupRows(agentId)[0], "Expected checkpoint");
-  const entry = expectDefined(
-    readSessionCostUsageRollupEntry(row, agentId),
-    "Expected checkpoint body",
-  );
-  return { options, record, row, entry };
+  return { options, record, row };
 }
 
 function cacheRows(db: ReturnType<typeof openOpenClawAgentDatabase>["db"]) {
@@ -267,7 +260,6 @@ describe("session cost usage SQLite cache", () => {
       expect(rows[1]).toMatchObject({ value_json: newer.valueJson, updated_at: 999 });
       const migrated = rows[2]!;
       expect(migrated.updated_at).toBe(123);
-      // Version-6 reports move intact but predate the current pricing rules, so readers rebuild them.
       expect(migrated.value_json).toBe(encodeUsageCostRollup(entry).valueJson);
       expect(
         decodeUsageCostRollup(
@@ -352,7 +344,6 @@ describe("session cost usage SQLite cache", () => {
         "captureOpenClawAgentDatabaseAdmissionPublication",
       ).mockImplementation((target) => {
         const publish = capture(target);
-        // A retained reader can adopt the shared receipt while worker admission is pending.
         validationCache.getOpenClawAgentDatabaseValidation(database);
         return publish;
       });
@@ -394,6 +385,61 @@ describe("session cost usage SQLite cache", () => {
 
       expect(writeRollup(agentId, utf8Json("{}"), 1)).toBe(true);
       expect(countRegisteredAgentDatabases()).toBe(1);
+    });
+  });
+
+  it("refreshes a one-row estimate before pruning a grown usage cache", async () => {
+    const stateDir = tempDirs.make("openclaw-usage-cache-prune-plan-");
+    await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+      const agentId = "prune-cache";
+      const db = requireNativeSqliteDatabase(openOpenClawAgentDatabase({ agentId }).db);
+      db.exec(`
+        INSERT INTO cache_entries (scope, key, value_json, updated_at)
+          VALUES ('session-cost-usage-rollup-v3', 'gone.jsonl', '{}', 1);
+        ANALYZE main.cache_entries;
+        WITH RECURSIVE items(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM items WHERE i < 1024)
+        INSERT INTO cache_entries (scope, key, value_json, updated_at)
+          SELECT 'unrelated', 'keep-' || i, '{}', 2 FROM items;
+      `);
+      const estimate = db.prepare(
+        "SELECT CAST(stat AS INTEGER) AS n FROM sqlite_stat1 WHERE idx = 'sqlite_autoindex_cache_entries_1'",
+      );
+      expect(estimate.get()?.n).toBe(1);
+      await pruneUsageCostRollupsForTest({
+        agentId,
+        liveKeys: new Set(),
+        rows: [{ key: "gone.jsonl", updatedAt: 1, valueJson: "{}" }],
+      });
+      expect(estimate.get()?.n).toBeGreaterThan(1);
+      const remaining = db.prepare("SELECT scope, count(*) AS n FROM cache_entries GROUP BY scope");
+      expect(remaining.all()).toEqual([{ scope: "unrelated", n: 1024 }]);
+    });
+  });
+
+  it("refreshes a stale child estimate before pruning usage quarters", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const agentId = "prune-quarters";
+      const { row } = await cacheSession(agentId, state.path("gone.jsonl"));
+      const db = requireNativeSqliteDatabase(openOpenClawAgentDatabase({ agentId }).db);
+      db.exec(`
+        INSERT INTO session_usage_tools (source_id, quarter_time, tool, calls)
+          SELECT source_id, quarter_time, 'first', 1 FROM session_usage_quarters LIMIT 1;
+        ANALYZE main.session_usage_tools;
+        ANALYZE main.session_usage_sources;
+        WITH RECURSIVE items(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM items WHERE i < 1024)
+        INSERT INTO session_usage_tools (source_id, quarter_time, tool, calls)
+          SELECT source_id, quarter_time, 'tool-' || i, 1
+          FROM session_usage_tools CROSS JOIN items WHERE tool = 'first';
+      `);
+      const estimate = db.prepare(
+        "SELECT max(CAST(stat AS INTEGER)) AS n FROM sqlite_stat1 WHERE tbl = ?",
+      );
+      expect(estimate.get("session_usage_tools")?.n).toBe(1);
+      await pruneUsageCostRollupsForTest({ agentId, liveKeys: new Set(), rows: [row] });
+      expect(estimate.get("session_usage_tools")?.n).toBeGreaterThan(1);
+      expect(estimate.get("session_usage_sources")?.n).toBe(1);
+      expect(db.prepare("SELECT count(*) AS n FROM session_usage_tools").get()?.n).toBe(0);
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     });
   });
 
@@ -468,7 +514,6 @@ describe("session cost usage SQLite cache", () => {
         const agentId = "worker-1";
         const { db } = openOpenClawAgentDatabase({ agentId });
         await using owner = await acquireUsageLock(agentId);
-        // Admit the writer before installing the fault-injection trigger.
         await owner.pruneRows([]);
         const insert = db.prepare(
           "INSERT INTO cache_entries (scope, key, value_json, blob, expires_at, updated_at) VALUES (?, ?, ?, NULL, NULL, ?)",
@@ -506,225 +551,125 @@ describe("session cost usage SQLite cache", () => {
   );
 });
 
-it.each(["stored", "decoded", "corrupt-length"] as const)(
-  "refreshes genuinely stale %s budget-deferred checkpoints",
-  async (mode) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const agentId = "usage-deferred-freshness";
-      const sessionFile = state.path("deferred-freshness.jsonl");
-      const { options, record, row, entry } = await cacheSession(agentId, sessionFile);
-      const encoded = fixtures.encodeOversizedUsageRollup(
-        entry,
-        mode === "stored" ? "stored body" : mode === "decoded" ? "compressed body" : mode,
-        "synthetic-",
-      );
-      {
-        await using lock = await acquireUsageLock(agentId);
-        await lock.writeRollup([
-          createUsageCacheWrite(row.key, encoded.valueJson, row.updatedAt, encoded.blob),
-        ]);
-      }
-      const prepared = prepareUsageCostWorker(options);
-      for (const stale of [false, true]) {
-        if (stale) {
-          await fs.promises.appendFile(sessionFile, record);
-        }
-        const result = await runUsageCostWorker(
-          prepared,
-          sessionsOperation(sessionFile, entry.pricingFingerprint),
-        );
-        expect(result).toMatchObject({
-          kind: "sessions",
-          summaries: [null],
-          staleSessionFiles: stale || mode === "corrupt-length" ? [sessionFile] : [],
-          invalidRows: [],
-          cacheStatus: { pendingFiles: 1, staleFiles: stale || mode === "corrupt-length" ? 1 : 0 },
-        });
-      }
+it("writes SQLite refreshes only to session_usage_* tables and retires migrated quarters but keeps rollups and projections for older builds", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "usage-sqlite-tables-only";
+    const sessionFile = state.path("tables-only.jsonl");
+    await cacheSession(agentId, sessionFile);
+    const { db } = openOpenClawAgentDatabase({ agentId });
+    expect(
+      db
+        .prepare(
+          "SELECT count(*) AS count FROM cache_entries WHERE scope IN ('session-cost-usage-rollup-v3', 'session-cost-usage-projection-v2', 'session-cost-usage-quarters-v1')",
+        )
+        .get(),
+    ).toEqual({ count: 0 });
+    expect(db.prepare("SELECT count(*) AS count FROM session_usage_sources").get()).toEqual({
+      count: 1,
     });
-  },
-);
 
-it.each(["valid", "missing", "truncated"] as const)(
-  "preserves freshness or repairs %s bodies after header exhaustion",
-  async (mode) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const agentId = "usage-header-allowance";
-      const sessionFile = state.path("header-allowance.jsonl");
-      const { options, record, row, entry } = await cacheSession(agentId, sessionFile);
-      if (mode !== "valid") {
-        writeRollup(
-          agentId,
-          Buffer.from(row.valueJson),
-          row.updatedAt,
-          row.key,
-          mode === "truncated" ? encodeUsageCostRollup(entry).blob.subarray(1) : null,
+    // Older builds carry unreadable-transcript spend forward only from rollup-v3 rows plus their
+    // projection rows, so retirement keeps both; older builds rebuild quarter rows from projections.
+    runOpenClawAgentWriteTransaction(
+      ({ db: writeDb }) => {
+        const insert = writeDb.prepare(
+          "INSERT INTO cache_entries (scope, key, value_json, blob, updated_at) VALUES (?, ?, ?, ?, ?)",
         );
-      }
-      const budget = {
-        remainingBytes: 128,
-        deferredPaths: new Set<string>(),
-        deferredMetadata: new Map<string, SessionCostUsageDeferredMetadata>(),
-        metadataLimit: 1,
-        pricingFingerprint: entry.pricingFingerprint,
-      };
-      const rows = readSessionCostUsageRollupRowsInDatabase(
-        openOpenClawAgentDatabase({ agentId }).db,
-        [row.key],
-        { includeBody: true, budget },
-      );
-      expect(rows).toEqual([]);
-      expect(budget.remainingBytes).toBe(128);
-      expect(budget.deferredMetadata.size).toBe(mode === "valid" ? 1 : 0);
-      expect(budget.deferredPaths.has(row.key)).toBe(mode === "valid");
-      if (mode === "valid") {
-        expect(budget.deferredMetadata.get(row.key)?.checkpoint).not.toHaveProperty("anchorHash");
-      }
-      for (const stale of mode === "valid" ? [false, true] : [false]) {
-        if (stale) {
-          await fs.promises.appendFile(sessionFile, record);
-        }
-        const stat = await fs.promises.stat(sessionFile);
-        const result = await projectSessionCostSummaries({
-          readRow: () => undefined,
-          readBody: () => null,
-          onInvalidBody: () => {},
-          remainingRows: [],
-          deferredPaths: budget.deferredPaths,
-          deferredMetadata: budget.deferredMetadata,
-          sessions: [{ sessionFile }],
-          files: [
-            {
-              filePath: row.key,
-              sourcePath: sessionFile,
-              kind: "jsonl",
-              size: stat.size,
-              mtimeMs: stat.mtimeMs,
-              device: stat.dev,
-              inode: stat.ino,
-            },
-          ],
-          pricingFingerprint: entry.pricingFingerprint,
-        });
-        expect(result).toMatchObject({
-          summaries: [null],
-          staleSessionFiles: stale || mode !== "valid" ? [sessionFile] : [],
-          cacheStatus: { pendingFiles: 1, staleFiles: stale || mode !== "valid" ? 1 : 0 },
-        });
-      }
-      if (mode !== "valid") {
-        const prepared = prepareUsageCostWorker(options);
-        const operation = sessionsOperation(sessionFile, entry.pricingFingerprint);
-        expect(await runUsageCostWorker(prepared, operation)).toMatchObject({
-          staleSessionFiles: [sessionFile],
-        });
-        // No rebuildRows: the refresh owner must detect actual body corruption itself.
-        await refreshCostUsageCacheForAgent(options);
-        expect(await runUsageCostWorker(prepared, operation)).toMatchObject({
-          staleSessionFiles: [],
-          summaries: [{ totalTokens: 7 }],
-        });
-      }
-    });
-  },
-);
+        insert.run("session-cost-usage-rollup-v3", sessionFile, "{}", null, 1);
+        insert.run(
+          "session-cost-usage-projection-v2",
+          partitions.usageCostPartitionKey(sessionFile, "2026-09-01"),
+          "{}",
+          null,
+          1,
+        );
+        insert.run(
+          "session-cost-usage-quarters-v1",
+          partitions.usageCostPartitionKey(sessionFile, "2026-09-01"),
+          "{}",
+          null,
+          1,
+        );
+        insert.run("session-cost-usage-rollup-v3", "unmigrated-key", "{}", null, 1);
+        insert.run(
+          "session-cost-usage-projection-v2",
+          partitions.usageCostPartitionKey("unmigrated-key", "2026-09-01"),
+          "{}",
+          null,
+          1,
+        );
+        insert.run("unrelated-scope", "keep-me", "{}", null, 1);
+        expect(hasRetiredSessionCostUsageCacheEntriesInDatabase(writeDb)).toBe(true);
+        retireLegacySessionCostUsageCacheInDatabase(writeDb);
+        expect(hasRetiredSessionCostUsageCacheEntriesInDatabase(writeDb)).toBe(false);
+      },
+      { agentId },
+    );
+    expect(cacheRows(db).map((row) => [row.scope, row.key])).toEqual([
+      [
+        "session-cost-usage-projection-v2",
+        partitions.usageCostPartitionKey(sessionFile, "2026-09-01"),
+      ],
+      [
+        "session-cost-usage-projection-v2",
+        partitions.usageCostPartitionKey("unmigrated-key", "2026-09-01"),
+      ],
+      ["session-cost-usage-rollup-v3", sessionFile],
+      ["session-cost-usage-rollup-v3", "unmigrated-key"],
+      ["unrelated-scope", "keep-me"],
+    ]);
+  });
+});
 
-it.each(["missing", "oversized-first", "oversized-last", "identity-length"])(
-  "repairs %s monthly partitions and filters within and across months",
-  async (mode) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const agentId = "usage-missing-partition";
-      const sessionFile = state.path("usage-missing-partition.jsonl");
-      const record = (day: number) =>
-        JSON.stringify(
-          fixtures.createUsageTranscriptEntry(10, {
-            timestamp: new Date(Date.UTC(2026, 8, day)).toISOString(),
-            model: "fixture",
-            provider: "test",
-            cost: 1,
-          }),
-        ) + "\n";
-      const { options, row, entry } = await cacheSession(
-        agentId,
-        sessionFile,
-        record(18) + record(19) + record(31),
-      );
-      runOpenClawAgentWriteTransaction(
-        ({ db }) => {
-          if (mode === "identity-length") {
-            const partition = db
-              .prepare(
-                "SELECT key, value_json FROM cache_entries WHERE scope = ? ORDER BY key LIMIT 1",
-              )
-              .get(partitions.USAGE_COST_PARTITION_SCOPE);
-            if (
-              !partition ||
-              typeof partition.key !== "string" ||
-              typeof partition.value_json !== "string"
-            ) {
-              throw new Error("Expected partition header");
-            }
-            db.prepare("UPDATE cache_entries SET value_json = ? WHERE scope = ? AND key = ?").run(
-              JSON.stringify({
-                ...JSON.parse(partition.value_json),
-                encoding: "identity",
-                bytes: 35 * 1024 * 1024,
-              }),
-              partitions.USAGE_COST_PARTITION_SCOPE,
-              partition.key,
-            );
-            return;
-          }
-          db.prepare(
-            mode === "missing"
-              ? "DELETE FROM cache_entries WHERE (scope, key) IN (SELECT scope, key FROM cache_entries WHERE scope = ? ORDER BY key LIMIT 1)"
-              : `UPDATE cache_entries SET value_json = CASE WHEN key = (SELECT key FROM cache_entries WHERE scope = ? ORDER BY key ${mode === "oversized-last" ? "DESC" : "ASC"} LIMIT 1) THEN ? || value_json ELSE value_json END, blob = zeroblob(2097152) WHERE scope = ?`,
-          ).run(
-            ...(mode === "missing"
-              ? [partitions.USAGE_COST_PARTITION_SCOPE]
-              : [
-                  partitions.USAGE_COST_PARTITION_SCOPE,
-                  " ".repeat(64 * 1024 + 1),
-                  partitions.USAGE_COST_PARTITION_SCOPE,
-                ]),
-          );
-        },
-        { agentId },
-      );
-      const prepared = prepareUsageCostWorker(options);
-      const operation = sessionsOperation(sessionFile, entry.pricingFingerprint);
-      expect(
-        await runUsageCostWorker(prepared, { ...operation, startMs: Date.UTC(2026, 8, 18) + 1 }),
-      ).toMatchObject({ summaries: [{ totalTokens: 20 }], staleSessionFiles: [] });
-      const rejected = await runUsageCostWorker(prepared, operation);
-      expect(rejected).toMatchObject({
-        summaries: [null],
-        staleSessionFiles: [sessionFile],
-        invalidRows: [row],
-        cacheStatus: { staleFiles: 1 },
-      });
-      await refreshCostUsageCacheForAgent({ ...options, rebuildRows: [row] });
-      await fs.promises.appendFile(sessionFile, record(20));
-      await refreshCostUsageCacheForAgent(options);
-      for (const [startMs, endMs, totalTokens] of [
-        [Date.UTC(2026, 8, 19), Date.UTC(2026, 8, 20) - 1, 10],
-        [Date.UTC(2026, 8, 20), Date.UTC(2026, 9, 2) - 1, 20],
-        [Date.UTC(2026, 8, 18), Date.UTC(2026, 9, 2) - 1, 40],
-      ]) {
-        expect(
-          await loadSessionCostSummariesFromCache({
-            ...options,
-            sessions: [{ sessionFile }],
-            requestRefresh: false,
-            startMs,
-            endMs,
-            dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
-          }),
-        ).toMatchObject({ summaries: [{ totalTokens }], cacheStatus: { status: "fresh" } });
-      }
-    });
-  },
-);
+it("lists non-SQLite usage source updates without scanning historical SQLite rows", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const {
+      readNonSqliteSessionUsageUpdatesInDatabase,
+      readSessionUsageSourceCheckpointsInDatabase,
+    } = await import("./session-cost-usage-partitions.worker.js");
+    const { ensureSessionUsageTables } =
+      await import("../state/openclaw-agent-session-usage-schema.js");
+    const { USAGE_COST_ROLLUP_FACTS_PREFIXES } =
+      await import("./session-cost-usage-rollup-codec.js");
+    const agentId = "full-refresh-scoped-read";
+    const db = openOpenClawAgentDatabase({ agentId }).db;
+    const validFacts = `${USAGE_COST_ROLLUP_FACTS_PREFIXES[0]}"checkpoint":{}}`;
+    runOpenClawAgentWriteTransaction(
+      (owner) => {
+        ensureSessionUsageTables(owner.db);
+        const ins = owner.db.prepare(
+          `INSERT INTO session_usage_sources
+            (rollup_key, pricing_fingerprint, rollup_updated_at, rollup_facts, facts_updated_at, session_id, checkpoint_mtime_ms, checkpoint_generation, timed, scanned_at, applied_seq)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1)`,
+        );
+        ins.run("sqlite:a:s:hist-1", "fp-1", 500, validFacts, 500, "hist-1", 500, "g1", 500);
+        ins.run(
+          "sqlite:a:s:live-fresh",
+          "fp-1",
+          1_000,
+          validFacts,
+          1_000,
+          "live-fresh",
+          1_000,
+          "g1",
+          1_000,
+        );
+        ins.run("/tmp/archive.jsonl.zst", "fp-1", 900, validFacts, 900, null, 900, null, 900);
+      },
+      { agentId },
+    );
+    const nonSqlite = readNonSqliteSessionUsageUpdatesInDatabase(db);
+    expect(nonSqlite).toBeDefined();
+    expect([...nonSqlite!.entries()]).toEqual([["/tmp/archive.jsonl.zst", 900]]);
+    const liveCheckpoints = readSessionUsageSourceCheckpointsInDatabase(
+      db,
+      ["sqlite:a:s:live-fresh", "sqlite:a:s:live-missing"],
+      { includeFacts: false },
+    );
+    expect([...liveCheckpoints!.keys()]).toEqual(["sqlite:a:s:live-fresh"]);
+    expect(liveCheckpoints!.get("sqlite:a:s:live-fresh")?.factsValid).toBe(true);
+  });
+});
 
 it.each([
   ["recorded its cost", { cost: 0.5 }, false],
@@ -740,7 +685,6 @@ it.each([
         sessionFile,
         JSON.stringify(fixtures.createUsageTranscriptEntry(7, costOptions)) + "\n",
       );
-      // A new build or catalog update changes the fingerprint for every model.
       const result = await runUsageCostWorker(
         prepareUsageCostWorker(options),
         sessionsOperation(sessionFile, "changed-pricing"),

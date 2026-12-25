@@ -18,7 +18,19 @@ export function createStreamDeps() {
     return googleAuthClient;
   } as unknown as AnthropicVertexStreamDeps["GoogleAuth"];
 
+  // Core calls createClient per request; tests build it the same way to inspect SDK options.
+  const buildLastClient = (clientOptions: Record<string, unknown> = { maxRetries: 0 }) => {
+    const options = streamAnthropicMock.mock.calls.at(-1)?.[2] as
+      | { createClient?: (options: Record<string, unknown>) => unknown }
+      | undefined;
+    if (!options?.createClient) {
+      throw new Error("Expected the Vertex stream to pass createClient");
+    }
+    return options.createClient(clientOptions);
+  };
+
   return {
+    buildLastClient,
     deps: {
       AnthropicVertex: MockAnthropicVertex,
       GoogleAuth: MockGoogleAuth,

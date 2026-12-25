@@ -6,6 +6,7 @@ import { PluginRuntimeCloseRetainedError } from "../../plugins/runtime-close-err
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
 import { registerExternalHandoffShutdownTests } from "./run-loop-external-handoff.test-support.js";
+import { registerExternalRestartSignalTests } from "./run-loop-external-signal.test-support.js";
 import { registerGatewayLogSettlementTests } from "./run-loop-log-settlement.test-support.js";
 import { gatewayWorkAdmissionActual, runLoopFixture } from "./run-loop-mocks.test-support.js";
 import { registerNaturalExitTests } from "./run-loop-natural-exit.test-support.js";
@@ -15,6 +16,7 @@ import {
   registerGracefulGatewayShutdownTests,
   registerShutdownCompletionTests,
 } from "./run-loop-shutdown-completion.test-support.js";
+import { registerGatewayStartupSignalTests } from "./run-loop-startup-signals.test-support.js";
 import { registerGatewayStartupFailureTests } from "./run-loop-startup.test-support.js";
 import { registerHostedUpdateStopTests } from "./run-loop-stop.test-support.js";
 import { registerUpdateRespawnTests } from "./run-loop-update-respawn.test-support.js";
@@ -25,6 +27,7 @@ const mocks = runLoopFixture;
 const managedUpdateSuccessorOwner = {
   kind: "managed-update-handoff",
   handoffId: "handoff-under-test",
+  updateRunId: "f26dc4be-a0cb-43f9-a051-c33cab975ac4",
   installRoot: "/openclaw/install",
 } as const;
 
@@ -154,7 +157,6 @@ describe("runGatewayLoop", () => {
             ok: true,
             value: { outcome: "scheduled" },
           });
-          // Audit/history/response work remains in the admitted handler after acceptance.
           await Promise.resolve();
           expect(gatewayWorkAdmissionActual.getActiveGatewayRootWorkCount()).toBe(1);
           expect(mocks.hostedStopExecute).not.toHaveBeenCalled();
@@ -299,6 +301,7 @@ describe("runGatewayLoop", () => {
   });
 
   registerGatewayStartupFailureTests(mocks.gatewayLog, fixtures);
+  registerGatewayStartupSignalTests(fixtures);
 
   registerGracefulGatewayShutdownTests(fixtures);
 
@@ -431,6 +434,7 @@ describe("runGatewayLoop", () => {
         expect(secondAgentEventGeneration).not.toBe(firstAgentEventGeneration);
 
         testLoop.expectRestartCloseCall(closeFirst);
+        expect(closeFirst.mock.lastCall?.[0]).not.toHaveProperty("updateRunId");
         await startedThird.promise;
         expect(secondRestartDrainSignal?.aborted).toBe(true);
         const thirdAgentEventGeneration = agentEventsActual.getAgentEventLifecycleGeneration();
@@ -575,7 +579,7 @@ describe("runGatewayLoop", () => {
         await expect(exited).resolves.toBe(1);
         expect(completeBoot).toHaveBeenCalledWith({
           outcome: "forced_stop",
-          reason: "gateway.restart_startup_request_timeout",
+          reason: "restart (SIGUSR2: update.run); gateway.restart_startup_request_timeout",
         });
         expect(close).toHaveBeenCalledExactlyOnceWith({
           retainSharedState: true,
@@ -639,7 +643,6 @@ describe("runGatewayLoop", () => {
           captureSignal(stopSignal)();
           await flush();
           expect(signal.aborted).toBe(true);
-          // A duplicate signal cannot bypass the already admitted cleanup join.
           captureSignal(stopSignal)();
           if (scenario === "repaired-systemd") {
             await vi.advanceTimersByTimeAsync(2_999);
@@ -652,7 +655,7 @@ describe("runGatewayLoop", () => {
             expect(await settled).toEqual([{ status: "rejected", reason: cleanupFailure }]);
             expect(completeBoot).toHaveBeenCalledExactlyOnceWith({
               outcome: "forced_stop",
-              reason: "gateway.stop_close_failed",
+              reason: "stop (SIGINT); gateway.stop_close_failed",
             });
           } else {
             await expect(exited).resolves.toBe(0);
@@ -772,42 +775,7 @@ describe("runGatewayLoop", () => {
     },
   );
 
-  it.each([true, false])(
-    "clears the SIGUSR2 token before applying external restart policy (allowed: %s)",
-    async (allowed) => {
-      mocks.consumeGatewayRestartAuthorization.mockReturnValueOnce(false);
-      mocks.isGatewayRestartExternallyAllowed.mockReturnValueOnce(allowed);
-      await mocks.withRunningGateway(async ({ captureSignal, close, start }) => {
-        const restartDrainSignal = gatewayWorkAdmissionActual.getGatewayRestartDrainSignal();
-        captureSignal("SIGUSR2")();
-        await waitForLoopTurn();
-        expect(mocks.markGatewayRestartHandled).toHaveBeenCalledOnce();
-        expect(close).not.toHaveBeenCalled();
-        expect(start).toHaveBeenCalledOnce();
-        if (allowed) {
-          expect(mocks.scheduleGatewayRestart).toHaveBeenCalledWith({
-            delayMs: 0,
-            reason: "SIGUSR2",
-          });
-          expect(mocks.markGatewayRestartHandled.mock.invocationCallOrder[0]).toBeLessThan(
-            mocks.scheduleGatewayRestart.mock.invocationCallOrder[0] ?? 0,
-          );
-        } else {
-          expect(mocks.scheduleGatewayRestart).not.toHaveBeenCalled();
-          expect(restartDrainSignal.aborted).toBe(false);
-          expect(gatewayWorkAdmissionActual.isGatewayRestartDraining()).toBe(false);
-          expect(mocks.gatewayLog.warn.mock.calls).toEqual([
-            ["SIGUSR2 restart ignored (not authorized; commands.restart=false)."],
-            [
-              "An unauthorized SIGUSR2 restart signal was received and ignored. " +
-                "If a pending gateway restart needs to be applied, run `openclaw gateway restart` " +
-                "or restart the gateway through your service manager.",
-            ],
-          ]);
-        }
-      });
-    },
-  );
+  registerExternalRestartSignalTests(waitForLoopTurn);
 
   it.each([true, false])(
     "consumes file-intent SIGUSR2 and cancels pending reloads (authorized=%s)",
@@ -820,8 +788,7 @@ describe("runGatewayLoop", () => {
 
       await mocks.withRunningGateway(async ({ captureSignal, start, exited }) => {
         captureSignal("SIGUSR2")();
-        await waitForLoopTurn();
-        await waitForLoopTurn();
+        await waitForCalls(start, 2);
 
         expect(mocks.abortPendingChannelReloads).toHaveBeenCalledOnce();
         expect(mocks.consumeGatewayRestartAuthorization).toHaveBeenCalledOnce();
@@ -926,7 +893,6 @@ describe("runGatewayLoop", () => {
           captureSignal("SIGUSR2")();
           await waitForCalls(close, 1);
           captureSignal(stopSignal)();
-          // A repeated stop stays a no-op for the shutdown that is already exiting.
           captureSignal(stopSignal)();
           closing.resolve();
           await testLoop.waitForLoopCondition(
@@ -1073,36 +1039,27 @@ describe("runGatewayLoop", () => {
     },
   );
 
-  it("recovers a dead update child when readiness reports it stopped", async () => {
+  it("exits visibly when the detached launcher dies instead of reopening the migrated runtime", async () => {
     mocks.peekGatewayRestartReason.mockReturnValue("update.run");
-    const kill = vi.fn();
+    const child = Object.assign(testLoop.createUpdateRespawnChild(8888), { exitCode: 1 });
     mocks.respawnGatewayProcessForUpdate.mockReturnValueOnce({
       mode: "spawned",
       pid: 8888,
-      child: Object.assign(testLoop.createUpdateRespawnChild(8888), { kill, exitCode: 1 }),
+      child,
     });
-
-    mocks.waitForGatewayHealthyRestart.mockResolvedValueOnce(
-      mocks.respawnHealth({
-        healthy: false,
-        waitOutcome: "stopped-free",
-        runtime: { status: "stopped" },
-      }),
-    );
     await mocks.withRunningGateway(
       async ({ captureSignal, start, exited }) => {
         captureSignal("SIGUSR2")();
-        await waitForLoopTurn();
-
-        expect(mocks.waitForGatewayHealthyRestart).toHaveBeenCalledWith(
-          expect.objectContaining({ port: 18789, probeHosts: ["10.0.0.25"] }),
+        await expect(exited).resolves.toBe(1);
+        expect(start).toHaveBeenCalledOnce();
+        testLoop.expectUncalled(
+          child.kill,
+          mocks.markUpdateRestartSentinelFailure,
+          mocks.waitForGatewayHttpReadiness,
         );
-        expect(kill).toHaveBeenCalledTimes(1);
-        expect(mocks.markUpdateRestartSentinelFailure).toHaveBeenCalledWith("restart-unhealthy");
-        expect(start).toHaveBeenCalledTimes(2);
-
-        captureSignal("SIGTERM")();
-        await expect(exited).resolves.toBe(0);
+        expect(mocks.gatewayLog.error).toHaveBeenCalledWith(
+          "Gateway launcher exited before readiness. Restart it with: openclaw gateway",
+        );
       },
       false,
       { lockPort: 18789, healthHost: "10.0.0.25" },
@@ -1225,5 +1182,3 @@ describe("runGatewayLoop", () => {
     });
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

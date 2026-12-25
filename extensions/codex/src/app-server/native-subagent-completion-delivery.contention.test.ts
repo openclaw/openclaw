@@ -59,7 +59,6 @@ describe("native completion durable receipts", () => {
       observer.bindTurn("observer-turn");
       await client.notify(nativeCompletionNotification({ turnId: "observer-turn", result }));
       release.resolve();
-      // Restoration drains the retirement write, so release the test gate before awaiting it.
       await observer.ready;
       await retirement;
       await observer.unregister();
@@ -77,7 +76,7 @@ describe("native completion durable receipts", () => {
     }
   });
 
-  it("keeps a durable delivery receipt when its next ownership read fails", async () => {
+  it("persists a durable delivery receipt without rereading its owner", async () => {
     const f = await fixture();
     const client = createClient();
     const read = f.store.read.bind(f.store);
@@ -110,7 +109,8 @@ describe("native completion durable receipts", () => {
       await f.spawn(client);
       await parent.unregister();
       await client.notify(completedChild());
-      expect(failedReads).toBe(1);
+      expect(failedReads).toBe(0);
+      failNextRead = false;
       expect(f.deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ result }));
       expect(
         mutations.mock.calls.filter(
@@ -163,7 +163,6 @@ describe("native completion settlement", () => {
         expect(releasePin).not.toHaveBeenCalled();
         completion = client.notify(completedChild());
         await entered.promise;
-        // Terminal work releases execution protection while its result still owns delivery.
         expect(releasePin).toHaveBeenCalledOnce();
         expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ result }),
@@ -184,7 +183,6 @@ describe("native completion settlement", () => {
               result,
             }),
           );
-          // A receipt cannot revoke admission while its accepted handoff is in flight.
           expect(canAdmit?.()).toBe(true);
           expect(releasePin).toHaveBeenCalledOnce();
         }

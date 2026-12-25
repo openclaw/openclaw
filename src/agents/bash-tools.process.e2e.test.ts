@@ -13,7 +13,8 @@ import {
 } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { withinTest } from "../../test/helpers/promise.js";
-import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
+import type { SessionEventReceipt } from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
@@ -52,9 +53,9 @@ await Promise.all([
 ]);
 
 let state: OpenClawTestState;
-const receipts: sessionEvents.SessionEventReceipt[] = [];
-const completions = new Map<string, sessionEvents.SessionEventReceipt>();
-const enqueue = sessionEvents.enqueueSessionEventForHost;
+const receipts: SessionEventReceipt[] = [];
+const completions = new Map<string, SessionEventReceipt>();
+const enqueue = sessionEventBatch.enqueueBatchedSessionEventForHost;
 let observe: MockInstance<typeof enqueue>;
 
 beforeAll(async () => {
@@ -80,7 +81,7 @@ beforeEach(() => {
     return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
   });
   observe = vi
-    .spyOn(sessionEvents, "enqueueSessionEventForHost")
+    .spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost")
     .mockImplementation((text, options) => {
       const receipt = enqueue(text, options);
       receipts.push(receipt);
@@ -253,6 +254,53 @@ function processActions(scopeKey: string, sessionId: string) {
   return { tool, call, waitFor, checkRunning, checkDetails };
 }
 
+test.skipIf(process.platform === "win32")("pastes the bytes requested by a terminal", async () => {
+  const scopeKey = "agent:main:paste-bytes";
+  const tool = createGatewayExecTool({ allowBackground: true, scopeKey, notifyOnExit: false });
+  const started = await tool.execute("start", {
+    command: [
+      "for mode in plain enabled disabled reset; do",
+      'case "$mode" in enabled) printf "\\033[?2004h";; disabled) printf "\\033[?2004l";; reset) printf "\\033[?2004h\\033c";; esac',
+      'echo "ready:$mode"; IFS= read -r answer || exit 1',
+      'echo "$mode:$(printf %s "$answer" | od -An -tx1 | tr -d " ")!"',
+      "done",
+    ].join("\n"),
+    pty: true,
+    background: true,
+  });
+  const { sessionId } = runningSession(started.details);
+  const { checkRunning, waitFor } = processActions(scopeKey, sessionId);
+  for (const [mode, hex] of [
+    ["plain", "796573"],
+    ["enabled", "1b5b3230307e7965731b5b3230317e"],
+    ["disabled", "796573"],
+    ["reset", "796573"],
+  ]) {
+    await waitFor("log", `ready:${mode}`);
+    await checkRunning("paste", { text: "yes" });
+    await checkRunning("submit");
+    await waitFor("log", `${mode}:${hex}!`);
+  }
+});
+
+test("pastes multiline JSON unchanged and submits it with LF on piped stdin", async () => {
+  const scopeKey = "agent:main:paste-json";
+  const run = await runSandboxProcess({
+    command: "read-json",
+    child: 'console.log(JSON.stringify(require("node:fs").readFileSync(0, "utf8")))',
+    stdinMode: "pipe-open",
+    finalizeExec: async () => {},
+    scopeKey,
+  });
+  markBackgrounded(run.session);
+  const { checkRunning } = processActions(scopeKey, run.session.id);
+  const text = '{\n\t"answer": 42\n}';
+  await checkRunning("paste", { text });
+  await checkRunning("submit");
+  await checkRunning("write", { eof: true });
+  expect(await run.promise).toMatchObject({ exitCode: 0, aggregated: JSON.stringify(`${text}\n`) });
+});
+
 const FINALIZER_SECRET = ["sk", "synthetic", "fixture", "never", "real"].join("-");
 
 test.skipIf(process.platform === "win32")(
@@ -318,7 +366,6 @@ test.skipIf(process.platform === "win32")(
           expect(observed.details).not.toHaveProperty("cancellationRequested");
           expect(observed.details).not.toHaveProperty("aggregated");
           acknowledgeInternalToolResult(observed);
-          // The failure notification already settled through completionPrompt.
           expect(peekSystemEventEntries(scopeKey)).toHaveLength(0);
           expect(observe).toHaveBeenCalledOnce();
           expect(textContent(observed)).toContain("already finished");
@@ -409,6 +456,18 @@ test.skipIf(process.platform === "win32").for([
   },
 );
 
+test.each([
+  ["alpha\n\nomega\n", ""],
+  ["", "(no output recorded)"],
+])("distinguishes a blank log line from no output for %j", async (stdout, page) => {
+  const scopeKey = "agent:main:blank-log-line";
+  const source = `process.stdout.write(${JSON.stringify(stdout)})`;
+  const { call } = await startBackground(scopeKey, source, { notifyOnExit: false });
+  await waitForExecScope(scopeKey);
+  const log = await call("log", { offset: 1, limit: 1 });
+  expect(textContent(log)).toBe(`${page}\n\nProcess exited with code 0.`);
+});
+
 test("rejects malformed direct actions before requiring a session id", async () => {
   const result = await createProcessTool().execute("invalid-process-action", {
     action: {},
@@ -494,9 +553,8 @@ test.skipIf(process.platform === "win32")(
 
       const killed = await call("kill");
       expect(textContent(killed)).toBe(
-        `Termination requested for session ${sessionId}. Use process poll to confirm exit and cleanup before reporting it stopped.`,
+        `Termination requested for session ${sessionId}. Poll this session to confirm exit and cleanup before reporting it stopped.`,
       );
-      // A performed kill must not read as a failed tool call.
       checkDetails(killed, { status: "completed" });
 
       await waitForExecScope(scopeKey);

@@ -1,4 +1,3 @@
-/** An in-process Gateway restart must hand ACP work to a live session manager. */
 import { randomUUID } from "node:crypto";
 import type { AcpRuntime, AcpRuntimeEvent } from "@openclaw/acp-core/runtime/types";
 import { expect, it, vi } from "vitest";
@@ -58,7 +57,6 @@ it("submits ACP prompts after the Gateway closes and restarts in the same proces
   const sessionKey = `agent:codex:acp:${randomUUID()}`;
   const cancelled = { type: "done", status: "cancelled", stopReason: "cancel" };
   try {
-    // The restarted Gateway keeps this module graph; only the listener is new.
     const firstPort = await fixture.reservePort();
     const restartPort = await fixture.reservePort();
     const first = await fixture.start(firstPort);
@@ -70,7 +68,6 @@ it("submits ACP prompts after the Gateway closes and restarts in the same proces
     await first.close({ reason: "gateway restarting", restartExpectedMs: 1_000 });
     expect(beforeRestart.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
     await fixture.start(restartPort);
-    // Plugins register their ACP backend again on every Gateway boot.
     registerAcpRuntimeBackend({ id: backendId, runtime });
 
     const events = await runPrompt(cfg, sessionKey, "after restart");

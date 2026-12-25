@@ -1,10 +1,8 @@
-// Native Node tooling imports this source without a TypeScript resolver.
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import { runtimeProcessDependencyEntrypoints } from "./runtime-process-dependency-manifest.ts";
 import { resolveRuntimeDependencyEntrypointUrl } from "./runtime-process-dependency-url.ts";
-import { runtimeProcessDependencyEntrypoints } from "./runtime-process-manifest.ts";
 
-/** Runs the packaged npm CLI with the current JavaScript runtime. */
 export function resolveBundledNpmCommand(args: readonly string[]): [string, string, ...string[]] {
   let cliPath: string = runtimeProcessDependencyEntrypoints.npm.specifier;
   try {
@@ -27,7 +25,6 @@ export function resolveBundledNpmCommand(args: readonly string[]): [string, stri
   }
 }
 
-/** Bun must run the packaged CLI directly; npm's executable requires Node. */
 export function resolveNpmCommand(args: readonly string[]): [string, ...string[]] {
   return process.versions.bun ? resolveBundledNpmCommand(args) : ["npm", ...args];
 }

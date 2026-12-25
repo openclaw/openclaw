@@ -1,4 +1,7 @@
-import { registerComputerUseProvider } from "openclaw/plugin-sdk/computer-use";
+import {
+  COMPUTER_USE_V2_ACTION_NAMES,
+  registerComputerUseProvider,
+} from "openclaw/plugin-sdk/computer-use";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resizeToJpeg } from "openclaw/plugin-sdk/media-runtime";
 import type { OpenClawPluginNodeHostCommand } from "openclaw/plugin-sdk/plugin-entry";
@@ -65,7 +68,10 @@ function windowDriver(handle: (name: string) => CuaToolResult = () => cuaToolRes
       return cuaToolResult(fixtures.listWindows);
     }
     if (name === "get_window_state") {
-      const elements = args.tree_format === "elements" ? fixtures.windowState.elements : undefined;
+      const elements =
+        args.tree_format === "elements" || args.tree_format === "both"
+          ? fixtures.windowState.elements
+          : undefined;
       const image = args.include_screenshot !== false;
       return cuaToolResult({ ...fixtures.windowState, elements }, { image });
     }
@@ -127,6 +133,7 @@ describe("cua-computer provider", () => {
     const passive = createTestProvider(session, "darwin", endpoint);
     expect(passive.isAvailable()).toBe(true);
     const declared = passive.capabilities();
+    expect(COMPUTER_USE_V2_ACTION_NAMES).not.toContain("run_steps");
     expect(declared.features).toEqual({
       recording: true,
       agentCursor: false,
@@ -144,6 +151,7 @@ describe("cua-computer provider", () => {
           "get_window_state",
           "browser_download",
           "replay_trajectory",
+          "run_steps",
           "invoke_menu",
         ]),
       );
@@ -280,6 +288,131 @@ describe("cua-computer provider", () => {
       count: 1,
       delivery_mode: "background",
     });
+  });
+
+  it("stops before typing after a click even when the driver reports success", async () => {
+    const { session, callTool } = windowDriver(() =>
+      cuaToolResult({ ok: true, executed: 2, observation: { state: fixtures.windowState } }),
+    );
+    const computer = await execution(session);
+    const { windowRef, observationId, elementRef } = await windowTarget(computer);
+    const batch = await computer.read<WindowObservation>("run_steps", {
+      windowRef,
+      observationId,
+      steps: [
+        { click: elementRef },
+        { click: elementRef },
+        { type: "private", elementRef },
+        { click: elementRef },
+      ],
+    });
+    expectLastTool(
+      callTool,
+      "run_steps",
+      expect.objectContaining({
+        steps: [{ click: elementToken }, { click: elementToken }],
+      }),
+    );
+    expect(batch).toMatchObject({
+      ok: false,
+      details: { executed: 2, failedStep: 3, code: "unverified_focus" },
+    });
+    expect(batch.observation.observationId).not.toBe(observationId);
+  });
+
+  it("keeps batches on the observed window and reports partial input without leaking native refs", async () => {
+    const { session, callTool } = windowDriver(() =>
+      cuaToolResult(
+        {
+          ok: false,
+          executed: 2,
+          failed_step: 1,
+          steps: [
+            { ok: true },
+            { ok: false, code: "background_unavailable", message: "native-element-token-7" },
+          ],
+          observation: {
+            state: {
+              ...fixtures.windowState,
+              tree_markdown: '- AXStaticText = "42"\n- [7] AXTextField (Body)',
+            },
+          },
+        },
+        { isError: true, text: "native-element-token-7" },
+      ),
+    );
+    const computer = await execution(session);
+    const { windowRef, observationId, elementRef } = await windowTarget(computer);
+    const plan = {
+      windowRef,
+      observationId,
+      steps: [{ type: " a ", elementRef }, { click: elementRef }, { click: elementRef }],
+    };
+    await expect(
+      computer.send("run_steps", {
+        ...plan,
+        steps: [
+          { type: " a ", elementRef },
+          { click: elementRef, pid: 99 },
+        ],
+      }),
+    ).rejects.toThrow("COMPUTER_INVALID_REQUEST");
+    expect(callTool).toHaveBeenCalledTimes(2);
+    await expect(
+      computer.send("run_steps", {
+        ...plan,
+        steps: [{ type: "early", elementRef }, { click: "Body" }],
+      }),
+    ).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+    expect(callTool).toHaveBeenCalledTimes(2);
+    const batch = await computer.read("run_steps", plan);
+    expectLastTool(callTool, "run_steps", {
+      ...nativeWindow,
+      steps: [
+        { type_text: { text: " a ", ...elementToken } },
+        { click: elementToken },
+        { click: elementToken },
+      ],
+      observe: { include_screenshot: false, tree_format: "both", since: null },
+    });
+    expect(batch).toMatchObject({
+      ok: false,
+      details: {
+        executed: 2,
+        failedStep: 2,
+        code: "background_unavailable",
+        recovery: expect.stringContaining("foreground"),
+        displayText: '- AXStaticText = "42"',
+      },
+    });
+    expect(JSON.stringify(batch)).not.toContain("native-element-token-7");
+    await expect(computer.send("run_steps", plan)).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+    const next = await computer.observe(windowRef);
+    callTool.mockResolvedValueOnce(
+      cuaToolResult(
+        { code: "background_unavailable" },
+        { isError: true, errorCode: "background_unavailable", text: "private receipt" },
+      ),
+    );
+    await expect(
+      computer.send("run_steps", {
+        windowRef,
+        observationId: next.observation.observationId,
+        steps: [{ type: "text", elementRef: next.observation.elements[0]!.elementRef }],
+      }),
+    ).rejects.toThrow(
+      /^COMPUTER_REFUSED_background_unavailable: Check the window, then use a single foreground action if needed\.$/,
+    );
+  });
+
+  it("never moves the desktop pointer using window-relative coordinates", async () => {
+    const { native, computer } = await windowExecution("win32");
+    const target = await observedWindowTarget(computer);
+    const frame = await computer.capture();
+    await expect(
+      computer.send("mouse_move", { ...windowPoint, ...target, ...frameTarget(frame) }),
+    ).rejects.toThrow("COMPUTER_UNSUPPORTED_ACTION");
+    expect(native.moveCursor).not.toHaveBeenCalled();
   });
 
   it("rejects forged window, observation, and element refs before native resolution", async () => {
@@ -640,14 +773,13 @@ describe("cua-computer desktop frames", () => {
     },
   );
 
-  it("maps scroll and key through typed SDK enums", async () => {
+  it("dispatches text and key inputs", async () => {
     const { session, typeText, pressKey } = driver();
     const computer = await execution(session);
     await computer.send("type", { text: "hello" });
     await computer.send("key", { keys: "ctrl+enter" });
     expect(typeText).toHaveBeenCalledWith("hello", undefined);
     expect(pressKey).toHaveBeenCalledWith({ key: "enter", modifiers: ["ctrl"] }, undefined);
-    expect(ScrollDirection.Down).toBeTypeOf("number");
   });
 
   it("turns a direct SDK refusal into a typed computer error", async () => {

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mainSessionTarget } from "../../../../test/helpers/main-session-target.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { applyAssistantDeliveryDirectives } from "../../../config/sessions/transcript-assistant-delivery.js";
 import {
@@ -10,10 +11,10 @@ import { textAssistant } from "../../test-helpers/sparse-transcript.test-support
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { copySubagentRunRuntimeOwner } from "../registry/subagent-run-generation.js";
 import {
-  testing,
   readChildCompletionFindings as prepareFindings,
   readSubagentRunAnnounceResult as prepareResult,
-} from "./subagent-announce-output.test-support.js";
+} from "./subagent-announce-output.js";
+import { outputTesting as testing } from "./subagent-announce-overrides.test-support.js";
 
 describe("exact-run announcement results", () => {
   const published = new Map<string, SubagentRunRecord>();
@@ -37,12 +38,7 @@ describe("exact-run announcement results", () => {
       execution: {
         status: "terminal",
         outcome: { status: "ok" },
-        transcriptTarget: {
-          agentId: "main",
-          sessionId: `${id}-session`,
-          sessionKey,
-          storePath,
-        },
+        transcriptTarget: mainSessionTarget(`${id}-session`, sessionKey, storePath),
       },
       completion: {
         required: true,
@@ -117,6 +113,36 @@ describe("exact-run announcement results", () => {
     child.childAgentId = undefined;
     await expect(readResult(child)).resolves.toMatchObject({ text: "captured answer" });
     expect(findTranscriptEvent).not.toHaveBeenCalled();
+  });
+
+  it("delivers a joined result instead of rereading only its last answer", async () => {
+    const child = completedChild("last answer");
+    child.completion = {
+      required: true,
+      resultText: "early answer\n\nlast answer",
+      terminalReply: { disposition: "visible", text: "last answer" },
+    };
+    await expect(readResult(child)).resolves.toMatchObject({
+      text: "early answer\n\nlast answer",
+      turnTainted: true,
+    });
+  });
+
+  it("shows the failure next to an early reply when the last turn fails", async () => {
+    const child = completedChild("early answer");
+    child.execution.outcome = { status: "error", error: "model request failed" };
+    child.completion = { required: true, resultText: "early answer" };
+    const findings = await readFindings([child]);
+    expect(findings?.text).toMatch(/status: .*model request failed[\s\S]*early answer/u);
+  });
+
+  it("marks a joined result as network content because its sources are not recorded", async () => {
+    const child = completedChild("early answer\n\nlast answer");
+    child.completion = { required: true, resultText: "early answer\n\nlast answer" };
+    await expect(readResult(child)).resolves.toMatchObject({
+      text: "early answer\n\nlast answer",
+      turnTainted: true,
+    });
   });
 
   it("keeps silent producer evidence authoritative over retained transcript text", async () => {
@@ -240,7 +266,6 @@ describe("exact-run announcement results", () => {
                 : "transcript identity changed during announcement",
             );
       await started.promise;
-      // Let the first child's continuation finish while the second remains held.
       if (batch) {
         await Promise.resolve();
       }

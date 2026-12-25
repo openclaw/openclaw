@@ -1,11 +1,10 @@
 import { EventEmitter } from "node:events";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WebSocketServer } from "ws";
+import { WebSocketServer, type WebSocket } from "ws";
 import {
   createSlackBoltApp,
   gracefulStopSlackApp,
-  publishSlackDisconnectedStatus,
   resolveSlackBoltInterop,
   startSlackSocketAndWaitForDisconnect,
 } from "./provider-support.js";
@@ -70,11 +69,10 @@ async function stopSocketServer({
   receiver,
   socketServer,
 }: Awaited<ReturnType<typeof createSocketServer>>) {
-  // Bolt stop resolves before the SDK's close handshake and timer cleanup.
   const disconnected = new Promise<void>((resolve) => {
     receiver.client.once("disconnected", resolve);
   });
-  await Promise.all([gracefulStopSlackApp(app, receiver.client), disconnected]);
+  await Promise.all([gracefulStopSlackApp(app), disconnected]);
   for (const socket of socketServer.clients) {
     socket.terminate();
   }
@@ -103,14 +101,15 @@ describe("createSlackBoltApp", () => {
       numOfConsecutiveReconnectionFailures: 0,
       shuttingDown: false,
       send: async () => {},
-      start: vi.fn(async () => {}),
-      delayReconnectAttempt: (_callback: () => Promise<unknown>): Promise<unknown> => {
+      start: (): Promise<unknown> => Promise.reject(new Error("fetch failed")),
+      delayReconnectAttempt: (..._args: unknown[]): Promise<unknown> => {
         throw new Error("native reconnect observer was not installed");
       },
     });
   }
   class FakeSocketModeReceiver extends FakeHTTPReceiver {
     client = createSocketClient();
+    start = () => this.client.start();
   }
 
   const fakeInterop = {
@@ -187,26 +186,35 @@ describe("createSlackBoltApp", () => {
     }
   });
 
-  it("routes native reconnect start failures through the socket disconnect event", async () => {
-    const startError = new Error("invalid_auth");
+  it("reports SDK reconnect and refresh start failures and stops on disconnect", async () => {
     const { receiver } = createFakeApp();
     if (!(receiver instanceof FakeSocketModeReceiver)) {
       throw new Error("expected Socket Mode receiver");
     }
     const client = receiver.client;
-    client.start.mockRejectedValue(startError);
     const emit = vi.spyOn(client, "emit");
+    const signal = new AbortController().signal;
 
-    await expect(client.delayReconnectAttempt(client.start)).resolves.toBeUndefined();
+    await expect(receiver.start()).rejects.toThrow("fetch failed");
+    await expect(client.delayReconnectAttempt(() => client.start(), signal)).resolves.toBe(
+      undefined,
+    );
+    await expect(client.start()).resolves.toBeUndefined();
     await expect(
-      client.delayReconnectAttempt(async () => {
-        throw new Error("transient");
-      }),
+      client.delayReconnectAttempt(() => Promise.reject(new Error("transient")), signal),
     ).rejects.toThrow("transient");
+    vi.useFakeTimers();
+    const stopped = client.delayReconnectAttempt(() => client.start(), signal);
+    client.emit("disconnecting");
+    await vi.runAllTimersAsync();
+    vi.useRealTimers();
+    await expect(stopped).resolves.toBeUndefined();
     expect(emit.mock.calls).toEqual([
       ["reconnecting"],
-      ["unable_to_socket_mode_start", startError],
+      ["unable_to_socket_mode_start", new Error("fetch failed")],
+      ["unable_to_socket_mode_start", new Error("fetch failed")],
       ["reconnecting"],
+      ["disconnecting"],
     ]);
   });
 
@@ -215,28 +223,25 @@ describe("createSlackBoltApp", () => {
     try {
       const { app, receiver } = await createSocketApp();
       const client = receiver.client;
-      const stop = app.stop.bind(app);
-      vi.spyOn(app, "stop").mockImplementation(async () => {
-        expect(Reflect.get(client, "shuttingDown")).toBe(true);
-        await stop();
-      });
-      const start = vi.fn(async () => {
-        Reflect.set(client, "shuttingDown", false);
-      });
+      const stop = vi.spyOn(app, "stop");
+      const start = vi.fn(async () => {});
       Reflect.set(client, "start", start);
       const delayReconnectAttempt = Reflect.get(client, "delayReconnectAttempt");
+      const lifecycle = new AbortController();
       if (typeof delayReconnectAttempt !== "function") {
         throw new Error("expected a native reconnect scheduler");
       }
 
-      const reconnect = delayReconnectAttempt.call(client, start);
-      await gracefulStopSlackApp(app, client);
+      const reconnect = delayReconnectAttempt.call(client, () => client.start(), lifecycle.signal);
+      await gracefulStopSlackApp(app);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(Reflect.get(client, "shuttingDown")).toBe(true);
       await expect(reconnect).resolves.toBeUndefined();
       await app.start();
       await vi.advanceTimersByTimeAsync(15_000);
 
       expect(start).toHaveBeenCalledTimes(1);
-      await gracefulStopSlackApp(app, client);
+      await gracefulStopSlackApp(app);
     } finally {
       vi.useRealTimers();
     }
@@ -266,14 +271,14 @@ describe("createSlackBoltApp", () => {
           );
         }
         controller.abort();
-        await gracefulStopSlackApp(app, receiver.client);
+        await gracefulStopSlackApp(app);
         response.resolve(Response.json({ ok: false, error: "internal_error" }));
         await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
         await vi.advanceTimersByTimeAsync(15_000);
         expect(fetch).toHaveBeenCalledOnce();
       } finally {
         response.resolve(Response.json({ ok: false, error: "internal_error" }));
-        await gracefulStopSlackApp(app, receiver.client);
+        await gracefulStopSlackApp(app);
         vi.useRealTimers();
       }
     },
@@ -313,6 +318,65 @@ describe("createSlackBoltApp", () => {
     } finally {
       abortController.abort();
       await lifecycleOutcome;
+      await stopSocketServer(fixture);
+    }
+  });
+
+  it("acknowledges overlapping socket events on their receiver and retires only that socket", async () => {
+    const fixture = await createSocketServer();
+    const { app, receiver, socketServer } = fixture;
+    const connections: WebSocket[] = [];
+    const acknowledgements = new Map<string, number>();
+    socketServer.on("connection", (socket) => {
+      const connection = connections.push(socket);
+      socket.on("message", (data) => {
+        acknowledgements.set(JSON.parse(rawDataToString(data)).envelope_id, connection);
+      });
+    });
+    const processEvent = vi.spyOn(app, "processEvent").mockImplementation(async (event) => {
+      await event.ack();
+    });
+    try {
+      await app.start();
+      const original = connections[0]!;
+      const replacement = new Promise<void>((resolve) => {
+        receiver.client.once("connected", () => resolve());
+      });
+      original.send(JSON.stringify({ type: "disconnect", reason: "warning" }));
+      await replacement;
+      expect(connections).toHaveLength(2);
+
+      for (const [envelope_id, payload] of [
+        ["message", { type: "event_callback", event: { type: "message", text: "overlap" } }],
+        ["control", { type: "app_rate_limited" }],
+      ]) {
+        original.send(JSON.stringify({ type: "events_api", envelope_id, payload }));
+      }
+      await vi.waitFor(() => expect(acknowledgements.size).toBe(2));
+      expect(acknowledgements.get("message")).toBe(1);
+      expect(acknowledgements.get("control")).toBe(1);
+      expect(processEvent).toHaveBeenCalledTimes(1);
+
+      const reconnecting = vi.fn();
+      receiver.client.on("reconnecting", reconnecting);
+      const retired = new Promise<void>((resolve) => {
+        original.once("close", () => resolve());
+      });
+      original.send(JSON.stringify({ type: "disconnect", reason: "refresh_requested" }));
+      await retired;
+      expect(reconnecting).not.toHaveBeenCalled();
+      expect(connections).toHaveLength(2);
+      expect(socketServer.clients.size).toBe(1);
+      connections[1]!.send(
+        JSON.stringify({
+          type: "events_api",
+          envelope_id: "after-refresh",
+          payload: { type: "event_callback", event: { type: "message", text: "still connected" } },
+        }),
+      );
+      await vi.waitFor(() => expect(acknowledgements.get("after-refresh")).toBe(2));
+      expect(processEvent).toHaveBeenCalledTimes(2);
+    } finally {
       await stopSocketServer(fixture);
     }
   });
@@ -377,20 +441,6 @@ describe("createSlackBoltApp", () => {
 });
 
 describe("slack socket reconnect helpers", () => {
-  it("marks socket mode disconnected without error when the socket closes cleanly", () => {
-    const setStatus = vi.fn();
-    vi.spyOn(Date, "now").mockReturnValue(1_711_406_402_000);
-
-    publishSlackDisconnectedStatus(setStatus);
-
-    expect(setStatus).toHaveBeenCalledExactlyOnceWith({
-      connected: false,
-      lifecycle: "recovering",
-      lastDisconnect: { at: 1_711_406_402_000 },
-      lastError: null,
-    });
-  });
-
   it("warns once when Slack reports a shared Socket Mode app token", () => {
     const client = new EventEmitter();
     const onSharedConnection = vi.fn();

@@ -14,8 +14,11 @@ import {
   invokeConfigPatch,
   startConfigWrite,
 } from "./config-invocations.test-support.js";
+import { replyWithBillingRouteWarnings } from "./config-write-reply.js";
 import { configHandlers } from "./config.js";
 import { createConfigHandlerHarness, createConfigWriteSnapshot } from "./config.test-helpers.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
+import type { RespondFn } from "./types.js";
 
 const configWriteMocks = vi.hoisted(() => ({
   commitGatewayConfigWrite: vi.fn(),
@@ -30,8 +33,6 @@ vi.mock("../../config/io.js", async (importOriginal) => ({
   readConfigFileSnapshotForWrite: configWriteMocks.readConfigFileSnapshotForWrite,
 }));
 
-// This suite owns config patch/merge behavior, while plugin validation is covered by
-// config.plugin-validation.test.ts and validation.channel-metadata.test.ts.
 vi.mock("../../config/validation.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../config/validation.js")>();
   const resolveValidationParams = (
@@ -56,8 +57,6 @@ vi.mock("../../config/validation.js", async (importOriginal) => {
   };
 });
 
-// Secret materialization has dedicated runtime suites; keep these handler tests on
-// their config-write boundary instead of loading every provider and plugin artifact.
 vi.mock("../../secrets/runtime.js", () => ({
   prepareSecretsRuntimeSnapshot: vi.fn(async ({ config }: { config: OpenClawConfig }) => ({
     config,
@@ -137,6 +136,7 @@ beforeEach(() => {
     async ({
       snapshot,
       nextConfig,
+      respond,
     }: Parameters<typeof import("./config-write-flow.js").commitGatewayConfigWrite>[0]) => {
       if (snapshot.hash !== storedHash) {
         throw new ConfigMutationConflictError("config changed since last load");
@@ -149,6 +149,7 @@ beforeEach(() => {
         config: storedConfig,
         hash: storedHash,
         queueFollowUp: vi.fn(),
+        reply: replyWithBillingRouteWarnings(respond, []),
       };
     },
   );
@@ -199,6 +200,46 @@ it("does not report plugin defaults discovered after the write snapshot", async 
   );
 });
 
+it.each(["config.set", "config.patch", "config.apply"] as const)(
+  "reports %s saved-but-deferred plugin config with its persisted revision",
+  async (method) => {
+    const application = {
+      status: "deferred",
+      reason: "Plugin advisor still has retained work.",
+      appliesWhen: "After retained plugin work finishes, or after a Gateway restart.",
+    };
+    const config = { plugins: { entries: { advisor: { config: { enabled: true } } } } };
+    const queueFollowUp = vi.fn();
+    configWriteMocks.commitGatewayConfigWrite.mockImplementationOnce(
+      async ({ respond }: { respond?: RespondFn }) => ({
+        path: "/tmp/openclaw.json",
+        config,
+        hash: "deferred-hash",
+        application: Promise.resolve(application),
+        queueFollowUp,
+        reply: replyWithBillingRouteWarnings(respond, []),
+      }),
+    );
+    const { harness, operation } = startConfigWrite(method, { raw: config, baseHash: "base-hash" });
+    await operation;
+    expect(configWriteMocks.commitGatewayConfigWrite).toHaveBeenCalledWith(
+      expect.objectContaining({ awaitRuntimeApplication: true }),
+    );
+    expect(harness.respond).toHaveBeenCalledExactlyOnceWith(
+      false,
+      undefined,
+      expect.objectContaining({
+        code: "UNAVAILABLE",
+        message: expect.stringContaining("saved but deferred"),
+        details: { persistedConfig: { hash: "deferred-hash", config }, application },
+      }),
+    );
+    expectFailure(harness.respond, expect.stringContaining(application.reason));
+    expectFailure(harness.respond, expect.stringContaining(application.appliesWhen));
+    expect(queueFollowUp).toHaveBeenCalledOnce();
+  },
+);
+
 it.each([
   { nextToken: "synthetic-old-token", expectedPaths: [] },
   {
@@ -220,18 +261,23 @@ it.each([
 );
 it.each([
   { method: "config.patch", outcome: "applied-restart-required" },
+  { method: "config.set", outcome: "applied-restart-required" },
+  { method: "config.apply", outcome: "applied-restart-required" },
   { method: "config.apply", outcome: "restart-pending" },
 ] as const)(
   "reports $method $outcome without misrepresenting active config",
   async ({ method, outcome }) => {
     const queueFollowUp = vi.fn();
-    configWriteMocks.commitGatewayConfigWrite.mockResolvedValueOnce({
-      path: "/tmp/openclaw.json",
-      config: { hooks: { enabled: true } },
-      hash: "restart-hash",
-      application: Promise.resolve(outcome),
-      queueFollowUp,
-    });
+    configWriteMocks.commitGatewayConfigWrite.mockImplementationOnce(
+      async ({ respond }: { respond?: RespondFn }) => ({
+        path: "/tmp/openclaw.json",
+        config: { hooks: { enabled: true } },
+        hash: "restart-hash",
+        application: Promise.resolve(outcome),
+        queueFollowUp,
+        reply: replyWithBillingRouteWarnings(respond, []),
+      }),
+    );
 
     const { harness, operation } = startConfigWrite(method, {
       raw: { hooks: { enabled: true } },
@@ -239,36 +285,42 @@ it.each([
     });
     await operation;
 
-    const expectedMessage =
-      outcome === "restart-pending" ? "accepted for restart" : "updated the active Gateway";
-    const message = expect.stringContaining(expectedMessage);
-    expect(harness.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "UNAVAILABLE", message }),
-    );
-    const excludedMessages =
-      outcome === "restart-pending"
-        ? ["updated the active Gateway", "recovery restart", "reapply"]
-        : ["was not applied", "reapply"];
+    const pending = outcome === "restart-pending";
+    expectRpcError(harness.respond, {
+      code: "UNAVAILABLE",
+      message: expect.stringContaining(
+        pending ? "accepted for restart" : "updated the active Gateway",
+      ),
+      details: expect.objectContaining({
+        persistedConfig: expect.objectContaining({ hash: "restart-hash" }),
+      }),
+    });
+    const wait = "wait for the Gateway to restart";
+    const manual = "restart the Gateway manually if no restart is scheduled";
+    expectFailure(harness.respond, expect.stringContaining(pending ? wait : manual));
+    expectFailure(harness.respond, expect.stringContaining("config.get"));
+    const excludedMessages = pending
+      ? ["updated the active Gateway", "recovery restart", "reapply", manual]
+      : ["was not applied", "reapply", wait];
     for (const excluded of excludedMessages) {
       expectFailure(harness.respond, expect.not.stringContaining(excluded));
     }
-    expectFailure(harness.respond, expect.stringContaining("wait for the Gateway to restart"));
     expect(harness.respond).toHaveBeenCalledOnce();
     expect(queueFollowUp).toHaveBeenCalledOnce();
   },
 );
 it("acknowledges a CLI-routed config.patch accepted for restart like the offline write", async () => {
   const queueFollowUp = vi.fn();
-  configWriteMocks.commitGatewayConfigWrite.mockResolvedValueOnce({
-    path: "/tmp/openclaw.json",
-    config: { hooks: { enabled: true } },
-    hash: "restart-hash",
-    application: Promise.resolve("restart-pending"),
-    queueFollowUp,
-  });
-  // `openclaw config set` connects as the CLI; Control UI and RPC callers keep the error above.
+  configWriteMocks.commitGatewayConfigWrite.mockImplementationOnce(
+    async ({ respond }: { respond?: RespondFn }) => ({
+      path: "/tmp/openclaw.json",
+      config: { hooks: { enabled: true } },
+      hash: "restart-hash",
+      application: Promise.resolve("restart-pending"),
+      queueFollowUp,
+      reply: replyWithBillingRouteWarnings(respond, []),
+    }),
+  );
   const { harness, operation } = startConfigWrite(
     "config.patch",
     { raw: { hooks: { enabled: true } }, baseHash: "base-hash" },
@@ -522,3 +574,64 @@ it("uses write-snapshot policies before merging manifest-backed model IDs", asyn
     },
   ]);
 });
+
+const billingWarning = "Billing route changed for agents.defaults.subagents.model (agent main).";
+const mockBillingCommit = (extra: Record<string, unknown> = {}) =>
+  configWriteMocks.commitGatewayConfigWrite.mockImplementationOnce(
+    async ({ respond }: { respond?: RespondFn }) => ({
+      path: "/tmp/openclaw.json",
+      config: { hooks: { enabled: true } },
+      hash: "billing-hash",
+      billingRouteWarnings: [billingWarning],
+      queueFollowUp: vi.fn(),
+      reply: replyWithBillingRouteWarnings(respond, [billingWarning]),
+      ...extra,
+    }),
+  );
+
+it.each(["config.set", "config.apply", "config.patch"] as const)(
+  "%s returns billing-route warnings with its success response",
+  async (method) => {
+    mockBillingCommit();
+    const harness = createConfigHandlerHarness({
+      method,
+      params: { raw: JSON.stringify({ hooks: { enabled: true } }), baseHash: storedHash },
+    });
+    await expectDefined(configHandlers[method], "config write handler")(harness.options);
+    expectSuccess(
+      harness.respond,
+      expect.objectContaining({ billingRouteWarnings: [billingWarning] }),
+    );
+  },
+);
+
+it("does not report billing-route warnings for a write that was not applied", async () => {
+  mockBillingCommit({ application: Promise.resolve("failed") });
+  const { harness, operation } = startConfigWrite("config.patch", {
+    raw: { hooks: { enabled: true } },
+    baseHash: "base-hash",
+  });
+  await operation;
+  expect(harness.respond).toHaveBeenCalledWith(false, undefined, expect.anything());
+});
+
+it.each([
+  { client: { connect: { client: { id: "cli", mode: "cli" } } }, reported: true },
+  { client: undefined, reported: false },
+])(
+  "reports restart-pending billing-route warnings only with a success response (cli: $reported)",
+  async ({ client, reported }) => {
+    mockBillingCommit({ application: Promise.resolve("restart-pending") });
+    const { harness, operation } = startConfigWrite(
+      "config.patch",
+      { raw: { hooks: { enabled: true } }, baseHash: "base-hash" },
+      client ? { client: client as never } : undefined,
+    );
+    await operation;
+    expect(harness.respond).toHaveBeenCalledWith(
+      reported,
+      reported ? expect.objectContaining({ billingRouteWarnings: [billingWarning] }) : undefined,
+      reported ? undefined : expect.anything(),
+    );
+  },
+);

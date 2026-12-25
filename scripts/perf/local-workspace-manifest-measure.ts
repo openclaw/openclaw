@@ -1,36 +1,3 @@
-/**
- * Public workspace-store manifest benchmark, using synthetic repository-shaped files.
- * For cross-class contention through the public store boundary, use
- * local-workspace-manifest-contention-measure.ts (host + every worker counted).
- * Node 26.12: node --import ./scripts/tsx.mjs scripts/perf/local-workspace-manifest-measure.ts prepare .local/buf28 [count=24000]
- * Use `prepare-edited` instead of `prepare` to edit 1% of admitted files after
- * storing their original stat hints. Uncommitted runs repeatedly scan those edits;
- * publication runs accept them during warmup.
- * Run: node --import ./scripts/tsx.mjs scripts/perf/local-workspace-manifest-measure.ts run .local/buf28 <label> <canonical|projection|materialize|replace> [allocation|cpu]
- * `cpu` writes a worker .cpuprofile; `allocation` writes a full .heapprofile.
- * Alternate baseline/candidate labels at least five times. Baseline runs set
- * OPENCLAW_BENCH_BASELINE_DIR to a directory containing the original source paths.
- * Set that variable during prepare too: each version seeds its own schema/state
- * through its public store before edits. Schema fencing forbids sharing one DB.
- * The controller's internal `seed-baseline` subprocess runs only during prepare.
- * OPENCLAW_BENCH_TRACE_GC=1 selects a separate promotion pass, never timing gates.
- * Batch: OPENCLAW_BENCH_BASELINE_DIR=<original-source-dir> node --import ./scripts/tsx.mjs scripts/perf/local-workspace-manifest-measure.ts batch .local/buf28 <label>
- * Batch retains disjoint baseline/candidate processes per instrumentation pass,
- * warms each action once, then runs nine canonical/projection pairs and five others serially.
- * Append `<action> control [calls=1]` for five same-source A/A timing pairs,
- * or `<action> control-all [calls=1]` for five A/A pairs in all three passes,
- * or `<action> timing [calls=1]` for A/B timing pairs. A block's calls run
- * consecutively without forced GC between them; normalize work totals by calls.
- * Every run prepares through one retained store lease. OPENCLAW_BENCH_COMMIT=1
- * additionally publishes:
- * scans accept observations/stat deltas; replacements accept their prepared update.
- * Report this separately from read-action timing. `all work` counts SQL/transaction
- * holds in a separate instrumented pass; `all timing` excludes that instrumentation.
- * `<action> extra [calls=1]` runs only the predeclared sixth A/B pair, candidate first.
- * Timings exclude startup, warmup and forced GC. Heap peak is sampled (5 ms plus
- * GC boundaries), a lower bound. Allocation includes objects collected by both
- * minor and major GC. Fixture content is synthetic; only tracked path shape is reused.
- */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -40,8 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { serialize } from "node:v8";
-import type { LocalWorkspaceManifestAction } from "../../src/gateway/worker-environments/local-workspace-manifest-scan.js";
 import type { LocalWorkspaceStore } from "../../src/gateway/worker-environments/local-workspace-store.js";
+import type { LocalWorkspaceManifestAction } from "../../src/gateway/worker-environments/local-workspace-store.types.js";
 import type { WorkerWorkspaceManifest } from "../../src/gateway/worker-environments/workspace-manifest.js";
 
 const [mode, scratchArgument, label, actionName, instrument, callsArgument] = process.argv.slice(2);
@@ -124,7 +91,6 @@ async function seedState(rawManifest: string, paths: string[]) {
         paused_runtimes_json: null,
         created_at_ms: 1,
       };
-      // The explicit historical overlay supplies the v31 create contract, without CAS columns.
       const createLegacy = store.create as (
         row: LegacyProjectionSeed,
       ) => ReturnType<LocalWorkspaceStore["create"]>;
@@ -154,7 +120,6 @@ async function seedState(rawManifest: string, paths: string[]) {
         if (scan.observation) {
           await store.accept(scan.observation);
         }
-        // Match v31 synchronization: a stable root can still carry stat-only record updates.
         if (historical && (scan.records.length || scan.removed.length)) {
           await store.update(store.get()!, {}, undefined, scan);
         }
@@ -263,7 +228,6 @@ if (mode === "seed-candidate") {
     }),
   );
   if (process.env.OPENCLAW_BENCH_BASELINE_DIR) {
-    // A separate process loads the historical store before any source owner is imported.
     execFileSync(
       process.execPath,
       ["--import", "./scripts/tsx.mjs", process.argv[1]!, "seed-baseline", scratch],
@@ -613,7 +577,6 @@ if (mode === "seed-candidate") {
       assert.ok(typeof process.send === "function", "serve is a batch subprocess");
       process.send({ ready: true });
       while (true) {
-        // The batch controller is the only writer on this private IPC channel.
         const [request] = (await once(process, "message")) as [MeasurementRequest];
         if (request.kind === "stop") {
           break;

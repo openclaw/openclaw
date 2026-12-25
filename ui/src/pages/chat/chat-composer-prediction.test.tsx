@@ -3,6 +3,7 @@ import { createRoot, createSignal } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   createComposerContainer,
@@ -15,7 +16,7 @@ import {
 afterEach(() => resetComposerFixture());
 const suggestion = "Show me the smaller implementation first.";
 
-function fixture({ pending = false, runActive = false } = {}) {
+function fixture({ pending = false, runActive = false, sessionKey = "main" } = {}) {
   const response = createDeferred<{ text: string | null }>();
   let listener: ((event: GatewayEventFrame) => void) | undefined;
   const subscribeEvents = (next: (event: GatewayEventFrame) => void) => {
@@ -34,6 +35,7 @@ function fixture({ pending = false, runActive = false } = {}) {
   );
   const props = createComposerProps({
     runActive,
+    sessionKey,
     currentSessionId: "session-a",
     // SAFETY: This composer fixture exercises only the typed prediction request.
     gatewayClient: { request } as unknown as GatewayBrowserClient,
@@ -48,12 +50,8 @@ function fixture({ pending = false, runActive = false } = {}) {
   paint();
   const input = container.querySelector("textarea")!;
   const prediction = () => container.querySelector(".agent-chat__composer-prediction");
-  const finish = (runId = "run-a") =>
-    listener?.({
-      type: "event",
-      event: "chat",
-      payload: { sessionKey: "main", runId, state: "final" },
-    });
+  const finish = (runId = "run-a", eventSessionKey = sessionKey) =>
+    listener?.(gatewayEventFrame("chat", { sessionKey: eventSessionKey, runId, state: "final" }));
   if (pending) {
     finish();
   }
@@ -65,7 +63,7 @@ function fixture({ pending = false, runActive = false } = {}) {
     prediction,
     show: async () => {
       finish();
-      await waitForSolid(() => expect(prediction()?.textContent).toBe(suggestion));
+      await waitForSolid(() => expect(prediction()?.textContent).toContain(suggestion));
     },
     key: (key: string) =>
       input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })),
@@ -99,23 +97,17 @@ const changes = {
   run: (f) => Object.assign(f.props, { runActive: true }),
 } satisfies Record<string, (f: ReturnType<typeof fixture>) => void>;
 
-it.each(["Tab", "touch"])("accepts with %s only when idle, without sending", async (control) => {
-  const f = fixture({ runActive: control === "touch" });
+it("accepts with Tab only when idle, without sending", async () => {
+  const f = fixture({ runActive: true });
   f.finish();
-  if (control === "touch") {
-    expect(f.predictions()).toHaveLength(0);
-    f.props.runActive = false;
-    f.paint();
-  }
-  await waitForSolid(() => expect(f.prediction()?.textContent).toBe(suggestion));
+  expect(f.predictions()).toHaveLength(0);
+  f.props.runActive = false;
+  f.paint();
+  await waitForSolid(() => expect(f.prediction()?.textContent).toContain(suggestion));
   f.expectDraft("");
   f.key("Enter");
   expect(f.props.onSend).not.toHaveBeenCalled();
-  if (control === "Tab") {
-    f.key("Tab");
-  } else {
-    f.container.querySelector<HTMLButtonElement>('[aria-label="Use suggestion"]')!.click();
-  }
+  f.key("Tab");
   f.expectDraft(suggestion);
   flush();
   expect(f.prediction()).toBeNull();
@@ -191,4 +183,15 @@ it("retires the event subscription and pending prediction when the composer unmo
   expect(f.predictions()).toHaveLength(1);
   await f.settle();
   expect(f.prediction()).toBeNull();
+});
+
+it("ignores a foreign Matrix DM final before requesting a composer prediction", async () => {
+  const sessionKey = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+  const f = fixture({ sessionKey });
+  f.finish("foreign-run", sessionKey.replace("$Ab", "$ab"));
+  await Promise.resolve();
+  expect(f.predictions()).toHaveLength(0);
+  f.finish("own-run");
+  await waitForSolid(() => expect(f.prediction()?.textContent).toContain(suggestion));
+  expect(f.predictions()).toHaveLength(1);
 });

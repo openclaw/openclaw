@@ -33,7 +33,11 @@ import {
   preparePersistedInstalledPluginIndexCacheEntry,
 } from "./installed-plugin-index-record-state.js";
 import { withoutPluginInstallRecords } from "./installed-plugin-index-records.js";
-import { foldPluginSourceSnapshotChanges } from "./installed-plugin-index-source-snapshots.js";
+import {
+  foldPluginSourceSnapshotChanges,
+  listLaterPluginSourceSnapshotChanges,
+} from "./installed-plugin-index-source-snapshots.js";
+import { readPersistedInstalledPluginIndex } from "./installed-plugin-index-store.js";
 import { RETAINED_MANAGED_NPM_KEEP_FILES_REASON } from "./managed-npm-retention-contract.js";
 import {
   clearRetainedManagedNpmInstallMarker,
@@ -42,6 +46,7 @@ import {
   restoreRetainedManagedNpmInstallMarkers,
 } from "./managed-npm-retention.js";
 import { withPluginLifecycleLease } from "./plugin-lifecycle-lease.js";
+import type { PluginSourceSnapshotIndexChange } from "./plugin-source-snapshot.types.js";
 import {
   assertPluginCohortArtifactDirectory,
   readPluginCohortArtifactIdentity as artifactIdentity,
@@ -50,11 +55,11 @@ import {
   ownsPluginCohortRetentionMarker as ownsRetentionMarker,
   readPluginCohortRetentionMarker,
 } from "./update-cohort-artifacts.js";
+import { formatKeptChanges, recordKeptChanges } from "./update-cohort-kept-changes.js";
 
 type ArtifactIdentity = NonNullable<PluginCohortRecovery["priorArtifacts"][number]["identity"]>;
 type CohortOptions = { env: NodeJS.ProcessEnv; fence: UpdateRecoveryFence };
 
-/** Rollback compares ledger publications, never a projection recovered from package bytes. */
 async function readCohortInstallRecords(
   env: NodeJS.ProcessEnv,
 ): Promise<Record<string, PluginInstallRecord>> {
@@ -78,26 +83,33 @@ async function readMarker(packageDir: string): Promise<string | null> {
   }
 }
 
-async function assertArtifact(
+async function artifactUnchanged(
   packageDir: string,
   expected: ArtifactIdentity | null,
-): Promise<void> {
+): Promise<boolean> {
   if (expected === null) {
     try {
       await fs.lstat(packageDir);
     } catch (error) {
       if (hasErrnoCode(error, "ENOENT")) {
-        return;
+        return true;
       }
       throw error;
     }
-    throw new Error(
-      `Plugin cohort artifact changed: ${packageDir}. Originally absent payload now exists.`,
-    );
+    return false;
   }
-  if (!isDeepStrictEqual(artifactIdentity(packageDir), expected)) {
+  return isDeepStrictEqual(artifactIdentity(packageDir), expected);
+}
+
+async function assertArtifact(
+  packageDir: string,
+  expected: ArtifactIdentity | null,
+): Promise<void> {
+  if (!(await artifactUnchanged(packageDir, expected))) {
     throw new Error(
-      `Plugin cohort artifact changed: ${packageDir}. Retained recovery was left intact.`,
+      expected === null
+        ? `Plugin cohort artifact changed: ${packageDir}. Originally absent payload now exists.`
+        : `Plugin cohort artifact changed: ${packageDir}. Retained recovery was left intact.`,
     );
   }
 }
@@ -125,7 +137,6 @@ function assertSource(pair: PluginCohortRecoveryPair, options: CohortOptions): v
   }
 }
 
-/** Captured after the database backup, before candidate Doctor can mutate plugins. */
 export async function beginUpdatePluginCohort(
   params: CohortOptions & {
     runId: string;
@@ -135,7 +146,7 @@ export async function beginUpdatePluginCohort(
   },
 ): Promise<PluginCohortRecoveryPair> {
   return await withPluginLifecycleLease(
-    { env: params.env, assertCurrent: params.fence.assertCurrent },
+    { env: params.env, schemaPolicy: "existing", assertCurrent: params.fence.assertCurrent },
     async (lease) => {
       const fence = {
         assertCurrent: () => {
@@ -243,7 +254,6 @@ export async function beginUpdatePluginCohort(
   );
 }
 
-/** Reopening records facts under a new live lease; it never revives install closures. */
 export function createPluginCohortPublication(
   params: CohortOptions & { runId: string; deferRecordPublication?: true },
 ) {
@@ -281,7 +291,6 @@ export function createPluginCohortPublication(
           stagedIdentity,
         },
       ]);
-      // The fresh generation stays undiscoverable if the updater dies before publishing its index.
       await markRetainedManagedNpmInstall({
         packageDir: facts.stagedPackageDir,
         pluginId: facts.pluginId,
@@ -320,7 +329,6 @@ export function createPluginCohortPublication(
   };
 }
 
-/** The index owner already captured this displaced generation before making it inactive. */
 export function recordPluginCohortRetentionMarker(
   context: PluginCohortPublicationContext,
   packageDir: string,
@@ -353,13 +361,25 @@ export function recordPluginCohortRetentionMarker(
   });
 }
 
-/** Restore only matching cohort deltas. A later writer keeps its values and blocks old-core readiness. */
+function snapshotBelongsToInstallation(
+  restoration: PluginSourceSnapshotIndexChange,
+  installKey: string,
+): boolean {
+  const owners = [restoration.before?.installOwner, restoration.after?.installOwner].filter(
+    (owner) => owner !== undefined,
+  );
+  return owners.length > 0 ? owners.includes(installKey) : restoration.pluginId === installKey;
+}
+
 export async function settleUpdatePluginCohort(
-  params: CohortOptions & { runId: string; action: "commit" | "rollback" },
+  params: CohortOptions & {
+    runId: string;
+    action: "commit" | "rollback";
+    supersedeUnsettledRollback?: true;
+    onLaterDecisionsKept?: (warning: string) => void;
+  },
 ): Promise<{ configPaths: string[] }> {
   params.fence.assertCurrent();
-  // A cold candidate must not migrate a database just restored for its older core.
-  // The canonical reader still rejects newer content before selecting the stable lease subset.
   const schemaPolicy = withOpenClawStateDatabaseReadOnly<"existing" | undefined>(
     ({ db, path }) =>
       assertSupportedStateSchemaVersion(db, path) < OPENCLAW_STATE_SCHEMA_VERSION
@@ -386,32 +406,50 @@ export async function settleUpdatePluginCohort(
         publication.kind === "config" ? [publication.file.filePath] : [],
       );
       assertSource(pair, options);
-      if (pair.cohort.disposition !== "pending" && pair.cohort.disposition !== params.action) {
+      const migrations = pair.cohort.publications.filter(
+        (publication) => publication.kind === "plugin-migrations",
+      );
+      let action = params.action;
+      const supersede =
+        params.supersedeUnsettledRollback === true &&
+        params.action === "commit" &&
+        pair.cohort.disposition === "rollback";
+      if (supersede) {
+        const { hasRestoredPluginCohortMigrationPublications } =
+          await import("../infra/deferred-plugin-migrations.cohort.js");
+        if (
+          pair.cohort.settledPublications > 0 ||
+          hasRestoredPluginCohortMigrationPublications(migrations, { env: params.env })
+        ) {
+          action = "rollback";
+        }
+      }
+      if (
+        pair.cohort.disposition !== "pending" &&
+        pair.cohort.disposition !== action &&
+        !supersede
+      ) {
         throw new Error("Plugin cohort already selected a different settlement.");
       }
-      pair = writePluginCohortRecovery(
-        pair,
-        { ...pair.cohort, disposition: params.action },
-        fence,
-        { env: params.env },
-      );
-      if (params.action === "rollback") {
+      pair = writePluginCohortRecovery(pair, { ...pair.cohort, disposition: action }, fence, {
+        env: params.env,
+      });
+      const kept: string[] = [];
+      if (action === "rollback") {
         const recordChanges = foldPluginCohortRecordPublications(pair.cohort.publications);
-        const sourceSnapshotRestorations = foldPluginSourceSnapshotChanges(
+        let sourceSnapshotRestorations = foldPluginSourceSnapshotChanges(
           pair.cohort.publications.flatMap((publication) =>
             publication.kind === "records" ? (publication.sourceSnapshots ?? []) : [],
           ),
         );
-        const migrations = pair.cohort.publications.filter(
-          (publication) => publication.kind === "plugin-migrations",
-        );
         if (migrations.length > 0) {
           const { restorePluginCohortMigrationPublications } =
             await import("../infra/deferred-plugin-migrations.js");
-          await restorePluginCohortMigrationPublications(migrations, {
+          const obligations = await restorePluginCohortMigrationPublications(migrations, {
             env: params.env,
             assertCurrent: fence.assertCurrent,
           });
+          kept.push(...obligations.map((id) => `plugin ${id} data/settings upgrade obligation`));
         }
         const publications = pair.cohort.publications.toReversed();
         for (let index = pair.cohort.settledPublications; index < publications.length; index++) {
@@ -419,10 +457,14 @@ export async function settleUpdatePluginCohort(
           if (publication.kind === "config") {
             const { restorePluginCohortConfigPublication } =
               await import("../config/plugin-cohort-recovery.js");
-            await restorePluginCohortConfigPublication(publication.file, {
+            const restored = await restorePluginCohortConfigPublication(publication.file, {
               env: params.env,
               assertCurrent: fence.assertCurrent,
             });
+            if (!restored) {
+              kept.push(`config file ${publication.file.filePath}`);
+              recordKeptChanges(params.runId, kept, params.env);
+            }
           }
           fence.assertCurrent();
           pair = writePluginCohortRecovery(
@@ -432,8 +474,6 @@ export async function settleUpdatePluginCohort(
             { env: params.env },
           );
         }
-        // Install closures may have removed intermediate fresh generations. Restore
-        // each plugin directly to its original record with one atomic index write.
         if (recordChanges.size > 0 || sourceSnapshotRestorations.length > 0) {
           const currentRecords = await readCohortInstallRecords(params.env);
           const nextRecords = copyPluginInstallRecordMap(currentRecords);
@@ -444,13 +484,39 @@ export async function settleUpdatePluginCohort(
           if (snapshot.path !== pair.reservation.source?.configPath) {
             throw new Error("Plugin cohort restoration selected a different configuration path.");
           }
+          const keepPlugin = (installKey: string, what: string) => {
+            kept.push(`plugin ${installKey} ${what}`);
+            sourceSnapshotRestorations = sourceSnapshotRestorations.filter(
+              (restoration) => !snapshotBelongsToInstallation(restoration, installKey),
+            );
+          };
+          const laterSnapshots = listLaterPluginSourceSnapshotChanges(
+            await readPersistedInstalledPluginIndex({ env: params.env }),
+            sourceSnapshotRestorations,
+          );
+          for (const later of laterSnapshots) {
+            kept.push(`plugin ${later.pluginId} source snapshot`);
+            sourceSnapshotRestorations = sourceSnapshotRestorations.filter(
+              (restoration) => restoration.pluginId !== later.pluginId,
+            );
+          }
           for (const change of recordChanges.values()) {
             const current = currentRecords[change.pluginId];
             const alreadyRestored = isDeepStrictEqual(current, change.before);
-            if (!alreadyRestored && !isDeepStrictEqual(current, change.after)) {
-              throw new Error(
-                `Plugin ${change.pluginId} changed after the update; cohort recovery preserved it.`,
+            if (
+              laterSnapshots.some((later) => snapshotBelongsToInstallation(later, change.pluginId))
+            ) {
+              if (!alreadyRestored && !isDeepStrictEqual(current, change.after)) {
+                kept.push(`plugin ${change.pluginId} install record`);
+              }
+              sourceSnapshotRestorations = sourceSnapshotRestorations.filter(
+                (restoration) => !snapshotBelongsToInstallation(restoration, change.pluginId),
               );
+              continue;
+            }
+            if (!alreadyRestored && !isDeepStrictEqual(current, change.after)) {
+              keepPlugin(change.pluginId, "install record");
+              continue;
             }
             const before = change.before;
             if (before?.source === "npm" && before.installPath) {
@@ -461,10 +527,13 @@ export async function settleUpdatePluginCohort(
                   artifact.packageDir === beforePath &&
                   isDeepStrictEqual(artifact.record, before),
               );
-              if (!priorArtifact) {
-                throw new Error(`Plugin ${change.pluginId} has no matching retained artifact.`);
+              if (
+                !priorArtifact ||
+                !(await artifactUnchanged(priorArtifact.packageDir, priorArtifact.identity))
+              ) {
+                keepPlugin(change.pluginId, "original package files");
+                continue;
               }
-              await assertArtifact(priorArtifact.packageDir, priorArtifact.identity);
             }
             if (alreadyRestored) {
               continue;
@@ -479,7 +548,8 @@ export async function settleUpdatePluginCohort(
                 (entry) => entry.pluginId === change.pluginId && entry.packageDir === afterPath,
               );
               if (!artifact && !priorArtifact) {
-                throw new Error(`Plugin ${change.pluginId} has no matching published artifact.`);
+                keepPlugin(change.pluginId, "package files");
+                continue;
               }
               let exists = true;
               try {
@@ -488,15 +558,12 @@ export async function settleUpdatePluginCohort(
                 if (!hasErrnoCode(error, "ENOENT")) {
                   throw error;
                 }
-                // Caught same-scope install rollback may already have removed it.
                 exists = false;
               }
-              if (exists) {
-                const identity = artifact?.identity ?? priorArtifact?.identity;
-                if (!identity) {
-                  throw new Error(`Plugin ${change.pluginId} has no published artifact identity.`);
-                }
-                await assertArtifact(afterPath, identity);
+              const identity = artifact?.identity ?? priorArtifact?.identity;
+              if (exists && (!identity || !(await artifactUnchanged(afterPath, identity)))) {
+                keepPlugin(change.pluginId, "package files");
+                continue;
               }
             }
             if (change.before) {
@@ -539,11 +606,13 @@ export async function settleUpdatePluginCohort(
         if (marker === artifact.markerBefore) {
           continue;
         }
-        // An independent owner may have retained the same directory for another reason.
         if (marker !== artifact.markerAfter) {
           continue;
         }
-        await assertArtifact(artifact.packageDir, artifact.identity);
+        if (!(await artifactUnchanged(artifact.packageDir, artifact.identity))) {
+          kept.push(`plugin ${artifact.pluginId} package files at ${artifact.packageDir}`);
+          continue;
+        }
         fence.assertCurrent();
         const active = Object.values(records).some(
           (record) => record.installPath === artifact.packageDir,
@@ -553,7 +622,6 @@ export async function settleUpdatePluginCohort(
           artifact.identity,
           fence,
         );
-        // Intermediate cohort generations also stay hidden after restoring the original.
         if (!active) {
           await markRetainedManagedNpmInstall({
             packageDir: artifact.packageDir,
@@ -576,8 +644,6 @@ export async function settleUpdatePluginCohort(
           });
         }
       }
-      // A crash before index publication leaves this generation intentionally
-      // undiscoverable. Retire its owned marker so ordinary cleanup can reclaim it.
       for (const artifact of pair.cohort.artifacts) {
         if (
           !artifact.markerAfter ||
@@ -593,7 +659,10 @@ export async function settleUpdatePluginCohort(
           ...artifact.stagedIdentity,
           realPath: artifact.targetPackageDir,
         };
-        await assertArtifact(artifact.targetPackageDir, expected);
+        if (!(await artifactUnchanged(artifact.targetPackageDir, expected))) {
+          kept.push(`plugin ${artifact.pluginId} package files at ${artifact.targetPackageDir}`);
+          continue;
+        }
         await markRetainedManagedNpmInstall({
           packageDir: artifact.targetPackageDir,
           pluginId: artifact.pluginId,
@@ -609,6 +678,18 @@ export async function settleUpdatePluginCohort(
         await collectInstalledPluginSourceSnapshots(resolveStateDir(params.env));
       } catch (error) {
         process.emitWarning(`Plugin source snapshot collection deferred: ${String(error)}`);
+      }
+      if (kept.length > 0) {
+        let warning: string;
+        try {
+          warning = recordKeptChanges(params.runId, kept, params.env);
+        } catch (error) {
+          warning = formatKeptChanges(kept);
+          process.emitWarning(
+            `Update history did not record kept plugin changes: ${String(error)}`,
+          );
+        }
+        params.onLaterDecisionsKept?.(warning);
       }
       return { configPaths };
     },
