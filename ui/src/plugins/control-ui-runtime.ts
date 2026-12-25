@@ -385,7 +385,12 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
             }
           }
           if (current()) {
+            this.inlineLabels.clear();
+            for (const view of listed.inlineViews ?? []) {
+              this.inlineLabels.set(view.pluginId + "/" + view.id + "@" + view.version, view.label);
+            }
             this.retireReplacedOwners(modules);
+            this.publish();
           }
           return { catalog: listed, installed: modules };
         }),
@@ -398,13 +403,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       ]);
       if (!current()) {
         return;
-      }
-      this.inlineLabels.clear();
-      for (const descriptor of catalog.inlineViews ?? []) {
-        this.inlineLabels.set(
-          descriptor.pluginId + "/" + descriptor.id + "@" + descriptor.version,
-          descriptor.label,
-        );
       }
       this.diagnostics = catalog.diagnostics;
       this.catalogStatus = "complete";
@@ -508,7 +506,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       ) {
         this.owners.delete(id);
         this.disposeOwner(owner);
-        this.publish();
       }
     }
   }

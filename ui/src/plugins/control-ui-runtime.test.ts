@@ -474,10 +474,10 @@ it.each(["absent", "withdrawn", "failed"])(
 it("dispatches only explicitly advertised inline versions and restores saved version eligibility", async () => {
   const first = { pluginId: "review", id: "incident", version: 1, label: "Incident" };
   let inlineViews = [first, { ...first, version: 2 }];
-  const runtime = runtimeForRequest(async () => ({
-    ...catalog([pluginDescriptor()]),
-    inlineViews,
-  }));
+  const context = connectedContext(
+    clientFor(async () => ({ ...catalog([pluginDescriptor()]), inlineViews })),
+  );
+  const runtime = runtimeFor(context);
   initializeWith((host) => {
     const register = (version: number) =>
       host.ui.registerInlineView({ id: "incident", version, mount });
@@ -496,6 +496,10 @@ it("dispatches only explicitly advertised inline versions and restores saved ver
   inlineViews = [first];
   await runtime.refresh();
   expect(keys()).toEqual(["review/incident@1"]);
+  inlineViews = [];
+  vi.spyOn(context.config, "refresh").mockRejectedValue(new Error("settings unavailable"));
+  await runtime.refresh();
+  expect(keys()).toEqual([]);
 });
 
 it.each([false, true])(
