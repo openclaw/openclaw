@@ -431,6 +431,19 @@ async function assembleHandoffContext(params: {
   return { promptParts, images };
 }
 
+/** Same rule as the host's findAcpRequest, for entries this turn already read. */
+function isAcpRequest(entry: SessionEntry, requestId?: string) {
+  if (entry.type !== "message") {
+    return false;
+  }
+  const key: unknown = Reflect.get(entry.message, "idempotencyKey");
+  return requestId === undefined
+    ? typeof key === "string" && key.includes(":acp:")
+    : key === `${requestId}:acp:assistant` ||
+        (entry.message.role === "user" &&
+          (entry.id === requestId || requestId.startsWith(`${entry.id}:acp:`)));
+}
+
 function isSteeredInput(entry: SessionEntry) {
   if (entry.type !== "message" || entry.message.role !== "user") {
     return false;
@@ -1015,11 +1028,33 @@ export async function runAcpHarnessAttempt(params: {
       controller.abort();
     }, input.timeoutMs);
     timer.unref();
-    const sessionContext = await SessionManager.openModelContextAsync(transcript, {
-      cwd: input.workspaceDir,
-      signal,
-    });
-    const entries = sessionContext.getBranch();
+    const { findAcpRequest } = input.hostCapabilities;
+    const readHistory = (forkRead?: "history") =>
+      SessionManager.openModelContextAsync(transcript, {
+        cwd: input.workspaceDir,
+        signal,
+        forkRead,
+      });
+    const sessionContext = await readHistory(findAcpRequest && "history");
+    let entries = sessionContext.getBranch();
+    let partial = entries.some((entry) => entry.type === "compaction" || entry.type === "reset");
+    const findRequest = async (requestId?: string) => {
+      const find = () => entries.findLast((entry) => isAcpRequest(entry, requestId));
+      const kept = find();
+      if (kept || !partial) {
+        return kept;
+      }
+      try {
+        // SAFETY: the host returns the stored transcript entry unchanged.
+        return (await findAcpRequest?.(requestId, signal)) as SessionEntry | undefined;
+      } catch (error) {
+        signal.throwIfAborted();
+        log.warn(`ACP lookup failed (${toErrorObject(error, "").name}); reading full history`);
+        entries = (await readHistory()).getBranch();
+        partial = false;
+        return find();
+      }
+    };
     messages = sessionContext.buildSessionContext().messages;
     assertActive();
     const contained =
@@ -1041,11 +1076,7 @@ export async function runAcpHarnessAttempt(params: {
         runKind: input.bootstrapContextRunKind,
       });
     const sessionBootstrap =
-      params.agent === "antigravity" &&
-      !entries.some((entry) => {
-        const key = entry.type === "message" ? Reflect.get(entry.message, "idempotencyKey") : null;
-        return typeof key === "string" && key.includes(":acp:");
-      })
+      params.agent === "antigravity" && !(await findRequest())
         ? await resolveBootstrap()
         : undefined;
     assertActive();
@@ -1065,30 +1096,16 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     const { lastRequestId } = prepared;
     const resumed = !lastRequestId && prepared.status.sessionOrigin === "resume";
-    let previousIndex = -1;
-    let interrupted = false;
-    if (lastRequestId) {
-      const assistantKey = `${lastRequestId}:acp:assistant`;
-      previousIndex = entries.findLastIndex(
-        (entry) =>
-          entry.type === "message" &&
-          "idempotencyKey" in entry.message &&
-          entry.message.idempotencyKey === assistantKey,
+    const previousEntry = lastRequestId ? await findRequest(lastRequestId) : undefined;
+    if (lastRequestId && !previousEntry) {
+      throw new Error(
+        "ACP conversation history cannot be reconciled; reset this session before continuing",
       );
-      if (previousIndex < 0) {
-        previousIndex = entries.findLastIndex(
-          (entry) =>
-            entry.type === "message" &&
-            entry.message.role === "user" &&
-            (entry.id === lastRequestId || lastRequestId.startsWith(`${entry.id}:acp:`)),
-        );
-        if (previousIndex < 0) {
-          throw new Error(
-            "ACP conversation history cannot be reconciled; reset this session before continuing",
-          );
-        }
-        interrupted = true;
-      }
+    }
+    const interrupted = previousEntry?.type === "message" && previousEntry.message.role === "user";
+    if (interrupted && !entries.includes(previousEntry) && entries.some(isSteeredInput)) {
+      // Whether that request received these steers depends on the entries between them.
+      entries = (await readHistory()).getBranch();
     }
     await recorder?.persistApproved({ expectedSessionId: input.sessionId });
     assertActive();
@@ -1096,10 +1113,13 @@ export async function runAcpHarnessAttempt(params: {
     if (recorder && (recorder.isBlocked() || !recorder.hasPersisted() || !admission)) {
       throw new Error("ACP input was not admitted to its transcript");
     }
-    const requestAnchor =
-      admission?.entryId ??
-      entries.findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id ??
-      input.runId;
+    const findLastInput = () =>
+      entries.findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id;
+    if (partial && !admission && !findLastInput()) {
+      entries = (await readHistory()).getBranch();
+    }
+    const previousIndex = entries.findIndex((entry) => entry.id === previousEntry?.id);
+    const requestAnchor = admission?.entryId ?? findLastInput() ?? input.runId;
     const bootstrapAppended =
       systemPromptAppend !== undefined &&
       !lastRequestId &&
@@ -1186,7 +1206,6 @@ export async function runAcpHarnessAttempt(params: {
       (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) -
       (bootstrapAppended && systemPromptAppend ? estimateTextTokens(systemPromptAppend) : 0);
     const separatorBytes = Buffer.byteLength(PART_SEPARATOR);
-    const previousEntry = entries[previousIndex];
     const measured =
       previousEntry?.type === "message" && previousEntry.message.role === "assistant"
         ? previousEntry.message.usage?.contextUsage
