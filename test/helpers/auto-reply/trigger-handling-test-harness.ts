@@ -7,6 +7,7 @@ import { clearRuntimeAuthProfileStoreSnapshots } from "../../../src/agents/auth-
 import { withFastReplyConfig } from "../../../src/auto-reply/reply/get-reply-fast-path.test-support.js";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../src/state/openclaw-agent-db-lifecycle.js";
+import { closeOpenClawStateDatabaseAsync } from "../../../src/state/openclaw-state-db-cache.js";
 import { captureEnv } from "../../../src/test-utils/env.js";
 
 type AnyMock = any;
@@ -219,6 +220,7 @@ afterAll(async () => {
     return;
   }
   await closeOpenClawAgentDatabasesAsync(suiteTempHomeRoot);
+  await closeOpenClawStateDatabaseAsync();
   try {
     rmSync(suiteTempHomeRoot, { recursive: true, force: true });
   } catch {}
