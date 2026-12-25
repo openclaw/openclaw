@@ -104,35 +104,42 @@ it("keeps a retained answer subscribed after its transcript projection is replac
   expect(read("answer")).toBeUndefined();
 });
 
-it.each(["saved", "reset"])("retires finalized End Talk placements after %s", (outcome) => {
-  const state = getTranscriptState("retire-old-captions-" + outcome);
-  const caption = {
-    id: "one",
-    role: "user" as const,
-    text: "Old question.",
-    isStreaming: false,
-    afterMessageId: null,
-    transcriptId: "voice:q:1",
-  };
-  const live = [caption, { ...caption, id: "two", isStreaming: true, transcriptId: "voice:q:2" }];
-  placeTalkCaptions({ messages: [], readRealtimeTalkConversation: () => live }, state);
-  const ended = createRealtimeTalkConversationState(live);
-  const readRealtimeTalkConversation = () => ended.entries;
-  placeTalkCaptions({ messages: [], readRealtimeTalkConversation }, state);
-  const messages = live.map(({ transcriptId, text }) => ({
-    role: "user",
-    __openclaw: { id: transcriptId },
-    content: text,
-  }));
-  const read =
-    outcome === "saved"
-      ? readRealtimeTalkConversation
-      : () => createRealtimeTalkConversationState().entries;
-  placeTalkCaptions({ messages, readRealtimeTalkConversation: read }, state);
-  expect([...state.talkCaptionAnchors!.keys()]).toEqual(outcome === "saved" ? ["voice:q:1"] : []);
-  placeTalkCaptions({ messages: [], readRealtimeTalkConversation: read }, state);
-  expect(state.talkCaptionAnchors?.size).toBe(0);
-});
+it.each(["saved", "reset", "other session"])(
+  "retires finalized End Talk placements after %s",
+  (outcome) => {
+    const state = getTranscriptState("retire-old-captions-" + outcome);
+    const caption = {
+      id: "one",
+      role: "user" as const,
+      text: "Old question.",
+      isStreaming: false,
+      afterMessageId: null,
+      transcriptId: "voice:q:1",
+    };
+    const live = [caption, { ...caption, id: "two", isStreaming: true, transcriptId: "voice:q:2" }];
+    placeTalkCaptions(
+      { sessionKey: "main", messages: [], readRealtimeTalkConversation: () => live },
+      state,
+    );
+    const ended = createRealtimeTalkConversationState(live, "main");
+    const readRealtimeTalkConversation = () => ended.entries;
+    placeTalkCaptions({ sessionKey: "main", messages: [], readRealtimeTalkConversation }, state);
+    const messages = live.map(({ transcriptId, text }) => ({
+      role: "user",
+      __openclaw: { id: transcriptId },
+      content: text,
+    }));
+    const read =
+      outcome === "reset"
+        ? () => createRealtimeTalkConversationState().entries
+        : readRealtimeTalkConversation;
+    const sessionKey = outcome === "other session" ? "other" : "main";
+    placeTalkCaptions({ sessionKey, messages, readRealtimeTalkConversation: read }, state);
+    expect([...state.talkCaptionAnchors!.keys()]).toEqual(outcome === "saved" ? ["voice:q:1"] : []);
+    placeTalkCaptions({ sessionKey, messages: [], readRealtimeTalkConversation: read }, state);
+    expect(state.talkCaptionAnchors?.size).toBe(0);
+  },
+);
 
 it("keeps consecutive captions together after an earlier saved caption moved", () => {
   const state = getTranscriptState("sibling-captions");
@@ -154,7 +161,12 @@ it("keeps consecutive captions together after an earlier saved caption moved", (
   }));
   const expected = [prompt, first, reply, second, third, followUp];
   expect(
-    placeTalkCaptions({ messages, readRealtimeTalkConversation: () => captions }, state).messages,
+    placeTalkCaptions(
+      { sessionKey: "main", messages, readRealtimeTalkConversation: () => captions },
+      state,
+    ).messages,
   ).toEqual(expected);
-  expect(placeTalkCaptions({ messages: [...messages] }, state).messages).toEqual(expected);
+  expect(
+    placeTalkCaptions({ sessionKey: "main", messages: [...messages] }, state).messages,
+  ).toEqual(expected);
 });

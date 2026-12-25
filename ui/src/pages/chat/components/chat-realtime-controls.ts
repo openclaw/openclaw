@@ -69,12 +69,12 @@ function visibleTalkAnchor(
 // An acknowledgement can finish saving in the middle of tool activity. Keep
 // it where its live caption started without changing the stored transcript.
 export function placeTalkCaptions(
-  props: Pick<ChatThreadProps, "messages" | "readRealtimeTalkConversation">,
+  props: Pick<ChatThreadProps, "messages" | "sessionKey" | "readRealtimeTalkConversation">,
   state: ChatThreadState,
 ) {
   const { messages } = props;
   const captions = props.readRealtimeTalkConversation?.() ?? [];
-  const ended = endedTalkPlacements(captions);
+  const ended = endedTalkPlacements(captions, props.sessionKey);
   if (state.talkCaptionAnchors?.size || ended) {
     const saved = savedMessageAnchors(messages);
     for (const id of state.talkCaptionAnchors?.keys() ?? []) {
@@ -82,9 +82,9 @@ export function placeTalkCaptions(
         state.talkCaptionAnchors?.delete(id);
       }
     }
-    for (const [id, anchor] of ended ?? []) {
-      if (saved.has(id)) {
-        (state.talkCaptionAnchors ??= new Map()).set(id, anchor);
+    for (const { transcriptId, afterMessageId } of ended ?? []) {
+      if (transcriptId && saved.has(transcriptId)) {
+        (state.talkCaptionAnchors ??= new Map()).set(transcriptId, afterMessageId);
       }
     }
   }

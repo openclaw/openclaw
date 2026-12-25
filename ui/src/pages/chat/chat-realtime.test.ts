@@ -264,8 +264,10 @@ it.each(["retained", "end", "navigation"])(
     expect(entries().map(({ transcriptId }) => transcriptId)).toEqual(
       mode === "retained" ? ["voice:call:1"] : [],
     );
-    expect(endedTalkPlacements(entries())).toEqual(
-      mode === "end" ? new Map([["voice:call:1", null]]) : undefined,
+    expect(endedTalkPlacements(entries(), state.sessionKey)).toEqual(
+      mode === "end"
+        ? [expect.objectContaining({ transcriptId: "voice:call:1", afterMessageId: null })]
+        : undefined,
     );
   },
 );

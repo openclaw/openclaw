@@ -25,34 +25,73 @@ export type RealtimeTalkConversationState = {
   assistantEntryId: string | null;
 };
 
-// End Talk clears the visible entries while finalized writes drain. Scope
-// only their IDs to that empty snapshot so a reset or new call drops them.
-const endedPlacements = new WeakMap<
+export const MAX_CONVERSATION_ENTRIES = 60;
+
+type TalkPlacement = {
+  id: string;
+  afterMessageId: string | null;
+  transcriptId?: string;
+  pendingCall?: symbol;
+};
+
+// Keep only IDs, never caption text. Chat observes the entries snapshot even
+// when End Talk clears it and an earlier transport is still draining.
+const placements = new WeakMap<
   readonly RealtimeTalkConversationEntry[],
-  ReadonlyMap<string, string | null>
+  { sessionKey: string; rows: readonly TalkPlacement[] }
 >();
 
-export function endedTalkPlacements(entries: readonly RealtimeTalkConversationEntry[]) {
-  return endedPlacements.get(entries);
+export function endedTalkPlacements(
+  entries: readonly RealtimeTalkConversationEntry[],
+  sessionKey: string,
+) {
+  const ended = placements.get(entries);
+  return ended?.sessionKey === sessionKey ? ended.rows : undefined;
+}
+
+export function carryTalkPlacements(
+  previous: RealtimeTalkConversationState,
+  next: RealtimeTalkConversationState,
+  rows?: readonly TalkPlacement[],
+) {
+  const ended = placements.get(previous.entries);
+  if (ended) {
+    placements.set(next.entries, rows ? { ...ended, rows } : ended);
+  }
+  return next;
 }
 
 export function createRealtimeTalkConversationState(
   ended?: readonly RealtimeTalkConversationEntry[],
+  sessionKey = "",
 ): RealtimeTalkConversationState {
   const entries: RealtimeTalkConversationEntry[] = [];
-  if (ended?.length) {
-    const positions = new Map<string, string | null>();
-    for (const entry of ended) {
+  if (ended) {
+    const rows = [...(endedTalkPlacements(ended, sessionKey) ?? [])];
+    for (const {
+      id,
+      afterMessageId,
+      transcriptId,
+      pendingCall,
+      isStreaming,
+      findConsultReply,
+    } of ended) {
       if (
-        !entry.isStreaming &&
-        !entry.findConsultReply &&
-        entry.transcriptId &&
-        entry.afterMessageId !== undefined
+        !findConsultReply &&
+        afterMessageId !== undefined &&
+        (pendingCall || (!isStreaming && transcriptId))
       ) {
-        positions.set(entry.transcriptId, entry.afterMessageId);
+        rows.push({
+          id,
+          afterMessageId,
+          transcriptId: isStreaming ? undefined : transcriptId,
+          pendingCall,
+        });
       }
     }
-    endedPlacements.set(entries, positions);
+    if (rows.length) {
+      placements.set(entries, { sessionKey, rows: rows.slice(-MAX_CONVERSATION_ENTRIES) });
+    }
   }
   return {
     entries,
@@ -66,7 +105,7 @@ export function createRealtimeTalkConversationState(
 export function continueRealtimeTalkConversation(
   state: RealtimeTalkConversationState,
 ): RealtimeTalkConversationState {
-  return {
+  return carryTalkPlacements(state, {
     ...createRealtimeTalkConversationState(),
     nextEntryId: state.nextEntryId,
     entries: state.entries.map((entry, order) => ({
@@ -75,5 +114,5 @@ export function continueRealtimeTalkConversation(
       order,
       isStreaming: false,
     })),
-  };
+  });
 }
