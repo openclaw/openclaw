@@ -1419,13 +1419,16 @@ private val CollapsedSessionKeysSaver =
  * Child-to-parent links among [entries], shared by Threads and the sidebar so both nest the same
  * sessions. A parent outside [entries] or a link cycle leaves the row at the top level.
  */
-internal fun sessionParentLinks(entries: List<ChatSessionEntry>): Map<String, String> {
+internal fun sessionParentLinks(
+  entries: List<ChatSessionEntry>,
+  filedRowsAreRoots: Boolean = true,
+): Map<String, String> {
   val entriesByKey = entries.associateBy { it.key }
   val candidateParents =
     buildMap {
       entries.forEach { entry ->
         // Pinned and filed rows, and rows the Gateway marks as sidebar roots, keep their own place.
-        if (entry.pinned == true || !entry.category.isNullOrBlank()) return@forEach
+        if (entry.pinned == true || (filedRowsAreRoots && !entry.category.isNullOrBlank())) return@forEach
         if (entry.sidebarRoot == true && entry.classification != "subagent" && ":subagent:" !in entry.key) return@forEach
         val parentKey =
           entry.parentSessionKey?.trim()?.takeIf(String::isNotEmpty)
@@ -1467,7 +1470,7 @@ internal fun buildSessionTreeSections(
   hasPendingRequest: (ChatSessionEntry) -> Boolean = { false },
 ): List<SessionTreeSection> {
   if (entries.isEmpty()) return emptyList()
-  val parentByKey = sessionParentLinks(entries)
+  val parentByKey = sessionParentLinks(entries, filedRowsAreRoots = !groupByProject)
   val childrenByParent = entries.filter { it.key in parentByKey }.groupBy { parentByKey.getValue(it.key) }
   val roots = entries.filter { it.key !in parentByKey }
   val visited = mutableSetOf<String>()

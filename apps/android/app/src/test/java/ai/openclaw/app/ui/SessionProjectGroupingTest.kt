@@ -111,6 +111,29 @@ class SessionProjectGroupingTest {
   }
 
   @Test
+  fun filedChildrenStayWithTheirFamilyOnlyInProjectView() {
+    val entries =
+      listOf(
+        session("parent", ATLAS),
+        session("filed-child", OTHER, category = "Research", parent = "parent"),
+        session("filed-grandchild", category = "Research", parent = "filed-child"),
+        session("detached", OTHER, category = "Research", parent = "parent").copy(sidebarRoot = true),
+      )
+    assertEquals(
+      listOf("#Research: filed-child,filed-grandchild,detached", "Ungrouped: parent"),
+      layout(buildSessionTreeSections(entries)),
+    )
+    assertEquals(
+      listOf("atlas: parent,>filed-child,>>filed-grandchild", "other: detached"),
+      layout(buildSessionTreeSections(entries, groupByProject = true)),
+    )
+    assertEquals(
+      listOf("Needs attention: parent,>filed-child,>>filed-grandchild", "other: detached"),
+      layout(buildSessionTreeSections(entries, groupByProject = true, hasPendingRequest = { it.key == "filed-grandchild" })),
+    )
+  }
+
+  @Test
   fun rowsWithoutProjectDataKeepTheirExistingSections() {
     val entries = listOf(session("manual", category = "Research"), session("plain"), session("pin", pinned = true))
     assertEquals(buildSessionTreeSections(entries), buildSessionTreeSections(entries, groupByProject = true))

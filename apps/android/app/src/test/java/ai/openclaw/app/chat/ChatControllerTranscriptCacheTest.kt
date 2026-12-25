@@ -1204,6 +1204,31 @@ class ChatControllerTranscriptCacheTest {
     }
 
   @Test
+  fun fullSessionRowsClearOmittedSubagentActivity() =
+    runTest {
+      for (event in listOf("sessions.changed", "session.message")) {
+        val controller =
+          createScriptedChatController {
+            respond("sessions.list", """{"sessions":[{"key":"main","hasActiveSubagentRun":true,"subagentRunState":"active"}]}""")
+          }
+        controller.refreshSessions()
+        advanceUntilIdle()
+
+        fun session() = controller.sessions.value.single()
+
+        controller.handleGatewayEvent(event, """{"sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","label":"Working"}}""")
+        assertEquals(event, true, session().hasActiveSubagentRun)
+        assertEquals(event, "active", session().subagentRunState)
+        controller.handleGatewayEvent(
+          event,
+          """{"sessionKey":"main","agentId":"main","permissionMode":null,"permissionModePending":false,"hasActiveRun":false,"activeRunIds":[],"session":{"key":"main","agentId":"main","permissionModePending":false,"hasActiveRun":false,"activeRunIds":[]}}""",
+        )
+        assertEquals(event, null, session().hasActiveSubagentRun)
+        assertEquals(event, null, session().subagentRunState)
+      }
+    }
+
+  @Test
   fun sessionListRetainsActiveHistoryAndDeepTranscriptWhenSelectionIsOmitted() =
     runTest {
       for (truncated in listOf(false, true)) {
