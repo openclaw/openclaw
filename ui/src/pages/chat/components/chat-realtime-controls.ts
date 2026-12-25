@@ -166,6 +166,11 @@ export function placeTalkCaptions(
   });
 }
 
+// Keep whitespace deltas for word boundaries without creating empty bubbles.
+function hasCaptionText(entry: RealtimeTalkConversationEntry) {
+  return entry.text.trim().length > 0;
+}
+
 export function projectRealtimeTalkConversation(
   props: Pick<
     ChatThreadProps,
@@ -197,6 +202,7 @@ export function projectRealtimeTalkConversation(
         const reply = entry.findConsultReply?.(messages);
         if (
           reply?.id &&
+          hasCaptionText(entry) &&
           !reply.hasSpeech &&
           !(entry.transcriptId && savedIds().has(entry.transcriptId))
         ) {

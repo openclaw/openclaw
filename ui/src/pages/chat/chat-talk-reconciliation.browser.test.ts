@@ -1,6 +1,7 @@
 import { createSignal } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
+import { flush } from "../../test-helpers/solid-settle.ts";
 import "../../styles.css";
 import "../../styles/chat.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
@@ -336,6 +337,14 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
     afterMessageId: "question",
   };
   let conversation = updateRealtimeTalkConversation(createRealtimeTalkConversationState(), {
+    ...delivery,
+    text: " ",
+    final: false,
+  });
+  setEntries(conversation.entries);
+  flush();
+  expect(speech()).toHaveLength(0);
+  conversation = updateRealtimeTalkConversation(conversation, {
     ...delivery,
     text: "The trail opens",
     final: false,
