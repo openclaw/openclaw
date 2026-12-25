@@ -101,17 +101,6 @@ describe("failover classification", () => {
     },
     {
       status: 503,
-      retryAfterMs: 15_000,
-      errorType: catalogMiss.type,
-      message: catalogMiss.message,
-    },
-    {
-      status: 503,
-      errorType: catalogMiss.type,
-      message: `503 ${catalogMiss.message}; Retry-After: 15 seconds`,
-    },
-    {
-      status: 503,
       errorType: catalogMiss.type,
       code: catalogMiss.code,
       message: catalogMiss.message,
@@ -135,7 +124,7 @@ describe("failover classification", () => {
   });
 
   it.each([500, 502, 503])(
-    "counts Retry-After alone as an outage only for a 503 (HTTP %i)",
+    "keeps an invalid request terminal when Retry-After is its only outage sign (HTTP %i)",
     (status) => {
       const error = {
         type: validation.errorType,
@@ -160,24 +149,18 @@ describe("failover classification", () => {
         details: projected.errorBody ? [projected.errorBody] : [],
       };
       const classification = classifyFailoverSignal(signal, noPlugin);
-      const retried = status === 503;
-      expect(classification).toEqual({
-        kind: "reason",
-        reason: retried ? "server_error" : "format",
-      });
-      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(retried);
+      expect(classification).toEqual({ kind: "reason", reason: "format" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
     },
   );
 
-  it.each([
-    { status: 503, code: undefined },
-    { status: 502, code: catalogMiss.code },
-  ])("keeps a validation code in a detail body terminal despite outage evidence: %j", (outage) => {
+  it("keeps a validation code in a detail body terminal despite an outage code", () => {
     const signal = {
-      ...outage,
+      status: 502,
+      code: catalogMiss.code,
       retryAfterMs: 15_000,
       errorType: validation.errorType,
-      message: `${outage.status} ${rejected.message}; Retry-After: 15 seconds`,
+      message: `502 ${rejected.message}; Retry-After: 15 seconds`,
       details: [JSON.stringify({ error: { ...validationError, message: rejected.message } })],
     };
     const classification = classifyFailoverSignal(signal, noPlugin);

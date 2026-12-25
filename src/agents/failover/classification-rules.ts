@@ -1,4 +1,3 @@
-import { hasExplicitRetryText } from "@openclaw/ai/internal/retry-after";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { isTransientNetworkError } from "../../infra/retryable-network-errors.js";
 import {
@@ -391,21 +390,19 @@ const FAILOVER_ERROR_TYPE_REASONS = new Map<string, FailoverReason>([
   ["overloaded_error", "overloaded"],
 ]);
 const TEMPORARILY_UNAVAILABLE_RE = /temporarily[_ ]unavailable/i;
-// Retry timing alone counts only for a 503. A gateway can attach it to a rejected request in any
-// other 5xx, and that rejection must stay terminal (#140987). The provider-error projection also
-// writes the delay into the message, so its text follows the same rule.
+// Whether a 5xx names a temporary outage in its code or text. Retry timing alone does not count: a
+// gateway can attach it to a rejected request too, and that rejection must stay terminal (#140987).
 export function hasTemporaryServerOutageEvidence(
   signal: FailoverSignal,
   status: number | undefined,
 ): boolean {
-  if (status === undefined || status < 500 || status >= 600) {
-    return false;
-  }
-  const texts = [signal.code, signal.message, ...(signal.details ?? [])];
   return (
-    texts.some((text) => Boolean(text && TEMPORARILY_UNAVAILABLE_RE.test(text))) ||
-    (status === 503 &&
-      (signal.retryAfterMs !== undefined || texts.some((text) => hasExplicitRetryText(text))))
+    status !== undefined &&
+    status >= 500 &&
+    status < 600 &&
+    [signal.code, signal.message, ...(signal.details ?? [])].some((text) =>
+      Boolean(text && TEMPORARILY_UNAVAILABLE_RE.test(text)),
+    )
   );
 }
 export function classifyCoreFailoverReasonFromErrorType(
