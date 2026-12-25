@@ -55,7 +55,6 @@ export function createBtwPresenter(deps: {
       }
       runs.forget(runId);
       if (waiting) {
-        // The sender may replace a provisional ID with its accepted ID in the same turn.
         queueMicrotask(() => {
           if (!runs.hasValue("waiting")) {
             stopWaiting();

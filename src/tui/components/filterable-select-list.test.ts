@@ -112,7 +112,11 @@ describe("FilterableSelectList", () => {
       label: `session-${String(i).padStart(2, "0")}`,
     }));
     const rows = (list: FilterableSelectList) =>
-      list.render(80).slice(1).join("\n").match(/session-\d{2}/gu) ?? [];
+      list
+        .render(80)
+        .slice(1)
+        .join("\n")
+        .match(/session-\d{2}/gu) ?? [];
 
     it.each([false, true])("keeps the right window and selection (stable=%s)", (stable) => {
       const list = createList(many, 5);

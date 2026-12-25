@@ -264,7 +264,8 @@ export class CustomEditor extends Editor {
       );
       if (index >= 0) {
         const plain = rows.map((line) => line.split(CURSOR_MARKER).join(""));
-        plain[index] = `${" ".repeat(prefix.length)}${CURSOR_MARKER}${plain[index]?.slice(prefix.length)}`;
+        plain[index] =
+          `${" ".repeat(prefix.length)}${CURSOR_MARKER}${plain[index]?.slice(prefix.length)}`;
         return plain;
       }
     }

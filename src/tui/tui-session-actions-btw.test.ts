@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { createOverlayHandle } from "./tui-overlay-handle.test-support.js";
 import { createBtwPresenter } from "./tui-btw-overlay.js";
+import { createOverlayHandle } from "./tui-overlay-handle.test-support.js";
 import {
   createBaseState,
   createTestSessionActions,

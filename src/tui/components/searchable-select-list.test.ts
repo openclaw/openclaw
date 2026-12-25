@@ -133,7 +133,11 @@ describe("SearchableSelectList", () => {
   describe("scroll window", () => {
     const many = Array.from({ length: 20 }, (_, i) => item(`item-${String(i).padStart(2, "0")}`));
     const rows = (list: SearchableSelectList) =>
-      list.render(80).slice(1).join("\n").match(/item-\d{2}/gu) ?? [];
+      list
+        .render(80)
+        .slice(1)
+        .join("\n")
+        .match(/item-\d{2}/gu) ?? [];
 
     it.each([false, true])("keeps the right window and selection (stable=%s)", (stable) => {
       const list = makeList(many, theme, 5);
