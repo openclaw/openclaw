@@ -168,9 +168,11 @@ export function createSharedWorkspaceOriginalPathCheck(migration: SharedWorkspac
       .toLowerCase()
       .toUpperCase()
       .toLowerCase()
+      .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
       .normalize("NFC");
   const parts = (value: string) =>
     path.relative(migration.rootDir, value).split(path.sep).filter(Boolean);
+  const plainName = (name: string) => /^[A-Za-z0-9._-]+$/u.test(name);
   const excluded = [
     migration.workspaceDir,
     path.join(migration.rootDir, LEGACY_WORKSPACE_STATE_CURRENT_FILENAME),
@@ -186,11 +188,22 @@ export function createSharedWorkspaceOriginalPathCheck(migration: SharedWorkspac
     const originalKey = key(original);
     const requested = parts(original);
     return !excluded.some(({ parts: retained, key: excludedKey }) => {
-      if (!isPathInside(excludedKey, originalKey)) {
+      const foldedMatch = isPathInside(excludedKey, originalKey);
+      if (retained[0] === ".." || path.isAbsolute(retained.join(path.sep))) {
+        return foldedMatch;
+      }
+      if (retained.length > requested.length) {
         return false;
       }
-      if (retained[0] === ".." || retained.every((part, index) => part === requested[index])) {
+      if (retained.every((part, index) => part === requested[index])) {
         return true;
+      }
+      if (
+        !foldedMatch &&
+        process.platform !== "win32" &&
+        retained.every((part, index) => plainName(part) && plainName(requested[index]!))
+      ) {
+        return false;
       }
       return [migration.rootDir, migration.workspaceDir].some((rootDir) => {
         try {
@@ -210,6 +223,9 @@ export function createSharedWorkspaceOriginalPathCheck(migration: SharedWorkspac
                 : fsSync.lstatSync(right, { bigint: true, throwIfNoEntry: false });
             if (!first || !second) {
               if (first || second) {
+                return false;
+              }
+              if (!foldedMatch) {
                 return false;
               }
               const asciiCase =

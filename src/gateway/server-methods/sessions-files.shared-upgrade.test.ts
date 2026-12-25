@@ -312,6 +312,9 @@ it("preserves released historical file links without reopening the shared parent
         code: "ENOENT",
       });
       expect(await fs.readFile(path.join(sharedRoot, "COLLISION.CSS"), "utf8")).toBe("other {}");
+      expect(await fs.readFile(path.join(sharedRoot, "col\u00ADlision.css"), "utf8")).toBe(
+        "other {}",
+      );
     }
     const caseVariant =
       !casefoldDestination &&
@@ -418,6 +421,13 @@ it("preserves released historical file links without reopening the shared parent
         ? [true, { file: { content: "moved {}" } }]
         : [false, undefined, { details: { reason: "outside_session_boundary" } }],
     );
+    if (casefoldDestination) {
+      expect(await read("col\u00ADlision.css", earlier)).toMatchObject([
+        false,
+        undefined,
+        { details: { reason: "outside_session_boundary" } },
+      ]);
+    }
     expect(
       await request("assets", {
         path: "notes.txt",
