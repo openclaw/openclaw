@@ -676,6 +676,14 @@ it.each([
       status: "skipped",
       reason: "already-current",
     });
+    registry.plugins.push({ ...registry.plugins[0]!, id: "other-plugin", status: "error" });
+    await bootReady();
+    await Promise.all(backgroundWork);
+    const partial = JSON.stringify((await getUpdateRunAsync(run.runId))!.steps);
+    expect(partial).toContain("other-plugin");
+    expect(partial).not.toContain("my-plugin");
+    registry.plugins[1]!.status = "loaded";
+
     await bootReady();
     await Promise.all(backgroundWork);
 

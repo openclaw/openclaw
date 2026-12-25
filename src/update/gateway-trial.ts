@@ -8,6 +8,7 @@ import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import type { UpdateRunStepInput } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
+import { UPDATE_OWED_STEP_HISTORY } from "../infra/update-run-owed-step.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
 import {
@@ -145,15 +146,15 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
           }),
         };
       }
-      const lastRun = (await listUpdateRunsAsync()).find((run) => run.after?.version === VERSION);
+      const lastRun = (await listUpdateRunsAsync({ limit: UPDATE_OWED_STEP_HISTORY })).find(
+        (run) => run.after?.version === VERSION,
+      );
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
       if (
         lastRun?.after &&
         (!pluginStep ||
           ["pending", "in_progress"].includes(pluginStep.status) ||
-          (pluginStep.status === "failed" &&
-            step.status === "completed" &&
-            step.settlePluginConvergence)) &&
+          (pluginStep.status === "failed" && step.settlePluginConvergence)) &&
         (!lastRun.after.buildId || lastRun.after.buildId === resolveRuntimeServiceBuildId())
       ) {
         await recordUpdateRunStepAsync(lastRun.runId, { failureFacts: [], detail: "", ...step });
