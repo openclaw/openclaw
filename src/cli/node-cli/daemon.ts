@@ -9,6 +9,7 @@ import {
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
 import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
+import { normalizePathForComparison, resolveStateDir } from "../../config/paths.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
@@ -37,7 +38,6 @@ import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { resolveRequiredHomeDir } from "../../infra/home-dir.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
 import { retainNodeHostCloudflareAccessEnv } from "../../node-host/gateway-cloudflare-access.js";
@@ -232,15 +232,32 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     }
     return;
   }
-  const serviceHome = resolveRequiredHomeDir(
-    mergeGatewayServiceEnv(process.env, existingServiceCommand),
-  );
-  const shellHome = resolveRequiredHomeDir(process.env);
-  if (existingManagedCommand && serviceHome !== shellHome) {
+  const canUseSavedPairing = async () => {
+    const savedGateway = (await loadNodeHostConfig(installEnv))?.gateway;
+    const identity = savedGateway
+      ? await loadDeviceIdentityIfPresentAsync({ env: installEnv })
+      : null;
+    return Boolean(
+      identity &&
+      (await canReuseNodeHostDeviceToken({
+        savedGateway,
+        gatewayCandidates: [{ host, port, contextPath, tls: Boolean(tls) }],
+        deviceId: identity.deviceId,
+        env: installEnv,
+      })),
+    );
+  };
+  const serviceState = resolveStateDir(mergeGatewayServiceEnv(process.env, existingServiceCommand));
+  const shellState = resolveStateDir(process.env);
+  if (
+    existingManagedCommand &&
+    normalizePathForComparison(serviceState) !== normalizePathForComparison(shellState)
+  ) {
+    const paired = gatewayTarget?.kind === "openclaw-id" || (await canUseSavedPairing());
     fail(
-      `The node service uses the OpenClaw home ${serviceHome}, but this shell uses ${shellHome}. The service was not changed.`,
+      `The node service uses the pairing in ${serviceState}, but this shell uses ${shellState}. The service was not changed.`,
       [
-        `To use ${shellHome} instead, pair a node there and run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
+        `To use ${shellState} instead, ${paired ? "" : "pair a node from this shell and "}run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
       ],
     );
     return;
@@ -309,23 +326,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     delete environment.OPENCLAW_GATEWAY_PASSWORD;
     delete environment.CF_ACCESS_CLIENT_ID;
     delete environment.CF_ACCESS_CLIENT_SECRET;
-  } else if (!opts.authFromEnv) {
-    const savedGateway = (await loadNodeHostConfig(installEnv))?.gateway;
-    const identity = savedGateway
-      ? await loadDeviceIdentityIfPresentAsync({ env: installEnv })
-      : null;
-    if (
-      identity &&
-      (await canReuseNodeHostDeviceToken({
-        savedGateway,
-        gatewayCandidates: [{ host, port, contextPath, tls: Boolean(tls) }],
-        deviceId: identity.deviceId,
-        env: installEnv,
-      }))
-    ) {
-      delete environment.OPENCLAW_GATEWAY_TOKEN;
-      delete environment.OPENCLAW_GATEWAY_PASSWORD;
-    }
+  } else if (!opts.authFromEnv && (await canUseSavedPairing())) {
+    delete environment.OPENCLAW_GATEWAY_TOKEN;
+    delete environment.OPENCLAW_GATEWAY_PASSWORD;
   }
   if (cloudflareAccess && existingManagedCommand) {
     retainNodeHostCloudflareAccessEnv({
