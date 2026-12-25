@@ -182,6 +182,7 @@ it("reuses runtime resolution until model inputs change, including mutable defau
   expect(control.resolveAgentRuntime()?.id).toBe("local");
 
   request.mockResolvedValue({ models: [{ ...luna, agentRuntime: hosted }] });
+  invalidateModelCatalogCache(context.gateway.snapshot.client!);
   control.invalidate();
   control.load(context, "main", true, { agent });
   await vi.waitFor(() => expect(control.resolveAgentRuntime()?.id).toBe("hosted"));
@@ -881,6 +882,7 @@ it("keeps a fresh explicit speed choice in the create request after catalog refr
   control.selectModel("openai/speed-fixture");
   controlElement(renderControl(control, context, "main"), "speed-option", "ultrafast")!.click();
   request.mockResolvedValue({ models: [{ ...model, serviceTiers: ["default", "priority"] }] });
+  invalidateModelCatalogCache(context.gateway.snapshot.client!);
   control.invalidate();
   control.load(context, "main", true);
   await control.metadataRead;
@@ -1114,6 +1116,7 @@ it("preserves an explicit Access choice across model and catalog changes", async
   control.selectModel("openai/gpt-5.6-sol");
   expect(control.draftSelection("main")).toMatchObject({ cyberAccessProgram: "daybreak_red" });
   request.mockResolvedValue({ models: [] });
+  invalidateModelCatalogCache(context.gateway.snapshot.client!);
   control.invalidate();
   control.load(context, "main", true, { preference });
   await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));

@@ -681,6 +681,7 @@ describe("model selection policy", () => {
       const writes = vi.spyOn(first.gateway, "persistModelPreference");
 
       catalog = restricted;
+      invalidateModelCatalogCache(client);
       control.invalidate();
       await loadModelCatalog(client, scope);
       first.place.adoptAgentDefaults();
@@ -698,6 +699,7 @@ describe("model selection policy", () => {
       expect(writes).not.toHaveBeenCalled();
 
       catalog = { ...restricted, models: [...models, savedModel] };
+      invalidateModelCatalogCache(client);
       control.invalidate();
       await loadModelCatalog(client, scope);
       const next = prefs.make(first.context.gateway);
@@ -708,6 +710,7 @@ describe("model selection policy", () => {
       const repairs = vi.spyOn(next.gateway, "persistModelPreference");
       first.request.mockClear();
       catalog = { models };
+      invalidateModelCatalogCache(client);
       next.place.modelControl.invalidate();
       await loadModelCatalog(client, scope);
       next.place.adoptAgentDefaults();
