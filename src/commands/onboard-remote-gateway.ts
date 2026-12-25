@@ -122,17 +122,23 @@ export async function runRemoteGatewayInferenceOnboarding(
       params.prompter ?? (await import("../wizard/clack-prompter.js")).createClackPrompter();
     let result: WizardNextResult | undefined;
     try {
+      // The Gateway starts a new provider sign-in through its own method; the other one refuses it.
+      const signIn = params.kind === "provider-auth";
       result = await request<WizardStartResult>({
-        method: "openclaw.setup.activate.start",
+        method: signIn ? "openclaw.setup.auth.start" : "openclaw.setup.activate.start",
         params: {
           sessionId,
-          kind: params.kind,
           ...(params.modelTarget ? { modelTarget: params.modelTarget } : {}),
           ...(params.agentId ? { agentId: params.agentId } : {}),
-          ...(params.modelRef !== undefined ? { modelRef: params.modelRef } : {}),
           ...(params.authChoice !== undefined ? { authChoice: params.authChoice } : {}),
-          ...(params.apiKey !== undefined ? { apiKey: params.apiKey } : {}),
           ...(gatewayWorkspace ? { workspace: gatewayWorkspace } : {}),
+          ...(signIn
+            ? {}
+            : {
+                kind: params.kind,
+                ...(params.modelRef !== undefined ? { modelRef: params.modelRef } : {}),
+                ...(params.apiKey !== undefined ? { apiKey: params.apiKey } : {}),
+              }),
         },
         timeoutMs: activationTimeoutMs(params.kind),
         onHelloOk: (hello) => {
@@ -229,7 +235,12 @@ export async function runRemoteGatewayInferenceOnboarding(
             }
           },
         });
-        if (!restartBootId || verification.ok || verification.status !== "unavailable") {
+        // Saved settings take a moment to become active, also without a restart.
+        if (
+          verification.ok ||
+          verification.status !== "unavailable" ||
+          (!restartBootId && performance.now() >= restartDeadline)
+        ) {
           const requestedModelRef = params.modelRef || undefined;
           const requestedModelTarget = params.modelTarget || undefined;
           if (activation.modelTarget !== requestedModelTarget) {

@@ -23,6 +23,7 @@ import { resolveAgentModelPrimaryValue as primaryModel } from "../config/model-i
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { mergePluginDeclaredSurfaces } from "../plugins/capability-summary.js";
 import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
+import * as providerChoices from "../plugins/provider-auth-choices.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
 import { renderClassifiedAssistantRequestFailureCopy } from "../shared/provider-run-failure-presentation.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
@@ -738,6 +739,127 @@ describe("setup activation credentials and configuration", () => {
     });
   });
 
+  it("saves no free sign-in that would leave another model selected", async () => {
+    const setup = await fixture({ onboardingFree: true, authMethod: "api_key" });
+    for (const kind of ["provider-auth", "api-key"] as const) {
+      expect(
+        await setup.activate(kind, undefined, { apiKey: credential.key, selectModel: false }),
+      ).toMatchObject({ ok: false, error: expect.stringContaining("must select its free model") });
+    }
+    expectCalls(setup, 0, 0);
+    expect(setup.readProfile()).toBeUndefined();
+    expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
+  });
+
+  it.each([
+    ["returns another credential type", { subscription: true }],
+    ["returns no account", { profiles: [] }],
+  ])("refuses a free sign-in that %s", async (_case, options) => {
+    const setup = await fixture({ onboardingFree: true, ...options });
+    expect(await setup.activate()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("must return an API key"),
+    });
+    expectCalls(setup, 1, 0);
+    expect(setup.readProfile()).toBeUndefined();
+  });
+
+  it("refuses a free sign-in whose starter model is another one", async () => {
+    const setup = await fixture({ onboardingFree: true });
+    setup.provider.auth[0]!.starterModel = "openai/gpt-5.4";
+    expect(await setup.activate()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`must declare ${modelRef} as its starter model`),
+    });
+    expectCalls(setup, 1, 0);
+    expect(setup.readProfile()).toBeUndefined();
+  });
+
+  it("starts free with the free model even when another one is requested", async () => {
+    const setup = await fixture({ onboardingFree: true, authMethod: "api_key" });
+    expect(
+      await setup.activate("api-key", undefined, {
+        apiKey: credential.key,
+        modelRef: "openai/gpt-5.4",
+      }),
+    ).toMatchObject({ ok: true, modelRef });
+    expectCalls(setup, 1, 1);
+  });
+
+  it("checks a saved free sign-in only with its free model", async () => {
+    const setup = await fixture({ onboardingFree: true });
+    setup.run.mockRejectedValueOnce(new Error("Fixture verification failed"));
+    expect(await setup.activate()).toMatchObject({ ok: false });
+    const saved = setup.readProfile();
+    assert.ok(saved);
+    const kind = `saved-auth:${encodeURIComponent(saved[0])}` as const;
+    expect((await setup.detect()).candidates).toEqual([
+      expect.objectContaining({ kind, modelRef, free: true }),
+    ]);
+
+    expect(await setup.activate(kind, undefined, { modelRef: "openai/gpt-5.4" })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`only checks ${modelRef}`),
+    });
+    expectCalls(setup, 1, 1);
+    expect(await setup.activate(kind)).toMatchObject({ ok: true, modelRef });
+  });
+
+  it("keeps the provider key in the config through a failed and a successful free start", async () => {
+    const setup = await fixture({ onboardingFree: true, authMethod: "api_key" });
+    const ownKey = "own-config-key";
+    setup.config.models!.providers!.openai!.apiKey = ownKey;
+    await writeConfig(setup, setup.config);
+    const configKey = async () =>
+      (await readSnapshot()).sourceConfig.models?.providers?.openai?.apiKey;
+
+    setup.run.mockRejectedValueOnce(new Error("Fixture verification failed"));
+    expect(await setup.activate("api-key", true, { apiKey: credential.key })).toMatchObject({
+      ok: false,
+    });
+    expect(await configKey()).toBe(ownKey);
+    const saved = setup.readProfile();
+    assert.ok(saved);
+
+    const kind = `saved-auth:${encodeURIComponent(saved[0])}` as const;
+    expect(await setup.activate(kind, true)).toMatchObject({ ok: true, modelRef });
+    expect(await configKey()).toBe(ownKey);
+    expect(primaryModel((await readSnapshot()).sourceConfig.agents?.defaults?.model)).toBe(
+      `${modelRef}@${saved[0]}`,
+    );
+  });
+
+  it("still checks an activated free account with its free model in a later setup", async () => {
+    const setup = await fixture({ onboardingFree: true, authMethod: "api_key" });
+    const [freeChoice] = providerChoices.resolveManifestProviderAuthChoices();
+    assert.ok(freeChoice);
+    const { onboardingFree: _free, ...ordinary } = freeChoice;
+    vi.mocked(providerChoices.resolveManifestProviderAuthChoices).mockReturnValue([
+      { ...ordinary, methodId: "ordinary", choiceId: "ordinary" },
+      freeChoice,
+    ]);
+    setup.provider.auth.push({
+      ...setup.provider.auth[0]!,
+      id: "ordinary",
+      starterModel: "openai/gpt-5.4",
+    });
+
+    expect(await setup.activate("api-key", true, { apiKey: credential.key })).toMatchObject({
+      ok: true,
+    });
+    const activated = setup.readProfile();
+    assert.ok(activated);
+    expect(activated[1].setup).toBeUndefined();
+    const kind = `saved-auth:${encodeURIComponent(activated[0])}` as const;
+    expect((await setup.detect()).candidates).toContainEqual(
+      expect.objectContaining({ kind, modelRef, free: true }),
+    );
+    expect(await setup.activate(kind, true, { modelRef: "openai/gpt-5.4" })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`only checks ${modelRef}`),
+    });
+  });
+
   it("promotes only the explicitly chosen alternate model after it verifies with the saved sign-in", async () => {
     const setup = await fixture({ primaryModel: "stable/working" });
     const alternateModel = "gpt-5.4";
@@ -781,19 +903,60 @@ describe("setup activation credentials and configuration", () => {
     );
   });
 
-  it("reports a saved sign-in whose model is at capacity in one plain sentence", async () => {
+  it.each([
+    [
+      "Selected model is at capacity",
+      "the provider is busy or limiting requests. Wait a few minutes, then try again.",
+    ],
+    [
+      "429 Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day",
+      "your usage limit with this provider is used up. Try again after it resets, add credits with the provider, or connect another one.",
+    ],
+  ])("reports a saved sign-in whose model answered %s in one plain sentence", async (raw, why) => {
     const setup = await fixture();
-    setup.run.mockRejectedValueOnce(new Error("Selected model is at capacity"));
+    setup.run.mockRejectedValueOnce(new Error(raw));
+    const onCredentialSaved = vi.fn();
 
-    expect(await setup.activate()).toEqual({
+    expect(await setup.activate(undefined, undefined, { onCredentialSaved })).toEqual({
       ok: false,
       status: "rate_limit",
-      error:
-        "Your sign-in is saved. The model check failed because the provider is busy or limiting requests. Wait a few minutes, then try again.",
+      error: `Your sign-in is saved. The model check failed because ${why}`,
       disposition: "rejected-before-promotion",
     });
-    expect(setup.readProfile()?.[1]).toMatchObject(credential);
+    const saved = setup.readProfile();
+    assert.ok(saved);
+    expect(saved[1]).toMatchObject(credential);
+    const retry = { kind: `saved-auth:${encodeURIComponent(saved[0])}`, modelRef };
+    expect(onCredentialSaved.mock.calls).toEqual([[retry]]);
+    // Later setup offers the account with the model it was saved for, not the provider's default.
+    expect((await setup.detect()).candidates).toEqual([expect.objectContaining(retry)]);
     expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
+  });
+
+  it.each([
+    ["may load a plugin for the first model", undefined, false],
+    ["keeps a model in use working", `${modelRef}@openai:fixture`, true],
+  ])("with a key already saved, a new sign-in %s", async (_case, primary, preserved) => {
+    const setup = await fixture();
+    const original = { ...credential, key: "working-original-key" };
+    const configured = structuredClone(setup.config);
+    assert(configured.agents?.defaults);
+    if (primary) {
+      configured.agents.defaults.model = { primary };
+    } else {
+      delete configured.agents.defaults.model;
+    }
+    configured.auth = { profiles: { "openai:fixture": { provider: "openai", mode: "api_key" } } };
+    await saveProfile(setup, "openai:fixture", configured, original);
+    await writeConfig(setup, configured);
+    vi.mocked(setup.prompter.confirm).mockResolvedValue(true);
+    const commit = vi.spyOn(activationTransition, "commitSetupInferenceActivation");
+
+    expect(await setup.activate()).toMatchObject({ ok: true, modelRef });
+    expect(commit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ preserveWorkingConnection: preserved }),
+    );
+    expect(readAuthStore(setup.agentDir).profiles["openai:fixture"]).toEqual(original);
   });
 
   it("keeps working credentials and rotation after rejected replacement", async () => {

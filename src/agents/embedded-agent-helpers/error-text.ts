@@ -32,6 +32,7 @@ import { formatRunFailurePresentationText } from "../../shared/run-failure-notic
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   appendProviderErrorDetail,
+  formatDataPolicyErrorCopy,
   renderAssistantFormatFailureCopy,
   renderAssistantRequestFailureCopy,
   renderFormatErrorCopy,
@@ -204,6 +205,10 @@ export function formatAssistantErrorText(
   const diskSpaceCopy = formatDiskSpaceErrorCopy(raw);
   if (diskSpaceCopy) {
     return diskSpaceCopy;
+  }
+  const dataPolicyCopy = formatDataPolicyErrorCopy(raw);
+  if (dataPolicyCopy) {
+    return dataPolicyCopy;
   }
   const runtimeCopy = RUNTIME_FAILURE_COPY[providerRuntimeFailureKind];
   if (runtimeCopy) {

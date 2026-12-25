@@ -693,10 +693,12 @@ async function verifyAndActivateCandidate(
       },
     };
     await commitSetupInferenceActivation({
+      // Selecting the first model may have to load its plugin, also when the provider already has a
+      // saved key: without a model in use, there is no working connection to keep.
       preserveWorkingConnection: Boolean(
-        savedCredential?.setup?.replacement ||
-        (params.selectModel !== false &&
-          (baselineRoute.route || resolveAgentEffectiveModelPrimary(cfg, routeAgentId))),
+        params.selectModel === false
+          ? savedCredential?.setup?.replacement
+          : baselineRoute.route || resolveAgentEffectiveModelPrimary(cfg, routeAgentId),
       ),
       requireApplied: params.automaticSetup,
       assertCurrent: () => throwIfSetupInferenceCancelled(params),

@@ -267,6 +267,7 @@ export function projectSetupInferenceConfig(params: {
   credential?: AuthProfileCredential;
   pluginId?: string;
   agentRuntimeId?: string;
+  keepProviderKey?: boolean;
 }): OpenClawConfig {
   const config = structuredClone(params.base);
   if (params.profileId) {
@@ -283,7 +284,13 @@ export function projectSetupInferenceConfig(params: {
   if (providerEntry) {
     const { providerKey, providerConfig } = providerEntry;
     const selectedProvider = structuredClone(providerConfig);
-    if (params.profileId) {
+    const ownKey = params.keepProviderKey
+      ? resolveMergedModelProviderEntry(params.base, provider)?.providerConfig.apiKey
+      : undefined;
+    if (ownKey) {
+      // The selected model names its own profile, so other uses of this provider keep their key.
+      selectedProvider.apiKey = structuredClone(ownKey);
+    } else if (params.profileId) {
       if (params.credential?.type === "api_key" || params.credential?.type === "token") {
         if (!parseSecretRef(selectedProvider.apiKey, params.prepared.secrets?.defaults)) {
           const key =

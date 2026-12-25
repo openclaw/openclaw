@@ -311,6 +311,27 @@ it("routes --device-code to the declared device-code sign-in under another metho
   ).resolves.toEqual({ sessionId: "login", authChoice: "openai/openai", agentId: undefined });
 });
 
+it("sends a free start to setup, which also selects its model", async () => {
+  vi.mocked(resolveManifestDeclaredProviderAuthChoices).mockReturnValueOnce([
+    {
+      pluginId: "fixture",
+      providerId: "fixture",
+      methodId: "free",
+      choiceId: "fixture-free",
+      choiceLabel: "Fixture free models",
+      appGuidedAuth: "oauth",
+      onboardingFree: true,
+    },
+  ]);
+  await expect(
+    readGatewayLoginParams(
+      { provider: "fixture", method: "free" },
+      "login",
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow("openclaw onboard --auth-choice fixture-free");
+});
+
 it("renders device codes and sends selection answers on the admitted session", async () => {
   prompts.select.mockResolvedValueOnce("keep");
   const h = gateway([

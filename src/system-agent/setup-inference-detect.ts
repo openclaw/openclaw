@@ -250,6 +250,7 @@ async function listSavedSetupInferenceCandidates(
           : "Verify this saved sign-in to use it. No new sign-in is needed.",
       recommended: false,
       credentials: !rejected,
+      ...(choice?.onboardingFree ? { free: true as const } : {}),
       ...(choice?.icon ? { icon: choice.icon } : {}),
       ...(choice?.website ? { website: choice.website } : {}),
     });

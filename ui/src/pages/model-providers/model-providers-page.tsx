@@ -3,11 +3,12 @@ import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profi
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import type { ModelSetupFirstRunState } from "../model-setup/model-setup-owner.ts";
 import { modelCatalogRef } from "./data.ts";
-import { buildLoginProviders } from "./login-providers.ts";
+import { buildLoginProviders, findFreeStart } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
-import type { ModelProvidersRouteData } from "./route.ts";
+import { modelProvidersFirstRun, type ModelProvidersRouteData } from "./route.ts";
 import {
   ModelProviders,
   renderModelProvidersPageShell as ModelProvidersPageShell,
@@ -57,16 +58,21 @@ export function ModelProvidersContent(props: {
     />
   );
   const [firstRunDiscovery, setFirstRunDiscovery] = createSignal(false);
-  const [firstRunState, setFirstRunState] = createSignal({ unresolved: false, detected: false });
-  const resultsBelow = createMemo<boolean | undefined>((placed) => {
-    if (placed !== undefined) {
-      return placed;
-    }
-    const view = current().props;
-    return showProviderDetails() && !view.loading ? !firstRunState().detected : undefined;
+  const [firstRunState, setFirstRunState] = createSignal<ModelSetupFirstRunState>({
+    unresolved: false,
+    detected: false,
+    candidates: [],
   });
-  const firstRunSetup = (
-    <Show when={props.firstRun}>
+  const firstRunSetup = (findingAi: () => boolean) => {
+    const resultsBelow = createMemo<boolean | undefined>((placed) => {
+      if (placed !== undefined) {
+        return placed;
+      }
+      return showProviderDetails() && !current().props.loading && !findingAi()
+        ? !firstRunState().detected
+        : undefined;
+    });
+    return (
       <Loading>
         <FirstRunModelSetup
           discoveryOpen={firstRunDiscovery()}
@@ -80,8 +86,8 @@ export function ModelProvidersContent(props: {
           }}
         />
       </Loading>
-    </Show>
-  );
+    );
+  };
   const agentFailuresOnly = createMemo(() => {
     const failures = current().cards.filter((card) => card.catalogStatus === "unavailable");
     return (
@@ -95,6 +101,17 @@ export function ModelProvidersContent(props: {
       allowQuickApiKey: true,
     }),
   );
+  const freeStart = createMemo(() => {
+    const choice = findFreeStart(props.controller.mutations.authStatus());
+    return choice && { id: choice.authProvider, label: choice.groupLabel ?? choice.label, choice };
+  });
+  // An installed tool without a sign-in, a refused sign-in or a utility model cannot answer.
+  const aiFound = () =>
+    firstRunState().candidates.some(
+      ({ credentials, modelTarget }) => credentials !== false && modelTarget !== "utility",
+    );
+  const canConnect = () =>
+    current().props.canMutate && !props.controller.login.busy && !firstRunState().unresolved;
   const connectableProviders = createMemo(
     () => new Set(catalogProviders().flatMap((group) => group.authProviders)),
   );
@@ -121,7 +138,7 @@ export function ModelProvidersContent(props: {
           logoutSaving={props.controller.logoutSaving()}
           providerDetailsReady={showProviderDetails()}
           accountRecovery={<Recovery />}
-          firstRunSetup={firstRunSetup}
+          firstRunSetup={props.firstRun ? firstRunSetup : undefined}
           firstRunUnresolved={firstRunState().unresolved}
           installedAgents={current().installedAgentsAvailable ? installedAgents : undefined}
           modelPull={modelPull}
@@ -138,14 +155,16 @@ export function ModelProvidersContent(props: {
           onCatalogConnect={(providerId) => {
             const { login } = props.controller;
             const group = catalogProviders().find((entry) => entry.id === providerId);
-            if (
-              group &&
-              current().props.canMutate &&
-              !login.busy &&
-              !firstRunState().unresolved &&
-              !login.enter(group)
-            ) {
+            if (group && canConnect() && !login.enter(group)) {
               void login.open(group.authProviders, { select: group.id });
+            }
+          }}
+          freeProvider={freeStart()}
+          aiAlreadyFound={props.firstRun && !firstRunState().detected ? undefined : aiFound()}
+          onStartFree={() => {
+            const free = freeStart();
+            if (free && canConnect()) {
+              props.controller.login.startChoice(free.choice, true);
             }
           }}
           onDiscover={() =>
@@ -191,7 +210,11 @@ function FirstRunModelProviders(props: ModelProvidersPageProps) {
 }
 
 function ModelProvidersPageBody(props: ModelProvidersPageProps) {
-  const firstRun = createMemo(() => props.routeData?.firstRun === true);
+  // Until the loader answers, the URL decides. Starting as plain Settings would replace the page,
+  // and drop what the person already chose, once the data arrives.
+  const firstRun = createMemo(
+    () => props.routeData?.firstRun ?? modelProvidersFirstRun(window.location.search),
+  );
   return (
     <Show when={firstRun()} fallback={<SettingsModelProviders {...props} />}>
       <FirstRunModelProviders {...props} />

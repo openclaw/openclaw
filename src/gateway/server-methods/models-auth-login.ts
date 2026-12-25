@@ -8,8 +8,17 @@ import {
   errorShape,
   validateSystemAgentSetupAuthStartParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
-import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
+import {
+  resolveAmbientOwnerAgentId,
+  resolveNativeModelPrimary,
+} from "../../agents/agent-scope-config.js";
+import { resolveAgentDir, resolveDefaultAgentId } from "../../agents/agent-scope.js";
+import { resolveAuthProfileMetadata } from "../../agents/auth-profiles/identity.js";
+import {
+  loadAuthProfileStoreWithoutExternalProfilesAsync,
+  resolvePersistedAuthProfileOwnerAgentDirAsync,
+} from "../../agents/auth-profiles/store-runtime.js";
+import { hasRejectedSetupSignIn } from "../../agents/auth-profiles/usage-state.js";
 import { runModelsAuthLoginFlowForGateway } from "../../commands/models/auth.js";
 import { normalizeAgentModelRefForConfig } from "../../config/model-input.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
@@ -24,6 +33,7 @@ import {
 import { createNonExitingRuntime } from "../../runtime.js";
 import { ProviderCredentialsSavedError } from "../../shared/provider-auth-result.js";
 import { toSavedAuthSetupKind } from "../../system-agent/setup-inference-core.js";
+import { promptCheckSavedFreeSignIn } from "../../wizard/saved-free-sign-in.js";
 import { WizardSession } from "../../wizard/session.js";
 import { refreshModelAuthStateAfterMutation } from "../model-auth-refresh.js";
 import { createProviderBrowserAuthSession } from "../provider-browser-auth.js";
@@ -166,7 +176,7 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
           : undefined;
       };
       const ownerKey = resolveSystemAgentSessionOwnerKey({ client });
-      if (choice.appGuidedAuth && choice.credentialOnly !== true) {
+      if (choice.appGuidedAuth && choice.credentialOnly !== true && !choice.onboardingFree) {
         await startSetupActivationWizard({
           request: options,
           sessionId: params.sessionId,
@@ -248,6 +258,66 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                 assertCurrent();
                 browser?.assertCurrent();
               };
+              if (choice.onboardingFree) {
+                // Setup keeps this account apart from existing ones and remembers its free model.
+                // Starting again can check that account instead of saving another one.
+                const config = context.getRuntimeConfig();
+                const agentDir = resolveAgentDir(
+                  config,
+                  resolveAmbientOwnerAgentId(config, params.agentId),
+                );
+                const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
+                const pending = Object.entries(store.profiles)
+                  .filter(
+                    ([, { setup }]) =>
+                      setup?.authChoice === choice.choiceId && setup.pluginId === choice.pluginId,
+                  )
+                  .map(([profileId]) => profileId);
+                // Inherited accounts are listed last, so this agent's own newest one goes first.
+                let newest = pending.at(-1);
+                for (const profileId of pending.toReversed()) {
+                  if (
+                    await resolvePersistedAuthProfileOwnerAgentDirAsync({ agentDir, profileId })
+                  ) {
+                    newest = profileId;
+                    break;
+                  }
+                }
+                const saved = newest && !hasRejectedSetupSignIn(store, newest) ? newest : undefined;
+                try {
+                  const { displayName, email } = resolveAuthProfileMetadata({
+                    cfg: config,
+                    store,
+                    profileId: saved ?? "",
+                  });
+                  const checkSaved =
+                    saved !== undefined &&
+                    (await promptCheckSavedFreeSignIn(prompter, {
+                      provider: choice.groupLabel ?? choice.choiceLabel,
+                      account: displayName ?? email,
+                    }));
+                  await runSetupActivation({
+                    activation: {
+                      ...(checkSaved
+                        ? { kind: toSavedAuthSetupKind(saved) }
+                        : { kind: "provider-auth", authChoice: choice.choiceId }),
+                      agentId: params.agentId,
+                      // Only the free model makes this start free, so it is always selected.
+                      selectModel: true,
+                      requireUnconfiguredPrimary: true,
+                    },
+                    isLocalClient: client.internal?.isLocalClient === true,
+                    browser,
+                    prompter,
+                    signal,
+                    runnerSession: runner,
+                    assertCurrent,
+                  });
+                } finally {
+                  browser?.close();
+                }
+                return;
+              }
               let result: Awaited<ReturnType<typeof runModelsAuthLoginFlowForGateway>>;
               try {
                 result = await runModelsAuthLoginFlowForGateway(

@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { WizardNextResultSchema } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
+import type * as AuthStore from "../../agents/auth-profiles/store-runtime.js";
 import type { ModelsAuthLoginFlowOptions } from "../../commands/models/auth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderAuthChoiceMetadata } from "../../plugins/provider-auth-choices.js";
 import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
+import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createWizardSessionTracker } from "../server-wizard-sessions.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { prepareTailscalePublishedOrigin } from "../tailscale-published-origin.js";
@@ -25,6 +27,11 @@ const hooks = vi.hoisted(() => ({
   activate: vi.fn<typeof SetupExecution.activateGatewaySetupInference>(),
   admission: vi.fn(),
   catalog: vi.fn(),
+  store: vi.fn<typeof AuthStore.loadAuthProfileStoreWithoutExternalProfilesAsync>(),
+}));
+vi.mock("../../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof AuthStore>()),
+  loadAuthProfileStoreWithoutExternalProfilesAsync: hooks.store,
 }));
 vi.mock("./models-list-result.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./models-list-result.js")>()),
@@ -365,6 +372,186 @@ describe("models.authLogin ownership", () => {
     expect(hooks.activate).toHaveBeenCalledWith(
       expect.objectContaining({ modelRef: "fixture/plan", selectModel: true }),
     );
+  });
+
+  it.each([
+    ["signs in the first time", false, undefined, undefined],
+    ["checks the saved account when asked to", false, "fixture-device", "saved"],
+    ["signs in to a different account when asked to", false, "fixture-device", "new"],
+    ["signs in again once that account was refused", true, "fixture-device", undefined],
+    ["never takes over an account from another sign-in", false, "fixture-key", undefined],
+  ])(
+    "leaves a free start to setup, which %s",
+    async (_case, signInRejected, authChoice, answer) => {
+      const account = {
+        type: "api_key" as const,
+        provider: "fixture",
+        key: "fixture-key",
+        ...(authChoice
+          ? {
+              setup: {
+                replacement: false,
+                modelRef: "fixture/free",
+                configJson: "{}",
+                authChoice,
+                pluginId: "fixture",
+              },
+            }
+          : {}),
+      };
+      hooks.store.mockResolvedValue({
+        version: 1,
+        // Only the newest account counts, so a refusal never falls back to the older one.
+        profiles: {
+          "fixture:setup-0": account,
+          "fixture:setup-1": { ...account, displayName: "Work" },
+        },
+        usageStats: { "fixture:setup-1": signInRejected ? { signInRejected } : {} },
+      });
+      const { h } = browserHarness({
+        origin: publishedOrigin.origin,
+        requestHost: "gateway.example",
+        isLocalClient: true,
+      });
+      // Setup also owns a free start whose provider supports the general guided sign-in.
+      hooks.choices.mockReturnValue([{ ...choice, credentialOnly: false, onboardingFree: true }]);
+      hooks.activate.mockResolvedValue({
+        ok: false,
+        status: "rate_limit",
+        error: "Your sign-in is saved. The model check failed.",
+        disposition: "rejected-before-promotion",
+      });
+      await h.invoke("models.authLogin", {
+        sessionId: "login",
+        authChoice: "fixture/fixture-device",
+      });
+      if (answer) {
+        const { step } = await h.next();
+        expect(step).toMatchObject({
+          type: "select",
+          initialValue: "saved",
+          options: [{ value: "saved", label: "Check Work again" }, { value: "new" }],
+        });
+        expect(hooks.activate).not.toHaveBeenCalled();
+        await h.session().answer(step!.id, answer);
+      }
+      expect(await h.next()).toMatchObject({
+        done: true,
+        status: "error",
+        error: "Your sign-in is saved. The model check failed.",
+        activationRejection: { disposition: "rejected-before-promotion", status: "rate_limit" },
+      });
+      expectPartialCall(hooks.activate, {
+        ...(answer === "saved"
+          ? { kind: "saved-auth:fixture%3Asetup-1" }
+          : { kind: "provider-auth", authChoice: "fixture-device" }),
+        selectModel: true,
+        requireUnconfiguredPrimary: true,
+        browserAuthorization: expect.any(Function),
+      });
+      expect(hooks.login).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["checks the account saved for that agent", false],
+    ["signs in again once that account was refused", true],
+  ])("a free start for another agent %s, not an older one from main", async (_case, refused) => {
+    const state = await createOpenClawTestState({ layout: "state-only", label: "free-start" });
+    try {
+      const { loadAuthProfileStoreWithoutExternalProfilesAsync: load } = await vi.importActual<
+        typeof AuthStore
+      >("../../agents/auth-profiles/store-runtime.js");
+      hooks.store.mockImplementation(load);
+      hooks.choices.mockReturnValue([{ ...choice, onboardingFree: true }]);
+      hooks.activate.mockResolvedValue({
+        ok: true,
+        modelRef: "fixture/free",
+        latencyMs: 1,
+        lines: [],
+      });
+      const account = (displayName: string) => ({
+        type: "api_key",
+        provider: "fixture",
+        key: `fixture-${displayName}`,
+        displayName,
+        setup: {
+          replacement: false,
+          modelRef: "fixture/free",
+          configJson: "{}",
+          authChoice: "fixture-device",
+          pluginId: "fixture",
+        },
+      });
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: { "fixture:setup-main": account("Main") },
+      });
+      await state.writeAuthProfiles(
+        {
+          version: 1,
+          profiles: { "fixture:setup-ops": account("Ops") },
+          usageStats: refused ? { "fixture:setup-ops": { signInRejected: true } } : {},
+        },
+        "ops",
+      );
+      const h = harness({ agents: { entries: { main: {}, ops: {} } } });
+      await h.invoke("models.authLogin", {
+        sessionId: "login",
+        agentId: "ops",
+        authChoice: "fixture/fixture-device",
+      });
+      if (!refused) {
+        const { step } = await h.next();
+        expect(step?.options?.[0]).toMatchObject({ value: "saved", label: "Check Ops again" });
+        await h.session().answer(step!.id, "saved");
+      }
+      expect(await h.next()).toMatchObject({ done: true, status: "done" });
+      expectPartialCall(
+        hooks.activate,
+        refused
+          ? { kind: "provider-auth", authChoice: "fixture-device" }
+          : { kind: "saved-auth:fixture%3Asetup-ops" },
+      );
+    } finally {
+      await state.cleanup();
+    }
+  });
+
+  it.each([
+    ["saves nothing when the browser origin is withdrawn first", false],
+    ["keeps checking the model when it is withdrawn after saving", true],
+  ])("a free start %s", async (_case, saveFirst) => {
+    const { h, withdraw } = browserHarness({
+      origin: publishedOrigin.origin,
+      requestHost: "gateway.example",
+      isLocalClient: true,
+    });
+    hooks.choices.mockReturnValue([{ ...choice, onboardingFree: true }]);
+    hooks.store.mockResolvedValue({ version: 1, profiles: {} });
+    let saved = false;
+    hooks.activate.mockImplementation(async (params) => {
+      const save = async () => {
+        await params.beforePersistentEffect?.();
+        saved = true;
+      };
+      if (saveFirst) {
+        await save();
+      }
+      withdraw();
+      params.assertCurrent?.();
+      if (!saveFirst) {
+        await save();
+      }
+      params.onPreparationComplete?.();
+      return { ok: true, modelRef: "fixture/free", latencyMs: 1, lines: [] };
+    });
+    await h.invoke("models.authLogin", {
+      sessionId: "login",
+      authChoice: "fixture/fixture-device",
+    });
+    expect(await h.next()).toMatchObject({ done: true, status: saveFirst ? "done" : "error" });
+    expect(saved).toBe(saveFirst);
   });
 
   it.for(["cancel", "choose another model"] as const)(
