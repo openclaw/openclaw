@@ -27,6 +27,7 @@ import {
   getSandboxIdleEligibleNames,
   SANDBOX_IDLE_STOP_MS,
   SANDBOX_MAX_IDLE_STOPS_PER_PASS,
+  waitForSandboxBenchmarkProcess,
   withSandboxChatEngineActivity,
 } from "./sandbox-workspace-upgrade-integrity.mjs";
 
@@ -357,25 +358,22 @@ const measuredKeys = [
 const activeKeys = [
   ...new Set([...measuredKeys, ...Array.from({ length: Math.min(4, count) }, (_, i) => key(i))]),
 ];
-const until = async (fn, label, timeout = 180_000) => {
-  const end = Date.now() + timeout;
-  while (Date.now() < end) {
-    try {
-      if (await fn()) {
-        return;
-      }
-    } catch {}
-    await delay(100);
+async function spawnNode(label, args, options) {
+  try {
+    const child = spawn(process.execPath, args, options);
+    await once(child, "spawn");
+    return child;
+  } catch (cause) {
+    throw new Error(`Could not start ${label}`, { cause });
   }
-  throw new Error(`Timed out: ${label}`);
-};
+}
 async function start(arm, label) {
   currentArm = arm;
   gatewayTrace = randomUUID();
   const began = performance.now();
-  const log = createWriteStream(path.join(proof, `${label}.log`));
-  gateway = spawn(
-    process.execPath,
+  const gatewayLabel = `Gateway ${arm} (${label})`;
+  gateway = await spawnNode(
+    gatewayLabel,
     [
       path.join(roots[arm], "openclaw.mjs"),
       "gateway",
@@ -391,15 +389,20 @@ async function start(arm, label) {
       detached: true,
     },
   );
+  const log = createWriteStream(path.join(proof, `${label}.log`));
   gateway.stdout.pipe(log);
   gateway.stderr.pipe(log);
-  await until(async () => {
-    assert(
-      gateway.exitCode === null && gateway.signalCode === null,
-      `Gateway exited ${gateway.exitCode ?? gateway.signalCode}`,
-    );
-    return (await fetch(`http://127.0.0.1:${port}/readyz`)).ok;
-  }, `${label} ready`);
+  await waitForSandboxBenchmarkProcess(
+    gateway,
+    async () => {
+      const response = await fetch(`http://127.0.0.1:${port}/readyz`, {
+        signal: AbortSignal.timeout(1_000),
+      });
+      await response.arrayBuffer();
+      return response.ok;
+    },
+    gatewayLabel,
+  );
   const readyMs = performance.now() - began;
   assert.equal(
     gatewayProcess().pid,
@@ -736,15 +739,22 @@ try {
   };
   applyMockOpenAiModelConfig(config, { mockPort, modelRef: "openai/gpt-4.1" });
   await fs.writeFile(env.OPENCLAW_CONFIG_PATH, JSON.stringify(config), { mode: 0o600 });
-  mock = spawn(process.execPath, [path.resolve("scripts/e2e/mock-openai-server.mjs")], {
+  mock = await spawnNode("mock provider", [path.resolve("scripts/e2e/mock-openai-server.mjs")], {
     env: { ...env, MOCK_PORT: String(mockPort) },
     stdio: "ignore",
     detached: true,
   });
-  await until(async () => {
-    const r = await fetch(`http://127.0.0.1:${mockPort}/health`);
-    return r.status < 500;
-  }, "mock provider");
+  await waitForSandboxBenchmarkProcess(
+    mock,
+    async () => {
+      const response = await fetch(`http://127.0.0.1:${mockPort}/health`, {
+        signal: AbortSignal.timeout(1_000),
+      });
+      await response.arrayBuffer();
+      return response.status < 500;
+    },
+    "mock provider",
+  );
   storeVerified = true;
   let imageArchiveSha256;
   if (values["sandbox-image-archive"]) {
@@ -948,7 +958,11 @@ for line in sys.stdin:
       const readyResources = await gatewayResources();
       const startupEngineWait = performance.now();
       if (!contention && backend === "docker") {
-        await until(() => dockerOrphanChecks(commands()) >= 2, "Docker startup orphan checks");
+        await waitForSandboxBenchmarkProcess(
+          gateway,
+          () => dockerOrphanChecks(commands()) >= 2,
+          `Gateway ${arm}-${sample} waiting for Docker startup orphan checks`,
+        );
       }
       const startupEngineWaitMs = performance.now() - startupEngineWait;
       await connect();

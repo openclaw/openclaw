@@ -1,9 +1,26 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 export const SANDBOX_IDLE_STOP_MS = 15 * 60 * 1000;
 export const SANDBOX_MAX_IDLE_STOPS_PER_PASS = 32;
+
+export async function waitForSandboxBenchmarkProcess(child, probe, label, timeout = 180_000) {
+  const end = Date.now() + timeout;
+  while (child.exitCode === null && child.signalCode === null) {
+    if (Date.now() >= end) {
+      throw new Error(`Timed out: ${label}`);
+    }
+    try {
+      if (await probe()) {
+        return;
+      }
+    } catch {}
+    await delay(100);
+  }
+  throw new Error(`${label} exited ${child.exitCode ?? child.signalCode}`);
+}
 
 export function getSandboxEngineOperation(args) {
   const optionsWithValues = new Set([
