@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { isMissingPathError } from "../../infra/errors.js";
+import { hasErrnoCode, isMissingPathError } from "../../infra/errors.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { hasMissingManagedWorktreeGitdir } from "./checkout-inspection.js";
 import { listGitWorktrees, worktreePathExists } from "./git.js";
@@ -41,8 +41,10 @@ export function defaultWorktreeRootKey(env: NodeJS.ProcessEnv): Promise<string |
 export async function resolveWorktreeGcRoots(defaultPath: string, configuredPath?: string) {
   const errors = new Map<string, unknown>();
   const resolve = (root: string) =>
-    existingCanonicalPathKey(root).catch((error: unknown) => {
-      errors.set(root, error);
+    canonicalPathKey(root).catch((error: unknown) => {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        errors.set(root, error);
+      }
       return undefined;
     });
   const defaultRoot = await resolve(defaultPath);

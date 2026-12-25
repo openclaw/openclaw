@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isMissingPathError } from "../../infra/errno.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import {
   isRetiredCheckoutName,
   isWorktreeRepositoryFingerprint,
@@ -32,7 +32,7 @@ export function scanRetiredCheckoutBacklog(
         handle.closeSync();
       }
     } catch (error) {
-      if (!isMissingPathError(error)) {
+      if (!hasErrnoCode(error, "ENOENT")) {
         directoriesComplete = false;
       }
     }

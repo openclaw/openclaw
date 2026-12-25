@@ -625,7 +625,7 @@ it("preserves the Git marker and reports a failed cleanup preflight as an error"
   expect(await fs.readFile(marker, "utf8")).toBe("marker");
 });
 
-it("counts both retirement names once across root aliases without following child symlinks", async () => {
+it("counts retirements once across root aliases and marks invalid roots partial", async () => {
   const root = directories.make("retired-worktree-backlog-");
   const alias = path.join(root, "alias");
   await fs.symlink(root, alias, "junction");
@@ -648,6 +648,16 @@ it("counts both retirement names once across root aliases without following chil
     bytes: 8,
     bytesComplete: true,
   });
+  const file = path.join(root, "not-a-directory");
+  await fs.writeFile(file, "");
+  for (const configuredRoot of [file, path.join(file, "child")]) {
+    await expect(readRetiredCheckoutBacklog(root, configuredRoot)).resolves.toEqual({
+      directories: 2,
+      directoriesComplete: false,
+      bytes: 8,
+      bytesComplete: false,
+    });
+  }
   expect(await fs.readdir(repository)).toHaveLength(3);
 });
 
