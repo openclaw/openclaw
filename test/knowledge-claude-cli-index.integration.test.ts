@@ -151,15 +151,15 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
   expect(trimmed.systemPrompt).not.toBe(first.systemPrompt);
   expect(trimmed.systemPrompt).toContain(`  - decision: ${claim}`);
 
-  const prepareWithSpentBudget = async (sessionEntry = trimmedEntry) => {
+  const prepareWithBudget = async (remainingMs = 0, sessionEntry = trimmedEntry) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
       const budget = new ProjectMemoryBudget();
       await budget.run(async () => {
-        vi.advanceTimersByTime(PROJECT_MEMORY_BUDGET_MS);
+        vi.advanceTimersByTime(PROJECT_MEMORY_BUDGET_MS - remainingMs);
       });
       const turn = prepare(sessionEntry, budget);
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(remainingMs + 1);
       return await turn;
     } finally {
       vi.useRealTimers();
@@ -171,7 +171,12 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
     saveFinished = true;
   });
   try {
-    const busy = await prepareWithSpentBudget();
+    const warm = await prepareWithBudget(10);
+    expect(saveFinished).toBe(false);
+    expect(warm.systemPrompt, "remaining budget must return the pinned index during a save").toBe(
+      trimmed.systemPrompt,
+    );
+    const busy = await prepareWithBudget();
     expect(saveFinished).toBe(false);
     expect(busy.systemPrompt, "spent budget must return the pinned index during a save").toBe(
       trimmed.systemPrompt,
@@ -193,8 +198,8 @@ it("keeps the Claude CLI system prompt byte-identical as its history window slid
   expect((await prepare(trimmedEntry)).systemPrompt).toBe(trimmed.systemPrompt);
 
   expect((await withdraw(target)).state).toBe("published");
-  expect((await prepareWithSpentBudget()).systemPrompt).not.toContain("## Knowledge Index");
-  expect((await prepareWithSpentBudget(entry)).systemPrompt).toBe(first.systemPrompt);
+  expect((await prepareWithBudget()).systemPrompt).not.toContain("## Knowledge Index");
+  expect((await prepareWithBudget(0, entry)).systemPrompt).toBe(first.systemPrompt);
   const refreshed = await prepare(trimmedEntry);
   expect(refreshed.promptCacheEpoch).toBe(trimmed.promptCacheEpoch);
   expect(refreshed.systemPrompt).not.toContain(claim);

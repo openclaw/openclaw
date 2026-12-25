@@ -607,31 +607,46 @@ for (const stage of ["after-accept", "after-link:vault.json", "before-receipt"])
   });
 }
 
-it("a normal turn checks the withdrawal ledger when no pin drop was sent", async () => {
-  const on = vi.fn();
-  const f = await foundation({ on });
-  const withdrawnTitle = "Withdrawn plan";
-  const retainedTitle = "Retained plan";
-  const original = await f.service.create_claim(f.claim({ title: withdrawnTitle }), f.owner);
-  await f.service.create_claim(f.claim({ title: retainedTitle }), f.owner);
-  const hook = on.mock.calls.findLast(([name]) => name === "before_prompt_build")?.[1];
-  const ctx = {
-    agentId: "main",
-    sessionId: randomUUID(),
-    sessionKey: "agent:main:withdrawal-ledger",
-    memoryAudience: { kind: "owner-private", agentId: "main" },
-  };
-  const event = { prompt: "Review plan", messages: [], promptCacheEpoch: "ledger" };
-  expect((await hook(event, ctx))?.appendSystemContext).toContain(withdrawnTitle);
+it.each(["disk edit", "separate publisher"])(
+  "a storage read drops pins after a %s",
+  async (source) => {
+    const on = vi.fn();
+    const f = await foundation({ on });
+    const withdrawnTitle = "Withdrawn plan";
+    const retainedTitle = "Retained plan";
+    const original = await f.service.create_claim(f.claim({ title: withdrawnTitle }), f.owner);
+    await f.service.create_claim(f.claim({ title: retainedTitle }), f.owner);
+    const hook = on.mock.calls.findLast(([name]) => name === "before_prompt_build")?.[1];
+    const ctx = {
+      agentId: "main",
+      sessionId: randomUUID(),
+      sessionKey: "agent:main:withdrawal-ledger",
+      memoryAudience: { kind: "owner-private", agentId: "main" },
+    };
+    const event = { prompt: "Review plan", messages: [], promptCacheEpoch: "ledger" };
+    expect((await hook(event, ctx))?.appendSystemContext).toContain(withdrawnTitle);
 
-  const publisher = new KnowledgeStorage(f.config, f.store);
-  const receipt = await publisher.withdraw(withdrawal(original), f.access(), "agent");
-  expect(receipt.state).toBe("published");
+    const file = path.join(f.root, "private", original.path);
+    if (source === "disk edit") {
+      const raw = await readFile(file, "utf8");
+      const changed = raw.replace("lifecycle: active", "lifecycle: withdrawn");
+      expect(changed).not.toBe(raw);
+      await writeFile(file, changed);
+    } else {
+      const publisher = new KnowledgeStorage(f.config, f.store);
+      const receipt = await publisher.withdraw(withdrawal(original), f.access(), "agent");
+      expect(receipt.state).toBe("published");
+    }
+    const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
+    expect((await hook(event, cacheOnly))?.appendSystemContext).toContain(withdrawnTitle);
+    expect((await f.service.lookup({ query: original.id }, f.owner)).total).toBe(0);
+    expect(await hook(event, cacheOnly)).toBeUndefined();
 
-  const next = (await hook(event, ctx))?.appendSystemContext;
-  expect(next).toContain(retainedTitle);
-  expect(next).not.toContain(withdrawnTitle);
-});
+    const next = (await hook(event, ctx))?.appendSystemContext;
+    expect(next).toContain(retainedTitle);
+    expect(next).not.toContain(withdrawnTitle);
+  },
+);
 
 it("withheld derived pages can be repaired explicitly, without silently redirecting evidence", async () => {
   const f = await foundation(),

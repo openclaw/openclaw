@@ -162,7 +162,7 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
     },
   };
   const stub = {
-    async ensure() {},
+    hasCurrentRegistry: () => true,
     grantFor: () => undefined,
     recallRead: async () => ({ text: `index of ${vaultId}`, ids: [] }),
     async open(_principal: unknown, _options: { provision: boolean }): Promise<unknown> {

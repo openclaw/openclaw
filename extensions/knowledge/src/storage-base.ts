@@ -27,7 +27,7 @@ import type { LoadedRecord } from "./model.js";
 import type { Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
 import { RealVault, type StoreConfig } from "./real-vault.js";
-import { observeWithdrawals } from "./retrieval.js";
+import { observeWithdrawals, withdrawnIds } from "./retrieval.js";
 import type { ScanDirectories } from "./scan-primitives.js";
 import { readSourceDescriptor, recordSourceDependencies } from "./source-records.js";
 import type { StorageTables } from "./storage-tables.js";
@@ -47,12 +47,13 @@ export class StorageBase {
   protected readonly real: RealVault;
   private readonly observedHashes = new Map<string, { stamp: string; hash: string }>();
   private readonly git: GitHistory;
+  private readonly announcedWithdrawals = new Set<string>();
   constructor(
     readonly config: StoreConfig,
     protected readonly store = new SqliteIdentityStore(config.statePath),
     protected readonly hook: PublicationHook = () => {},
     git?: GitHistory,
-    protected readonly onWithdrawal?: (id: string) => void,
+    private readonly onWithdrawal?: (id: string) => void,
   ) {
     this.git = git ?? new GitHistory(config.root);
     this.real = new RealVault(
@@ -64,8 +65,22 @@ export class StorageBase {
   }
   async run<T>(access: VaultAccess, operation: (vault: SampleVault) => Promise<T>): Promise<T> {
     access.assertCurrent();
-    this.store.withDatabase((db) => this.assertPublishedReadable(db));
+    this.store.withDatabase((db) => {
+      this.assertPublishedReadable(db);
+      if (this.onWithdrawal) {
+        for (const id of withdrawnIds(db, this.retrievalBinding(access))) {
+          this.announceWithdrawal(id);
+        }
+      }
+    });
     return this.real.run(access, operation, true);
+  }
+  protected announceWithdrawal(id: string) {
+    if (!this.onWithdrawal || this.announcedWithdrawals.has(id)) {
+      return;
+    }
+    this.onWithdrawal(id);
+    this.announcedWithdrawals.add(id);
   }
   protected retrievalBinding(access: VaultAccess) {
     return `${this.config.vaultId}:${scopeKey(access.scope)}`;
@@ -784,9 +799,12 @@ export class StorageBase {
         { operationLabel: "knowledge.observe" },
       );
     });
-    this.store.withDatabase((db) =>
+    const withdrawn = this.store.withDatabase((db) =>
       applyLifecycleGuards(db, records, this.retrievalBinding(access)),
     );
+    for (const id of withdrawn) {
+      this.announceWithdrawal(id);
+    }
     if (!pending) {
       this.flushGit(access);
     }

@@ -286,7 +286,7 @@ export class StorageJournal extends StorageBase {
         const records = plan.records ?? [plan.record];
         for (const record of records) {
           if (record.lifecycle === "withdrawn") {
-            this.onWithdrawal?.(record.id);
+            this.announceWithdrawal(record.id);
           }
         }
         if (plan.originals) {

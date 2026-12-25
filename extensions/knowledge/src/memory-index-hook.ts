@@ -67,19 +67,18 @@ export async function openPrivatePartition(
   if (!context || !ctx.agentId) {
     return undefined;
   }
-  const cacheOnly = ctx.hookInvocation?.cacheOnly;
-  if (cacheOnly) {
-    if (!stores.hasCurrentRegistry()) {
+  const registryCurrent = stores.hasCurrentRegistry();
+  if (!registryCurrent) {
+    if (ctx.hookInvocation?.cacheOnly) {
       return undefined;
     }
-  } else {
     await stores.ensure(signal);
   }
   const principal = memoryPrincipal(context, ctx.agentId, false, "default", stores.grantFor);
   if (!principal().sessionPrivate) {
     return undefined;
   }
-  const opened = await stores.open(principal, { provision: false, cacheOnly });
+  const opened = await stores.open(principal, { provision: false, cacheOnly: registryCurrent });
   if (opened.kind !== "ready") {
     return undefined;
   }
@@ -109,31 +108,23 @@ export async function readMemoryIndex(
     epoch || asOf,
   ]);
   const cacheOnly = ctx.hookInvocation?.cacheOnly;
-  const hasWithdrawal = (index: { ids: string[] }) =>
-    index.ids.length > 0 &&
-    stores.recallRead(runtime.vaultId, "memoryIndexHasWithdrawal", access, index.ids);
   for (;;) {
     const pinned = pinnedIndexes.get(key);
     if (pinned) {
-      const withdrawn = !cacheOnly && (await hasWithdrawal(pinned));
       access.assertCurrent();
-      if (pinnedIndexes.get(key) !== pinned) {
-        continue;
+      if (epoch) {
+        pinnedIndexes.delete(key);
+        pinIndex(key, pinned);
       }
-      if (!withdrawn) {
-        if (epoch) {
-          pinnedIndexes.delete(key);
-          pinIndex(key, pinned);
-        }
-        return pinned.text;
-      }
-      pinnedIndexes.delete(key);
+      return pinned.text;
     }
     if (cacheOnly) {
       throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
     }
     const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
-    const withdrawn = await hasWithdrawal(result);
+    const withdrawn =
+      result.ids.length > 0 &&
+      (await stores.recallRead(runtime.vaultId, "memoryIndexHasWithdrawal", access, result.ids));
     access.assertCurrent();
     if (!withdrawn) {
       pinIndex(key, { ...result, vaultId: runtime.vaultId });
