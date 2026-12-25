@@ -83,6 +83,7 @@ import { createFeishuReplyDispatcher } from "./reply-dispatcher.js";
 import { getFeishuRuntime } from "./runtime.js";
 import { getMessageFeishu, listFeishuThreadMessages, sendMessageFeishu } from "./send.js";
 import { getFeishuSyntheticDirectPreDispatchTarget } from "./synthetic-event-target.js";
+import { normalizeFeishuNativeMessageId } from "./threading-reply.js";
 import { isFeishuGroupChatType, type FeishuMessageContext } from "./types.js";
 export { parseFeishuMessageEvent } from "./bot-content.js";
 export type { FeishuBotAddedEvent, FeishuMessageEvent } from "./event-types.js";
@@ -598,6 +599,9 @@ export async function handleFeishuMessage(params: {
       ? (directThreadRootId ?? defaultReplyTargetMessageId)
       : undefined;
     const replyInThread = isGroup ? (groupSession?.replyInThread ?? false) : directThreadReply;
+    const topicThreadId = isTopicSession
+      ? ctx.rootId || (ctx.threadId && normalizeFeishuNativeMessageId(defaultReplyTargetMessageId))
+      : undefined;
     const feishuAcpConversationSupported = !isGroup || isTopicSession;
 
     let route = core.channel.routing.resolveAgentRoute({
@@ -1117,7 +1121,7 @@ export async function handleFeishuMessage(params: {
             mentionedBot: ctx.mentionedBot,
             contextBinding,
             parentId: parentPeer?.id,
-            threadId: ctx.rootId && isTopicSession ? ctx.rootId : undefined,
+            threadId: topicThreadId,
           })
         : await resolveFeishuDmIngressAccess({
             cfg: effectiveCfg,
@@ -1161,7 +1165,7 @@ export async function handleFeishuMessage(params: {
           nativeChannelId: ctx.chatId,
           parentId: parentPeer?.id,
           label: isGroup && groupName && !isTopicSession ? groupName : undefined,
-          threadId: ctx.rootId && isTopicSession ? ctx.rootId : undefined,
+          threadId: topicThreadId,
         },
         route: {
           ...route,
@@ -1172,7 +1176,7 @@ export async function handleFeishuMessage(params: {
         reply: {
           to: feishuTo,
           replyToId: ctx.parentId,
-          messageThreadId: ctx.rootId && isTopicSession ? ctx.rootId : undefined,
+          messageThreadId: topicThreadId,
         },
         // Queue commands must be identified before dispatch tries to acquire a turn.
         command: {
