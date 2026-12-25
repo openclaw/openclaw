@@ -116,7 +116,7 @@ describe("plivo speech provider", () => {
     expect(await provider.isConfiguredAsync?.({ providerConfig: {}, timeoutMs: 5_000 })).toBe(true);
   });
 
-  it("is not configured without credentials or with a malformed auth id", async () => {
+  it("is not configured without credentials", async () => {
     vi.stubEnv("PLIVO_AUTH_ID", undefined);
     vi.stubEnv("PLIVO_AUTH_TOKEN", undefined);
     expect(await provider.isConfiguredAsync?.({ providerConfig: {}, timeoutMs: 5_000 })).toBe(
@@ -124,10 +124,16 @@ describe("plivo speech provider", () => {
     );
     expect(
       await provider.isConfiguredAsync?.({
-        providerConfig: { authId: "not/an-id", apiKey: AUTH_TOKEN },
+        providerConfig: { authId: "not/an-id" },
         timeoutMs: 5_000,
       }),
     ).toBe(false);
+  });
+
+  it("names a malformed auth id when the host checks the provider", async () => {
+    const ctx = { providerConfig: { authId: "not/an-id", apiKey: AUTH_TOKEN }, timeoutMs: 5_000 };
+    await expect(provider.isConfiguredAsync?.(ctx)).rejects.toThrow(/auth ID is invalid/);
+    expect(provider.isConfigured(ctx)).toBe(false);
   });
 
   it("says so when the auth id is malformed", async () => {

@@ -116,11 +116,15 @@ function requirePlivoCredentials(config: Pick<PlivoProviderConfig, "authId" | "a
   if (credentials) {
     return credentials;
   }
+  assertPlivoAuthIdFormat(config);
+  throw new Error("Plivo auth ID and auth token missing (PLIVO_AUTH_ID, PLIVO_AUTH_TOKEN)");
+}
+
+function assertPlivoAuthIdFormat(config: Pick<PlivoProviderConfig, "authId">): void {
   const authId = config.authId ?? trimToUndefined(process.env.PLIVO_AUTH_ID);
   if (authId && !PLIVO_AUTH_ID_PATTERN.test(authId)) {
     throw new Error("Plivo auth ID is invalid: expected 20 uppercase letters and digits");
   }
-  throw new Error("Plivo auth ID and auth token missing (PLIVO_AUTH_ID, PLIVO_AUTH_TOKEN)");
 }
 
 function basicAuthHeader(credentials: { authId: string; authToken: string }): string {
@@ -272,7 +276,18 @@ export function buildPlivoSpeechProvider(): SpeechProviderPlugin {
       listPlivoVoices(readPlivoProviderConfig(req.providerConfig ?? {}), req.timeoutMs),
     // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
-    isConfiguredAsync: async (ctx) => isConfigured(ctx),
+    isConfiguredAsync: async (ctx) => {
+      if (isConfigured(ctx)) {
+        return true;
+      }
+      // The host reports this error for the provider and moves on. Returning false would only
+      // say "not configured". Automatic selection treats both as unavailable.
+      const config = readPlivoProviderConfig(ctx.providerConfig);
+      if (config.apiKey ?? trimToUndefined(process.env.PLIVO_AUTH_TOKEN)) {
+        assertPlivoAuthIdFormat(config);
+      }
+      return false;
+    },
     synthesize: async (req) => {
       // Koyal has no Opus output, so voice notes go out as MP3 rather than a native voice note.
       if (req.target === "voice-note") {

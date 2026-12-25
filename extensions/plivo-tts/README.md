@@ -6,7 +6,8 @@ Install from OpenClaw:
 
 ```bash
 openclaw plugins install @openclaw/plivo-tts
-openclaw gateway restart
 ```
+
+Installation applies to a running Gateway automatically. Otherwise it takes effect on the next startup.
 
 See <https://docs.openclaw.ai/providers/plivo> for setup and configuration.
