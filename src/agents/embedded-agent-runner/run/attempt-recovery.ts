@@ -10,6 +10,7 @@ import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome
 import { hasRunningCommandFromRun } from "../../bash-process-registry.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
+  FailoverError,
   describeFailoverError,
   findCliTerminalStopError,
   recordModelFallbackStop,
@@ -612,6 +613,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       idleTimedOut,
       failoverEligible: currentAttemptReplaySafe || canHandOffSilentTurn,
       fallbackAfterRetry:
+        canFallback &&
         failureReason === "timeout" &&
         !commandStillRunning &&
         settledRunTools &&
@@ -721,6 +723,13 @@ export async function recoverEmbeddedRunAttempt(input: {
   }
   if (overflowRecovery.action === "surface") {
     recordRecoveryDecision("rejected", "overflow_unrecoverable");
+    if (runContext?.transcriptContinuation && (await params.modelWorkState?.offline)) {
+      throw new FailoverError(overflowRecovery.errorText, {
+        reason: "context_overflow",
+        provider: preparedRuntime.provider,
+        model: preparedRuntime.modelId,
+      });
+    }
     return completeBlocked(
       overflowRecovery.kind,
       overflowRecovery.errorText,

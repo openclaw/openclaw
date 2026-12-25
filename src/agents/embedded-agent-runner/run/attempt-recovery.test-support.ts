@@ -61,6 +61,7 @@ export type TransportDropScenario = {
   config?: OpenClawConfig;
   effectiveModel?: Model;
   modelWorkState?: RunModelWorkState;
+  assertRecoveryActive?: () => void;
   assistant?: AssistantMessage;
   providerOwner?: PreparedProviderFailoverOwner;
   assistantTexts?: string[];
@@ -449,9 +450,11 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       failoverRetryController,
       compactionRuntime: {
         ...disabledCompactionRuntime,
-        assertRecoveryActive: () => {
-          throw new Error("overflow compaction requested");
-        },
+        assertRecoveryActive:
+          scenario.assertRecoveryActive ??
+          (() => {
+            throw new Error("overflow compaction requested");
+          }),
       },
       contextRecoveryState,
       usageAccumulator: createUsageAccumulator(),

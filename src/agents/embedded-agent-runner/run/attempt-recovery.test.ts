@@ -94,25 +94,6 @@ it.each(["ECONNREFUSED"])(
   },
 );
 
-it.each([
-  ["a finished command", {}, false],
-  ["a command that still runs", { asyncStarted: true }, true],
-  ["a certificate error", { errorCode: "CERT_HAS_EXPIRED" }, true],
-])("waits for the network after %s only if no fallback can follow", async (_, scenario, waits) => {
-  vi.mocked(isNetworkOffline).mockResolvedValueOnce(true);
-  const effectiveModel = { baseUrl: "https://models.example.test/v1" } as Model;
-  const { recovery, onAgentEvent } = await recoverAfterTransportDrop({
-    fallbackConfigured: true,
-    isFinalFallbackAttempt: false,
-    effectiveModel,
-    ...scenario,
-  });
-  vi.mocked(isNetworkOffline).mockReset().mockResolvedValue(false);
-  expect(recovery.action).toBe("retry");
-  const statuses = onAgentEvent.mock.calls.map(([event]) => event.data.reason);
-  expect(statuses).toEqual([waits ? "offline" : "timeout"]);
-});
-
 const localProviderOwner = {
   id: "ollama",
   classifyFailoverReason: (error) =>
@@ -847,6 +828,48 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
         transcript: fixture.attempt.messagesSnapshot,
         unsettledTail: true,
+      });
+    });
+
+    it.each([
+      ["a finished command", {}, false],
+      ["a command that still runs", { asyncStarted: true }, true],
+      ["a certificate error", { errorCode: "CERT_HAS_EXPIRED" }, true],
+      ["a command in a run without a model chain", { isFinalFallbackAttempt: undefined }, true],
+    ])(
+      "waits for the network after %s only if no fallback can follow",
+      async (_, scenario, waits) => {
+        vi.mocked(isNetworkOffline).mockResolvedValueOnce(true);
+        const effectiveModel = { baseUrl: "https://models.example.test/v1" } as Model;
+        const { recovery, onAgentEvent } = await recoverAfterTransportDrop({
+          fallbackConfigured: true,
+          isFinalFallbackAttempt: false,
+          effectiveModel,
+          ...scenario,
+        });
+        vi.mocked(isNetworkOffline).mockReset().mockResolvedValue(false);
+        expect(recovery.action).toBe("retry");
+        const statuses = onAgentEvent.mock.calls.map(([event]) => event.data.reason);
+        expect(statuses).toEqual([waits ? "offline" : "timeout"]);
+      },
+    );
+
+    it("leaves an offline turn to the first model when the fallback's window is too small", async () => {
+      const run = {
+        errorMessage: "Request too large on tokens per minute (TPM): Limit 8000, Requested 8098",
+        diagnostics: [],
+        compactionEnabled: true,
+        assertRecoveryActive: () => {},
+      } satisfies TransportDropScenario;
+      const online = await recoverAfterTransportDrop(run);
+      expect(online.recovery.action).toBe("complete");
+      Object.assign(getAgentRunContext(runId) ?? {}, {
+        transcriptContinuation: { unsettledTail: true },
+      });
+      const modelWorkState = { hasModelWork: true, offline: Promise.resolve(true) };
+      await expect(recoverAfterTransportDrop({ ...run, modelWorkState })).rejects.toMatchObject({
+        name: "FailoverError",
+        reason: "context_overflow",
       });
     });
 
