@@ -54,8 +54,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private readonly delegationDeliveries = new Map<string, DelegationDelivery>();
   private stopDelegationEvents?: () => void;
   private pendingDelegationDeliveryId?: string;
-  private publicDelivery?: RealtimeTalkConsultDelivery;
-  private readonly publicSpeakers = new Set<"user" | "assistant">();
   private assistantTurn?: { id: string | undefined; delegationId?: string; streamed?: string };
   private readonly responseOutcomes = new RealtimeTalkResponseOutcomeOwner(
     MAX_COMPLETED_TOOL_CALL_IDS,
@@ -261,8 +259,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.stopDelegationEvents?.();
       this.stopDelegationEvents = undefined;
       this.delegationDeliveries.clear();
-      this.publicDelivery = undefined;
-      this.publicSpeakers.clear();
       this.pendingDelegationDeliveryId = undefined;
       this.assistantTurn = undefined;
     }
@@ -290,19 +286,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
   }
 
-  // Public Live has only deltas. The sideband writes the transcript, so end
-  // the visible caption here without issuing a second transcript write.
-  private finishPublicSpeech(): void {
-    this.publicDelivery = undefined;
-    for (const role of this.publicSpeakers) {
-      this.publicSpeakers.delete(role);
-      this.ctx.callbacks.onTranscript?.({ role, text: "", final: true, textMode: "snapshot" });
-      if (this.closed) {
-        return;
-      }
-    }
-  }
-
   private handleRealtimeEvent(data: unknown): void {
     if (this.closed) {
       return;
@@ -321,33 +304,20 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       }
     }
     switch (event.type) {
-      case "session.delegation.created":
-        if (this.publicDelivery) {
-          this.finishPublicSpeech();
-        }
-        return;
       case "session.input_transcript.delta":
-      case "session.output_transcript.delta": {
-        if (typeof event.delta !== "string" || !event.delta) {
-          return;
+      case "session.output_transcript.delta":
+        // Public Live sends the same unkeyed fragments over two sockets. The
+        // Gateway orders them with the consult and owns their final write.
+        if (!this.stopDelegationEvents) {
+          this.emitTranscript(
+            event.type === "session.input_transcript.delta" ? "user" : "assistant",
+            event.delta,
+            false,
+            undefined,
+            "verbatim",
+          );
         }
-        const role = event.type === "session.input_transcript.delta" ? "user" : "assistant";
-        if (role === "user" && this.publicDelivery) {
-          this.finishPublicSpeech();
-          if (this.closed) {
-            return;
-          }
-        }
-        this.publicSpeakers.add(role);
-        this.ctx.callbacks.onTranscript?.({
-          role,
-          text: event.delta,
-          final: false,
-          textMode: "verbatim",
-          ...(this.publicDelivery ? { consultDelivery: this.publicDelivery } : {}),
-        });
         return;
-      }
       case "session.closed":
         if (event.reason === "content" || event.reason === "connection_lost") {
           this.failConnection("Realtime connection closed");
@@ -454,12 +424,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             }
             return;
           }
-          // For a known turn, an omitted or blank final still needs to
+          // Once a final matches, an omitted or blank transcript must
           // persist the words already heard before the browser closes.
           const completed =
-            active?.id && active.streamed && typeof text === "string" && !text.trim()
-              ? active.streamed
-              : text;
+            active?.streamed && typeof text === "string" && !text.trim() ? active.streamed : text;
           this.emitTranscript(role, completed, true, turnId, "snapshot");
           if (this.closed) {
             return;
@@ -640,12 +608,42 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       return;
     }
     const event = asOptionalRecord(payload.talkEvent);
-    const tool = asOptionalRecord(event?.payload);
-    if (
-      !event ||
-      event.sessionId !== payload.voiceSessionId ||
-      tool?.name !== REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
-    ) {
+    if (!event || event.sessionId !== payload.voiceSessionId) {
+      return;
+    }
+    const data = asOptionalRecord(event.payload);
+    if (!data) {
+      return;
+    }
+    const output = event.type === "output.text.delta" || event.type === "output.text.done";
+    if (output || event.type === "transcript.delta" || event.type === "transcript.done") {
+      const final = event.type === "output.text.done" || event.type === "transcript.done";
+      if (typeof data.text !== "string" || !data.text || event.final !== final) {
+        return;
+      }
+      const transcriptId = typeof data.transcriptId === "string" ? data.transcriptId : undefined;
+      if (final && !transcriptId) {
+        return;
+      }
+      const { runId, messageId } = asOptionalRecord(data.consultDelivery) ?? {};
+      this.ctx.callbacks.onTranscript?.({
+        role: output ? "assistant" : "user",
+        text: data.text,
+        final,
+        textMode: final ? "snapshot" : "verbatim",
+        ...(final ? { transcriptId } : {}),
+        ...(output &&
+        typeof runId === "string" &&
+        runId &&
+        typeof messageId === "string" &&
+        messageId
+          ? { consultDelivery: { runId, messageId } }
+          : {}),
+      });
+      return;
+    }
+    const tool = data;
+    if (tool.name !== REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
       return;
     }
     if (event.type === "tool.call" && typeof tool.runId === "string" && tool.runId) {
@@ -672,14 +670,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         this.setDelegationDelivery(event.itemId, null);
         this.ctx.callbacks.onTranscriptDelivery?.(event.itemId, { runId, messageId });
       } else if (previous === undefined) {
-        // The public API has no delegation.context.appended event. Only
-        // session.output_transcript.delta uses this verified delivery directly.
-        this.finishPublicSpeech();
-        if (this.closed) {
-          return;
-        }
-        this.publicDelivery = { runId, messageId };
-        this.setDelegationDelivery(event.itemId, this.publicDelivery);
+        this.setDelegationDelivery(event.itemId, { runId, messageId });
       }
       // An interrupted item still ends placement for its admitted run.
     } else if (event.turnId !== runId || event.itemId !== undefined || messageId !== undefined) {

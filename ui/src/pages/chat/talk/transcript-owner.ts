@@ -79,6 +79,10 @@ export class ClientVoiceTranscriptQueue {
   }
 
   publish(entry: RealtimeTalkTranscript): RealtimeTalkTranscript | undefined {
+    // A Gateway-owned final already has a write identity. It only updates Chat.
+    if (entry.transcriptId) {
+      return entry;
+    }
     if (entry.itemId !== undefined) {
       const reservation = this.requireItem(entry.itemId);
       if (reservation.role !== entry.role) {

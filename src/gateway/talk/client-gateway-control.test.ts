@@ -100,6 +100,43 @@ describe("Talk client Gateway control owner", () => {
     );
   });
 
+  it("broadcasts the same public readback identity from first word through persistence", async () => {
+    const events: unknown[] = [];
+    const { owner, appendTranscript } = createControlFixture({
+      voiceSessionId: "voice-live",
+      controlSource: "delegation",
+      connId: "conn-browser",
+      context: controlContext(undefined, (event) => events.push(event)),
+    });
+    await activate(owner);
+    const binding = { runId: "run-1", messageId: "answer-1" };
+    owner.publishDelegationConsultDelivery({ ...binding, delegationItemId: "hours" });
+    const speech = owner.control.onTranscript!;
+    speech("assistant", "Open", false);
+    speech("assistant", "Open on Sundays", true);
+    speech("assistant", "Next", false);
+    await owner.close();
+    const entry = appendTranscript.mock.calls[0]![0];
+    expect(entry.consultDelivery).toEqual(binding);
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "output.text.delta",
+          payload: { text: "Open", consultDelivery: binding },
+        }),
+        expect.objectContaining({
+          type: "output.text.done",
+          payload: {
+            text: "Open on Sundays",
+            consultDelivery: binding,
+            transcriptId: "voice:voice-live:" + entry.entryId,
+          },
+        }),
+        expect.objectContaining({ type: "output.text.delta", payload: { text: "Next" } }),
+      ]),
+    );
+  });
+
   it("binds only the next sideband readback, including a final delivered during close", async () => {
     const { owner, appendTranscript } = createControlFixture({
       voiceSessionId: "voice-sideband",
