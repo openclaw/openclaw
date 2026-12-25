@@ -27,7 +27,6 @@ import type {
 import { ChatComposerDisabledBanner } from "./components/chat-composer-disabled-banner.tsx";
 import { ChatSendStatus } from "./components/chat-message-send-status-view.tsx";
 import {
-  RemainingConflictPaths,
   WorkspaceConflictPathActions,
   workspaceConflictGitCommands,
 } from "./components/chat-workspace-conflict-actions.tsx";
@@ -51,6 +50,16 @@ const SessionApprovalNotice = lazy(() => import("./session-approval-notice.tsx")
 const ChatProviderReviewNotice = lazy(() => import("./chat-provider-review-controller.tsx"), {
   export: "ChatProviderReviewNotice",
 });
+
+function RemainingConflictPaths(props: { count: number }) {
+  return (
+    <Show when={props.count > 0}>
+      <div class="chat-workspace-conflict-more">
+        {t("chat.workspaceConflict.morePaths", { count: String(props.count) })}
+      </div>
+    </Show>
+  );
+}
 
 function WorkspaceConflictNotice(props: {
   conflict?: WorkspaceResultConflict;

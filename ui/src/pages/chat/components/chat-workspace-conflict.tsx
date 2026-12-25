@@ -1,8 +1,13 @@
-import { lazy } from "solid-js";
+import { For, lazy } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { workspaceConflictCount, type WorkspaceResultConflict } from "../workspace-conflict.ts";
+import {
+  visibleWorkspaceConflictPaths,
+  workspaceConflictCount,
+  workspaceConflictPathForDisplay,
+  type WorkspaceResultConflict,
+} from "../workspace-conflict.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
@@ -10,6 +15,25 @@ registerEnglishCatalog(registerChatSessionEnglish);
 const WorkspaceConflictPaths = lazy(() => import("./chat-workspace-conflict-actions.tsx"), {
   export: "WorkspaceConflictPaths",
 });
+
+function PendingConflictPaths(props: { conflict: WorkspaceResultConflict }) {
+  const rows = () => {
+    const { paths, remaining } = visibleWorkspaceConflictPaths(props.conflict);
+    return remaining > 0 ? [...paths, "…"] : paths;
+  };
+  return (
+    <ul class="chat-workspace-conflict-paths">
+      <For each={rows()}>
+        {(entryPath) => (
+          <li>
+            <code>{workspaceConflictPathForDisplay(entryPath)}</code>
+            <span class="chat-workspace-conflict-path-actions" />
+          </li>
+        )}
+      </For>
+    </ul>
+  );
+}
 
 export function WorkspaceConflictTranscriptMessage(props: {
   conflict: WorkspaceResultConflict;
@@ -40,7 +64,10 @@ export function WorkspaceConflictTranscriptMessage(props: {
           </strong>
         </div>
         <p>{t("chat.workspaceConflict.eventDescription")}</p>
-        <ChatLazyBoundary>
+        <ChatLazyBoundary
+          fallback={<PendingConflictPaths conflict={props.conflict} />}
+          errorContent={<PendingConflictPaths conflict={props.conflict} />}
+        >
           <WorkspaceConflictPaths conflict={props.conflict} />
         </ChatLazyBoundary>
       </div>

@@ -544,6 +544,13 @@ openclaw-pending-session-create {
 
   & .chat-workspace-conflict-path-actions {
     flex-wrap: wrap;
+
+    &:empty::before,
+    &:empty::after {
+      content: "";
+      flex: 0 0 186px;
+      height: 32px;
+    }
   }
 
   & .chat-workspace-conflict-path-actions .btn {
