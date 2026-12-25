@@ -663,20 +663,18 @@ export function createSessionTranscriptActiveContextReader(
     if (activeLeafEntryId && previousId !== activeLeafEntryId) {
       opaqueParents.set(activeLeafEntryId, typeof previousId === "string" ? previousId : null);
     }
+    const omittedSeq = selectedRows.reduce(
+      (newest, row) => (sizes.has(row.event_seq) ? newest : Math.max(newest, row.event_seq)),
+      selection.omittedRow?.event_seq ?? -Infinity,
+    );
     const firstKeptRanges = readBoundedRetentionRanges(
       projection,
       rows,
       header ? 1 : 0,
       new Set(settings.filter((row) => !selectedBySeq.has(row.seq)).map((row) => row.seq)),
+      omittedSeq,
     );
-    const omittedAfterBoundary =
-      boundary &&
-      ((selection.omittedRow !== undefined &&
-        selection.omittedRow.active_position > boundary.active_position) ||
-        (fitted.truncated &&
-          selectedRows.some(
-            (row) => row.active_position > boundary.active_position && !sizes.has(row.event_seq),
-          )));
+    const omittedAfterBoundary = boundary && omittedSeq > boundary.seq;
     const version = projection.version;
     consume(
       [

@@ -24,6 +24,7 @@ export function readBoundedRetentionRanges(
   rows: Array<{ event: TranscriptEvent; seq: number }>,
   headerOffset: number,
   detachedSequences?: ReadonlySet<number>,
+  omittedSeq = -Infinity,
 ): SessionTranscriptBoundedActiveContext["firstKeptRanges"] {
   const sequences = new Map<string, number>();
   const cuts = rows.flatMap(({ event, seq }, endIndex) => {
@@ -98,6 +99,7 @@ export function readBoundedRetentionRanges(
     ranges.set(cut.id, {
       startIndex: start + headerOffset,
       endIndex: cut.endIndex + headerOffset,
+      ...(omittedSeq >= firstSeq ? { truncated: true as const } : {}),
     });
   }
   return ranges;

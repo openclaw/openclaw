@@ -84,7 +84,11 @@ it.each([1, 40])("retains settings outside the payload window with %s events", (
     snapshot.events.reduce<number>((sum, event) => sum + bytes(event), 0),
   );
   expect(snapshot.serializedBytes).toBeLessThanOrEqual(maxBytes);
-  expect(snapshot.firstKeptRanges.get("boundary")).toEqual({ startIndex: 3, endIndex: 3 });
+  expect(snapshot.firstKeptRanges.get("boundary")).toEqual({
+    startIndex: 3,
+    endIndex: 3,
+    truncated: true,
+  });
   expect(snapshot.truncated).toBe(true);
 });
 
@@ -323,3 +327,43 @@ it.each([
   const navigation = { ...prompt("prompt-1", "second"), data: { restart: false } };
   expect(snapshot.skippedPromptCheckpoints).toEqual([{ rawSeq: 2, event: navigation }]);
 });
+
+it.each([
+  { maxEvents: 5, truncated: undefined },
+  { maxEvents: 3, truncated: true },
+])(
+  "reports lost kept history only when $maxEvents events cannot reach it",
+  ({ maxEvents, truncated }) => {
+    const prompt = (id: string, parentId: string) => ({
+      type: "custom",
+      customType: "openclaw.system-prompt",
+      id,
+      parentId,
+      timestamp,
+      data: { restart: false },
+    });
+    const events = [
+      message("old", null),
+      message("question", "old"),
+      prompt("prompt-1", "question"),
+      message("answer", "prompt-1"),
+      {
+        type: "compaction",
+        id: "summary",
+        parentId: "answer",
+        firstKeptEntryId: "prompt-1",
+        summary: "Earlier work.",
+        tokensBefore: 100,
+        timestamp,
+      },
+      message("next", "summary"),
+      prompt("prompt-2", "next"),
+    ].map((event, rawSeq) => ({ rawSeq, event, serializedBytes: 100 }));
+    const { snapshot } = readSessionActorBoundedHistory(
+      { hot: hotState(6), events },
+      { maxBytes: 4096, maxEvents },
+    );
+    expect(snapshot.truncated).toBe(true);
+    expect(snapshot.firstKeptRanges.get("summary")?.truncated).toBe(truncated);
+  },
+);

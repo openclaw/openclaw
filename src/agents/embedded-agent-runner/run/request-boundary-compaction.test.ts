@@ -702,6 +702,57 @@ describe("history guard compaction at the request boundary", () => {
     });
   });
 
+  it("does not summarize again when the kept history starts with an older system prompt", async () => {
+    const { scope, writer } = await stored();
+    const answerWithPrompt = async (index: number) => {
+      await writer.appendMessageAsync({
+        role: "user",
+        content: `rolling history marker ${index}`,
+        timestamp: index,
+      });
+      await writer.appendCustomMessageEntryAsync(
+        "openclaw.runtime-context",
+        "Current time.",
+        false,
+      );
+      const promptId = await writer.appendCustomEntryAsync("openclaw.system-prompt", {
+        prefix: `prompt ${index}`,
+        restart: false,
+      });
+      await writer.appendMessageAsync(createAssistant(guardModel, "acknowledged", "stop", 100));
+      return promptId;
+    };
+    for (let i = 0; i < 4; i++) {
+      await appendTurn(writer, i);
+    }
+    const keptPromptId = await answerWithPrompt(4);
+    const work = prepareAgentCompactionWork(writer.getBranch(), {
+      itemId: "manual-checkpoint",
+      mode: "manual",
+      settings: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 20_000 },
+    });
+    if (work.status !== "prepared") {
+      throw new Error("Expected manual checkpoint preparation");
+    }
+    expect(work.preparation.firstKeptEntryId).toBe(keptPromptId);
+    await writer.appendCompactionAsync(
+      checkpointText({ Goal: "Preserve earlier history." }),
+      work.preparation.firstKeptEntryId,
+      work.preparation.tokensBefore,
+    );
+    await answerWithPrompt(5);
+
+    const f = await run(await open(scope, { maxBytes: 65_536, maxEvents: 10 }));
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(0);
+
+    const cutLimits = { maxBytes: 65_536, maxEvents: 4 };
+    expect((await open(scope, cutLimits)).getHistoryGuardPressure(cutLimits)).toEqual({
+      shouldCompact: true,
+      historyDropped: true,
+    });
+  });
+
   it("rolls through repeated growth and reloads without losing an unsummarized slice", async () => {
     const { scope } = await stored();
     let history = await open(scope);

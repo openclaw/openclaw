@@ -133,15 +133,12 @@ export function readSessionActorBoundedHistory(
   const bySequence = new Map(active.map((row) => [row.rawSeq, row]));
   rows.splice(0, rows.length, ...fitted.rows.map((row) => bySequence.get(row.seq)!));
   const serializedBytes = fitted.serializedBytes;
-  const retainedRows = fitted.truncated ? new Set(rows) : undefined;
-  const omittedAfterBoundary =
-    boundary &&
-    ((selection.omittedRow !== undefined &&
-      selection.omittedRow.activePosition > boundary.activePosition) ||
-      (retainedRows &&
-        selectedRows.some(
-          (row) => row.activePosition > boundary.activePosition && !retainedRows.has(row),
-        )));
+  const retainedRows = new Set(rows);
+  const omittedSeq = selectedRows.reduce(
+    (newest, row) => (retainedRows.has(row) ? newest : Math.max(newest, row.rawSeq)),
+    selection.omittedRow?.rawSeq ?? -Infinity,
+  );
+  const omittedAfterBoundary = boundary && omittedSeq > boundary.rawSeq;
   truncated ||= fitted.truncated;
   if (injected && !rows.includes(injected)) {
     injected = undefined;
@@ -194,6 +191,7 @@ export function readSessionActorBoundedHistory(
     firstKeptRanges.set(row.node.id, {
       startIndex: startIndex + headerOffset,
       endIndex: endIndex + headerOffset,
+      ...(omittedSeq >= first.rawSeq ? { truncated: true as const } : {}),
     });
   }
   const firstSelected = selectedRows.findLast((row) => rows.includes(row));

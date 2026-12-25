@@ -441,7 +441,11 @@ it.for([1, 40])(
     expect(eventIds(context.events)).toEqual([scope.sessionId, "model", "thinking", "boundary"]);
     expect(context.serializedBytes).toBe(serializedBytes(context.events));
     expect(context.serializedBytes).toBeLessThanOrEqual(2048);
-    expect(context.firstKeptRanges.get("boundary")).toEqual({ startIndex: 3, endIndex: 3 });
+    expect(context.firstKeptRanges.get("boundary")).toEqual({
+      startIndex: 3,
+      endIndex: 3,
+      truncated: true,
+    });
     expect(context.truncated).toBe(true);
     const restored = (
       await SessionManager.openBoundedAsync(scope, { maxBytes: 2048, maxEvents })
@@ -708,6 +712,8 @@ it("keeps the latest compaction ahead of superseded checkpoints and newer rows",
   expect(eventIds(tight.events)).toEqual([scope.sessionId, "summary", "follow-up", "checkpoint-3"]);
   expect(tight.serializedBytes).toBe(serializedBytes(tight.events));
   expect(tight.truncated).toBe(true);
+  expect(context.firstKeptRanges.get("summary")).not.toHaveProperty("truncated");
+  expect(tight.firstKeptRanges.get("summary")).toHaveProperty("truncated", true);
 });
 
 it("keeps reset history closed across compaction with a warm history cache", async ({ scope }) => {
