@@ -718,6 +718,17 @@ describe("empty changed selection", () => {
   });
 });
 
+async function stubMemoryCapacity(gib: number) {
+  const memory = await import("../../scripts/lib/process-memory.mts");
+  vi.spyOn(memory, "readProcessMemoryCapacity").mockReturnValue({
+    limitBytes: null,
+    availableBytes: null,
+    capacityBytes: gib * 1024 ** 3,
+    unresolved: false,
+    usageKnown: false,
+  });
+}
+
 describe("automatic exact-target admission", () => {
   const outputArgs = ["--reporter=dot", "--coverage.enabled=false"];
   const files = [
@@ -737,6 +748,7 @@ describe("automatic exact-target admission", () => {
     });
     vi.spyOn(os, "availableParallelism").mockReturnValue(8);
     vi.spyOn(os, "totalmem").mockReturnValue(24 * 1024 ** 3);
+    await stubMemoryCapacity(24);
     const planner = await import("../../scripts/test-projects.test-support.mts");
     expect(planner.findUnmatchedExplicitTestTargets(files, process.cwd())).toEqual([]);
   });
@@ -758,6 +770,9 @@ describe("automatic exact-target admission", () => {
     { args: ["--reporter=./custom-reporter.mjs"], expected: 1 },
     { ci: "", expected: 1 },
     { cpus: 4, expected: 1 },
+    { args: [], hostGiB: 251, expected: 2 },
+    { args: [], hostGiB: 251, containerGiB: 15, expected: 1 },
+    { githubActions: "true", hostGiB: 251, containerGiB: 15, expected: 2 },
     { parallel: "3", expected: 3 },
     { serial: "1", expected: 1 },
     { portable: true, expected: 1 },
@@ -774,6 +789,8 @@ describe("automatic exact-target admission", () => {
       callerLeaf,
       args,
       extraFile,
+      hostGiB = 24,
+      containerGiB = hostGiB,
       changed,
       expected,
     }) => {
@@ -791,7 +808,8 @@ describe("automatic exact-target admission", () => {
         vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", path.join(root, "leaf"));
       }
       vi.mocked(os.availableParallelism).mockReturnValue(cpus ?? 8);
-      vi.mocked(os.totalmem).mockReturnValue(24 * 1024 ** 3);
+      vi.mocked(os.totalmem).mockReturnValue(hostGiB * 1024 ** 3);
+      await stubMemoryCapacity(containerGiB);
       const planner = await import("../../scripts/test-projects.test-support.mts");
       const changedPaths = changed
         ? vi

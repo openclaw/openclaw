@@ -7,6 +7,7 @@ import { loadPatternListFromEnv } from "../test/vitest/vitest.pattern-file.ts";
 import { formatMs } from "./lib/check-timing-summary.mts";
 import { isExclusiveCiTestConfig } from "./lib/local-check-runtime.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
+import { readProcessMemoryCapacity } from "./lib/process-memory.mts";
 import { findRepoRoot, resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   prepareE2eVitestRuntime,
@@ -662,9 +663,9 @@ export async function runTestProjects(
       isFullSuiteRun || isFullExtensionsProjectRun(runSpecs) || isExplicitParallelMultiConfigRun;
     // Planned configs report to the console only. E2E and package suites also build into the
     // checkout, and hosted CI keeps its own scheduling; both still need explicit output flags.
+    const hostedCi = baseEnv.GITHUB_ACTIONS === "true";
     const consoleDefaults =
-      baseEnv.GITHUB_ACTIONS !== "true" &&
-      !runSpecs.some((spec) => /e2e|package-contract/u.test(spec.config));
+      !hostedCi && !runSpecs.some((spec) => /e2e|package-contract/u.test(spec.config));
     const automatic =
       exactTargetRun &&
       runSpecs.length > 1 &&
@@ -681,6 +682,8 @@ export async function runTestProjects(
       ? resolveCiVitestPlanConcurrency(runSpecs.length, {
           logicalCpuCount: os.availableParallelism(),
           totalMemoryBytes: os.totalmem(),
+          // os.totalmem() ignores a container's own limit.
+          ...(hostedCi ? {} : { memoryCapacityBytes: readProcessMemoryCapacity({}).capacityBytes }),
         })
       : isParallelShardRun
         ? resolveParallelFullSuiteConcurrency(runSpecs.length, baseEnv)

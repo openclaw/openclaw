@@ -587,6 +587,7 @@ request it with a console reporter such as `--reporter=dot` and
 `--coverage.enabled=false`, or use the existing multi-invocation JSON report
 owner. Coverage, file and custom reporters stay serial, and so do GitHub summary
 reporters; explicit parallel overrides retain their caller-owned output policy.
+Outside GitHub Actions the 24 GiB floor also counts a container memory limit.
 Selected specs and file membership remain unchanged. Explicit local parallel
 settings and full-suite continuation retain their existing behavior. Focused CI
 shards stop admission after failure even when inner processes overlap, unless
