@@ -91,6 +91,47 @@ struct RootSidebarShellInvalidationTests {
         #expect(counter.sidebar == initialSidebar)
     }
 
+    private final class Positions {
+        var leading: [CGFloat] = []
+    }
+
+    /// Past the leading edge, iOS swaps the iPhone Duo's vertical bar for a horizontal one and back.
+    @Test func `the closing spring keeps the chat card on screen`() async throws {
+        let positions = Positions()
+        let presentation = RootSidebarPresentation(isPresented: true)
+        let host = UIHostingController(rootView: RootSidebarShell(
+            sidebarWidth: 316,
+            isDrawerLayout: true,
+            presentation: presentation,
+            openingRegion: .edge,
+            reduceMotion: false,
+            animation: .spring(response: 0.35, dampingFraction: 0.86),
+            onShow: {},
+            onHide: {},
+            sidebar: Color.clear,
+            detail: Color.clear.onGeometryChange(for: CGFloat.self) { geometry in
+                geometry.frame(in: .global).minX
+            } action: { positions.leading.append($0) },
+            contentSafeAreaInsets: .init()))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(positions.leading.last == 316)
+
+        presentation.isPresented = false
+        try await Task.sleep(for: .seconds(1))
+
+        #expect(positions.leading.contains { $0 > 0 && $0 < 316 })
+        #expect(try abs(#require(positions.leading.last)) < 0.1)
+        #expect(positions.leading.allSatisfy { $0 >= 0 })
+    }
+
     /// Hosts the reveal control in a destination toolbar, like the chat screen.
     private struct ToolbarDestination: View {
         let presentation: RootSidebarPresentation

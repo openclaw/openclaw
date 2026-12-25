@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { afterEach } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 
 export function createProcessFixtures(cleanupError: string, cleanupTimeoutMs?: number) {
   const directories = createTempDirTracker();
@@ -20,6 +21,7 @@ export function createProcessFixtures(cleanupError: string, cleanupTimeoutMs?: n
       throw new AggregateError(errors, cleanupError);
     }
     children.clear();
+    await closeStateDatabaseForTest();
     directories.cleanup();
   }
   afterEach(cleanup, cleanupTimeoutMs);

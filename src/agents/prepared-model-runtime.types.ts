@@ -201,6 +201,7 @@ export type PreparedModelRuntimeRefreshOptions = {
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   isPublicationCurrent?: () => boolean;
   joinSupersedingPublication?: boolean;
+  retryRetiredPluginGeneration?: boolean;
   agentIds?: ReadonlySet<string>;
   preservePluginGenerations?: boolean;
   retainNativeInventory?: boolean;

@@ -32,7 +32,7 @@ function thinking(modelId: string) {
 }
 
 describe("google provider policy public artifact", () => {
-  it("only offers recording for Gemini text models on AI Studio Interactions", () => {
+  it("offers recording for Gemini text models on official AI Studio and Vertex routes", () => {
     const gemini = {
       provider: "google",
       modelId: "gemini-2.5-flash",
@@ -40,11 +40,28 @@ describe("google provider policy public artifact", () => {
       baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     };
     expect(supportsNativeAudioInput(gemini)).toBe(true);
+    expect(supportsNativeAudioInput({ ...gemini, api: "google-generative-ai" })).toBe(true);
+    expect(
+      supportsNativeAudioInput({
+        provider: "google-vertex",
+        modelId: "gemini-2.5-flash",
+        api: "google-vertex",
+        baseUrl: "https://us-central1-aiplatform.googleapis.com",
+      }),
+    ).toBe(true);
+    expect(
+      supportsNativeAudioInput({
+        provider: "google-vertex",
+        modelId: "gemini-2.5-flash",
+        api: "google-vertex",
+      }),
+    ).toBe(true);
     for (const override of [
       { provider: "google-vertex" },
+      { provider: "google-vertex", api: "google-vertex", baseUrl: "https://proxy.example.test" },
       { modelId: "gemma-4-26b-a4b-it" },
       { modelId: "gemini-2.5-flash-image" },
-      { api: "google-generative-ai" },
+      { api: "openai-completions" },
       { baseUrl: "https://proxy.example.test/v1beta" },
     ]) {
       expect(supportsNativeAudioInput({ ...gemini, ...override })).toBe(false);

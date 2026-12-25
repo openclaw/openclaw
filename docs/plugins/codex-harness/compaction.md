@@ -34,7 +34,7 @@ To lower the context window, set a model's `contextTokens`. See [Configuration](
 A new native thread starts with recent OpenClaw history: whole turns, saved compaction summaries, and branch summaries, quoted as earlier context. Older or oversized parts can be left out.
 
 - After a switch or fallback to Codex, the limits in [History after a switch](/concepts/model-failover#history-after-a-switch) apply.
-- `agents.defaults.compaction.maxActiveTranscriptBytes` limits the history that seeds a new thread in other cases. OpenClaw first tries to summarize what won't fit. With compaction disabled, it leaves older history out and shows a notice. It never applies to ordinary turns.
+- `agents.defaults.compaction.maxActiveTranscriptBytes` limits the history that seeds a new thread in other cases. OpenClaw first tries to summarize what won't fit. If some history still won't fit, or compaction is disabled, it leaves older history out, writes an `Older history omitted` warning to the Gateway log and shows a [notice](/concepts/compaction#compaction-notices). The limit never applies to ordinary turns.
 - Rewinding or switching branch starts a new thread with the selected history, so removed turns can't return.
 
 Your saved transcript is never shortened.

@@ -303,13 +303,53 @@ it("serves only the corrected claim to a new memory reader while preserving the 
   }
 });
 
+it("keeps the meeting marker and continuity link off a new quote", async () => {
+  const f = await foundation();
+  const plan = await f.service.create_claim(f.claim(), f.owner);
+  const original = await f.service.create_claim(
+    f.claim({
+      claim_kind: "event",
+      body: "The meeting confirmed option B.",
+      dependencies: [],
+      source_page: f.pages.meeting.id,
+      source_event: true,
+      continuity: [{ id: plan.id, relation: "reaffirms", basis: "Vote", evidence: [f.evidence] }],
+    }),
+    f.owner,
+  );
+  const userExcerpt = "The meeting postponed the decision.";
+  const receipt = await f.service.correct(
+    correction(f, original, { replacement: { kind: "claim", userExcerpt } }),
+    withUserMessage(f.owner, userExcerpt),
+  );
+  const { metadata } = await read(f, receipt.id);
+  expect(metadata.source_event).toBeUndefined();
+  expect(metadata.continuity).toBeUndefined();
+});
+
 it("corrects only the selected claim with the current user's verified statement and replays its receipt", async () => {
   const f = await foundation();
-  const original = await f.service.create_claim(f.claim(), f.owner);
+  const dates = {
+    valid_from: "2020-01-01T00:00:00Z",
+    valid_until: "2099-01-01T00:00:00Z",
+    expires_at: "2098-01-01T00:00:00Z",
+  };
+  const original = await f.service.create_claim(
+    f.claim({
+      dependencies: [],
+      occurred_at: "2026-09-23",
+      attribution_confidence: { level: "high", basis: "Speaker label", evidence: [f.evidence] },
+      ...dates,
+    }),
+    f.owner,
+  );
   const sibling = await f.service.create_claim(f.claim({ body: "Keep the other hold." }), f.owner);
   const userExcerpt = "the hold for project A is lifted.";
   const input = correction(f, original, { replacement: { kind: "claim", userExcerpt } });
   const current = withUserMessage(f.owner, `Correction: ${userExcerpt}`);
+  await expect(f.service.correct({ ...input, ...target(sibling) }, current)).rejects.toThrow(
+    /dependencies/,
+  );
   await expect(
     f.service.correct(
       {
@@ -342,12 +382,15 @@ it("corrects only the selected claim with the current user's verified statement 
   expect(fresh).toMatchObject({
     body: userExcerpt,
     metadata: {
+      ...dates,
       claim_kind: "decision",
       entities: [f.pages.project.id],
       attribution: "User",
       supersedes: original.id,
     },
   });
+  expect(fresh.metadata.occurred_at).toBeUndefined();
+  expect(fresh.metadata.attribution_confidence).toBeUndefined();
   const [source] = fresh.metadata.evidence;
   expect(await readFile(path.join(f.root, "private", source.path), "utf8")).toBe(userExcerpt);
   expect((await read(f, original.id)).metadata).toMatchObject({ superseded_by: receipt.id });

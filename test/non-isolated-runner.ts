@@ -36,6 +36,7 @@ import {
 import { type JsdomResourceTracking, trackJsdomResources } from "./jsdom-resources.ts";
 import { trackNativeSdkTestGraph } from "./native-sdk-test-graph.ts";
 import { repositoryTestApiPublications } from "./repository-test-api-publications.ts";
+import { markTestRunnerDrainsDatabases } from "./setup-removed-databases.ts";
 import { sqliteTestAgentResources } from "./sqlite-test-close-diagnostic.ts";
 import {
   drainSqliteTestAgentOwner,
@@ -446,6 +447,11 @@ async function drainMockerResolveMocks(mocker: ModuleMocker | undefined): Promis
 export default class OpenClawNonIsolatedRunner extends TestRunner {
   declare onTaskUpdate: VitestTestRunner["onTaskUpdate"];
   private reportSqliteCloseWait = false;
+
+  constructor(...args: ConstructorParameters<typeof TestRunner>) {
+    super(...args);
+    markTestRunnerDrainsDatabases();
+  }
 
   override importFile(...args: Parameters<TestRunner["importFile"]>) {
     if (!this.config.isolate || this.config.name === "unit" || this.config.name === "ui") {

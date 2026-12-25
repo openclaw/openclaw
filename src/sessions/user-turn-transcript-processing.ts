@@ -1,6 +1,8 @@
 import type { Result } from "@openclaw/normalization-core/result";
+import { isGatewayRestartUnavailableError } from "../../packages/gateway-protocol/src/restart-unavailable.js";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.types.js";
 import {
+  isAgentRunResetAbortReason,
   isUserInitiatedAgentRunAbortReason,
   resolveAgentRunErrorLifecycleFields,
 } from "../agents/run-termination.js";
@@ -10,6 +12,8 @@ import { OperatorRefusalError } from "../gateway/operator-refusal.js";
 import {
   isOperatorAuthorityUnavailable,
   readOperatorAuthorityFailure,
+  SessionAccessRefusedError,
+  WorkTurnedOffError,
 } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
@@ -36,9 +40,11 @@ export function resolvePendingInputEndCause(
   signal?: AbortSignal,
   failure?: unknown,
   defaultEndCause: SessionPendingInputEndCause = "failed",
+  awaitingChatAdmission = false,
 ): SessionPendingInputEndCause | undefined {
   const reason = resolveAgentRunErrorLifecycleFields(failure, signal).stopReason;
-  if (isUserInitiatedAgentRunAbortReason(signal?.aborted ? signal.reason : failure)) {
+  const abort = signal?.aborted ? signal.reason : failure;
+  if (isUserInitiatedAgentRunAbortReason(abort)) {
     return "user-stop";
   }
   if (defaultEndCause === "delete" || defaultEndCause === "user-stop") {
@@ -47,14 +53,20 @@ export function resolvePendingInputEndCause(
   if (
     reason === "auth-revoked" ||
     failure instanceof OperatorRefusalError ||
+    failure instanceof SessionAccessRefusedError ||
     readOperatorAuthorityFailure(failure)
   ) {
     return "revoked";
   }
-  if (reason === "superseded") {
+  if (failure instanceof WorkTurnedOffError) {
+    return "policy-refused";
+  }
+  if (reason === "superseded" || isAgentRunResetAbortReason(abort)) {
     return "reset";
   }
   if (
+    (awaitingChatAdmission &&
+      (reason === "restart" || isGatewayRestartUnavailableError(failure))) ||
     isOperatorAuthorityUnavailable(failure) ||
     (failure instanceof GatewayDispatchUnavailableError && failure.retryable)
   ) {

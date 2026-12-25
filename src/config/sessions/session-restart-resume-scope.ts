@@ -30,6 +30,24 @@ export function hasCompletedPendingFinalDeliveryForRun(
   );
 }
 
+export function matchesRestartResumeWriter(
+  entry: Pick<
+    InternalSessionEntry,
+    "lifecycleRunId" | "activeWriterRunId" | "lastRunId" | "resumeAfterRestart"
+  >,
+  liveChild: boolean,
+): boolean {
+  const writer = entry.activeWriterRunId;
+  if (!writer || entry.lifecycleRunId) {
+    return Boolean(writer && entry.lifecycleRunId === writer);
+  }
+  return (
+    liveChild &&
+    entry.lastRunId !== writer &&
+    (!entry.resumeAfterRestart || entry.resumeAfterRestart.sourceRunId === writer)
+  );
+}
+
 export function isCompletedRestartResumeSelection(
   entry: Pick<
     InternalSessionEntry,
@@ -97,9 +115,15 @@ export function createRestartResumeMarker(
 export function createLiveRestartResumeMarker(
   entry: Pick<
     InternalSessionEntry,
-    "lifecycleRunId" | "lifecycleRestartScope" | "resumeAfterRestart"
+    "lifecycleRunId" | "activeWriterRunId" | "lifecycleRestartScope" | "resumeAfterRestart"
   >,
-  { sourceRunId: liveRunId, ...marker }: Omit<RestartResumeMarker, "scope">,
+  {
+    sourceRunId: liveRunId,
+    stagedWriter,
+    ...marker
+  }: Omit<RestartResumeMarker, "scope"> & {
+    stagedWriter?: boolean;
+  },
 ): RestartResumeMarker {
   const scope = resolveRestartResumeScope();
   const previous =
@@ -108,7 +132,9 @@ export function createLiveRestartResumeMarker(
       ? entry.resumeAfterRestart
       : undefined;
   let sourceRunId = liveRunId;
-  if (!entry.lifecycleRunId && !isRestartResumeEntryOutOfScope(entry, scope)) {
+  if (!entry.lifecycleRunId && stagedWriter && !entry.resumeAfterRestart) {
+    sourceRunId = entry.activeWriterRunId === liveRunId ? liveRunId : undefined;
+  } else if (!entry.lifecycleRunId && !isRestartResumeEntryOutOfScope(entry, scope)) {
     sourceRunId = entry.resumeAfterRestart?.sourceRunId;
   } else if (sourceRunId !== entry.lifecycleRunId) {
     sourceRunId = undefined;

@@ -2183,4 +2183,84 @@ describe("Claude session catalog", () => {
       }),
     );
   });
+
+  function makeGatewayInvokeError(
+    code: string,
+    errorMessage: string,
+    details?: Record<string, unknown>,
+  ) {
+    return Object.assign(new Error(errorMessage), {
+      name: "GatewayClientRequestError",
+      code,
+      gatewayCode: code,
+      ...(details ? { details } : {}),
+    });
+  }
+
+  it("surfaces missing operator.write scope on paired-node invoke failure without leaking other errors", async () => {
+    const scopeError = {
+      code: "NODE_INVOKE_FAILED",
+      message: "Paired node Claude sessions are unavailable: missing scope: operator.write",
+    };
+    const genericError = {
+      code: "NODE_INVOKE_FAILED",
+      message: "Paired node Claude sessions are unavailable",
+    };
+    const cases = [
+      {
+        rejection: makeGatewayInvokeError("FORBIDDEN", "missing scope: operator.write", {
+          code: "MISSING_SCOPE",
+          missingScope: "operator.write",
+          requiredScopes: ["operator.write"],
+        }),
+        expected: scopeError,
+      },
+      {
+        rejection: makeGatewayInvokeError("INVALID_REQUEST", "missing scope: operator.write"),
+        expected: scopeError,
+      },
+      {
+        rejection: makeGatewayInvokeError("UNAVAILABLE", "missing scope: operator.write", {
+          code: "MISSING_SCOPE",
+          missingScope: "operator.write",
+        }),
+        expected: genericError,
+      },
+      { rejection: new Error("missing scope: operator.write"), expected: genericError },
+      {
+        rejection: makeGatewayInvokeError("FORBIDDEN", "forbidden: token=secret123"),
+        expected: genericError,
+      },
+    ];
+    for (const { rejection, expected } of cases) {
+      const invoke = vi.fn<PluginRuntime["nodes"]["invoke"]>(async () => {
+        throw rejection;
+      });
+      const provider = captureCatalogProvider(
+        nodeRuntime(
+          [{ nodeId: "node-scope", connected: true, commands: [CLAUDE_SESSIONS_LIST_COMMAND] }],
+          invoke,
+        ),
+      );
+      const completions: Promise<void>[] = [];
+      const onHost = vi.fn();
+      const hosts = await provider.list({
+        hostIds: ["node:node-scope"],
+        onHost,
+        waitUntil: (completion) => completions.push(completion),
+      });
+      await Promise.all(completions);
+      expect(hosts).toMatchObject([{ hostId: "node:node-scope", error: expected }]);
+      expect(onHost).toHaveBeenCalledWith(
+        expect.objectContaining({ hostId: "node:node-scope", error: expected }),
+      );
+      expect(invoke).toHaveBeenCalledWith(
+        expect.objectContaining({
+          nodeId: "node-scope",
+          command: CLAUDE_SESSIONS_LIST_COMMAND,
+          scopes: ["operator.write"],
+        }),
+      );
+    }
+  });
 });

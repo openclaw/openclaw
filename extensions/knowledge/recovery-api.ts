@@ -15,12 +15,13 @@ import { Check } from "typebox/value";
 import { annotationEvidence } from "./src/annotations.js";
 import { EvidenceInspector } from "./src/evidence-files.js";
 import { stateSchema } from "./src/identity-store.js";
+import { Scope } from "./src/model.js";
 import { Receipt } from "./src/mutation-contract.js";
 import { PublicationFiles } from "./src/publication-files.js";
 import { digest } from "./src/scan-primitives.js";
 import { isKnowledgeSchemaCurrent } from "./src/storage-schema.js";
 import type { StorageTables } from "./src/storage-tables.js";
-import type { Plan } from "./src/storage-types.js";
+import { isSingleRecordUpdate, scopeKey, type Plan } from "./src/storage-types.js";
 import { checkpointKey, Manifest } from "./src/store-manifest.js";
 import { StoreRegistry } from "./src/store-registry.js";
 
@@ -105,19 +106,10 @@ function checkFiles(files: PublicationFiles, review: Review, current: ReturnType
   const [page, manifest] = plan.changes;
   requireMatch(
     plan.scope === row.scope &&
-      !plan.members &&
-      !plan.restored &&
-      !plan.rememberPlan &&
-      !plan.memoryImportRows &&
-      !plan.source &&
-      !plan.conversationWindow &&
-      plan.changes.length === 2 &&
+      isSingleRecordUpdate(plan, receipt) &&
       page &&
       manifest &&
-      plan.records?.length === 1 &&
-      isDeepStrictEqual(plan.records[0], record) &&
-      !receipt.operation &&
-      !receipt.items &&
+      isDeepStrictEqual(plan.records?.[0], record) &&
       receipt.state === "accepted" &&
       receipt.requestId === row.request &&
       record.metadata.id === record.id &&
@@ -142,10 +134,7 @@ function checkFiles(files: PublicationFiles, review: Review, current: ReturnType
     requireMatch(
       change.stage === `${prefix}.stage` &&
         change.backup === `${prefix}.before` &&
-        change.before !== null &&
-        files.readBytes(change.path)?.equals(Buffer.from(change.before)) &&
-        files.read(change.stage) === null &&
-        files.read(change.backup) === null,
+        files.isUntouchedUpdate(change),
       "file changed or installation started",
     );
   }
@@ -172,15 +161,28 @@ function checkFiles(files: PublicationFiles, review: Review, current: ReturnType
   return JSON.stringify({ ...plan, rootIdentity: review.to });
 }
 
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+
+function recoveryScope(scope: string) {
+  const prefix = "conversation:";
+  if (!scope.startsWith(prefix)) {
+    return scope;
+  }
+  const conversation: Scope = { visibility: "conversation", sessionId: scope.slice(prefix.length) };
+  requireMatch(
+    Check(Scope, conversation),
+    "invalid --scope. Copy the scope reported by knowledge_status before the interruption",
+  );
+  return scopeKey(conversation);
+}
+
 export function recoverDevice(
-  review: Review,
+  input: Review,
   owner: { stateDir: string; assertCurrent: () => void },
 ) {
   owner.assertCurrent();
-  requireMatch(
-    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(review.vault),
-    "invalid vault ID",
-  );
+  const review = { ...input, scope: recoveryScope(input.scope) };
+  requireMatch(uuid.test(review.vault), "invalid vault ID");
   const directory = path.join(owner.stateDir, "knowledge", "stores", review.vault);
   const filename = path.join(directory, "state.sqlite");
   const root = path.join(directory, "vault");

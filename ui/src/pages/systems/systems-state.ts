@@ -217,13 +217,6 @@ export function createSystems(context: ApplicationContext) {
 
   const telemetryHistory = (id: string) => (current() ? (telemetry.get(id) ?? []) : []);
 
-  function projectRows(): void {
-    state.rows =
-      state.inventory && current()
-        ? projectSystemsInventory(state.inventory, context.sessions.state.result?.sessions ?? [])
-        : [];
-  }
-
   function appendTelemetry(id: string, samples: readonly SystemsTelemetrySample[]): void {
     telemetry.set(id, mergeTelemetry(telemetry.get(id) ?? [], samples, Date.now()));
   }
@@ -397,7 +390,7 @@ export function createSystems(context: ApplicationContext) {
       state.inventory = state.inventory
         ? { ...state.inventory, environments: inventory.environments }
         : inventory;
-      projectRows();
+      state.rows = projectSystemsInventory(state.inventory);
       recordTelemetry(true);
     },
     onError: () => {},
@@ -637,10 +630,6 @@ export function createSystems(context: ApplicationContext) {
           } else if (event.event === "node.hostStats") {
             applyNodeHostStats(event.payload);
           }
-        }),
-        context.sessions.subscribe(() => {
-          projectRows();
-          notify();
         }),
       ];
       if (adoptPresentationScope()) {

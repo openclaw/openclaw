@@ -70,7 +70,7 @@ Other session lists retain their existing compact or full projections.
 - **Board view:** **Dashboard** in the side panel opens the current task's board,
   including its empty state, without editing the chat draft. The first pinned
   widget opens a resizable dashboard beside chat unless a task layout is already
-  saved. The task toolbar's **Swap** button exchanges the main view and
+  saved or the widget is a plugin's own full-page board. The task toolbar's **Swap** button exchanges the main view and
   active side-panel content, including Chat, Dashboard, Browser, Terminal,
   Files, and Review. Its tooltip names the two views. The same toolbar's
   **Layout** menu positions the side panel left, right, or below. **Focus** in
