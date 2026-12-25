@@ -183,7 +183,7 @@ export function scheduleDeliveredSourceReplyTranscriptMirror(params: {
         shouldMirrorDeliveredSourceReplyToTranscript(params.mirror)
       ) {
         params.context.logGateway?.warn?.(
-          "Final source reply was delivered but could not be mirrored to the chat history.",
+          "Source reply was delivered but could not be saved to chat history.",
           {
             channel: params.mirror.channel,
             sessionKey: params.mirror.sessionKey,

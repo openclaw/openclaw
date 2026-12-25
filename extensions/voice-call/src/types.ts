@@ -194,6 +194,8 @@ export type OutboundCallOptions = {
   requesterSessionKey?: string;
   /** The live call whose agent turn is placing this call. */
   placingCallId?: string;
+  /** Trusted placing turn; only an explicit non-owner restriction carries forward. */
+  senderIsOwner?: boolean;
   agentId?: string;
   sessionCreation?: CallSessionCreation;
 };
