@@ -15,7 +15,7 @@ import {
 import { compileMemoryWikiVault } from "./compile.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
 import { appendMemoryWikiLog } from "./log.js";
-import { normalizeExactVaultPath } from "./markdown-links.js";
+import { exactVaultPathKeys, normalizeExactVaultPath } from "./markdown-links.js";
 import {
   decodeWikiPageUtf8,
   isUnmanagedRawSourceSummary,
@@ -115,7 +115,9 @@ function buildWikiLinkTargetIndex(pages: WikiPageSummary[]): WikiLinkTargetIndex
     aliasTargets: new Set(),
   };
   for (const page of pages) {
-    index.exactPathTargets.add(normalizeExactVaultPath(page.relativePath));
+    for (const exactKey of exactVaultPathKeys(page.relativePath)) {
+      index.exactPathTargets.add(exactKey);
+    }
     addPathTarget(index, page.relativePath);
     const title = normalizeLowercaseStringOrEmpty(normalizeLintTarget(page.title, false));
     if (title) {

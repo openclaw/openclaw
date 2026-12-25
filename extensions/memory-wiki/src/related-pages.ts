@@ -1,6 +1,6 @@
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { normalizeExactVaultPath } from "./markdown-links.js";
+import { exactVaultPathKeys, normalizeExactVaultPath } from "./markdown-links.js";
 import type { WikiPageSummary } from "./markdown.js";
 
 const MAX_RELATED_PAGES_PER_SECTION = 12;
@@ -128,7 +128,9 @@ export function selectRelatedPages(
   const backlinks = uniquePages(
     collectCandidatePositions([
       positionsBySourceId.get(page.id ?? ""),
-      index.positionsByExactVaultPath.get(normalizeExactVaultPath(page.relativePath)),
+      ...exactVaultPathKeys(page.relativePath).map((key) =>
+        index.positionsByExactVaultPath.get(key),
+      ),
       ...[...backlinkKeys].map((key) => index.positionsByLinkTarget.get(key)),
     ]).flatMap((position) => {
       const candidate = candidatePages[position]!;

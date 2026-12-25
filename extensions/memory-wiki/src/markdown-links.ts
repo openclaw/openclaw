@@ -160,10 +160,19 @@ export function normalizeExactVaultPath(value: string): string {
   return value
     .trim()
     .replace(/\\/g, "/")
-    .replace(/\.md$/i, "")
     .replace(/^\.\/+/, "")
     .replace(/^\/+/, "")
     .replace(/\/+$/, "");
+}
+
+export function exactVaultPathKeys(relativePath: string): string[] {
+  const exact = normalizeExactVaultPath(relativePath);
+  if (!exact) {
+    return [];
+  }
+  return exact.endsWith(".md") && exact.length > 3 && !exact.endsWith("/.md")
+    ? [exact, exact.slice(0, -3)]
+    : [exact];
 }
 
 export function extractWikiLinks(markdown: string, sourceRelativePath: string): string[] {

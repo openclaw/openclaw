@@ -175,9 +175,14 @@ describe("lintMemoryWikiVault", () => {
     await page(
       "concepts/guide.md",
       { pageType: "concept", id: "concept.guide", title: "Guide" },
-      "# Guide\n\n[Plan](/entities/plan.md) [Cap](/entities/PLAN.md) " +
+      "# Guide\n\n[Plan](/entities/plan.md) [Short](/entities/plan) [Cap](/entities/PLAN.md) " +
         "[Hash](/entities/plan%23draft.md) [Root](/) [Top](/#top) [Dot](/./) " +
         "[Alpha](/alpha.md) [Notes](/notes/alpha.md) [Escape](/../outside.md) [Up](/..)",
+    );
+    await page(
+      "concepts/wrong-ext.md",
+      { pageType: "concept", id: "concept.wrong-ext", title: "Wrong Ext" },
+      "# Wrong Ext\n\n[Plan](/entities/plan.MD)",
     );
     await page(
       "concepts/obsidian.md",
@@ -192,8 +197,11 @@ describe("lintMemoryWikiVault", () => {
       { path: "concepts/guide.md", message: "Broken wikilink target `/notes/alpha.md`." },
       { path: "concepts/guide.md", message: "Broken wikilink target `../outside.md`." },
       { path: "concepts/guide.md", message: "Broken wikilink target `/..`." },
+      { path: "concepts/wrong-ext.md", message: "Broken wikilink target `/entities/plan.MD`." },
     ]);
-    expect(await read("entities/plan.md")).toContain("[Guide](../concepts/guide.md)");
+    const planDoc = await read("entities/plan.md");
+    expect(planDoc.match(/\[Guide\]\(\.\.\/concepts\/guide\.md\)/g)).toHaveLength(1);
+    expect(planDoc).not.toContain("wrong-ext.md");
     expect(await read("entities/alpha.md")).not.toContain("guide.md");
     expect(await read("sources/alpha.md")).not.toContain("guide.md");
     expect(await read("sources/alpha.md")).toContain("[Obsidian](../concepts/obsidian.md)");
