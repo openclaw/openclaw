@@ -89,7 +89,7 @@ export function renderOverloadCause(modelRef?: string): string {
 const OVERLOADED_ERROR_USER_MESSAGE = `${renderOverloadCause()} Please try again in a moment.`;
 const MODEL_CAPACITY_ERROR_RE = /\b(?:selected\s+)?model\s+(?:is\s+)?at capacity\b/i;
 const RATE_LIMIT_SPECIFIC_HINT_RE =
-  /\bmin(ute)?s?\b|\bhours?\b|\bseconds?\b|\btry again (?:in|at)\b|\bresets?\b|\bplan\b|\bquota\b|\ballowance\b|重置|分钟|小时|秒后|额度|配额/i;
+  /\bmin(ute)?s?\b|\bhours?\b|\bseconds?\b|\btry again (?:in|at)\b|\bresets?\b|\bplan\b|\bquota\b|\ballowance\b|\b(?:reduce|lower|concurrent|parallel)\b|重置|分钟|小时|秒后|额度|配额/i;
 const CONTEXT_OVERFLOW_ERROR_HEAD_RE =
   /^(?:context overflow:|request_too_large\b|request size exceeds\b|request exceeds the maximum size\b|context (?:length|window) exceeded\b|maximum context length\b|prompt is too long\b|exceeds model context window\b)/i;
 const PROVIDER_PROMPT_SIZE_LIMIT_RE =
@@ -126,12 +126,29 @@ function renderShortBreakWaitCopy(seconds: number): string {
     : `⚠️ The AI service needs a short break. Please try again in ~${Math.ceil(secsLeft / 60)} min.`;
 }
 
+function splitTrailingRetryAfter(raw: string): {
+  message: string;
+  retryAfterSuffix: string;
+} {
+  const trimmed = raw.trim();
+  const stripped = stripRetryTiming(trimmed);
+  if (stripped.length >= trimmed.length) {
+    return { message: trimmed, retryAfterSuffix: "" };
+  }
+  const suffix = trimmed.slice(stripped.length);
+  return {
+    message: stripped.trim(),
+    retryAfterSuffix: parseRetryAfterSuffixSeconds(suffix) !== undefined ? suffix : "",
+  };
+}
+
 function extractProviderRateLimitMessage(raw: string): string | undefined {
   const withoutPrefix = raw.replace(ERROR_PREFIX_RE, "").trim();
   const info = parseDisplayApiErrorInfo(raw) ?? parseDisplayApiErrorInfo(withoutPrefix);
-  const candidate = info
-    ? info.message
-    : extractLeadingHttpStatus(withoutPrefix)?.rest || withoutPrefix;
+  const plainBody = extractLeadingHttpStatus(withoutPrefix)?.rest || withoutPrefix;
+  const { message: candidate, retryAfterSuffix } = info
+    ? { message: info.message, retryAfterSuffix: info.retryAfterSuffix }
+    : splitTrailingRetryAfter(plainBody);
   if (!candidate || !RATE_LIMIT_SPECIFIC_HINT_RE.test(candidate)) {
     return undefined;
   }
@@ -146,7 +163,7 @@ function extractProviderRateLimitMessage(raw: string): string | undefined {
   ) {
     return undefined;
   }
-  return `⚠️ ${trimmed}${info ? info.retryAfterSuffix : ""}`;
+  return `⚠️ ${trimmed}${retryAfterSuffix}`;
 }
 
 function renderProviderPromptSizeLimitCopy(raw: string): string | undefined {

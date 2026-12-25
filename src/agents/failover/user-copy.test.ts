@@ -381,6 +381,26 @@ describe("failover user copy", () => {
       }),
     ).toBe("⚠️ Reduce the number of parallel requests.; Retry-After: 30 seconds");
 
+    const plainTextGeneric = "429: Too many requests.; Retry-After: 30 seconds";
+    expect(rate(plainTextGeneric)).toBe(
+      "⚠️ The AI service needs a short break. Please try again in ~30s.",
+    );
+    expect(
+      reply({
+        message: "All models failed (2)",
+        reason: "rate_limit",
+        attempts: [
+          { provider: "stub1", model: "m1", reason: "rate_limit", error: plainTextGeneric },
+          {
+            provider: "stub2",
+            model: "m1",
+            reason: "rate_limit",
+            error: "429: Rate limit exceeded; quota resets in 5 minutes.",
+          },
+        ],
+      }),
+    ).toBe("⚠️ Rate limit exceeded; quota resets in 5 minutes.");
+
     expect(
       reply({
         message: "All models failed (2)",
