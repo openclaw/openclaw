@@ -891,7 +891,7 @@ describe("runDaemonRestart health checks", () => {
         error: expect.stringContaining("Gateway restart timed out"),
         hints: [
           "diag: unhealthy port",
-          formatCliCommand("openclaw gateway status --deep --no-probe"),
+          formatCliCommand("openclaw gateway status --deep --no-probe --port 19456"),
         ],
       });
     });

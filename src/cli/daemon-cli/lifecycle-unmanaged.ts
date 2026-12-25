@@ -272,7 +272,7 @@ export async function runExternalSupervisorRestart(opts: DaemonLifecycleOptions)
     const message = `Gateway restart timed out after ${healthWait.timeoutSeconds}s waiting for health checks.`;
     fail(message, [
       ...renderGatewayPortHealthDiagnostics(health),
-      formatCliCommand("openclaw gateway status --deep --no-probe"),
+      formatCliCommand(`openclaw gateway status --deep --no-probe --port ${health.portUsage.port}`),
     ]);
     return false;
   }
