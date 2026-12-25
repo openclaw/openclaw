@@ -88,6 +88,22 @@ async function openTitleSearch(page: Page) {
 }
 
 suite.define(() => {
+  it("keeps Activity search reachable on a zoomed phone", async () => {
+    await suite.withPage(
+      { viewport: { width: 160, height: 320 }, hasTouch: true, locale: "en-US" },
+      async ({ page }) => {
+        await openHistory(page, "agent:main:north", "North");
+        const { field } = titleSearchControls(page);
+        await field.tap({ timeout: 3000 });
+        await expect
+          .poll(() => field.evaluate((input) => input === document.activeElement))
+          .toBe(true);
+        await page.keyboard.type("North");
+        await expect.poll(() => field.inputValue()).toBe("North");
+      },
+    );
+  });
+
   it("offers a Running retry when only the running read fails and recovers the old run", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", locale: "en-US" },

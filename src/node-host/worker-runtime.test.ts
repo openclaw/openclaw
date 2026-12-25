@@ -18,6 +18,7 @@ import { clearExecutablePathCache } from "../infra/executable-path.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { NodeHostClient } from "./client.js";
 import type { NodeHostConfig } from "./config.js";
@@ -601,7 +602,7 @@ it.runIf(process.platform !== "win32").for([
             } finally {
               fixture.handleInvoke.mockReset();
               execApprovalsStoreTesting.reset();
-              closeOpenClawStateDatabaseForTest();
+              await closeStateDatabaseForTest();
               clearRuntimeConfigSnapshot();
               clearExecutablePathCache();
             }

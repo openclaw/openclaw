@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
 import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
@@ -38,6 +39,7 @@ import {
   derivePersistedSessionLifecyclePatch,
   restartResumeSkipReason,
 } from "../config/sessions/session-run-lifecycle-projection.js";
+import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
 import { resolveSessionWorkStartBlock } from "../config/sessions/session-work-start.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -59,6 +61,7 @@ import { shouldWake } from "../sessions/owed.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { registerWaitingRestartTurn } from "../sessions/session-restart-waiting-turns.js";
+import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
@@ -925,11 +928,23 @@ async function resumeRestartStore(
                 chatType: entry.chatType,
               }) === "allow";
             admissionStage = "session-event";
+            const savedImport =
+              memoryImport &&
+              (await findTranscriptEvent(
+                { ...target, agentId, sessionKey, sessionId: entry.sessionId },
+                { kind: "memory-import" },
+                signal,
+              ));
+            const importPrompt = extractTextFromChatContent(
+              asOptionalRecord(asOptionalRecord(savedImport?.event)?.message)?.content,
+              { joinWith: "\n", normalizeText: (text) => text.trim() },
+            );
             const receipt = withPluginRuntimeGatewayContextResolver(
               context.resolveGatewayContext,
               () =>
                 enqueueSessionEventForHost(
-                  buildGatewayRestartResumeText(marker.sourceRunId, Boolean(unresolved)),
+                  importPrompt ??
+                    buildGatewayRestartResumeText(marker.sourceRunId, Boolean(unresolved)),
                   {
                     agentId,
                     sessionKey,
