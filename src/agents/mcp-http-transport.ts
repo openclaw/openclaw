@@ -298,8 +298,12 @@ function createSseEndpointObserver(onEndpoint: (data: string) => void) {
   };
 }
 
-export function createMcpHttpErrorRedactor(url: URL, headers?: HeadersInit) {
-  const values = new Set<string>();
+export function createMcpHttpErrorRedactor(
+  url: URL,
+  headers?: HeadersInit,
+  sensitiveValues?: readonly string[],
+) {
+  const values = new Set<string>(sensitiveValues);
   for (const part of [url.href, url.pathname, ...url.pathname.split("/")]) {
     if (isSecretValueRegisteredForRedaction(part)) {
       values.add(part);

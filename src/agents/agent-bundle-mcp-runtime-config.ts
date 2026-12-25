@@ -5,7 +5,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
-import { resolveMcpSessionKeyHeaders } from "./agent-bundle-mcp-session-key.js";
+import {
+  resolveMcpSessionKeyHeaders,
+  type McpSessionKeyHeaders,
+} from "./agent-bundle-mcp-session-key.js";
 import { loadEmbeddedAgentMcpConfig } from "./embedded-agent-mcp.js";
 import {
   partitionMcpServersByConnectionScope,
@@ -14,7 +17,9 @@ import {
 import { createMcpServerToolDenyMatcher } from "./tool-policy-match.js";
 
 type McpServers = NonNullable<OpenClawConfig["mcp"]>["servers"];
-type LoadedMcpConfig = ReturnType<typeof loadEmbeddedAgentMcpConfig>;
+type LoadedMcpConfig = ReturnType<typeof loadEmbeddedAgentMcpConfig> & {
+  sessionKeyHeadersByServer?: Record<string, McpSessionKeyHeaders>;
+};
 
 export function loadSessionMcpConfig(params: {
   workspaceDir: string;
@@ -36,7 +41,7 @@ export function loadSessionMcpConfig(params: {
   fingerprint: string;
   safeServerNamesByServer: ReadonlyMap<string, string>;
 } {
-  const loaded =
+  const loaded: LoadedMcpConfig =
     params.loaded ??
     loadEmbeddedAgentMcpConfig({
       workspaceDir: params.workspaceDir,
@@ -60,10 +65,11 @@ export function loadSessionMcpConfig(params: {
   const mcpAppsEnabled = params.cfg?.mcp?.apps?.enabled === true;
   const mcpToolsDeny = normalizeMcpToolDenials(params.toolOverrides?.mcpToolsDeny);
   // Resolves before fingerprinting, so runtimes, catalogs, and backoff never cross session keys.
-  let mcpServers = resolveMcpSessionKeyHeaders(loaded.mcpServers, {
+  const resolved = resolveMcpSessionKeyHeaders(loaded.mcpServers, {
     operatorMcpServers: params.operatorMcpServers ?? params.cfg?.mcp?.servers,
     sessionKey: params.sessionKey,
   });
+  let mcpServers = resolved.mcpServers;
   const { includeServerNames, excludeServerNames, toolDenylist } = params;
   if (includeServerNames || excludeServerNames || toolDenylist?.length) {
     const filtered: typeof mcpServers = {};
@@ -96,6 +102,11 @@ export function loadSessionMcpConfig(params: {
       ...loaded,
       mcpServers,
       prepareDataDirsByServer,
+      // A reused `loaded` is already resolved, so its headers no longer show the template.
+      sessionKeyHeadersByServer: {
+        ...loaded.sessionKeyHeadersByServer,
+        ...resolved.sessionKeyHeadersByServer,
+      },
     },
     fingerprint: sha256Hex(
       JSON.stringify({

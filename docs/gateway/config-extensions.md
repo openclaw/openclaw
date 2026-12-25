@@ -201,6 +201,8 @@ The key is sent only by clients that keep it on the server's own origin when the
 - **Gateway connections**, including the tools the Gateway serves to CLI backends.
 - **Local Codex app-server threads.**
 
+The Gateway redacts the key from MCP connection errors and debug proxy captures.
+
 When Claude Code, Gemini CLI, Codex CLI, or a remote Codex app-server connects to the server itself, the header keeps the literal template.
 
 Printable ASCII keys are sent unchanged, except that `%` and `${` are percent-encoded. Control and non-ASCII characters are percent-encoded as UTF-8. Decode the value once to get the original key.

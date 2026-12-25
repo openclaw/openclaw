@@ -8,6 +8,7 @@ import {
 } from "../infra/net/ssrf.js";
 import { globalUndiciStreamTimeoutMs } from "../infra/net/undici-dispatcher-options.js";
 import { loadUndiciRuntimeDeps } from "../infra/net/undici-runtime.js";
+import type { McpSessionKeyHeaders } from "./agent-bundle-mcp-session-key.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 
@@ -32,6 +33,7 @@ type McpHttpFetchParams = {
   beforeRequest?: () => void;
   observeAuthorization?: (value: string) => void;
   dedicatedConnection?: boolean;
+  sessionKeyHeaders?: McpSessionKeyHeaders;
 };
 
 type McpOAuthHttpFetchParams = McpHttpFetchParams & {
@@ -109,6 +111,15 @@ function buildMcpHttpFetchWithRedirectPolicy(
         ? { rejectCrossOriginUnsafeRedirectReplay: true }
         : { allowCrossOriginUnsafeRedirectReplay: true }),
       auditContext: "mcp-http",
+      ...(params.sessionKeyHeaders
+        ? {
+            originBoundHeaderNames: params.sessionKeyHeaders.names,
+            capture: {
+              sensitiveRequestHeaderNames: params.sessionKeyHeaders.names,
+              sensitiveValues: params.sessionKeyHeaders.values,
+            },
+          }
+        : {}),
       useEnvProxyForEligibleUrls: true,
       beforeRequest: params.beforeRequest,
       streamTimeoutMs:

@@ -78,11 +78,9 @@ export function redactedCaptureHeaders(
 export function prepareCaptureRequestHeaders(
   headers: CaptureHeaders,
   additionalSensitiveNames?: Iterable<string>,
+  additionalSensitiveValues: readonly string[] = [],
 ) {
-  if (!headers) {
-    return { headers: undefined, contentType: undefined, redactHeaderValues: undefined };
-  }
-  const entries = captureHeaderEntries(headers);
+  const entries = headers ? captureHeaderEntries(headers) : [];
   const sensitiveNames = new Set(
     [...(additionalSensitiveNames ?? [])].map((name) => name.trim().toLowerCase()),
   );
@@ -99,12 +97,15 @@ export function prepareCaptureRequestHeaders(
       }
     }
   }
-  const values = collectRequestHeaderSecretValues(sensitiveHeaders, {
-    includeCookieComponents: true,
-  });
+  const values = [
+    ...additionalSensitiveValues,
+    ...collectRequestHeaderSecretValues(sensitiveHeaders, { includeCookieComponents: true }),
+  ];
   const redactHeaderValues = values.length ? createExactSecretValueRedactor(values) : undefined;
   return {
-    ...redactHeaderEntries(entries, (name) => sensitiveNames.has(name), redactHeaderValues),
+    ...(headers
+      ? redactHeaderEntries(entries, (name) => sensitiveNames.has(name), redactHeaderValues)
+      : { headers: undefined, contentType: undefined }),
     redactHeaderValues,
   };
 }

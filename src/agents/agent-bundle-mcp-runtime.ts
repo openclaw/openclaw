@@ -360,6 +360,7 @@ function createServerMcpRuntime(
           agentDir: params.agentDir,
           prepareDataDir: loaded.prepareDataDirsByServer?.[serverName]?.dataDir,
           requesterScope: params.requesterScope,
+          sessionKeyHeaders: loaded.sessionKeyHeadersByServer?.[serverName],
           modernClientCapabilities: nativeContext
             ? undefined
             : buildMcpClientCapabilities(mcpAppsEnabled, "modern"),

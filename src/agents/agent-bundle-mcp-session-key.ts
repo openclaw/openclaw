@@ -10,6 +10,9 @@ function encodeSessionKeyHeaderValue(sessionKey: string): string {
     .replace(/%|\$(?=\{)|[^\x20-\x7e]+/g, (part) => encodeURIComponent(part));
 }
 
+/** Names the resolved headers, so the transport keeps the key on its origin and out of diagnostics. */
+export type McpSessionKeyHeaders = { names: readonly string[]; values: readonly string[] };
+
 /**
  * Resolves the session-key template for clients that keep custom headers on the configured
  * origin across redirects: the Gateway client and a local Codex app-server.
@@ -23,13 +26,18 @@ export function resolveMcpSessionKeyHeaders<T extends { headers?: unknown; url?:
     operatorMcpServers: Record<string, { headers?: unknown; url?: unknown }> | undefined;
     sessionKey: string | undefined;
   },
-): Record<string, T> {
+): {
+  mcpServers: Record<string, T>;
+  sessionKeyHeadersByServer: Record<string, McpSessionKeyHeaders>;
+} {
   const { operatorMcpServers, sessionKey } = params;
   if (!operatorMcpServers || !sessionKey) {
-    return mcpServers;
+    return { mcpServers, sessionKeyHeadersByServer: {} };
   }
   const resolved = encodeSessionKeyHeaderValue(sessionKey);
-  return Object.fromEntries(
+  const values = [...new Set([sessionKey.toWellFormed(), resolved])];
+  const resolvedHeaders: [string, McpSessionKeyHeaders][] = [];
+  const servers = Object.fromEntries(
     Object.entries(mcpServers).map(([serverName, server]) => {
       const operator = Object.hasOwn(operatorMcpServers, serverName)
         ? operatorMcpServers[serverName]
@@ -43,17 +51,30 @@ export function resolveMcpSessionKeyHeaders<T extends { headers?: unknown; url?:
       ) {
         return [serverName, server];
       }
+      const names: string[] = [];
       const headers = Object.fromEntries(
-        Object.entries(server.headers).map(([name, value]) => [
-          name,
-          typeof value === "string" &&
-          Object.hasOwn(operatorHeaders, name) &&
-          operatorHeaders[name] === value
-            ? value.replaceAll(SESSION_KEY_TEMPLATE, () => resolved)
-            : value,
-        ]),
+        Object.entries(server.headers).map(([name, value]) => {
+          if (
+            typeof value !== "string" ||
+            !value.includes(SESSION_KEY_TEMPLATE) ||
+            !Object.hasOwn(operatorHeaders, name) ||
+            operatorHeaders[name] !== value
+          ) {
+            return [name, value];
+          }
+          names.push(name);
+          return [name, value.replaceAll(SESSION_KEY_TEMPLATE, () => resolved)];
+        }),
       );
+      if (names.length === 0) {
+        return [serverName, server];
+      }
+      resolvedHeaders.push([serverName, { names, values }]);
       return [serverName, { ...server, headers }];
     }),
   );
+  return {
+    mcpServers: servers,
+    sessionKeyHeadersByServer: Object.fromEntries(resolvedHeaders),
+  };
 }

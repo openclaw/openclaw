@@ -137,7 +137,7 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRuntime(
   allowedServers = resolveMcpSessionKeyHeaders(allowedServers, {
     operatorMcpServers: options?.operatorMcpServers ?? cfg?.mcp?.servers,
     sessionKey: options?.sessionKey,
-  });
+  }).mcpServers;
   const grants = options?.agentId ? await loadMcpToolGrants(options.agentId) : [];
   const resolvedConfig = await resolveMcpBearerBundleConfig({
     config: { mcpServers: allowedServers },

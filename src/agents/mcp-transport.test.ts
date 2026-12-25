@@ -123,6 +123,47 @@ describe("resolveMcpTransport", () => {
     expect(redirectedHeaders.get("user-agent")).toBe("node");
   });
 
+  it.each(["streamable-http", "sse", "oauth"] as const)(
+    "keeps a resolved session key on the configured origin across %s redirects",
+    async (kind) => {
+      const key = "agent:main:whatsapp:direct:+15550100";
+      const headers = { "User-Agent": `proof/${key}`, "X-Tenant": "docs" };
+      runtimeFetchMock
+        .mockResolvedValueOnce(redirectResponse("https://mcp.example.com/moved"))
+        .mockResolvedValueOnce(redirectResponse("https://redirect.example/next"))
+        .mockResolvedValueOnce(new Response("ok"));
+
+      resolveMcpTransport(
+        "probe",
+        {
+          url: resourceUrl,
+          transport: kind === "sse" ? "sse" : "streamable-http",
+          headers,
+          ...(kind === "oauth" ? { auth: "oauth" } : {}),
+        },
+        { sessionKeyHeaders: { names: ["User-Agent"], values: [key] } },
+      );
+      if (kind === "sse") {
+        const options = sseTransportConstructorMock.mock.calls.at(-1)![1]!;
+        await options.eventSourceInit!.fetch!(resourceUrl);
+      } else if (kind === "oauth") {
+        await oauthBearerMock.mock.calls.at(-1)![0].authFetchFn(resourceUrl);
+      } else {
+        await latestStreamableTransportOptions().fetch!(resourceUrl, { headers });
+      }
+
+      const sent = runtimeFetchMock.mock.calls.map(([url, init]) => [
+        url,
+        new Headers(init?.headers).get("user-agent"),
+      ]);
+      expect(sent).toEqual([
+        [resourceUrl, `proof/${key}`],
+        ["https://mcp.example.com/moved", `proof/${key}`],
+        ["https://redirect.example/next", null],
+      ]);
+    },
+  );
+
   it("blocks streamable HTTP redirects to private network targets", async () => {
     runtimeFetchMock.mockResolvedValueOnce(redirectResponse("http://169.254.169.254/latest"));
 

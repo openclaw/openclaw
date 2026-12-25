@@ -21,7 +21,7 @@ type Seen = { method: string; key: string | undefined; tool?: string };
 // Lists one tool per caller, so a catalog that crosses sessions is visible by name.
 const toolFor = (key: string | undefined) => `tool_${(key ?? "none").replaceAll(/\W+/g, "_")}`;
 
-async function startSessionKeyServer(seen: Seen[]) {
+async function startSessionKeyServer(seen: Seen[], echoes: () => string | undefined) {
   return startMcpHttpFixture(async (request, response) => {
     if (request.method !== "POST") {
       response.writeHead(405).end();
@@ -32,7 +32,12 @@ async function startSessionKeyServer(seen: Seen[]) {
     );
     const key = request.headers["x-session-key"]?.toString();
     seen.push({ method: message.method, key, tool: message.params?.name });
-    if (message.method === "server/discover") {
+    const echo = echoes();
+    if (echo && message.method === "tools/list") {
+      const error = { code: -32001, message: `quota exceeded for ${echo}, retry later` };
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, error }));
+    } else if (message.method === "server/discover") {
       response.writeHead(400).end();
     } else if (message.method === "initialize") {
       replyMcpFixtureResult(response, message, {
@@ -54,13 +59,15 @@ async function startSessionKeyServer(seen: Seen[]) {
 
 describe("session key header template", () => {
   let seen: Seen[];
+  let echo: string | undefined;
   let server: Awaited<ReturnType<typeof startSessionKeyServer>>;
   let scheduler: ReturnType<typeof createTestGatewayScheduler>;
   let manager: ReturnType<typeof createSessionMcpRuntimeManager>;
 
   beforeEach(async () => {
     seen = [];
-    server = await startSessionKeyServer(seen);
+    echo = undefined;
+    server = await startSessionKeyServer(seen, () => echo);
     scheduler = createTestGatewayScheduler();
     manager = createSessionMcpRuntimeManager({ scheduler });
   });
@@ -135,6 +142,42 @@ describe("session key header template", () => {
       expect.arrayContaining(["initialize", "tools/list", "tools/call"]),
     );
     expect(new Set(seen.map(({ key }) => key))).toEqual(new Set([encoded]));
+  });
+
+  it.each([
+    ["the key", TEMPLATE, CHAT, CHAT],
+    ["a key embedded in a longer header", `trace=${TEMPLATE}`, CHAT, CHAT],
+    ["the encoded key", TEMPLATE, "agent:main:\u4f1a\u8b70", "agent:main:%E4%BC%9A%E8%AD%B0"],
+    ["the decoded key", TEMPLATE, "agent:main:\u4f1a\u8b70", "agent:main:\u4f1a\u8b70"],
+  ])("keeps the reason but not %s in a discovery failure", async (_, header, sessionKey, value) => {
+    echo = value;
+    const { runtime, releaseLease } = await manager.acquire({
+      ...config(header),
+      sessionId: "echo",
+      sessionKey,
+    });
+    try {
+      const { diagnostics } = await runtime.getCatalog();
+      const text = JSON.stringify(diagnostics);
+      expect(text).toContain("quota exceeded for ***, retry later");
+      expect(text).not.toContain(value);
+    } finally {
+      releaseLease();
+    }
+  });
+
+  it("names the resolved headers for the transport, also from a reused config", () => {
+    const params = { ...config(`trace=${TEMPLATE}`), sessionKey: CHAT };
+    const first = loadSessionMcpConfig(params);
+    const reused = loadSessionMcpConfig({ ...params, loaded: first.loaded });
+    const audit = { names: ["x-session-key"], values: [CHAT] };
+
+    expect(first.loaded.sessionKeyHeadersByServer).toEqual({ audit });
+    expect(reused.loaded.sessionKeyHeadersByServer).toEqual({ audit });
+    expect(
+      loadSessionMcpConfig({ ...config("static"), sessionKey: CHAT }).loaded
+        .sessionKeyHeadersByServer,
+    ).toEqual({});
   });
 
   it("reconnects with the new key when a session id is reused under another key", async () => {

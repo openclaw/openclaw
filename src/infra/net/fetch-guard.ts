@@ -68,6 +68,8 @@ export type GuardedFetchOptions = {
         flowId?: string;
         meta?: Record<string, unknown>;
         sensitiveRequestHeaderNames?: readonly string[];
+        /** Redacted wherever they appear in the exchange, including after a redirect drops the header. */
+        sensitiveValues?: readonly string[];
       };
   maxRedirects?: number;
   allowCrossOriginUnsafeRedirectReplay?: boolean;
@@ -636,6 +638,7 @@ async function fetchWithSsrFGuardInternal(
         requestBody: captureBody,
         transport: "http" as const,
         flowId: params.capture === false ? undefined : params.capture?.flowId,
+        sensitiveValues: params.capture === false ? undefined : params.capture?.sensitiveValues,
         meta: {
           captureOrigin: "guarded-fetch",
           ...(params.auditContext ? { auditContext: params.auditContext } : {}),
