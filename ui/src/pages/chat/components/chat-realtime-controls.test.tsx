@@ -143,3 +143,43 @@ it("keeps consecutive captions together after an earlier saved caption moved", (
   ).toEqual(expected);
   expect(placeTalkCaptions({ messages: [...messages] }, state).messages).toEqual(expected);
 });
+
+it("keeps an introduction anchored to the last progress row before its written answer", () => {
+  const runId = "talk-realtime-consult-news";
+  const progress = {
+    role: "assistant",
+    content: "Looking up the news.",
+    stopReason: "toolUse",
+    __openclaw: { id: "progress", runId },
+  };
+  const answer = {
+    role: "assistant",
+    content: "News summary.",
+    stopReason: "stop",
+    __openclaw: { id: "reply", runId, runTerminal: true },
+  };
+  const intro = {
+    role: "assistant" as const,
+    content: "Here's the context.",
+    provenance: { kind: "realtime_voice", sourceChannel: "talk" },
+    __openclaw: { id: "voice:call:2" },
+  };
+  const state = getTranscriptState("intro-after-progress");
+  const { messages } = placeTalkCaptions(
+    {
+      messages: [progress, answer, intro],
+      readRealtimeTalkConversation: () => [
+        {
+          id: "intro",
+          role: intro.role,
+          text: intro.content,
+          isStreaming: false,
+          afterMessageId: "progress",
+          transcriptId: "voice:call:2",
+        },
+      ],
+    },
+    state,
+  );
+  expect(messages).toEqual([progress, intro, answer]);
+});

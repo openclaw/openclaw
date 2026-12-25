@@ -36,23 +36,50 @@ function savedCaptionPosition(
   while (to > 0) {
     const row = result[to - 1];
     const previous = persistedMessageEntryId(row);
-    if (!previous) {
-      return from;
+    if (previous && (previous === anchor || anchors.get(previous) === anchor)) {
+      return to;
     }
-    if (previous === anchor || anchors.get(previous) === anchor) {
-      break;
-    }
-    if (previous.startsWith("voice:") || anchors.has(previous)) {
+    if (previous && (previous.startsWith("voice:") || anchors.has(previous))) {
       return from;
     }
     if (isTalkConsultRun(transcriptRunId(row))) {
+      // A typed exchange can land between a fast answer and the save of
+      // its spoken introduction. Only that introduction can cross the answer.
+      const answerRun =
+        previous && isStandaloneTalkSpeech(result[from]) ? talkAnswerRunId(row) : undefined;
+      const runId = answerRun ?? talkProgressRunId(row);
+      if (!runId) {
+        return from;
+      }
+      if (answerRun) {
+        to--;
+      }
+      const progressEnd = to;
+      while (
+        to > 0 &&
+        persistedMessageEntryId(result[to - 1]) !== anchor &&
+        talkProgressRunId(result[to - 1]) === runId
+      ) {
+        to--;
+      }
+      // An anchor inside existing activity follows its whole row.
+      if (to > 0 && talkProgressRunId(result[to - 1]) === runId) {
+        return anchor ? progressEnd : from;
+      }
+      const before = to ? persistedMessageEntryId(result[to - 1]) : null;
+      if (answerRun && before !== anchor && !(before && anchors.get(before) === anchor)) {
+        return from;
+      }
+      return to;
+    }
+    if (!previous) {
       return from;
     }
     to--;
   }
   // The typed prompt may itself be the anchor. Its reply can finish while
   // the new caption is already on screen.
-  return to > 0 || anchor === null ? to : from;
+  return anchor === null ? 0 : from;
 }
 
 function visibleTalkAnchor(
@@ -155,38 +182,7 @@ export function placeTalkCaptions(
       if (anchor === undefined) {
         continue;
       }
-      const previous = result[from - 1];
-      const previousId = persistedMessageEntryId(previous);
-      if (previousId === anchor) {
-        continue;
-      }
-      // A fast answer may commit before its spoken introduction finishes.
-      // Only the introduction can cross that answer, never a user interruption.
-      const answerRun =
-        previousId && isStandaloneTalkSpeech(result[from]) ? talkAnswerRunId(previous) : undefined;
-      const runId = answerRun ?? talkProgressRunId(previous);
-      const progressEnd = answerRun ? from - 1 : from;
-      let to = runId ? progressEnd : savedCaptionPosition(result, from, anchor, anchors);
-      if (runId) {
-        while (
-          to > 0 &&
-          persistedMessageEntryId(result[to - 1]) !== anchor &&
-          talkProgressRunId(result[to - 1]) === runId
-        ) {
-          to--;
-        }
-        // A caption anchored inside an earlier run's activity follows the whole
-        // row, including tool results added while the caption was saving.
-        if (to < progressEnd && to > 0 && talkProgressRunId(result[to - 1]) === runId) {
-          continue;
-        }
-      }
-      if (answerRun && previousId) {
-        const before = to ? persistedMessageEntryId(result[to - 1]) : null;
-        if (before !== anchor && !(before && anchors.get(before) === anchor)) {
-          continue;
-        }
-      }
+      let to = savedCaptionPosition(result, from, anchor, anchors);
       // Never cross a different anchor, a divider or a written reply.
       while (to > 0) {
         const sibling = persistedMessageEntryId(result[to - 1]);

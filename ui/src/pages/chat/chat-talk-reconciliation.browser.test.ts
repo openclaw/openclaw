@@ -1545,9 +1545,14 @@ it.each(["assistant", "user"] as const)(
   },
 );
 
-it.each([440, 1280])(
-  "keeps a late-saving acknowledgement before a fast Talk answer during readback at %i px",
-  async (width) => {
+it.each([
+  [440, 0],
+  [1280, 0],
+  [440, 1],
+  [1280, 2],
+] as const)(
+  "keeps a late-saving acknowledgement before a fast Talk answer at %i px (%i typed rows)",
+  async (width, earlyRows) => {
     await page.viewport(width, 900);
     fixture = createComposerContainer();
     fixture.style.cssText = "display:block;height:900px;width:100%";
@@ -1592,6 +1597,17 @@ it.each([440, 1280])(
     const first = [question.content, acknowledgement.text, answer.content];
     renderChatPropsInto(fixture, props);
     await expect.poll(order).toEqual(first);
+    const typed = [
+      nativeMessage("user", "Confirm the hours.", 4, { id: "hours" }),
+      nativeMessage("assistant", "Noon to five.", 5, { id: "hours-reply", runId: "typed" }),
+    ];
+    const followUp = typed.slice(0, earlyRows);
+    const beforeSave = [...first, ...followUp.map((row) => row.content)];
+    if (earlyRows) {
+      props.messages = [question, answer, ...followUp];
+      renderChatPropsInto(fixture, props);
+      await expect.poll(order).toEqual(beforeSave);
+    }
     const transcriptId = "voice:call:2";
     call = updateRealtimeTalkConversation(call, { ...acknowledgement, transcriptId, final: true });
     setEntries(call.entries);
@@ -1602,10 +1618,13 @@ it.each([440, 1280])(
       stopReason: "stop",
       __openclaw: { id: transcriptId },
     };
-    props.messages = [question, answer, saved];
+    props.messages = [question, answer, ...followUp, saved];
     renderChatPropsInto(fixture, props);
     await expect.poll(() => fixture!.querySelector(".agent-chat__voice-turn")).toBeNull();
-    await expect.poll(order).toEqual(first);
+    expect(order()).toEqual(beforeSave);
+    if (earlyRows) {
+      return;
+    }
     const interrupt = updateRealtimeTalkConversation(call, {
       role: "user",
       itemId: "wait",
@@ -1617,10 +1636,6 @@ it.each([440, 1280])(
     await expect.poll(order).toEqual([...first, "Wait!"]);
     // A typed exchange can save before the interrupt. Its raw anchor is the
     // introduction, but its displayed position is directly after the answer.
-    const typed = [
-      nativeMessage("user", "Confirm the hours.", 4, { id: "hours" }),
-      nativeMessage("assistant", "Noon to five.", 5, { id: "hours-reply", runId: "typed" }),
-    ];
     const expected = [...first, "Wait!", "Confirm the hours.", "Noon to five."];
     props.messages = [question, answer, saved, ...typed];
     renderChatPropsInto(fixture, props);
