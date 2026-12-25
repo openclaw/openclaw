@@ -1048,6 +1048,47 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
+  it
+    .runIf(process.platform === "linux")
+    .each(["passive close", "truncating close", "native disposal"])(
+    "leaves a restored WAL untouched on %s",
+    (method) => {
+      const { writer, maintenance, databasePath } = resources.wal();
+      writer.exec(
+        "CREATE TABLE events (value TEXT); INSERT INTO events VALUES ('main file'); PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO events VALUES ('only in the log');",
+      );
+      const family = [databasePath, `${databasePath}-wal`];
+      for (const file of family) {
+        fs.copyFileSync(file, `${file}.backup`);
+      }
+      writer.exec("INSERT INTO events VALUES ('stale');");
+      for (const file of family) {
+        fs.renameSync(`${file}.backup`, file);
+      }
+      const restored = family.map((file) => fs.readFileSync(file).toString("base64"));
+
+      const release = onReplacedSqliteDatabaseStop(() => undefined);
+      try {
+        if (method === "native disposal") {
+          writer[Symbol.dispose]();
+        } else {
+          maintenance.close({
+            checkpointMode: method === "passive close" ? "PASSIVE" : "TRUNCATE",
+          });
+          writer.close();
+        }
+      } finally {
+        release();
+      }
+
+      expect(family.map((file) => fs.readFileSync(file).toString("base64"))).toEqual(restored);
+      expect(resources.open(databasePath).prepare("SELECT value FROM events").all()).toEqual([
+        { value: "main file" },
+        { value: "only in the log" },
+      ]);
+    },
+  );
+
   it.runIf(process.platform === "linux").each(["passive close", "native disposal"])(
     "empties the old WAL on %s so it cannot replay into a restored database",
     (method) => {
