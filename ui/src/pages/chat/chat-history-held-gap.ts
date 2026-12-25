@@ -104,12 +104,38 @@ export function prepareHeldHistory(
       : null;
   return {
     tail,
+    replacesPrompt: () =>
+      beforeReset &&
+      res.windowReset &&
+      !nextPagination.hasMore &&
+      replacesHeldPrompt(beforeReset, visibleMessages),
     visibility: () =>
       beforeReset && heldSession && (res.windowReset || !nextPagination.hasMore)
         ? resetHistoryVisibility(state, beforeReset, res, tail?.messages ?? visibleMessages)
         : isVisibleChatHistoryMessage,
     reconcileStream: () => reconcileHistoryStream(state, res, retainsTranscriptIdentity),
   };
+}
+
+function replacesHeldPrompt(
+  before: ReturnType<typeof getChatSessionProjection>,
+  messages: unknown[],
+) {
+  const held = before.entries.findLast((entry) => entry.identity?.role === "user");
+  if (!held?.identity?.id || held.identity.isImported || held.identity.sequence === null) {
+    return false;
+  }
+  const saved = messages[lastUserMessageIndex(messages)];
+  const next = readSessionMessageIdentity(saved);
+  if (!next?.id || next.isImported || held.identity.sequence !== next.sequence) {
+    return false;
+  }
+  if (held.identity.id !== next.id) {
+    return true;
+  }
+  const from = extractText(held.message);
+  const to = extractText(saved);
+  return from !== null && to !== null && from !== to;
 }
 
 function hasVisibleAssistantMessageAfterUser(

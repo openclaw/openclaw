@@ -2118,14 +2118,22 @@ describe("shared chat history transient recovery", () => {
   );
 
   it.each([
-    "before",
-    "after",
-    "paged",
-    "ordinary",
-    "other session",
-    "other run",
-    "changed leaf",
-  ] as const)("honors an explicit full window reset behind a live final (%s)", async (kind) => {
+    ["before", "matching", "committed"],
+    ["before", "other run", "committed"],
+    ["before", "rewound", "committed"],
+    ["before", "rewound without metadata", "committed"],
+    ["before", "omitted reply", "committed"],
+    ["before", "other session", "idle"],
+    ["before", "changed leaf", "idle"],
+    ["before", "ordinary", "idle"],
+    ["before", "partial other run", "idle"],
+    ["after", "matching", "committed"],
+    ["after", "paged", "committed"],
+    ["after", "ordinary", "idle"],
+    ["after", "other session", "failed"],
+    ["after", "other run", "failed"],
+    ["after", "changed leaf", "failed"],
+  ] as const)("late history with a final %s timeout (%s)", async (final, kind, phase) => {
     const { state, history, finish, socket, reply, reads } = await activeHistory();
     const earlier = (content: string) => ({
       role: "user",
@@ -2138,13 +2146,13 @@ describe("shared chat history transient recovery", () => {
     const [initial, retry] = history();
     expect(retry.params.cursor).toBeUndefined();
     reply(initial.id, []);
-    if (kind === "before") {
+    if (final === "before") {
       finish();
     }
     await vi.advanceTimersByTimeAsync(29_125);
     await loading;
-    expect(getChatHistoryLoadState(state).phase).toBe(kind === "before" ? "idle" : "failed");
-    if (kind !== "before") {
+    expect(getChatHistoryLoadState(state).phase).toBe(final === "before" ? "idle" : "failed");
+    if (final === "after") {
       finish();
       await vi.advanceTimersByTimeAsync(15_000);
     }
@@ -2152,45 +2160,49 @@ describe("shared chat history transient recovery", () => {
       state.chatDisplayedLeafEntryId = "other";
     }
     expect(state.chatMessages).toContainEqual(expect.objectContaining({ content: "Old" }));
+    const rewound = kind === "rewound" || kind === "rewound without metadata";
+    const omitted = kind === "omitted reply";
+    const changedRun = rewound || omitted || kind === "other run" || kind === "partial other run";
+    const saved = {
+      role: "assistant",
+      content: "Saved",
+      stopReason: "stop",
+      __openclaw: { id: "saved", seq: 2, runId: rewound ? "other" : "run" },
+    };
     socket.emitMessage(
       gatewaySuccessFrame(retry.id, {
         sessionInfo: {
           key: "main",
           sessionId: kind === "other session" ? "other" : "s",
           status: "done",
-          lastRunId: kind === "other run" ? "other" : "run",
+          ...(kind === "rewound without metadata"
+            ? {}
+            : { lastRunId: changedRun ? "other" : "run" }),
         },
-        messages: [
-          earlier("Edited"),
-          {
-            role: "assistant",
-            content: "Saved",
-            stopReason: "stop",
-            __openclaw: { id: "saved", seq: 2, runId: "run" },
-          },
-        ],
+        messages: omitted ? [earlier("Edited")] : [earlier("Edited"), saved],
         windowReset: kind !== "ordinary",
         deltaCursor: "replacement",
-        ...(kind === "paged"
+        ...(kind === "paged" || kind === "partial other run"
           ? { hasMore: true, olderCursor: "earlier", nextOffset: 2, totalMessages: 5 }
-          : { completeSnapshot: true, hasMore: false }),
+          : { completeSnapshot: rewound ? undefined : true, hasMore: false }),
       }),
     );
     await vi.advanceTimersByTimeAsync(0);
     await vi.dynamicImportSettled();
-    const reset = kind === "before" || kind === "after" || kind === "paged";
+    const reset = phase === "committed";
     expect(state.chatMessages).toEqual([
       expect.objectContaining({ content: reset ? "Edited" : "Old" }),
-      expect.objectContaining({ content: reset ? "Saved" : "Live" }),
+      expect.objectContaining({ content: reset && !omitted ? "Saved" : "Live" }),
     ]);
     expect(state.chatHistoryCursor?.cursor).toBe(reset ? "replacement" : undefined);
-    expect(getChatHistoryLoadState(state).phase).toBe(
-      reset ? "committed" : kind === "ordinary" ? "idle" : "failed",
-    );
+    expect(getChatHistoryLoadState(state).phase).toBe(phase);
     expect(history()).toHaveLength(2);
     expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
     if (kind === "paged") {
-      expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "earlier" });
+      expect(state.chatHistoryPagination).toMatchObject({
+        hasMore: true,
+        olderCursor: "earlier",
+      });
     }
   });
 

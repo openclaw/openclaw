@@ -95,14 +95,16 @@ function loadHeldHistoryGap() {
   return import("./chat-history-held-gap.ts");
 }
 
-function completedReply(messages: unknown[] | undefined, runId: string, delta = false) {
+function completedReply(messages: unknown[] | undefined, runId?: string, delta = false) {
   const unwrap = (entry: unknown) => (delta ? asOptionalRecord(entry)?.message : entry);
   const message = unwrap(messages?.findLast((entry) => !isContextCompactionMessage(unwrap(entry))));
   const identity = readSessionMessageIdentity(message);
+  const target = runId ?? identity?.runId;
   return identity?.role === "assistant" &&
     !identity.isImported &&
-    (identity.runId === runId || isLiveTerminalForRun(message, runId)) &&
-    hasTerminalRunOutcome(message, runId) &&
+    target &&
+    (identity.runId === target || isLiveTerminalForRun(message, target)) &&
+    hasTerminalRunOutcome(message, target) &&
     assistantMessageCanOwnTurnActions(message)
     ? message
     : undefined;
@@ -134,8 +136,10 @@ function acceptsHistoryReplacement(
   sessionId: string,
   runId: string,
   live: unknown,
+  settledAtDeadline: boolean,
 ) {
   const info = page.sessionInfo;
+  const complete = !resolveChatHistoryPagination(page).hasMore;
   return (
     historySessionId(page) === sessionId &&
     Array.isArray(page.messages) &&
@@ -143,9 +147,11 @@ function acceptsHistoryReplacement(
     !info?.hasActiveRun &&
     !info?.activeRunIds?.length &&
     (!info || !isSessionRunStateActive(info)) &&
-    (!info?.lastRunId || info.lastRunId === runId || !hasCompletedReply(page.messages, runId)) &&
-    (!resolveChatHistoryPagination(page).hasMore ||
-      (page.windowReset && replacesPersistedReply(page.messages, live)))
+    (complete || (page.windowReset && replacesPersistedReply(page.messages, live))) &&
+    ((complete && settledAtDeadline) ||
+      !info?.lastRunId ||
+      info.lastRunId === runId ||
+      !hasCompletedReply(page.messages, runId))
   );
 }
 
@@ -705,7 +711,8 @@ export async function hydrateChatHistory(
       turn &&
       displayed &&
       ((res.windowReset && hasCompletedReply(messages, turn.runId)) ||
-        replacesPersistedReply(visibleMessages, displayed));
+        replacesPersistedReply(visibleMessages, displayed) ||
+        (held?.replacesPrompt() && completedReply(visibleMessages)));
     const historyProjection = reduceChatSessionProjection(
       state,
       {
@@ -859,7 +866,7 @@ export async function hydrateChatHistory(
                 !confirmsCompletedTurn(page, sessionId, runId) &&
                 (current ||
                   !replacement ||
-                  !acceptsHistoryReplacement(page, sessionId, runId, displayed))
+                  !acceptsHistoryReplacement(page, sessionId, runId, displayed, suppressed))
               ) {
                 return;
               }
