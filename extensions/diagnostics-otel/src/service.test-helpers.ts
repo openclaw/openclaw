@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { onTestFinished, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
+import type { OtelDiagnosticEventPrivateData } from "./service-events.js";
 import type { ExporterHealthUpdate } from "./service-exporter-health.js";
 import { createDiagnosticsOtelService } from "./service.js";
 
@@ -166,12 +167,15 @@ export async function startOtelService({
   return started;
 }
 
-export async function startOtelServiceWithHostUsage() {
+export async function startOtelServiceWithHostUsage(
+  configure?: StartOtelServiceOptions["configure"],
+) {
   const onEvent =
     vi.fn<NonNullable<OpenClawPluginServiceContext["internalDiagnostics"]>["onEvent"]>();
   const started = await startOtelService({
     traces: true,
     configure: (ctx) => {
+      configure?.(ctx);
       onEvent.mockImplementation(ctx.internalDiagnostics!.onEvent);
       ctx.internalDiagnostics!.onEvent = onEvent;
     },
@@ -182,6 +186,17 @@ export async function startOtelServiceWithHostUsage() {
   }
   return {
     ...started,
+    emitHostPostgres(
+      this: void,
+      event: Extract<
+        Parameters<typeof emitTrustedDiagnosticEventWithPrivateData>[0],
+        { type: "worker.request" | "diagnostic.phase.completed" }
+      >,
+      data: OtelDiagnosticEventPrivateData &
+        Required<Pick<OtelDiagnosticEventPrivateData, "postgres">>,
+    ) {
+      listener({ ...event, seq: 1, ts: Date.now() }, { trusted: true }, data);
+    },
     emitHostPluginUsage(event: ModelUsageEventInput, hostPluginId: string) {
       listener({ ...event, seq: 1, ts: Date.now() }, { trusted: true, internal: true }, {
         hostPluginId,

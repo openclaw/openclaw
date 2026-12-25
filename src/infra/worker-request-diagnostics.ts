@@ -6,14 +6,18 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { hasInternalDiagnosticEventInterest } from "./diagnostic-event-listener-presence.js";
 import {
   areDiagnosticsEnabledForProcess,
-  emitTrustedDiagnosticEvent,
+  emitWorkerRequestDiagnosticEvent,
 } from "./diagnostic-events.js";
 import { isDiagnosticFlagEnabled } from "./diagnostic-flags.js";
-import type { DiagnosticWorkerRequestFields } from "./diagnostic-process-types.js";
+import type {
+  DiagnosticWorkerRequestFields,
+  PostgresStatementBatch,
+} from "./diagnostic-process-types.js";
 import {
   getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
+import { capturePostgresTrace, type PostgresTrace } from "./diagnostic-trace-propagation.js";
 import { readProcessTimeMs } from "./process-clock.js";
 import { normalizeWorkerRequestClass } from "./sqlite-worker-request-class.js";
 import { workerScriptName } from "./worker-diagnostic-script.js";
@@ -34,6 +38,8 @@ export function captureWorkerStartObserver(url: URL): (() => void) | undefined {
 }
 
 export type WorkerRequestObservation = {
+  postgresTrace?: PostgresTrace;
+  postgresStatements?: PostgresStatementBatch;
   requestClass?: string;
   threadId?: number;
   startedAt?: number;
@@ -152,12 +158,20 @@ export function trackWorkerRequest(
       ...(completedTiming ? { timing: completedTiming } : {}),
       ...(lockHolderOperation ? { lockHolderOperation } : {}),
     } satisfies DiagnosticWorkerRequestFields;
-    runWithDiagnosticTraceContext(trace, () => emitTrustedDiagnosticEvent(event));
+    const postgres =
+      phase === "completed" && observation.postgresTrace && observation.postgresStatements
+        ? {
+            ...observation.postgresStatements,
+            traceparent: observation.postgresTrace.traceparent,
+          }
+        : undefined;
+    runWithDiagnosticTraceContext(trace, () => emitWorkerRequestDiagnosticEvent(event, postgres));
   };
   const dequeue = () => queued.set(kind, (queued.get(kind) ?? 0) - 1);
   queued.set(kind, (queued.get(kind) ?? 0) + 1);
   emit("queued");
   const observation: WorkerRequestObservation = {
+    postgresTrace: trace && timing ? capturePostgresTrace(trace) : undefined,
     requestClass: label,
     timing,
     ...(reservation
