@@ -389,13 +389,13 @@ describe("sqlite WAL maintenance", () => {
       try {
         writer.exec("CREATE TABLE events(value TEXT)");
         const scans = vi.spyOn(directoryFs, "readdir").mockResolvedValue([]);
-        const blockingStat = vi.spyOn(fs, "statSync");
+        const stat = vi.spyOn(fs.promises, "stat");
         await clock.advanceBy(10_000);
         expect(scans).not.toHaveBeenCalled();
         await clock.advanceBy(50_000);
         expect(scans).toHaveBeenCalledOnce();
         expect(scans).toHaveBeenCalledWith("/proc/self/fd");
-        expect(blockingStat.mock.calls.map(([file]) => file)).not.toContain(databasePath);
+        expect(stat).toHaveBeenCalledWith(databasePath, { bigint: true });
       } finally {
         await maintenance.stop();
         maintenance.close();
@@ -472,7 +472,11 @@ describe("sqlite WAL maintenance", () => {
       vi.spyOn(fs, "fstat").mockImplementation((_fd, _options, callback) =>
         callback(null, { dev: 10n, ino: 20n, nlink: 1n } as fs.BigIntStats),
       );
-      vi.spyOn(fs.promises, "stat").mockImplementation(async () => {
+      const openedFile = fs.statSync(databasePath, { bigint: true });
+      vi.spyOn(fs.promises, "stat").mockImplementation(async (file) => {
+        if (file === databasePath) {
+          return openedFile;
+        }
         inspecting.resolve();
         return inspected.promise;
       });
