@@ -126,6 +126,7 @@ function confirmsCompletedTurn(
   result: ChatHistoryResult | ChatHistoryDeltaResult,
   sessionId: string,
   runId: string,
+  displayed: boolean,
 ): boolean {
   if (
     historySessionId(result) !== sessionId ||
@@ -137,7 +138,14 @@ function confirmsCompletedTurn(
     return false;
   }
   const last = result.sessionInfo.lastRunId;
-  return last ? last === runId : hasCompletedReply(result.messages, runId, isHistoryCursor(result));
+  if (last && last !== runId) {
+    return false;
+  }
+  const delta = isHistoryCursor(result);
+  return (
+    (last === runId && (displayed || (!delta && result.sessionInfo.silentReplyRunId === runId))) ||
+    hasCompletedReply(result.messages, runId, delta)
+  );
 }
 
 function acceptsHistoryReplacement(
@@ -147,7 +155,7 @@ function acceptsHistoryReplacement(
   live: unknown,
   settledAtDeadline: boolean,
 ) {
-  if (confirmsCompletedTurn(page, sessionId, runId)) {
+  if (confirmsCompletedTurn(page, sessionId, runId, true)) {
     return true;
   }
   const info = page.sessionInfo;
@@ -850,6 +858,7 @@ export async function hydrateChatHistory(
     const adoptsFinal =
       resetRunId &&
       displayed &&
+      !authoritativeMessages.includes(displayed) &&
       (!retriedRunId ||
         (previousSessionId &&
           acceptsHistoryReplacement(
@@ -1028,7 +1037,7 @@ export async function hydrateChatHistory(
             const accepted =
               !current && replacement
                 ? acceptsHistoryReplacement(page, sessionId, runId, displayed, settledAtDeadline)
-                : confirmsCompletedTurn(page, sessionId, runId);
+                : confirmsCompletedTurn(page, sessionId, runId, !current);
             if (!accepted) {
               return;
             }

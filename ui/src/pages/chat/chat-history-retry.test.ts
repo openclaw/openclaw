@@ -484,6 +484,95 @@ describe("shared chat history transient recovery", () => {
   );
 
   it.each([
+    ["page", "prompt", false],
+    ["delta", "prompt", false],
+    ["page", "empty", false],
+    ["delta", "empty", false],
+    ["page", "unfinished", false],
+    ["delta", "unfinished", false],
+    ["page", "different run", false],
+    ["delta", "different run", false],
+    ["page", "silent", true],
+    ["page", "different silent run", false],
+    ["page", "answer", true],
+    ["delta", "answer", true],
+  ] as const)(
+    "requires reply evidence for a missing live final (%s, %s)",
+    async (kind, evidence, accepted) => {
+      const { state, socket, history, reads, reply } = await activeHistory();
+      const question = {
+        role: "user",
+        content: "Which pier?",
+        __openclaw: { id: "question", seq: 1 },
+      };
+      state.chatMessages = [question];
+      const delta = kind === "delta";
+      if (delta) {
+        setChatHistoryCursor(state, "prior");
+      }
+      const loading = loadChatHistory(state, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(31_000);
+      const [initial, retained] = history();
+      reply(initial.id, []);
+      await vi.advanceTimersByTimeAsync(29_000);
+      await loading;
+      const failed = getChatHistoryLoadState(state);
+      expect(failed).toMatchObject({ phase: "failed", retryable: true });
+      const isAnswer = evidence === "answer";
+      const answer = {
+        role: "assistant",
+        content: "North pier",
+        stopReason: evidence === "unfinished" ? "toolUse" : "stop",
+        __openclaw: { id: "answer", seq: 2, runId: evidence === "different run" ? "other" : "run" },
+      };
+      const rows =
+        evidence === "empty"
+          ? []
+          : isAnswer || evidence === "different run" || evidence === "unfinished"
+            ? [question, answer]
+            : [question];
+      const sessionInfo = {
+        key: "main",
+        sessionId: "s",
+        status: "done",
+        lastRunId: "run",
+        silentReplyRunId:
+          evidence === "silent" ? "run" : evidence === "different silent run" ? "other" : undefined,
+      };
+      socket.emitMessage(
+        gatewaySuccessFrame(retained.id, {
+          sessionInfo,
+          deltaCursor: "updated",
+          ...(delta
+            ? {
+                kind: "delta",
+                messages: rows.map((message, i) => ({
+                  message,
+                  messageId: i ? "answer" : "question",
+                  messageSeq: i + 1,
+                })),
+              }
+            : { messages: rows, hasMore: false }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      if (accepted) {
+        expect(getChatHistoryLoadState(state).phase).toBe("committed");
+      } else {
+        expect(getChatHistoryLoadState(state)).toBe(failed);
+      }
+      expect(state.chatMessages).toEqual(isAnswer ? [question, answer] : [question]);
+      expect(state.chatRunId).toBe(accepted ? null : "run");
+      expect(state.chatHistoryCursor?.cursor).toBe(
+        accepted ? "updated" : delta ? "prior" : undefined,
+      );
+      expect(history()).toHaveLength(2);
+      expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    },
+  );
+
+  it.each([
     {
       name: "system compaction",
       tail: { role: "system", __openclaw: { kind: "compaction" } },
@@ -2005,6 +2094,10 @@ describe("shared chat history transient recovery", () => {
     "paged",
     "cursor replacement",
     "cursor correction",
+    "manual same",
+    "cursor same",
+    "manual paged same",
+    "paged cursor same",
     "manual replacement",
     "manual correction",
     "manual omission",
@@ -2043,6 +2136,7 @@ describe("shared chat history transient recovery", () => {
     const friday = prompt("Friday", 3);
     const live = answer("ferry-answer", 4, "7:30", "travel-update");
     const manual = kind.startsWith("manual ");
+    const same = kind.endsWith(" same");
     const matchingBusy = kind === "manual active matching" || kind === "cursor active matching";
     const busy =
       matchingBusy ||
@@ -2058,10 +2152,12 @@ describe("shared chat history transient recovery", () => {
     state.chatMessages = [...prefix, friday];
     state.chatRunId = "travel-update";
     const pagedCursor =
+      kind === "paged cursor same" ||
       kind === "paged cursor replacement" ||
       kind === "paged cursor omission" ||
       kind.startsWith("manual paged ");
     const cursor =
+      same ||
       matchingBusy ||
       manual ||
       kind === "cursor replacement" ||
@@ -2133,15 +2229,17 @@ describe("shared chat history transient recovery", () => {
       kind === "manual paged omission";
     const paged = pagedCursor || kind === "paged" || kind === "ordinary partial" || pagedOmission;
     const omitted = kind === "omitted" || kind === "manual omission";
-    const messages = busy
-      ? prefix
-      : pagedOmission
-        ? [friday]
-        : paged
-          ? weekend
-          : omitted
-            ? [...prefix, friday]
-            : [...prefix, ...weekend];
+    const messages = same
+      ? [...(paged ? [] : prefix), friday, live]
+      : busy
+        ? prefix
+        : pagedOmission
+          ? [friday]
+          : paged
+            ? weekend
+            : omitted
+              ? [...prefix, friday]
+              : [...prefix, ...weekend];
     socket.emitMessage(
       gatewaySuccessFrame(target.id, {
         sessionInfo: {
@@ -2153,7 +2251,8 @@ describe("shared chat history transient recovery", () => {
           ...(kind === "missing run"
             ? {}
             : {
-                lastRunId: matchingBusy ? run.runId : omitted || busy ? "pier-run" : "weekend",
+                lastRunId:
+                  matchingBusy || same ? run.runId : omitted || busy ? "pier-run" : "weekend",
               }),
         },
         messages,
@@ -2188,7 +2287,7 @@ describe("shared chat history transient recovery", () => {
     expect(state.chatMessages).toEqual(
       busy && manual
         ? [...prefix, expect.objectContaining(live)]
-        : ignored || omitted || kind === "manual paged omission"
+        : same || ignored || omitted || kind === "manual paged omission"
           ? original
           : messages,
     );
