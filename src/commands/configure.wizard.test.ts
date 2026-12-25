@@ -18,6 +18,7 @@ import {
 vi.mock("../infra/container-environment.js", () => ({ isContainerEnvironment: vi.fn() }));
 
 const { configureCommandFromSectionsArg } = await import("./configure.commands.js");
+const { createTestConfigSnapshot } = await import("./test-runtime-config-helpers.js");
 
 const written = () => mocks.writeConfigFile.mock.calls.at(-1)![0];
 const configureWeb = () => runConfigureWizard({ sections: ["web"] });
@@ -223,6 +224,30 @@ describe("runConfigureWizard", () => {
       expect(mocks.clackOutro).toHaveBeenCalledWith("No configuration changes selected.");
     },
   );
+
+  it("does not report a config write for an approved desktop retest", async () => {
+    const config: OpenClawConfig = {
+      gateway: { mode: "local" },
+      desktop: { computer: "123e4567-e89b-42d3-a456-426614174000" },
+      plugins: { entries: { "cua-computer": { enabled: true } } },
+    };
+    setupBaseWizardState(config);
+    const shared = await import("../wizard/setup.shared.js");
+    const consent = await import("../gateway/desktop/computer-consent.js");
+    const computer = await import("../gateway/desktop/computer-process.js");
+    using authority = vi.spyOn(shared, "readSetupConfigAuthority").mockResolvedValue({
+      snapshot: createTestConfigSnapshot(structuredClone(config)),
+      assertCurrent: vi.fn(),
+    });
+    using binding = vi.spyOn(consent, "computerBinding").mockResolvedValue("fixture");
+    using approved = vi.spyOn(consent, "hasComputerConsent").mockResolvedValue(true);
+    using check = vi.spyOn(computer, "checkNativeGatewayDesktop").mockResolvedValue();
+    mocks.createClackPrompter().select.mockResolvedValueOnce("test");
+    await configureCommandFromSectionsArg(["desktop"]);
+    expect(check).toHaveBeenCalledOnce();
+    expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+    expect(mocks.clackOutro).toHaveBeenCalledWith("No configuration changes selected.");
+  });
 
   it("offers desktop setup without changing settings or installing a service on skip", async () => {
     setupBaseWizardState({ gateway: { mode: "local" } });

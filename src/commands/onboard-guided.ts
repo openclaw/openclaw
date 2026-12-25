@@ -612,10 +612,12 @@ async function runGuidedOnboardingFlow(
     ).nextConfig;
   }
   const { resolveConfiguredSetupModelForAgent } = await import("../agents/utility-model.js");
+  const selectedAgentId =
+    handoffAgentId ?? resolveSystemAgentOnboardingTarget(persistedConfig).agentId;
   const setupOnly =
     resolveConfiguredSetupModelForAgent({
       cfg: persistedConfig,
-      agentId: handoffAgentId ?? resolveSystemAgentOnboardingTarget(persistedConfig).agentId,
+      agentId: selectedAgentId,
     })?.modelTarget === "utility";
   if (setupOnly) {
     await prompter.note(
@@ -650,7 +652,7 @@ async function runGuidedOnboardingFlow(
     persistedConfig = await setupGatewayDesktop({
       config: persistedConfig,
       configPath: snapshot.path,
-      agentId: handoffAgentId,
+      agentId: selectedAgentId,
       prompter,
     });
   }

@@ -537,9 +537,9 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
           prompter,
         });
         if (updated !== nextConfig) {
+          didPersistConfig ||= updated.desktop?.computer !== nextConfig.desktop?.computer;
           nextConfig = updated;
           mergeBaseConfig = structuredClone(updated);
-          didPersistConfig = true;
         }
       },
       plugins: async () => {
