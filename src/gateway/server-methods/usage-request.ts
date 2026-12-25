@@ -77,8 +77,8 @@ export function resolveUsageDateRangeOrRespond(
 
 const COST_BUDGET_HINT =
   "Usage cost request exceeded its 15-second budget; retry later or request a shorter date range.";
-const RETAINED_COST_HINT =
-  "Usage cost request exceeded its 15-second budget; these are retained totals and may be incomplete. Retry later.";
+const PARTIAL_COST_HINT =
+  "Usage cost request exceeded its 15-second budget; these totals may be incomplete. Retry later.";
 
 export const usageCostHandler = withUsageRequestBudget(
   async ({ respond, params, context, client }, budget) => {
@@ -137,13 +137,17 @@ export const usageCostHandler = withUsageRequestBudget(
       agentId: effectiveAgentId,
       agentScope,
     };
+    let interim: CostUsageSummary | undefined;
     const summary: CostUsageSummary | undefined = await budget.read(
-      () => loadCostUsageSummaryCached(summaryParams),
+      () =>
+        loadCostUsageSummaryCached(summaryParams, (current) => {
+          interim = current;
+        }),
       () => {
-        const retained = readRetainedCostUsageSummary(summaryParams);
-        return retained && !isCostUsageSummaryComplete(retained)
-          ? { ...retained, partial: { reason: "time-budget", message: RETAINED_COST_HINT } }
-          : retained;
+        const available = readRetainedCostUsageSummary(summaryParams) ?? interim;
+        return available && !isCostUsageSummaryComplete(available)
+          ? { ...available, partial: { reason: "time-budget", message: PARTIAL_COST_HINT } }
+          : available;
       },
     );
     if (!summary || summary.partial) {

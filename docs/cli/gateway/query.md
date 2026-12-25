@@ -82,11 +82,15 @@ long the CLI waits, 10 seconds by default, and that time includes connecting. Pa
 a value well above 15 seconds, such as `--timeout 60000`, to receive the reply sent
 at that deadline:
 
-| Totals at the deadline                | Exit code | Text output               | JSON output                                                            |
-| ------------------------------------- | --------- | ------------------------- | ---------------------------------------------------------------------- |
-| Retained totals, complete             | `0`       | The totals.               | The totals. `cacheStatus.status` is `fresh`.                           |
-| Retained totals, possibly incomplete  | `1`       | The totals and the error. | An `UNAVAILABLE` error, with totals in `error.details.partialSummary`. |
-| No retained totals for the same query | `1`       | The error.                | An `UNAVAILABLE` error without `partialSummary`.                       |
+| Totals at the deadline | Exit code | Text output               | JSON output                                                            |
+| ---------------------- | --------- | ------------------------- | ---------------------------------------------------------------------- |
+| Complete               | `0`       | The totals.               | The totals. `cacheStatus.status` is `fresh`.                           |
+| Possibly incomplete    | `1`       | The totals and the error. | An `UNAVAILABLE` error, with totals in `error.details.partialSummary`. |
+| None available         | `1`       | The error.                | An `UNAVAILABLE` error without `partialSummary`.                       |
+
+These totals come from an earlier request for the same query, or from what the
+Gateway had already added up when it started waiting for recently changed sessions.
+With `--all-agents`, that second kind is returned only when it covers every agent.
 
 In text output, totals go to stdout and the error goes to stderr. If the totals are
 incomplete, run the command again later. `openclaw gateway call usage.cost` and other

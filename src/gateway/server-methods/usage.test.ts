@@ -361,12 +361,68 @@ it.each(["main", "all"])(
               partial: {
                 reason: "time-budget",
                 message:
-                  "Usage cost request exceeded its 15-second budget; these are retained totals and may be incomplete. Retry later.",
+                  "Usage cost request exceeded its 15-second budget; these totals may be incomplete. Retry later.",
               },
             }),
           },
         },
       ]);
+    } finally {
+      release.resolve();
+      await pending;
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([
+  { scope: "one agent", ids: ["main"], ready: ["main"], totalTokens: 10 },
+  { scope: "all agents", ids: ["main", "ops"], ready: ["main", "ops"], totalTokens: 20 },
+  { scope: "all agents but one", ids: ["main", "ops"], ready: ["main"], totalTokens: undefined },
+])(
+  "returns totals read before the deadline without a retained summary for $scope",
+  async ({ ids, ready, totalTokens }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const cacheStatus = {
+      status: "refreshing" as const,
+      cachedFiles: 1,
+      pendingFiles: 0,
+      staleFiles: 1,
+    };
+    const release = createDeferred();
+    const started = new Map(ids.map((id) => [id, createDeferred()]));
+    loadCost.mockImplementation(async ({ agentId, onInterim }) => {
+      if (ready.includes(agentId)) {
+        onInterim?.({ ...costSummary(10, 1), cacheStatus });
+      }
+      started.get(agentId)?.resolve();
+      await release.promise;
+      return costSummary(30, 3);
+    });
+    onTestFinished(() => void loadCost.mockImplementation(async () => costSummary(1, 0)));
+    const params = { ...dates, ...(ids.length > 1 ? { agentScope: "all" } : { agentId: "main" }) };
+    const pending = request(params, agents(...ids));
+    try {
+      await Promise.all([...started.values()].map(({ promise }) => promise));
+      publishSessionCostUsageUpdated("main");
+      await vi.advanceTimersByTimeAsync(15_000);
+      const [ok, result, error] = await pending;
+      expect(ok).toBe(false);
+      expect(result).toBeUndefined();
+      expect(error).toMatchObject({ code: "UNAVAILABLE" });
+      if (totalTokens === undefined) {
+        expect(error).not.toHaveProperty("details");
+      } else {
+        expect(error).toMatchObject({
+          details: {
+            partialSummary: {
+              totals: { totalTokens },
+              cacheStatus: { status: "refreshing" },
+              partial: { reason: "time-budget" },
+            },
+          },
+        });
+      }
     } finally {
       release.resolve();
       await pending;
