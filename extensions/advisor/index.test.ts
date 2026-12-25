@@ -8,7 +8,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import plugin, { DEFAULT_REVIEW_INSTRUCTIONS } from "./index.js";
+import plugin, { classifyReviewFailure, DEFAULT_REVIEW_INSTRUCTIONS } from "./index.js";
 
 type AgentEventSubscription = Parameters<Api["registerAgentEventSubscription"]>[0];
 type EventContext = Parameters<AgentEventSubscription["handle"]>[1];
@@ -242,7 +242,7 @@ it.each([
   expect(run.warn).toHaveBeenCalledExactlyOnceWith(
     reason
       ? `advisor: review skipped for session agent:main:main: ${reason}`
-      : "advisor: review failed for session agent:main:main: fork_failed",
+      : "advisor: review failed for session agent:main:main: fork_failed (Codex-native /btw side-question mode is unavailable because an unexpected failure occurred.)",
   );
   expect(run.steer).not.toHaveBeenCalled();
 });
@@ -258,9 +258,75 @@ it("reports the review deadline when the fork wraps the timeout in another error
   await run.tool(1);
   expect(run.forkSession.mock.calls[0]?.[0].signal?.aborted).toBe(true);
   expect(run.warn).toHaveBeenCalledExactlyOnceWith(
-    "advisor: review failed for session agent:main:main: timeout",
+    "advisor: review failed for session agent:main:main: timeout (Compaction failed)",
   );
   expect(run.steer).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    'Auth profile "openai:vivek.myers@gmail.com" is temporarily unavailable for openai/gpt-6.3-astra. OpenAI is limiting requests. Wait a moment and try again.',
+    "provider_unavailable",
+  ],
+  [
+    "Couldn't sign in to OpenRouter. Your saved login looks expired or no longer works.",
+    "provider_unavailable",
+  ],
+  ["429 Too Many Requests", "provider_unavailable"],
+  [
+    "You exceeded your current quota, please check your plan and billing details.",
+    "provider_unavailable",
+  ],
+  [
+    "insufficient_credits: this request requires more credits than you have.",
+    "provider_unavailable",
+  ],
+  [
+    "OpenRouter billing error: the request exceeds the available credit balance.",
+    "provider_unavailable",
+  ],
+  ["The side question produced no answer.", "empty_answer"],
+  ["This session needs an active Codex thread before it can answer.", "no_context"],
+  ["The backend does not declare support for forking.", "runtime_unsupported"],
+  ["The transcript changed while the review was reading it.", "session_changed"],
+  [
+    "Cache-parity session fork requires the parent's live Codex client. Send a normal message first.",
+    "no_context",
+  ],
+  [
+    'Requested agent harness "codex" does not support openai/gpt-6.1-sol (Codex Platform auth requires a prepared API key).',
+    "runtime_unsupported",
+  ],
+  ["Compaction failed", "fork_failed"],
+])("classifies a review failure of %j as %s", (message, reason) => {
+  expect(classifyReviewFailure(new Error(message), false)).toBe(reason);
+});
+
+it("classifies a wrapped deadline as a timeout and reads a CLI error code", () => {
+  expect(classifyReviewFailure(new Error("Compaction failed"), true)).toBe("timeout");
+  const coded = Object.assign(new Error(""), { code: "SideQuestionUnavailableError" });
+  expect(classifyReviewFailure(coded, false)).toBe("unavailable");
+  expect(classifyReviewFailure(new Error("side question unavailable"), false)).toBe("fork_failed");
+});
+
+it("logs a provider outage as a classified skip once an hour, never as a warning", async () => {
+  const run = await startAdvisor();
+  const outage =
+    'Auth profile "openai:vivek.myers@gmail.com" is temporarily unavailable for openai/gpt-6.3-astra. OpenAI is limiting requests.';
+  run.forkSession.mockRejectedValue(new Error(outage));
+  await run.tool();
+  await run.flush();
+  expect(run.warn).not.toHaveBeenCalled();
+  expect(run.info).toHaveBeenCalledExactlyOnceWith(
+    `advisor: review skipped for session agent:main:main: provider_unavailable (${outage})`,
+  );
+  await run.tool();
+  await run.flush();
+  expect(run.info).toHaveBeenCalledTimes(1);
+  await run.clock.advanceBy(60 * 60 * 1_000 + 1);
+  await run.tool();
+  await run.flush();
+  expect(run.info).toHaveBeenCalledTimes(2);
 });
 
 it.each(["compact", "rewind"] as const)(

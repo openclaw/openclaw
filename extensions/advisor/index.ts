@@ -63,6 +63,84 @@ function endRun(session: Session | undefined, reason: string) {
   }
 }
 
+/**
+ * Why a review returned no answer. A review failure used to collapse into one `fork_failed` warning,
+ * so a provider outage, an empty side answer, a dead thread and a changed transcript all looked the
+ * same. The reason only decides what is logged: it never stops or admits a later review.
+ */
+export type ReviewFailureReason =
+  | "timeout"
+  | "provider_unavailable"
+  | "empty_answer"
+  | "no_context"
+  | "runtime_unsupported"
+  | "session_changed"
+  | "unavailable"
+  | "fork_failed";
+
+/** A session and reason log once per hour; a persistent outage drops to debug instead of repeating. */
+const REVIEW_FAILURE_LOG_INTERVAL_MS = 60 * 60 * 1_000;
+const REVIEW_FAILURE_LOG_MAX_KEYS = 500;
+
+function reviewFailureText(error: unknown): { message: string; code: string } {
+  const message = error instanceof Error ? String(error.message || "") : "";
+  // SAFETY: provider and CLI errors attach a string `code` that the host type does not declare.
+  const code =
+    error instanceof Error ? String((error as { code?: unknown }).code || error.name || "") : "";
+  return { message, code };
+}
+
+/**
+ * Classify a failed fork review from the error the provider or host actually raised. The patterns are
+ * the production strings seen in the fleet's gateway logs; a wrong guess degrades to `fork_failed`,
+ * which keeps the WARN line.
+ */
+export function classifyReviewFailure(error: unknown, timedOut: boolean): ReviewFailureReason {
+  if (timedOut) {
+    return "timeout";
+  }
+  const { message, code } = reviewFailureText(error);
+  if (
+    /temporarily unavailable|limiting requests|rate[_ -]?limit|cooldown|insufficient_credits|quota|too many requests|couldn't sign in|saved login looks expired/iu.test(
+      message,
+    )
+  ) {
+    return "provider_unavailable";
+  }
+  if (/produced no answer|no answer/iu.test(message)) {
+    return "empty_answer";
+  }
+  if (
+    /no active session|needs an active Codex thread|no longer active|not active|requires the parent's live Codex client/iu.test(
+      message,
+    )
+  ) {
+    return "no_context";
+  }
+  if (
+    /declare support for forking|runtime-unsupported|Requested agent harness [^.]*does not support/iu.test(
+      message + code,
+    )
+  ) {
+    return "runtime_unsupported";
+  }
+  if (
+    /billing error|exceeds the available credit|temporarily disabled after a provider auth|check your account's balance|couldn't connect to the ai service|econnrefused|fetch failed/iu.test(
+      message,
+    )
+  ) {
+    return "provider_unavailable";
+  }
+  if (
+    /transcript changed|transcript anchor changed|placement changed|plugin generation has retired/iu.test(
+      message,
+    )
+  ) {
+    return "session_changed";
+  }
+  return code === "SideQuestionUnavailableError" ? "unavailable" : "fork_failed";
+}
+
 function parseReview(text: string): string | null | undefined {
   const [decision = "", ...body] = text.trim().split(/\r?\n/u);
   if (decision.trim() === "NO_CHANGE") {
@@ -93,8 +171,25 @@ export default definePluginEntry({
     }
     const sessions = new Map<string, Session>();
     const contextBlocked = new Set<string>();
+    /** `sessionKey:reason` -> last log time; a repeated failure logs at debug for an hour. */
+    const loggedFailures = new Map<string, number>();
     let scheduler: PluginServiceSchedulerV1 | undefined;
     let reviewInFlight = false;
+
+    /** True when this session has not logged this reason in the last hour. */
+    function shouldLogFailure(sessionKey: string, reason: ReviewFailureReason) {
+      const key = `${sessionKey}:${reason}`;
+      const now = Date.now();
+      const last = loggedFailures.get(key);
+      if (last !== undefined && now - last < REVIEW_FAILURE_LOG_INTERVAL_MS) {
+        return false;
+      }
+      if (loggedFailures.size > REVIEW_FAILURE_LOG_MAX_KEYS) {
+        loggedFailures.clear();
+      }
+      loggedFailures.set(key, now);
+      return true;
+    }
 
     async function review(sessionKey: string, session: Session, cancel: AbortSignal) {
       if (!scheduler) {
@@ -162,8 +257,25 @@ export default definePluginEntry({
           const timedOut =
             (error instanceof Error && error.name === "TimeoutError") ||
             (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError");
-          const reason = timedOut ? "timeout" : "fork_failed";
-          api.logger.warn(`advisor: review failed for session ${sessionKey}: ${reason}`);
+          const reason = classifyReviewFailure(error, timedOut);
+          const { message, code } = reviewFailureText(error);
+          // A timeout or an unknown failure is real breakage and keeps the WARN. The classified
+          // reasons say why no answer came back, so they log once an hour at INFO.
+          if (reason === "timeout" || reason === "fork_failed") {
+            if (shouldLogFailure(sessionKey, reason)) {
+              api.logger.warn(
+                `advisor: review failed for session ${sessionKey}: ${reason} (${message.slice(0, 200)}${code ? ` code=${code}` : ""})`,
+              );
+            } else {
+              api.logger.debug(
+                `advisor: review still failing for session ${sessionKey}: ${reason}`,
+              );
+            }
+          } else if (shouldLogFailure(sessionKey, reason)) {
+            api.logger.info(
+              `advisor: review skipped for session ${sessionKey}: ${reason} (${message.slice(0, 160)})`,
+            );
+          }
         }
         return;
       }
@@ -294,6 +406,7 @@ export default definePluginEntry({
         scheduler = undefined;
         forget("plugin_stop");
         contextBlocked.clear();
+        loggedFailures.clear();
       },
     });
 
