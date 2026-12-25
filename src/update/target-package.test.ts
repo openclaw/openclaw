@@ -4,12 +4,17 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
-import * as nodeNpmModule from "../infra/node-npm.js";
 import { useMockHttp } from "../test-utils/mock-http.js";
 import { resolveTarget } from "./target.js";
 
 const packNpmSpecToArchive = vi.hoisted(() => vi.fn());
 const npmView = vi.hoisted(() => vi.fn());
+const resolveExecutablePath = vi.hoisted(() => vi.fn((): string | undefined => "/usr/bin/npm"));
+
+vi.mock("../infra/executable-path.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/executable-path.js")>()),
+  resolveExecutablePath,
+}));
 
 vi.mock("../infra/install-source-utils.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/install-source-utils.js")>()),
@@ -58,39 +63,12 @@ it("reads release metadata with the selected npm and Node", async () => {
   expect(options.baseEnv.PATH.split(path.delimiter)[0]).toBe(path.dirname(npm.node));
 });
 
-it("reports the bundled npm prerequisite for managed package updates under Bun", async () => {
-  npmView.mockClear();
-  const npmCommand = await import("../infra/npm-command.js");
-  vi.spyOn(npmCommand, "resolveNpmCommand").mockImplementationOnce(() => {
-    throw new Error(
-      "Bundled npm CLI is missing: /opt/openclaw/node_modules/npm/bin/npm-cli.js. Reinstall OpenClaw to restore npm/bin/npm-cli.js.",
-    );
-  });
-  const bun = Object.getOwnPropertyDescriptor(process.versions, "bun");
-  Object.defineProperty(process.versions, "bun", { value: "1.0.0", configurable: true });
-  try {
-    await expect(resolveTarget({ kind: "package", channel: "stable" })).rejects.toThrow(
-      "Reinstall OpenClaw to restore npm/bin/npm-cli.js",
-    );
-    expect(npmView).not.toHaveBeenCalled();
-  } finally {
-    if (bun) {
-      Object.defineProperty(process.versions, "bun", bun);
-    } else {
-      Reflect.deleteProperty(process.versions, "bun");
-    }
-  }
-});
-
 // Bun always reads through npm, so the direct registry fallback only exists under Node.
 it.skipIf(process.versions.bun)(
   "reads the public registry directly when npm is not installed",
   async () => {
     npmView.mockClear();
-    vi.spyOn(nodeNpmModule, "resolveNodeNpm").mockReturnValueOnce({
-      command: path.join(os.tmpdir(), "openclaw-missing-npm"),
-      node: process.execPath,
-    });
+    resolveExecutablePath.mockReturnValueOnce(undefined);
     http.intercept({
       url: "https://registry.npmjs.org/openclaw/latest",
       reply: { json: { version: "2026.12.4", engines: { node: ">=24" } } },

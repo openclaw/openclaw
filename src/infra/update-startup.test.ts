@@ -590,17 +590,6 @@ describe("update-startup", () => {
     expect(readPersistedUpdateCheckState()?.autoFirstSeenVersion).toBeUndefined();
   });
 
-  it("resolves extended-stable without creating the npm metadata runner", async () => {
-    mockPackageUpdateStatus("extended-stable", "2.0.0");
-    const packageTarget = await import("./update-check-package-target.js");
-    const createRunner = vi.spyOn(packageTarget, "createNpmMetadataCommandRunner");
-    await runExtendedStableUpdateCheck();
-    expect(createRunner).not.toHaveBeenCalled();
-    expect(vi.mocked(resolveNpmChannelTag)).toHaveBeenCalledWith(
-      expect.not.objectContaining({ runCommand: expect.anything() }),
-    );
-  });
-
   it("clears stale extended-stable availability when exact selector resolution fails", async () => {
     const onUpdateAvailableChange = vi.fn();
     await seedExtendedStableAvailability(onUpdateAvailableChange);
