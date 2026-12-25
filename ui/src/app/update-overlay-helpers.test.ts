@@ -300,7 +300,7 @@ describe("update status localization", () => {
       reason: "launcher-node-unavailable",
       key: "launcherNodeUnavailable",
       guidance:
-        "The Gateway launcher can no longer run Node.js. Restart the Gateway with a working Node.js installation, then retry the update.",
+        "The Gateway launcher's Node.js is missing or can't run OpenClaw. Restart the Gateway with a supported Node.js installation, then retry the update.",
     },
     {
       reason: "restart-unavailable",

@@ -223,20 +223,6 @@ export async function acquireUpdateLock(
   }
 }
 
-export async function lockTrial(runId: string, prefix = resolvePrefix()) {
-  const lock = await acquireUpdateLock({ runId, deadlineMs: 10_000 }, prefix);
-  if (!lock.acquired) {
-    throw new Error(`Update ${lock.lock.runId} is running.`);
-  }
-  return {
-    prefix,
-    retainForRecovery: false,
-    [Symbol.asyncDispose]() {
-      return this.retainForRecovery ? Promise.resolve() : lock.release();
-    },
-  };
-}
-
 export async function retireDeadUpdateLock(
   lock: Awaited<ReturnType<typeof readUpdateLock>>,
   prefix = resolvePrefix(),

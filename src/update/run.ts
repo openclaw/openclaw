@@ -100,7 +100,7 @@ export function writeUpdateChannel(channel: UpdateChannel | undefined) {
 
 export type UpdateRunOutcome =
   | { status: "pending"; record?: UpdateRunRecord }
-  | { status: "current"; version: string; pluginsChanged: boolean; record: UpdateRunRecord }
+  | { status: "current"; version: string; pluginsChanged: boolean }
   | { status: "failed"; reason: string; message: string; record: UpdateRunRecord };
 
 export async function prepareUpdate(params: {
@@ -166,9 +166,9 @@ export async function prepareUpdate(params: {
     }
     const pluginsChanged = await maintainPlugins(serving.root);
     params.signal?.throwIfAborted();
-    const record = await finishRun({ status: "skipped", reason: "already-current" });
+    await finishRun({ status: "skipped", reason: "already-current" });
     undoPinChannel = false;
-    return { status: "current", version, pluginsChanged, record };
+    return { status: "current", version, pluginsChanged };
   };
   const fail = async (reason: string, message: string, output = "") => {
     const text = stripAnsi(output).trim();
@@ -264,17 +264,23 @@ export async function prepareUpdate(params: {
         (serving.selection && owner.root === serving.root && servingVersion === serving.version);
       const servingSha = knownBuild ? serving.sha : null;
       const runningRoot = serving.root;
-      const servingBuild = knownBuild ? serving.selection?.capture.release.build : undefined;
-      const before = { version: servingVersion, sha: servingSha, buildId: servingBuild };
-      interrupted.after = { ...before, buildId: servingBuild ?? null };
       if (pin || serving.selection) {
-        await recordPhase("requested", { before });
+        await recordPhase("requested", {
+          before: {
+            version: servingVersion,
+            sha: servingSha,
+            buildId: knownBuild ? serving.selection?.capture.release.build : undefined,
+          },
+        });
       }
       await settleTrialHistory(trial, undefined, env);
-      const excludeRunIds = superseded ? [params.runId, superseded] : [params.runId];
       for (;;) {
         const unfinished = await listUpdateRunsAsync(
-          { active: true, limit: 100, excludeRunIds },
+          {
+            active: true,
+            limit: 100,
+            excludeRunIds: superseded ? [params.runId, superseded] : [params.runId],
+          },
           { env },
           { current: true },
         );

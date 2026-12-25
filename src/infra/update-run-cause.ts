@@ -56,7 +56,6 @@ const CODE_CAUSES: Readonly<Record<string, UpdateRunCause>> = {
   dirty: "refused",
   "not-git-install": "refused",
   "update-recovery-pending": "refused",
-  "launcher-node-unavailable": "refused",
   unsupported_git_channel: "refused",
   "unsupported-package-target": "refused",
   "invalid-dev-target": "refused",

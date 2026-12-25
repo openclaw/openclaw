@@ -172,7 +172,6 @@ export function registerAlreadyCurrentUpdateTests() {
         ]);
         const record = await getUpdateRunAsync(run.runId);
         expect(record).toMatchObject({ status: "skipped", reason: "already-current" });
-        expect(outcome).toMatchObject({ record });
         const plugins = record?.steps.find(({ step }) => step === "plugins");
         expect(plugins?.status).toBe(expected.result.status === "error" ? "failed" : "completed");
         expect(plugins?.detail).toBe(expected.detail);

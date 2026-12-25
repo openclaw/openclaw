@@ -272,7 +272,7 @@ it.each([
   ],
   [
     "launcher-node-unavailable",
-    "The Gateway launcher can no longer run Node.js. Restart the Gateway with a working Node.js installation, then retry the update.",
+    "The Gateway launcher's Node.js is missing or can't run OpenClaw. Restart the Gateway with a supported Node.js installation, then retry the update.",
   ],
   [
     "restart-unavailable",

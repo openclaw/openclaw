@@ -116,16 +116,13 @@ describe("gateway restart handlers", () => {
       }),
     );
     try {
-      const respond = await invokeRestartRequest({ reason: "update.run" });
+      const respond = await invokeRestartRequestThroughGateway({ reason: "update.run" });
       expectNoRestart();
-      expect(respond).toHaveBeenCalledWith(
-        true,
-        expect.objectContaining({
-          ok: false,
-          code: "launcher-node-unavailable",
-          message: expect.stringContaining("Node.js"),
-        }),
-      );
+      expect(respond).toHaveBeenCalledWith(true, {
+        ok: false,
+        message:
+          "The Gateway launcher's Node.js is missing or can't run OpenClaw. Restart the Gateway with a supported Node.js installation to finish the update.",
+      });
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();

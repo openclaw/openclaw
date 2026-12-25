@@ -156,14 +156,15 @@ export const restartHandlers: GatewayRequestHandlers = {
         await clearRestartSentinelIfRevision(revision);
       }
     };
+    const refusal = reason === "update.run" ? await resolveGatewayUpdateRefusal() : undefined;
     assertOwnerCurrent();
     readGatewayRequestMutationAuthority(options).assertCurrent();
-    if (reason === "update.run") {
-      const refusal = resolveGatewayUpdateRefusal();
-      if (refusal?.reason === LAUNCHER_NODE_UNAVAILABLE) {
-        respond(true, { ok: false, code: refusal.reason, message: refusal.message });
-        return;
-      }
+    if (refusal?.reason === LAUNCHER_NODE_UNAVAILABLE) {
+      const message =
+        "The Gateway launcher's Node.js is missing or can't run OpenClaw. Restart the Gateway with a supported Node.js installation to finish the update.";
+      options.context.logGateway?.warn(`update restart refused: ${message}`);
+      respond(true, { ok: false, message });
+      return;
     }
     const result = scheduleSafeGatewayRestart({
       reason,

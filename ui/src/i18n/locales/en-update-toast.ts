@@ -20,7 +20,7 @@ export const enUpdateToast = {
       restartDisabled:
         "The update was not applied because Gateway restarts are disabled. Enable restarts in config, then retry.",
       launcherNodeUnavailable:
-        "The Gateway launcher can no longer run Node.js. Restart the Gateway with a working Node.js installation, then retry the update.",
+        "The Gateway launcher's Node.js is missing or can't run OpenClaw. Restart the Gateway with a supported Node.js installation, then retry the update.",
       restartUnavailable:
         "Ask whoever runs this Gateway for help. OpenClaw skipped this update because automatic restart wasn’t available.",
       externalSupervisorUpdateRequired:
