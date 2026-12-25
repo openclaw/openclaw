@@ -2,6 +2,7 @@ import type { Virtualizer } from "@tanstack/virtual-core";
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { CONTROL_UI_BUILD_INFO } from "../../../build-info.ts";
 import { i18n } from "../../../i18n/index.ts";
+import { hasTerminalRunOutcome } from "../chat-assistant-reply.ts";
 import { isTalkConsultRun, transcriptRunId } from "../chat-thread-run-identity.ts";
 import { getExpandedToolCards, getExpandedUserMessages } from "../chat-thread.ts";
 import type { ChatWidgetLayout } from "../session-message-cache.ts";
@@ -73,16 +74,18 @@ export class TranscriptLayoutOwner {
     this.ready = !props.loading;
     // Saved history can replace the live row key after the consult ends. Measure
     // the new row before paint while Talk is still following that answer.
-    const tailRunId = transcriptRunId(props.messages.at(-1));
+    const tail = props.messages.at(-1);
+    const tailRunId = transcriptRunId(tail);
     this.talkConsultActive = Boolean(
       props.realtimeTalkConsultRunId || (props.realtimeTalkActive && isTalkConsultRun(tailRunId)),
     );
     // A progress segment and its tool result can arrive together or separately.
-    // Only the active consult's own tail should retain its height.
+    // Release the gap on the final answer, before the readback takes over.
     this.showingTalkProgress =
-      Boolean(props.realtimeTalkConsultRunId) &&
+      tailRunId !== undefined &&
       !transient &&
-      tailRunId === props.realtimeTalkConsultRunId;
+      tailRunId === props.realtimeTalkConsultRunId &&
+      !hasTerminalRunOutcome(tail, tailRunId);
     this.initialSubmission = props.initialSubmission === true;
     this.restoring = props.restoring === true;
     this.rowLayout = transient ? undefined : props.widgetLayout;

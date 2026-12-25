@@ -10,6 +10,8 @@ import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { createChatProps, disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import { createChatTranscript } from "./components/chat-transcript-controller.ts";
+import { TranscriptLayoutOwner } from "./components/chat-transcript-layout-owner.ts";
+import { threadProps } from "./components/chat-transcript.test-support.ts";
 import { createRealtimeTalkConversationState } from "./talk/conversation-state.ts";
 import { updateRealtimeTalkConversation } from "./talk/conversation.ts";
 
@@ -304,6 +306,14 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
     afterMessageId: "question",
   };
   let conversation = updateRealtimeTalkConversation(createRealtimeTalkConversationState(), {
+    ...delivery,
+    text: " ",
+    final: false,
+  });
+  setEntries(conversation.entries);
+  await flush();
+  expect(speech()).toHaveLength(0);
+  conversation = updateRealtimeTalkConversation(conversation, {
     ...delivery,
     text: "The trail opens",
     final: false,
@@ -1507,3 +1517,65 @@ it.each([
     expect(Math.min(...positions)).toBeGreaterThanOrEqual(positions.at(-1)! - 1);
   },
 );
+
+it("skips whitespace-only input while the spoken answer stays visible", async () => {
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:900px;width:100%";
+  document.body.append(fixture);
+  const paneId = "blank-input";
+  const props = createChatProps({
+    paneId,
+    transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+    realtimeTalkActive: true,
+    messages: [{ role: "assistant", content: "Here is the news.", __openclaw: { id: "answer" } }],
+    readRealtimeTalkConversation: () => [
+      { id: "u", role: "user", text: " ", isStreaming: true, afterMessageId: "answer" },
+      {
+        id: "a",
+        role: "assistant",
+        text: "Here are the headlines.",
+        isStreaming: true,
+        afterMessageId: "answer",
+      },
+    ],
+  });
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelector(".chat-spoken-response")).not.toBeNull();
+  expect(fixture.querySelectorAll(".agent-chat__voice-turn")).toHaveLength(1);
+});
+
+it("lets a final Talk answer release the progress gap before the readback", () => {
+  const viewport = document.body.appendChild(document.createElement("div"));
+  viewport.style.cssText = "width:600px;height:400px;overflow:auto;overflow-anchor:none";
+  const content = viewport.appendChild(document.createElement("div"));
+  const layout = new TranscriptLayoutOwner(vi.fn());
+  const runId = "talk-realtime-consult-42";
+  try {
+    layout.connect(viewport);
+    const height = viewport.clientHeight + 600;
+    layout.commitRange(content, height);
+    viewport.scrollTop = 600;
+    layout.configureRows(
+      threadProps(
+        "tail",
+        "tail",
+        [
+          {
+            role: "assistant",
+            content: "Read the linked reports.",
+            stopReason: "stop",
+            __openclaw: { id: "final", runId, runTerminal: true },
+          },
+        ],
+        { realtimeTalkActive: true, realtimeTalkConsultRunId: runId },
+      ),
+      "gutter",
+      false,
+    );
+    layout.commitRange(content, height - 30);
+    expect(viewport.scrollTop).toBe(570);
+  } finally {
+    layout.disconnect();
+    viewport.remove();
+  }
+});

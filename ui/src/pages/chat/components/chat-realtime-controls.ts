@@ -66,6 +66,11 @@ export function placeTalkCaptions(
   });
 }
 
+// Keep whitespace deltas for word boundaries without creating empty bubbles.
+function hasCaptionText(entry: RealtimeTalkConversationEntry) {
+  return entry.text.trim().length > 0;
+}
+
 export function projectRealtimeTalkConversation(
   props: Pick<
     ChatThreadProps,
@@ -101,6 +106,7 @@ export function projectRealtimeTalkConversation(
         const reply = entry.findConsultReply?.(messages);
         if (
           reply?.id &&
+          hasCaptionText(entry) &&
           !reply.hasSpeech &&
           !(entry.transcriptId && savedIds().has(entry.transcriptId))
         ) {
@@ -113,7 +119,8 @@ export function projectRealtimeTalkConversation(
   const captions = createParkedProjection(() => {
     const replaced = new Set<string>();
     let moved: { from: string | null | undefined; to: string | undefined } | undefined;
-    const turns = (props.readRealtimeTalkConversation?.() ?? []).map((entry) => {
+    const visible = (props.readRealtimeTalkConversation?.() ?? []).filter(hasCaptionText);
+    const turns = visible.map((entry) => {
       const id = entry.transcriptId;
       const replacement = id && savedIds().has(id) ? id : undefined;
       if (replacement) {
