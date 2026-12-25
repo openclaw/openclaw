@@ -35,9 +35,11 @@ import {
 } from "../../shared/run-failure-notice.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
 import {
-  findNonValidationStatus,
   isThinkingParentField,
-  readThinkingRejection,
+  MAX_PROVIDER_ERROR_DEPTH,
+  selectProviderRejection,
+  type SelectedProviderRejection,
+  stripValidationHeader,
 } from "../embedded-agent-helpers/thinking-rejection.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { failoverReasonFromClassification } from "./classification-rules.js";
@@ -287,10 +289,6 @@ type FailureCopyOptions = {
   includeRawFormatDetails?: boolean;
 };
 
-const MAX_PROVIDER_ERROR_DEPTH = 4;
-const VALIDATION_HEADER_RE =
-  /^(?:bad request|unprocessable (?:entity|content)|param(?:eter)?\s+incorrect[.!]?)\s*:?\s*(?=[{[<]|$)/iu;
-
 function readProviderErrorMessage(raw: string, stripErrorPrefix = true): string {
   const trimmed = raw.trim();
   const normalized =
@@ -299,7 +297,7 @@ function readProviderErrorMessage(raw: string, stripErrorPrefix = true): string 
   let candidate = extractErrorHttpStatus(normalized)?.rest ?? normalized;
   for (let depth = 0; depth <= MAX_PROVIDER_ERROR_DEPTH; depth++) {
     const content = extractErrorHttpStatus(candidate)?.rest ?? candidate;
-    candidate = content.replace(VALIDATION_HEADER_RE, "") || content;
+    candidate = stripValidationHeader(content);
     if (depth === MAX_PROVIDER_ERROR_DEPTH) {
       break;
     }
@@ -549,22 +547,16 @@ type AssistantFormatFailure = {
   errorCode?: unknown;
 };
 
-function isItemConflict(code?: string, message?: string) {
-  return (
-    code === "item_conflict" ||
-    /^(?:LLM request rejected: )?An input item conflicts with an existing record\.$/u.test(
-      message ?? "",
-    )
-  );
-}
-
 type FormatFailureOptions = FailureCopyOptions & {
   failure?: ApiRejection;
   liveAssistant?: boolean;
 };
 
-function renderThinkingFailureCopy(failure: ApiRejection, options?: FormatFailureOptions) {
-  const rejection = readThinkingRejection(failure);
+function renderThinkingFailureCopy(
+  failure: SelectedProviderRejection,
+  options?: FormatFailureOptions,
+) {
+  const rejection = failure.thinking;
   if (rejection?.kind === "summary") {
     if (
       options?.includeRawFormatDetails !== false &&
@@ -618,69 +610,29 @@ export function renderAssistantFormatFailureCopy(
   if (!raw) {
     return undefined;
   }
-  const failure = options?.failure ?? captureApiRejection(raw, message);
-  for (let depth = 0; depth <= MAX_PROVIDER_ERROR_DEPTH; depth++) {
-    const selected = failure.rejection;
-    const text = selected?.message ?? raw;
-    const status = extractErrorHttpStatus(text, "rejection");
-    if (isItemConflict(selected?.code, status?.rest ?? text)) {
-      return ITEM_CONFLICT_USER_TEXT;
-    }
-    const rejectedStatus = findNonValidationStatus(failure);
-    if (rejectedStatus !== undefined) {
-      return renderAssistantRequestFailureCopy({
-        status: rejectedStatus,
-        reason: failoverReasonFromClassification(
-          classifyFailoverSignalCore({ status: rejectedStatus }),
-        ),
-      });
-    }
-    if (selected?.param && !isThinkingParentField(selected.param)) {
-      break;
-    }
-    const content = (status?.rest ?? text).replace(VALIDATION_HEADER_RE, "");
-    const inline = /^[{[<]/u.test(content);
-    const diagnostic = inline ? content : selected ? "" : body;
-    if (!/^[{[<]/u.test(diagnostic)) {
-      break;
-    }
-    const detail =
-      depth < MAX_PROVIDER_ERROR_DEPTH ? parseApiErrorInfo(diagnostic, "rejection") : null;
-    const unrelated = !inline && (content !== "" || !status);
-    if (!detail || (unrelated && findNonValidationStatus(failure, detail) !== undefined)) {
-      return !inline && status && content && options?.includeRawFormatDetails !== false
-        ? renderRejectionDetail(content)
-        : renderAssistantRequestFailureCopy({ status: status?.code });
-    }
-    if (unrelated) {
-      // A generic request label can hide the final conversation conflict. Keep
-      // recovery separate so the detached body cannot supply settings advice.
-      if (
-        status &&
-        /^(?:bad|invalid) request(?: error)?[.!:]?$/iu.test(content) &&
-        isItemConflict(detail.code, detail.message)
-      ) {
-        return ITEM_CONFLICT_USER_TEXT;
-      }
-      break;
-    }
-    failure.rejection = {
-      ...detail,
-      message: detail.message ?? "",
-      additionalLabels: [
-        ...(detail.additionalLabels ?? []),
-        ...(selected?.additionalLabels ?? []),
-        selected?.code ?? failure.errorCode ?? "",
-        selected?.type ?? failure.errorType ?? "",
-      ],
-    };
+  const captured = options?.failure ?? captureApiRejection(raw, message);
+  const failure = selectProviderRejection(captured, body);
+  if (failure.kind === "item-conflict") {
+    return ITEM_CONFLICT_USER_TEXT;
+  }
+  if (failure.kind === "upstream") {
+    const { status } = failure;
+    return renderAssistantRequestFailureCopy({
+      status,
+      reason: failoverReasonFromClassification(classifyFailoverSignalCore({ status })),
+    });
+  }
+  if (failure.kind === "incomplete") {
+    return failure.headline && options?.includeRawFormatDetails !== false
+      ? renderRejectionDetail(failure.headline)
+      : renderAssistantRequestFailureCopy({ status: failure.status });
   }
   const thinking = renderThinkingFailureCopy(failure, options);
   if (thinking) {
     return thinking;
   }
   const selected = failure.rejection;
-  const status = extractErrorHttpStatus(raw)?.code ?? failure.status;
+  const status = extractErrorHttpStatus(raw)?.code ?? captured.status;
   if (
     reason !== "format" &&
     !(

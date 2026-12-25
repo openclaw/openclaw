@@ -83,7 +83,7 @@ function nonValidationStatus(status?: number, message?: string, labels?: (string
         .find(isNonValidationStatus);
 }
 
-export function findNonValidationStatus(
+function findNonValidationStatus(
   failure: Partial<ApiRejection>,
   detail: RejectionDetail | null | undefined = failure.rejection,
 ) {
@@ -98,18 +98,130 @@ export function isThinkingParentField(param: string): boolean {
   return /^(?:reasoning|think(?:ing)?)$/i.test(param);
 }
 
-export function readThinkingRejection(
-  params: Partial<ApiRejection>,
-): ThinkingRejection | undefined {
-  const envelope = stripRetryTiming(params.message?.trim() ?? "");
-  if (nonValidationStatus(params.status, envelope) !== undefined) {
-    return undefined;
+export const MAX_PROVIDER_ERROR_DEPTH = 4;
+// Only the conventional status text can stand in for a missing diagnostic.
+// Broader request labels may introduce inline JSON or a recorded conflict.
+const VALIDATION_HEADER_RE =
+  /^(?:bad request|unprocessable (?:entity|content)|param(?:eter)?\s+incorrect[.!]?)\s*:?$/iu;
+
+function isValidationLabel(value: string) {
+  const label = value
+    .trimEnd()
+    .replace(/[.!]:?$/u, "")
+    .replace(/:$/u, "");
+  return VALIDATION_HEADER_RE.test(label) || /^(?:bad|invalid) request(?: error)?$/iu.test(label);
+}
+
+export function stripValidationHeader(value: string): string {
+  const start = value.search(/[{[<]/u);
+  return start > 0 && isValidationLabel(value.slice(0, start)) ? value.slice(start) : value;
+}
+
+function isItemConflict(code?: string, message?: string) {
+  return (
+    code === "item_conflict" ||
+    /^(?:LLM request rejected: )?An input item conflicts with an existing record\.$/u.test(
+      message ?? "",
+    )
+  );
+}
+
+export type SelectedProviderRejection = {
+  kind: "selected";
+  message: string;
+  rejection?: ApiRejection["rejection"];
+  thinking?: ThinkingRejection;
+};
+
+type ProviderRejection =
+  | SelectedProviderRejection
+  | { kind: "item-conflict" }
+  | { kind: "upstream"; status: number }
+  | { kind: "incomplete"; status?: number; headline?: string };
+
+// A proxy can put a second validation error in the final attempt's message.
+// Select the field before retry and display read the prose. Only display may
+// use a separate body for a generic validation headline.
+export function selectProviderRejection(
+  failure: Partial<ApiRejection>,
+  body = "",
+): ProviderRejection {
+  const raw = stripRetryTiming(failure.message?.trim() ?? "");
+  let selected = failure.rejection;
+  for (let depth = 0; depth <= MAX_PROVIDER_ERROR_DEPTH; depth++) {
+    const text = selected?.message ?? raw;
+    const status = extractErrorHttpStatus(text, "rejection");
+    const headline = status?.rest ?? text;
+    const rejectedStatus = findNonValidationStatus(failure, selected);
+    if (rejectedStatus !== undefined) {
+      return { kind: "upstream", status: rejectedStatus };
+    }
+    if (isItemConflict(selected ? selected.code : failure.errorCode, headline)) {
+      return { kind: "item-conflict" };
+    }
+    const content = stripValidationHeader(headline);
+    // A quoted object, even a truncated one, is not a plain-text offer.
+    // Keep a specific outer field authoritative without scanning its trace.
+    const inline = /^[{[<]|\{\s*"/u.test(content);
+    if (selected?.param && !isThinkingParentField(selected.param)) {
+      if (inline) {
+        selected = { ...selected, message: "" };
+      }
+      break;
+    }
+    if (!inline && (selected || !/^[{[<]/u.test(body))) {
+      break;
+    }
+    const detail =
+      depth < MAX_PROVIDER_ERROR_DEPTH
+        ? parseApiErrorInfo(inline ? content : body, "rejection")
+        : null;
+    const unrelated =
+      !inline && (!status || (headline !== "" && !VALIDATION_HEADER_RE.test(headline)));
+    if (!detail || (unrelated && findNonValidationStatus(failure, detail) !== undefined)) {
+      return {
+        kind: "incomplete",
+        status: status?.code,
+        headline: !inline && status ? headline : undefined,
+      };
+    }
+    if (unrelated) {
+      // A generic label can recover a terminal conflict from saved history.
+      // A separate body still cannot supply settings advice here.
+      if (status && isValidationLabel(headline) && isItemConflict(detail.code, detail.message)) {
+        return { kind: "item-conflict" };
+      }
+      break;
+    }
+    selected = {
+      ...detail,
+      message: detail.message ?? "",
+      additionalLabels: [
+        ...(detail.additionalLabels ?? []),
+        ...(selected?.additionalLabels ?? []),
+        selected?.code ?? failure.errorCode ?? "",
+        selected?.type ?? failure.errorType ?? "",
+      ],
+    };
   }
-  const error = params.rejection ?? parseApiErrorInfo(envelope, "rejection");
-  const message = error ? (error.message ?? "") : envelope;
-  const labels = rejectionLabels(params, error);
+  return {
+    kind: "selected",
+    message: failure.message ?? "",
+    rejection: selected,
+    thinking: classifyThinkingRejection(
+      selected?.message ?? raw,
+      selected,
+      rejectionLabels(failure, selected),
+    ),
+  };
+}
+
+function classifyThinkingRejection(
+  message: string,
+  error: ApiRejection["rejection"],
+  labels: (string | undefined)[],
+): ThinkingRejection | undefined {
   if (
-    nonValidationStatus(error?.upstreamStatus, error?.message, labels) !== undefined ||
     [message, ...labels].some(
       (value) =>
         value &&

@@ -228,6 +228,100 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it.each([
+    ["reasoning.summary", 422, "reasoning summary setting", undefined],
+    ["service_tier", 422, undefined, undefined],
+    ["reasoning.effort", 422, "/think minimal", "minimal"],
+    ["reasoning.effort", 503, undefined, undefined],
+  ] as const)(
+    "selects the same nested %s field for advice and retries after a wrapped %i",
+    (param, status, hint, expected) => {
+      const headline = "Invalid request.";
+      const detail = JSON.stringify({ error: { param, message: "Reasoning is required." } });
+      const message =
+        (status === 422 ? "422 Unprocessable Entity: " : "503 Service Unavailable: ") + detail;
+      const attempts = [{ status: 422, details: { error: { param: "reasoning", message } } }];
+      const error = Object.assign(new Error("OpenAI API error (400): " + headline), {
+        status: 400,
+        body: { message: headline, attempts },
+      });
+      const projected = projectProviderError(error);
+      const assistant = makeAssistantMessageFixture(projected);
+      const saved = structuredClone(assistant);
+      expect(projected.errorBody).not.toContain("[truncated]");
+      for (const failure of [
+        captureApiRejection(error.message, error, projected),
+        captureApiRejection(projected.errorMessage, assistant),
+        captureApiRejection(projected.errorMessage, saved),
+      ]) {
+        expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["off"]) })).toBe(
+          expected,
+        );
+      }
+      for (const reply of [
+        formatUserFacingAssistantErrorText(assistant),
+        renderRecordedAssistantFailureCopy(saved),
+      ]) {
+        expect(reply).toBeTruthy();
+        if (hint) {
+          expect(reply).toContain(hint);
+        } else {
+          expect(reply).not.toMatch(/\/think|reasoning summary setting/);
+        }
+      }
+    },
+  );
+
+  it.each(["thinking", "reasoning.effort"])(
+    "does not treat incomplete JSON, traces or quoted rejections on %s as an effort offer",
+    (param) => {
+      const trace = { trace: "Reasoning is required." };
+      const error = { param: "reasoning.summary", message: "Reasoning is required." };
+      for (const message of [
+        "400 Bad Request: " + JSON.stringify(trace),
+        "400 Bad Request: " + JSON.stringify(trace).slice(0, -1),
+        "422 Unprocessable Entity. " + JSON.stringify({ error }),
+        "Error: " + JSON.stringify([error]),
+        "Error: " + JSON.stringify(trace),
+      ]) {
+        expect(
+          pickFallbackThinkingLevel({ rejection: { param, message }, attempted: new Set(["off"]) }),
+        ).toBeUndefined();
+      }
+    },
+  );
+
+  it("does not switch effort when the recorded failure requires conversation recovery", () => {
+    const message = "400 Reasoning is required.";
+    const errorCode = "item_conflict";
+    expect(
+      pickFallbackThinkingLevel({ message, errorCode, attempted: new Set(["off"]) }),
+    ).toBeUndefined();
+    expect(
+      formatUserFacingAssistantErrorText(
+        makeAssistantMessageFixture({ errorMessage: message, errorCode }),
+      ),
+    ).toContain("/compact");
+  });
+
+  it("uses only the final nested effort offer, including a plain list of levels", () => {
+    const first = { status: 503, details: { message: "Reasoning is required." } };
+    const error = {
+      param: "reasoning.effort",
+      message: "Unsupported value. Supported values are: [low, medium].",
+    };
+    for (const status of [422, 429, 503]) {
+      const last = { status, details: { error } };
+      const message = "422 Unprocessable Content! " + JSON.stringify({ attempts: [first, last] });
+      expect(
+        pickFallbackThinkingLevel({
+          rejection: { param: "reasoning", message },
+          attempted: new Set(["high"]),
+        }),
+      ).toBe(status === 422 ? "low" : undefined);
+    }
+  });
+
   it("keeps a projected server error out of effort advice when its body is truncated", () => {
     const result = formatAssistantErrorText({
       ...makeAssistantError("400 Reasoning is required."),

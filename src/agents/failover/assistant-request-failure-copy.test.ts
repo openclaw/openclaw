@@ -424,14 +424,24 @@ describe("renderAssistantRequestFailureCopy", () => {
     }
   });
 
-  it.each([400, 422])("recovers the final item conflict behind a generic %i headline", (status) => {
+  it.each([
+    [400, "Invalid request."],
+    [400, "Bad Request!"],
+    [422, "Invalid request."],
+    [422, "Unprocessable Entity."],
+    [422, "Unprocessable Content!"],
+  ] as const)("recovers a final item conflict behind %i %s", (status, label) => {
+    const errorMessage = status + " " + label;
     const conflict = {
       code: "item_conflict",
       type: "invalid_request_error",
       message: "An input item conflicts with an existing record.",
     };
     const unrelated = { param: "service_tier", message: "Invalid service tier." };
-    const attempt = (error: object, code = status) => ({ status: code, details: { error } });
+    const attempt = (error: object, code: number = status) => ({
+      status: code,
+      details: { error },
+    });
     const rejected = attempt(conflict);
     const other = attempt(unrelated);
     for (const [error, recover] of [
@@ -443,7 +453,7 @@ describe("renderAssistantRequestFailureCopy", () => {
       [{ attempts: [other, attempt(conflict, 503)] }, false],
     ] as const) {
       const errorBody = JSON.stringify({ error });
-      const assistant = makeAssistant({ errorMessage: status + " Invalid request.", errorBody });
+      const assistant = makeAssistant({ errorMessage, errorBody });
       for (const text of [
         formatUserFacingAssistantErrorText(assistant),
         renderRecordedAssistantFailureCopy(structuredClone(assistant)),
@@ -453,10 +463,8 @@ describe("renderAssistantRequestFailureCopy", () => {
       }
     }
     const detached = JSON.stringify({ error: { message: effortHeadline } });
-    for (const text of copies(
-      makeAssistant({ errorMessage: status + " Invalid request.", errorBody: detached }),
-    )) {
-      expect(text).toContain("Invalid request");
+    for (const text of copies(makeAssistant({ errorMessage, errorBody: detached }))) {
+      expect(text).toContain(label.slice(0, -1));
       expect(text).not.toContain("supportsReasoningEffort");
     }
     const errorBody = JSON.stringify({ error: conflict });
@@ -466,6 +474,23 @@ describe("renderAssistantRequestFailureCopy", () => {
       expect(text).toContain("reply length");
     }
   });
+
+  it.each(["400", "400 Bad Request", "422 Unprocessable Entity"])(
+    "keeps the last proxy status ahead of conflict recovery for %s",
+    (errorMessage) => {
+      const error = {
+        code: "item_conflict",
+        message: "An input item conflicts with an existing record.",
+      };
+      for (const status of [422, 503]) {
+        const errorBody = JSON.stringify({ attempts: [{ status, details: { error } }] });
+        for (const reply of copies(makeAssistant({ errorMessage, errorBody }))) {
+          expect(reply).toBeTruthy();
+          expect(reply?.includes("/compact")).toBe(status === 422);
+        }
+      }
+    },
+  );
 
   it("keeps a plain diagnostic body out of replies when the headline is missing", () => {
     const assistant = makeAssistant({

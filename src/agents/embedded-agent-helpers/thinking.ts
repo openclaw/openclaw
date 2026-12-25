@@ -19,7 +19,7 @@ import {
 import type { Model } from "../../llm/types.js";
 import type { ApiRejection } from "../../shared/assistant-error-format.js";
 import { mapThinkingLevel } from "../embedded-agent-runner/utils.js";
-import { readThinkingRejection } from "./thinking-rejection.js";
+import { selectProviderRejection } from "./thinking-rejection.js";
 
 type ThinkingRetryInput = Partial<ApiRejection> & {
   responseApi?: string;
@@ -37,7 +37,8 @@ export function pickFallbackThinkingLevel(params: ThinkingRetryInput): ThinkLeve
 // A rejected body stays rejected even if the offered alternative is unavailable.
 // Another request from the same compaction may still trigger a retry.
 export function resolveThinkingRetry(params: ThinkingRetryInput) {
-  const rejection = readThinkingRejection(params);
+  const selection = selectProviderRejection(params);
+  const rejection = selection.kind === "selected" ? selection.thinking : undefined;
   if (!rejection || rejection.kind === "summary") {
     return undefined;
   }
