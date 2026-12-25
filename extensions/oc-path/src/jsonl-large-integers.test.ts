@@ -36,6 +36,23 @@ describe("openclaw path JSON number identity", () => {
     });
   });
 
+  it("orders integers past 2^53 exactly in range predicates", async () => {
+    const workspaceDir = tempDirs.make("oc-path-large-int-range-");
+    const filePath = join(workspaceDir, "events.jsonl");
+    writeFileSync(filePath, '{"id":9007199254740992}\n{"id":9007199254740993}\n', "utf-8");
+    const options = { cwd: workspaceDir, json: true };
+    const greater = createTestRuntime();
+    await pathFindCommand("oc://events.jsonl/[id>9007199254740992]/id", options, greater);
+    expect(JSON.parse(stdoutText(greater)).matches).toMatchObject([
+      { path: "oc://events.jsonl/L2/id", match: { valueText: "9007199254740993", line: 2 } },
+    ]);
+    const atMost = createTestRuntime();
+    await pathFindCommand("oc://events.jsonl/[id<=9007199254740992]/id", options, atMost);
+    expect(JSON.parse(stdoutText(atMost)).matches).toMatchObject([
+      { path: "oc://events.jsonl/L1/id", match: { valueText: "9007199254740992", line: 1 } },
+    ]);
+  });
+
   it("keeps ordinary number spellings on the normalized reading", async () => {
     const workspaceDir = tempDirs.make("oc-path-normalized-");
     writeFileSync(join(workspaceDir, "events.jsonl"), '{"id":1e3}\n{"id":1.0}\n', "utf-8");
