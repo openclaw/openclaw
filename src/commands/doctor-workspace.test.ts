@@ -400,11 +400,11 @@ describe("root memory repair", () => {
     },
   );
 
-  const writeMemoryPlugin = async (dir: string) => {
+  const writeMemoryPlugin = async (dir: string, kind = "memory") => {
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(
       path.join(dir, "openclaw.plugin.json"),
-      JSON.stringify({ id: "Basic-Memory", kind: "memory", configSchema: { type: "object" } }),
+      JSON.stringify({ id: "Basic-Memory", kind, configSchema: { type: "object" } }),
     );
     await fs.writeFile(path.join(dir, "index.js"), "module.exports = { register() {} };\n");
   };
@@ -444,6 +444,28 @@ describe("root memory repair", () => {
       plugins: { slots: { memory: "Basic-Memory" }, ...policy },
     } as OpenClawConfig;
     expect(await suggestsMemorySystem(cfg)).toBe(expected);
+  });
+
+  it("keeps the suggestion for an agent that cannot see another agent's workspace plugin", async () => {
+    const otherWorkspace = path.join(tmpDir, "other");
+    await writeMemoryPlugin(path.join(otherWorkspace, ".openclaw", "extensions", "basic-memory"));
+    const cfg = {
+      agents: { entries: { helper: { workspace: tmpDir }, other: { workspace: otherWorkspace } } },
+      plugins: {
+        slots: { memory: "Basic-Memory" },
+        entries: { "basic-memory": { enabled: true } },
+      },
+    } as OpenClawConfig;
+    expect(await suggestsMemorySystem(cfg)).toBe(true);
+  });
+
+  it("keeps the suggestion when the memory slot names another kind of plugin", async () => {
+    const pluginDir = path.join(tmpDir, "installed", "basic-memory");
+    await writeMemoryPlugin(pluginDir, "context-engine");
+    const cfg = {
+      plugins: { load: { paths: [pluginDir] }, slots: { memory: "Basic-Memory" } },
+    } as OpenClawConfig;
+    expect(await suggestsMemorySystem(cfg)).toBe(true);
   });
 
   it.each([
