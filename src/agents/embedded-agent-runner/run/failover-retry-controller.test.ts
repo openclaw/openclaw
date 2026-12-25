@@ -808,8 +808,15 @@ it("tries the fallback before waiting, and waits once the fallback has failed", 
 it.each([true, false])(
   "tries the earlier models again after the last one waited, if that repeats nothing: %s",
   async (failoverEligible) => {
-    const offlineProviders = new Set(["https://primary.example.test/v1"]);
-    const modelWorkState: RunModelWorkState = { hasModelWork: false, offlineProviders };
+    const modelWorkState: RunModelWorkState = { hasModelWork: false };
+    const primary = "https://primary.example.test/v1";
+    const primaryModel = { ...effectiveModel, baseUrl: primary };
+    controller = createRetryController({
+      runtime: { snapshot: () => ({ ...remoteRuntime.snapshot(), effectiveModel: primaryModel }) },
+      fallbackConfigured: true,
+      runParams: { modelWorkState, timeoutMs: 2 },
+    });
+    await checkRetry({ reason: "server_error", failoverEligible: true }, false);
     mocks.isNetworkOffline.mockResolvedValueOnce(true);
     controller = createRetryController({
       runtime: remoteRuntime,
@@ -820,7 +827,7 @@ it.each([true, false])(
     expect(mocks.isNetworkOffline).toHaveBeenLastCalledWith(
       effectiveModel.baseUrl,
       undefined,
-      offlineProviders,
+      new Set([primary, effectiveModel.baseUrl]),
     );
     expect(await modelWorkState.offline).toBe(failoverEligible ? true : undefined);
   },
@@ -837,9 +844,10 @@ it.each(["offline", "online", "stopped"])(
       fallbackConfigured: true,
       runParams: { timeoutMs: 2, abortSignal: stop.signal },
     });
-    await checkRetry({ reason: "timeout", failoverEligible: true }, false);
     const advance = clock();
     const observedAt = Date.now();
+    controller.observeAttempt({});
+    await checkRetry({ reason: "timeout", failoverEligible: true }, false);
     await controller.maybeMarkAuthProfileFailure({ profileId: "demo:p1", reason: "timeout" });
     advance(3_000);
     expect(mocks.markAuthProfileFailure).not.toHaveBeenCalled();
@@ -857,6 +865,22 @@ it.each(["offline", "online", "stopped"])(
     );
   },
 );
+
+it("keeps the time of a failure when the last model's network check takes long", async () => {
+  const advance = clock();
+  const observedAt = Date.now();
+  mocks.isNetworkOffline.mockImplementation(async () => {
+    advance(3_000);
+    return false;
+  });
+  controller = createRetryController({ runtime: remoteRuntime });
+  controller.observeAttempt({});
+  await checkRetry({ reason: "timeout" });
+  await controller.maybeMarkAuthProfileFailure({ profileId: "demo:p1", reason: "timeout" });
+  expect(mocks.markAuthProfileFailure).toHaveBeenCalledWith(
+    expect.objectContaining({ observedAt }),
+  );
+});
 
 it.each(["its own", "a diagnostic"])(
   "leaves a provider behind %s proxy on the usual retries",

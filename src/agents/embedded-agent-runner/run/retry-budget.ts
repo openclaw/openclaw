@@ -35,7 +35,7 @@ export type RunModelWorkState = {
   conversationScribe?: ConversationScribeWork;
   hasModelWork: boolean;
   offline?: Promise<boolean>;
-  offlineProviders?: Set<string>;
+  triedProviders?: Set<string>;
   waitsForNetwork?: boolean;
 };
 

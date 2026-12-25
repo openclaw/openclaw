@@ -154,6 +154,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
   let rateLimitRetriesExhausted: number | undefined;
   let connectionFailureFallback = false;
   let offlineCheck: Promise<boolean> | undefined;
+  let failedAt: number | undefined;
 
   const resolveProfileFailureReason = (
     failoverReason: FailoverReason | null,
@@ -174,23 +175,22 @@ export function createEmbeddedRunFailoverRetryController(input: {
     modelId?: string;
     message?: string;
     retryAfterMs?: number;
-    observedAt?: number;
   };
   const maybeMarkAuthProfileFailure = async (failure: ProfileFailure): Promise<void> => {
+    const observedAt = failure.reason === "timeout" ? failedAt : undefined;
     if (offlineCheck && failure.reason === "timeout") {
-      const observedAt = Date.now();
       void offlineCheck
         .then((offline) =>
           offline || params.abortSignal?.aborted
             ? undefined
-            : markProfileFailure({ ...failure, observedAt }),
+            : markProfileFailure(failure, observedAt),
         )
         .catch((error: unknown) => log.warn(`profile failure mark failed: ${String(error)}`));
       return;
     }
-    await markProfileFailure(failure);
+    await markProfileFailure(failure, observedAt);
   };
-  const markProfileFailure = async (failure: ProfileFailure) => {
+  const markProfileFailure = async (failure: ProfileFailure, observedAt?: number) => {
     const { profileId, reason, message } = failure;
     if (
       preparedRuntime.snapshot().pluginHarnessOwnsTransport &&
@@ -222,7 +222,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         ...failureParams,
         profileId,
         message,
-        observedAt: failure.observedAt,
+        observedAt,
         rejectedOAuthAccessHash:
           reason === "auth" && attemptedAuth?.profileId === profileId
             ? attemptedAuth[OAUTH_ACCESS_HASH]
@@ -292,14 +292,10 @@ export function createEmbeddedRunFailoverRetryController(input: {
   };
   const isOffline = async () => {
     const baseUrl = waitableProviderUrl();
-    if (
-      baseUrl === undefined ||
-      !(await isNetworkOffline(baseUrl, params.abortSignal, modelWorkState.offlineProviders))
-    ) {
-      return false;
-    }
-    (modelWorkState.offlineProviders ??= new Set()).add(baseUrl);
-    return true;
+    return (
+      baseUrl !== undefined &&
+      (await isNetworkOffline(baseUrl, params.abortSignal, modelWorkState.triedProviders))
+    );
   };
 
   const waitForNetwork = async (onWait?: () => void | Promise<void>): Promise<void> => {
@@ -365,6 +361,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       rateLimitRetriesExhausted = undefined;
       connectionFailureFallback = false;
       offlineCheck = undefined;
+      failedAt = Date.now();
       modelWorkState.hasModelWork ||= Boolean(
         attempt.hasSuccessfulModelResponse ||
         attempt.assistantTexts?.length ||
@@ -484,6 +481,10 @@ export function createEmbeddedRunFailoverRetryController(input: {
         recordDecision("rejected", "connection_retry_disabled");
         return false;
       }
+      const providerUrl = waitableProviderUrl();
+      if (providerUrl?.startsWith("https:")) {
+        (modelWorkState.triedProviders ??= new Set()).add(providerUrl);
+      }
       const noFallbackAvailable = !hasFallback || retry.failoverEligible === false;
       const connectionFailed = retry.reason === "timeout" || retry.reason === "tls_certificate";
       if (
@@ -492,14 +493,14 @@ export function createEmbeddedRunFailoverRetryController(input: {
         (await isOffline())
       ) {
         await waitForNetwork(retry.onNetworkWait);
-        if (retry.failoverEligible && (modelWorkState.offlineProviders?.size ?? 0) > 1) {
+        if (retry.failoverEligible && (modelWorkState.triedProviders?.size ?? 0) > 1) {
           modelWorkState.offline = Promise.resolve(true);
         }
         recordDecision("accepted", "network_returned");
         return true;
       }
       const checkNetworkDuringFallback = () => {
-        if (noFallbackAvailable || !connectionFailed || !waitableProviderUrl()) {
+        if (noFallbackAvailable || !connectionFailed || !providerUrl) {
           return;
         }
         offlineCheck = isOffline().catch(() => false);
