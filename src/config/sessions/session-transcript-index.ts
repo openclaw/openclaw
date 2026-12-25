@@ -369,6 +369,7 @@ export function createTranscriptIndexAppenderInTransaction(
     apply: (
       state: Readonly<SessionTranscriptProjectionState>,
     ) => SessionTranscriptProjectionState | undefined,
+    options: { requireSelectedPath: boolean },
   ) => boolean;
   flushRows: () => void;
   flush: (windowUpdate?: TranscriptWindowUpdate) => TranscriptWindowPostimage | undefined;
@@ -480,13 +481,13 @@ export function createTranscriptIndexAppenderInTransaction(
   };
   return {
     append: appendEvent,
-    repoint(apply) {
+    repoint(apply, { requireSelectedPath }) {
       if (
         !watermark ||
         watermark.needsRebuild ||
         hasUnclassifiedEvents ||
         pendingUpdatedAt !== undefined ||
-        !hasSelectedPath()
+        (requireSelectedPath && !hasSelectedPath())
       ) {
         return false;
       }

@@ -303,15 +303,17 @@ export function appendTranscriptEventInTransaction(
         );
         const repointed =
           isLeafControl &&
-          cursor.appendToIndex.repoint((state) =>
-            repointSessionTranscriptActivePathInTransaction(
-              database.db,
-              scope.sessionId,
-              persistedEvent,
-              seq,
-              state,
-              options.readBranchPath,
-            ),
+          cursor.appendToIndex.repoint(
+            (state) =>
+              repointSessionTranscriptActivePathInTransaction(
+                database.db,
+                scope.sessionId,
+                persistedEvent,
+                seq,
+                state,
+                options.readBranchPath,
+              ),
+            { requireSelectedPath: options.readBranchPath === undefined },
           );
         projectionNeedsRebuild =
           !repointed &&

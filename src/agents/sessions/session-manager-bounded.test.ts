@@ -11,6 +11,7 @@ import {
   readSessionTranscriptVisibleMessageDeltaCore,
   readSessionTranscriptWatermark,
   readTranscriptRawDelta,
+  rewindSessionToMessage,
   SessionTranscriptProjectionUnavailableError,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
@@ -847,6 +848,31 @@ it.each([
     scope.sessionId,
     ...kept,
   ]);
+});
+
+it("rewinds a large chat that began with a captured reply without a rebuild", async () => {
+  const { scope, openDatabase, appendText } = await createSessionScope("captured-reply-first");
+  await appendTranscriptEvent(scope, {
+    type: "custom",
+    id: "captured",
+    appendMode: "side",
+    customType: "openclaw.conversation-turn-reply",
+  });
+  await appendText("question", "user", "x".repeat(SYNC_REBUILD_MAX_BYTES + 1));
+  await appendText("answer", "assistant", "kept answer");
+  await appendText("next", "user", "rewound question");
+  await reconcile(scope);
+
+  expect(await rewindSessionToMessage({ ...scope, entryId: "next" })).toMatchObject({
+    status: "created",
+  });
+  expect(
+    openDatabase()
+      .db.prepare(
+        "SELECT needs_rebuild, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
+      )
+      .get(scope.sessionId),
+  ).toEqual({ needs_rebuild: 0, leaf_event_id: "answer" });
 });
 
 it("rebuilds a chat whose first entries selected no branch", async () => {
