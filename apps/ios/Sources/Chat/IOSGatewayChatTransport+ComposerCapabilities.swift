@@ -182,7 +182,8 @@ extension IOSGatewayChatTransport {
             baseEnabled: !skill.disabled,
             missingDependencies: missingDependencies,
             blocked: skill.blockedByAllowlist == true || skill.platformIncompatible == true,
-            agentFiltered: skill.blockedByAgentFilter == true)
+            agentFiltered: skill.blockedByAgentFilter == true,
+            learned: skill.source == "openclaw-workshop")
     }
 
     static func composerToolsByServer(

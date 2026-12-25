@@ -857,11 +857,11 @@ struct IOSGatewayChatTransportTests {
         #expect(IOSGatewayChatTransport.composerAgentID(for: canonical) == "ops")
     }
 
-    @Test func `composer skill projection keeps agent filtering session enableable`() {
-        let skill = SkillStatus(
+    private static func composerSkill(source: String, blockedByAgentFilter: Bool) -> OpenClawChatComposerSkill {
+        IOSGatewayChatTransport.composerSkill(SkillStatus(
             name: "Weather",
             description: "Forecasts",
-            source: "openclaw-managed",
+            source: source,
             filePath: "/tmp/weather/SKILL.md",
             baseDir: "/tmp/weather",
             skillKey: "weather",
@@ -870,18 +870,28 @@ struct IOSGatewayChatTransportTests {
             homepage: nil,
             always: false,
             disabled: false,
-            blockedByAgentFilter: true,
-            eligible: false,
+            blockedByAgentFilter: blockedByAgentFilter,
+            eligible: !blockedByAgentFilter,
             requirements: SkillRequirements(bins: [], env: [], config: []),
             missing: SkillMissing(bins: [], env: [], config: []),
             configChecks: [],
-            install: [])
+            install: []))
+    }
 
-        let projected = IOSGatewayChatTransport.composerSkill(skill)
+    @Test func `composer skill projection keeps agent filtering session enableable`() {
+        let projected = Self.composerSkill(source: "openclaw-managed", blockedByAgentFilter: true)
 
         #expect(projected.baseEnabled)
         #expect(projected.agentFiltered)
         #expect(!projected.blocked)
+    }
+
+    @Test(arguments: [("openclaw-workshop", true), ("openclaw-workspace", false)])
+    func `only a learned skill stays on in a chat that saved it as off`(source: String, isOn: Bool) {
+        let skill = Self.composerSkill(source: source, blockedByAgentFilter: false)
+        let switches = ChatComposerCapabilitySwitches(overrides: .init(skills: ["weather": false]), confirmed: nil)
+
+        #expect(switches.skillEnabled(skill) == isOn)
     }
 
     @Test func `composer tool projection accepts only MCP tools and preserves inherited denial`() throws {
