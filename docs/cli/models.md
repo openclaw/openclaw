@@ -337,7 +337,7 @@ openclaw models auth paste-api-key --provider openrouter --profile-id openrouter
 openclaw agent --agent <agentId> --model openrouter/<model> -m "Reply with exactly: KEY-OK"
 ```
 
-With several agents, `--agent work` without `--profile-id` saves the key for `work` only, and other agents keep their accounts. If `work` could still use another account, the command prints the [`order set`](#auth-profiles) command that puts the new key first. If the provider's key is set in config, the command saves nothing. Change that key in **Settings → Models**. To replace a shared key for every agent that uses it, pass its `--profile-id` and an `--agent` that doesn't have its own key.
+`--agent work` without `--profile-id` saves the key for the `work` agent only. If that agent can still use [another account](/concepts/multi-agent), the command shows how to put the new key first.
 
 To use an environment key instead, stop the Gateway and remove the saved profile with
 `openclaw models auth logout <profileId> --yes`.
