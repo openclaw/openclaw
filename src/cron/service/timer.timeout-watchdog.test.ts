@@ -451,7 +451,7 @@ it.each([false, true])(
       const emitApproval = (phase: "waiting-approval" | "approval-resolved") =>
         emitAgentEvent({
           runId: agentRunId,
-          sessionId: "sess-attrib",
+          sessionId: "sess-attrib-successor",
           stream: "lifecycle",
           data: { phase, approvalId: "approval-1" },
         });

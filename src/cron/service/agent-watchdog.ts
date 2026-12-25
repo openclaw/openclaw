@@ -173,10 +173,7 @@ export function createCronAgentWatchdog(params: {
     }
     activeExecution = { ...activeExecution, ...info };
     if (!approvalWait && activeExecution.runId) {
-      approvalWait = observeAgentRunApprovalWait({
-        runId: activeExecution.runId,
-        sessionId: activeExecution.sessionId,
-      });
+      approvalWait = observeAgentRunApprovalWait({ runId: activeExecution.runId });
     }
     const stage = info.phase ? CRON_AGENT_PHASE_WATCHDOG_STAGE[info.phase] : undefined;
     const observedInitialProgress =

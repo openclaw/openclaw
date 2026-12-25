@@ -15,8 +15,6 @@ import type { CronAgentExecutionStarted, CronRunErrorClassification } from "../t
 
 const STARTUP_TIMEOUT_RECOVERY =
   "check this automation's run history for a later attempt before retrying.";
-// Design intent: keep the canonical timeout prefix intact for isCronTimeoutErrorText,
-// and add an actionable next step since the deadline cancelled the pending approval.
 const APPROVAL_WAIT_DETAIL =
   "while waiting for command approval — have a reviewer available to respond to the new request on the next run";
 
