@@ -528,6 +528,28 @@ describe("summarizeToolGroup", () => {
     );
   });
 
+  it("keeps confirmed subagent stops in the summary", () => {
+    const stop = (killed: boolean, status?: "failed" | "running" | "blocked") => ({
+      name: "subagents",
+      args: { action: "cancel", runId: "run" },
+      details: { found: true, killed, targetState: { task: { status: "cancelled" } } },
+      ...(status ? { activity: prepared(status, "Subagents", { name: "subagents", status }) } : {}),
+    });
+    const abort = {
+      name: "sessions",
+      args: { action: "stop", sessionKey: "agent:main:subagent:helper" },
+      details: { ok: true, status: "aborted", abortedRunId: "run" },
+    };
+    expect(group(stop(true))).toBe("Stopped an agent");
+    expect(group(stop(true), abort, { name: "sessions_list" })).toBe("Stopped 2 agents");
+    expect(group(stop(true), stop(false))).toBe("Stopped an agent");
+    expect(group(stop(false))).toBe("Stop subagent");
+    expect(group(stop(true), stop(false, "failed"))).toBe("Stop subagent · failed");
+    expect(group(stop(false, "running"))).toBe("Stopping an agent");
+    expect(group(stop(false, "blocked"))).toBe("Stop subagent · Has blocked activity");
+    expect(group({ name: "write" }, stop(true))).toBe("Updated files");
+  });
+
   const unconfirmedTarget = {
     ok: false,
     sentBeforeError: true,
@@ -564,6 +586,20 @@ describe("summarizeToolGroup", () => {
       ).toBe(expected);
     },
   );
+
+  const heldTarget = { ok: true, payload: { status: "review_pending", delivered: false } };
+  const queuedTarget = { ok: true, payload: { status: "delivery_queued", delivered: false } };
+  it.each([
+    [[heldTarget], "1 held for review"],
+    [[queuedTarget, queuedTarget], "2 queued"],
+    [[queuedTarget, heldTarget], "1 held for review · 1 queued"],
+    [[{ ok: false, error: "Rejected" }, heldTarget], "1 failed · 1 held for review"],
+    [[{ ok: true, payload: {} }, queuedTarget], "1 unconfirmed · 1 queued"],
+  ] as const)("keeps pending broadcast targets distinct (%j)", (results, expected) => {
+    const broadcast = { name: "message", args: { action: "broadcast" }, details: { results } };
+    expect(group(broadcast)).toBe(expected);
+    expect(group({ name: "message", details: { results } }, { name: "read" })).toBe(expected);
+  });
 
   it("keeps a skipped fetch out of completed web searches", () => {
     const search = prepared("search", "Search", { name: "web_search" });

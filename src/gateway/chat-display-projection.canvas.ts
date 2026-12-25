@@ -14,6 +14,7 @@ import { extractCanvasFromDetails, extractCanvasFromText } from "../chat/canvas-
 import {
   channelSendStatus,
   readMessageDeliveryEvidence,
+  readPendingBroadcast,
   sessionSendErrorDisposition,
 } from "../chat/message-delivery-receipt.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
@@ -97,7 +98,10 @@ function projectOperationReceipt(
   } else if (name === "message") {
     const fact = readRecord(receipt.messageDelivery);
     const channel = channelSendStatus(receipt);
-    if (status === "suppressed" || status === "delivery_queued" || status === "blocked") {
+    const broadcastTargets = readPendingBroadcast(receipt);
+    if (broadcastTargets) {
+      retained.broadcastTargets = broadcastTargets;
+    } else if (status === "suppressed" || status === "delivery_queued" || status === "blocked") {
       retained.status = status;
     } else if (status === "review_pending" && receipt.delivered === false) {
       retained.status = status;
@@ -121,7 +125,7 @@ function projectOperationReceipt(
           ? { partialDelivery: true }
           : {}),
       };
-    } else if (!retained.status) {
+    } else if (!retained.status && !broadcastTargets) {
       return;
     }
   } else if (name === "sessions_send") {

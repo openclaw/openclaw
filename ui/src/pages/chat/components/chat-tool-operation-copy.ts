@@ -7,6 +7,7 @@ import {
 } from "../../../../../src/agents/tool-display-call.js";
 import { resolveWebSearchDetail } from "../../../../../src/agents/tool-display-web-search.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automations-tool-name.js";
+import { readPendingBroadcast } from "../../../../../src/chat/message-delivery-receipt.js";
 import { truncateUtf16WithEllipsis } from "../../../../../src/shared/text-truncate.js";
 import {
   operationRole,
@@ -346,6 +347,19 @@ export function catalogToolOperation(
             : t("chat.toolCards.sessionSend.sent"),
           channelDelivery: state,
           delivery: true,
+        };
+      }
+      if (state === "pendingBroadcast") {
+        const targets = readPendingBroadcast(deliveryReceipt(card)) ?? {};
+        return {
+          label: Object.entries(targets)
+            .map(([target, count]) =>
+              t(`chat.toolCards.group.${target}Count`, { count: String(count) }),
+            )
+            .join(" · "),
+          channelDelivery: state,
+          delivery: true,
+          hasTarget: true,
         };
       }
       if (state === "held") {

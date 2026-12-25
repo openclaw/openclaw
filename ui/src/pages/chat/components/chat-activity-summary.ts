@@ -8,7 +8,10 @@ import {
 } from "../../../lib/chat/tool-call-grouping.ts";
 import { resolveToolDisplayIcon } from "../../../lib/chat/tool-display-icon.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
-import { resolveSessionLaunchPresentation } from "../chat-spawned-subagent.ts";
+import {
+  readSubagentCancellation,
+  resolveSessionLaunchPresentation,
+} from "../chat-spawned-subagent.ts";
 import { toolCardRowIcon } from "./chat-tool-card-row-icon.ts";
 import {
   type ChannelDelivery,
@@ -212,7 +215,9 @@ const chatChecks = new Set([
 const helpers = new Set(["toolsearch", "tool_search", "tool_describe", "wait"]);
 
 function operationTitle({ name, card, outcome }: GroupOperation) {
-  const label = catalogToolOperation(card, outcome)?.label;
+  const label = readSubagentCancellation(card)
+    ? t("chat.toolCards." + (outcome === "running" ? "stoppingAgent" : "stopSubagent"))
+    : catalogToolOperation(card, outcome)?.label;
   return label ? title(label, name) : undefined;
 }
 
@@ -234,6 +239,8 @@ export function summarizeOperations(
   let published = false;
   let images = 0;
   let chatCount = 0;
+  let stopped = 0;
+  let stopTool: string | undefined;
   for (const op of operations) {
     const { card, name, args, outcome } = op;
     if (outcome === "blocked") {
@@ -306,8 +313,14 @@ export function summarizeOperations(
         continue;
       }
     }
-    const action = catalogToolOperation(card, outcome);
-    const label = action?.label;
+    const cancellation = readSubagentCancellation(card);
+    if (cancellation?.stopped && outcome === "succeeded") {
+      stopped++;
+      stopTool ??= name;
+      continue;
+    }
+    const action = cancellation ? undefined : catalogToolOperation(card, outcome);
+    const label = cancellation ? t("chat.toolCards.stopSubagent") : action?.label;
     if (action?.publication && action.publication !== "published") {
       const note = title(
         groupLabel(knowledgeIssues[action.publication]),
@@ -325,7 +338,7 @@ export function summarizeOperations(
         });
       }
     } else if (action?.channelDelivery) {
-      if (args?.action === "broadcast") {
+      if (args?.action === "broadcast" || action.channelDelivery === "pendingBroadcast") {
         if (action.channelDelivery === "sent") {
           result ??= title(action.label, name);
         } else {
@@ -356,6 +369,14 @@ export function summarizeOperations(
     } else if (label) {
       observation = title(label, name);
     }
+  }
+  if (stopped) {
+    result ??= title(
+      t("chat.toolCards." + (stopped === 1 ? "stoppedAgent" : "stoppedAgents"), {
+        count: String(stopped),
+      }),
+      stopTool,
+    );
   }
   if (work.updated) {
     result = { label: published ? groupLabel("filesAndKnowledge") : work.label };

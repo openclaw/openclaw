@@ -8,6 +8,7 @@ import { isMessageToolSendActionName } from "../../../../../src/channels/plugins
 import {
   channelSendStatus,
   readMessageDeliveryEvidence,
+  readPendingBroadcast,
   sessionSendErrorDisposition,
 } from "../../../../../src/chat/message-delivery-receipt.js";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
@@ -63,6 +64,7 @@ export function deliveryReceipt(card: ToolCard) {
     receipt?.result ||
     receipt?.payload ||
     receipt?.results ||
+    receipt?.broadcastTargets ||
     receipt?.details ||
     receipt?.sendResult ||
     receipt?.toolResult ||
@@ -108,6 +110,9 @@ export function messageDeliveryState(
   const channel = channelSendStatus(result);
   if (channel === "unknown" || (evidence === "unknown" && action)) {
     return "unknown";
+  }
+  if ((!action || action === "broadcast") && readPendingBroadcast(result)) {
+    return "pendingBroadcast";
   }
   const fact = asNullableRecord(result.messageDelivery);
   if (

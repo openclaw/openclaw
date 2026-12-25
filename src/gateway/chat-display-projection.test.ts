@@ -690,6 +690,7 @@ it.each([
   ["sessions_send", { status: "blocked" }],
   ["conversations_send", { status: "blocked" }],
   ["message", { status: "blocked" }],
+  ["message", { broadcastTargets: { failed: 1, held: 2, queued: 1 } }],
   ["message", { status: "review_pending", delivered: false, reviewId: "a".repeat(64) }],
   ["sessions_send", { status: "error", middlewareError: true }],
   ["sessions_send", { status: "error", targetDisposition: "not_accepted" }],
@@ -763,6 +764,34 @@ it.each([
   if ("hasMessageId" in receipt) {
     expect(projected[0]?.details).toEqual(receipt);
   }
+});
+
+it("keeps pending broadcast targets when the tool output is capped", () => {
+  const pending = (status: string) => ({
+    channel: "reef",
+    to: "private target",
+    ok: true,
+    payload: { status, delivered: false, message: "Do not resend. ".repeat(20) },
+  });
+  const details = {
+    results: [
+      pending("review_pending"),
+      pending("delivery_queued"),
+      { channel: "reef", to: "private target", ok: false, error: "Rejected" },
+      pending("review_pending"),
+    ],
+  };
+  const projected = projectStable(
+    toolRows({
+      type: "toolResult",
+      toolName: "message",
+      content: [text(JSON.stringify(details))],
+      details,
+    }),
+    { maxChars: 32 },
+  );
+  expect(projected[0]?.details).toEqual({ broadcastTargets: { failed: 1, held: 2, queued: 1 } });
+  expect(JSON.stringify(projected)).not.toContain("private target");
 });
 
 it.each([{ maxChars: 32 }, { maxChars: 8_000, toolResultMaxChars: 32 }])(

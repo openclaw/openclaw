@@ -37,6 +37,49 @@ function singleSendStatus(receipt: Record<string, unknown>) {
   return undefined;
 }
 
+const BROADCAST_STATES = ["failed", "suppressed", "unknown", "held", "queued"] as const;
+type BroadcastTargets = Partial<Record<(typeof BROADCAST_STATES)[number], number>>;
+
+function broadcastTargetState(entry: Record<string, unknown>) {
+  const payload = asOptionalRecord(entry.payload);
+  if (entry.ok === true && payload?.delivered === false) {
+    if (payload.status === "review_pending") {
+      return "held";
+    }
+    if (payload.status === "delivery_queued") {
+      return "queued";
+    }
+  }
+  const status = singleSendStatus(asOptionalRecord(entry.result) ?? payload ?? entry);
+  if (status === "suppressed") {
+    return status;
+  }
+  return status || entry.sentBeforeError === true || entry.ok === true ? "unknown" : "failed";
+}
+
+export function readPendingBroadcast(
+  receipt: Record<string, unknown>,
+): BroadcastTargets | undefined {
+  if (receipt.messageDelivery) {
+    return undefined;
+  }
+  const recorded = asOptionalRecord(receipt.broadcastTargets);
+  const states = Array.isArray(receipt.results)
+    ? receipt.results.flatMap((item) => {
+        const entry = asOptionalRecord(item);
+        return entry ? [broadcastTargetState(entry)] : [];
+      })
+    : [];
+  const targets: BroadcastTargets = {};
+  for (const state of BROADCAST_STATES) {
+    const count = recorded?.[state] ?? states.filter((item) => item === state).length;
+    if (typeof count === "number" && Number.isSafeInteger(count) && count > 0) {
+      targets[state] = count;
+    }
+  }
+  return targets.held || targets.queued ? targets : undefined;
+}
+
 export function channelSendStatus(receipt: Record<string, unknown>) {
   const direct = singleSendStatus(receipt);
   const delivery = asOptionalRecord(receipt.messageDelivery);
