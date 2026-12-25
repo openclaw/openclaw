@@ -12,8 +12,8 @@ const testItems: FilterableSelectItem[] = [
 ];
 
 describe("FilterableSelectList", () => {
-  const createList = (items = testItems, maxVisible = 5) => {
-    const list = new FilterableSelectList(maxVisible, theme);
+  const createList = (items = testItems, maxVisible = 5, screenReader = false) => {
+    const list = new FilterableSelectList(maxVisible, theme, screenReader);
     list.setItems(items);
     return list;
   };
@@ -119,8 +119,7 @@ describe("FilterableSelectList", () => {
         .match(/session-\d{2}/gu) ?? [];
 
     it.each([false, true])("keeps the right window and selection (stable=%s)", (stable) => {
-      const list = createList(many, 5);
-      list.stableWindow = stable;
+      const list = createList(many, 5, stable);
       const windowAt = (start: number) =>
         Array.from({ length: 5 }, (_, i) => `session-${String(start + i).padStart(2, "0")}`);
       expect(rows(list)).toEqual(windowAt(0));
@@ -134,8 +133,7 @@ describe("FilterableSelectList", () => {
     });
 
     it("wraps, refilters and ignores empty selections in a stable window", () => {
-      const list = createList(many, 5);
-      list.stableWindow = true;
+      const list = createList(many, 5, true);
       list.handleInput("\x1b[A");
       expect(select(list)?.value).toBe("s-19");
       list.handleInput("\x1b[B");

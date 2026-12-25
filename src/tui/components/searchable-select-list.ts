@@ -16,7 +16,7 @@ import { stripAnsi } from "../../../packages/terminal-core/src/ansi.js";
 import { escapeRegExp } from "../../shared/regexp.js";
 import { sanitizeRenderableLine } from "../tui-formatters.js";
 import { stableWindowStart } from "./list-window.js";
-import { SelectListInput } from "./select-list-input.js";
+import { renderScreenReaderOption, SelectListInput } from "./select-list-input.js";
 
 export interface SearchableSelectListTheme extends SelectListTheme {
   searchPrompt: (text: string) => string;
@@ -41,7 +41,7 @@ export class SearchableSelectList extends SelectListInput implements Component, 
   private filteredItems: SearchableSelectItem[];
   private selectedIndex = 0;
   private windowStart?: number;
-  stableWindow = false;
+  screenReader = false;
   private retainedSelection?: string;
   private highlightPatterns?: RegExp[];
   private emptyMessage = "No matches";
@@ -198,7 +198,7 @@ export class SearchableSelectList extends SelectListInput implements Component, 
       .toSorted((a, b) => b.length - a.length)
       .map((token) => new RegExp(escapeRegExp(token), "gi")));
 
-    const startIndex = this.stableWindow
+    const startIndex = this.screenReader
       ? stableWindowStart(
           this.windowStart,
           this.selectedIndex,
@@ -224,11 +224,15 @@ export class SearchableSelectList extends SelectListInput implements Component, 
       const prefix = isSelected ? "→ " : "  ";
       const prefixWidth = prefix.length;
       const displayValue =
-        sanitizeRenderableLine(this.getItemLabel(item)) ||
-        sanitizeRenderableLine(item.value) ||
+        sanitizeRenderableLine(this.getItemLabel(item), this.screenReader) ||
+        sanitizeRenderableLine(item.value, this.screenReader) ||
         "(unnamed)";
 
-      const description = sanitizeRenderableLine(item.description ?? "");
+      const description = sanitizeRenderableLine(item.description ?? "", this.screenReader);
+      if (this.screenReader) {
+        lines.push(renderScreenReaderOption(safeWidth, isSelected, displayValue, description));
+        continue;
+      }
       if (description && safeWidth > SearchableSelectList.DESCRIPTION_LAYOUT_MIN_WIDTH) {
         const availableWidth = safeWidth - prefixWidth - SearchableSelectList.RIGHT_MARGIN_WIDTH;
         const spacingWidth = SearchableSelectList.DESCRIPTION_SPACING_WIDTH;
@@ -258,7 +262,7 @@ export class SearchableSelectList extends SelectListInput implements Component, 
       lines.push(truncateToWidth(isSelected ? this.theme.selectedText(line) : line, safeWidth, ""));
     }
 
-    if (!this.stableWindow && this.filteredItems.length > this.maxVisible) {
+    if (!this.screenReader && this.filteredItems.length > this.maxVisible) {
       const scrollInfo = `${this.selectedIndex + 1}/${this.filteredItems.length}`;
       lines.push(truncateToWidth(this.theme.scrollInfo(`  ${scrollInfo}`), safeWidth, ""));
     }

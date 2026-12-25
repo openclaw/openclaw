@@ -11,7 +11,7 @@ import {
 import chalk from "chalk";
 import { sanitizeRenderableLine } from "../tui-formatters.js";
 import { stableWindowStart } from "./list-window.js";
-import { SelectListInput } from "./select-list-input.js";
+import { renderScreenReaderOption, SelectListInput } from "./select-list-input.js";
 
 export interface FilterableSelectItem extends SelectItem {
   searchText?: string;
@@ -22,7 +22,6 @@ interface FilterableSelectListTheme extends SelectListTheme {
 }
 
 export class FilterableSelectList extends SelectListInput implements Component, Focusable {
-  stableWindow = false;
   private visibleItems: FilterableSelectItem[] = [];
   private windowStart?: number;
   private selectList?: SelectList;
@@ -34,6 +33,7 @@ export class FilterableSelectList extends SelectListInput implements Component, 
   constructor(
     private readonly maxVisible: number,
     private readonly theme: FilterableSelectListTheme,
+    private readonly screenReader = false,
   ) {
     super();
     this.input.onEscape = () => {
@@ -54,10 +54,10 @@ export class FilterableSelectList extends SelectListInput implements Component, 
       item: {
         ...item,
         label:
-          sanitizeRenderableLine(item.label || item.value) ||
-          sanitizeRenderableLine(item.value) ||
+          sanitizeRenderableLine(item.label || item.value, this.screenReader) ||
+          sanitizeRenderableLine(item.value, this.screenReader) ||
           "(unnamed)",
-        description: sanitizeRenderableLine(item.description ?? ""),
+        description: sanitizeRenderableLine(item.description ?? "", this.screenReader),
       },
     }));
     this.updateFilter();
@@ -78,8 +78,8 @@ export class FilterableSelectList extends SelectListInput implements Component, 
 
   render(width: number): string[] {
     const safeWidth = Math.max(0, width);
-    let list = this.selectList;
-    const selected = this.stableWindow && list?.getSelectedItem();
+    const selected = this.screenReader && this.selectList?.getSelectedItem();
+    let rows: string[];
     if (selected) {
       const selectedIndex = this.visibleItems.indexOf(selected);
       const start = stableWindowStart(
@@ -89,14 +89,17 @@ export class FilterableSelectList extends SelectListInput implements Component, 
         this.maxVisible,
       );
       this.windowStart = start;
-      const window = this.visibleItems.slice(start, start + this.maxVisible);
-      list = new SelectList(window, Math.max(1, window.length), this.theme);
-      list.setSelectedIndex(selectedIndex - start);
+      rows = this.visibleItems
+        .slice(start, start + this.maxVisible)
+        .map((item) =>
+          renderScreenReaderOption(safeWidth, item === selected, item.label, item.description),
+        );
+    } else {
+      rows = this.selectList?.render(safeWidth) ?? [this.theme.noMatch("Loading sessions...")];
     }
-    const rows = list?.render(safeWidth) ?? [this.theme.noMatch("Loading sessions...")];
     return [
       this.renderInput(safeWidth, this.theme.filterLabel("Filter: ")),
-      ...(this.stableWindow ? [] : [chalk.dim("─".repeat(safeWidth))]),
+      ...(this.screenReader ? [] : [chalk.dim("─".repeat(safeWidth))]),
       ...rows.map((line) => truncateToWidth(line, safeWidth, "")),
     ];
   }

@@ -1,5 +1,21 @@
 import { Input, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
+export function renderScreenReaderOption(
+  width: number,
+  selected: boolean,
+  label: string,
+  description?: string,
+): string {
+  const prefix = selected ? "→ " : "  ";
+  if (!description || width <= 4) {
+    return truncateToWidth(prefix + label, width, "");
+  }
+  const room = width - 4;
+  const reserved = Math.min(visibleWidth(description), Math.floor(room / 2), 12);
+  const name = truncateToWidth(label, room - reserved, "");
+  return truncateToWidth(`${prefix}${name}, ${description}`, width, "");
+}
+
 export class SelectListInput {
   protected readonly input = new Input();
 

@@ -7,6 +7,7 @@ import {
   type Focusable,
 } from "@earendil-works/pi-tui";
 import { sanitizeRenderableLine, sanitizeRenderableText } from "../tui-formatters.js";
+import { stableWindowStart } from "./list-window.js";
 
 type BtwOverlayParams = { question: string; text: string; isError?: boolean };
 
@@ -22,7 +23,8 @@ export class BtwOverlay extends Container implements Focusable {
   private noticeText = "";
   private scroll = 0;
   private pageSize = 1;
-  private maxScroll = 0;
+  private answerRow = 0;
+  private lastAnswerRow = 0;
 
   constructor(
     params: BtwOverlayParams,
@@ -46,18 +48,16 @@ export class BtwOverlay extends Container implements Focusable {
   }
 
   override render(width: number): string[] {
-    this.footer.setText(SCROLL_FOOTER);
-    const rest = super.render(width);
     const answerLines = this.lead.render(width);
+    this.footer.setText(answerLines.length > 1 ? SCROLL_FOOTER : CLOSE_FOOTER);
+    const rest = super.render(width);
     const rows = this.actions.rows?.() ?? (process.stdout.rows || 24);
     const room = Math.max(1, rows - rest.length - 2);
     const overflow = answerLines.length > room;
     this.pageSize = room;
-    this.maxScroll = overflow ? answerLines.length - room : 0;
-    this.scroll = Math.min(this.scroll, this.maxScroll);
-    if (!overflow) {
-      this.footer.setText(CLOSE_FOOTER);
-    }
+    this.lastAnswerRow = Math.max(0, answerLines.length - 1);
+    this.answerRow = Math.min(this.answerRow, this.lastAnswerRow);
+    this.scroll = stableWindowStart(this.scroll, this.answerRow, answerLines.length, room);
     const shown = overflow ? answerLines.slice(this.scroll, this.scroll + room) : answerLines;
     const status = overflow
       ? [
@@ -68,11 +68,13 @@ export class BtwOverlay extends Container implements Focusable {
           ),
         ]
       : [];
-    const lines = [...shown, ...status, ...super.render(width)];
+    const lines = [...shown, ...status, ...rest];
     if (!this.focused) {
       return lines;
     }
-    const target = this.noticeText ? lines.length - this.notice.render(width).length : 0;
+    const target = this.noticeText
+      ? lines.length - this.notice.render(width).length
+      : this.answerRow - this.scroll;
     return lines.map((line, index) => (index === target ? `${CURSOR_MARKER}${line}` : line));
   }
 
@@ -96,9 +98,12 @@ export class BtwOverlay extends Container implements Focusable {
             : matchesKey(data, "pageUp")
               ? -this.pageSize
               : 0;
-      const next = Math.max(0, Math.min(this.maxScroll, this.scroll + step));
-      if (step && next !== this.scroll) {
-        this.scroll = next;
+      const next = Math.max(0, Math.min(this.lastAnswerRow, this.answerRow + step));
+      if (step && (next !== this.answerRow || this.noticeText)) {
+        if (Math.abs(step) > 1) {
+          this.scroll = Math.max(0, this.scroll + next - this.answerRow);
+        }
+        this.answerRow = next;
         this.noticeText = "";
         this.notice.setText("");
         this.actions.requestRender();

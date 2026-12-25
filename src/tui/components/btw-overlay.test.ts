@@ -3,12 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { normalizeTestText } from "../../../test/helpers/normalize-text.js";
 import { BtwOverlay } from "./btw-overlay.js";
 
-const make = (copy = vi.fn(async () => true), isError = false) => {
+const make = (copy = vi.fn(async () => true), isError = false, answer = "It is 4.") => {
   const close = vi.fn();
   const requestRender = vi.fn();
   const overlay = new BtwOverlay(
-    { question: "2+2?", text: "It is 4.", isError },
-    { close, copy, requestRender },
+    { question: "2+2?", text: answer, isError },
+    { close, copy, requestRender, rows: () => 24 },
   );
   overlay.focused = true;
   return { overlay, close, copy, requestRender };
@@ -29,12 +29,33 @@ describe("BtwOverlay", () => {
     ]);
   });
 
+  it("reads each row of a short answer and repaints only when focus changes", async () => {
+    const { overlay, requestRender } = make(undefined, false, "one\ntwo\nthree");
+    expect(cursorRow(overlay)).toBe("Your btw answer: one");
+    overlay.handleInput("\x1b[A");
+    expect(requestRender).not.toHaveBeenCalled();
+    for (const row of ["two", "three"]) {
+      overlay.handleInput("\x1b[B");
+      expect(cursorRow(overlay)).toBe(row);
+    }
+    overlay.handleInput("c");
+    await vi.waitFor(() => expect(cursorRow(overlay)).toBe("Copied to clipboard."));
+    overlay.handleInput("\x1b[B");
+    expect(cursorRow(overlay)).toBe("three");
+    requestRender.mockClear();
+    overlay.handleInput("\x1b[B");
+    expect(requestRender).not.toHaveBeenCalled();
+    overlay.handleInput("\x1b[A");
+    expect(cursorRow(overlay)).toBe("two");
+  });
+
   it("scrolls long answers with the arrow and page keys, including after a copy", async () => {
+    let height = 12;
     const answer = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join("\n");
     const requestRender = vi.fn();
     const overlay = new BtwOverlay(
       { question: "long?", text: answer },
-      { close: vi.fn(), copy: async () => true, requestRender, rows: () => 12 },
+      { close: vi.fn(), copy: async () => true, requestRender, rows: () => height },
     );
     overlay.focused = true;
     const first = text(overlay);
@@ -53,9 +74,35 @@ describe("BtwOverlay", () => {
     const last = text(overlay);
     expect(last).toContain("line 40");
     expect(last).toContain("Question: long?");
+    expect(cursorRow(overlay)).toBe("line 40");
+    for (const line of [39, 38, 37]) {
+      overlay.handleInput("\x1b[A");
+      expect(cursorRow(overlay)).toBe(`line ${line}`);
+    }
+    for (const line of [38, 39, 40]) {
+      overlay.handleInput("\x1b[B");
+      expect(cursorRow(overlay)).toBe(`line ${line}`);
+    }
+    height = 60;
+    expect(cursorRow(overlay)).toBe("line 40");
+    expect(text(overlay)[0]).toBe("Your btw answer: line 1");
+    height = 10;
+    expect(cursorRow(overlay)).toBe("line 40");
     overlay.handleInput("\x1b[5~");
     expect(text(overlay)).not.toContain("line 40");
+    for (let i = 0; i < 40; i++) {
+      overlay.handleInput("\x1b[5~");
+    }
+    expect(cursorRow(overlay)).toBe("Your btw answer: line 1");
     expect(requestRender).toHaveBeenCalled();
+  });
+
+  it("keeps focus on an answer row when a wider terminal unwraps the answer", () => {
+    const { overlay } = make(undefined, false, "alpha bravo charlie delta echo");
+    overlay.render(12);
+    overlay.handleInput("\x1b[6~");
+    expect(overlay.render(12)[0]).not.toContain(CURSOR_MARKER);
+    expect(cursorRow(overlay)).toBe("Your btw answer: alpha bravo charlie delta echo");
   });
 
   it("labels an error answer", () => {

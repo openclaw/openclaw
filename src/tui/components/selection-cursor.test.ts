@@ -1,8 +1,9 @@
-import { CURSOR_MARKER, type Component } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { filterableSelectListTheme } from "../theme/theme.js";
 import { buildSessionChoices } from "../tui-session-picker.js";
 import { FilterableSelectList } from "./filterable-select-list.js";
+import { createSearchableSelectList } from "./selectors.js";
 import { SelectionCursor } from "./selection-cursor.js";
 
 const list = (lines: string[]) => {
@@ -47,36 +48,30 @@ describe("SelectionCursor", () => {
 
   it("shows the session picker without its divider or position counter", () => {
     const sessions = Array.from({ length: 12 }, (_, index) => ({ key: `agent:main:s${index}` }));
-    const picker = new FilterableSelectList(9, filterableSelectListTheme);
+    const picker = new FilterableSelectList(9, filterableSelectListTheme, true);
     picker.setItems(buildSessionChoices(sessions));
-    picker.stableWindow = true;
     const wrapper = new SelectionCursor(picker);
     wrapper.focused = true;
     const rows = strip(wrapper.render(80)).map((row) => row.trimEnd());
     expect(rows.slice(1)).toEqual(Array.from({ length: 9 }, (_, index) => `  s${index}`));
   });
 
-  it.each([
-    {
-      input: ["→ hi  there   now", "  other       2d"],
-      expected: ["  hi  there, now", "  other, 2d"],
-    },
-    {
-      input: ["→ main                        just now · hi, this is a test", "  other   2d"],
-      expected: ["  main, just now · hi, this is a test", "  other, 2d"],
-    },
-    {
-      input: ["→ my-default          default", "  other"],
-      expected: ["  my-default, default", "  other"],
-    },
-    {
-      input: ["→ opencode-go/glm-5.3-air          GLM 5.3"],
-      expected: ["  opencode-go/glm-5.3-air, GLM 5.3"],
-    },
-  ])("speaks both columns without rewriting the label: $input", ({ input, expected }) => {
-    const { wrapper } = list(input);
+  it("reads actual model labels and descriptions without guessing column boundaries", () => {
+    const picker = createSearchableSelectList([
+      { value: "model", label: "opencode-go/glm-5.3-air", description: "GLM 5.3" },
+      { value: "alias", label: "hi  there", description: "now" },
+      { value: "default", label: "my-default", description: "default" },
+      { value: "plain", label: "Build  staging" },
+    ]);
+    picker.screenReader = true;
+    const wrapper = new SelectionCursor(picker);
     wrapper.focused = true;
-    expect(strip(wrapper.render(80))).toEqual(expected);
+    expect(strip(wrapper.render(80)).slice(2)).toEqual([
+      "  opencode-go/glm-5.3-air, GLM 5.3",
+      "  hi  there, now",
+      "  my-default, default",
+      "  Build  staging",
+    ]);
   });
 
   it("leaves prompt text with double spaces and a bare 3/4 line alone", () => {
@@ -90,20 +85,32 @@ describe("SelectionCursor", () => {
     ]);
   });
 
-  it("keeps a session title arrow and parks the cursor on the selected session", () => {
-    const picker = new FilterableSelectList(9, filterableSelectListTheme);
-    picker.setItems(
-      buildSessionChoices([
-        { key: "agent:main:main" },
-        { key: "agent:main:deploy", derivedTitle: "→ Deploy" },
-      ]),
-    );
+  it("keeps session titles literal and speaks descriptions only when present", () => {
+    const items = buildSessionChoices([
+      { key: "agent:main:main", lastMessagePreview: "just now · hi, this is a test" },
+      { key: "agent:main:deploy", derivedTitle: "→ Build  東京" },
+      { key: "agent:main:other", derivedTitle: "two  spaces", lastMessagePreview: "2d" },
+    ]);
+    const picker = new FilterableSelectList(9, filterableSelectListTheme, true);
+    picker.setItems(items);
     const wrapper = new SelectionCursor(picker);
     wrapper.focused = true;
     const rows = wrapper.render(80);
-    const selected = rows.findIndex((row) => row.includes(CURSOR_MARKER));
-    expect(strip(rows).map((row) => row.trimEnd())).toContain("  → Deploy (deploy)");
-    expect(strip([rows[selected] ?? ""])[0]?.trimEnd()).toBe("  main");
+    expect(strip(rows).slice(1)).toEqual([
+      "  main, just now · hi, this is a test",
+      "  → Build  東京 (deploy)",
+      "  two  spaces (other), 2d",
+    ]);
+    expect(rows[1]).toBe(`  ${CURSOR_MARKER}main, just now · hi, this is a test`);
+    wrapper.handleInput("\x1b[B");
+    expect(wrapper.render(80)[2]).toBe(`  ${CURSOR_MARKER}→ Build  東京 (deploy)`);
+    expect(wrapper.render(13).every((line) => visibleWidth(line) <= 13)).toBe(true);
+
+    const normal = new FilterableSelectList(9, filterableSelectListTheme);
+    normal.setItems(items);
+    const normalRows = normal.render(80).join("\n");
+    expect(normalRows).toContain("→ Build 東京 (deploy)");
+    expect(normalRows).not.toContain("main, just now");
   });
 
   it("tracks focus itself when the wrapped list has no focused field", () => {

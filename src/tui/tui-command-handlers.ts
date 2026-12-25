@@ -414,7 +414,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     const awaitingStartup =
       state.currentSessionId === null && !state.isConnected && !state.historyLoaded;
     const picker = beginSelector(awaitingStartup);
-    const selector = new FilterableSelectList(9, filterableSelectListTheme);
+    const selector = new FilterableSelectList(9, filterableSelectListTheme, context.screenReader);
     openSelector(selector, setSession, picker);
     try {
       const { buildSessionChoices, loadRecentSessions } = await import("./tui-session-picker.js");

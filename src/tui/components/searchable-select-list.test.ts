@@ -141,7 +141,7 @@ describe("SearchableSelectList", () => {
 
     it.each([false, true])("keeps the right window and selection (stable=%s)", (stable) => {
       const list = makeList(many, theme, 5);
-      list.stableWindow = stable;
+      list.screenReader = stable;
       const windowAt = (start: number) =>
         Array.from({ length: 5 }, (_, i) => `item-${String(start + i).padStart(2, "0")}`);
       expect(rows(list)).toEqual(windowAt(0));

@@ -1,6 +1,5 @@
 import type { Component, OverlayHandle, TUI } from "@earendil-works/pi-tui";
 import { BtwOverlay } from "./components/btw-overlay.js";
-import { FilterableSelectList } from "./components/filterable-select-list.js";
 import { QuestionPrompt } from "./components/question-prompt.js";
 import { SearchableSelectList } from "./components/searchable-select-list.js";
 import { SelectionCursor } from "./components/selection-cursor.js";
@@ -27,8 +26,8 @@ export function createOverlayHandlers(
       return options ? host.showOverlay(component, options) : host.showOverlay(component);
     }
     screenReaderBell();
-    if (component instanceof SearchableSelectList || component instanceof FilterableSelectList) {
-      component.stableWindow = true;
+    if (component instanceof SearchableSelectList) {
+      component.screenReader = true;
     }
     const parked =
       component instanceof BtwOverlay || component instanceof QuestionPrompt
