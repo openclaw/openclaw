@@ -4,11 +4,9 @@ import type {
   AgentsCreateParams,
   AgentsCreateResult,
 } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
-import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../../agents/stream-message-shared.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { applyAgentConfig } from "../../commands/agents.config.js";
-import { readConfigFileSnapshot } from "../../config/config.js";
 import {
   getRuntimeConfigAppliedHash,
   hashRuntimeConfigValue,
@@ -19,7 +17,7 @@ import { deleteSessionEntryLifecycle } from "../../config/sessions/session-acces
 import { readSessionCreationReceiptInWorker } from "../../config/sessions/session-creation-receipt-read.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.openclaw.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
@@ -37,6 +35,7 @@ import { buildTemplateDependencyMessage } from "../../templates/setup-prompt.js"
 import { waitForAgentJob } from "../agent-turn/agent-job.js";
 import { resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import { startSessionCreateDiagnostics } from "../session-create-diagnostics.js";
+import { resolveAttendedSessionPermissionDefault } from "../session-create-permission-default.js";
 import { createGatewaySession } from "../session-create-service.js";
 import type { CreatedGatewaySession } from "../session-create-service.types.js";
 import {
@@ -45,6 +44,7 @@ import {
 } from "../session-create-target.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { handleTrustedInternalChatSend } from "./chat-send-handler.js";
+import { isAttendedSessionCreator } from "./gateway-personal-caller.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { createSystemAgentGatewayRuntime } from "./system-agent-execution.js";
@@ -58,7 +58,6 @@ function creationLocale({ params, client }: GatewayRequestHandlerOptions) {
 
 export type PreparedAgentOnboarding = {
   expectedConfigHash: string | null;
-  assertAuthorityCurrent: () => void;
   assertCurrent: () => void;
 };
 
@@ -66,6 +65,7 @@ export async function prepareAgentOnboarding(
   options: GatewayRequestHandlerOptions,
   agentId: string,
   params: AgentsCreateParams,
+  snapshot: ConfigFileSnapshot,
 ): Promise<PreparedAgentOnboarding> {
   const authority = readGatewayRequestMutationAuthority(options);
   const runtimeConfig = options.context.getRuntimeConfig();
@@ -83,8 +83,6 @@ export async function prepareAgentOnboarding(
       );
     }
   };
-  assertCurrent();
-  const snapshot = await readConfigFileSnapshot();
   assertCurrent();
   if (
     !snapshot.exists ||
@@ -115,7 +113,6 @@ export async function prepareAgentOnboarding(
   }
   return {
     expectedConfigHash: snapshot.hash ?? null,
-    assertAuthorityCurrent: authority.assertCurrent,
     assertCurrent,
   };
 }
@@ -130,7 +127,6 @@ export async function completeAgentOnboarding(
     templateInitialization?: SessionEntry["templateInitialization"];
     recover?: true;
   },
-  attendedOperator?: AdmittedRunOperatorAuthority,
 ): Promise<
   NonNullable<AgentsCreateResult["onboarding"]> & {
     rollback?: (() => Promise<void>) & {
@@ -180,18 +176,19 @@ export async function completeAgentOnboarding(
         key: sessionKey,
         commandSource: prePublication?.commandSource ?? "webchat",
         creation: resolveOperatorSessionCreation(options.client),
+        permissionMode:
+          !prePublication && options.params.accessPreset && isAttendedSessionCreator(options.client)
+            ? resolveAttendedSessionPermissionDefault(
+                cfg.agents?.entries?.[agentId]?.newSessionPermissionMode,
+                options.client?.connect.scopes ?? [],
+              )
+            : undefined,
         requestingOperatorScopes: options.client?.connect.scopes,
         requestingOperatorProfileId: options.client?.authenticatedUserProfile?.profileId,
         operatorRoleActor: resolveGatewayOperatorRoleActor(options.client),
         commitGuard: authority.assertCurrent,
         ...(!prePublication
           ? {
-              ...(attendedOperator
-                ? {
-                    applyAgentPermissionDefault: true,
-                    operatorAuthority: Promise.resolve({ authority: attendedOperator }),
-                  }
-                : {}),
               initialAssistantMessage: {
                 message: {
                   ...buildAssistantMessage({

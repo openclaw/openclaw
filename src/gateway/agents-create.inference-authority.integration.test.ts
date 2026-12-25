@@ -4,11 +4,14 @@ import { createServer } from "node:http";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentsCreateResult } from "../../packages/gateway-protocol/src/schema/agents-create.js";
+import type { ToolsEffectiveResult } from "../../packages/gateway-protocol/src/schema/tools-catalog.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { ensureAgentWorkspace } from "../agents/workspace.js";
 import * as configJournal from "../config/config-journal-snapshot.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
@@ -168,16 +171,16 @@ it(
             cfg: {
               gateway: { mode: "local", auth: { mode: "token", token: "synthetic-gateway-token" } },
               agents: {
-                entries: { main: {} },
+                entries: { ambient: {} },
                 defaults: {
                   workspace: state.workspaceDir,
-                  skipBootstrap: true,
                   model: provider.modelRef,
                   models: {
                     [provider.modelRef]: { params: { transport: "sse", openaiWsWarmup: false } },
                   },
                 },
               },
+              tools: { profile: "coding", alsoAllow: ["read", "write", "exec"] },
               models: {
                 mode: "replace",
                 catalogRefresh: { enabled: false },
@@ -234,6 +237,15 @@ it(
           };
           try {
             await server.startupSettled;
+            const beforeMissing = requests.length;
+            await expect(
+              client.request("agents.create", {
+                ...createParams("bot-missing"),
+                accessPreset: "inherit-main",
+              }),
+            ).rejects.toThrow("No agent with ID main. Choose Default or Restricted.");
+            expect(requests).toHaveLength(beforeMissing);
+            await expectNotCreated("bot-missing");
             const allowedIntroFinished = createDeferredCore<unknown>();
             observation.detachedChatSettled = (options) => {
               if (options.params.agentId === "bot-allowed") {
@@ -271,10 +283,10 @@ it(
             const beforeAllowed = requests.length;
             let allowed: AgentsCreateResult;
             try {
-              allowed = await client.request<AgentsCreateResult>(
-                "agents.create",
-                createParams("bot-allowed"),
-              );
+              allowed = await client.request<AgentsCreateResult>("agents.create", {
+                ...createParams("bot-allowed"),
+                accessPreset: "restricted",
+              });
               expect(heldPublishedWrite).toBe(true);
             } finally {
               snapshotAudit.mockRestore();
@@ -309,6 +321,24 @@ it(
               { method: "POST", url: "/v1/responses" },
             ]);
             observation.detachedChatSettled = () => {};
+
+            const agentId = allowed.agentId;
+            const sessionKey = allowed.onboarding!.sessionKey;
+            expect(loadSessionEntryReadOnly({ agentId, sessionKey })?.permissionMode).toBe(
+              "read-only",
+            );
+            const inventory = await client.request<ToolsEffectiveResult>("tools.effective", {
+              agentId,
+              sessionKey,
+            });
+            const tools = inventory.groups.flatMap((group) => group.tools.map((tool) => tool.id));
+            expect(tools).toContain("session_status");
+            for (const name of ["read", "write", "edit", "apply_patch", "exec", "process"]) {
+              expect(tools).not.toContain(name);
+            }
+            expect(await fs.readdir(allowed.workspace)).not.toContain("BOOTSTRAP.md");
+            await ensureAgentWorkspace({ dir: allowed.workspace, ensureBootstrapFiles: true });
+            expect(await fs.readdir(allowed.workspace)).not.toContain("BOOTSTRAP.md");
 
             const readOnly = await connectDevice("read-only", ["operator.read"]);
             const beforeReadOnly = [...requests];

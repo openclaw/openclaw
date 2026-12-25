@@ -109,25 +109,6 @@ export function readGatewayRequestMutationAuthority(
   return authority;
 }
 
-export function requireGatewayDeviceSource(
-  request: RequestMutationOptions,
-  signal: AbortSignal | undefined,
-  refusal: Error,
-): void {
-  const authority = readGatewayRequestMutationAuthority(request);
-  const source = readGatewayDeviceSourceAuthority(request.hasCurrentClientAuthority);
-  // Onboarding and the writer share the retained authority, including in-process calls.
-  authority.assertCurrent = composeSessionSourceAssertion([
-    authority.assertCurrent,
-    () => {
-      if (!source?.() || signal?.aborted) {
-        throw refusal;
-      }
-    },
-  ]);
-  authority.assertCurrent();
-}
-
 export function bindInProcessRequestMutationAuthority<T extends GatewayRequestOptions>(
   options: T,
   assertSourceCurrent: (() => void) | undefined,

@@ -42,11 +42,7 @@ it.each([
   ["fallback planner", SYSTEM_AGENT_ASSISTANT_SYSTEM_PROMPT, "copy-only hosted flow"],
   ["primary agent loop", buildSystemAgentSystemPrompt(), "default agent's existing workspace"],
 ])("keeps %s within hosted setup boundaries", (_name, prompt, memoryBoundary) => {
-  expect(prompt.includes("Default access")).toBe(_name === "fallback planner");
   expectContents(prompt, [
-    _name === "fallback planner"
-      ? "workspace <path> [access restricted|inherit-main]"
-      : "pass stated working access as accessPreset without asking a separate question; otherwise omit it.",
     "cannot run normal-agent slash commands such as `/codex`",
     "never that the task, conversation, or work has already transferred",
     "running the Gateway on another machine",

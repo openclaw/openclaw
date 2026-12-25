@@ -1,7 +1,6 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { Command } from "commander";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { AGENT_ACCESS_HELP } from "../../../packages/gateway-protocol/src/agent-access.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import { OpenClawCommand } from "./openclaw-command.js";
 import { registerAgentTurnCommand } from "./register.agent-turn.js";
@@ -87,7 +86,7 @@ async function runCli(args: string[]) {
   const program = new Command().enablePositionalOptions();
   registerAgentTurnCommand(program, { agentChannelOptions: "last|telegram|discord" });
   registerAgentsCommands(program);
-  return await program.parseAsync(args, { from: "user" });
+  await program.parseAsync(args, { from: "user" });
 }
 
 beforeEach(() => {
@@ -129,15 +128,11 @@ describe("agent command registration", () => {
 
   it("selects agent creation posture", async () => {
     const options = { name: "beta", bind: ["telegram", "discord:acct"], nonInteractive: true };
-    const root = await runCli(
+    await runCli(
       "agents add beta --workspace /tmp/ws --bind telegram --bind discord:acct --non-interactive --json".split(
         " ",
       ),
     );
-    const add = root.commands
-      .find((c) => c.name() === "agents")!
-      .commands.find((c) => c.name() === "add")!;
-    expect(add.helpInformation().replace(/\s+/gu, " ")).toContain(AGENT_ACCESS_HELP);
     expect(mocks.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(options), {
       hasAutomationFlags: true,
     });

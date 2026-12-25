@@ -1,6 +1,5 @@
 import path from "node:path";
 import { Type } from "typebox";
-import * as access from "../../../packages/gateway-protocol/src/agent-access.js";
 import {
   validateTemplatesAddApplyParams,
   validateTemplatesAddPlanParams,
@@ -205,7 +204,8 @@ const SystemAgentToolSchema = Type.Object({
   ),
   accessPreset: Type.Optional(
     stringEnum(["restricted", "inherit-main"], {
-      description: `create_agent working access: ${access.AGENT_ACCESS_HELP}`,
+      description:
+        "create_agent: omit for defaults; restricted has no file or command tools; inherit-main may copy credentials",
     }),
   ),
   purpose: Type.Optional(
@@ -425,8 +425,14 @@ function operationForAction(params: Record<string, unknown>): SystemAgentOperati
     }
     case "create_agent": {
       const { accessPreset } = params;
-      if (accessPreset !== undefined && !access.isAccessPreset(accessPreset)) {
-        throw new ToolInputError(access.UNKNOWN_ACCESS);
+      if (
+        accessPreset !== undefined &&
+        accessPreset !== "restricted" &&
+        accessPreset !== "inherit-main"
+      ) {
+        throw new ToolInputError(
+          "Choose restricted or inherit-main, or omit accessPreset for defaults.",
+        );
       }
       const role = listAgentRoles().find((candidate) => candidate === params.role);
       if (params.role !== undefined && !role) {
@@ -437,9 +443,9 @@ function operationForAction(params: Record<string, unknown>): SystemAgentOperati
       const model = optionalStrings("model");
       return {
         kind: "create-agent",
+        ...(accessPreset ? { accessPreset } : {}),
         agentId: requireParam(params, "agentId"),
         ...identity,
-        ...(accessPreset ? { accessPreset } : {}),
         ...(role ? { role } : {}),
         ...workspace,
         ...model,

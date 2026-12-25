@@ -2,7 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadAgentRole } from "../agents/agent-roles.js";
+import { resolveConfiguredToolPolicies } from "../agents/agent-tools.policy.js";
 import { loadAgentIdentityFromWorkspace } from "../agents/identity-file.js";
+import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import {
   createSystemAgentTool,
   type SystemAgentToolDirective,
@@ -14,7 +16,6 @@ import * as agentProvenance from "../state/agent-provenance.js";
 import { readAgentProvenance } from "../test-utils/agent-provenance.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { listSystemAgentAuditEntriesForTests } from "./audit.test-support.js";
-import { describeDelegatedChangePolicyApproval } from "./delegated-change-policy.js";
 import {
   describeSystemAgentPersistentOperation,
   executeSystemAgentOperation,
@@ -74,27 +75,10 @@ async function readConfig(): Promise<OpenClawConfig> {
 }
 
 describe("custodian role creation through persisted configuration", () => {
-  const main = {
-    tools: { profile: "coding" },
-    sandbox: { mode: "all" },
-    newSessionPermissionMode: "guarded",
-  };
-  const restricted = {
-    tools: { profile: "minimal", alsoAllow: [], deny: ["read", "exec"] },
-    newSessionPermissionMode: "read-only",
-  };
-  it.each([
-    [undefined, undefined, "Default access", {}],
-    [undefined, "restricted", "Restricted: no OpenClaw command or file tools", restricted],
-    ["writer", undefined, "Default access", {}],
-    ["writer", "restricted", "Restricted: no OpenClaw command or file tools", restricted],
-    ["writer", "inherit-main", "Same as Main: may include saved credentials", main],
-  ] as const)(
-    "creates a named agent with role=%s and access=%s only after approval",
-    (role, accessPreset, label, expected) =>
-      withState(async ({ root, configPath, runtime, lines }) => {
-        const original = JSON.stringify({ agents: { ownership: "explicit", entries: { main } } });
-        await fs.writeFile(configPath, original);
+  it.each([undefined, "writer"] as const)(
+    "creates a named agent with role=%s only after approval",
+    (role) =>
+      withState(async ({ root, configPath, original, runtime, lines }) => {
         const agentId = "qa-writer";
         const workspace = path.join(root, agentId);
         const args = {
@@ -103,7 +87,6 @@ describe("custodian role creation through persisted configuration", () => {
           name: "QA Writer",
           workspace,
           ...(role ? { role } : { purpose }),
-          ...(accessPreset ? { accessPreset } : {}),
         };
         const { tool, approvedTool, directiveRef } = toolPair();
         await tool.execute("propose", args);
@@ -114,9 +97,7 @@ describe("custodian role creation through persisted configuration", () => {
           throw new Error("missing approved creation operation");
         }
         const operation = directive.operation;
-        const description = describeSystemAgentPersistentOperation(operation);
-        expect(description).toContain('name: "QA Writer"');
-        expect(description).toContain(label);
+        expect(describeSystemAgentPersistentOperation(operation)).toContain('name: "QA Writer"');
         expect(tool.parameters).toMatchObject({ properties: { name: { type: "string" } } });
         expect(await executeSystemAgentOperation(operation, runtime)).toMatchObject({
           applied: false,
@@ -132,25 +113,12 @@ describe("custodian role creation through persisted configuration", () => {
           identity: { name: "QA Writer" },
           workspace,
         });
-        const { tools, sandbox, newSessionPermissionMode } = entry!;
-        expect({ tools, sandbox, newSessionPermissionMode }).toEqual(expected);
         expect(lines.join("\n")).toContain("Created agent QA Writer (qa-writer)");
         if (!role) {
           expect(await readText(workspace, "AGENTS.md")).toContain(purpose);
-          expect(description).toContain(`purpose: ${JSON.stringify(purpose)}`);
-          if (accessPreset === "restricted") {
-            expect(result).toMatchObject({ bootstrapPending: false });
-            const identity = await readText(workspace, "IDENTITY.md");
-            expect(identity).toContain("QA Writer");
-            const bootstrap = path.join(workspace, "BOOTSTRAP.md");
-            await expectAbsent(bootstrap);
-            await expect(
-              ensureAgentWorkspace({ dir: workspace, ensureBootstrapFiles: true }),
-            ).resolves.toMatchObject({ bootstrapPending: false });
-            await expectAbsent(bootstrap);
-            expect(await readText(workspace, "IDENTITY.md")).toBe(identity);
-            return;
-          }
+          expect(describeSystemAgentPersistentOperation(operation)).toContain(
+            `purpose: ${JSON.stringify(purpose)}`,
+          );
           expect(result).toMatchObject({ bootstrapPending: true });
           expect(await readText(workspace, "BOOTSTRAP.md")).not.toHaveLength(0);
           expect(await readText(workspace, "IDENTITY.md")).not.toContain("QA Writer");
@@ -170,48 +138,46 @@ describe("custodian role creation through persisted configuration", () => {
       }),
   );
 
-  it("keeps user-authored bootstrap and identity files for a Restricted agent", () =>
-    withState(async ({ root, runtime }) => {
+  it("creates a Restricted agent ready for its first task despite fleet file tools", () =>
+    withState(async ({ root, configPath, runtime }) => {
       const workspace = path.join(root, "scout");
-      await fs.mkdir(workspace);
-      const bootstrap = "Ask me about the map.\n";
-      const identity = "# Identity\n\n- **Name:** Cartographer\n";
-      await writeText(workspace, "BOOTSTRAP.md", bootstrap);
-      await writeText(workspace, "IDENTITY.md", identity);
-      const result = await executeSystemAgentOperation(
-        {
-          kind: "create-agent",
-          agentId: "scout",
-          name: "Scout",
-          workspace,
-          accessPreset: "restricted",
-        },
-        runtime,
-        { approved: true },
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({ ...(await readConfig()), tools: { alsoAllow: ["read", "write"] } }),
       );
-      expect(result).toMatchObject({ applied: true, bootstrapPending: true });
-      expect(await readText(workspace, "BOOTSTRAP.md")).toBe(bootstrap);
-      expect(await readText(workspace, "IDENTITY.md")).toBe(identity);
-    }));
-
-  it("requires exact approval to copy Main's access without Full access consent", () => {
-    const op = { kind: "create-agent", agentId: "writer", accessPreset: "inherit-main" } as const;
-    expect(describeDelegatedChangePolicyApproval(op, undefined, true)).toBeUndefined();
-    expect(describeDelegatedChangePolicyApproval(op)).toContain("Exact approval");
-    expect(
-      describeDelegatedChangePolicyApproval({ ...op, accessPreset: "restricted" }),
-    ).toBeUndefined();
-  });
-
-  it("rejects an unknown creation preset", async () => {
-    await expect(
-      toolPair().tool.execute("unknown", {
+      const args = {
         action: "create_agent",
-        agentId: "writer",
-        accessPreset: "typo",
-      }),
-    ).rejects.toThrow(/restricted.*inherit-main/);
-  });
+        agentId: "scout",
+        name: "Scout",
+        workspace,
+        purpose,
+        accessPreset: "restricted",
+      };
+      const { tool, approvedTool, directiveRef } = toolPair();
+      await tool.execute("propose", args);
+      await approvedTool.execute("approve", { ...args, approved: true });
+      const directive = directiveRef.current;
+      if (directive?.kind !== "approved-operation") {
+        throw new Error("missing approved creation operation");
+      }
+      const result = await executeSystemAgentOperation(directive.operation, runtime, {
+        approved: true,
+      });
+      expect(result).toMatchObject({ applied: true, bootstrapPending: false });
+      await ensureAgentWorkspace({ dir: workspace, ensureBootstrapFiles: true });
+      await expectAbsent(path.join(workspace, "BOOTSTRAP.md"));
+      expect(loadAgentIdentityFromWorkspace(workspace)?.name).toBe("Scout");
+      expect(await readText(workspace, "AGENTS.md")).toContain(purpose);
+      const cfg = await readConfig();
+      const scout = cfg.agents?.entries?.scout;
+      expect(scout?.newSessionPermissionMode).toBe("read-only");
+      const policies = resolveConfiguredToolPolicies({ cfg, agentTools: scout?.tools });
+      expect(
+        ["read", "write", "exec", "session_status"].filter((name) =>
+          isToolAllowedByPolicies(name, policies),
+        ),
+      ).toEqual(["session_status"]);
+    }));
 
   it("preserves existing instructions", () =>
     withState(async ({ root, configPath, original, runtime }) => {

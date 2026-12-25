@@ -78,46 +78,31 @@ function mountDialog() {
   return { view, name, onCancel, onCreate };
 }
 
-it.each(["", "restricted", "inherit-main"] as const)(
-  "submits Scout with working access %s",
-  (preset) => {
-    const { view, name, onCancel, onCreate } = mountDialog();
-    const create = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-    expect(view.container.querySelector("h2")?.textContent).toBe("New agent");
-    expect(name.placeholder).toBe("Name your agent");
-    expect(
-      view.container.querySelector(".agent-create-dialog__ghost .lobster-pet__svg"),
-    ).not.toBeNull();
-    expect(create.disabled).toBe(true);
-    name.value = "  Scout  ";
-    name.dispatchEvent(new Event("input", { bubbles: true }));
-    flush();
-    expect(create.disabled).toBe(false);
-    picker.select!(selectedAvatar);
-    flush();
-    expect(view.container.querySelector(".agent-create-dialog__ghost")).toBeNull();
-    expect(
-      view.container.querySelector(".agent-create-dialog__preview .identity-avatar--agent"),
-    ).not.toBeNull();
-    const access = view.container.querySelector<HTMLSelectElement>('select[name="accessPreset"]')!;
-    expect(Array.from(access.options, (o) => o.text)).toEqual([
-      "Default access",
-      "Restricted: no OpenClaw command or file tools",
-      "Same as Main: may include saved credentials",
-    ]);
-    expect(access.value).toBe("");
-    if (preset) {
-      access.value = preset;
-    }
-    create.click();
+it("requires a display name and submits the selected Blobster identity", () => {
+  const { view, name, onCancel, onCreate } = mountDialog();
+  const create = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  expect(view.container.querySelector("h2")?.textContent).toBe("New agent");
+  expect(name.placeholder).toBe("Name your agent");
+  expect(
+    view.container.querySelector(".agent-create-dialog__ghost .lobster-pet__svg"),
+  ).not.toBeNull();
+  expect(create.disabled).toBe(true);
+  name.value = "  Scout  ";
+  name.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  expect(create.disabled).toBe(false);
+  picker.select!(selectedAvatar);
+  flush();
+  expect(view.container.querySelector(".agent-create-dialog__ghost")).toBeNull();
+  expect(
+    view.container.querySelector(".agent-create-dialog__preview .identity-avatar--agent"),
+  ).not.toBeNull();
+  create.click();
 
-    const identity = { name: "Scout", avatar: selectedAvatar };
-    const expected = preset ? { ...identity, accessPreset: preset } : identity;
-    expect(onCreate).toHaveBeenCalledExactlyOnceWith(expected);
-    expect(onCancel).not.toHaveBeenCalled();
-    view.dispose();
-  },
-);
+  expect(onCreate).toHaveBeenCalledExactlyOnceWith({ name: "Scout", avatar: selectedAvatar });
+  expect(onCancel).not.toHaveBeenCalled();
+  view.dispose();
+});
 
 it("cancels without creating an agent", () => {
   const { view, onCancel, onCreate } = mountDialog();

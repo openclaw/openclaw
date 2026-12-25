@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { Type, type Static } from "typebox";
-import { AGENT_ACCESS_HELP } from "../../../packages/gateway-protocol/src/agent-access.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import {
   createRuntimeConfigReader,
@@ -244,12 +243,13 @@ export function createOpenClawDelegateToolsForRun(
     label: "OpenClaw",
     catalogMode: "direct-only",
     description:
-      "Setup/repair: Gateway restart/config, channels, plugins, published ClawHub Template review/install, models/providers, keys. Use dedicated tools for routine work. " +
-      `Create agents: ${AGENT_ACCESS_HELP} Same as Main requires approval unless explicit Full Access. ` +
-      "Prose calls a model. Model-free (same checks): config set <path> <value>, config unset/get/schema <path>, config validate. " +
-      "Custom/local provider IDs; api sets protocol. Mask keys; only use credentials supplied for this setup; never echo. " +
-      "connectMcpServer=<server>: shared MCP login after setup, owner DM with consent only. " +
-      "Report each outcome. Changes wait for the user to approve via chat (/approve) or UI unless Full Access or standing grant permits.",
+      "Setup/repair: Gateway restart, config, channels, plugins, published ClawHub Template review/install, agents, models/providers, API keys. Routine status/session/workspace: use available tools. " +
+      "New agents: Default, Restricted, or Same as Main (requires approval). " +
+      "Prose starts a model turn. Model-free recovery: 'config set <path> <value>', 'config unset <path>', 'config get <path>', 'config schema <path>', 'config validate'; same approval/write checks. " +
+      "Named custom/local endpoints; provider IDs user-defined; api selects protocol. " +
+      "Masked entry hides keys from model context; pass only credentials the user supplied for this setup; never echo them. " +
+      "connectMcpServer=<server>: shared MCP sign-in after setup in this call; owner direct chat only; human consent required. " +
+      "Report each part; unsupported/unperformed/pending is not done. Changes wait for the user to approve unless current Full Access or standing delegation permits. Approve in requesting messaging chat (buttons or /approve), else Control UI/OpenClaw apps. Returns outcome.",
     parameters: OpenClawDelegateSchema,
     outputSchema: OpenClawDelegateOutputSchema,
     execute: async (_toolCallId, args, signal) => {

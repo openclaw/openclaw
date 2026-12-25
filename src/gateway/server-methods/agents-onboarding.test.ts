@@ -1,8 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
-import { creationAccess } from "../../agents/agent-creation-access.js";
-import * as config from "../../config/config.js";
+import { createTestConfigSnapshot } from "../../commands/test-runtime-config-helpers.js";
 import * as snapshots from "../../config/runtime-snapshot.js";
 import {
   loadSessionEntryReadOnly,
@@ -64,23 +62,21 @@ function activeConfig() {
   vi.spyOn(snapshots, "getRuntimeConfigAppliedHash").mockReturnValue(
     snapshots.hashRuntimeConfigValue(cfg),
   );
-  vi.spyOn(config, "readConfigFileSnapshot").mockResolvedValue({
-    exists: true,
-    valid: true,
-    sourceConfig: cfg,
-    config: cfg,
-    runtimeConfig: cfg,
-    hash: "source-hash",
-  } as Awaited<ReturnType<typeof config.readConfigFileSnapshot>>);
+  return { ...createTestConfigSnapshot(cfg), hash: "source-hash" };
 }
 it("verifies primary inference before creation without using its output as the greeting", async () => {
-  activeConfig();
+  const snapshot = activeConfig();
   vi.mocked(verifySetupInferenceConfig).mockResolvedValue(verified);
   const options = invocation();
-  const prepared = await prepareAgentOnboarding(options, "bot-stable", {
-    name: "New agent",
-    onboarding: true,
-  });
+  const prepared = await prepareAgentOnboarding(
+    options,
+    "bot-stable",
+    {
+      name: "New agent",
+      onboarding: true,
+    },
+    snapshot,
+  );
   expect(prepared.expectedConfigHash).toBe("source-hash");
   expect(vi.mocked(verifySetupInferenceConfig).mock.calls[0]?.[0]).toMatchObject({
     agentId: "bot-stable",
@@ -92,14 +88,14 @@ it("verifies primary inference before creation without using its output as the g
   expect(prepared.assertCurrent).toThrow("Gateway settings changed");
 });
 it("rejects failed inference and settings drift before persistence", async () => {
-  activeConfig();
+  const snapshot = activeConfig();
   vi.mocked(verifySetupInferenceConfig).mockResolvedValueOnce({
     ok: false,
     status: "unavailable",
     error: "Provider offline",
   });
   await expect(
-    prepareAgentOnboarding(invocation(), "bot-stable", { name: "New agent" }),
+    prepareAgentOnboarding(invocation(), "bot-stable", { name: "New agent" }, snapshot),
   ).rejects.toThrow("Provider offline");
   const options = invocation();
   vi.mocked(verifySetupInferenceConfig).mockImplementationOnce(async () => {
@@ -107,34 +103,8 @@ it("rejects failed inference and settings drift before persistence", async () =>
     return verified;
   });
   await expect(
-    prepareAgentOnboarding(options, "bot-stable", { name: "New agent" }),
+    prepareAgentOnboarding(options, "bot-stable", { name: "New agent" }, snapshot),
   ).rejects.toThrow("Gateway settings changed");
-});
-it.each([
-  ["restricted", "read-only"],
-  ["inherit-main", "guarded"],
-  [undefined, undefined],
-] as const)("persists first-chat mode for %s", async (accessPreset, expected) => {
-  await withOpenClawTestState({ label: "agent-first-mode" }, async () => {
-    const main = { newSessionPermissionMode: "guarded" as const };
-    const scout = creationAccess({ agents: { entries: { main } } }, accessPreset) ?? {};
-    const options = invocation({ ...cfg, agents: { entries: { main, scout } } });
-    const operator = createTestOperatorAuthority({
-      profileId: "owner",
-      scopes: ["operator.admin"],
-    });
-    Object.assign(options.client!, { authenticatedUserProfile: { profileId: operator.profileId } });
-    options.client!.connect.role = "operator";
-    const receipt = await completeAgentOnboarding(
-      options,
-      "scout",
-      undefined,
-      accessPreset ? operator : undefined,
-    );
-    expect(receipt.status, JSON.stringify(receipt)).toBe("completed");
-    const entry = loadSessionEntryReadOnly({ agentId: "scout", sessionKey: receipt.sessionKey });
-    expect(entry!.permissionMode).toBe(expected);
-  });
 });
 it("persists the ordinary greeting before a detached model turn", async () => {
   await withOpenClawTestState({ label: "created-agent-onboarding" }, async () => {

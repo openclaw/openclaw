@@ -3,15 +3,14 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { AGENT_ACCESS } from "../../packages/gateway-protocol/src/agent-access.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   checkAgentCreationGate,
   createAgent,
+  EXISTING_AGENT_ACCESS_ERROR,
   validateAgentIdInput,
   type CreateAgentSuccess,
 } from "../agents/agent-create.js";
-import { AgentCreationAccessError, creationAccess } from "../agents/agent-creation-access.js";
 import { loadAgentRole } from "../agents/agent-roles.js";
 import {
   resolveAgentDir,
@@ -63,10 +62,10 @@ import {
 import type { ChannelChoice } from "./onboard-types.js";
 
 type AgentsAddOptions = {
+  accessPreset?: Parameters<typeof createAgent>[0]["accessPreset"];
   name?: string;
   workspace?: string;
   role?: string;
-  accessPreset?: NonNullable<Parameters<typeof createAgent>[0]["accessPreset"]>;
   model?: string;
   agentDir?: string;
   bind?: string[];
@@ -165,7 +164,7 @@ export async function agentsAddCommand(
       method: "agents.create",
       params: {
         name: nameInput,
-        ...(opts.accessPreset ? { accessPreset: opts.accessPreset } : {}),
+        accessPreset: opts.accessPreset,
         workspace: workspaceFlag,
         ...(opts.model ? { model: opts.model } : {}),
       },
@@ -303,10 +302,9 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
     const existingAgent = listAgentEntries(cfg).find(
       (agent) => normalizeAgentId(agent.id) === agentId,
     );
-    let accessPreset = opts.accessPreset;
     if (existingAgent) {
       if (opts.accessPreset) {
-        throwExpectedCliError("Access presets apply only to new agents.");
+        throwExpectedCliError(EXISTING_AGENT_ACCESS_ERROR);
       }
       if (opts.role) {
         throwExpectedCliError(
@@ -326,19 +324,6 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
       if (gateError) {
         await prompter.outro(terminalText`${gateError.message}`);
         return;
-      }
-      accessPreset ??=
-        (await prompter.select({
-          message: "Working access",
-          initialValue: "",
-          options: [
-            { value: "", label: AGENT_ACCESS.default },
-            { value: "restricted", label: AGENT_ACCESS.restricted },
-            { value: "inherit-main", label: AGENT_ACCESS["inherit-main"] },
-          ] as const,
-        })) || undefined;
-      if (accessPreset === "inherit-main") {
-        creationAccess(cfg, accessPreset);
       }
     }
 
@@ -610,7 +595,7 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
       const created = await withPluginLifecycleLease({}, async () => {
         return await createAgent({
           entry: { ...stagedEntry, id: agentId },
-          accessPreset,
+          accessPreset: opts.accessPreset,
           ...(opts.role ? { role: opts.role } : {}),
           stagedConfig: { config: nextConfig, writeSnapshot },
           transformConfig: transformConfigWithPendingPluginInstalls,
@@ -646,9 +631,6 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
     }
     await prompter.outro(terminalText`Agent "${agentId}" ready.`);
   } catch (err) {
-    if (err instanceof AgentCreationAccessError) {
-      throwExpectedCliError(err.message);
-    }
     if (err instanceof WizardCancelledError) {
       runtime.exit(1);
       return;

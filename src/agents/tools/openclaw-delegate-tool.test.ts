@@ -1,6 +1,5 @@
 import { setImmediate as yieldToScheduler } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { AGENT_ACCESS_HELP } from "../../../packages/gateway-protocol/src/agent-access.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import { createConfigFileSnapshot } from "../../config/io.snapshot-shared.js";
@@ -379,8 +378,8 @@ it.each<[string, Options, boolean]>([
         toolController.signal,
       ),
   );
-  expect(tool.description).toContain(AGENT_ACCESS_HELP);
   expect(tool.description).toContain("Changes wait for the user to approve");
+  expect(tool.description).toContain("Default, Restricted, or Same as Main (requires approval)");
   if (options.agentChannel === "telegram") {
     expect(tool.description).toBe(delegate({ ...options, agentChannel: "webchat" }).description);
     expect(callGateway.mock.calls[0]?.[1]).toMatchObject({

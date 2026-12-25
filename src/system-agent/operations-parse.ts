@@ -1,4 +1,3 @@
-import * as access from "../../packages/gateway-protocol/src/agent-access.js";
 import { listAgentRoles } from "../agents/agent-roles.js";
 import { parseConfigSetPath, parseConfigSetValue } from "../cli/config-cli-path.js";
 import { DEFAULT_SECRET_PROVIDER_ALIAS } from "../config/types.secrets.js";
@@ -66,7 +65,7 @@ const MODEL_SETUP_RE = new RegExp(
   "i",
 );
 const CREATE_AGENT_RE = new RegExp(
-  String.raw`^(?:create|add|set\s*up|new)\s+(?:(?:an?|new|my)\s+)?agent\s+(?<agent>[a-z0-9_-]+)(?:\s+name\s+(?<name>${ARG_WORD}))?(?:\s+role\s+(?<role>\S+))?(?:\s+purpose\s+(?<purpose>${ARG_WORD}))?(?:\s+workspace\s+(?<workspace>${ARG_WORD}))?(?:\s+access\s+(?<accessPreset>\S+))?(?:\s+model\s+(?<model>\S+))?$`,
+  String.raw`^(?:create|add|set\s*up|new)\s+(?:(?:an?|new|my)\s+)?agent\s+(?<agent>[a-z0-9_-]+)(?:\s+name\s+(?<name>${ARG_WORD}))?(?:\s+role\s+(?<role>\S+))?(?:\s+purpose\s+(?<purpose>${ARG_WORD}))?(?:\s+workspace\s+(?<workspace>${ARG_WORD}))?(?:\s+model\s+(?<model>\S+))?$`,
   "i",
 );
 const CREATE_TEAM_RE = new RegExp(
@@ -340,10 +339,6 @@ export function parseSystemAgentOperation(input: string): SystemAgentOperation {
   }
   const createMatch = trimmed.match(CREATE_AGENT_RE);
   if (createMatch?.groups?.agent) {
-    const { accessPreset } = createMatch.groups;
-    if (accessPreset !== undefined && !access.isAccessPreset(accessPreset)) {
-      return { kind: "none", message: access.UNKNOWN_ACCESS };
-    }
     const role = listAgentRoles().find((candidate) => candidate === createMatch.groups?.role);
     if (createMatch.groups.role && !role) {
       return {
@@ -357,7 +352,6 @@ export function parseSystemAgentOperation(input: string): SystemAgentOperation {
     const model = createMatch.groups.model;
     return {
       kind: "create-agent",
-      ...(accessPreset ? { accessPreset } : {}),
       agentId: normalizeExplicitSystemAgentId(createMatch.groups.agent),
       ...(name ? { name } : {}),
       ...(purpose ? { purpose } : {}),
@@ -491,10 +485,12 @@ export function describeSystemAgentPersistentOperation(operation: SystemAgentOpe
         `create agent ${operation.agentId} with workspace ${operation.workspace ? shortenHomePath(resolveUserPath(operation.workspace)) : "the default for this agent"}`,
         operation.name ? `name: ${JSON.stringify(operation.name)}` : undefined,
         operation.purpose ? `purpose: ${JSON.stringify(operation.purpose)}` : undefined,
+        operation.accessPreset === "inherit-main"
+          ? "access: same as Main (may copy credentials)"
+          : operation.accessPreset && "access: restricted",
         operation.role
           ? `role: ${operation.role === "coordinator" ? "Chief of staff" : operation.role.charAt(0).toUpperCase() + operation.role.slice(1)}`
           : undefined,
-        `Working access: ${access.AGENT_ACCESS[operation.accessPreset ?? "default"]}`,
         operation.requesterAgentId ? `requested by agent ${operation.requesterAgentId}` : undefined,
       ]
         .filter(Boolean)

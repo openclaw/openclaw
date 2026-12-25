@@ -52,7 +52,7 @@ async function executeAgentCreation(
   if (!isCurrent()) {
     return null;
   }
-  const target = attempt.agentId;
+  const target = client.gatewayUrl;
   let created = attempt.receipt;
   if (!previous) {
     attempts.set(target, attempt);
@@ -60,8 +60,8 @@ async function executeAgentCreation(
       created = await client.request<AgentCreationResult>("agents.create", {
         agentId: attempt.agentId,
         name: attempt.name,
-        ...(attempt.avatar ? { avatar: attempt.avatar } : {}),
         ...(attempt.accessPreset ? { accessPreset: attempt.accessPreset } : {}),
+        ...(attempt.avatar ? { avatar: attempt.avatar } : {}),
         onboarding: true,
         locale: i18n.getRequestedLocale(),
       });
@@ -75,9 +75,11 @@ async function executeAgentCreation(
     return null;
   }
   if (created === undefined || created === null) {
-    const snapshot = await client.request<ConfigSnapshot>("config.get", {}).catch(() => null);
-    if (!isCurrent()) {
-      return null;
+    let snapshot: ConfigSnapshot;
+    try {
+      snapshot = await client.request<ConfigSnapshot>("config.get", {});
+    } catch {
+      throw new AgentCreationUncertainError();
     }
     const config = snapshot?.sourceConfig;
     if (!snapshot?.valid || !snapshot.exists || snapshot.writeError || !isRecord(config)) {

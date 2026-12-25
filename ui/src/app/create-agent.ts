@@ -1,3 +1,4 @@
+import { isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { routeIdFromPath } from "../app-route-paths.ts";
 import { t } from "../i18n/index.ts";
 import { registerAgentCreationEnglish } from "../i18n/locales/en-agent-creation.ts";
@@ -80,7 +81,7 @@ export async function createApplicationAgent(
         context.navigate("chat", target.options);
         location = context.router.getState().location;
       },
-      identity,
+      { avatar: identity?.avatar ?? undefined, accessPreset: identity?.accessPreset },
     );
     if (!result || context.gateway.snapshot.client !== client || !client) {
       if (context.gateway.snapshot.client === client) {
@@ -119,13 +120,18 @@ export async function createApplicationAgent(
     if (!created) {
       restoreUncreatedChat();
     }
+    const accessRefused =
+      identity?.accessPreset &&
+      isGatewayProtocolResponseError(error) &&
+      error.gatewayCode === "INVALID_REQUEST";
+    const reason = formatUiError(error);
     showToast({
       severity: created ? "warning" : "error",
       message:
-        error instanceof AgentCreationUncertainError
-          ? error.message
+        error instanceof AgentCreationUncertainError || accessRefused
+          ? reason
           : t(created ? "agentChip.chatStartFailed" : "agentChip.creationFailed", {
-              error: formatUiError(error),
+              error: reason,
             }),
       durationMs: 12_000,
     });

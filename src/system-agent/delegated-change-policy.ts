@@ -25,11 +25,11 @@ export function describeDelegatedChangePolicyApproval(
   if (operation.kind === "channel-bot-setting") {
     return "Changing what a channel bot can do or read always needs a person's approval, including in Full Access.";
   }
+  if (operation.kind === "create-agent" && operation.accessPreset === "inherit-main") {
+    return "Copying Main’s access can grant credentials and automatic approvals. Review this change first.";
+  }
   if (sessionFullAccessConsent) {
     return undefined;
-  }
-  if (operation.kind === "create-agent" && operation.accessPreset === "inherit-main") {
-    return "Exact approval is required to copy Main's saved access. If Main has tools.openclaw.autoApproveChanges: true, the new agent can make future delegated changes without individual approval.";
   }
   if (operation.kind === "plugin-install") {
     if (operation.capabilityReview) {

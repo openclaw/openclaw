@@ -118,11 +118,11 @@ export function AgentCreateDialog(props: {
       return;
     }
     submitted = true;
-    const preset = new FormData(form).get("accessPreset");
+    const accessPreset = new FormData(form).get("accessPreset");
     props.onCreate({
       name: submittedName,
       avatar: avatar(),
-      ...(preset === "inherit-main" || preset === "restricted" ? { accessPreset: preset } : {}),
+      ...(accessPreset === "restricted" || accessPreset === "inherit-main" ? { accessPreset } : {}),
     });
   }
 
@@ -187,11 +187,11 @@ export function AgentCreateDialog(props: {
             />
           </label>
           <label class="field">
-            <span>{t("agentChip.creationAccess")}</span>
+            <span>{t("agentChip.access")}</span>
             <select name="accessPreset">
-              <option value="">{t("agentChip.creationAccessDefault")}</option>
-              <option value="restricted">{t("agentChip.creationAccessRestricted")}</option>
-              <option value="inherit-main">{t("agentChip.creationAccessMain")}</option>
+              <option value="">{t("agentChip.accessDefault")}</option>
+              <option value="restricted">{t("agentChip.accessRestricted")}</option>
+              <option value="inherit-main">{t("agentChip.accessMain")}</option>
             </select>
           </label>
           <AvatarPicker

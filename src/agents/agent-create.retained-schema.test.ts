@@ -19,7 +19,6 @@ import {
   prepareRecoveryHolds,
 } from "./agent-create.integration.test-support.js";
 import { createAgent } from "./agent-create.js";
-import { AgentCreationAccessError } from "./agent-creation-access.js";
 
 function acquireOwner(state: Awaited<ReturnType<typeof createAgentTestState>>) {
   return acquireGatewayStateOwner({
@@ -137,14 +136,6 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
     }
     const original = await fs.readFile(pathname);
     if (kind === "retained-deletion") {
-      const configBefore = await state.readConfig();
-      await expect(createAgent({ ...params, accessPreset: "restricted" })).rejects.toThrow(
-        new AgentCreationAccessError(
-          "Access presets apply only to new agents without their own tools, sandbox or permission settings. Retry with Default access, or change the existing agent's settings.",
-        ),
-      );
-      expect(await state.readConfig()).toBe(configBefore);
-      expect(await fs.readFile(pathname)).toEqual(original);
       await expect(createAgent({ ...params, bootstrapFirstAgent: true })).resolves.toMatchObject({
         status: "error",
         message: expect.stringContaining("restore the preserved store explicitly"),

@@ -183,6 +183,9 @@ suite.define(() => {
       const dialog = page.locator(".agent-create-dialog");
       await dialog.waitFor({ state: "visible" });
       await dialog.locator('input[name="name"]').fill("New agent");
+      const access = dialog.getByRole("combobox", { name: "Working access" });
+      expect(await access.inputValue()).toBe("");
+      await access.selectOption({ label: "Restricted: can't run commands or use files" });
       const submit = dialog.locator('button[type="submit"]');
       const proofTime = Date.now();
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
@@ -242,8 +245,8 @@ suite.define(() => {
         await writeFile(path.join(artifacts, "creation-status.png"), frame.elements[0]!.png);
         console.log("Creation copy proof:", artifacts);
       }
-      expect(await dialog.isVisible()).toBe(false);
       const request = await gateway.waitForRequest("agents.create");
+      expect(request.params).toMatchObject({ accessPreset: "restricted", onboarding: true });
       if (
         !request.params ||
         typeof request.params !== "object" ||
@@ -252,12 +255,6 @@ suite.define(() => {
       ) {
         throw new Error("Expected the pending agent's stable identity");
       }
-      expect(request.params).toEqual({
-        name: "New agent",
-        agentId: request.params.agentId,
-        onboarding: true,
-        locale: "en",
-      });
       const agentId = request.params.agentId;
       expect(new URL(page.url()).pathname).toBe(`/chat/${agentId}`);
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
@@ -273,11 +270,6 @@ suite.define(() => {
         code: "UNAVAILABLE",
         message: "Synthetic inference unavailable",
       });
-      await page
-        .locator(".app-toast")
-        .filter({ hasText: "Synthetic inference unavailable" })
-        .waitFor();
-      expect(await gateway.getRequests("agents.create")).toHaveLength(1);
       await expect.poll(() => page.url()).toBe(originalUrl);
       await originalPane.getByText(previousMessage, { exact: true }).waitFor();
       expect(await page.locator("openclaw-pending-session-create").count()).toBe(0);

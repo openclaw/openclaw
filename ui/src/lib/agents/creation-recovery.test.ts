@@ -43,53 +43,6 @@ function savedAgent(agentId: string) {
 const absentAgent = { exists: true, valid: true, sourceConfig: {} };
 
 describe("agent creation outcome recovery", () => {
-  it.each(["restricted", "name", "avatar", "same"] as const)(
-    "matches a disconnected inherit-main attempt by request: %s",
-    async (change) => {
-      const { agents, request, harness, roster } = await fixture();
-      const first = { accessPreset: "inherit-main", avatar: "first" } as const;
-      const response = createDeferred<unknown>();
-      const sent = createDeferred();
-      request.mockImplementationOnce(() => {
-        sent.resolve();
-        return response.promise;
-      });
-      const original = agents.create("Scout", undefined, first);
-      const id = agents.state.pendingAgent!.id;
-      await sent.promise;
-      harness.publish(false);
-      response.reject(new Error("Connection lost"));
-      await expect(original).resolves.toBeNull();
-
-      request.mockResolvedValueOnce(roster);
-      harness.publish(true);
-      request.mockImplementation(async (method, params) =>
-        method === "config.get" ? savedAgent(id) : createResponse(method, params),
-      );
-      const name = change === "name" ? "Other" : "Scout";
-      const identity = {
-        accessPreset: change === "restricted" ? ("restricted" as const) : first.accessPreset,
-        avatar: change === "avatar" ? "second" : first.avatar,
-      };
-      const result = await agents.create(name, undefined, identity);
-      if (change !== "same") {
-        expect(result!.agentId).not.toBe(id);
-        expect(request).toHaveBeenCalledWith(
-          "agents.create",
-          expect.objectContaining({ agentId: result!.agentId, name, ...identity }),
-        );
-        await expect(agents.create("Scout", undefined, first)).resolves.toMatchObject({
-          agentId: id,
-        });
-      } else {
-        expect(result!.agentId).toBe(id);
-      }
-      expect(request.mock.calls.filter(([method]) => method === "agents.create")).toHaveLength(
-        change === "same" ? 1 : 2,
-      );
-    },
-  );
-
   it("does not retain an unsent attempt after disconnecting before dispatch", async () => {
     const { agents, request, harness, roster } = await fixture();
     const original = agents.create("New agent");
@@ -149,8 +102,8 @@ describe("agent creation outcome recovery", () => {
     ]);
   });
 
-  it("retains an uncertain attempt across reconnect and checks it on retry instead of creating a duplicate", async () => {
-    const { create, request, harness, started } = await fixture();
+  it("recovers the original agent after reconnect even if the retry changes its name and avatar", async () => {
+    const { agents, create, request, harness, started } = await fixture();
     request.mockRejectedValueOnce(new Error("Response lost"));
     request.mockResolvedValueOnce(absentAgent);
     await expect(create()).rejects.toThrow("hasn’t confirmed");
@@ -161,9 +114,27 @@ describe("agent creation outcome recovery", () => {
     request.mockRejectedValueOnce(new Error("Read unavailable"));
     await expect(create()).rejects.toThrow("hasn’t confirmed");
     request.mockResolvedValueOnce(savedAgent(attemptedId));
-    await expect(create()).resolves.toHaveProperty("agentId", attemptedId);
+    await expect(agents.create("Renamed", started, { avatar: "new.png" })).resolves.toMatchObject({
+      agentId: attemptedId,
+      name: "Recovered name",
+    });
     expect(started.mock.calls).toEqual([[attemptedId], [attemptedId], [attemptedId]]);
     expect(request.mock.calls.filter(([method]) => method === "agents.create")).toHaveLength(1);
+  });
+
+  it("starts a new attempt when the retry changes access", async () => {
+    const { agents, create, request, started } = await fixture();
+    request.mockRejectedValueOnce(new Error("Response lost")).mockResolvedValueOnce(absentAgent);
+    await expect(create()).rejects.toThrow("hasn’t confirmed");
+    request.mockImplementationOnce(createResponse);
+    await agents.create("New agent", started, { accessPreset: "restricted" });
+    expect(request).toHaveBeenLastCalledWith(
+      "agents.create",
+      expect.objectContaining({
+        agentId: expect.not.stringMatching(started.mock.calls[0]![0]),
+        accessPreset: "restricted",
+      }),
+    );
   });
 
   it("permits a fresh identity after a correlated rejection and authoritative absence", async () => {

@@ -6,8 +6,11 @@ import {
   validateAgentsDeleteParams,
   validateAgentsUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { validateAgentIdInput } from "../../agents/agent-create.js";
-import { AgentCreationAccessError } from "../../agents/agent-creation-access.js";
+import {
+  InvalidAccessError,
+  resolveAgentCreationAccess,
+  validateAgentIdInput,
+} from "../../agents/agent-create.js";
 import { AgentSharedStoreOwnerError } from "../../agents/agent-delete-databases.js";
 import { resolveAgentIdForDeletion } from "../../agents/agent-delete-safety.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
@@ -24,6 +27,7 @@ import {
   AgentDeletionTargetsPendingError,
   assertAgentDeletionTargetsUnchanged,
 } from "../../config/agent-workspace-roster-transition.js";
+import { readConfigFileSnapshot } from "../../config/config.js";
 import {
   attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
@@ -64,21 +68,14 @@ import {
   startAgentOnboardingConversation,
   type PreparedAgentOnboarding,
 } from "./agents-onboarding.js";
-import { isAttendedSessionCreator, isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
+import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import {
   captureLocalStateMutationGuard,
   localStateOwnerChangedError,
 } from "./local-state-owner.js";
-import { respondError } from "./response.js";
-import {
-  readGatewayRequestMutationAuthority,
-  requireGatewayDeviceSource,
-} from "./session-mutation-guards.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
-
-const inheritMainRefusal =
-  "inherit-main requires a current direct operator with admin access. Ask an admin to create this agent, or choose Default access or Restricted.";
 
 function respondAgentNotFound(respond: RespondFn, agentId: string): void {
   respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, `agent "${agentId}" not found`));
@@ -128,7 +125,7 @@ function createAgentConfigApplication(respond: RespondFn, allowDeferredAcknowled
 export const agentsHandlers: GatewayRequestHandlers = {
   "agents.avatar.generate": agentAvatarGenerateHandler,
   "agents.create": async (options) => {
-    const { params, respond, client, context, hasCurrentClientAuthority } = options;
+    const { params, respond, client, context } = options;
     using diagnostics = startSlowRequestDiagnostics<
       | "preflight"
       | "inference"
@@ -142,10 +139,21 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
 
-    const inherit = params.accessPreset === "inherit-main";
-    if (inherit && (isSyntheticGatewayCaller(client) || client?.internal?.remoteIngressPrincipal)) {
-      return respondError(respond, ErrorCodes.INVALID_REQUEST, inheritMainRefusal);
+    if (
+      params.accessPreset === "inherit-main" &&
+      (!client || isSyntheticGatewayCaller(client) || client.internal?.remoteIngressPrincipal)
+    ) {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          "Ask an admin to copy Main’s access directly, or choose Default or Restricted.",
+        ),
+      );
+      return;
     }
+    const authority = readGatewayRequestMutationAuthority(options);
     let assertOwnerCurrent: (() => void) | undefined;
     try {
       assertOwnerCurrent = params.expectedOwnerId
@@ -155,59 +163,32 @@ export const agentsHandlers: GatewayRequestHandlers = {
       respond(false, undefined, localStateOwnerChangedError(error));
       return;
     }
+    let preparation: PreparedAgentOnboarding | undefined;
+    if (params.onboarding) {
+      const identity = validateAgentIdInput(params.agentId ?? params.name, {
+        displayName: params.name,
+      });
+      if (!identity.ok) {
+        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, identity.message));
+        return;
+      }
+      try {
+        authority.assertCurrent();
+        const snapshot = await readConfigFileSnapshot();
+        if (params.accessPreset) {
+          resolveAgentCreationAccess(snapshot.authoredConfig, params.accessPreset);
+        }
+        diagnostics?.mark("inference");
+        preparation = await prepareAgentOnboarding(options, identity.agentId, params, snapshot);
+      } catch (error) {
+        const code =
+          error instanceof InvalidAccessError ? ErrorCodes.INVALID_REQUEST : ErrorCodes.UNAVAILABLE;
+        respond(false, undefined, errorShape(code, formatErrorMessage(error)));
+        return;
+      }
+    }
+    const application = createAgentConfigApplication(respond, !preparation);
     try {
-      using leases = new DisposableStack();
-      const operatorArgs = { client, context, hasCurrentClientAuthority };
-      const retainOperator = async (failure: string) => {
-        const op = await prepareGatewayOperatorRunAuthority(operatorArgs);
-        if (!op) {
-          throw new AgentCreationAccessError(failure);
-        }
-        leases.defer(op.release);
-        return op.authority;
-      };
-      const firstTurnFailure = "Could not retain operator authority for the agent's first turn.";
-      const attended = params.onboarding && params.accessPreset && isAttendedSessionCreator(client);
-      let operator =
-        inherit || attended
-          ? await retainOperator(inherit ? inheritMainRefusal : firstTurnFailure)
-          : undefined;
-      if (inherit && !operator?.scopes.includes("operator.admin")) {
-        throw new AgentCreationAccessError(inheritMainRefusal);
-      }
-      if (inherit) {
-        requireGatewayDeviceSource(
-          options,
-          operator?.signal,
-          new SessionMutationAuthorizationChangedError(
-            errorShape(ErrorCodes.INVALID_REQUEST, inheritMainRefusal),
-          ),
-        );
-      }
-      const assertPreset = params.accessPreset
-        ? readGatewayRequestMutationAuthority(options).assertCurrent
-        : undefined;
-      let preparation: PreparedAgentOnboarding | undefined;
-      if (params.onboarding) {
-        const identity = validateAgentIdInput(params.agentId ?? params.name, {
-          displayName: params.name,
-        });
-        if (!identity.ok) {
-          respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, identity.message));
-          return;
-        }
-        try {
-          diagnostics?.mark("inference");
-          preparation = await prepareAgentOnboarding(options, identity.agentId, params);
-        } catch (error) {
-          if (error instanceof SessionMutationAuthorizationChangedError) {
-            throw error;
-          }
-          respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)));
-          return;
-        }
-      }
-      const application = createAgentConfigApplication(respond, !preparation);
       diagnostics?.mark("persistAgent");
       const result = await createAgentConfigEntry(
         {
@@ -220,10 +201,14 @@ export const agentsHandlers: GatewayRequestHandlers = {
           avatar: params.avatar,
           beforePersistentApply: () => {
             assertOwnerCurrent?.();
-            (assertPreset ?? preparation?.assertAuthorityCurrent)?.();
+            authority.assertCurrent();
           },
-          assertBeforePublish: preparation?.assertCurrent ?? assertPreset,
-          ...(preparation ? { expectedConfigHash: preparation.expectedConfigHash } : {}),
+          ...(preparation
+            ? {
+                expectedConfigHash: preparation.expectedConfigHash,
+                assertBeforePublish: preparation.assertCurrent,
+              }
+            : { assertBeforePublish: authority.assertCurrent }),
           assertIdentityInputAllowed: captureGatewayClientUploadCommitGuard({
             method: "agents.create",
             requestParams: params,
@@ -276,16 +261,21 @@ export const agentsHandlers: GatewayRequestHandlers = {
               }),
               error: applicationError,
             }
-          : await completeAgentOnboarding(
-              options,
-              result.agentId,
-              undefined,
-              attended ? operator : undefined,
-            )
+          : await completeAgentOnboarding(options, result.agentId)
         : undefined;
-      if (onboarding?.status === "completed" && client && !operator) {
+      let onboardingOperatorAuthority:
+        | Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>
+        | undefined;
+      if (onboarding?.status === "completed" && client) {
         try {
-          operator = await retainOperator(firstTurnFailure);
+          onboardingOperatorAuthority = await prepareGatewayOperatorRunAuthority({
+            client,
+            context,
+            hasCurrentClientAuthority: options.hasCurrentClientAuthority,
+          });
+          if (!onboardingOperatorAuthority) {
+            throw new Error("Could not retain operator authority for the agent's first turn.");
+          }
         } catch (error) {
           onboarding = {
             status: "error",
@@ -308,33 +298,37 @@ export const agentsHandlers: GatewayRequestHandlers = {
         },
         undefined,
       );
-      if (onboarding?.status === "completed" && (!client || operator)) {
-        const firstTurn =
-          client && operator
+      if (onboarding?.status === "completed" && (!client || onboardingOperatorAuthority)) {
+        const onboardingOptions =
+          client && onboardingOperatorAuthority
             ? {
                 ...options,
                 client: {
                   ...client,
-                  internal: { ...client.internal, operatorRunAuthority: operator },
+                  internal: {
+                    ...client.internal,
+                    operatorRunAuthority: onboardingOperatorAuthority.authority,
+                  },
                 },
               }
             : options;
-        const retained = leases.move();
-        void runWithGatewayDetachedWorkContinuation(
-          () => startAgentOnboardingConversation(firstTurn, result.agentId, onboarding.sessionKey),
-          "agents:create-onboarding",
-        )
-          .catch((error: unknown) =>
-            context.logGateway.warn(
-              `could not start onboarding for agent ${result.agentId}: ${formatErrorMessage(error)}`,
-            ),
-          )
-          .finally(() => retained.dispose());
+        void runWithGatewayDetachedWorkContinuation(async () => {
+          try {
+            await startAgentOnboardingConversation(
+              onboardingOptions,
+              result.agentId,
+              onboarding.sessionKey,
+            );
+          } finally {
+            onboardingOperatorAuthority?.release();
+          }
+        }, "agents:create-onboarding").catch((error: unknown) => {
+          context.logGateway.warn(
+            `could not start onboarding for agent ${result.agentId}: ${formatErrorMessage(error)}`,
+          );
+        });
       }
     } catch (error) {
-      if (error instanceof AgentCreationAccessError) {
-        return respondError(respond, ErrorCodes.INVALID_REQUEST, error.message);
-      }
       if (error instanceof SessionMutationAuthorizationChangedError) {
         respond(false, undefined, error.error);
         return;

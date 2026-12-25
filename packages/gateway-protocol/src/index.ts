@@ -1,4 +1,3 @@
-export type { AgentsCreateParams } from "./schema/agents-create.js";
 export * from "./error-details.js";
 export {
   validateDiagnosticsCpuProfileParams,

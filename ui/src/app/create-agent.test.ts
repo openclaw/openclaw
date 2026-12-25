@@ -2,7 +2,7 @@
 import { createRouter, definePage, type RouterHistory } from "@openclaw/uirouter";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { GatewayBrowserClient } from "../api/gateway.ts";
+import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { AgentsListResult } from "../api/types.ts";
 import { locationForRoute, routePageSpec, type RouteId } from "../app-route-paths.ts";
 import { i18n } from "../i18n/index.ts";
@@ -273,48 +273,24 @@ describe("application agent creation", () => {
     );
     expect(toast.toasts[0]?.active).toBe(true);
     expect(toast.querySelector(".app-toast__description")?.textContent).toContain(
-      "Provider credentials expired",
+      "Check your account in Models and try again. Provider credentials expired",
     );
   });
 
-  it.each(["create", "recovery"])(
-    "warns once on disconnect during inherit-main %s",
-    async (step) => {
-      const verification = createDeferred<{ ok: boolean }>();
-      const { context, creationStarted, publishGateway, request, toast } = await fixture({
-        verification: verification.promise,
-      });
-      const creating = createApplicationAgent(context, {
-        name: "Scout",
-        avatar: null,
-        accessPreset: "inherit-main",
-      });
-      await creationStarted;
-      const lost = new Error("Connection lost");
-      const read = createDeferred<never>();
-      if (step === "recovery") {
-        request.mockReturnValueOnce(read.promise);
-        verification.reject(lost);
-        await vi.waitFor(() => expect(request).toHaveBeenCalledWith("config.get", {}));
-      }
-      publishGateway({ phase: "reconnecting" });
-      try {
-        await vi.waitFor(() =>
-          expect(toast.toasts[0]?.options.message).toContain(
-            "hasn’t confirmed whether your agent was saved",
-          ),
-        );
-      } finally {
-        if (step === "recovery") {
-          read.reject(lost);
-        } else {
-          verification.reject(lost);
-        }
-        await creating;
-      }
-      expect(toast.toasts).toHaveLength(1);
-    },
-  );
+  it.each([
+    ["inherit-main", "INVALID_REQUEST", "No agent with ID main. Choose Default or Restricted."],
+    [undefined, "INVALID_REQUEST", "Choose another name."],
+    ["restricted", "UNAVAILABLE", "Inference unavailable."],
+  ] as const)("reports %s creation failures with code %s", async (accessPreset, code, reason) => {
+    const { context, request, toast } = await fixture();
+    request.mockRejectedValueOnce(agentCreationRejection(reason, code));
+    await createApplicationAgent(context, { name: "Scout", avatar: null, accessPreset });
+    const expected =
+      accessPreset === "inherit-main"
+        ? reason
+        : `Couldn’t create an agent. Check your account in Models and try again. ${reason}`;
+    await vi.waitFor(() => expect(toast.toasts[0]?.options.message).toBe(expected));
+  });
 
   it("restores the prior chat if the same Gateway disconnects during verification", async () => {
     const verification = createDeferred<{ ok: boolean }>();
@@ -340,52 +316,6 @@ describe("application agent creation", () => {
     expect(context.agents.state.agentsList?.agents).toEqual([mainAgent]);
     expect(context.chatSubmissions.creation).toBeUndefined();
   });
-
-  it.each(["refused", "move-refused", "replaced"] as const)(
-    "opens inherit-main immediately and respects later intent: %s",
-    async (scenario) => {
-      const verification = createDeferred<{ ok: boolean; error?: string }>();
-      const { context, creationStarted, settledNavigation, publishGateway, toast } = await fixture({
-        verification: verification.promise,
-      });
-      const creating = createApplicationAgent(context, {
-        name: "Scout",
-        avatar: null,
-        accessPreset: "inherit-main",
-      });
-      await creationStarted;
-      await settledNavigation();
-      const pending = context.router.getState().location.pathname;
-      const replaced = scenario === "replaced";
-      const moved = scenario.startsWith("move") || replaced;
-      if (moved) {
-        context.navigate("chat", { pathname: "/chat/other" });
-        await settledNavigation();
-      }
-      if (replaced) {
-        publishGateway({ client: new GatewayBrowserClient({ url: "ws://gateway.test" }) });
-      }
-      const refused = !replaced;
-      verification.resolve({
-        ok: !refused,
-        error:
-          "inherit-main requires a current direct operator with admin access. Ask an admin to create this agent, or choose Default access or Restricted.",
-      });
-      await creating;
-      await settledNavigation();
-      expect(pending).toMatch(/^\/chat\/bot-/);
-      expect(context.router.getState().location.pathname).toBe(
-        moved ? "/chat/other" : "/chat/main",
-      );
-      expect(context.agents.state.agentsList?.agents ?? []).not.toContainEqual(
-        expect.objectContaining({ name: "Scout" }),
-      );
-      if (refused) {
-        await vi.waitFor(() => expect(toast.toasts).toHaveLength(1));
-        expect(toast.toasts[0]?.options.message).not.toContain("Check your account in Models");
-      }
-    },
-  );
 
   it.each(["route", "selection"] as const)(
     "finishes the bot and its chat in the background after newer %s intent",

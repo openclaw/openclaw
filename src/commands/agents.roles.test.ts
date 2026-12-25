@@ -3,6 +3,8 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { createAgentTeam } from "../agents/agent-team.js";
+import { resolveConfiguredToolPolicies } from "../agents/agent-tools.policy.js";
+import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -115,6 +117,70 @@ function existingFleet(): OpenClawConfig {
     tools: { agentToAgent: { enabled: false } },
   };
 }
+
+it("creates a ready Restricted agent and refuses to change its access through add", async () => {
+  const workspace = path.join(root, "finch");
+  const options = { name: "finch", workspace, nonInteractive: true };
+  await fs.writeFile(
+    configPath,
+    JSON.stringify({
+      ...existingFleet(),
+      tools: { profile: "coding", alsoAllow: ["read", "write", "exec"] },
+    }),
+  );
+  await agentsAddCommand({ ...options, accessPreset: "restricted" });
+  const cfg = await readConfig();
+  const entry = cfg.agents?.entries?.finch;
+  expect(entry?.newSessionPermissionMode).toBe("read-only");
+  const policies = resolveConfiguredToolPolicies({ cfg, agentTools: entry?.tools });
+  expect(
+    ["read", "write", "exec", "session_status"].filter((name) =>
+      isToolAllowedByPolicies(name, policies),
+    ),
+  ).toEqual(["session_status"]);
+  expect(await fs.readdir(workspace)).not.toContain("BOOTSTRAP.md");
+  await ensureAgentWorkspace({ dir: workspace, ensureBootstrapFiles: true });
+  expect(await fs.readdir(workspace)).not.toContain("BOOTSTRAP.md");
+  await expect(agentsAddCommand({ ...options, accessPreset: "inherit-main" })).rejects.toThrow(
+    "Access presets apply only to new agents. Choose a new ID or change the agent's settings.",
+  );
+  expect(await readConfig()).toEqual(cfg);
+});
+
+it("copies Main's access once, not its identity or workspace", async () => {
+  const access = {
+    tools: { profile: "coding", deny: ["browser"] },
+    sandbox: { mode: "all" },
+    newSessionPermissionMode: "guarded",
+  };
+  const main = { ...access, name: "Original", workspace: path.join(root, "main") };
+  await fs.writeFile(configPath, JSON.stringify({ agents: { entries: { main } } }));
+  const workspace = path.join(root, "scout");
+  await agentsAddCommand({
+    name: "scout",
+    workspace,
+    nonInteractive: true,
+    accessPreset: "inherit-main",
+  });
+  expect((await readConfig()).agents?.entries).toMatchObject({
+    main,
+    scout: { ...access, name: "scout", workspace },
+  });
+});
+
+it("does not substitute fleet defaults for a missing Main", async () => {
+  await fs.writeFile(configPath, JSON.stringify(existingFleet()));
+  const workspace = path.join(root, "scout");
+  await expect(
+    agentsAddCommand({
+      name: "scout",
+      workspace,
+      nonInteractive: true,
+      accessPreset: "inherit-main",
+    }),
+  ).rejects.toThrow(/main/i);
+  expect((await readConfig()).agents?.entries?.scout).toBeUndefined();
+});
 
 it.each([false, true])("rejects existing-roster onboarding (stale proposal: %s)", async (stale) => {
   const initial = { agents: { entries: { main: { name: "Existing owner" } } } };
@@ -288,47 +354,3 @@ it("rejects pending specialist deletion before publishing config or workspace", 
   expect(await fs.readFile(configPath, "utf8")).toBe(original);
   await expect(fs.access(workspaceRoot)).rejects.toMatchObject({ code: "ENOENT" });
 });
-
-const fullTools = {
-  profile: "full",
-  fs: { workspaceOnly: true },
-  exec: { mode: "ask" },
-};
-const limitedTools = { profile: "minimal", alsoAllow: [], deny: ["read", "exec"] };
-it.each([
-  [undefined, undefined, undefined],
-  ["inherit-main", fullTools, "guarded"],
-  ["restricted", limitedTools, "read-only"],
-] as const)("sets new-agent access: %s", async (accessPreset, tools, mode) => {
-  const main = { workspace: root, tools: fullTools, newSessionPermissionMode: "guarded" };
-  const agents = { entries: { main } };
-  await fs.writeFile(configPath, JSON.stringify({ agents }));
-  await agentsAddCommand({ name: "writer", role: "writer", nonInteractive: true, accessPreset });
-  const entries = (await readConfig()).agents!.entries!;
-  expect(entries.main).toEqual(main);
-  expect(entries.writer!.tools).toEqual(tools);
-  expect(entries.writer!.newSessionPermissionMode).toBe(mode);
-  expect(entries.writer!.subagents).toEqual({ allowAgents: [] });
-});
-
-it.each(["restricted", "inherit-main"] as const)(
-  "refuses noninteractive %s for an existing agent without writing config",
-  async (accessPreset) => {
-    const original = JSON.stringify({
-      agents: {
-        ownership: "explicit",
-        entries: { main: {}, writer: { tools: { profile: "messaging" } } },
-      },
-    });
-    await fs.writeFile(configPath, original);
-    await expect(
-      agentsAddCommand({
-        name: "writer",
-        workspace: path.join(root, "writer"),
-        nonInteractive: true,
-        accessPreset,
-      }),
-    ).rejects.toThrow("only to new agents");
-    expect(await fs.readFile(configPath, "utf8")).toBe(original);
-  },
-);

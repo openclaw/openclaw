@@ -1,15 +1,12 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
-import { AGENT_ACCESS_HELP } from "../agent-access.js";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 
 export const AgentsCreateParamsSchema = closedObject({
   name: NonEmptyString,
   accessPreset: Type.Optional(
-    Type.Union([Type.Literal("inherit-main"), Type.Literal("restricted")], {
-      description: AGENT_ACCESS_HELP,
-    }),
+    Type.Union([Type.Literal("restricted"), Type.Literal("inherit-main")]),
   ),
   agentId: Type.Optional(NonEmptyString),
   onboarding: Type.Optional(Type.Boolean()),

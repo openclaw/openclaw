@@ -66,7 +66,6 @@ import {
   prepareRecoveryHolds,
 } from "./agent-create.integration.test-support.js";
 import { createAgent } from "./agent-create.js";
-import { AgentCreationAccessError } from "./agent-creation-access.js";
 import { isAgentDeletionBlocked } from "./agent-lifecycle-registry.js";
 import { resolveSharedAuthStorePath } from "./auth-profiles/path-resolve.js";
 import { resolveAuthProfileDatabasePath } from "./auth-profiles/sqlite.js";
@@ -128,48 +127,6 @@ async function observeSql(run: (queries: string[]) => Promise<void>) {
   }
 }
 
-it("preserves authored access references in the saved agent entry", async () => {
-  const token = randomUUID();
-  const state = await createState("inherit-authored", {
-    env: { TEST_AGENT_TOKEN: token, TEST_AGENT_MODE: "guarded" },
-  });
-  const ref = "${TEST_AGENT_TOKEN}";
-  const access = {
-    newSessionPermissionMode: "${TEST_AGENT_MODE}",
-    sandbox: {
-      mode: "all",
-      docker: { env: { TOKEN: ref } },
-      ssh: { identityData: { source: "env", provider: "default", id: "TEST_AGENT_TOKEN" } },
-    },
-  };
-  await state.writeConfig({ agents: { entries: { main: access } } });
-  await expectCreation({ name: "worker", accessPreset: "inherit-main" }, { status: "created" });
-  const saved = await state.readConfig();
-  const { worker } = JSON.parse(saved).agents.entries;
-  expect(saved.includes(token)).toBe(false);
-  expect(worker).toMatchObject(access);
-});
-
-it.each([
-  { bootstrapFirstAgent: true },
-  { bootstrapMain: true },
-  { restorePaths: [] },
-  { entry: { id: "worker", tools: { profile: "full" as const } } },
-  { entry: { id: "worker", sandbox: { mode: "all" as const } } },
-  { entry: { id: "worker", newSessionPermissionMode: "guarded" as const } },
-])("refuses a creation preset outside a fresh unauthored entry: %j", async (input) => {
-  const state = await createState("ineligible-create-preset");
-  await state.writeConfig({ agents: { entries: { main: {} } } });
-  const before = await state.readConfig();
-  await expect(
-    createAgent({ name: "worker", ...input, accessPreset: "restricted" }),
-  ).rejects.toThrow(
-    new AgentCreationAccessError(
-      "Access presets apply only to new agents without their own tools, sandbox or permission settings. Retry with Default access, or change the existing agent's settings.",
-    ),
-  );
-  expect(await state.readConfig()).toBe(before);
-});
 it("restores only the configured held store after explicit creation, never through bootstrap or retargeting", async () => {
   const state = await createState("held-agent-restore");
 

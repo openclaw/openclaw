@@ -400,7 +400,6 @@ export async function isWorkspaceBootstrapPending(dir: string): Promise<boolean>
 type EnsureAgentWorkspaceParams = {
   dir?: string;
   ensureBootstrapFiles?: boolean;
-  skipSetupRitual?: boolean;
   purpose?: string;
   templates?: Partial<Record<"AGENTS.md" | "SOUL.md" | "IDENTITY.md", string>>;
   guard?: WorkspaceStateGuard;
@@ -508,7 +507,10 @@ async function ensureAgentWorkspaceOwned(
     assertHost?.();
   };
   const purpose = params?.purpose?.trim();
-  if (purpose && (params?.templates || getAgentWorkspaceAccess(dir))) {
+  if (
+    purpose &&
+    (params?.templates?.[DEFAULT_AGENTS_FILENAME] !== undefined || getAgentWorkspaceAccess(dir))
+  ) {
     throw new WorkspaceBootstrapSeedConflictError(
       "A custom agent purpose requires a local workspace without a bundled role.",
     );
@@ -688,7 +690,7 @@ async function ensureAgentWorkspaceOwned(
 
   if (!state.bootstrapSeededAt && !state.setupCompletedAt && !bootstrapExists) {
     if (
-      params.skipSetupRitual ||
+      params.templates?.[DEFAULT_IDENTITY_FILENAME] !== undefined ||
       (await workspaceProfileLooksConfigured({
         dir,
         includeGitEvidence: !reseedingExpiredWorkspaceState,

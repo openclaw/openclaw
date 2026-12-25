@@ -14,14 +14,12 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { hasOperatorReadAccess, hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
-import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
 import type { GatewayConnectionSnapshot } from "../gateway-connection-lifecycle.ts";
 import {
   formatMissingOperatorReadScopeMessage,
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
-import { showToast } from "../toast.ts";
 import type { AgentCreationAttempt, AgentCreationResult } from "./creation-recovery.ts";
 import type { AgentsPanel } from "./panels.ts";
 import type { ToolsEffectiveModelState } from "./tools-effective.ts";
@@ -292,13 +290,6 @@ export function createAgentCapability(gateway: AgentGateway) {
     state.connected = connected;
     if ((connectionChanged && (identityChanged || !connected)) || accessLost) {
       pendingDeletions = new Set();
-      if (!connected && state.pendingAgent && creationAttempts.has(state.pendingAgent.id)) {
-        showToast({
-          severity: "error",
-          message: t("agentChip.creationUncertain"),
-          durationMs: 12_000,
-        });
-      }
       state.pendingAgent = undefined;
       state.recentlyCreatedAgentId = undefined;
       retireAgentsRequest();
@@ -377,25 +368,18 @@ export function createAgentCapability(gateway: AgentGateway) {
     async create(
       name: string,
       onStarted?: (agentId: string) => void,
-      identity?: { avatar?: string | null; accessPreset?: AgentCreationAttempt["accessPreset"] },
+      identity?: Pick<AgentCreationAttempt, "avatar" | "accessPreset">,
     ): Promise<AgentCreationResult | null> {
       const client = state.client;
       if (!client || !state.connected || disposed || state.pendingAgent) {
         return null;
       }
-      const previous = [...creationAttempts.values()].find(
-        (entry) =>
-          entry.gatewayUrl === client.gatewayUrl &&
-          entry.name === name &&
-          entry.avatar === (identity?.avatar || undefined) &&
-          entry.accessPreset === identity?.accessPreset,
-      );
+      const prior = creationAttempts.get(client.gatewayUrl);
+      const previous = prior?.accessPreset === identity?.accessPreset ? prior : undefined;
       const attempt = previous ?? {
-        gatewayUrl: client.gatewayUrl,
         agentId: `bot-${crypto.randomUUID()}`,
         name,
-        ...(identity?.avatar ? { avatar: identity.avatar } : {}),
-        ...(identity?.accessPreset ? { accessPreset: identity.accessPreset } : {}),
+        ...identity,
       };
       const { agentId } = attempt;
       const pending = beginCreation({ id: agentId, name: attempt.name });
