@@ -35,34 +35,44 @@ const DEFAULT_FAL_VIDEO_MODEL = "fal-ai/minimax/video-01-live";
 const HEYGEN_VIDEO_AGENT_MODEL = "fal-ai/heygen/v2/video-agent";
 const HEYGEN_VIDEO_AGENT_LABEL = "HeyGen Video Agent";
 const PROMPT_ONLY_VIDEO_MODELS = [DEFAULT_FAL_VIDEO_MODEL, HEYGEN_VIDEO_AGENT_MODEL];
-const SEEDANCE_2_TEXT_IMAGE_VIDEO_MODELS = [
-  "bytedance/seedance-2.0/fast/text-to-video",
-  "bytedance/seedance-2.0/fast/image-to-video",
-  "bytedance/seedance-2.0/text-to-video",
-  "bytedance/seedance-2.0/image-to-video",
-] as const;
-const SEEDANCE_2_REFERENCE_VIDEO_MODELS = [
-  "bytedance/seedance-2.0/fast/reference-to-video",
-  "bytedance/seedance-2.0/reference-to-video",
-] as const;
-const SEEDANCE_2_VIDEO_MODELS = [
-  ...SEEDANCE_2_TEXT_IMAGE_VIDEO_MODELS,
-  ...SEEDANCE_2_REFERENCE_VIDEO_MODELS,
-] as const;
-const SEEDANCE_2_5_TEXT_IMAGE_VIDEO_MODELS = [
-  "bytedance/seedance-2.5/flash/text-to-video",
-  "bytedance/seedance-2.5/flash/image-to-video",
-  "bytedance/seedance-2.5/text-to-video",
-  "bytedance/seedance-2.5/image-to-video",
-] as const;
 type FalVideoControls = Pick<
   VideoGenerationModeCapabilities,
   "aspectRatios" | "resolutions" | "supportedDurationSeconds" | "supportsAudio"
 > & { framesPerSecond?: number };
 
-const SEEDANCE_2_DURATION_SECONDS = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
-const SEEDANCE_2_5_DURATION_SECONDS = Array.from({ length: 27 }, (_, index) => index + 4);
-const SEEDANCE_ASPECT_RATIOS = ["auto", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] as const;
+const SEEDANCE_RESOLUTIONS_BY_VERSION = {
+  "2.0": ["480p", "720p", "1080p", "4k"],
+  "2.0/fast": ["480p", "720p"],
+  "2.0/mini": ["480p", "720p"],
+  "2.0/us": ["480p", "720p", "1080p", "4k"],
+  "2.5": ["480p", "720p", "1080p", "4k"],
+  "2.5/flash": ["480p", "720p"],
+  "2.5/us": ["480p", "720p", "1080p", "4k"],
+  "2.6": ["720p", "1080p", "4k"],
+  "2.6/flash": ["720p", "1080p"],
+} as const;
+const SEEDANCE_VIDEO_CONTROLS: Readonly<Record<string, FalVideoControls>> = Object.fromEntries(
+  Object.entries(SEEDANCE_RESOLUTIONS_BY_VERSION).flatMap(([version, resolutions]) => {
+    const isVersion20 = version.startsWith("2.0");
+    return ["text-to-video", "image-to-video", "reference-to-video"].map((mode) => [
+      `bytedance/seedance-${version}/${mode}`,
+      {
+        ...(isVersion20 || mode !== "image-to-video"
+          ? { aspectRatios: ["auto", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] }
+          : {}),
+        resolutions,
+        supportedDurationSeconds: Array.from(
+          { length: isVersion20 ? 12 : 27 },
+          (_, index) => index + 4,
+        ),
+        supportsAudio: true,
+      } satisfies FalVideoControls,
+    ]);
+  }),
+);
+const SEEDANCE_REFERENCE_VIDEO_MODELS = Object.keys(SEEDANCE_VIDEO_CONTROLS).filter((model) =>
+  model.endsWith("/reference-to-video"),
+);
 const WAN_VIDEO_CONTROLS = {
   aspectRatios: ["16:9", "9:16", "1:1"],
   resolutions: ["480p", "580p", "720p"],
@@ -71,28 +81,7 @@ const WAN_VIDEO_CONTROLS = {
 } satisfies FalVideoControls;
 const FAL_VIDEO_CONTROLS: Readonly<Record<string, FalVideoControls>> = {
   ...Object.fromEntries(PROMPT_ONLY_VIDEO_MODELS.map((model) => [model, {}])),
-  ...Object.fromEntries(
-    SEEDANCE_2_VIDEO_MODELS.map((model) => [
-      model,
-      {
-        aspectRatios: SEEDANCE_ASPECT_RATIOS,
-        resolutions: model.includes("/fast/") ? ["480p", "720p"] : ["480p", "720p", "1080p", "4k"],
-        supportedDurationSeconds: SEEDANCE_2_DURATION_SECONDS,
-        supportsAudio: true,
-      } satisfies FalVideoControls,
-    ]),
-  ),
-  ...Object.fromEntries(
-    SEEDANCE_2_5_TEXT_IMAGE_VIDEO_MODELS.map((model) => [
-      model,
-      {
-        ...(model.endsWith("/text-to-video") ? { aspectRatios: SEEDANCE_ASPECT_RATIOS } : {}),
-        resolutions: model.includes("/flash/") ? ["480p", "720p"] : ["480p", "720p", "1080p", "4k"],
-        supportedDurationSeconds: SEEDANCE_2_5_DURATION_SECONDS,
-        supportsAudio: true,
-      } satisfies FalVideoControls,
-    ]),
-  ),
+  ...SEEDANCE_VIDEO_CONTROLS,
   "fal-ai/kling-video/v2.1/master/text-to-video": {
     aspectRatios: ["16:9", "9:16", "1:1"],
     supportedDurationSeconds: [5, 10],
@@ -117,13 +106,13 @@ const SEEDANCE_REFERENCE_MAX_VIDEOS = 3;
 const SEEDANCE_REFERENCE_MAX_AUDIOS = 3;
 const SEEDANCE_REFERENCE_MAX_FILES = 12;
 const SEEDANCE_REFERENCE_MAX_IMAGES_BY_MODEL = Object.fromEntries(
-  SEEDANCE_2_REFERENCE_VIDEO_MODELS.map((model) => [model, SEEDANCE_REFERENCE_MAX_IMAGES]),
+  SEEDANCE_REFERENCE_VIDEO_MODELS.map((model) => [model, SEEDANCE_REFERENCE_MAX_IMAGES]),
 );
 const SEEDANCE_REFERENCE_MAX_VIDEOS_BY_MODEL = Object.fromEntries(
-  SEEDANCE_2_REFERENCE_VIDEO_MODELS.map((model) => [model, SEEDANCE_REFERENCE_MAX_VIDEOS]),
+  SEEDANCE_REFERENCE_VIDEO_MODELS.map((model) => [model, SEEDANCE_REFERENCE_MAX_VIDEOS]),
 );
 const SEEDANCE_REFERENCE_MAX_AUDIOS_BY_MODEL = Object.fromEntries(
-  SEEDANCE_2_REFERENCE_VIDEO_MODELS.map((model) => [model, SEEDANCE_REFERENCE_MAX_AUDIOS]),
+  SEEDANCE_REFERENCE_VIDEO_MODELS.map((model) => [model, SEEDANCE_REFERENCE_MAX_AUDIOS]),
 );
 const DEFAULT_HTTP_TIMEOUT_MS = 30_000;
 const DEFAULT_OPERATION_TIMEOUT_MS = 1_200_000;
@@ -228,7 +217,7 @@ function resolveFalVideoModelCapabilities(
   base: VideoGenerationProviderCapabilities,
 ): VideoGenerationProviderCapabilities {
   const controls = buildFalVideoModeCapabilities(model);
-  const reference = isFalSeedance2ReferenceModel(model);
+  const reference = isFalSeedanceReferenceModel(model);
   const referenceLimits = reference
     ? {
         maxInputImages: SEEDANCE_REFERENCE_MAX_IMAGES,
@@ -262,10 +251,8 @@ function resolveFalVideoModelCapabilities(
   };
 }
 
-function isFalSeedance2ReferenceModel(model: string): boolean {
-  return SEEDANCE_2_REFERENCE_VIDEO_MODELS.includes(
-    model as (typeof SEEDANCE_2_REFERENCE_VIDEO_MODELS)[number],
-  );
+function isFalSeedanceReferenceModel(model: string): boolean {
+  return SEEDANCE_REFERENCE_VIDEO_MODELS.includes(model);
 }
 
 function resolveFalReferenceUrl(
@@ -329,7 +316,7 @@ function buildFalVideoRequestBody(
     prompt: req.prompt,
   };
 
-  if (isFalSeedance2ReferenceModel(model)) {
+  if (isFalSeedanceReferenceModel(model)) {
     for (const [field, assets, mimeType, label] of [
       ["image_urls", req.inputImages, "image/png", "reference image"],
       ["video_urls", req.inputVideos, "video/mp4", "reference video"],
@@ -367,7 +354,7 @@ function validateFalVideoReferenceInputs(req: VideoGenerationRequest, model: str
       throw new Error(error);
     }
   }
-  if (isFalSeedance2ReferenceModel(model)) {
+  if (isFalSeedanceReferenceModel(model)) {
     for (const [count, max, label] of [
       [imageCount, SEEDANCE_REFERENCE_MAX_IMAGES, "reference images"],
       [videoCount, SEEDANCE_REFERENCE_MAX_VIDEOS, "reference videos"],
@@ -413,7 +400,7 @@ function resolveFalQueueRemainingMs(
       defaultTimeoutMs: resolvePositiveTimerTimeoutMs(defaultTimeoutMs, 1),
     });
   } catch {
-    throw new Error(`fal video generation did not finish in time (last status: ${lastStatus})`);
+    throw new Error(`${deadline.label} did not finish in time (last status: ${lastStatus})`);
   }
 }
 
@@ -542,10 +529,22 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
       );
       const operationDeadline = createProviderOperationDeadline({
         timeoutMs: operationTimeoutMs,
-        label: "fal video generation",
+        label: submitted.request_id
+          ? `fal video generation request ${submitted.request_id}`
+          : "fal video generation",
       });
       let completedResult: ReturnType<typeof readFalCompletedQueueResult>;
       let lastStatus = "unknown";
+      const pollFalJson = (params: Parameters<typeof fetchFalJson>[0]) =>
+        fetchFalJson(params).catch((error: unknown) => {
+          if (error instanceof Error && error.name === "TimeoutError") {
+            throw new Error(
+              `${operationDeadline.label}: ${error.message} (last status: ${lastStatus})`,
+              { cause: error },
+            );
+          }
+          throw error;
+        });
       for (;;) {
         const requestTimeoutMs = resolveFalQueueRemainingMs(
           operationDeadline,
@@ -553,7 +552,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
           DEFAULT_HTTP_TIMEOUT_MS,
         );
         const statusPayload = readFalQueueResponse(
-          await fetchFalJson({
+          await pollFalJson({
             url: statusUrl,
             init: { method: "GET", headers },
             timeoutMs: requestTimeoutMs,
@@ -568,7 +567,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         lastStatus = status;
         if (status === "COMPLETED") {
           completedResult = readFalCompletedQueueResult(
-            await fetchFalJson({
+            await pollFalJson({
               url: responseUrl,
               init: { method: "GET", headers },
               timeoutMs: resolveFalQueueRemainingMs(

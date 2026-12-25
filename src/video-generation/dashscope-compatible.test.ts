@@ -126,6 +126,30 @@ it.each<[string, Partial<VideoRequest>, Record<string, unknown>]>([
 ])("builds %s parameters", (model, req, expected) => {
   expect(buildParameters(videoRequest({ model, ...req }))).toEqual(expected);
 });
+describe("videos above the configured media cap", () => {
+  const generateOversized = (video_url: string) => {
+    const { fetchFn, calls } = taskFetch({
+      poll: Response.json({ output: { task_status: "SUCCEEDED", video_url } }),
+      download: videoResponse("too-large"),
+    });
+    const cfg = { agents: { defaults: { mediaMaxMb: 0.000001 } } };
+    return { calls, result: runTask(fetchFn, { req: videoRequest({ cfg }) }) };
+  };
+
+  it("returns the signed hosted link without submitting again", async () => {
+    const url = "https://results.example/video.mp4?Expires=1&OSSAccessKeyId=id&Signature=example";
+    const { calls, result } = generateOversized(url);
+    expect((await result).videos).toEqual([
+      { url, mimeType: "video/mp4", fileName: "video-1.mp4", metadata: { sourceUrl: url } },
+    ]);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("withholds a link that carries a key", async () => {
+    const { result } = generateOversized("https://results.example/video.mp4?api_key=private");
+    await expect(result).rejects.toThrow("Qwen generated video download exceeds 1 bytes");
+  });
+});
 it("rejects an empty video body", async () => {
   await expect(downloadVideo(vi.fn(async () => videoResponse("")))).rejects.toThrow(malformed);
 });
@@ -372,7 +396,11 @@ describe("DashScope operation deadlines", () => {
         fetchFn.mock.calls.length === 1 ? { task_id: "pending" } : { task_status: "PENDING" };
       return Response.json({ output });
     });
-    await timesOut(runTask(fetchFn, { defaultTimeoutMs: 100 }), 100, /timed out after 100ms/);
+    await timesOut(
+      runTask(fetchFn, { defaultTimeoutMs: 100 }),
+      100,
+      /task pending timed out after 100ms/,
+    );
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
   });

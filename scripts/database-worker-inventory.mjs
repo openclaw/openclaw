@@ -920,10 +920,13 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
-        operations: ["readUnconditionalReportParent"],
-        binding: "tail",
+        operations: [
+          "readIndexedTranscriptHeader",
+          "readIndexedTranscriptReport",
+          "readIndexedCustomBranchSequences",
+        ],
         evidence:
-          "Only the prepare command in session-accessor.sqlite-transcript-reports.worker.ts reaches this lookup through prepareTranscriptReportSelection with an empty customTypes list. The assistant path and the typed legacy output path skip it.",
+          "Three worker paths reach readIndexedTranscriptReport (session-accessor.sqlite-transcript-reports.worker.ts, session-cold-storage-read.worker.ts, and legacy owed output recovery through session-pending-input-legacy-output.kernel.ts). readIndexedCustomBranchSequences is called only by readSessionTranscriptMaintenance in session-transcript-hydration-read.worker.ts, and readIndexedTranscriptHeader is shared exclusively by those two indexed readers.",
       },
       {
         tier: "W",
@@ -3710,6 +3713,7 @@ const workerModules = new Set([
   "src/config/sessions/session-transcript-replay.kernel.ts",
   "src/plugins/installed-plugin-snapshot-candidates.kernel.ts",
   "src/config/sessions/session-accessor.sqlite-compaction.ts",
+  "src/config/sessions/session-accessor.sqlite-parent-fork-read.ts",
   "src/agents/sandbox/persistent-exec-store.kernel.ts",
   "src/state/openclaw-agent-execution-maintenance.ts",
   "src/config/sessions/session-accessor.sqlite-entry-identity.ts",

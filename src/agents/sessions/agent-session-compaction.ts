@@ -138,10 +138,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   ) => void;
   private assertContextReplacementActive?: () => void;
   private readonly callableToolNames?: ReadonlySet<string>;
+  private readonly rejectedCompactionRequests?: AgentSessionConfig["rejectedCompactionRequests"];
 
   constructor(config: AgentSessionConfig) {
     super(config);
     this.callableToolNames = config.callableToolNames;
+    this.rejectedCompactionRequests = config.rejectedCompactionRequests;
   }
 
   [agentSessionSetContextReplacementHook](
@@ -578,6 +580,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             systemPrompt,
             tools,
             options: coldOptions,
+            rejectedRequests: this.rejectedCompactionRequests,
             getDeferredToolNames: this[agentSessionDeferredToolNames],
             promptTokens: Math.floor(
               (inputTokens - fixedTokens - transport.additionalInputTokens) / SAFETY_MARGIN,

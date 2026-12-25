@@ -34,7 +34,10 @@ import {
 } from "../infra/device-pairing-identity.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
 import type { PairedDevice } from "../infra/device-pairing.types.js";
-import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  SessionAccessRefusedError,
+} from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getCanonicalGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -133,7 +136,7 @@ export function admitSessionPrincipalScope(
   if (operation === "activity-summary") {
     throw new OperatorRefusalError("role-denies");
   }
-  throw new Error("Session principal has no current run authority.");
+  throw new SessionAccessRefusedError("Session principal has no current run authority.");
 }
 
 export function refuseSessionPrincipalAccess(
@@ -145,6 +148,9 @@ export function refuseSessionPrincipalAccess(
     (error.code === ErrorCodes.FORBIDDEN || error.code === ErrorCodes.INVALID_REQUEST)
   ) {
     throw new OperatorRefusalError("invitation-ended");
+  }
+  if (error.code === ErrorCodes.FORBIDDEN || error.code === ErrorCodes.INVALID_REQUEST) {
+    throw new SessionAccessRefusedError(error.message);
   }
   throw new Error(error.message);
 }
@@ -762,9 +768,11 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       if (!tokenCurrent && !tokenlessIdentityCurrent && !listedBrowserApproved) {
         refuse();
       }
+      const token = paired?.tokens?.operator;
+      const tokenScopes = token?.scopes ?? [];
       scopes = intersectOperatorScopes(scopes, [
         ...(tokenCurrent
-          ? (paired?.tokens?.operator?.scopes ?? [])
+          ? intersectOperatorScopes(tokenScopes, token?.person?.deviceScopes ?? tokenScopes)
           : (paired?.approvedScopes ?? paired?.scopes ?? [])),
         ...(policy?.grant ?? []),
       ]);

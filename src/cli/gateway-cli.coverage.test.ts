@@ -336,6 +336,26 @@ describe("gateway-cli coverage", () => {
     },
   );
 
+  it.each([8, 9, 11])("reports omitted types for a stability summary of %i types", async (size) => {
+    const byType = Object.fromEntries(Array.from({ length: size }, (_, i) => [`event.${i}`, 1]));
+    callGateway.mockResolvedValue({
+      count: size,
+      capacity: 500,
+      dropped: 0,
+      events: [],
+      summary: { byType },
+    });
+    await runGatewayCommand(["stability"]);
+    const types = runtimeLogs.find((line) => line.includes("Types:"));
+    expect(types?.match(/event\.\d+=1/g)).toHaveLength(8);
+    expect(types).not.toContain("event.8=1");
+    if (size > 8) {
+      expect(types).toContain(`+${size - 8} more`);
+    } else {
+      expect(types).not.toContain("more");
+    }
+  });
+
   it("prints the latest stability bundle without calling Gateway", async () => {
     const tempDir = tempDirs.make("openclaw-gateway-cli-bundle-");
     const bundleDir = path.join(tempDir, "logs", "stability");
