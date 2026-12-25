@@ -167,6 +167,9 @@ The browser opens view-only. Choose **Take control** to use the keyboard and poi
 - A tab that the agent opens comes to the front. After the agent closes its tabs, the pane shows an
   empty tab.
 - Taking control does not pause the agent. Stop its run first if it is still working.
+- Desktop reaches the browser only when the Gateway uses Docker through a local Unix socket. With a
+  remote `DOCKER_HOST` or Docker context, Desktop does not offer the browser, and opening it directly
+  shows the reason.
 - A Gateway in a bridge-networked container cannot reach the browser's viewer, so Desktop shows an
   error instead of the browser. Run the Gateway on the Docker host, or give its container host
   networking.

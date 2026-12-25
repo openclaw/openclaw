@@ -721,7 +721,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
           caller.assertCurrent();
           if (!target || !context.desktopSessionRegistry) {
             throw new Error(
-              "No running headed sandbox browser is available for this session. Start it with the browser tool, then reopen Desktop.",
+              "No running headed sandbox browser is available for this session. It needs `headless: false` and `noVncEnabled: true`. Let the agent open a page with the browser tool, then reopen Desktop.",
             );
           }
           const observed = await observeSandboxDesktop({

@@ -16,7 +16,7 @@ import { isNoVncEnabled, NOVNC_PASSWORD_ENV_KEY } from "./novnc-auth.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
 
-/** Docker gave no answer. The message is safe to show; Docker's own text stays in the cause. */
+/** The browser cannot be checked or shown now. The message is safe to show; Docker's own text stays in the cause. */
 export class SandboxBrowserLookupError extends Error {}
 
 function describeDockerFailure(causes: unknown[]): string | undefined {
@@ -53,7 +53,9 @@ export async function readSandboxBrowserObserverTarget(params: {
     const signal = AbortSignal.timeout(5_000);
     const endpoint = await resolveLocalDockerEndpoint(signal);
     if (!endpoint) {
-      return undefined;
+      throw new SandboxBrowserLookupError(
+        "Desktop can show the sandbox browser only when the Gateway reaches Docker through a local Unix socket. The Gateway's Docker host or context names another kind of endpoint. Run the Gateway on the Docker host with a local Docker socket, then reopen Desktop.",
+      );
     }
     const engine = bindDockerEndpoint(endpoint);
     const name = buildSandboxContainerName(
@@ -66,10 +68,14 @@ export async function readSandboxBrowserObserverTarget(params: {
       includeObserverDetails: true,
       signal,
     });
+    if (state.exists && state.paused) {
+      throw new SandboxBrowserLookupError(
+        "The sandbox browser is paused. Reopen Desktop when it runs again.",
+      );
+    }
     if (
       !state.exists ||
       !state.running ||
-      state.paused ||
       state.labels?.["openclaw.sessionKey"] !== scopeKey ||
       state.labels["openclaw.sandboxBrowser"] !== "1" ||
       !state.configHash
@@ -145,6 +151,9 @@ export async function readSandboxBrowserObserverTarget(params: {
     }
     return { containerId: state.id, noVncHost: address.host, noVncPort: address.port, password };
   } catch (error) {
+    if (error instanceof SandboxBrowserLookupError) {
+      throw error;
+    }
     const causes = collectNestedErrorCandidates(error);
     const reason = describeDockerFailure(causes);
     if (reason) {

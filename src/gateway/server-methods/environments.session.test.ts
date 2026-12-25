@@ -309,6 +309,17 @@ it("discovers and observes an existing sandbox browser through the session opera
         ? { code: 1, stdout: "", stderr: dockerFailure }
         : inspectDocker(engine, args, options),
     );
+    const expectObserveRefused = async (reason: string) => {
+      const [observed, , refused] = await invokeEnvironment(
+        "desktop.observe",
+        { source: { kind: "sandbox", sessionKey: identity.sessionKey } },
+        context,
+        client,
+      );
+      expect(observed).toBe(false);
+      expect(refused.message).toContain(reason);
+      expect(refused.message).not.toContain("example");
+    };
     for (const [failure, reason] of [
       ["Cannot connect to the Docker daemon at unix:///example.sock", "not running"],
       [
@@ -318,15 +329,7 @@ it("discovers and observes an existing sandbox browser through the session opera
     ] as const) {
       dockerFailure = failure;
       await expectWorkerStatusWithoutSandbox();
-      const [reached, , denied] = await invokeEnvironment(
-        "desktop.observe",
-        { source: { kind: "sandbox", sessionKey: identity.sessionKey } },
-        context,
-        client,
-      );
-      expect(reached).toBe(false);
-      expect(denied.message).toContain(reason);
-      expect(denied.message).not.toContain("example.sock");
+      await expectObserveRefused(reason);
     }
     execute.mockRejectedValueOnce(Object.assign(new Error("docker not found"), { code: "ENOENT" }));
     await expectWorkerStatusWithoutSandbox();
@@ -345,9 +348,14 @@ it("discovers and observes an existing sandbox browser through the session opera
       async () => {
         execute.mockClear();
         await expectWorkerStatusWithoutSandbox();
+        await expectObserveRefused("local Unix socket");
         expect(execute).not.toHaveBeenCalled();
       },
     );
+    inspect.State.Paused = true;
+    await expectWorkerStatusWithoutSandbox();
+    await expectObserveRefused("is paused");
+    inspect.State.Paused = false;
     let current = true;
     execute.mockImplementation(async (engine, args, options) => {
       if (args[0] === "inspect") {
