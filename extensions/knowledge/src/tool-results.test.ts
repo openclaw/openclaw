@@ -847,7 +847,7 @@ it.each(["decision", "event"] as const)(
     }
     for (const scenario of ["requirements", "reordered", "shared"] as const) {
       const originals = [];
-      const links = [s.project.id, s.person.id];
+      const links: string[] = [s.project.id, s.person.id];
       const text = "The team chose the " + scenario + " plan.";
       for (const index of [0, 1]) {
         const ordered = index && scenario !== "requirements" ? links.toReversed() : links;
