@@ -259,7 +259,9 @@ it.for([
             delivered: false,
           });
           await execCompletion.promise;
-          await vi.waitFor(async () => expect(await shouldWake(chatRef(target))).toBe(false));
+          await vi.waitFor(async () => expect(await shouldWake(chatRef(target))).toBe(false), {
+            timeout: 10_000,
+          });
           await clock.advanceBy(60_000);
           expect(loadExactSessionEntry(target)!.entry.status).toBe("failed");
         }

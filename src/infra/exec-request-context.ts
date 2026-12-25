@@ -72,6 +72,7 @@ type ExecRequestTurn = {
 const state = resolveGlobalSingleton(Symbol.for("openclaw.execRequestContext"), () => ({
   context: new AsyncContext<ExecRequestTurn>(Symbol.for("openclaw.execRequestContext.turn")),
   turns: new Set<ExecRequestTurn>(),
+  waitingResults: new Set<readonly ExecRequestOwner[]>(),
 }));
 const EVENT_OWNERS = Symbol.for("openclaw.execRequestEventOwners");
 type OwnedEvent = { [EVENT_OWNERS]?: readonly ExecRequestOwner[] };
@@ -250,6 +251,17 @@ export function captureExecRequestCustodySelection(
           origin.acceptsRequest(owner.identity),
         ),
     ) === true;
+}
+
+/** Keeps a request stoppable while a result waits for its turn; the process record may be gone. */
+export function holdExecRequestOwners(owners: readonly ExecRequestOwner[]): () => void {
+  const held = [...owners];
+  state.waitingResults.add(held);
+  return () => state.waitingResults.delete(held);
+}
+
+export function waitingExecRequestOwners(): ExecRequestOwner[] {
+  return [...state.waitingResults].flat();
 }
 
 export type ExecRequestSelection = ExecRequestIdentity & { includeUnboundActions?: boolean };

@@ -4,6 +4,7 @@ import {
   cancelExecRequestOwners,
   execRequestMatches,
   readExecRequestOwners,
+  waitingExecRequestOwners,
   type ExecRequestIdentity,
   type ExecRequestOwner,
   type ExecRequestSelection,
@@ -299,6 +300,7 @@ function collectExecRequestOwners(
     ...queued.flatMap(({ events }) =>
       events.flatMap((event) => readExecRequestOwners(event) ?? []),
     ),
+    ...waitingExecRequestOwners(),
   ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
   return { owners, queued, initialSessions, sessionOwners, serviceWakes };

@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -6,6 +7,11 @@ import type {
 } from "../auto-reply/reply/session-event-contract.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
+import {
+  createExecRequestOwner,
+  withExecRequestOwners,
+  type ExecRequestOwner,
+} from "../infra/exec-request-context.js";
 import { SessionAccessRefusedError } from "../infra/operator-authority-error.js";
 import { SystemEventQueueFullError } from "../infra/system-events.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
@@ -99,6 +105,7 @@ function owed(
   options: {
     admit?: () => Promise<{ target: SessionEventTarget }>;
     requester?: string;
+    request?: ExecRequestOwner;
     sourceRunId?: string;
   } = {},
 ) {
@@ -112,6 +119,7 @@ function owed(
       originFacts: { sourceRunId: options.sourceRunId },
     },
     requester: options.requester ?? "owner",
+    options: options.request && withExecRequestOwners({}, [options.request]),
     admit: options.admit ?? (async () => ({ target })),
   });
 }
@@ -167,6 +175,29 @@ test("a stopped turn withholds its result", async () => {
   expect(turns()).toEqual(["a"]);
   expect(withheld).toEqual([["a", "user-stop"]]);
   await expect(result.settled).resolves.toBe(false);
+});
+
+test("Stop finds a waiting result whose process record is gone", async () => {
+  const request = (runId: string) => createExecRequestOwner({ runId, agentId: "main", sessionKey });
+  const running = createDeferredCore<SessionEventOutcome>();
+  mocks.enqueue.mockImplementationOnce(() => ({
+    ...turn({ status: "cancelled" }),
+    settled: running.promise,
+  }));
+  owed("a", { request: request("first") });
+  await vi.advanceTimersByTimeAsync(1_000);
+  const second = owed("b", { request: request("second") });
+
+  expect(captureExecRequestCancellation({ agentId: "main", sessionKey }).cancel()).toBe(true);
+  running.resolve({ status: "cancelled", executionStarted: true, delivered: false });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(turns()).toEqual(["a"]);
+  expect(withheld).toEqual([
+    ["a", "user-stop"],
+    ["b", "user-stop"],
+  ]);
+  await expect(second.settled).resolves.toBe(false);
+  expect(captureExecRequestCancellation({ agentId: "main", sessionKey }).owners).toEqual([]);
 });
 
 test("a result the agent already read starts no turn", async () => {

@@ -18,7 +18,11 @@ import {
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
+import {
+  holdExecRequestOwners,
+  readExecRequestOwners,
+  withExecRequestOwners,
+} from "../infra/exec-request-context.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
 import {
@@ -65,6 +69,7 @@ type OwedWakeReceipt = {
 type Part = { withdrawn: boolean; settled: Deferred<boolean> };
 type Waiting = OwedWake & {
   parts: Part[];
+  releaseRequest: () => void;
   /** The loop is working on it, so only the loop may end it: its row may already hold others. */
   taken?: boolean;
   cancelTurn?: () => boolean;
@@ -90,7 +95,11 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
   if (same) {
     same.parts.push(part);
   } else {
-    waiting.push({ ...wake, parts: [part] });
+    waiting.push({
+      ...wake,
+      parts: [part],
+      releaseRequest: holdExecRequestOwners(readExecRequestOwners(wake.options ?? {}) ?? []),
+    });
   }
   if (!chats.has(key)) {
     chats.set(key, waiting);
@@ -243,6 +252,7 @@ async function gather(waiting: Waiting[], head: Waiting, admissions: Admission[]
     head.owed = { ...head.owed, text };
     for (const item of others) {
       head.parts.push(...item.parts);
+      item.releaseRequest();
       waiting.splice(waiting.indexOf(item), 1);
     }
     bindGatewayContextResolver(target, getSharedGatewayContextResolver(targets));
@@ -341,6 +351,7 @@ function finish(waiting: Waiting[], item: Waiting, read: boolean) {
   if (index !== -1) {
     waiting.splice(index, 1);
   }
+  item.releaseRequest();
   for (const part of item.parts) {
     part.settled.resolve(read);
   }
