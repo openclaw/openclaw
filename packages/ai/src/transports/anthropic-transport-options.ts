@@ -1,4 +1,5 @@
 import {
+  resolveClaudeModelIdentity,
   usesClaude5RequestContract,
   type Model,
   type SimpleStreamOptions,
@@ -67,7 +68,8 @@ export function resolveAnthropicTransportOptions(
     modelContextWindow: model.contextWindow,
     modelMaxTokens: model.maxTokens,
     requestedMaxTokens: options?.maxTokens,
-    useModelDefault: usesClaude5RequestContract(model),
+    useModelDefault:
+      usesClaude5RequestContract(model) || !resolveClaudeModelIdentity(model).startsWith("claude-"),
   });
   if (baseMaxTokens === undefined) {
     throw new Error(

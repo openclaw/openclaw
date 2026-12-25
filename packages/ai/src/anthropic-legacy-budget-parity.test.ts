@@ -24,7 +24,7 @@ async function captureBudgetRequest(
   modelOverrides: Partial<Model<"anthropic-messages">> = {},
 ) {
   const model = makeAnthropicTransportModel({
-    id: "manual-budget-fixture",
+    id: "claude-3-7-sonnet-20250219",
     name: "Manual budget fixture",
     maxTokens: 65_536,
     params: { claudeCapabilities: { adaptiveThinking: false } },
