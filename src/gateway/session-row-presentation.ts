@@ -543,7 +543,7 @@ export function prepareProjectedSessionPresentation(
       readBackgroundActivity(record.materialized.source.backgroundProcessScope),
       now,
       run?.active,
-      fullRow,
+      fullRow && options.rowMode !== "compact",
     );
     const preparedFacts = record.facts?.present();
     const childOwnerSessionKeys = resolveSessionChildOwners({

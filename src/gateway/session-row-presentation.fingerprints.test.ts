@@ -159,7 +159,7 @@ it("stops compact goal reads at the first owed child without invalidating the fu
       const full = presentation.present(record);
       expect(full).toMatchObject({ goalRunState: "waiting", goalWaitingChildren: 3 });
       using visited = vi.spyOn(subagentRuns, "isCompletionAuthorityRetired");
-      for (const rowMode of ["sidebar", "dashboard"] as const) {
+      for (const rowMode of ["sidebar", "dashboard", "compact"] as const) {
         visited.mockClear();
         const compact = presentation.present(record, { rowMode });
         expect.soft(visited, rowMode).toHaveBeenCalledOnce();
