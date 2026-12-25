@@ -203,17 +203,19 @@ export async function hydrateChatHistory(
           if (!isCurrent()) {
             return undefined;
           }
-          if (requests.subscriptionError) {
+          const failure = requests.subscriptionError;
+          if (failure) {
             setChatHistoryLoad(state, {
               phase: "failed",
               sessionKey,
               requestAgentId,
               startup: method === "chat.startup",
-              message: requests.subscriptionError,
+              ...failure,
               retryable: requests.historyLoad.phase === "failed" && requests.historyLoad.retryable,
-              outcome: "error",
             });
-            switchTiming?.finish("error");
+            if (failure.outcome) {
+              switchTiming?.finish(failure.outcome);
+            }
           }
           return undefined;
         }

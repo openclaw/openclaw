@@ -1,7 +1,7 @@
 import { routeIdFromPath } from "../app-route-paths.ts";
-import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { peekSessionNavigationKey } from "../lib/sessions/navigation-handoff.ts";
 import { CONFIG_PAGE_IDS } from "../pages/config/config-sections.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 
@@ -40,7 +40,10 @@ export type ControlUiInteractionHandle = {
 type GatewaySnapshot = ApplicationGateway["snapshot"];
 
 type TimingRouter = {
-  getState: () => { location?: { pathname?: string } | null };
+  getState: () => {
+    location?: { pathname?: string } | null;
+    matches?: readonly { location: { pathname: string }; data?: unknown }[];
+  };
   subscribe: (listener: () => void) => () => void;
 };
 
@@ -184,11 +187,6 @@ function resolveChatSessionRouteKey(pathname: string, basePath: string): string 
   if (!pathname || routeIdFromPath(pathname, basePath) !== "chat") {
     return null;
   }
-  const target = sessionRefFromPath(pathname, basePath);
-  if (target?.kind === "short") {
-    // A title change rewrites the slug, not the chat.
-    return `${target.agentId}/${target.shortId}`;
-  }
   const normalizedBase = basePath.endsWith("/") ? basePath.slice(0, -1) : basePath;
   const rel =
     normalizedBase && pathname.startsWith(normalizedBase)
@@ -240,6 +238,15 @@ export function startControlUiInteractionTiming(
   let paletteHandle: ControlUiInteractionHandle | null = null;
   let flushInFlight = false;
   let retryBackoffActive = false;
+
+  // A title change rewrites the address of the chat that is already open.
+  const rewritesOpenChat = (prevPath: string, nextPath: string): boolean => {
+    const sessionKey = peekSessionNavigationKey(gateway, nextPath);
+    const open = router.getState().matches?.find((match) => match.location.pathname === prevPath);
+    // SAFETY: Only session routes carry a session key; other route data leaves it undefined.
+    const data = open?.data as { sessionKey?: string } | undefined;
+    return sessionKey !== undefined && data?.sessionKey === sessionKey;
+  };
 
   const isEligible = (snapshot: GatewaySnapshot): boolean =>
     !serverDisabled &&
@@ -557,7 +564,10 @@ export function startControlUiInteractionTiming(
         }
       }
 
-      if (nextSessionRouteKey !== prevSessionRouteKey) {
+      if (
+        nextSessionRouteKey !== prevSessionRouteKey &&
+        !(nextSessionRouteKey && rewritesOpenChat(prevPath, nextPath))
+      ) {
         pendingSwitch?.cancel();
         pendingSwitch = null;
         switchClaimed = false;
