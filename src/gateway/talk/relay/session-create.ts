@@ -27,6 +27,7 @@ import {
   submitRealtimeAgentConsultWorkingResponse,
 } from "./forced-consults.js";
 import { resolveTalkRealtimeRelayPresentation } from "./issues.js";
+import { RelayLateResults } from "./late-results.js";
 import {
   adoptTalkRealtimeRelaySession,
   cancelTalkRealtimeRelayProviderToolCall,
@@ -653,6 +654,7 @@ export function createTalkRealtimeRelaySession(
     pendingWorkingToolResults: new Map(),
     forcedTerminalProviderResults: new Map(),
     toolResultEpoch: 0,
+    lateResults: new RelayLateResults(getActiveRelay),
     ...(params.cfg ? { voiceConfig: params.cfg } : {}),
     voiceSessionCreated: false,
     voiceTranscriptSeq: 0,

@@ -29,6 +29,7 @@ import type { GatewayRequestContext } from "../../server-methods/shared-types.js
 import type { TalkClientRunAuthority } from "../client-run-authority.js";
 import type { TalkAgentConsultAuthority } from "../client-tool-authority.js";
 import type { PreparedTalkSessionTarget } from "../session-target.types.js";
+import type { RelayLateResults } from "./late-results.js";
 import type { RelayToolCallLedger } from "./tool-call-ledger.js";
 
 export const RELAY_SESSION_TTL_MS = 30 * 60 * 1000;
@@ -109,6 +110,7 @@ export class TalkRealtimeRelayOutputOwnership {
   responseId?: string;
   drain?: { promise: Promise<void>; resolve: () => void };
   private cancelledTerminal?: { responseId?: string };
+  private waitingSpeech: Array<() => boolean> = [];
 
   constructor(
     private readonly activeTurnId: () => string | undefined,
@@ -119,6 +121,19 @@ export class TalkRealtimeRelayOutputOwnership {
 
   get discarding(): boolean {
     return this.phase === "discarding";
+  }
+
+  whenIdle(speak: () => boolean): void {
+    this.waitingSpeech.push(speak);
+    this.sendWaitingSpeech();
+  }
+
+  private sendWaitingSpeech(): void {
+    while (this.phase === "unowned" && this.waitingSpeech.length > 0) {
+      if (this.waitingSpeech.shift()!()) {
+        return;
+      }
+    }
   }
 
   isDiscarding(generation: number): boolean {
@@ -191,6 +206,7 @@ export class TalkRealtimeRelayOutputOwnership {
     }
     this.drain?.resolve();
     Object.assign(this, { phase: "unowned" as const, turnId: undefined, responseId: undefined });
+    queueMicrotask(() => this.sendWaitingSpeech());
     return cancelled ? "cancelled" : "completed";
   }
 
@@ -267,6 +283,8 @@ export type RelayAgentRunRegistration = {
   run: RelayAgentRun;
   onSessionIdChanged?: (sessionId: string) => void;
   isCurrent: (phase?: "active" | "completion") => boolean;
+  isRunning: () => boolean;
+  onEnded: (report: () => void) => void;
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
@@ -301,6 +319,7 @@ export type RelaySession = {
   pendingWorkingToolResults: Map<string, Promise<void>>;
   forcedTerminalProviderResults: Map<string, ForcedTerminalProviderResult>;
   toolResultEpoch: number;
+  lateResults: RelayLateResults;
   voiceConfig?: OpenClawConfig;
   voiceSessionSource?: ClientVoiceSessionSource;
   voiceSessionCreated: boolean;
@@ -514,6 +533,7 @@ export function resetTalkRealtimeRelayContinuity(
   reason = "session.continuity.reset",
 ): TalkEvent | undefined {
   session.toolResultEpoch += 1;
+  session.lateResults.discard();
   const retiredCallIds = new Set<string>([
     ...session.activeAgentToolCalls.keys(),
     ...session.toolCalls.cancelledCallIds(),

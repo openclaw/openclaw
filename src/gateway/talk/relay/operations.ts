@@ -4,7 +4,10 @@ import { formatErrorMessage as formatError } from "../../../infra/errors.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
-import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
+import {
+  buildRealtimeVoiceAgentCancelProviderResult,
+  resolveRealtimeVoiceAgentControlIntent,
+} from "../../../talk/agent-run-control-shared.js";
 import {
   controlTalkAgentRun,
   type RealtimeVoiceAgentControlResult,
@@ -190,6 +193,7 @@ function finishRelaySessionClose(
   session.transcriptReadiness.close();
   session.harness.close();
   session.outputOwnership.drain?.resolve();
+  session.lateResults.close();
   relaySessions.delete(session.id);
   drainingRelaySessions.add(session);
   forgetUnifiedTalkSession(session.id);
@@ -332,9 +336,15 @@ export function submitTalkRealtimeRelayToolResult(params: {
     .handles()
     .find((handle) => handle.id === params.callId);
 
+  const final = params.options?.willContinue !== true;
+  const result =
+    final && !cancelledAgentCall
+      ? session.lateResults.settle(session.activeAgentToolCalls.get(params.callId), params.result)
+      : params.result;
+
   if (forcedConsult) {
     return submitForcedTalkRealtimeRelayToolResult(session, forcedConsult, {
-      result: params.result,
+      result,
       options: params.options,
     });
   }
@@ -374,7 +384,6 @@ export function submitTalkRealtimeRelayToolResult(params: {
   ) {
     throw new Error("Realtime provider does not support suppressed tool results");
   }
-  const final = params.options?.willContinue !== true;
   const turnId = ensureRelayTurn(session);
   const epoch = session.toolResultEpoch;
   const onAccepted = () => {
@@ -390,7 +399,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
     broadcastToolResultToOwner(session, {
       callId: params.callId,
       turnId,
-      result: params.result,
+      result,
       final,
     });
   };
@@ -398,7 +407,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
     const completion = submitFinalProviderToolResult({
       session,
       callId: params.callId,
-      result: params.result,
+      result,
       options: params.options,
       onAccepted,
     });
@@ -407,7 +416,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
   const submit = () =>
     session.bridge.submitToolResult(
       resolveRelayProviderToolCallId(session, params.callId),
-      params.result,
+      result,
       params.options,
     );
   const pendingWorking = session.pendingWorkingToolResults.get(params.callId);
@@ -538,6 +547,9 @@ export function prepareTalkRealtimeRelayAgentControl(
   });
   return async () => {
     assertCurrent();
+    if (resolveRealtimeVoiceAgentControlIntent(params).mode === "cancel") {
+      session.lateResults.discard();
+    }
     const result = await controlTalkAgentRun({
       sessionKey: canonicalKey,
       runTarget,
@@ -601,6 +613,10 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   turnId?: string;
 }) {
   const session = getRelaySession(params.relaySessionId, params.connId);
+  const reason = params.reason ?? "client-cancelled";
+  if (reason !== "barge-in") {
+    session.lateResults.discard();
+  }
   const turnId = session.harness.talk.activeTurnId;
   if (!turnId) {
     return { status: "idle" as const };
@@ -612,7 +628,6 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   if (session.outputOwnership.phase !== "unowned" && session.outputOwnership.turnId !== turnId) {
     return { status: "stale" as const };
   }
-  const reason = params.reason ?? "client-cancelled";
   if (reason !== "barge-in") {
     cancelTalkVoiceSessionChange(session.id, session.connId, session.sessionTarget.agentId);
   }
