@@ -387,6 +387,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "memory.citations": "Memory Citations Mode",
   auth: "Auth",
   "auth.profiles": "Auth Profiles",
+  "auth.profiles.*.quotaReservePercent": "Auth Profile Quota Reserve",
   "auth.order": "Auth Profile Order",
   acp: "ACP",
   "acp.enabled": "ACP Enabled",

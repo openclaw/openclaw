@@ -6,6 +6,7 @@ import {
 } from "../../../plugins/provider-runtime.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolveExternalCliAuthOverlayScopeFromSelection } from "../../auth-profiles/external-cli-auth-selection.js";
+import { refreshAuthProfileQuotaReserves } from "../../auth-profiles/quota-reserve-refresh.js";
 import { resolveSharedNativeLoginRoute } from "../../harness/support.js";
 import type { AgentHarnessImplementation } from "../../harness/types.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../../model-auth-provider-config.js";
@@ -108,6 +109,15 @@ export async function loadRunAuthProfileStore(params: {
         params.agentDir,
         authStoreOptions,
       )));
+  await refreshAuthProfileQuotaReserves({
+    cfg: params.config,
+    store,
+    agentDir: params.agentDir,
+    providers: [
+      params.provider,
+      ...(params.pluginHarnessOwnsTransport ? [OPENAI_PROVIDER_ID] : []),
+    ],
+  });
 
   const preferredProfileId =
     externalCliAuthScope.ignoreAutoPreferredProfile && !lockedProfileId

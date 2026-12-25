@@ -137,6 +137,7 @@ type CodexAppServerJsonClientOptions = Pick<
   | "authBindingFingerprint"
   | "preparedAuth"
   | "authRequirement"
+  | "enforceQuotaReserve"
   | "agentDir"
   | "config"
 > & {
@@ -170,6 +171,14 @@ export async function requestCodexAppServerJson<T = JsonValue | undefined>(
   return withCodexAppServerJsonRequest<T>(params);
 }
 
+export function codexRequestUsesQuota(method: string, requestParams?: unknown): boolean {
+  if (method === "thread/goal/set") {
+    const { status } = (requestParams ?? {}) as { status?: unknown };
+    return status === undefined || status === "active";
+  }
+  return method === "turn/start" || method === "review/start" || method === "thread/compact/start";
+}
+
 export async function withCodexAppServerJsonRequest<T>(
   params: CodexAppServerJsonClientOptions & { method: string; requestParams?: unknown },
   run?: (request: CodexAppServerScopedRequest) => Promise<T>,
@@ -184,6 +193,7 @@ export async function withCodexAppServerJsonRequest<T>(
     return await withCodexAppServerJsonClient(
       {
         ...params,
+        enforceQuotaReserve: codexRequestUsesQuota(params.method, params.requestParams),
         timeoutMessage: `codex app-server ${params.method} timed out`,
       },
       async (request, _client, scope) => {
@@ -391,6 +401,7 @@ export async function withCodexAppServerJsonClient<T>(
           authBindingFingerprint: params.authBindingFingerprint,
           preparedAuth: params.preparedAuth,
           authRequirement: params.authRequirement,
+          enforceQuotaReserve: params.enforceQuotaReserve ?? false,
           agentDir: params.agentDir,
           config: params.config,
           abandonSignal: timeoutController.signal,

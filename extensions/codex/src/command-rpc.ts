@@ -18,6 +18,7 @@ import { resolveCodexAppServerPreparedAuthHandoff } from "./app-server/auth-brid
 import {
   resolveCodexAppServerAuthProfileId,
   resolveCodexAppServerAuthProfileStore,
+  resolveCodexControlAuthProfile,
   type resolveCodexAppServerAuthProfileIdForAgent,
 } from "./app-server/auth-profile.js";
 import {
@@ -48,6 +49,7 @@ import type {
 import { isJsonObject } from "./app-server/protocol.js";
 import type { CodexControlRequestObservation } from "./app-server/request-observation.js";
 import {
+  codexRequestUsesQuota,
   requestCodexAppServerJson,
   withCodexAppServerJsonClient,
   type CodexAppServerScopedRequest,
@@ -167,7 +169,15 @@ export async function prepareCodexControlSessionAuth(
     if (!model) {
       throw new Error("This session has no model. Choose a model before using Codex commands.");
     }
-    const authProfileId = entry?.authProfileOverride ?? options.authProfileId;
+    const attachedProfileId = entry?.authProfileOverride ?? options.authProfileId;
+    const { authProfileId, belowReserve } =
+      entry?.authProfileOverride && entry.authProfileOverrideSource !== "auto"
+        ? { authProfileId: attachedProfileId, belowReserve: false }
+        : await resolveCodexControlAuthProfile({
+            authProfileId: attachedProfileId,
+            agentDir,
+            config,
+          });
     const store = await resolveCodexAppServerAuthProfileStore({ agentDir, config, authProfileId });
     const { plan, attempts } = prepareAgentRuntimeAuth({
       provider: model.provider,
@@ -177,7 +187,7 @@ export async function prepareCodexControlSessionAuth(
       workspaceDir,
       authProfileStore: store,
       sessionAuthProfileId: authProfileId,
-      sessionAuthProfileSource: entry?.authProfileOverrideSource,
+      sessionAuthProfileSource: belowReserve ? "user" : entry?.authProfileOverrideSource,
       harnessId: "codex",
       harnessAuthBootstrap: "harness",
     });
@@ -319,6 +329,7 @@ export async function codexControlRequest(
       storePath: options.storePath,
       agentDir: options.agentDir,
       isolated: options.isolated,
+      enforceQuotaReserve: codexRequestUsesQuota(method, requestParams),
       ...(options.catalogPreview
         ? {
             catalogPreview: true as const,

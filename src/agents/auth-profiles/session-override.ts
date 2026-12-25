@@ -33,6 +33,7 @@ import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import { resolveModelRouteIntent } from "../model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { authProfilesLog } from "./constants.js";
+import { refreshAuthProfileQuotaReserves } from "./quota-reserve-refresh.js";
 import { createSelectedAuthProfileUnavailableError } from "./selection-error.js";
 import { resolveSessionAuthProfilePreference } from "./selection-preference.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./source-check.js";
@@ -350,12 +351,14 @@ async function resolveSessionAuthProfileOverride(
     profileId: sessionEntry.authProfileOverride,
   });
   const providers = uniqueProviders(provider, params.acceptedProviderIds);
+  await refreshAuthProfileQuotaReserves({ cfg, store, agentDir, providers });
   const orderResolutions = providers.map((candidateProvider) =>
     resolveAuthProfileOrderWithMetadata({
       cfg,
       store,
       provider: candidateProvider,
       forModel: sessionEntry.model,
+      enforceQuotaReserve: true,
     }),
   );
   const order = [...new Set(orderResolutions.flatMap((resolution) => resolution.profileIds))];

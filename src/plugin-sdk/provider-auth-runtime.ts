@@ -22,6 +22,7 @@ import { renderOAuthPage } from "../shared/oauth-page.js";
 import { parseOAuthAuthorizationInput } from "./provider-oauth-runtime.js";
 
 export { resolveEnvApiKey } from "../agents/model-auth-env.js";
+export { resolveAutomaticAuthProfileId } from "../agents/auth-profiles/quota-reserve-refresh.js";
 export { withPersonalAuthProfileStore } from "../agents/auth-profiles/personal-store.js";
 export { withAuthProfileStoreAtEffect } from "../agents/auth-profiles/store-runtime.js";
 export { isUserModelAuthProfileId } from "../state/user-model-account-id.js";

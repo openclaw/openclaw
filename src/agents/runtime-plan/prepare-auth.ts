@@ -10,6 +10,7 @@ import {
   resolveAuthProfileEligibility,
   resolveAuthProfileOrderWithMetadata,
 } from "../auth-profiles/order.js";
+import { createQuotaReserveError } from "../auth-profiles/quota-reserve.js";
 import { resolveStoredCredentialReadOnlyAvailability } from "../auth-profiles/read-only-availability.js";
 import {
   createSelectedAuthProfileUnavailableError,
@@ -410,7 +411,23 @@ export function prepareAgentRuntimeAuth(
           forModel: params.modelId,
           readinessMode: "read-only",
           includePendingOAuthRefresh: true,
+          enforceQuotaReserve: true,
         });
+  if (
+    store &&
+    !lockedProfileId &&
+    !providerHasDirectMaterial &&
+    resolvedAutomaticOrder.profileIds.length === 0 &&
+    resolvedAutomaticOrder.quotaReserveProfileIds
+  ) {
+    throw createQuotaReserveError({
+      cfg: params.config,
+      store,
+      provider: params.provider,
+      modelId: params.modelId,
+      profileIds: resolvedAutomaticOrder.quotaReserveProfileIds,
+    });
+  }
   const automaticOrderResolution = prependAuthProfilePin(resolvedAutomaticOrder, lockedProfileId);
   const providerPreferredProfileId =
     harnessAllowsAuthProfileForwarding &&
@@ -613,6 +630,15 @@ export function prepareAgentRuntimeAuth(
         modelId: params.modelId,
         profileIds: [decision.source.profileId],
         resetProfileIds: decision.cooldownProfiles?.map((profile) => profile.profileId),
+      });
+    }
+    if (store && !lockedProfileId && resolvedAutomaticOrder.quotaReserveProfileIds) {
+      return createQuotaReserveError({
+        cfg: params.config,
+        store,
+        provider: params.provider,
+        modelId: params.modelId,
+        profileIds: resolvedAutomaticOrder.quotaReserveProfileIds,
       });
     }
     const fenceError = resolveProviderModelRouteFenceError({

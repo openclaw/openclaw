@@ -64,6 +64,7 @@ import {
   CODEX_CONVERSATION_THREAD_DEVELOPER_INSTRUCTIONS,
   prepareCodexConversationBinding,
   resolveConversationAppServerRuntime,
+  resolveConversationAuthProfileId,
   type CodexConversationConfig,
 } from "./conversation-binding-preparation.js";
 import {
@@ -125,8 +126,13 @@ async function runBoundTurn(params: {
       assertCodexBindingMayBeReplaced(binding, "running a conversation-bound Codex thread");
       let threadId = binding.threadId;
       const requestedWorkspaceDir = binding.cwd || params.data.workspaceDir;
-      const reviewerModelProvider = await resolveModelBackedReviewerPolicyProvider({
+      const authProfileId = await resolveConversationAuthProfileId({
         authProfileId: binding.authProfileId,
+        source: params.data.source,
+        ...agentLookup,
+      });
+      const reviewerModelProvider = await resolveModelBackedReviewerPolicyProvider({
+        authProfileId,
         modelProvider: binding.modelProvider,
         ...agentLookup,
       });
@@ -168,7 +174,7 @@ async function runBoundTurn(params: {
         ? await resolveCodexAppServerRequestModelSelection({
             model: binding.model,
             modelProvider: binding.modelProvider,
-            authProfileId: binding.authProfileId,
+            authProfileId,
             ...agentLookup,
           })
         : undefined;
@@ -185,7 +191,7 @@ async function runBoundTurn(params: {
         assertCurrentAsync: assertCurrent,
         startOptions: runtime.start,
         timeoutMs: runtime.requestTimeoutMs,
-        authProfileId: binding.authProfileId,
+        authProfileId,
         ...agentLookup,
       } satisfies CodexAppServerClientOptions;
       const client = await getLeasedSharedCodexAppServerClient(clientOptions);
@@ -327,11 +333,12 @@ async function runBoundTurn(params: {
           const patch = {
             ...(incognito ? { conversationIncognito: true } : {}),
             clientId: client.getInstanceId(),
+            ...(authProfileId !== binding.authProfileId ? { authProfileId } : {}),
             cwd: response.thread.cwd ?? (networkProxyBindingChanged ? workspaceDir : binding.cwd),
             model: response.model ?? modelSelection?.model ?? binding.model,
             reasoningEffort: response.reasoningEffort,
             modelProvider: await normalizeCodexAppServerBindingModelProvider({
-              authProfileId: binding.authProfileId,
+              authProfileId,
               modelProvider:
                 response.modelProvider ?? modelSelection?.modelProvider ?? binding.modelProvider,
               ...agentLookup,
@@ -345,7 +352,7 @@ async function runBoundTurn(params: {
                   binding: {
                     threadId,
                     ...patch,
-                    authProfileId: binding.authProfileId,
+                    authProfileId,
                     serviceTier: serviceTier ?? undefined,
                     networkProxyProfileName: runtime.networkProxy?.profileName,
                     networkProxyConfigFingerprint: runtime.networkProxy?.configFingerprint,

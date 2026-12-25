@@ -7,6 +7,7 @@ import {
   assertOperatorModelAllowed,
 } from "./admitted-run-context.js";
 import { externalCliDiscoveryScoped } from "./auth-profiles/external-cli-discovery.js";
+import { hasQuotaReserves, QUOTA_RESERVE_ERROR_CODE } from "./auth-profiles/quota-reserve.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
 import {
   FailoverError,
@@ -149,7 +150,7 @@ async function runWithModelFallbackInternal<T>(
   const attempts: FallbackAttempt[] = [...(stickyFallback?.attempts ?? []), ...rateLimit.attempts];
   const profileIdsByCandidate = new Map<ModelFallbackCandidate, string[]>();
   let lastError: unknown;
-  let requestedModelMemoryNotice: typeof MODEL_MEMORY_FAILURE_NOTICE | undefined;
+  let requestedModelNotice: string | undefined;
   let transcriptRejection:
     | { provider: string; model: string; error: TranscriptContinuationUnsupportedError }
     | undefined;
@@ -280,6 +281,16 @@ async function runWithModelFallbackInternal<T>(
     let quotaRequiresAuthPreparation = false;
     let eligiblePin: string | undefined;
     if (authRuntime && authStore) {
+      if (hasQuotaReserves(params.cfg)) {
+        const { refreshAuthProfileQuotaReserves } =
+          await import("./auth-profiles/quota-reserve-refresh.js");
+        await refreshAuthProfileQuotaReserves({
+          cfg: params.cfg,
+          store: authStore,
+          agentDir: params.agentDir,
+          providers: [candidate.provider],
+        });
+      }
       const { authSelection, profileIds, unavailableReason, pin } = plan.profilesFor(
         candidate,
         authStore,
@@ -635,7 +646,14 @@ async function runWithModelFallbackInternal<T>(
       !normalized.providerAuthoredUserMessage &&
       normalized.userMessage === MODEL_MEMORY_FAILURE_NOTICE
     ) {
-      requestedModelMemoryNotice = MODEL_MEMORY_FAILURE_NOTICE;
+      requestedModelNotice = MODEL_MEMORY_FAILURE_NOTICE;
+    }
+    if (
+      isPrimary &&
+      normalized instanceof FailoverError &&
+      normalized.code === QUOTA_RESERVE_ERROR_CODE
+    ) {
+      requestedModelNotice = normalized.userMessage;
     }
     lastError = normalized;
     await recordFailure(normalized, candidates[failedNextCandidateIndex]);
@@ -688,7 +706,7 @@ async function runWithModelFallbackInternal<T>(
     attempts,
     candidates,
     lastError,
-    requestedModelMemoryNotice,
+    requestedModelNotice,
     label: "models",
     formatAttempt: ({ provider, model, error, reason }) =>
       `${provider}/${model}: ${error}${reason ? ` (${reason})` : ""}`,

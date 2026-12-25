@@ -102,6 +102,7 @@ export function planModelFallback(
             forModel: candidate.model,
             readinessMode: authRuntime ? "execution" : "read-only",
             includePendingOAuthRefresh: true,
+            enforceQuotaReserve: true,
           });
       let profileIds = profileOrder?.profileIds ?? [];
       if (eligiblePin) {

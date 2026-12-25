@@ -280,6 +280,7 @@ export function createModelAuthAvailabilityResolver(
         preferredProfile: preferredProfileId,
         forModel,
         readinessMode: "read-only",
+        quotaReserveLast: true,
       }),
       pinnedProfileId,
     );

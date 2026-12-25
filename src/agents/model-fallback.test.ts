@@ -22,6 +22,7 @@ import {
   createOAuthRefreshFence,
 } from "./auth-profiles/oauth-refresh-marker.js";
 import { resolveAuthProfileEligibility } from "./auth-profiles/order.js";
+import { createQuotaReserveError } from "./auth-profiles/quota-reserve.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { computeNextProfileUsageStats } from "./auth-profiles/usage-failure-state.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
@@ -415,6 +416,42 @@ describe("runWithModelFallback", () => {
       { code, error: "fallback selected profile missing", status: undefined },
     ]);
     expect(error.message).not.toMatch(/HTTP 401|re-authenticate|Authentication failed/i);
+  });
+
+  it("uses the model fallback for a quota reserve, and names it when no model answers", async () => {
+    const profileId = "openai:reserved";
+    const cfg: OpenClawConfig = {
+      ...createModelFallbackConfig("openai/gpt-5.5", ["anthropic/claude-opus-4-6"]),
+      auth: {
+        profiles: { [profileId]: { provider: "openai", mode: "token", quotaReservePercent: 20 } },
+      },
+    };
+    const store: AuthProfileStore = {
+      version: AUTH_STORE_VERSION,
+      profiles: { [profileId]: { type: "token", provider: "openai", token: "synthetic" } },
+    };
+    const agentDir = installAuthStore(store);
+    const reserved = () =>
+      createQuotaReserveError({ cfg, store, provider: "openai", profileIds: [profileId] });
+    const params = { cfg, provider: "openai", model: "gpt-5.5", agentDir };
+
+    const answered = await runWithModelFallback({
+      ...params,
+      run: vi.fn().mockRejectedValueOnce(reserved()).mockResolvedValueOnce("ok"),
+    });
+    expect(answered).toMatchObject({ result: "ok", provider: "anthropic" });
+    expect(store.usageStats).toBeUndefined();
+
+    const error = await expectFallbackSummary(
+      runWithModelFallback({
+        ...params,
+        run: failInOrder(
+          reserved(),
+          new FailoverError("fallback failed", { reason: "server_error", provider: "anthropic" }),
+        ),
+      }),
+    );
+    expect(error.userMessage).toContain("quota reserve");
   });
 
   it.each(["harness-owned explicit", "automatic"] as const)(

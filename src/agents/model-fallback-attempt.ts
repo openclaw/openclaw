@@ -20,7 +20,6 @@ import {
   resolveModelFallbackError,
   type FallbackAttemptRecord,
 } from "./failover-error.js";
-import type { MODEL_MEMORY_FAILURE_NOTICE } from "./failover/assistant-request-failure-copy.js";
 import { isLikelyContextOverflowError } from "./failover/classify.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "./failover/error.js";
 import {
@@ -648,7 +647,7 @@ export function throwFallbackFailureSummary(params: {
   attempts: FallbackAttempt[];
   candidates: ModelFallbackCandidate[];
   lastError: unknown;
-  requestedModelMemoryNotice?: typeof MODEL_MEMORY_FAILURE_NOTICE;
+  requestedModelNotice?: string;
   label: string;
   formatAttempt: (attempt: FallbackAttempt) => string;
   soonestCooldownExpiry?: number | null;
@@ -704,7 +703,7 @@ export function throwFallbackFailureSummary(params: {
       rateLimitRetriesExhausted: lastAttempt?.rateLimitRetriesExhausted,
       rateLimitResetAt: lastAttempt?.rateLimitResetAt,
       code: lastAttempt?.code,
-      userMessage: lastPublicError?.userMessage ?? params.requestedModelMemoryNotice,
+      userMessage: lastPublicError?.userMessage ?? params.requestedModelNotice,
       providerAuthoredUserMessage: lastPublicError?.providerAuthoredUserMessage,
       cause: params.lastError instanceof Error ? params.lastError : undefined,
       sessionId: params.attribution?.sessionId,

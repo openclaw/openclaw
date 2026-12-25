@@ -579,6 +579,46 @@ describe("createOpenClawTools browser plugin integration", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("checks a reserve only for tools using that provider and never bills an ambient key", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "env-key");
+    const usageRequest = vi.fn(async () => new Response("unavailable", { status: 503 }));
+    vi.stubGlobal("fetch", usageRequest);
+    try {
+      const config: OpenClawConfig = {
+        ...authConfig("ACME_API_KEY"),
+        auth: {
+          profiles: {
+            "openai:reserved": { provider: "openai", mode: "oauth", quotaReservePercent: 20 },
+          },
+        },
+      };
+      const { context } = resolveTools({
+        config,
+        agentDir: TEST_AGENT_DIR,
+        authProfileStore: {
+          version: 1,
+          profiles: {
+            "acme:profile": { type: "api_key", provider: "acme", key: "profile-key" }, // pragma: allowlist secret
+            "openai:reserved": {
+              type: "oauth",
+              provider: "openai",
+              access: "subscription-access",
+              refresh: "subscription-refresh",
+              expires: Date.now() + 3_600_000,
+              accountId: "reserved-account",
+            },
+          },
+        },
+      });
+      await expect(context.resolveApiKeyForProvider?.("acme")).resolves.toBe("profile-key");
+      expect(usageRequest).not.toHaveBeenCalled();
+      await expect(context.resolveApiKeyForProvider?.("openai")).resolves.toBeUndefined();
+      expect(usageRequest).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps the plugin tool getter live across authored source reloads", () => {
     const sourceConfig = { gateway: { publicOrigin: "https://first.example" } };
     const firstRuntimeConfig = { ...sourceConfig, plugins: { allow: ["memory-core"] } };

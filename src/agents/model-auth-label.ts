@@ -110,10 +110,17 @@ function resolveModelAuthLabelFromStore(
         store,
         provider: acceptedProvider,
         preferredProfile: profileOverride,
+        quotaReserveLast: true,
       }),
     ),
   );
-  const candidates = [profileOverride, ...order].filter(Boolean) as string[];
+  const automaticOverride =
+    profileOverride !== undefined &&
+    order.includes(profileOverride) &&
+    resolveCollapsedSessionAuthPinSource(params.sessionEntry) !== "user";
+  const candidates = (automaticOverride ? order : [profileOverride, ...order]).filter(
+    Boolean,
+  ) as string[];
   const providerEntryProfileRef = resolveProviderEntryApiKeyProfileReference({
     cfg: params.cfg,
     provider: providerKey,
