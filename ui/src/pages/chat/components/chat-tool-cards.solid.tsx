@@ -1,9 +1,8 @@
 import type { ProgressCardStep } from "@openclaw/gateway-protocol";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { Errored, For, Loading, Show, createMemo, lazy, useContext } from "solid-js";
+import { Errored, Loading, Show, createMemo, lazy, useContext } from "solid-js";
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
-import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { readToolApprovalReviews } from "../../../lib/chat/tool-approval-reviews.ts";
@@ -25,6 +24,7 @@ import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { addressedSession } from "../chat-spawned-subagent.ts";
 import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
 import { LoadingToolRow, ToolIcon } from "./chat-tool-card-chrome.tsx";
 import type { ToolCardProps } from "./chat-tool-card-types.ts";
@@ -81,54 +81,17 @@ function progressReceiptLabel(card: ToolCard, outcome: ToolCardOutcome) {
             : t("sessionProgressCard.receipt.cleared");
 }
 
+const ApprovalReviews = lazy(() => import("./chat-tool-card-row.solid.tsx"), {
+  export: "ApprovalReviews",
+});
+
 export function ToolApprovalReviews(props: { card: ToolCard }) {
   const reviews = createMemo(() => readToolApprovalReviews(props.card.details));
   return (
     <Show when={reviews().length > 0}>
-      <div class="chat-tool-reviews">
-        <For each={reviews()}>
-          {(review) => {
-            const adverse = ["denied", "timed_out", "aborted"].includes(review.status);
-            const key =
-              review.status === "in_progress"
-                ? "reviewing"
-                : review.status === "timed_out"
-                  ? "timedOut"
-                  : review.status;
-            return (
-              <div class="chat-tool-review" data-review-status={review.status}>
-                <div class="chat-tool-review__header">
-                  <span class="chat-tool-review__icon">
-                    <Icon name={adverse ? "shieldX" : "shieldCheck"} />
-                  </span>
-                  <span class="chat-tool-review__label">
-                    {t(`chat.toolCards.review.${key}`, { reviewer: review.label })}
-                  </span>
-                  <For
-                    each={[
-                      { kind: "risk", level: review.riskLevel },
-                      { kind: "authorization", level: review.userAuthorization },
-                    ]}
-                  >
-                    {(chip) => (
-                      <Show when={chip.level}>
-                        <span class="chat-tool-review__chip">
-                          {t(`chat.toolCards.review.${chip.kind}`, { level: chip.level! })}
-                        </span>
-                      </Show>
-                    )}
-                  </For>
-                </div>
-                <Show when={review.status !== "in_progress"}>
-                  <div class="chat-tool-review__rationale">
-                    {review.rationale ?? t("chat.toolCards.review.noRationale")}
-                  </div>
-                </Show>
-              </div>
-            );
-          }}
-        </For>
-      </div>
+      <ChatLazyBoundary>
+        <ApprovalReviews reviews={reviews()} />
+      </ChatLazyBoundary>
     </Show>
   );
 }

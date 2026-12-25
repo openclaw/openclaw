@@ -1,6 +1,7 @@
 import { dynamic, type JSX } from "@solidjs/web";
 import { createMemo, For, Loading, Match, Show, Switch } from "solid-js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
+import type { ToolApprovalReview } from "../../../../../src/shared/tool-approval-reviews.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
@@ -131,6 +132,55 @@ function ReviewStatus(props: { id: string }) {
     }
   };
   return <Loading fallback={t("common.loading")}>{label()}</Loading>;
+}
+
+export function ApprovalReviews(props: { reviews: ToolApprovalReview[] }) {
+  return (
+    <div class="chat-tool-reviews">
+      <For each={props.reviews}>
+        {(review) => {
+          const adverse = ["denied", "timed_out", "aborted"].includes(review.status);
+          const key =
+            review.status === "in_progress"
+              ? "reviewing"
+              : review.status === "timed_out"
+                ? "timedOut"
+                : review.status;
+          return (
+            <div class="chat-tool-review" data-review-status={review.status}>
+              <div class="chat-tool-review__header">
+                <span class="chat-tool-review__icon">
+                  <Icon name={adverse ? "shieldX" : "shieldCheck"} />
+                </span>
+                <span class="chat-tool-review__label">
+                  {t(`chat.toolCards.review.${key}`, { reviewer: review.label })}
+                </span>
+                <For
+                  each={[
+                    { kind: "risk", level: review.riskLevel },
+                    { kind: "authorization", level: review.userAuthorization },
+                  ]}
+                >
+                  {(chip) => (
+                    <Show when={chip.level}>
+                      <span class="chat-tool-review__chip">
+                        {t(`chat.toolCards.review.${chip.kind}`, { level: chip.level! })}
+                      </span>
+                    </Show>
+                  )}
+                </For>
+              </div>
+              <Show when={review.status !== "in_progress"}>
+                <div class="chat-tool-review__rationale">
+                  {review.rationale ?? t("chat.toolCards.review.noRationale")}
+                </div>
+              </Show>
+            </div>
+          );
+        }}
+      </For>
+    </div>
+  );
 }
 
 function ToolRowContent(props: {
