@@ -395,10 +395,6 @@ export function evaluatePredicate(actual: string | null, pred: PredicateSpec): b
     case "<=":
     case ">":
     case ">=": {
-      // Plain integers compare exactly via BigInt: Number() collapses
-      // neighbours past 2^53 (9007199254740993 rounds to ...992), which
-      // would skip the next record in a range query. Other spellings
-      // (decimals, exponents) keep the Number reading.
       if (/^-?\d+$/.test(actual) && /^-?\d+$/.test(pred.value)) {
         const a = BigInt(actual);
         const b = BigInt(pred.value);

@@ -137,10 +137,11 @@ function nodeToJsoncValue(
  * their exact text: `9007199254740993` must not read as `...992`.
  */
 function unsafeIntegerLiteral(literal: string): string | undefined {
-  if (!/^-?[0-9]+$/.test(literal)) {
+  const plain = /^(-?[0-9]+)(?:\.0+)?$/.exec(literal);
+  if (plain === null) {
     return undefined;
   }
-  return Number.isSafeInteger(Number(literal)) ? undefined : literal;
+  return Number.isSafeInteger(Number(literal)) ? undefined : plain[1];
 }
 
 function createLineForOffset(raw: string): LineForOffset {

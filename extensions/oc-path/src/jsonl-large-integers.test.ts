@@ -53,6 +53,29 @@ describe("openclaw path JSON number identity", () => {
     ]);
   });
 
+  it("keeps YAML and decimal-spelled integers past 2^53 exact in range predicates", async () => {
+    const workspaceDir = tempDirs.make("oc-path-large-int-yaml-");
+    writeFileSync(join(workspaceDir, "items.yaml"), "items:\n  - id: 9007199254740993\n", "utf-8");
+    writeFileSync(join(workspaceDir, "events.jsonl"), '{"id":9007199254740993.0}\n', "utf-8");
+    const options = { cwd: workspaceDir, json: true };
+    for (const target of [
+      "oc://items.yaml/items/[id>=9007199254740993]/id",
+      "oc://events.jsonl/[id>=9007199254740993]/id",
+    ]) {
+      const included = createTestRuntime();
+      await pathFindCommand(target, options, included);
+      expect(JSON.parse(stdoutText(included)).matches).toHaveLength(1);
+    }
+    for (const target of [
+      "oc://items.yaml/items/[id<9007199254740993]/id",
+      "oc://events.jsonl/[id<9007199254740993]/id",
+    ]) {
+      const excluded = createTestRuntime();
+      await pathFindCommand(target, options, excluded);
+      expect(JSON.parse(stdoutText(excluded)).matches).toHaveLength(0);
+    }
+  });
+
   it("keeps ordinary number spellings on the normalized reading", async () => {
     const workspaceDir = tempDirs.make("oc-path-normalized-");
     writeFileSync(join(workspaceDir, "events.jsonl"), '{"id":1e3}\n{"id":1.0}\n', "utf-8");

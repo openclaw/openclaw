@@ -481,7 +481,17 @@ function yamlScalarToText(value: unknown): string | null {
   if (typeof scalar === "string") {
     return scalar;
   }
-  if (typeof scalar === "number" || typeof scalar === "boolean") {
+  if (typeof scalar === "number") {
+    if (
+      !Number.isSafeInteger(scalar) &&
+      typeof value.source === "string" &&
+      /^-?\d+$/.test(value.source)
+    ) {
+      return value.source;
+    }
+    return String(scalar);
+  }
+  if (typeof scalar === "boolean") {
     return String(scalar);
   }
   if (scalar === null) {
