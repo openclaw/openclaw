@@ -131,12 +131,6 @@ const MARKER_CHAR_FOLDS: Record<number, string> = {
   0x276f: ">",
   0x02c2: "<",
   0x02c3: ">",
-  0x200b: "",
-  0x200c: "",
-  0x200d: "",
-  0x2060: "",
-  0xfeff: "",
-  0x00ad: "",
 };
 
 for (const start of [0xff21, 0xff41]) {
@@ -152,15 +146,19 @@ function markerFoldChars(folded?: string): string {
     .join("");
 }
 
-const MARKER_FOLD_PATTERN = new RegExp(`[${markerFoldChars()}]`, "gu");
-const markerRemoval = `[${markerFoldChars("")}]`;
+const MARKER_REMOVAL_CHARS = "\\p{Cf}\\u034f";
+const MARKER_FOLD_PATTERN = new RegExp(`[${markerFoldChars()}${MARKER_REMOVAL_CHARS}]`, "gu");
+const markerRemoval = `[${MARKER_REMOVAL_CHARS}]`;
 const MARKER_REMOVAL_PATTERN = new RegExp(`${markerRemoval}+`, "gu");
 const markerLeft = `[<${markerFoldChars("<")}]`;
 const MARKER_OPEN_PATTERN = new RegExp(`${markerLeft}(?:${markerRemoval}*${markerLeft}){2}`, "u");
 
 function foldPotentialMarkerText(input: string): string | undefined {
   return MARKER_OPEN_PATTERN.test(input)
-    ? input.replace(MARKER_FOLD_PATTERN, (char) => MARKER_CHAR_FOLDS[char.charCodeAt(0)]!)
+    ? input.replace(MARKER_FOLD_PATTERN, (char) => {
+        const codePoint = char.codePointAt(0);
+        return codePoint === undefined ? "" : (MARKER_CHAR_FOLDS[codePoint] ?? "");
+      })
     : undefined;
 }
 
@@ -180,47 +178,195 @@ function markerSourceOffsets(input: string, folded: string) {
   };
 }
 
-const MARKER_BOUNDARIES = [
-  [
-    /<<<\s*EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT(?:\s+id=\\*"[^"]*")?\s*>>>/gi,
-    "[[MARKER_SANITIZED]]",
-  ],
-  [
-    /<<<\s*END[\s_]+EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT(?:\s+id=\\*"[^"]*")?\s*>>>/gi,
-    "[[END_MARKER_SANITIZED]]",
-  ],
-] as const;
+const MARKER_HEAD_PATTERN = /<<<\s*(END[\s_]+)?EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT/gi;
+
+type MarkerScanResult = { kind: "complete"; end: number } | { kind: "truncated" } | { kind: "invalid" };
+
+type QuoteMissCache = {
+  noDoubleQuoteFrom: number;
+  noSingleQuoteFrom: number;
+};
+
+function isWhitespace(code: number): boolean {
+  return (
+    code === 0x20 ||
+    (code >= 0x09 && code <= 0x0d) ||
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function isAttrNameStart(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    (code >= 0x61 && code <= 0x7a) || // a-z
+    code === 0x5f // _
+  );
+}
+
+function isAttrNameChar(code: number): boolean {
+  return (
+    isAttrNameStart(code) ||
+    (code >= 0x30 && code <= 0x39) || // 0-9
+    code === 0x2d || // -
+    code === 0x3a // :
+  );
+}
+
+// Single-pass linear-time parser for marker attribute tails (`[ attrs ] >>>`).
+// Preserves the full whitespace and negated-quote grammar (`\\*"[^"]*"`,
+// `\\*'[^']*'`) so every complete marker neutralized previously (including
+// multiline markers and backslash-containing IDs across nested JSON) stays
+// neutralized, while rejecting unfinished prose prefixes locally at non-attr
+// tokens or `<` without quadratic suffix rescanning.
+function scanMarkerTail(text: string, start: number, cache: QuoteMissCache): MarkerScanResult {
+  const len = text.length;
+  let pos = start;
+
+  while (pos < len) {
+    const wsStart = pos;
+    while (pos < len && isWhitespace(text.charCodeAt(pos))) {
+      pos += 1;
+    }
+    if (pos >= len) {
+      return { kind: "truncated" };
+    }
+    if (text.startsWith(">>>", pos)) {
+      return { kind: "complete", end: pos + 3 };
+    }
+    if (text.charCodeAt(pos) === 0x3e) {
+      const remaining = text.slice(pos);
+      if (remaining === ">" || remaining === ">>") {
+        return { kind: "truncated" };
+      }
+      return { kind: "invalid" };
+    }
+    if (pos === wsStart || !isAttrNameStart(text.charCodeAt(pos))) {
+      return { kind: "invalid" };
+    }
+    while (pos < len && isAttrNameChar(text.charCodeAt(pos))) {
+      pos += 1;
+    }
+    if (pos >= len) {
+      return { kind: "truncated" };
+    }
+    while (pos < len && isWhitespace(text.charCodeAt(pos))) {
+      pos += 1;
+    }
+    if (pos >= len) {
+      return { kind: "truncated" };
+    }
+    if (text.charCodeAt(pos) !== 0x3d) {
+      return { kind: "invalid" };
+    }
+    pos += 1;
+    while (pos < len && isWhitespace(text.charCodeAt(pos))) {
+      pos += 1;
+    }
+    if (pos >= len) {
+      return { kind: "truncated" };
+    }
+
+    let quoteStart = pos;
+    while (quoteStart < len && text.charCodeAt(quoteStart) === 0x5c) {
+      quoteStart += 1;
+    }
+    if (quoteStart >= len) {
+      return { kind: "truncated" };
+    }
+    const maybeQuote = text.charCodeAt(quoteStart);
+    if (maybeQuote === 0x22 || maybeQuote === 0x27) {
+      const isDouble = maybeQuote === 0x22;
+      const noQuoteFrom = isDouble ? cache.noDoubleQuoteFrom : cache.noSingleQuoteFrom;
+      pos = quoteStart + 1;
+      if (pos >= noQuoteFrom) {
+        return { kind: "truncated" };
+      }
+      const closePos = text.indexOf(isDouble ? '"' : "'", pos);
+      if (closePos === -1) {
+        if (isDouble) {
+          cache.noDoubleQuoteFrom = Math.min(cache.noDoubleQuoteFrom, pos);
+        } else {
+          cache.noSingleQuoteFrom = Math.min(cache.noSingleQuoteFrom, pos);
+        }
+        return { kind: "truncated" };
+      }
+      pos = closePos + 1;
+      continue;
+    }
+
+    const valStart = pos;
+    while (pos < len) {
+      const ch = text.charCodeAt(pos);
+      if (
+        isWhitespace(ch) ||
+        ch === 0x3c ||
+        ch === 0x3e ||
+        ch === 0x22 ||
+        ch === 0x27
+      ) {
+        break;
+      }
+      pos += 1;
+    }
+    if (pos === valStart) {
+      return { kind: "invalid" };
+    }
+  }
+
+  return { kind: "truncated" };
+}
 
 function replaceMarkers(content: string): string {
   const folded = foldPotentialMarkerText(content);
-  if (folded === undefined || !/external[\s_]+untrusted[\s_]+content/i.test(folded)) {
+  if (
+    folded === undefined ||
+    !folded.includes(">>>") ||
+    !/external[\s_]+untrusted[\s_]+content/i.test(folded)
+  ) {
     return content;
   }
   const replacements: Array<{ start: number; end: number; value: string }> = [];
-  for (const [regex, value] of MARKER_BOUNDARIES) {
-    for (const match of folded.matchAll(regex)) {
-      replacements.push({ start: match.index, end: match.index + match[0].length, value });
+  const cache: QuoteMissCache = {
+    noDoubleQuoteFrom: folded.length,
+    noSingleQuoteFrom: folded.length,
+  };
+  let scanCursor = 0;
+  for (const match of folded.matchAll(MARKER_HEAD_PATTERN)) {
+    if (match.index < scanCursor) {
+      continue;
     }
+    const tail = scanMarkerTail(folded, match.index + match[0].length, cache);
+    if (tail.kind !== "complete") {
+      continue;
+    }
+    replacements.push({
+      start: match.index,
+      end: tail.end,
+      value: match[1] ? "[[END_MARKER_SANITIZED]]" : "[[MARKER_SANITIZED]]",
+    });
+    scanCursor = tail.end;
   }
 
   if (replacements.length === 0) {
     return content;
   }
-  replacements.sort((a, b) => a.start - b.start);
 
   const sourceOffset = markerSourceOffsets(content, folded);
   let sourceCursor = 0;
-  let cursor = 0;
   let output = "";
   for (const replacement of replacements) {
-    if (replacement.start < cursor) {
-      continue;
-    }
     const start = sourceOffset?.(replacement.start) ?? replacement.start;
     output += content.slice(sourceCursor, start);
     output += replacement.value;
-    cursor = replacement.end;
-    sourceCursor = (sourceOffset?.(cursor - 1) ?? cursor - 1) + 1;
+    sourceCursor = (sourceOffset?.(replacement.end - 1) ?? replacement.end - 1) + 1;
   }
   output += content.slice(sourceCursor);
   return output;
@@ -249,10 +395,21 @@ export function truncateSanitizedExternalContent(
     let retained = candidate;
     const folded = retained.length < value.length ? foldPotentialMarkerText(retained) : undefined;
     if (folded !== undefined) {
-      const markers =
-        /<<<\s*(?:END[\s_]+)?EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT((?:\s+id=\\*"[^"]*")?\s*>>>)?/giu;
-      for (const match of folded.matchAll(markers)) {
-        if (!match[1]) {
+      const cache: QuoteMissCache = {
+        noDoubleQuoteFrom: folded.length,
+        noSingleQuoteFrom: folded.length,
+      };
+      let scanCursor = 0;
+      for (const match of folded.matchAll(MARKER_HEAD_PATTERN)) {
+        if (match.index < scanCursor) {
+          continue;
+        }
+        const tail = scanMarkerTail(folded, match.index + match[0].length, cache);
+        if (tail.kind === "complete") {
+          scanCursor = tail.end;
+          continue;
+        }
+        if (tail.kind === "truncated") {
           const sourceOffset = markerSourceOffsets(retained, folded);
           retained = retained.slice(0, sourceOffset?.(match.index) ?? match.index);
           break;
