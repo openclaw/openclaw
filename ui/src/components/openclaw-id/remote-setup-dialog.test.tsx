@@ -348,7 +348,10 @@ it("explains a refused cancellation and follows the Gateway into switching", asy
   request
     .mockRejectedValueOnce(refusal("setup_refused"))
     .mockResolvedValueOnce(upgrade("confirmed"))
-    .mockResolvedValueOnce(upgrade("confirmed"));
+    .mockResolvedValueOnce({
+      ...upgrade("confirmed"),
+      status: { state: "on", tunnel: { state: "running", relayOnline: false } },
+    });
   await click("Sign in to cancel");
   await shows("Cancel setup in the original tab");
   expect(document.body.textContent).not.toContain("Private server diagnostic");
@@ -938,7 +941,11 @@ it("offers Refresh on time when a status read hangs", async () => {
   await vi.advanceTimersByTimeAsync(88_000);
   expect(refreshButton()).toBeUndefined();
   await vi.advanceTimersByTimeAsync(2_000);
+  request.mockResolvedValueOnce(startingStatus);
   await click("Refresh");
+  await waitForSolid(() => expect(document.querySelector('[role="alert"]')).toBeNull());
+  await shows("Starting remote access");
+  await vi.advanceTimersByTimeAsync(2_000);
   await shows("Remote access is ready");
 });
 

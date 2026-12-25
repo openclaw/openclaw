@@ -117,9 +117,10 @@ function connecting({ status }: OpenClawIdStatusResult) {
 }
 
 function progressKey({ upgrade, status, link, pendingSetup }: OpenClawIdStatusResult) {
+  if (upgrade) {
+    return JSON.stringify([upgrade.state, upgrade.reason]);
+  }
   return JSON.stringify([
-    upgrade?.state,
-    upgrade?.reason,
     status.state,
     status.reason,
     status.tunnel?.state,
@@ -505,6 +506,7 @@ export function showRemoteSetupDialog(options: Options) {
         }
         running = true;
         actions++;
+        checking = false;
         setBusy(true);
         if (step() !== "failed") {
           setMessage("");
@@ -929,6 +931,9 @@ export function showRemoteSetupDialog(options: Options) {
         const action = actions;
         const read = readStatus();
         const next = await read.catch(() => undefined);
+        if (action !== actions) {
+          return;
+        }
         checking = false;
         if (stalled()) {
           if (!next || progressKey(next) === lastProgress) {
@@ -936,7 +941,7 @@ export function showRemoteSetupDialog(options: Options) {
           }
           checks = 0;
         }
-        if (action === actions && step() === "progress") {
+        if (step() === "progress") {
           await run(() => read.then((latest) => reconcile(latest, true)));
         }
       };
