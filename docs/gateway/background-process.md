@@ -49,6 +49,7 @@ Parameters:
 - On macOS, a process that leaves the command's process group (`setsid`, double fork, `tmux new -d`) is not tracked and keeps running after session reset, subagent end, and Gateway stop. Exec reports the command's own exit with a note that a detached process may still be running.
 - A process whose stop OpenClaw cannot confirm (for example, a signal is denied, or the recorded process identity is unreadable) stays tracked, and the result says so. Retry `process kill` when inspection is available again.
 - When a host command requires process-tree cleanup, a `pty` request falls back to a non-PTY child process and reports a warning; commands that need a terminal may fail. OpenClaw cloud workers always take this fallback.
+- Deleting an automation that runs in its own session stops the commands and services its runs started. Turning it off leaves them running.
 
 ### Output retention
 

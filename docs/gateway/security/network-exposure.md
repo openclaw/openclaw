@@ -121,7 +121,7 @@ Rotation checklist (token/password): generate/set a new secret (`gateway.auth.to
 
 After rotation, review [`openclaw devices list`](/cli/devices) and [`openclaw nodes list`](/cli/nodes#status). Independently paired CLI and node tokens survive by design; browser device tokens derived from the old shared secret are revoked. Remove unrecognized devices with [`openclaw devices remove <deviceId>`](/cli/devices). To revoke only a node role, use [`openclaw nodes remove --node <id>`](/cli/nodes#pairing). Use [`openclaw devices clear --yes`](/cli/devices) only for a bulk reset, which also removes trusted pairings.
 
-Rotating credentials does not stop work already running. Commands an automation's agent started can keep running after you disable it. Above the chat list, select **Filter & sort** and turn on **Show automation sessions**, open the automation's chat, and stop anything left in **Processes**. Do this before you delete the automation, because its chat goes with it.
+Rotating credentials does not stop work already running. Commands an automation's agent started can keep running after you disable it. Above the chat list, select **Filter & sort** and turn on **Show automation sessions**, open the automation's chat, and stop anything left in **Processes**. Deleting an automation that runs in its own session also stops them.
 
 **Processes** can't show everything. It leaves out commands started by a script automation or by an automation you already deleted, and commands from runs you can't open. If you suspect any are left, restart the computer that runs the Gateway. Restarting only the Gateway can leave [background services](/gateway/background-process#durable-processes) running.
 

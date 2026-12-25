@@ -332,6 +332,7 @@ export async function initializeDurableProcesses(
       truncated: false,
       backgrounded: true,
       independentService: true,
+      cleanupUncertain: record.cancellationRequested === true && !record.result,
       cursorKeyMode: "normal",
     });
     if (record.notificationSettled && !record.result && record.notifyOnExit) {
@@ -616,6 +617,7 @@ function bind(
     session.endedAt = record.endedAt;
     appendOutput(session, "stdout", sanitize(decoder.end()));
     terminal = true;
+    session.cleanupUncertain = false;
     stopMemoryWatch();
     exit.resolve({
       ...record.result,
@@ -719,7 +721,17 @@ function bind(
     },
     cancel: (assertSource) => {
       pendingRestartWakes.delete(record);
-      void cancel("manual-cancel", assertSource).catch(warn);
+      return cancel("manual-cancel", assertSource).catch(() => {
+        warn();
+        if (!terminal) {
+          session.cleanupUncertain = true;
+          appendOutput(
+            session,
+            "stderr",
+            "\nOpenClaw could not confirm that this command stopped. It may still be running.\n",
+          );
+        }
+      });
     },
     remove: () => {
       delete session.logPath;
