@@ -604,6 +604,10 @@ it("keeps Claude’s environment sign-in available after a saved sign-in expires
       ...authProfileStore.profiles,
       "anthropic:manual": createApiKeyCredential(provider, "shared"),
     });
+    const pending = authStore(mixed.profiles, { anthropic: order });
+    expect(
+      prepareAgentRuntimeAuth({ ...auth, env, authProfileStore: pending }).attempts,
+    ).toMatchObject([{ kind: "direct" }]);
     mixed.generatedOrder = { anthropic: JSON.stringify(order) };
     const upgraded = { ...auth, config, env, authProfileStore: mixed };
     expect(prepareAgentRuntimeAuth(upgraded).attempts).toMatchObject([{ kind: "direct" }]);

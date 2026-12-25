@@ -289,7 +289,7 @@ function resolveAuthProfileCandidateOrder(
   return {
     baseOrder: profileIds,
     explicitOrder,
-    hasExplicitOrder: explicitOrder !== undefined && (explicitOrderFromStore || !pendingKeyOrder),
+    hasExplicitOrder: explicitOrder !== undefined && !pendingKeyOrder,
     repairedFallbackToStoreProfiles,
     subscriptionProfileId,
     pendingKeyOrder,
