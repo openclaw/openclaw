@@ -13,6 +13,7 @@ import {
   resolveDevicePlacementEligibility,
   type WorkerNodePlacementAuthority,
 } from "./device-placement-eligibility.js";
+import { deviceUnavailableText, resolveDeviceWorkerAvailability } from "./device-provider.js";
 import { composePlacementAuthorization } from "./placement-authorization.js";
 import type {
   WorkerActivationBarrier,
@@ -49,7 +50,7 @@ export type WorkerDevicePlacementRequirementResolver = (
 
 export type WorkerDeviceReconnectWait = (
   deviceId: string,
-  options: { signal?: AbortSignal; assertCurrent: () => void },
+  options: { sessionId: string; signal?: AbortSignal; assertCurrent: () => void },
 ) => Promise<void>;
 
 type WorkerNodePlacementAdmission = {
@@ -147,7 +148,18 @@ export function createWorkerPlacementDispatchStartup(options: {
       `Workspace copy interrupted; waiting for the device to reconnect sessionId=${request.sessionId}`,
     );
     for (;;) {
-      await options.waitForDevice(deviceId, params);
+      const availability = await resolveDeviceWorkerAvailability(environments, deviceId);
+      if (availability.unavailableReason === "unpaired") {
+        throw new DevicePlacementUnavailableError(
+          deviceId,
+          deviceUnavailableText(deviceId, availability),
+        );
+      }
+      await options.waitForDevice(deviceId, {
+        sessionId: request.sessionId,
+        signal: params.signal,
+        assertCurrent: params.assertCurrent,
+      });
       const { eligibility, requirement } = await readNodePlacement(request, deviceId);
       params.assertCurrent();
       if (!eligibility.ok) {

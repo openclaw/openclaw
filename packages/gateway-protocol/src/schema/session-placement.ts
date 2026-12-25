@@ -166,7 +166,6 @@ const SyncingSessionPlacementSchema = closedObject({
   ...SessionPlacementIdentityProperties,
   environmentId: NonEmptyString,
   workerBundleHash: WorkerBundleHashSchema,
-  runner: Type.Optional(SessionPlacementRunnerSchema),
 });
 
 const StartingSessionPlacementSchema = closedObject({

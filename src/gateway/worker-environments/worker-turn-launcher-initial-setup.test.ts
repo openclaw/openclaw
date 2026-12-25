@@ -6,7 +6,10 @@ import {
   withSessionPlacementTurnAdmission,
 } from "../../agents/session-placement-admission.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
-import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import {
+  onAgentEventForRun,
+  rotateAgentEventLifecycleGeneration,
+} from "../../infra/agent-events.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -121,6 +124,7 @@ function startHeldTurn(
     throughAdmission?: boolean;
     onAdmitted?: () => void;
     resolveWorkspace?: WorkerTurnLauncherOptions["resolveWorkspace"];
+    observeDeviceWait?: WorkerTurnLauncherOptions["observeDeviceWait"];
   } = {},
 ) {
   const { environments = readyEnvironment(), throughAdmission, onAdmitted, ...overrides } = options;
@@ -178,18 +182,39 @@ describe("initial worker setup admission", () => {
     expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
   });
 
-  it("does not treat a long setup wait as a stalled turn", async ({ signal }) => {
+  it("reports a device wait without treating it as a stalled turn", async ({ signal }) => {
     const fixture = await setup();
     await withSessionTurn(sessionTarget, async (operation, abortSignal) => {
       if (!operation) {
         throw new Error("Expected an admitted turn operation");
       }
-      await using held = startHeldTurn(fixture, {
-        ...turn("initial-long-wait"),
-        replyOperation: operation,
-        abortSignal,
+      const phases: unknown[] = [];
+      const stopListening = onAgentEventForRun("initial-long-wait", (event) => {
+        if (event.stream === "run_status") {
+          phases.push(event.data.phase);
+        }
       });
+      let reportWait: ((waiting: boolean) => void) | undefined;
+      await using held = startHeldTurn(
+        fixture,
+        { ...turn("initial-long-wait"), replyOperation: operation, abortSignal },
+        {
+          observeDeviceWait: (sessionId, notify) => {
+            expect(sessionId).toBe(SESSION_ID);
+            reportWait = notify;
+            return () => {};
+          },
+        },
+      );
       await fixture.wait(held.run, signal);
+      reportWait?.(true);
+      reportWait?.(false);
+      stopListening();
+      expect(phases).toEqual([
+        "provisioning_environment",
+        "waiting_for_device",
+        "provisioning_environment",
+      ]);
       const { semanticDeadlineAtMs } = operation.watchdog.snapshot();
       await expect(operation.watchdog.tick(semanticDeadlineAtMs)).resolves.toMatchObject({
         action: "observe",

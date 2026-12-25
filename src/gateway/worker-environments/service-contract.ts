@@ -335,5 +335,6 @@ export type WorkerPlacementDispatchContract = {
     onCleanupError?: (error: unknown) => void,
     authorize?: () => void,
   ): Promise<WorkerEnvironmentServiceRecord>;
+  cancelEnvironmentSetup?(environmentId: string): void;
   reconcileActive?(environmentId?: string): Promise<void>;
 };

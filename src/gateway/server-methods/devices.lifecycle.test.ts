@@ -208,7 +208,10 @@ it.each(
     });
     Object.assign(opts.context, {
       workerEnvironmentService,
-      workerPlacementDispatchService: { reconcileActive },
+      workerPlacementDispatchService: {
+        cancelEnvironmentSetup: (id: string) => order.push(`cancel ${id}`),
+        reconcileActive,
+      },
       invalidateClientsForDevice: vi.fn(() => order.push("invalidate")),
       disconnectClientsForDevice: vi.fn(() => order.push("disconnect")),
     });
@@ -229,6 +232,7 @@ it.each(
       expect(order).toEqual([
         "invalidate",
         "environment",
+        "cancel environment-1",
         "placement",
         ...(callerRetired ? [] : ["respond"]),
         "disconnect",

@@ -26,6 +26,7 @@ export type WorkerTurnLauncherOptions = WorkerTurnAdmissionOptions & {
     signal?: AbortSignal,
   ) => Promise<WorkerSessionPlacementRecord>;
   redispatchPlacement: WorkerPlacementRedispatch;
+  observeDeviceWait?: (sessionId: string, notify: (waiting: boolean) => void) => () => void;
   /** Dispatches a placed parent's sessions_spawn child onto the parent's profile. */
   dispatchChild?: WorkerPlacementDispatchContract["dispatch"];
   prepareAcceptedWorkspacePublication?: (claim: WorkerSessionTurnClaim) => Promise<void>;

@@ -157,7 +157,7 @@ export function createWorkerPlacementRunnerAvailabilityReader(params: {
 }): WorkerPlacementRunnerAvailabilityReader & { markChanged(): void } {
   let version = 0;
   const read: WorkerPlacementRunnerAvailabilityReader["read"] = (record, preparedEnvironment) => {
-    if (record.state !== "active" && record.state !== "syncing") {
+    if (record.state !== "active") {
       return undefined;
     }
     const environment =
@@ -166,11 +166,7 @@ export function createWorkerPlacementRunnerAvailabilityReader(params: {
         : preparedEnvironment;
     if (
       environment?.providerId !== DEVICE_WORKER_PROVIDER_ID ||
-      !isWorkerEnvironmentAttachedTo(environment, {
-        sessionId: record.sessionId,
-        activeOwnerEpoch:
-          record.state === "active" ? record.activeOwnerEpoch : environment.ownerEpoch,
-      }) ||
+      !isWorkerEnvironmentAttachedTo(environment, record) ||
       !environment.nodeDeviceId
     ) {
       return undefined;
@@ -290,7 +286,7 @@ export function projectWorkerSessionPlacement(
     workerBundleHash: record.workerBundleHash,
   };
   if (record.state === "syncing") {
-    return { state: record.state, ...bundle, ...(runner ? { runner } : {}) };
+    return { state: record.state, ...bundle };
   }
   const workspace = {
     ...bundle,

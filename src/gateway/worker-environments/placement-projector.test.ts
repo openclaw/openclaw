@@ -300,16 +300,6 @@ describe("worker placement projection", () => {
     expect(projectWorkerSessionPlacement(active, undefined, reader.read(active))).toMatchObject({
       runner: { kind: "device", deviceId: "device-1", status: "offline" },
     });
-    const syncing = {
-      ...provisioningPlacement(),
-      state: "syncing",
-      environmentId: active.environmentId,
-      workerBundleHash: BUNDLE_HASH,
-    } satisfies WorkerSessionPlacementRecord;
-    expect(projectWorkerSessionPlacement(syncing, undefined, reader.read(syncing))).toMatchObject({
-      state: "syncing",
-      runner: { kind: "device", deviceId: "device-1", status: "offline" },
-    });
     expect(reader.version()).toBe(0);
     connected = true;
     reader.markChanged();

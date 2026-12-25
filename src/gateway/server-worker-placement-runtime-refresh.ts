@@ -15,6 +15,18 @@ export function createWorkerRuntimeRefreshWaiter(params: {
   hasCurrentRunner: (deviceId: string) => boolean;
 }) {
   let waitForNode: NodeAvailabilityWait | undefined;
+  const sessionsWaitingForDevice = new Set<string>();
+  const deviceWaitObservers = new Map<string, Set<(waiting: boolean) => void>>();
+  const setWaitingForDevice = (sessionId: string, waiting: boolean) => {
+    if (waiting) {
+      sessionsWaitingForDevice.add(sessionId);
+    } else {
+      sessionsWaitingForDevice.delete(sessionId);
+    }
+    for (const notify of deviceWaitObservers.get(sessionId) ?? []) {
+      notify(waiting);
+    }
+  };
   const wait: Parameters<
     typeof createWorkerSessionTurnPlacementProvider
   >[0]["waitForAdmissionNode"] = async ({ placement, signal, assertCurrent }) => {
@@ -58,19 +70,42 @@ export function createWorkerRuntimeRefreshWaiter(params: {
     });
     assertWaitingCurrent();
   };
-  const waitForDevice: WorkerDeviceReconnectWait = async (deviceId, { signal, assertCurrent }) => {
+  const waitForDevice: WorkerDeviceReconnectWait = async (
+    deviceId,
+    { sessionId, signal, assertCurrent },
+  ) => {
     if (!waitForNode) {
       throw new Error("Worker node availability runtime is unavailable");
     }
     const drain = getGatewayRestartDrainSignal();
-    await waitForNode(deviceId, {
-      signal: signal ? AbortSignal.any([signal, drain]) : drain,
-      assertCurrent,
-    });
+    setWaitingForDevice(sessionId, true);
+    try {
+      await waitForNode(deviceId, {
+        signal: signal ? AbortSignal.any([signal, drain]) : drain,
+        assertCurrent,
+      });
+    } finally {
+      setWaitingForDevice(sessionId, false);
+    }
+  };
+  const observeDeviceWait = (sessionId: string, notify: (waiting: boolean) => void) => {
+    const observers = deviceWaitObservers.get(sessionId) ?? new Set();
+    observers.add(notify);
+    deviceWaitObservers.set(sessionId, observers);
+    if (sessionsWaitingForDevice.has(sessionId)) {
+      notify(true);
+    }
+    return () => {
+      observers.delete(notify);
+      if (observers.size === 0) {
+        deviceWaitObservers.delete(sessionId);
+      }
+    };
   };
   return {
     wait,
     waitForDevice,
+    observeDeviceWait,
     bind: (bound: NodeAvailabilityWait) => {
       waitForNode = bound;
     },

@@ -457,7 +457,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       startupStatus: activeChatRunStartupStatus(state.chatRunStartup),
       environmentStartStatus:
         placement?.state === "provisioning" ? placement.startStatus : undefined,
-      waitingForDevice: placement?.state === "syncing" && placement.runner?.status === "offline",
       waitingApproval: state.waitingApprovalStatuses.size > 0,
       compactionStatus: state.compactionStatus,
       fallbackStatus: isHomeDock ? null : state.fallbackStatus,

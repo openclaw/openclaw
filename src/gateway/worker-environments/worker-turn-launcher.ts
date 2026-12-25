@@ -159,10 +159,10 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
           if (placementEntry?.sessionId !== identity.sessionId) {
             throw new Error("Worker turn session source is unavailable; retry.");
           }
-          const reportProvisioning = () =>
+          const reportProvisioning = (waitingForDevice = false) =>
             emitAgentRunStatusEvent({
               runId: claim.runId,
-              phase: "provisioning_environment",
+              phase: waitingForDevice ? "waiting_for_device" : "provisioning_environment",
               sessionKey: identity.sessionKey,
               agentId: identity.agentId,
             });
@@ -172,9 +172,15 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               releaseStartsSemanticWindow: true,
               isCurrent: () => inputTurn.abortSignal?.aborted !== true,
             });
+            const stopObserving = options.observeDeviceWait?.(identity.sessionId, (waiting) => {
+              if (inputTurn.abortSignal?.aborted !== true) {
+                reportProvisioning(waiting);
+              }
+            });
             try {
               return await setup();
             } finally {
+              stopObserving?.();
               wait?.close();
             }
           };

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { createReadBarrier } from "../../infra/sqlite-readonly.test-support.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { coordinateWorkerPlacementDispatch } from "./placement-dispatch-coordinator.js";
 import {
   ACTIVE_PLACEMENT,
@@ -84,3 +85,38 @@ it.each(["in-flight", "success", "failure", "discovery failure"] as const)(
     }
   },
 );
+
+it("ends an interrupted copy before force-destroying its environment", async () => {
+  const waiting = createDeferredCore();
+  const events: string[] = [];
+  const coordinated = coordinateWorkerPlacementDispatch(
+    createCoordinatorTestService({
+      dispatch: async (_request, report, _authorize, signal) => {
+        report?.({
+          ...PROVISIONING_PLACEMENT,
+          ...REQUEST,
+          state: "syncing",
+          workerBundleHash: "bundle",
+        });
+        const aborted = createDeferredCore();
+        signal?.addEventListener("abort", () => aborted.resolve(), { once: true });
+        waiting.resolve();
+        await aborted.promise;
+        events.push("setup ended");
+        throw signal?.reason;
+      },
+      forceDestroyEnvironment: async () => {
+        events.push("destroyed");
+        return createDispatchEnvironmentFixtures().destroyedEnvironment(2);
+      },
+    }),
+    (_request, run, _authorize, signal) => run(signal),
+  );
+  const setup = coordinated.dispatch(REQUEST).catch((error: unknown) => error);
+  await waiting.promise;
+  await coordinated.forceDestroyEnvironment(PROVISIONING_PLACEMENT.environmentId);
+  expect(events).toEqual(["setup ended", "destroyed"]);
+  await expect(setup).resolves.toMatchObject({
+    message: expect.stringContaining("its environment was removed"),
+  });
+});

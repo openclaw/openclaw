@@ -399,6 +399,7 @@ describe("device worker placement dispatch", () => {
     { outcome: "copies again once the device is back", state: "active", copies: 2, waits: 1 },
     { outcome: "keeps a failure on a connected device", state: "failed", copies: 1, waits: 0 },
     { outcome: "refuses a device paired again", state: "failed", copies: 1, waits: 1 },
+    { outcome: "refuses a device no longer paired", state: "failed", copies: 1, waits: 0 },
     { outcome: "stops waiting when cancelled", state: "failed", copies: 1, waits: 1 },
   ] as const)("$outcome after an interrupted workspace copy", async (scenario) => {
     let node: NodeWorkerSupervisorNodeProof | undefined = deviceProof();
@@ -422,7 +423,15 @@ describe("device worker placement dispatch", () => {
       waitForDevice,
     });
     bindDeviceWorkerAvailability(harness.environments, async () =>
-      node ? { available: true, node } : { available: false, unavailableReason: "disconnected" },
+      node
+        ? { available: true, node }
+        : {
+            available: false,
+            unavailableReason:
+              scenario.outcome === "refuses a device no longer paired"
+                ? "unpaired"
+                : "disconnected",
+          },
     );
     const request = preparePairedDeviceDispatch(harness);
     const startTunnel = vi.mocked(harness.environments.startTunnel).getMockImplementation()!;
@@ -434,7 +443,7 @@ describe("device worker placement dispatch", () => {
         syncWorkspace: async (syncRequest: Parameters<typeof syncWorkspace>[0]) => {
           copies += 1;
           if (copies === 1) {
-            if (scenario.waits) {
+            if (scenario.outcome !== "keeps a failure on a connected device") {
               node = undefined;
             }
             throw new Error("copy interrupted");
@@ -456,7 +465,9 @@ describe("device worker placement dispatch", () => {
           message:
             scenario.outcome === "stops waiting when cancelled"
               ? "setup cancelled"
-              : "copy interrupted",
+              : scenario.outcome === "refuses a device no longer paired"
+                ? expect.stringContaining("is not a paired node host")
+                : "copy interrupted",
         },
       });
     }
