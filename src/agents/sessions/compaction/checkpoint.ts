@@ -400,6 +400,20 @@ function renderCheckpointSummary(params: {
       ? QUOTES_MAX_TOKENS
       : params.summaryContentBudget - estimateTokens(params.checkpoint);
   const allowance = { tokens: Math.max(0, Math.min(QUOTES_MAX_TOKENS, room)) };
+  const recentQuoteLines = (message: CheckpointMessage) => (text: string) =>
+    `[m:${message.ref} ${message.origin}] ${text.replaceAll("\n", `\n${CONTINUATION}`)}`;
+  const opening = params.index.find((message) => message.origin === "User");
+  const openingCited =
+    opening !== undefined &&
+    [...params.checkpoint.matchAll(REF_PATTERN)].some((match) => Number(match[1]) === opening.ref);
+  const openingQuote =
+    opening &&
+    renderQuote(
+      opening,
+      historyTools,
+      allowance,
+      openingCited ? citedQuoteLines(opening) : recentQuoteLines(opening),
+    );
   let omitted = 0;
   const quoted = new Set<number>();
   const lines: string[] = [];
@@ -410,7 +424,10 @@ function renderCheckpointSummary(params: {
       const message = params.messages.get(ref);
       if (message && !quoted.has(ref)) {
         quoted.add(ref);
-        const quote = renderQuote(message, historyTools, allowance, citedQuoteLines(message));
+        const quote =
+          message === opening
+            ? openingQuote
+            : renderQuote(message, historyTools, allowance, citedQuoteLines(message));
         if (quote === undefined) {
           omitted += 1;
         } else {
@@ -420,23 +437,24 @@ function renderCheckpointSummary(params: {
     }
   }
   const rendered = new Set([...quoted].map((ref) => params.messages.get(ref)!.text));
+  const recentOpening = openingCited ? undefined : openingQuote;
+  if (opening && recentOpening !== undefined) {
+    rendered.add(opening.text);
+  }
   const recent: string[] = [];
   for (const message of params.index.toReversed()) {
     if (message.origin === "User" && !rendered.has(message.text)) {
       rendered.add(message.text);
-      const quote = renderQuote(
-        message,
-        historyTools,
-        allowance,
-        (text) =>
-          `[m:${message.ref} ${message.origin}] ${text.replaceAll("\n", `\n${CONTINUATION}`)}`,
-      );
+      const quote = renderQuote(message, historyTools, allowance, recentQuoteLines(message));
       if (quote === undefined) {
         omitted += 1;
       } else {
         recent.push(quote);
       }
     }
+  }
+  if (recentOpening !== undefined) {
+    recent.push(recentOpening);
   }
   if (omitted > 0) {
     recent.push(omittedQuotesLine(omitted));

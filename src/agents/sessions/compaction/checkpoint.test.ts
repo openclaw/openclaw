@@ -350,6 +350,59 @@ describe("checkpoint compaction", () => {
     expect(summary.length).toBeLessThan(80_000);
   });
 
+  const longOpening = `Never touch prod. ${"Background detail. ".repeat(2_000)}`;
+  it.each([
+    ["normal", "Never touch prod. ".repeat(60).trim(), "Never touch prod. ".repeat(60).trim()],
+    [
+      "very long",
+      longOpening,
+      `${longOpening.slice(0, 300)}… (full text: sessions_history around message e1)`,
+    ],
+  ])("keeps a %s first message when later ones fill two summaries", async (_, text, quote) => {
+    const requests = (from: number) =>
+      Array.from({ length: 40 }, (_unused, index) => ({
+        ref: from + index,
+        origin: "User",
+        text: `Request ${from + index}: `.padEnd(4_000, "x"),
+        entryId: `e${from + index}`,
+      }));
+    const tools = ["sessions_search", "sessions_history"];
+    const opening = { ref: 1, origin: "User", text, entryId: "e1" };
+    const resent = { ...opening, ref: 42, entryId: "e42" };
+    const first = await run({
+      warm: async () => reply(checkpointText()),
+      messages: [opening, ...requests(2), resent],
+      tools,
+    });
+    expect(first.summary).toContain(`\n[m:1 User] ${quote}\n`);
+    expect(first.summary.match(/User\] Never touch prod\./g)).toHaveLength(1);
+
+    const cited = await run({
+      warm: async () => reply(checkpointText({ Constraints: "- rule [m:42]" })),
+      messages: [opening, resent],
+      tools: [],
+    });
+    expect(cited.summary).toMatch(/- rule \[m:42\]\n {2}> \[m:42 User\] Never touch prod\./);
+    expect(cited.summary).toContain("\n[m:1 User] Never touch prod.");
+
+    const later = requests(50);
+    const second = await run({
+      warm: async () =>
+        reply(
+          checkpointText({
+            Constraints: [...later.map(({ ref }) => `- rule [m:${ref}]`), "- rule [m:01]"].join(
+              "\n",
+            ),
+          }),
+        ),
+      previousSummary: first.summary,
+      messages: later,
+      tools,
+    });
+    expect(second.summary).toContain(`- rule [m:01]\n  > [m:1 User] ${quote}\n`);
+    expect(second.summary.match(/\[m:1 User\]/g)).toHaveLength(1);
+  });
+
   it("quotes only what the compacted request has room for", async () => {
     const asks = [1, 2, 3].map((ref) => `Ask ${ref}: `.padEnd(4_000, "y"));
     const { summary } = await run({
