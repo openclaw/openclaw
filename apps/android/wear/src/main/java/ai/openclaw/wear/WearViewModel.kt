@@ -725,10 +725,10 @@ internal class WearViewModel(
 
   fun backgroundTalkNotificationVisible(): Boolean = app.backgroundTalk.notificationVisible()
 
-  fun backgroundTalkChanged(enabled: Boolean) {
-    if (!enabled) {
+  fun refreshBackgroundTalk() {
+    if (!settings.read().backgroundTalk) {
       app.backgroundTalk.stopMicrophoneService()
-    } else if (realtimeTalkRunning()) {
+    } else if (!mutableState.value.talkBusy && realtimeTalkRunning()) {
       app.backgroundTalk.startMicrophoneService()
     }
   }

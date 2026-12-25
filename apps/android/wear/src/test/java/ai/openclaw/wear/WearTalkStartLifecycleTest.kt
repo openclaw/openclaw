@@ -237,6 +237,16 @@ class WearTalkStartLifecycleTest {
       idle()
       assertFalse(client.isCapturing.value)
       assertEquals(1, fixture.input.closes.get())
+      shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+      shadowOf(notifications).setNotificationsEnabled(true)
+      controller
+        .restart()
+        .start()
+        .resume()
+        .visible()
+      idle()
+      assertNull(shadowOf(app).peekNextStartedService())
+      assertEquals(1, CountingTalkStartAudioRecord.starts)
     }
 
   @Test
@@ -259,10 +269,10 @@ class WearTalkStartLifecycleTest {
   fun turningTheSettingOnDuringACallTakesTheServiceAndOffReleasesIt() =
     withLiveTalk(backgroundTalk = false) { controller, vm, client, _ ->
       WearSettingsStore(app).writeBackgroundTalk(true)
-      vm.backgroundTalkChanged(true)
+      vm.refreshBackgroundTalk()
       val service = deliverMicrophoneServiceStart()
       WearSettingsStore(app).writeBackgroundTalk(false)
-      vm.backgroundTalkChanged(false)
+      vm.refreshBackgroundTalk()
       assertEquals(serviceName, shadowOf(app).nextStoppedService?.component?.className)
       service.destroy()
       idle()
@@ -271,6 +281,26 @@ class WearTalkStartLifecycleTest {
       controller.stop()
       idle()
       assertFalse(client.isCapturing.value)
+    }
+
+  @Test
+  fun grantingNotificationsDuringACallRetainsItOnlyAfterResume() =
+    withLiveTalk(backgroundTalk = false, notificationsEnabled = false) { controller, _, client, fixture ->
+      WearSettingsStore(app).writeBackgroundTalk(true)
+      controller.pause()
+      shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+      shadowOf(notifications).setNotificationsEnabled(true)
+      idle()
+      assertNull(shadowOf(app).peekNextStartedService())
+      controller.resume().visible()
+      idle()
+      deliverMicrophoneServiceStart()
+      controller.pause()
+      controller.stop()
+      idle()
+      assertTrue(client.isCapturing.value)
+      assertEquals(1, CountingTalkStartAudioRecord.starts)
+      assertFalse(fixture.rpcEntered.isCompleted)
     }
 
   @Test
@@ -386,6 +416,7 @@ class WearTalkStartLifecycleTest {
     test: (ActivityController<MainActivity>, WearViewModel, WearRealtimeTalkClient, WearTalkTestFixture) -> Unit,
   ) {
     WearSettingsStore(app).writeBackgroundTalk(backgroundTalk)
+    if (!notificationsEnabled) shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
     withActivity { controller, vm ->
       shadowOf(notifications).setNotificationsEnabled(notificationsEnabled)
       val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient

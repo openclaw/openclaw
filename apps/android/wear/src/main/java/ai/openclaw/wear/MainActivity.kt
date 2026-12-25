@@ -316,11 +316,16 @@ internal fun OpenClawWearApp(
       if (!granted) view.performHapticFeedback(HapticFeedbackConstants.REJECT)
     }
 
+  fun refreshNotifications(granted: Boolean) {
+    if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+    val newlyGranted = granted && !notificationsGranted
+    notificationsGranted = granted
+    backgroundTalkBlocked = !viewModel.backgroundTalkNotificationVisible()
+    if (newlyGranted && !backgroundTalkBlocked) viewModel.refreshBackgroundTalk()
+  }
+
   val notificationPermissionLauncher =
-    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-      notificationsGranted = granted
-      backgroundTalkBlocked = !viewModel.backgroundTalkNotificationVisible()
-    }
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), ::refreshNotifications)
 
   DisposableEffect(lifecycleOwner, view.context) {
     val observer =
@@ -335,8 +340,7 @@ internal fun OpenClawWearApp(
             microphoneDenied = true
             microphoneSettingsRequired = activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == false
           }
-          notificationsGranted = hasNotificationPermission()
-          backgroundTalkBlocked = !viewModel.backgroundTalkNotificationVisible()
+          refreshNotifications(hasNotificationPermission())
         }
         if (event == Lifecycle.Event.ON_PAUSE) {
           viewModel.cancelPendingRealtimeTalkStart()
@@ -575,9 +579,10 @@ internal fun OpenClawWearApp(
         onBackgroundTalkChange = { enabled ->
           backgroundTalk = enabled
           settingsStore.writeBackgroundTalk(enabled)
-          viewModel.backgroundTalkChanged(enabled)
           if (enabled && !notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+          } else {
+            viewModel.refreshBackgroundTalk()
           }
         },
         onRequestNotifications = {
