@@ -265,7 +265,7 @@ it("reports the review deadline when the fork wraps the timeout in another error
 
 it.each([
   [
-    'Auth profile "openai:vivek.myers@gmail.com" is temporarily unavailable for openai/gpt-6.3-astra. OpenAI is limiting requests. Wait a moment and try again.',
+    'Auth profile "openai:advisor-test@example.invalid" is temporarily unavailable for openai/test-model. The provider is limiting requests. Wait a moment and try again.',
     "provider_unavailable",
   ],
   [
@@ -309,24 +309,33 @@ it("classifies a wrapped deadline as a timeout and reads a CLI error code", () =
   expect(classifyReviewFailure(new Error("side question unavailable"), false)).toBe("fork_failed");
 });
 
-it("logs a provider outage as a classified skip once an hour, never as a warning", async () => {
+it("warns for every provider outage without copying account identifiers into the log", async () => {
   const run = await startAdvisor();
   const outage =
-    'Auth profile "openai:vivek.myers@gmail.com" is temporarily unavailable for openai/gpt-6.3-astra. OpenAI is limiting requests.';
+    'Auth profile "openai:advisor-test@example.invalid" is temporarily unavailable for openai/test-model. The provider is limiting requests.';
   run.forkSession.mockRejectedValue(new Error(outage));
   await run.tool();
   await run.flush();
-  expect(run.warn).not.toHaveBeenCalled();
-  expect(run.info).toHaveBeenCalledExactlyOnceWith(
-    `advisor: review skipped for session agent:main:main: provider_unavailable (${outage})`,
+  expect(run.warn).toHaveBeenCalledExactlyOnceWith(
+    "advisor: review failed for session agent:main:main: provider_unavailable; the provider rejected the review request (cooldown, quota or an expired sign-in). Check the session model's auth profile, then retry.",
   );
+  expect(run.info).not.toHaveBeenCalled();
+  const logged = [...run.warn.mock.calls, ...run.info.mock.calls]
+    .map(([line]) => String(line))
+    .join("\n");
+  expect(logged).not.toContain("advisor-test@example.invalid");
+  expect(logged).not.toContain("test-model");
   await run.tool();
   await run.flush();
-  expect(run.info).toHaveBeenCalledTimes(1);
-  await run.clock.advanceBy(60 * 60 * 1_000 + 1);
-  await run.tool();
-  await run.flush();
-  expect(run.info).toHaveBeenCalledTimes(2);
+  expect(run.warn).toHaveBeenCalledTimes(2);
+});
+
+it("reads the fork owner's structured refusal reason instead of its display copy", () => {
+  const refusal = Object.assign(
+    new Error("/btw can't answer yet: nothing in this chat is saved."),
+    { name: "SideQuestionUnavailableError", reason: "no-context" },
+  );
+  expect(classifyReviewFailure(refusal, false)).toBe("no_context");
 });
 
 it.each(["compact", "rewind"] as const)(
