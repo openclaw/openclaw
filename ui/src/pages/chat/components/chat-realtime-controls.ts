@@ -281,7 +281,7 @@ export function projectRealtimeTalkConversation(
           const positions = new Map(rows.map((row, index) => [row.key, index]));
           const next = new Map<string | null, string>();
           let previous: string | null = null;
-          // Rows without a message ID, such as compaction markers, also break adjacency.
+          // Rows without a saved ID also break adjacency.
           let previousIndex: number | undefined = -1;
           for (const [id, key] of messageRowKeysById) {
             const index = positions.get(key);

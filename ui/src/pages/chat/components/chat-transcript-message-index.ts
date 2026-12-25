@@ -528,7 +528,9 @@ export function projectTranscriptIndex(
         }
       }
       for (const part of parts) {
-        if (part.kind === "stream-run") {
+        if (part.kind === "notice" && part.entryId) {
+          messageRowKeysById.set(part.entryId, item.key);
+        } else if (part.kind === "stream-run") {
           for (const stream of part.parts) {
             if (stream.kind === "stream") {
               transcriptMessageKeys.set(stream.key, item.key);
@@ -542,6 +544,10 @@ export function projectTranscriptIndex(
             item.kind === "work-group" && expandedToolCards.get(item.key)
               ? item.key + ":" + group.key
               : item.key;
+          // Compactions have a saved entry ID but no message bodies to index.
+          if (group.compaction?.entryId) {
+            messageRowKeysById.set(group.compaction.entryId, rowKey);
+          }
           for (const source of group.messages) {
             const sourceRowKey = fragmentKeys.get(source.key) ?? rowKey;
             transcriptMessageKeys.set(source.key, sourceRowKey);
