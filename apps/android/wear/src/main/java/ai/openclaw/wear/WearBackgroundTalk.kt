@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.wear.ongoing.OngoingActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -186,6 +187,7 @@ class WearTalkForegroundService : Service() {
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setLocalOnly(true)
+      .also { OngoingActivity.Builder(this, NOTIFICATION_ID, it).build().apply(this) }
       .build()
 
   internal companion object {

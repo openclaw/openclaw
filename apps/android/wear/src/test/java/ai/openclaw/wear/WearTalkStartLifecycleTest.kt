@@ -12,6 +12,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import androidx.wear.ongoing.SerializationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -166,6 +167,12 @@ class WearTalkStartLifecycleTest {
       val service = deliverMicrophoneServiceStart()
       val notification = shadowOf(service.get()).lastForegroundNotification
       assertTrue(notification.flags and Notification.FLAG_ONGOING_EVENT != 0)
+      val ongoing = checkNotNull(SerializationHelper.create(notification))
+      assertEquals(R.drawable.ic_notification, ongoing.staticIcon.resId)
+      assertEquals(notification.contentIntent, ongoing.touchIntent)
+      val launch = shadowOf(ongoing.touchIntent).savedIntent
+      assertEquals(MainActivity::class.java.name, launch.component?.className)
+      assertEquals(WearLaunchTarget.Voice, parseWearLaunchTarget(launch))
       assertEquals(listOf("End Live"), notification.actions.map { it.title.toString() })
       controller.pause()
       controller.stop()

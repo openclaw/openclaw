@@ -17,6 +17,7 @@ androidx-browser = "1.10.0"
 androidx-webkit = "1.18.0"
 androidx-wear-compose = "1.7.2"
 androidx-wear-input = "1.2.0"
+androidx-wear-ongoing = "1.1.1"
 androidx-wear-protolayout = "1.4.2"
 androidx-wear-tiles = "1.6.2"
 androidx-window = "1.5.1"
@@ -73,6 +74,7 @@ androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "androidx-w
 androidx-wear-compose-foundation = { module = "androidx.wear.compose:compose-foundation", version.ref = "androidx-wear-compose" }
 androidx-wear-compose-material3 = { module = "androidx.wear.compose:compose-material3", version.ref = "androidx-wear-compose" }
 androidx-wear-input = { module = "androidx.wear:wear-input", version.ref = "androidx-wear-input" }
+androidx-wear-ongoing = { module = "androidx.wear:wear-ongoing", version.ref = "androidx-wear-ongoing" }
 androidx-wear-protolayout = { module = "androidx.wear.protolayout:protolayout", version.ref = "androidx-wear-protolayout" }
 androidx-wear-protolayout-material = { module = "androidx.wear.protolayout:protolayout-material3", version.ref = "androidx-wear-protolayout" }
 androidx-wear-tiles = { module = "androidx.wear.tiles:tiles", version.ref = "androidx-wear-tiles" }
