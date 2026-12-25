@@ -205,8 +205,8 @@ final class RealtimeTalkOutput: @unchecked Sendable {
                     "sessionId": AnyCodable(relaySessionId),
                     "markName": AnyCodable(markName),
                 ]
-                if discarded, await transport.supportsDiscardedMarks() {
-                    payload["discarded"] = AnyCodable(true)
+                if await transport.supportsDiscardedMarks() {
+                    payload["discarded"] = AnyCodable(discarded)
                 }
                 do {
                     _ = try await transport.request("talk.session.acknowledgeMark", payload, 8000)
@@ -253,7 +253,10 @@ final class RealtimeTalkOutput: @unchecked Sendable {
             self.outputDiscarded = true
             return
         }
-        guard incomingTurnId != self.cancelledOutputTurnId else { return }
+        guard incomingTurnId != self.cancelledOutputTurnId else {
+            self.outputDiscarded = true
+            return
+        }
         guard let base64 = payload["audioBase64"]?.stringValue else { return }
         guard let data = Data(base64Encoded: base64) else {
             self.handleOutputPlaybackOverflow()

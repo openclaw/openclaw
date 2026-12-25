@@ -1084,7 +1084,6 @@ class TalkModeManager internal constructor(
     if (!enabled) {
       synchronized(realtimeCapturePauseLock) {
         chimeJob?.cancel()
-        realtimeOutputDiscarded = true
         stopRealtimePlayback()
       }
       cancelActivePlayback()
@@ -1894,7 +1893,7 @@ class TalkModeManager internal constructor(
           if (cancelsTurn && !turnId.isNullOrBlank() && activeTurnId != null && turnId != activeTurnId) return
           // Provider clears flush the sink; only turn.cancelled acknowledges cancellation.
           val pending = pendingRealtimeOutputClear.takeIf { cancelsTurn && !turnId.isNullOrBlank() }
-          val cleared = stopRealtimePlayback(owner)
+          val cleared = stopRealtimePlayback(owner, requested = true)
           realtimeOutputDiscarded = false
           afterDispatch = {
             cleared.invokeOnCompletion { error -> pending?.complete(if (error == null) turnId else null) }
@@ -2020,7 +2019,7 @@ class TalkModeManager internal constructor(
                   buildJsonObject {
                     put("sessionId", JsonPrimitive(sessionId))
                     put("markName", JsonPrimitive(markName))
-                    if (discarded && lease.supportsCapability("talk-mark-discarded")) put("discarded", JsonPrimitive(true))
+                    if (lease.supportsCapability("talk-mark-discarded")) put("discarded", JsonPrimitive(discarded))
                   }
                 // The lease binds the physical socket; the enqueue check binds its live relay.
                 lease.request("talk.session.acknowledgeMark", params.toString(), 8_000) { enqueue ->
@@ -2041,9 +2040,12 @@ class TalkModeManager internal constructor(
     return owner
   }
 
-  private fun stopRealtimePlayback(owner: RealtimePlayout.Session? = realtimePlayoutSession): Deferred<Unit> =
+  private fun stopRealtimePlayback(
+    owner: RealtimePlayout.Session? = realtimePlayoutSession,
+    requested: Boolean = false,
+  ): Deferred<Unit> =
     synchronized(realtimeCapturePauseLock) {
-      audioRetirement.retire(cleanup = owner?.takeIf { realtimePlayoutDelegate.isInitialized() }?.let { realtimePlayout.clear(it) })
+      audioRetirement.retire(cleanup = owner?.takeIf { realtimePlayoutDelegate.isInitialized() }?.let { realtimePlayout.clear(it, requested = requested) })
     }
 
   private fun stopRealtimeRelay(

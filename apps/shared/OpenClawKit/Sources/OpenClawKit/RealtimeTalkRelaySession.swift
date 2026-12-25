@@ -1170,7 +1170,10 @@ extension RealtimeTalkRelaySession {
                 case "stale", "idle":
                     self.output.withLock { output in
                         output.terminalOutputCancellationReason = nil
-                        output.acknowledgePlaybackMarks(output.takePendingPlaybackMarks(), discarded: true)
+                        if output.awaitingOutputClear {
+                            output.outputDiscarded = true
+                            output.acknowledgePlaybackMarks(output.takePendingPlaybackMarks())
+                        }
                         output.retireCancellation()
                     }
                     self.retireOutputCancellationTask()

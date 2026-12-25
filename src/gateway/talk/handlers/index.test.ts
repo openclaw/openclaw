@@ -1233,6 +1233,7 @@ describe("talk.session unified handlers", () => {
     for (const mark of [
       { markName: "audio-mark-1" },
       { markName: "audio-mark-2", discarded: true },
+      { markName: "audio-mark-3", discarded: false },
     ]) {
       const markRespond = await action("acknowledgeMark", mark, "3-mark");
       expectRelayCall(mocks.acknowledgeTalkRealtimeRelayMark, mark);

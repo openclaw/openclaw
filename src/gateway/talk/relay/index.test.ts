@@ -1667,8 +1667,10 @@ describe("talk realtime gateway relay", () => {
       context.broadcastToConnIds = (...args) => {
         broadcastToConnIds(...args);
         for (const { markName } of eventPayloads([{ payload: args[1] }], "mark")) {
-          const target = { ...relayTarget(session), markName: String(markName) };
-          queueMicrotask(() => acknowledgeTalkRealtimeRelayMark(target));
+          const played = { markName: String(markName), discarded: false };
+          queueMicrotask(() =>
+            acknowledgeTalkRealtimeRelayMark({ ...relayTarget(session), ...played }),
+          );
         }
       };
     }
@@ -1944,9 +1946,12 @@ describe("talk realtime gateway relay", () => {
       captured.request?.onAudio(Buffer.alloc(48_000));
     };
     const acknowledged = new Set<string>();
-    const acknowledge = (markName: string, discarded?: boolean) => {
+    const acknowledge = (
+      markName: string,
+      receipt: { discarded?: boolean } = { discarded: false },
+    ) => {
       acknowledged.add(markName);
-      acknowledgeTalkRealtimeRelayMark({ ...relayTarget(session), markName, discarded });
+      acknowledgeTalkRealtimeRelayMark({ ...relayTarget(session), markName, ...receipt });
     };
     const finishPlayback = () => vi.advanceTimersByTimeAsync(Math.max(0, playedAt - Date.now()));
     const acknowledgeAll = async () => {
@@ -2086,7 +2091,7 @@ describe("talk realtime gateway relay", () => {
     expect(eventPayloads(fixture.events, "error")).toHaveLength(refused ? 1 : 0);
   });
 
-  it("sends each later text only after the provider ended the response before it", async () => {
+  it("speaks waiting later texts together once the response before them ended", async () => {
     const fixture = await createSteeredPlaybackFixture();
     laterCalls = steeredCalls();
     const { signal } = new AbortController();
@@ -2097,14 +2102,87 @@ describe("talk realtime gateway relay", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(fixture.submitToolResult).toHaveBeenCalledOnce();
     expect(texts()).toEqual([]);
-    await fixture.endResponse();
-    expect(texts()).toEqual([expect.stringContaining("First.")]);
+    await fixture.playResponse();
+    await second;
+    expect(texts()).toEqual([expect.stringContaining("First.\n\nSecond.")]);
+    const third = speakLaterText("Third.", signal, false);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(texts()).toHaveLength(1);
-    await fixture.endResponse();
-    await second;
+    await fixture.playResponse();
+    await third;
     expect(texts()).toEqual([
+      expect.stringContaining("First.\n\nSecond."),
+      expect.stringContaining("Third."),
+    ]);
+
+    await fixture.playResponse();
+    await submitResult(fixture.session, "call-1", {
+      result: "First.\n\nSecond.\n\nThird.\n\nStorage is fine.",
+    });
+    expect(fixture.submitToolResult).toHaveBeenLastCalledWith(
+      "call-1",
+      { result: "Storage is fine." },
+      undefined,
+    );
+  });
+
+  it("drops the oldest waiting later texts above the speech limit but not from the final", async () => {
+    const fixture = await createSteeredPlaybackFixture();
+    laterCalls = steeredCalls();
+    const relay = expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay");
+    const warn = vi.spyOn(relay.context.logGateway, "warn");
+    const { signal } = new AbortController();
+    const steps = Array.from({ length: 50 }, (_, index) => `Step ${index}: `.padEnd(400, "x"));
+    const spoken = steps.map((step, index) => speakLaterText(step, signal, index === 0));
+    await vi.advanceTimersByTimeAsync(0);
+    await fixture.playResponse();
+    await Promise.all(spoken);
+    await fixture.playResponse();
+    await submitResult(fixture.session, "call-1", {
+      result: [...steps, "Storage is fine."].join("\n\n"),
+    });
+
+    expect(fixture.submitUserMessage.mock.calls).toEqual([
+      [expect.stringContaining(steps.slice(-4).join("\n\n")), { signal: expect.any(AbortSignal) }],
+    ]);
+    expect(fixture.submitUserMessage.mock.calls[0]?.[0]).not.toContain("Step 45:");
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("left 46 waiting"));
+    expect(fixture.submitToolResult).toHaveBeenLastCalledWith(
+      "call-1",
+      { result: [...steps.slice(0, -4), "Storage is fine."].join("\n\n") },
+      undefined,
+    );
+  });
+
+  it("keeps the order if a reply waits between two later texts", async () => {
+    const fixture = await createSteeredPlaybackFixture();
+    laterCalls = steeredCalls();
+    consultCall(fixture.request, "item-reply", "reply-call", "And the backup?");
+    await registerRun(fixture.session, "reply-call", "run-reply");
+    await fixture.endResponse();
+    const { signal } = new AbortController();
+    const sent: string[] = [];
+    fixture.submitUserMessage.mockImplementation(async (text) => void sent.push(text));
+    fixture.submitToolResult.mockImplementation((callId) => void sent.push(callId));
+    fixture.speak();
+    void speakLaterText("First.", signal);
+    void submitSteeredReply(
+      "The backup is fine.",
+      "run-1",
+      signal,
+      listTalkRealtimeRelayRunCalls("conn-1", "run-reply"),
+    );
+    const last = speakLaterText("Second.", signal, false);
+    await vi.advanceTimersByTimeAsync(0);
+    for (let response = 0; response < 4; response += 1) {
+      await fixture.playResponse();
+    }
+    await last;
+
+    expect(sent).toEqual([
+      "steered-call",
       expect.stringContaining("First."),
+      "reply-call",
       expect.stringContaining("Second."),
     ]);
   });
@@ -2477,13 +2555,14 @@ describe("talk realtime gateway relay", () => {
   );
 
   it.each([
-    { label: "dropped its audio", mark: "relay", discarded: true },
-    { label: "dropped audio before a provider mark", mark: "provider", discarded: true },
-    { label: "confirmed audio it then had to clear", mark: "relay", discarded: false },
-    { label: "played it", mark: "relay", discarded: undefined },
+    { label: "dropped its audio", receipt: { discarded: true } },
+    { label: "dropped audio before a provider mark", provider: true, receipt: { discarded: true } },
+    { label: "confirmed audio it then had to clear", receipt: { discarded: false }, cleared: true },
+    { label: "does not say whether it played it", receipt: {} },
+    { label: "played it", receipt: { discarded: false }, played: true },
   ])(
     "leaves later text out of the final only once played (client $label)",
-    async ({ mark, discarded }) => {
+    async ({ receipt, provider = false, cleared = false, played = false }) => {
       const fixture = await createSteeredPlaybackFixture(undefined, { confirmsSpeech: false });
       laterCalls = steeredCalls();
       const later = speakLaterText(LOOKUP_ANSWER);
@@ -2491,22 +2570,24 @@ describe("talk realtime gateway relay", () => {
       await fixture.playResponse();
       await later;
       fixture.speak();
-      if (mark === "provider") {
-        fixture.acknowledge("provider-mark", discarded);
+      if (provider) {
+        fixture.acknowledge("provider-mark", receipt);
       }
       await fixture.endResponse();
       void submitResult(fixture.session, "call-1", {
         result: `I'll look that up.\n\n${LOOKUP_ANSWER}\n\nStorage is fine.`,
       });
-      if (mark === "relay") {
+      if (!provider) {
         fixture.acknowledge(
           String(eventPayloads(fixture.events, "mark").at(-1)?.markName),
-          discarded,
+          receipt,
         );
       }
-      if (discarded === false) {
+      if (!receipt.discarded) {
         await vi.advanceTimersByTimeAsync(500);
         expect(fixture.submitToolResult).toHaveBeenCalledOnce();
+      }
+      if (cleared) {
         fixture.request?.onClearAudio("barge-in");
       }
       await fixture.acknowledgeAll();
@@ -2514,8 +2595,7 @@ describe("talk realtime gateway relay", () => {
       expect(fixture.submitToolResult).toHaveBeenLastCalledWith(
         "call-1",
         {
-          result:
-            discarded === undefined ? "Storage is fine." : `${LOOKUP_ANSWER}\n\nStorage is fine.`,
+          result: played ? "Storage is fine." : `${LOOKUP_ANSWER}\n\nStorage is fine.`,
         },
         undefined,
       );

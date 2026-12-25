@@ -951,13 +951,16 @@ class TalkModeManagerTest {
             if (dropped == "setPlaybackEnabled") manager.setPlaybackEnabled(!active) else setPrivateField(manager, dropped, active)
           }
           drop(true)
+          drop(false)
+          manager.realtimeEvent("""{"relaySessionId":"relay-1","type":"mark","markName":"idle"}""")
+          drop(true)
           manager.realtimeEvent("""{"relaySessionId":"relay-1","type":"audio","talkEvent":{"turnId":"turn-1"},"audioBase64":"AAA="}""")
           drop(false)
           manager.realtimeEvent("""{"relaySessionId":"relay-1","type":"mark","markName":"dropped"}""")
           manager.realtimeEvent("""{"relaySessionId":"relay-1","type":"mark","markName":"later"}""")
           runCurrent()
 
-          assertEquals("$dropped (supported=$supported)", listOf(if (supported) true else null, null), discarded)
+          assertEquals("$dropped (supported=$supported)", if (supported) listOf(false, true, false) else listOf(null, null, null), discarded)
         }
       }
     }

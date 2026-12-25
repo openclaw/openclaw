@@ -378,7 +378,35 @@ class RealtimePlayoutTest {
     playout.mark(replacement, "interrupted")
     playout.clear(replacement)
     scheduler.runCurrent()
-    assertEquals(listOf("replacement/interrupted/discarded"), acknowledgements)
+    assertEquals(listOf("replacement/interrupted"), acknowledgements)
+  }
+
+  @Test
+  fun aMarkReportsOnlyAudioThatALocalClearReallyLost() {
+    PlayoutAudioTrack.presentedFrames = 0
+    PlayoutAudioTrack.timestampFrames = 0
+    playout.clear(session)
+    playout.mark(session, "idle")
+    scheduler.runCurrent()
+    playout.audio(session, ByteArray(4_800), statusOwner)
+    playout.clear(session)
+    playout.mark(session, "queued")
+    scheduler.runCurrent()
+    playout.audio(session, ByteArray(4_800), statusOwner)
+    scheduler.runCurrent()
+    playout.clear(session)
+    playout.mark(session, "playing")
+    playout.mark(session, "next")
+    scheduler.runCurrent()
+    playout.audio(session, ByteArray(4_800), statusOwner)
+    scheduler.runCurrent()
+    playout.clear(session, requested = true)
+    playout.mark(session, "requested")
+    scheduler.runCurrent()
+    assertEquals(
+      listOf("idle", "queued/discarded", "playing/discarded", "next", "requested").map { "session/$it" },
+      acknowledgements,
+    )
   }
 
   @Test

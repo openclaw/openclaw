@@ -702,7 +702,12 @@ async function openRelay() {
     if (relayEvent?.type === "mark") {
       const markName = String(relayEvent.markName);
       queueMicrotask(() =>
-        acknowledgeTalkRealtimeRelayMark({ relaySessionId, connId: connectionId, markName }),
+        acknowledgeTalkRealtimeRelayMark({
+          relaySessionId,
+          connId: connectionId,
+          markName,
+          discarded: false,
+        }),
       );
       return;
     }

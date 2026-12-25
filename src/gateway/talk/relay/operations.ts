@@ -62,6 +62,7 @@ import {
   retireRelayAgentRuns,
   type RelayAgentRunRegistration,
   type RelaySession,
+  type RelayWaitingLaterText,
 } from "./state.js";
 import {
   captureRelayVoiceSessionSource,
@@ -641,63 +642,120 @@ export async function submitTalkRealtimeRelayRunResult(params: {
   return (await Promise.all(submissions)).every(Boolean);
 }
 
-export async function speakTalkRealtimeRelayLaterText(params: {
-  calls: readonly RelayRunCall[];
+type RelayLaterText = {
   text: string;
   signal: AbortSignal;
   activeRunId?: string;
-}): Promise<void> {
-  const { calls, text, signal, activeRunId } = params;
-  const turn = reserveTalkRealtimeRelaySpeech(calls, activeRunId);
-  const speak = async ({ session, epoch }: RelayRunCall) => {
-    const isCurrent = () =>
-      !signal.aborted &&
-      relaySessions.get(session.id) === session &&
-      session.toolResultEpoch === epoch;
-    await turn.waitForEarlier(session, signal);
-    if (isCurrent()) {
-      await session.playback.waitForResponse(signal, session.outputOwnership.phase === "owned");
+};
+
+export async function speakTalkRealtimeRelayLaterText(
+  params: RelayLaterText & { calls: readonly RelayRunCall[] },
+): Promise<void> {
+  const callBySession = new Map(params.calls.map((call) => [call.session, call]));
+  await Promise.all([...callBySession.values()].map((call) => queueRelayLaterText(call, params)));
+}
+
+function queueRelayLaterText(call: RelayRunCall, params: RelayLaterText): Promise<void> {
+  const { session } = call;
+  const { text, signal, activeRunId } = params;
+  const last = session.waitingLaterText;
+  if (last && last.signal === signal && last.tail === session.steeredSpeech) {
+    last.texts.push(text);
+    while (
+      last.texts.length > 1 &&
+      joinLaterTexts(last.texts).length > FORCED_CONSULT_RESULT_MAX_CHARS
+    ) {
+      last.texts.shift();
+      last.dropped += 1;
     }
-    if (isCurrent()) {
-      await waitForRelayOutput(session, signal);
-      await session.playback.waitForRequestedSpeech(signal);
-    }
-    const deliverable =
-      !activeRunId || confirmsRelaySpeech(session) || session.bridge.bridge.isConnected();
-    const repeated = activeRunId !== undefined && wasInEarlierFinal(session, activeRunId, text);
-    if (!isCurrent() || !deliverable || repeated) {
-      return;
-    }
-    const alreadyResponding = session.outputOwnership.phase === "owned";
-    const framesBefore = session.playback.queuedFrames;
-    try {
-      await speakRelayLaterText(session, text, signal);
-    } catch (error) {
-      if (isCurrent()) {
-        session.context.logGateway.warn(
-          `failed to speak later steered text through realtime relay: ${formatError(error)}`,
-        );
-        session.reportError(error);
-      }
-      return;
-    }
-    if (!isCurrent()) {
-      return;
-    }
-    session.playback.responseRequested({
-      alreadyResponding,
-      framesBefore,
-      onSpoken:
-        activeRunId && text.length <= FORCED_CONSULT_RESULT_MAX_CHARS
-          ? () => rememberSpokenSteeredReply(session, activeRunId, text)
-          : undefined,
-    });
-  };
-  try {
-    await Promise.all(calls.map(speak));
-  } finally {
-    turn.release();
+    return last.done;
   }
+  const turn = reserveTalkRealtimeRelaySpeech([call], activeRunId);
+  const { promise: done, resolve } = createDeferredCore();
+  const waiting: RelayWaitingLaterText = {
+    signal,
+    tail: session.steeredSpeech,
+    texts: [text],
+    dropped: 0,
+    done,
+  };
+  session.waitingLaterText = waiting;
+  const speaking = speakWaitingLaterText(call, waiting, turn, activeRunId).finally(() => {
+    stopWaiting(session, waiting);
+    turn.release();
+  });
+  resolve(speaking);
+  return done;
+}
+
+function joinLaterTexts(texts: readonly string[]): string {
+  return texts.join("\n\n");
+}
+
+function stopWaiting(session: RelaySession, waiting: RelayWaitingLaterText): void {
+  if (session.waitingLaterText === waiting) {
+    session.waitingLaterText = undefined;
+  }
+}
+
+async function speakWaitingLaterText(
+  { session, epoch }: RelayRunCall,
+  waiting: RelayWaitingLaterText,
+  turn: RelaySpeechTurn,
+  activeRunId?: string,
+): Promise<void> {
+  const { signal } = waiting;
+  const isCurrent = () =>
+    !signal.aborted &&
+    relaySessions.get(session.id) === session &&
+    session.toolResultEpoch === epoch;
+  await turn.waitForEarlier(session, signal);
+  if (isCurrent()) {
+    await session.playback.waitForResponse(signal, session.outputOwnership.phase === "owned");
+  }
+  if (isCurrent()) {
+    await waitForRelayOutput(session, signal);
+    await session.playback.waitForRequestedSpeech(signal);
+  }
+  stopWaiting(session, waiting);
+  const deliverable =
+    !activeRunId || confirmsRelaySpeech(session) || session.bridge.bridge.isConnected();
+  const texts = waiting.texts.filter(
+    (text) => activeRunId === undefined || !wasInEarlierFinal(session, activeRunId, text),
+  );
+  if (!isCurrent() || !deliverable || texts.length === 0) {
+    return;
+  }
+  if (waiting.dropped > 0) {
+    session.context.logGateway.warn(
+      `talk speech fell behind: left ${waiting.dropped} waiting progress text(s) unspoken`,
+    );
+  }
+  const text = joinLaterTexts(texts);
+  const alreadyResponding = session.outputOwnership.phase === "owned";
+  const framesBefore = session.playback.queuedFrames;
+  try {
+    await speakRelayLaterText(session, text, signal);
+  } catch (error) {
+    if (isCurrent()) {
+      session.context.logGateway.warn(
+        `failed to speak later steered text through realtime relay: ${formatError(error)}`,
+      );
+      session.reportError(error);
+    }
+    return;
+  }
+  if (!isCurrent()) {
+    return;
+  }
+  session.playback.responseRequested({
+    alreadyResponding,
+    framesBefore,
+    onSpoken:
+      activeRunId && text.length <= FORCED_CONSULT_RESULT_MAX_CHARS
+        ? () => texts.forEach((spoken) => rememberSpokenSteeredReply(session, activeRunId, spoken))
+        : undefined,
+  });
 }
 
 function rememberSpokenSteeredReply(

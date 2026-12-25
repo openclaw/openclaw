@@ -280,6 +280,14 @@ export type RelayAgentRunRegistration = {
   lost?: boolean;
 };
 
+export type RelayWaitingLaterText = {
+  signal: AbortSignal;
+  tail: Promise<unknown> | undefined;
+  texts: string[];
+  dropped: number;
+  done: Promise<void>;
+};
+
 export type RelaySession = {
   getToolAuthorityOverlay?: (
     authority?: TalkAgentConsultAuthority,
@@ -304,6 +312,7 @@ export type RelaySession = {
   pendingSteeredReplies?: Map<string, Promise<unknown>>;
   finalsBeforeReplies?: Map<string, unknown>;
   steeredSpeech?: Promise<unknown>;
+  waitingLaterText?: RelayWaitingLaterText;
   provider: string;
   activeAgentToolCalls: Map<string, RelayAgentRunRegistration>;
   toolCalls: RelayToolCallLedger;

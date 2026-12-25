@@ -3,11 +3,13 @@ import {
   validateTalkSessionCancelOutputResult,
   type TalkCatalogResult,
 } from "../../../../../packages/gateway-protocol/src/index.js";
+import { GATEWAY_SERVER_CAPS } from "../../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
 import { t } from "../../../i18n/index.ts";
 import { registerChatTalkRelayEnglish } from "../../../i18n/locales/en-chat-talk-relay.ts";
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
+import { isGatewayCapabilityAdvertised } from "../../../lib/gateway-methods.ts";
 import { RealtimeTalkAudioInputBudget } from "./audio-input-budget.ts";
 import {
   floatToPcm16,
@@ -61,6 +63,9 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
   private cancelRequestedForPlayback = false;
   private activeOutputTurnId: string | null = null;
   private playbackOverflowed = false;
+  private outputStops = 0;
+  private markedBoundary = 0;
+  private lostOutput = false;
   private pendingOutputCancellations = 0;
   private speechFramesDuringPlayback = 0;
   private supportsBargeIn = true;
@@ -336,6 +341,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
           this.ctx.callbacks.onStatus?.("listening");
           return;
         case "audio":
+          this.lostOutput ||= this.playbackOverflowed;
           if (event.audioBase64 && !this.playbackOverflowed) {
             const turnId = event.talkEvent?.turnId?.trim();
             if (!turnId) {
@@ -356,6 +362,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
           }
           this.playbackOverflowed = false;
           this.stopOutput(this.pendingOutputCancellations === 0);
+          this.lostOutput = false;
           this.activeOutputTurnId = null;
           if (event.talkEvent?.type === "turn.cancelled") {
             this.abortConsults();
@@ -363,7 +370,10 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
           return;
         case "mark":
           if (event.markName) {
-            this.scheduleMarkAck(event.markName);
+            const discarded = this.lostOutput;
+            this.lostOutput = false;
+            this.markedBoundary = this.outputQueue.playbackBoundary;
+            this.scheduleMarkAck(event.markName, this.markedBoundary, discarded);
           }
           return;
         case "transcript":
@@ -434,11 +444,17 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
     const result = this.outputQueue.play(base64, outputAudioTargetMs);
     if (result === "overflow") {
       this.playbackOverflowed = true;
+      this.lostOutput = true;
       this.cancelOutput("playback-overflow", false);
     }
   }
 
   private stopOutput(releaseDelayedToolResults = true): void {
+    if (this.outputQueue.playbackDelayMs > 0) {
+      this.outputStops += 1;
+      this.lostOutput ||= this.outputQueue.playbackBoundary > this.markedBoundary;
+    }
+    this.markedBoundary = 0;
     this.outputQueue.stop();
     this.speechFramesDuringPlayback = 0;
     if (releaseDelayedToolResults) {
@@ -446,13 +462,18 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
     }
   }
 
-  private scheduleMarkAck(markName: string, boundary = this.outputQueue.playbackBoundary): void {
+  private scheduleMarkAck(
+    markName: string,
+    boundary: number,
+    discarded: boolean,
+    outputStops = this.outputStops,
+  ): void {
     // A mark acknowledges preceding audio. Subsequent frames can arrive indefinitely.
     const delayMs = this.outputQueue.remainingDelayMs(boundary);
     if (delayMs > 0) {
       const timer = window.setTimeout(() => {
         this.markAckTimers.delete(timer);
-        this.scheduleMarkAck(markName, boundary);
+        this.scheduleMarkAck(markName, boundary, discarded, outputStops);
       }, delayMs);
       this.markAckTimers.add(timer);
       return;
@@ -464,6 +485,9 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
       .request("talk.session.acknowledgeMark", {
         sessionId: this.session.relaySessionId,
         markName,
+        ...(isGatewayCapabilityAdvertised(this.ctx.client, GATEWAY_SERVER_CAPS.TALK_MARK_DISCARDED)
+          ? { discarded: discarded || outputStops !== this.outputStops }
+          : {}),
       })
       .catch((error: unknown) => this.fail(error));
   }

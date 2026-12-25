@@ -172,7 +172,7 @@ struct RealtimeTalkRelaySessionPlaybackTests {
         let marks = await requests.snapshot()
         #expect(marks.map(\.method) == Array(repeating: "talk.session.acknowledgeMark", count: 2))
         #expect(marks.map { $0.params?["markName"]?.stringValue } == ["dropped", "later"])
-        #expect(marks.map { $0.params?["discarded"]?.boolValue } == [supported ? true : nil, nil])
+        #expect(marks.map { $0.params?["discarded"]?.boolValue } == (supported ? [true, false] : [nil, nil]))
     }
 
     @Test func `new turn supersedes a stalled prior playback drain`() async throws {
