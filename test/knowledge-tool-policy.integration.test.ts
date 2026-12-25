@@ -1837,6 +1837,7 @@ it("selects only granted operations, including the overlapping oldest-first sinc
 it("persists observed listing activity through the plugin-harness tool surface", async () => {
   const f = await register();
   const format = "Send the report as a PDF.";
+  const independent = ["Use large text.", "Use wider margins."];
   const promiseText = "Jo will send the plan by May 15, 2027.";
   const preference = "Always use grams.";
   const rescheduled = "Jo will send the plan by May 22, 2027.";
@@ -1869,7 +1870,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
     "We chose glass for underwater legibility. The travel plan is open. It is still pending approval.",
     preference,
     rescheduled,
-    format,
+    [format, ...independent].join(" "),
     sent,
   ].map((content, i) => ({
     role: content === sent ? "assistant" : "user",
@@ -1994,6 +1995,23 @@ it("persists observed listing activity through the plugin-harness tool surface",
   ).rejects.toThrow(/Missing replacement fields: due_at/);
   expect(await hits("grams")).toHaveLength(1);
   const fulfilled = { ...outcome, excerpt: sent, replaces: [target] };
+  for (const [index, invalid] of [
+    {
+      ref: promise.correctionRef.replace(/:[^:]+$/, ":" + "0".repeat(64)),
+      error: /current references/,
+    },
+    { ref: "invalid-correction-reference", error: /correctionRef unchanged/ },
+  ].entries()) {
+    const text = independent[index]!;
+    await expect(
+      fin(s1, [
+        { ...fulfilled, replaces: [{ ...target, correctionRef: invalid.ref }] },
+        { kind: "preference", text, excerpt: text },
+      ]),
+    ).rejects.toThrow(invalid.error);
+    expect(await hits(text)).toHaveLength(1);
+    expect((await f.detail(promise.id)).lifecycle).toBe("active");
+  }
   await expect(
     fin(s1, [
       lesson,

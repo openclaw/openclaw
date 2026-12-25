@@ -398,7 +398,7 @@ export class StorageConversations extends StorageIngestion {
         const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
         const current = published ? [] : eligible(data, withdrawn, false);
         const correcting = input.lessons.some((lesson) => lesson.replaces?.length);
-        const groups = published
+        const submitted = published
           ? []
           : planRemember(
               data,
@@ -406,35 +406,32 @@ export class StorageConversations extends StorageIngestion {
               { items: input.lessons, attribution },
               withdrawn,
             );
-        const targets = groups.flatMap((item, n) => {
+        const targets = submitted.flatMap((item, n) => {
           const lesson = input.lessons[n]!;
-          return (lesson.replaces ?? []).map(({ correctionRef, quote }) => {
-            const target = correctionTarget(correctionRef, requestId, lesson.text);
-            if (
-              target.expectedVaultId !== this.config.vaultId ||
-              target.expectedOntologyFingerprint !== data.ontology?.fingerprint ||
-              lesson.origin === "user_belief" ||
-              lesson.kind === "belief"
-            ) {
-              throw new Error(
-                "A correction needs a confirmed source and current references from this store.",
-              );
-            }
-            return {
-              target,
-              quote,
-              n,
-              group: item.sameAs ?? n,
-            };
-          });
+          return (lesson.replaces ?? []).map(({ correctionRef, quote }) => ({
+            target: { correctionRef, requestId, reason: lesson.text },
+            quote,
+            n,
+            group: item.sameAs ?? n,
+          }));
         });
-        const resolved = groups.map((item, n) => {
-          const group = item.sameAs ?? n;
-          const lesson = input.lessons[targets.find((entry) => entry.group === group)?.n ?? group]!;
+        const resolved = submitted.map((item, n) => {
+          const lesson = input.lessons[n]!;
           const inherited: Partial<ReturnType<typeof claimFields>> = {};
           const priorClaims = targets
-            .filter((entry) => entry.group === group)
-            .map(({ target }) => current.find((record) => record.id === target.id)?.metadata);
+            .filter((entry) => entry.n === n)
+            .map(({ target }) => {
+              try {
+                const parsed = correctionTarget(
+                  target.correctionRef,
+                  target.requestId,
+                  target.reason,
+                );
+                return current.find((record) => record.id === parsed.id)?.metadata;
+              } catch {
+                return undefined;
+              }
+            });
           if (priorClaims.length) {
             for (const key of [
               "entities",
@@ -477,7 +474,30 @@ export class StorageConversations extends StorageIngestion {
               },
               withdrawn,
             )
-          : groups;
+          : submitted;
+        if (correcting) {
+          for (const [n, item] of resolved.entries()) {
+            if (item.lesson.replaces?.length) {
+              continue;
+            }
+            const group = submitted[n]!.sameAs ?? n;
+            const candidates = targets
+              .filter((entry) => entry.group === group)
+              .map((entry) => entry.n);
+            const outcomes = new Set(
+              candidates.map((index) => plan[index]!.duplicateOf ?? plan[index]!.sameAs ?? index),
+            );
+            if (outcomes.size === 1) {
+              const selected = candidates[0]!;
+              const outcome = plan[selected]!;
+              resolved[n] = resolved[selected]!;
+              plan[n] = {
+                ...outcome,
+                ...(outcome.duplicateOf ? {} : { sameAs: outcome.sameAs ?? selected }),
+              };
+            }
+          }
+        }
         const fallback = targets.some(({ n }) => !plan[n]!.duplicateOf)
           ? planRemember(data, current, { items: input.lessons, attribution }, withdrawn)
           : [];

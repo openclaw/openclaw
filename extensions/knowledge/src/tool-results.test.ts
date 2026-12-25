@@ -1067,6 +1067,58 @@ it("keeps a promise linked through owner merging, rescheduling and delivery", as
   expect((await s.detail(completeOutcome.id)).metadata.dependencies).toEqual([s.meeting.id]);
   expect((await s.detail(completeOutcome.id)).metadata.subject_hint).toBe("Drawing delivery");
   expect((await s.detail(missingHint.id)).metadata.subject_hint).toBeUndefined();
+
+  const otherOwner = await s.page("Bea Chen", "person");
+  const assignments: { owner: string; dependencies: string[] }[] = [
+    { owner: mergedOwner.id, dependencies: [s.meeting.id] },
+    { owner: otherOwner.id, dependencies: [otherOwner.id] },
+  ];
+  const schedule = await s.attach("Delivery by May 15.\nDelivery by May 22.", "Parallel schedule");
+  const promises: { id: string }[] = [];
+  for (const assignment of assignments) {
+    promises.push(
+      await s.saveClaim({
+        ...assignment,
+        title: "Parallel delivery",
+        body: "Delivery by May 15.",
+        claim_kind: "commitment",
+        due_at: "2027-05-15",
+        entities: [s.project.id],
+        attribution: "Parallel schedule",
+        evidence: [{ ...schedule, start_line: 1, end_line: 1 }],
+      }),
+    );
+  }
+  const scheduled = (await s.tool("knowledge_grep", { query: "Delivery", kind: "claim" })).hits;
+  await s.tool("knowledge_finish_conversation", {
+    sessionKey: "agent:main:parallel-deliveries",
+    through: 2000,
+    lessons: promises.map(({ id }) => ({
+      kind: "commitment",
+      text: "Delivery by May 22.",
+      excerpt: "Delivery by May 22.",
+      subject: "Garden Pilot",
+      due_at: "2027-05-22",
+      replaces: [
+        {
+          correctionRef: scheduled.find((row: { id: string }) => row.id === id).correctionRef,
+          quote: "Delivery by May 15.",
+        },
+      ],
+    })),
+  });
+  const successors: string[] = [];
+  for (const [index, promise] of promises.entries()) {
+    const retired = await s.detail(promise.id);
+    expect(retired.lifecycle).toBe("superseded");
+    successors.push(retired.metadata.superseded_by);
+    expect((await s.detail(retired.metadata.superseded_by)).metadata).toMatchObject({
+      ...assignments[index],
+      due_at: "2027-05-22",
+      entities: [s.project.id],
+    });
+  }
+  expect(new Set(successors).size).toBe(2);
 });
 
 it("corrects a deadline from retained source lines and replays the generated receipt", async () => {

@@ -21,6 +21,7 @@ import type { LoadedRecord } from "./model.js";
 import {
   SavePage,
   ClaimInput,
+  correctionTarget,
   missingClaimFields,
   RelationshipInput,
   type Receipt,
@@ -163,7 +164,12 @@ const CLAIM_GROUP_INPUT_MIB = 32;
 type BatchPublication = {
   intent: string;
   conversationWindow?: Plan["conversationWindow"];
-  corrections?: { target: WithdrawInput; quote: string; by: string; byHash?: string }[];
+  corrections?: {
+    target: { correctionRef: string; requestId: string; reason: string };
+    quote: string;
+    by: string;
+    byHash?: string;
+  }[];
 };
 
 function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["memoryImportRows"] {
@@ -624,7 +630,14 @@ export class StorageIngestion extends StorageLifecycle {
       const redirects = corrections.length
         ? mergeRedirects(data.records)
         : new Map<string, string>();
-      const changes = corrections.flatMap(({ target, quote, by, byHash }) => {
+      const changes = corrections.flatMap(({ target: reference, quote, by, byHash }) => {
+        let target: WithdrawInput;
+        try {
+          target = correctionTarget(reference.correctionRef, reference.requestId, reference.reason);
+        } catch (error) {
+          problems.push(error instanceof Error ? error.message : "Invalid correction reference.");
+          return [];
+        }
         let before: LoadedRecord;
         try {
           before = assertLifecycleTarget(data.records, target, true);
@@ -639,6 +652,17 @@ export class StorageIngestion extends StorageLifecycle {
         const replacement = (byHash ? data.records : records).find((r) => r.id === by);
         if (replacement?.kind !== "claim" || (byHash && replacement.hash !== byHash)) {
           problems.push("The saved outcome changed. Read it again before correcting.");
+          return [];
+        }
+        if (
+          target.expectedVaultId !== this.config.vaultId ||
+          target.expectedOntologyFingerprint !== data.ontology?.fingerprint ||
+          replacement.metadata.assertion_origin === "user_belief" ||
+          replacement.metadata.claim_kind === "belief"
+        ) {
+          problems.push(
+            "A correction needs a confirmed source and current references from this store.",
+          );
           return [];
         }
         if (!quote.trim() || before.body.trim() !== quote.trim()) {
