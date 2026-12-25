@@ -15,6 +15,7 @@ import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
+import android.widget.Magnifier
 import android.widget.TextView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -50,6 +52,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +69,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import java.io.ByteArrayOutputStream
 
 @RunWith(RobolectricTestRunner::class)
@@ -1086,4 +1091,40 @@ class ChatMessageViewsTest {
     composeRule.onNodeWithText("0:07", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onAllNodesWithText("See attached.", substring = true, useUnmergedTree = true).assertCountEquals(0)
   }
+
+  @Test
+  @Config(shadows = [HiddenMagnifier::class])
+  fun holdingCodeSelectsItWithoutOpeningTheMessageMenu() {
+    val pagedCode = (1..300).joinToString("\n") { "step $it" }
+    composeRule.setContent {
+      ClawDesignTheme {
+        ChatMessageActionHost(text = "An answer", onReply = {}) {
+          ChatMarkdown(
+            "Run this:\n\n```\nrestic backup photos\n```\n\nOr page through:\n\n```\n$pagedCode\n```",
+            textColor = ClawTheme.colors.text,
+          )
+        }
+      }
+    }
+
+    composeRule.onNodeWithText("restic backup photos", useUnmergedTree = true).performTouchInput { longClick() }
+    composeRule.onNodeWithText("Select text").assertDoesNotExist()
+
+    composeRule.onNode(hasText("step 1\nstep 2", substring = true), useUnmergedTree = true).performTouchInput { longClick() }
+    composeRule.onNodeWithText("Select text").assertDoesNotExist()
+
+    composeRule.onNodeWithText("Run this:", useUnmergedTree = true).performTouchInput { longClick() }
+    composeRule.onNodeWithText("Select text").assertExists()
+  }
+}
+
+@Implements(Magnifier::class)
+class HiddenMagnifier {
+  @Implementation
+  fun show(
+    sourceX: Float,
+    sourceY: Float,
+    magnifierX: Float,
+    magnifierY: Float,
+  ) = Unit
 }
