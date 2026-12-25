@@ -14,10 +14,11 @@ import {
 } from "../chat-spawned-subagent.ts";
 import { toolCardRowIcon } from "./chat-tool-card-row-icon.ts";
 import {
-  type ChannelDelivery,
+  countDeliveries,
+  type DeliveryTally,
+  describeDeliveries,
   isDeliveryTool,
-  readConversationDelivery,
-  readSessionSendAction,
+  readSendState,
 } from "./chat-tool-delivery.ts";
 import { catalogToolOperation, isSubagentListInput } from "./chat-tool-operation-copy.ts";
 
@@ -92,108 +93,42 @@ function title(label: string, tool?: string, compact?: string): ActivityTitle {
   return icon === "puzzle" ? { label, compact } : { label, compact, tool, icon };
 }
 
-type MessageAttempt = GroupOperation & { channelDelivery?: ChannelDelivery };
-
-function deliveryState({ card, name, outcome, channelDelivery }: MessageAttempt) {
-  if (channelDelivery) {
-    return channelDelivery;
-  }
-  if (outcome !== "succeeded" && outcome !== "failed" && outcome !== "unknown") {
-    return outcome;
-  }
-  const state =
-    name === "sessions_send"
-      ? readSessionSendAction(card, outcome)
-      : readConversationDelivery(card, name, outcome);
-  switch (state) {
-    case "sending":
-      return "running";
-    case "send":
-    case undefined:
-    case "unconfirmed":
-      return "unknown";
-    case "replyTimedOut":
-      return "timeout";
-    case "replied":
-      return "sent";
-    default:
-      return state;
-  }
-}
+type Deliveries = {
+  tally: DeliveryTally;
+  notices: Set<string>;
+  tools: Set<string>;
+  broadcastOnly: boolean;
+};
 
 function messageTitle(
-  messages: MessageAttempt[],
+  { tally, notices, tools, broadcastOnly }: Deliveries,
   work: GroupWork,
-  notices: ReadonlySet<string>,
   result?: ActivityTitle,
 ): ActivityTitle {
-  const first = messages[0]?.name ?? "message";
-  const tool = messages.every((message) => message.name === first) ? first : undefined;
-  const groups = Object.groupBy(messages, deliveryState);
-  const sent =
-    (groups.sent?.length ?? 0) +
-    (groups.timeout?.length ?? 0) +
-    (groups.replyUnavailable?.length ?? 0);
-  const issues = [...notices];
-  const multiple = messages.length > 1;
-  if (groups.failed) {
-    const count = groups.failed.length;
-    issues.push(
-      multiple
-        ? groupLabel(count === messages.length ? "failedMessages" : "failedCount", {
-            count: String(count),
-          })
-        : groups.failed[0]!.channelDelivery
-          ? t("chat.toolCards.conversationDelivery.failed")
-          : groupLabel("couldNotSend"),
-    );
-  }
-  for (const status of [
-    "partial",
-    "suppressed",
-    "unknown",
-    "deferred",
-    "held",
-    "queued",
-  ] as const) {
-    const count = groups[status]?.length;
-    if (count) {
-      issues.push(
-        multiple
-          ? groupLabel(status + "Count", { count: String(count) })
-          : status === "deferred"
-            ? t("chat.toolCards.sessionSend.deferred")
-            : t("chat.toolCards.conversationDelivery." + status),
-      );
-    }
-  }
-  if (groups.timeout) {
-    issues.push(groupLabel("timedOut"));
-  }
-  if (groups.replyUnavailable) {
-    issues.push(groupLabel("replyUnavailable"));
-  }
-  if (groups.running) {
-    return title(t("chat.toolCards.sessionSend.sending"), tool);
-  }
-  const count = { count: String(sent) };
-  if (issues.length) {
-    if (sent) {
-      issues.unshift(
-        multiple ? groupLabel("sentCount", count) : t("chat.toolCards.sessionSend.sent"),
-      );
-    }
-    const issue = title(issues.join(" · "), tool);
+  const [first] = tools;
+  const tool = tools.size === 1 ? first : undefined;
+  const { sent } = countDeliveries(tally);
+  const label = describeDeliveries(
+    tally,
+    tools.has("message") ? undefined : groupLabel("couldNotSend"),
+    notices,
+  );
+  if (label) {
+    const issue = title(label, tool);
     return (
       describeActivityIssue(work, issue) ??
-      (result && !sent ? { label: result.label, issue: issue.label } : issue)
+      (result && !sent ? { label: result.label, issue: label } : issue)
     );
   }
   return (
     describeActivityIssue(work) ??
     result ??
     title(
-      sent === 1 ? t("chat.toolCards.sessionSend.sent") : groupLabel("sentMessages", count),
+      broadcastOnly
+        ? t("chat.toolCards.operationLabels.message.broadcast.done")
+        : sent === 1
+          ? t("chat.toolCards.sessionSend.sent")
+          : groupLabel("sentMessages", { count: String(sent) }),
       tool,
     )
   );
@@ -228,8 +163,13 @@ export function summarizeOperations(
   if (!operations.length) {
     return describeActivityIssue(work);
   }
-  const messages: MessageAttempt[] = [];
-  const notices = new Set<string>();
+  const deliveries: Deliveries = {
+    tally: {},
+    notices: new Set(),
+    tools: new Set(),
+    broadcastOnly: true,
+  };
+  const { tally } = deliveries;
   const checks = new Set<string>();
   let result: ActivityTitle | undefined;
   let request: ActivityTitle | undefined;
@@ -243,6 +183,36 @@ export function summarizeOperations(
   let stopTool: string | undefined;
   for (const op of operations) {
     const { card, name, args, outcome } = op;
+    if (isDeliveryTool(name)) {
+      if (outcome === "running") {
+        return title(t("chat.toolCards.sessionSend.sending"), name);
+      }
+      const state = readSendState(card, name, outcome);
+      tally[state] = (tally[state] ?? 0) + 1;
+      deliveries.tools.add(name);
+      deliveries.broadcastOnly = false;
+      continue;
+    }
+    const message = name === "message" ? catalogToolOperation(card, outcome) : undefined;
+    if (message?.messageDelivery) {
+      const { state, targets } = message.messageDelivery;
+      const broadcast = Boolean(targets) || args?.action === "broadcast";
+      if (targets) {
+        for (const [target, count] of Object.entries(targets) as [keyof typeof targets, number][]) {
+          tally[target] = (tally[target] ?? 0) + count;
+        }
+      } else if (broadcast && state === "sent") {
+        result ??= title(message.label, name);
+        continue;
+      } else if (broadcast) {
+        deliveries.notices.add(message.label);
+      } else if (state && state !== "dryRun") {
+        tally[state] = (tally[state] ?? 0) + 1;
+        deliveries.broadcastOnly = false;
+      }
+      deliveries.tools.add(name);
+      continue;
+    }
     if (outcome === "blocked") {
       if (
         name === "sessions_spawn" &&
@@ -250,13 +220,7 @@ export function summarizeOperations(
       ) {
         return title(t("chat.toolCards.openChildChat"), name);
       }
-      return name === "sessions_send"
-        ? title(t("chat.toolCards.sessionSend.send"), name)
-        : operationTitle(op);
-    }
-    if (isDeliveryTool(name)) {
-      messages.push(op);
-      continue;
+      return operationTitle(op);
     }
     if (name === "sessions_spawn") {
       const launch = resolveSessionLaunchPresentation(card, outcome);
@@ -337,16 +301,6 @@ export function summarizeOperations(
           state: action.publication === "operationNotApplied" ? "failed" : "notice",
         });
       }
-    } else if (action?.channelDelivery) {
-      if (args?.action === "broadcast" || action.channelDelivery === "pendingBroadcast") {
-        if (action.channelDelivery === "sent") {
-          result ??= title(action.label, name);
-        } else {
-          notices.add(action.label);
-        }
-      } else {
-        messages.push({ ...op, channelDelivery: action.channelDelivery });
-      }
     } else if (outcome === "unknown") {
       issues.push({
         ...title(label ?? t("chat.toolCards.activity.otherPending"), name),
@@ -386,8 +340,8 @@ export function summarizeOperations(
   ) {
     result = title(groupLabel("updatedMemory"), result.tool);
   }
-  if (messages.length || notices.size) {
-    return messageTitle(messages, work, notices, result);
+  if (deliveries.tools.size) {
+    return { ...messageTitle(deliveries, work, result), delivery: true };
   }
   if (issues.length) {
     return describeActivityIssue(work);

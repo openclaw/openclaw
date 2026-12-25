@@ -20,6 +20,7 @@ export type ActivityTitle = {
   issue?: string;
   tool?: string;
   icon?: string;
+  delivery?: boolean;
 };
 
 export type GroupOperation = {
@@ -291,10 +292,6 @@ export function summarizeToolGroup(
       unpaired = family;
       continue;
     }
-    if (state === "skipped" && name !== "sessions_spawn") {
-      fallback ??= family;
-      continue;
-    }
     const operation: GroupOperation | undefined =
       family === "other"
         ? {
@@ -304,15 +301,16 @@ export function summarizeToolGroup(
             outcome: state === "completed" ? "succeeded" : (state ?? "unknown"),
           }
         : undefined;
-    if (state === "blocked" || state === "running") {
-      const current =
-        operation &&
-        options.describe([operation], {
-          label: "",
-          updated: false,
-          read: false,
-          issues: [],
-        });
+    const current =
+      operation && (state === "blocked" || state === "running" || state === "skipped")
+        ? options.describe([operation], { label: "", updated: false, read: false, issues: [] })
+        : undefined;
+    const undelivered = state !== "running" && current?.delivery;
+    if (state === "skipped" && name !== "sessions_spawn" && !undelivered) {
+      fallback ??= family;
+      continue;
+    }
+    if ((state === "blocked" && !undelivered) || state === "running") {
       if (state === "blocked") {
         const label = current ?? {
           label: command ?? activity(family === "commands" ? "command" : family + "Pending"),

@@ -52,10 +52,13 @@ export function selectActivityHeadline(
         ? "succeeded"
         : (status ?? (operation.unpairedCall ? "unrecorded" : "unknown"));
     const description = raw.operation(card, outcome, addressed, operation.meta);
-    if (settled && !running && activity.length > 1 && description.delivery) {
+    const stopped = status === "blocked" || status === "skipped";
+    if ((settled || stopped) && !running && activity.length > 1 && description.delivery) {
       return undefined;
     }
-    delivery = (outcome === "failed" || outcome === "unknown") && Boolean(description.delivery);
+    delivery =
+      (outcome === "failed" || outcome === "unknown" || outcome === "blocked") &&
+      Boolean(description.delivery);
     operationLabel =
       !delivery &&
       addressed &&

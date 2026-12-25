@@ -7,7 +7,6 @@ import {
 } from "../../../../../src/agents/tool-display-call.js";
 import { resolveWebSearchDetail } from "../../../../../src/agents/tool-display-web-search.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automations-tool-name.js";
-import { readPendingBroadcast } from "../../../../../src/chat/message-delivery-receipt.js";
 import { truncateUtf16WithEllipsis } from "../../../../../src/shared/text-truncate.js";
 import {
   operationRole,
@@ -17,9 +16,9 @@ import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts"
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import {
-  type ChannelDelivery,
   deliveryReceipt,
-  messageDeliveryState,
+  describeDeliveries,
+  readMessageDelivery,
   readConversationDelivery,
   readSessionSendAction,
 } from "./chat-tool-delivery.ts";
@@ -246,7 +245,7 @@ export function catalogToolOperation(
       showOutcome?: true;
       publication?: "published" | "unchanged" | ReturnType<typeof knowledgePublicationQualifier>;
       role?: Operation[typeof operationRole];
-      channelDelivery?: ChannelDelivery;
+      messageDelivery?: ReturnType<typeof readMessageDelivery>;
     })
   | undefined {
   const call = unwrapToolCallForDisplay(card);
@@ -283,7 +282,7 @@ export function catalogToolOperation(
     }
     return {
       hasTarget: true,
-      delivery: action !== "send",
+      delivery: action !== "send" || outcome === "skipped",
       label: t(`chat.toolCards.sessionSend.${action}${targetName ? "Named" : ""}`, {
         name: targetName ?? "",
       }),
@@ -329,9 +328,11 @@ export function catalogToolOperation(
     };
   }
   if (name === "message") {
-    const state = messageDeliveryState(card, args, outcome);
-    if (state) {
-      const broadcast = args?.action === "broadcast";
+    const messageDelivery = readMessageDelivery(card, args, outcome);
+    if (messageDelivery) {
+      const { state, targets } = messageDelivery;
+      const broadcast = Boolean(targets) || args?.action === "broadcast";
+      const counts = targets && describeDeliveries(targets);
       if (state === "dryRun") {
         const action = broadcast ? "broadcast" : "send";
         return {
@@ -340,33 +341,20 @@ export function catalogToolOperation(
           }),
         };
       }
-      if (state === "sent") {
+      if (state === "sent" || counts === "") {
         return {
           label: broadcast
             ? t("chat.toolCards.operationLabels.message.broadcast.done")
             : t("chat.toolCards.sessionSend.sent"),
-          channelDelivery: state,
+          messageDelivery,
           delivery: true,
-        };
-      }
-      if (state === "pendingBroadcast") {
-        const targets = readPendingBroadcast(deliveryReceipt(card)) ?? {};
-        return {
-          label: Object.entries(targets)
-            .map(([target, count]) =>
-              t(`chat.toolCards.group.${target}Count`, { count: String(count) }),
-            )
-            .join(" · "),
-          channelDelivery: state,
-          delivery: true,
-          hasTarget: true,
         };
       }
       if (state === "held") {
         return {
           label: t("chat.toolCards.waitingForReview"),
           reviewId: normalizeOptionalString(deliveryReceipt(card).reviewId),
-          channelDelivery: state,
+          messageDelivery,
           delivery: true,
           hasTarget: true,
         };
@@ -378,8 +366,8 @@ export function catalogToolOperation(
             ? "broadcastPartial"
             : state;
       return {
-        label: t(`chat.toolCards.conversationDelivery.${key}`),
-        channelDelivery: state,
+        label: counts ?? t(`chat.toolCards.conversationDelivery.${key}`),
+        messageDelivery,
         delivery: true,
         hasTarget: true,
       };

@@ -12,10 +12,10 @@ import { isExecLikeToolName } from "../agents/tool-error-summary.js";
 import { readAutomationToolCreation } from "../chat/automation-job-result.js";
 import { extractCanvasFromDetails, extractCanvasFromText } from "../chat/canvas-render.js";
 import {
-  channelSendStatus,
+  readBroadcastTargets,
   readMessageDeliveryEvidence,
-  readPendingBroadcast,
   sessionSendErrorDisposition,
+  singleSendStatus,
 } from "../chat/message-delivery-receipt.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
 import {
@@ -67,7 +67,10 @@ function projectOperationReceipt(
   const retained: Record<string, unknown> = {};
   const status = receipt.status;
   const evidence = readMessageDeliveryEvidence(receipt, name);
-  if (
+  const broadcastTargets = name === "message" ? readBroadcastTargets(receipt) : undefined;
+  if (broadcastTargets) {
+    retained.broadcastTargets = broadcastTargets;
+  } else if (
     name === "exec" &&
     receipt.failurePhase === "input" &&
     receipt.bridgeDispatchStarted === false
@@ -97,11 +100,8 @@ function projectOperationReceipt(
     retained.deliveryStatus = "sent";
   } else if (name === "message") {
     const fact = readRecord(receipt.messageDelivery);
-    const channel = channelSendStatus(receipt);
-    const broadcastTargets = readPendingBroadcast(receipt);
-    if (broadcastTargets) {
-      retained.broadcastTargets = broadcastTargets;
-    } else if (status === "suppressed" || status === "delivery_queued" || status === "blocked") {
+    const channel = singleSendStatus(receipt);
+    if (status === "suppressed" || status === "delivery_queued" || status === "blocked") {
       retained.status = status;
     } else if (status === "review_pending" && receipt.delivered === false) {
       retained.status = status;
@@ -125,7 +125,7 @@ function projectOperationReceipt(
           ? { partialDelivery: true }
           : {}),
       };
-    } else if (!retained.status && !broadcastTargets) {
+    } else if (!retained.status) {
       return;
     }
   } else if (name === "sessions_send") {

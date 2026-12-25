@@ -564,7 +564,7 @@ describe("summarizeToolGroup", () => {
     [{ status: "settled", partialDelivery: true }, "Delivery unconfirmed", [unconfirmedTarget]],
     [
       { status: "settled", partialDelivery: true },
-      "Broadcast partially delivered",
+      "1 sent · 1 unconfirmed",
       [unconfirmedTarget, deliveredTarget],
     ],
     [{ status: "failed" }, "Broadcast failed"],
@@ -590,7 +590,7 @@ describe("summarizeToolGroup", () => {
   const heldTarget = { ok: true, payload: { status: "review_pending", delivered: false } };
   const queuedTarget = { ok: true, payload: { status: "delivery_queued", delivered: false } };
   it.each([
-    [[heldTarget], "1 held for review"],
+    [[heldTarget], "Message held for review"],
     [[queuedTarget, queuedTarget], "2 queued"],
     [[queuedTarget, heldTarget], "1 held for review · 1 queued"],
     [[{ ok: false, error: "Rejected" }, heldTarget], "1 failed · 1 held for review"],

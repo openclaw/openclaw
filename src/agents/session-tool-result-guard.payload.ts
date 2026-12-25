@@ -3,6 +3,7 @@ import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/r
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { automationCreationFromToolDetails } from "../chat/automation-job-result.js";
+import { readBroadcastTargets } from "../chat/message-delivery-receipt.js";
 import {
   boundedJsonUtf8Bytes,
   firstEnumerableOwnKeys,
@@ -209,6 +210,12 @@ function sanitizeToolResultDetailsForPersistence(details: unknown, toolName: str
     maxChars: MAX_PERSISTED_DETAIL_STRING_CHARS,
   });
   copyPersistedResultStateFields(out, src, MAX_PERSISTED_DETAIL_STRING_CHARS);
+  if (toolName === "message") {
+    const broadcastTargets = readBroadcastTargets(src);
+    if (broadcastTargets) {
+      out.broadcastTargets = broadcastTargets;
+    }
+  }
   if (typeof src.tail === "string") {
     out.tail = truncatePersistedDetailString(src.tail, MAX_PERSISTED_DETAIL_STRING_CHARS);
   }

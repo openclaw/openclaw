@@ -766,7 +766,7 @@ it.each([
   }
 });
 
-it("keeps pending broadcast targets when the tool output is capped", () => {
+it("keeps the count of every broadcast target when the tool output is capped", () => {
   const pending = (status: string) => ({
     channel: "reef",
     to: "private target",
@@ -779,7 +779,9 @@ it("keeps pending broadcast targets when the tool output is capped", () => {
       pending("delivery_queued"),
       { channel: "reef", to: "private target", ok: false, error: "Rejected" },
       pending("review_pending"),
+      { channel: "reef", to: "private target", ok: true, result: { messageId: "private id" } },
     ],
+    messageDelivery: { status: "settled", partialDelivery: true },
   };
   const projected = projectStable(
     toolRows({
@@ -790,8 +792,10 @@ it("keeps pending broadcast targets when the tool output is capped", () => {
     }),
     { maxChars: 32 },
   );
-  expect(projected[0]?.details).toEqual({ broadcastTargets: { failed: 1, held: 2, queued: 1 } });
-  expect(JSON.stringify(projected)).not.toContain("private target");
+  expect(projected[0]?.details).toEqual({
+    broadcastTargets: { sent: 1, failed: 1, held: 2, queued: 1 },
+  });
+  expect(JSON.stringify(projected)).not.toContain("private");
 });
 
 it.each([{ maxChars: 32 }, { maxChars: 8_000, toolResultMaxChars: 32 }])(

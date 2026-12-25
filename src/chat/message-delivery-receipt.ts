@@ -20,7 +20,7 @@ export function sessionSendErrorDisposition(receipt: Record<string, unknown>) {
   return targetDisposition === "not_accepted" ? targetDisposition : undefined;
 }
 
-function singleSendStatus(receipt: Record<string, unknown>) {
+export function singleSendStatus(receipt: Record<string, unknown>) {
   if (receipt.deliveryStatus === "partial_failed") {
     return "partial_failed";
   }
@@ -37,10 +37,22 @@ function singleSendStatus(receipt: Record<string, unknown>) {
   return undefined;
 }
 
-const BROADCAST_STATES = ["failed", "suppressed", "unknown", "held", "queued"] as const;
-type BroadcastTargets = Partial<Record<(typeof BROADCAST_STATES)[number], number>>;
+const DELIVERY_TARGET_STATES = [
+  "sent",
+  "failed",
+  "partial",
+  "suppressed",
+  "unknown",
+  "held",
+  "queued",
+] as const;
+type DeliveryTargetState = (typeof DELIVERY_TARGET_STATES)[number];
+export type DeliveryTargets = Partial<Record<DeliveryTargetState, number>>;
 
-function broadcastTargetState(entry: Record<string, unknown>) {
+function readTargetState(entry: Record<string, unknown>): DeliveryTargetState {
+  if (entry.attempted === false) {
+    return "suppressed";
+  }
   const payload = asOptionalRecord(entry.payload);
   if (entry.ok === true && payload?.delivered === false) {
     if (payload.status === "review_pending") {
@@ -50,74 +62,51 @@ function broadcastTargetState(entry: Record<string, unknown>) {
       return "queued";
     }
   }
-  const status = singleSendStatus(asOptionalRecord(entry.result) ?? payload ?? entry);
-  if (status === "suppressed") {
-    return status;
+  const receipt = asOptionalRecord(entry.result) ?? payload ?? entry;
+  const status = singleSendStatus(receipt);
+  if (status) {
+    return status === "partial_failed" ? "partial" : status;
   }
-  return status || entry.sentBeforeError === true || entry.ok === true ? "unknown" : "failed";
+  if (entry.sentBeforeError === true) {
+    return "unknown";
+  }
+  if (entry.ok !== true) {
+    return "failed";
+  }
+  const evidence = readMessageDeliveryEvidence(receipt, "message");
+  return evidence === "sent" || evidence === "identified" ? "sent" : "unknown";
 }
 
-export function readPendingBroadcast(
+export function readBroadcastTargets(
   receipt: Record<string, unknown>,
-): BroadcastTargets | undefined {
-  if (receipt.messageDelivery) {
+): DeliveryTargets | undefined {
+  if (
+    receipt.middlewareError === true ||
+    receipt.dryRun === true ||
+    asOptionalRecord(receipt.messageDelivery)?.status === "dryRun"
+  ) {
     return undefined;
   }
-  const recorded = asOptionalRecord(receipt.broadcastTargets);
-  const states = Array.isArray(receipt.results)
-    ? receipt.results.flatMap((item) => {
-        const entry = asOptionalRecord(item);
-        return entry ? [broadcastTargetState(entry)] : [];
-      })
-    : [];
-  const targets: BroadcastTargets = {};
-  for (const state of BROADCAST_STATES) {
-    const count = recorded?.[state] ?? states.filter((item) => item === state).length;
-    if (typeof count === "number" && Number.isSafeInteger(count) && count > 0) {
-      targets[state] = count;
+  const targets: DeliveryTargets = {};
+  if (Array.isArray(receipt.results)) {
+    for (const item of receipt.results) {
+      const entry = asOptionalRecord(item);
+      if (typeof entry?.ok !== "boolean") {
+        return undefined;
+      }
+      const state = readTargetState(entry);
+      targets[state] = (targets[state] ?? 0) + 1;
     }
-  }
-  return targets.held || targets.queued ? targets : undefined;
-}
-
-export function channelSendStatus(receipt: Record<string, unknown>) {
-  const direct = singleSendStatus(receipt);
-  const delivery = asOptionalRecord(receipt.messageDelivery);
-  if (
-    direct ||
-    delivery?.status !== "settled" ||
-    !Array.isArray(receipt.results) ||
-    !receipt.results.length
-  ) {
-    return direct;
-  }
-  let confirmed = false;
-  let uncertain = false;
-  for (const item of receipt.results) {
-    const entry = asOptionalRecord(item);
-    if (!entry) {
-      continue;
-    }
-    const result = asOptionalRecord(entry.result) ?? asOptionalRecord(entry.payload) ?? entry;
-    const status = singleSendStatus(result);
-    if (status === "partial_failed") {
-      return "partial_failed";
-    }
-    if (status === "unknown" || entry.sentBeforeError === true) {
-      uncertain = true;
-    } else if (entry.ok === true && status !== "suppressed") {
-      const evidence = readMessageDeliveryEvidence(result, "message");
-      if (evidence === "sent" || evidence === "identified") {
-        confirmed = true;
-      } else {
-        uncertain = true;
+  } else {
+    const recorded = asOptionalRecord(receipt.broadcastTargets);
+    for (const state of DELIVERY_TARGET_STATES) {
+      const count = recorded?.[state];
+      if (typeof count === "number" && Number.isSafeInteger(count) && count > 0) {
+        targets[state] = count;
       }
     }
-    if (uncertain && confirmed) {
-      return "partial_failed";
-    }
   }
-  return uncertain ? "unknown" : undefined;
+  return Object.keys(targets).length ? targets : undefined;
 }
 
 export function readMessageDeliveryEvidence(

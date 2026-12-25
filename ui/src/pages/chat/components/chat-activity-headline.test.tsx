@@ -519,6 +519,47 @@ it.each([
   },
 );
 
+it.each([true, false])(
+  "counts a blocked send with the delivered one (run active: %s)",
+  async (runActive) => {
+    const args = { label: "Ops", message: "Ready" };
+    const receipts = { sent: { status: "ok" }, blocked: { status: "blocked" } };
+    const calls = (["sent", "blocked"] as const).map((id) => {
+      const isError = id === "blocked";
+      const details = receipts[id];
+      return {
+        blocks: [
+          createToolCall(id, "sessions_send", args),
+          createToolResultBlock(id, "sessions_send", JSON.stringify(details), { isError, details }),
+        ],
+        activity: projectAgentToolActivity({
+          toolCallId: id,
+          name: "sessions_send",
+          args,
+          phase: "result",
+          isError,
+          status: isError ? "blocked" : undefined,
+          result: { details },
+        }),
+      };
+    });
+    await renderActivityFixture(
+      [
+        entryGroup(
+          "current",
+          createAssistantMessage(
+            calls.flatMap((call) => call.blocks),
+            { runId: "active-run", activity: calls.map((call) => call.activity) },
+          ),
+        ),
+      ],
+      { ...liveOptions, runActive },
+    );
+    advanceTimersByTime(200);
+    expect(query("summary")?.textContent?.trim()).toBe("1 sent · 1 failed");
+  },
+);
+
 it("keeps the icon paired with the current action as the group settles", async () => {
   const exec = toolActivity("exec", { title: "Inspect source", code: "return null" });
   const search = toolActivity("web_search", { query: "API docs" });
