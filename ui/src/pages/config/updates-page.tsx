@@ -38,7 +38,7 @@ export function UpdatesPage(props: {
   return (
     <Updates
       full={props.full}
-      sandboxWorkspacePreparation={workspacePreparation()}
+      sandboxWorkspacePreparation={workspacePreparation.preparation()}
       historyHref={`${pathForRoute("updates", props.context.basePath)}?tab=history`}
       update={overlays().read()}
       statusRead={props.statusRead}
@@ -91,7 +91,10 @@ export function UpdatesPage(props: {
         });
       }}
       onHoldUpdate={() => props.context.overlays.holdUpdate()}
-      onCheckStatus={() => props.onCheckStatus()}
+      onCheckStatus={() => {
+        workspacePreparation.refresh();
+        return props.onCheckStatus();
+      }}
       onReportFailure={(attemptId) => props.context.overlays.reportUpdateFailure(attemptId)}
       onDiagnoseFailure={(attemptId) => props.context.overlays.diagnoseUpdateFailure(attemptId)}
     />

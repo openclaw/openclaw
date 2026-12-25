@@ -31,6 +31,7 @@ import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.
 import { resolveSandboxRuntimeStatus } from "./runtime-status.js";
 import { resolveSandboxSession } from "./session-selection.js";
 import { captureSharedWorkspaceEngineStore } from "./shared-workspace-engine.js";
+import { protectSharedWorkspaceFiles } from "./shared-workspace-files.js";
 import { assertLegacySharedWorkspaceRetired } from "./shared-workspace-migration.js";
 import {
   createDisjointLegacySandboxRecreation,
@@ -43,7 +44,6 @@ import {
   admitSandboxWorkspaceLayout,
   createSharedSandboxWorkspacePruneAdmission,
   inspectSharedSandboxWorkspaceRepair,
-  protectSandboxWorkspaceBeforePrune,
   runSharedSandboxWorkspaceRepair,
 } from "./workspace-layout.js";
 
@@ -1030,9 +1030,9 @@ it.each([
   if (!overlap) {
     await fs.mkdir(earlierWorkspace);
     await fs.writeFile(path.join(earlierWorkspace, "secret.txt"), "earlier private work");
-    await protectSandboxWorkspaceBeforePrune({
+    await protectSharedWorkspaceFiles({
       config,
-      entry: { sessionKey: "agent:earlier:main", workspaceDir: earlierWorkspace },
+      workspaces: [{ sessionKey: "agent:earlier:main", workspaceDir: earlierWorkspace }],
       assertCurrent: owner.assertCurrent,
     });
   }
@@ -1136,9 +1136,8 @@ it.each([false, true])(
     config.agents!.defaults!.sandbox!.workspaceRoot = copyRoot;
     const resumed = await prepare();
     expect(resumed?.workspaceDir).toBe(path.join(copyRoot, "shared-a4d26868"));
-    expect(await fs.readFile(path.join(resumed!.workspaceDir, "notes.txt"), "utf8")).toBe(
-      "shared work",
-    );
+    const notesRoot = otherRoot ? copyRoot : resumed!.workspaceDir;
+    expect(await fs.readFile(path.join(notesRoot, "notes.txt"), "utf8")).toBe("shared work");
     await expect(
       fs.stat(path.join(resumed!.workspaceDir, "former-operator-work")),
     ).rejects.toMatchObject({ code: "ENOENT" });
@@ -1231,7 +1230,10 @@ it.each(["caller", "deadline"] as const)(
 it("removes only the confirmed absent legacy registry generation", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
-  await registerLegacy("shared", "docker", false);
+  const privateDir = path.join(root, "former-private");
+  await fs.mkdir(privateDir);
+  await fs.writeFile(path.join(privateDir, "secret"), "private");
+  await registerLegacy("agent:private:main", "docker", false, { workspaceDir: privateDir });
   legacyExists = false;
   const recovery = await prepareLegacySharedWorkspaceRecreation({
     containerName: "legacy-shared",
@@ -1244,6 +1246,12 @@ it("removes only the confirmed absent legacy registry generation", async () => {
   expect((await readRegistry()).entries).toEqual([]);
   expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
   expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
+  config.agents!.defaults!.sandbox!.scope = "shared";
+  const workspace = (await prepare())!.workspaceDir;
+  expect(await fs.readFile(path.join(privateDir, "secret"), "utf8")).toBe("private");
+  await expect(fs.lstat(path.join(workspace, "former-private"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
 });
 
 it("offers named browser recovery when the legacy config-hash label is absent", async () => {

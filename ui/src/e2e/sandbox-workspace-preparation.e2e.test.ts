@@ -61,7 +61,8 @@ suite.define(() => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
-        await installMockGateway(page, {
+        await page.clock.install();
+        const gateway = await installMockGateway(page, {
           featureMethods: updateMethods,
           operatorScopes: ["operator.read", "operator.admin"],
           methodResponses: { "update.status": updateStatus, "update.runs.list": { runs: [] } },
@@ -70,6 +71,11 @@ suite.define(() => {
         const timeline = page.locator(".updates-timeline");
         await timeline.waitFor();
         await timeline.getByText("Up to date", { exact: true }).waitFor();
+        const statusParams = { includeChannelSummary: false };
+        await gateway.waitForRequest("status", { match: statusParams });
+        const requests = await gateway.getRequests("status", statusParams);
+        await page.clock.fastForward(15_001);
+        expect(await gateway.getRequests("status", statusParams)).toHaveLength(requests.length);
         expect(
           await page.getByRole("heading", { name: "Sandbox workspaces", exact: true }).count(),
         ).toBe(0);
@@ -130,6 +136,7 @@ suite.define(() => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
+        await page.clock.install();
         const gateway = await installMockGateway(page, {
           operatorScopes: ["operator.read", "operator.admin"],
           featureMethods: updateMethods,
@@ -147,6 +154,7 @@ suite.define(() => {
           .locator("xpath=ancestor::section[1]");
         for (const status of states.slice(0, 3)) {
           await gateway.setMethodResponse("status", { sandboxWorkspacePreparation: status });
+          await page.clock.fastForward(5_001);
           await expect
             .poll(() => section.textContent())
             .toContain(`${status.completed} ready, ${status.remaining} remaining`);
@@ -165,6 +173,13 @@ suite.define(() => {
             warnings: ["Recover retained notes.md from /example/sandboxes."],
           },
         });
+        const statusParams = { includeChannelSummary: false };
+        const blockedRequests = await gateway.getRequests("status", statusParams);
+        await page.clock.fastForward(15_001);
+        expect(await gateway.getRequests("status", statusParams)).toHaveLength(
+          blockedRequests.length,
+        );
+        await page.getByRole("button", { name: "Check for updates", exact: true }).click();
         await expect.poll(() => section.count()).toBe(0);
         const timeline = page.locator(".updates-timeline");
         await timeline.getByText("Up to date", { exact: true }).waitFor();
@@ -175,7 +190,13 @@ suite.define(() => {
           { animations: "disabled", elements: [timeline], scrollTo: timeline },
         );
         await saveFrame("completed-with-recovery", page, recoveryFrame);
+        const completedRequests = await gateway.getRequests("status", statusParams);
+        await page.clock.fastForward(15_001);
+        expect(await gateway.getRequests("status", statusParams)).toHaveLength(
+          completedRequests.length,
+        );
         await gateway.setMethodResponse("status", { sandboxWorkspacePreparation: states[3] });
+        await page.getByRole("button", { name: "Check for updates", exact: true }).click();
         await expect.poll(() => section.count()).toBe(0);
         expect(await page.locator(".updates-timeline").count()).toBe(1);
         const frame = await takeControlUiScreenshotFrame(

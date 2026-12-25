@@ -135,10 +135,10 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
         params.assertCurrent?.();
         assertPruneCurrent();
         if (retire === params.remove && entry.workspaceDir) {
-          const { protectSandboxWorkspaceBeforePrune } = await import("./workspace-layout.js");
-          await protectSandboxWorkspaceBeforePrune({
+          const { protectSharedWorkspaceFiles } = await import("./shared-workspace-files.js");
+          await protectSharedWorkspaceFiles({
             config: params.config,
-            entry,
+            workspaces: [entry],
             guard: params.guard,
             assertCurrent: params.assertCurrent,
           });

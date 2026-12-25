@@ -61,99 +61,63 @@ must be reachable. If `sandbox list` fails because a Podman connection changed, 
 or use `recreate --session` with the exact key. Do not guess a key, fall back to `--all`, or rewrite the recorded
 target. Browser-only recreation does not inspect regular sandbox runtimes.
 
-Shared workspaces use their own directory beside agent and session workspaces.
-After the Gateway starts, sandbox maintenance prepares older shared workspaces
-in bounded batches. Opening Files or using an affected sandbox can also finish
-its preparation. `openclaw doctor` reports pending work; `openclaw doctor --fix`
-retries it through the same owner.
+Shared workspaces use a separate directory beside agent and session workspaces.
+After the Gateway starts, it prepares older workspaces in batches. Opening Files
+or using an affected sandbox can also finish preparation. The Gateway announces
+preparation before moving files or stopping an old container and can finish
+starting while work continues.
 
-OpenClaw announces preparation before moving files or stopping an affected old
-container. You can follow completed and remaining workspaces in Settings → Updates
-or `openclaw gateway call status --admin --json`. Managed updates also record this
-work in their update details. The live progress section disappears when
-preparation finishes. Doctor and update history keep any file-recovery details.
-If preparation cannot finish, Settings → Updates continues to show the affected
-workspace and its recovery instructions.
-The Gateway can finish starting while preparation continues. `openclaw doctor`
-shows pending work and recovery instructions; `openclaw doctor --fix` retries it
-with exclusive maintenance ownership.
+Settings → Updates and `openclaw gateway call status --admin --json` show active
+or blocked preparation. Updates refreshes while work is active. Opening the page
+or checking for updates refreshes its status. The live section disappears when
+preparation finishes. Managed updates record progress in their update details.
+`openclaw doctor` shows pending work and file recovery, and `openclaw doctor --fix`
+retries preparation.
 
-OpenClaw prepares ordinary files from the old shared root in the new directory
-without overwriting existing files. Their paths inside
-the sandbox remain unchanged; host-side scripts using the old paths need to use
-the new directory. Private workspace directories, setup metadata, conflicting
-destination paths, directories whose access permissions cannot be preserved, and
-links whose original file target cannot be verified remain in the old root.
-If the destination already contained files when preparation began, an interruption
-can leave links for Doctor to report even after their targets have moved.
-Doctor lists retained paths and where to recover any files you need. If the old
-root's permissions cannot be verified, preparation stays pending for that workspace.
-Run `openclaw doctor --fix` to retry or explicitly use the new shared directory
-with the files already there. Doctor names the location of any remaining files.
-Network filesystems such as NFS require this explicit choice. OpenClaw leaves
-the existing files in place.
-The migration does not inspect file contents for historical compromise, and a
-completed migration is not replayed.
+OpenClaw automatically prepares ordinary files from its standard state-directory
+`sandboxes` folder when it can verify that location. The paths inside the sandbox
+stay the same. Host-side scripts using the old paths need the new directory.
+OpenClaw keeps existing files in custom roots, separately mounted roots, and
+agent checkouts. It opens the separate shared workspace when it can verify access.
+Doctor shows where to recover any files you need. Never mount the entire old root
+into a shared sandbox. It can contain private agent and session directories.
 
-If the old shared root is also an explicitly configured agent checkout, OpenClaw
-keeps that checkout in place. It uses the new shared directory after verifying
-directory access or receiving your choice in Doctor. Doctor reports the original
-checkout and the destination for any files you want to recover. The existing
-migration receipt records `.` as the retained whole root, distinct from ordinary
-skipped relative paths.
+Private workspace directories, setup metadata, conflicting files, and items with
+unverified access or link targets stay in place. If directory access cannot be
+verified, as on NFS, the workspace stays pending. `openclaw doctor --fix` lets you
+retry or explicitly use the separate workspace with the files already there.
 
-When an older runtime can still expose the requested workspace, including through
-a read-only mount, OpenClaw identifies its registered owner and physical container
-on the configured or recorded engine. It waits for admitted work to settle,
-disables automatic restart, and stops and retains that exact runtime. The request
-then continues with the secure workspace, and the next sandbox use creates a
-runtime with current config. The old container's writable layer remains available
-through its original engine. Temporary files in `tmpfs` mounts and running process
-state are lost when it stops. Bind mounts and volumes stay with their external
-owner.
+When an older runtime can expose a workspace, including through a read-only
+mount, OpenClaw checks the registered owner and physical container on the
+configured or recorded engine. It waits for admitted work to settle, disables
+automatic restart, and stops and retains the runtime. The next sandbox use creates
+a runtime with current config. The old writable layer stays on its original
+engine. Running processes and temporary files in `tmpfs` are lost when it stops.
+Bind mounts and volumes stay with their external owner.
 
-Retained runtimes are excluded from normal use. After retirement completes,
-normal workspace access does not contact their old engines again. Keep retained
-containers stopped while recovering files. Once the replacement workspace is
-ready, the configured sandbox pruning policy governs their eventual removal;
-cleanup verifies the original engine and stopped container before deleting it.
-Ordinary private and intentionally shared runtimes resume that pruning policy after workspace preparation
-establishes separation; an unfinished recovery keeps its original generation protected.
-Recover any container-only files you need before that cleanup; external Docker or
+Keep retained containers stopped while recovering files. After the replacement
+workspace is ready, the configured sandbox pruning policy governs their removal.
+Cleanup verifies the original engine and stopped container. External Docker or
 Podman pruning can also remove stopped containers. Interrupted preparation resumes
-on retry. Only a relevant runtime whose ownership, engine, or safe stopping cannot
-be established requires operator intervention.
+on retry. A runtime that removes itself on stop or whose active restart policy
+cannot be disabled remains untouched. Recover needed data through its original
+engine, remove that exact container, and reconcile its registry entry.
 
-If a container removes itself when stopped, or its engine cannot disable an
-active restart policy, OpenClaw leaves it untouched. Recover any needed data
-through its original engine, remove that exact container, and use the named
-command below to reconcile its registry entry. This includes older Podman
-versions that cannot update restart policies in place.
+For a blocked runtime, select the original engine and run `openclaw sandbox recreate
+--runtime <name>` (add `--browser` for a browser runtime). The command shows the
+engine and container ID. Confirm the exact runtime to retire it, or use `--force`
+to supply that confirmation. If it is absent, the command removes its stale registry
+entry. A changed identity still blocks cleanup. Bulk, agent, and session selectors
+can recreate verified legacy runtimes whose mounts are separate and show recovery
+commands for unresolved runtimes.
 
-If automatic preparation identifies a blocker, select the original engine and run
-`sandbox recreate --runtime <name>` (add `--browser` for a browser runtime).
-The command shows the selected engine and immutable container ID. Confirming that
-exact runtime authorizes its retirement;
-`--force` supplies the same confirmation without a prompt. If it is already
-absent on the confirmed original engine, the command removes only its stale
-registry entry. A changed recorded identity still refuses cleanup. Bulk, agent,
-and session selectors can recreate verified legacy runtimes whose mounts are
-separate from shared workspaces. They show individual recovery commands for
-unresolved runtimes and continue with the others.
-
-Automatic discovery checks the configured sandbox backend and recorded legacy
-runtime targets, including browser runtimes. An unrelated unavailable engine or
-legacy record does not block another workspace. An unregistered legacy container
-whose mounts cannot be proven separate needs its original owner to establish
-physical workspace separation or recover it. If an unrecorded older runtime
-lives on another engine, select that original engine and remove its obsolete
-parent-workspace mount before using the new layout.
-
-Ordinary shared-root files move automatically; do not mount the whole old root,
-which can still contain private agent and session directories.
-Other runtimes and configured sharing stay intact. Generated workspace
-directories cannot be symlinks; a configured `workspaceRoot` alias remains
-supported.
+Discovery checks the configured sandbox backend and recorded runtime targets,
+including browser runtimes. An unavailable unrelated engine or legacy record does
+not block another workspace. For an unregistered legacy container whose mounts
+cannot be proven separate, use its original engine to establish separation or
+recover it. Remove any obsolete parent-workspace mount on another engine before
+using the new layout. Generated workspace directories cannot be symlinks. A
+configured `workspaceRoot` alias remains supported.
 
 ### `openclaw sandbox recover`
 

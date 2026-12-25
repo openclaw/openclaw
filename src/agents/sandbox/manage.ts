@@ -226,6 +226,8 @@ export async function removeSandboxContainer(containerName: string): Promise<voi
         `Sandbox backend "${backendId}" is unavailable; enable its plugin before removing this runtime.`,
       );
     }
+    const { protectSharedWorkspaceFiles } = await import("./shared-workspace-files.js");
+    await protectSharedWorkspaceFiles({ config, workspaces: [entry] });
     await removeSandboxRegistryRuntime(
       entry,
       (current) =>
@@ -247,6 +249,8 @@ export async function removeSandboxBrowserContainer(containerName: string): Prom
   const entry = registry.entries.find((item) => item.containerName === containerName);
   await stopCachedBrowserBridgesForContainer(containerName);
   if (entry) {
+    const { protectSharedWorkspaceFiles } = await import("./shared-workspace-files.js");
+    await protectSharedWorkspaceFiles({ config, workspaces: [entry] });
     await dockerSandboxBackendManager.removeRuntime({
       entry: toBrowserDockerRuntimeEntry(entry),
       config,

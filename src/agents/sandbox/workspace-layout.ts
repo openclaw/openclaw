@@ -29,7 +29,6 @@ import {
 import type { resolveSandboxSession } from "./session-selection.js";
 import {
   migrateSharedWorkspaceFiles,
-  prepareSharedWorkspaceFilesProtection,
   sharedWorkspaceFilesReady,
   sharedWorkspaceFilesRecoveryWarning,
 } from "./shared-workspace-files.js";
@@ -56,7 +55,6 @@ const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
 
 type WorkspaceSelection = NonNullable<Awaited<ReturnType<typeof resolveSandboxSession>>>;
 export type SandboxWorkspaceAdmission = ReturnType<typeof resolveSandboxWorkspaceLayoutPaths> & {
-  legacyPrivateWorkspaceDirs?: string[];
   retainedWorkspaceRoots?: string[];
 };
 
@@ -84,87 +82,6 @@ type WorkspacePreparation = Parameters<typeof migrateSharedWorkspaceFiles>[0] & 
   sharedFiles: boolean;
   retainedWorkspaceRoots?: string[];
 };
-
-async function protectSandboxWorkspaceRoots(
-  params: Omit<
-    Parameters<typeof prepareSharedWorkspaceFilesProtection>[0],
-    "rootDir" | "workspaceDir" | "readProtectedPaths"
-  > & {
-    configurations: SandboxConfig[];
-    config?: OpenClawConfig;
-    workspaces: Pick<SandboxRegistryEntry, "sessionKey" | "workspaceDir">[];
-    limit?: number;
-  },
-) {
-  let protectedWorkspacePaths:
-    | { canonicalProtectedPaths: string[]; privateRoots: ReadonlySet<string> }
-    | undefined;
-  const readProtectedPaths = () => {
-    if (protectedWorkspacePaths) {
-      return protectedWorkspacePaths;
-    }
-    const privateRoots = new Set<string>();
-    const recordedPaths = params.workspaces.flatMap(({ sessionKey, workspaceDir }) => {
-      if (!workspaceDir) {
-        return [];
-      }
-      const canonical = resolveSandboxHostPathViaExistingAncestor(workspaceDir);
-      if (sessionKey !== "shared") {
-        privateRoots.add(canonical);
-      }
-      return [canonical];
-    });
-    const configuredPaths = params.config
-      ? listAgentIds(params.config).flatMap((agentId) => [
-          resolveAgentWorkspaceDir(params.config!, agentId),
-          sharedWorkspaceRepair(resolveSandboxConfigForAgent(params.config, agentId)).rootDir,
-        ])
-      : [];
-    protectedWorkspacePaths = {
-      canonicalProtectedPaths: [
-        ...new Set([
-          ...recordedPaths,
-          ...configuredPaths.map(resolveSandboxHostPathViaExistingAncestor),
-        ]),
-      ],
-      privateRoots,
-    };
-    return protectedWorkspacePaths;
-  };
-  const roots = new Map(
-    params.configurations.map((cfg) => {
-      const repair = sharedWorkspaceRepair(cfg);
-      return [resolveSandboxHostPathViaExistingAncestor(repair.rootDir), repair] as const;
-    }),
-  );
-  let protectedCount = 0;
-  for (const repair of roots.values()) {
-    try {
-      const protect = await prepareSharedWorkspaceFilesProtection({
-        ...params,
-        ...repair,
-        readProtectedPaths,
-      });
-      if (!protect) {
-        continue;
-      }
-      if (protectedCount === params.limit) {
-        return false;
-      }
-      await protect();
-      protectedCount++;
-    } catch (cause) {
-      if (params.waitForLock === false && hasErrnoCode(cause, FILE_LOCK_TIMEOUT_ERROR_CODE)) {
-        return false;
-      }
-      throw new Error(
-        `Cannot preserve private workspace exclusions for ${repair.rootDir}: ${cause instanceof Error ? cause.message : String(cause)}`,
-        { cause },
-      );
-    }
-  }
-  return true;
-}
 
 async function settleSandboxWorkspaceReplacement(
   params: Pick<
@@ -424,33 +341,6 @@ export async function runSharedSandboxWorkspaceRepair(params: {
   assertAdmissionCurrent();
   const limit = Math.max(1, params.limit ?? (params.cursor ? 4 : repairs.length));
   const pendingRoots = new Set(repairs.map(({ rootDir }) => rootDir));
-  let protectedRoots = false;
-  try {
-    protectedRoots = await protectSandboxWorkspaceRoots({
-      configurations: repairs.map(({ cfg }) => cfg),
-      config: params.config,
-      workspaces,
-      guard,
-      assertCurrent,
-      limit: params.cursor ? limit : undefined,
-      waitForLock: !params.cursor,
-    });
-  } catch (error) {
-    assertAdmissionCurrent();
-    if (!deadline?.aborted) {
-      throw error;
-    }
-  }
-  assertAdmissionCurrent();
-  if (!protectedRoots) {
-    return {
-      pending: true,
-      repaired: 0,
-      warnings: [],
-      registryMayHaveChanged: false,
-      pendingRoots: [...pendingRoots],
-    };
-  }
   const after = params.cursor?.afterSharedWorkspaceRoot;
   const first = after
     ? Math.max(
@@ -479,6 +369,13 @@ export async function runSharedSandboxWorkspaceRepair(params: {
       if (repair.discoveryFailure) {
         throw new Error(repair.discoveryFailure);
       }
+      await inventory.protectFiles({
+        config: params.config,
+        workspaces,
+        guard,
+        assertCurrent,
+        waitForLock: !params.cursor,
+      });
       registryMayHaveChanged = true;
       await assertLegacySharedWorkspaceRetired(
         {
@@ -495,9 +392,6 @@ export async function runSharedSandboxWorkspaceRepair(params: {
         ...repair,
         sharedFiles: true,
         config: params.config,
-        protectedPaths: workspaces.flatMap((entry) =>
-          entry.workspaceDir ? [entry.workspaceDir] : [],
-        ),
         waitForLock: !params.cursor,
         chooseUnsupportedAccess: params.chooseUnsupportedAccess,
         retainedWorkspaceRoots: inventory.retainedRoots(),
@@ -534,31 +428,6 @@ export async function runSharedSandboxWorkspaceRepair(params: {
     registryMayHaveChanged,
     ...(pendingRoots.size > 0 ? { pendingRoots: [...pendingRoots] } : {}),
   };
-}
-
-export async function protectSandboxWorkspaceBeforePrune(params: {
-  config: OpenClawConfig;
-  entry: Pick<SandboxRegistryEntry, "sessionKey" | "workspaceDir">;
-  roots?: string[];
-  guard?: WorkspaceStateGuard;
-  assertCurrent?: () => void;
-}): Promise<void> {
-  await protectSandboxWorkspaceRoots({
-    configurations: params.roots
-      ? params.roots.map((workspaceRoot) => ({
-          ...resolveSandboxConfigForAgent(
-            params.config,
-            resolveSandboxAgentId(params.entry.sessionKey),
-          ),
-          workspaceRoot,
-        }))
-      : listAgentIds(params.config).map((agentId) =>
-          resolveSandboxConfigForAgent(params.config, agentId),
-        ),
-    workspaces: [params.entry],
-    guard: params.guard,
-    assertCurrent: params.assertCurrent,
-  });
 }
 
 export function createSharedSandboxWorkspacePruneAdmission(params: {
@@ -640,7 +509,6 @@ export async function prepareSharedSandboxWorkspaceFileAccess(
     ...files,
     sharedFiles: true,
     config: params.config,
-    protectedPaths: admitted.legacyPrivateWorkspaceDirs,
     retainedWorkspaceRoots: admitted.retainedWorkspaceRoots,
     guard,
     assertCurrent,
@@ -673,8 +541,6 @@ export async function admitSandboxWorkspaceLayout(
         : selected.runtime.isolationSubject,
     workspaceDir: localWorkspaceDir ?? params.workspaceDir,
   });
-  const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
-  const workspaces = [...containers.entries, ...browsers.entries];
   const inventory = createSharedWorkspaceMigrationInventory();
   const assertCurrent = params.assertCurrent ?? (() => {});
   const common = {
@@ -687,20 +553,6 @@ export async function admitSandboxWorkspaceLayout(
     signal: params.abortSignal,
   };
   assertCurrent();
-  await protectSandboxWorkspaceRoots({
-    configurations: [
-      cfg,
-      ...(params.config
-        ? listAgentIds(params.config).map((agentId) =>
-            resolveSandboxConfigForAgent(params.config, agentId),
-          )
-        : []),
-    ],
-    workspaces,
-    config: params.config,
-    guard,
-    assertCurrent,
-  });
   if (cfg.workspaceAccess !== "none") {
     await assertLegacySharedWorkspaceRetired(
       { ...common, rootDir: paths.agentWorkspaceDir },
@@ -719,9 +571,6 @@ export async function admitSandboxWorkspaceLayout(
   assertCurrent();
   return {
     ...paths,
-    legacyPrivateWorkspaceDirs: workspaces.flatMap((entry) =>
-      entry.workspaceDir ? [entry.workspaceDir] : [],
-    ),
     retainedWorkspaceRoots: inventory.retainedRoots(),
   };
 }
@@ -755,7 +604,6 @@ export async function ensureSandboxWorkspaceLayout(
   const cfg = localWorkspace ? { ...selected.cfg, workspaceAccess: "rw" as const } : selected.cfg;
   const {
     agentWorkspaceDir,
-    legacyPrivateWorkspaceDirs,
     retainedWorkspaceRoots,
     workspaceRoot,
     sandboxWorkspaceDir,
@@ -787,7 +635,6 @@ export async function ensureSandboxWorkspaceLayout(
     workspaceDir: cfg.workspaceAccess === "rw" ? materializedSkillsRoot : sandboxWorkspaceDir,
     sharedFiles: scopeKey === "shared" && cfg.workspaceAccess !== "rw",
     config: params.config,
-    protectedPaths: legacyPrivateWorkspaceDirs,
     retainedWorkspaceRoots,
     guard,
     assertCurrent,

@@ -28,9 +28,9 @@ export function createSandboxWorkspacePreparationStatus(context: ApplicationCont
         status.refresh();
       }
     },
-    { enabled: () => Boolean(status.client()) },
+    { enabled: () => preparation()?.state === "pending" || preparation()?.state === "running" },
   );
-  return preparation;
+  return { preparation, refresh: status.refresh };
 }
 
 export function SandboxWorkspacePreparationStatus(props: { status?: SandboxWorkspacePreparation }) {

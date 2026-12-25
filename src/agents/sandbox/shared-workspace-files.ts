@@ -3,7 +3,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { root, type Root } from "@openclaw/fs-safe/root";
+import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
+import { resolveConfigPath, resolveOAuthDir } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { withFileLock } from "../../infra/file-lock.js";
@@ -11,7 +13,11 @@ import { resolveUserPath } from "../../infra/home-dir.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { listAgentIds, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
+import {
+  listAgentIds,
+  resolveAgentWorkspaceDir,
+  resolveEffectiveAgentDir,
+} from "../agent-scope-config.js";
 import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import {
   LEGACY_WORKSPACE_STATE_CURRENT_FILENAME,
@@ -33,14 +39,71 @@ import {
   readBrowserRegistry,
   readRegistry,
   readSharedWorkspaceFilesMigration,
+  type SandboxRegistryEntry,
   sharedWorkspaceFilesMigrated,
   writeSharedWorkspaceFilesMigration,
 } from "./registry.js";
 import type { SharedWorkspaceFilesMigration } from "./shared-workspace-migration.types.js";
 import { captureSharedWorkspaceProgress } from "./shared-workspace-progress.js";
+import { resolveSandboxWorkspaceDir } from "./shared.js";
 
 const log = createSubsystemLogger("sandbox");
 const managedLeaf = /^(?:workspace-[a-f0-9]{32}|[a-z0-9._-]{1,32}-[a-f0-9]{8})$/iu;
+
+function defaultWorkspaceRoot(stateDir: string): string {
+  return normalizeSandboxHostPath(
+    path.join(resolveSandboxHostPathViaExistingAncestor(stateDir), "sandboxes"),
+  );
+}
+
+async function isSeparateMount(parent: string, directory: string): Promise<boolean> {
+  const [parentIdentity, identity] = await Promise.all([
+    readSandboxHostPathIdentity(parent),
+    readSandboxHostPathIdentity(directory),
+  ]);
+  if (!identity) {
+    return false;
+  }
+  if (!parentIdentity || parentIdentity.dev !== identity.dev) {
+    return true;
+  }
+  if (process.platform !== "linux") {
+    return false;
+  }
+  try {
+    if ((await fs.statfs("/proc/self/mountinfo")).type !== 0x9fa0) {
+      return true;
+    }
+    const mounts = await fs.readFile("/proc/self/mountinfo", "utf8");
+    return (
+      !mounts.trim() ||
+      mounts.split("\n").some((line) => {
+        const mountPoint = line.split(" ")[4];
+        return mountPoint && decodeMountInfoPath(mountPoint) === directory;
+      })
+    );
+  } catch {
+    return true;
+  }
+}
+
+async function isDefaultWorkspaceRoot(rootDir: string, stateDir: string): Promise<boolean> {
+  const expected = defaultWorkspaceRoot(stateDir);
+  const identity = await fs.lstat(expected).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
+      return undefined;
+    }
+    throw error;
+  });
+  return (
+    Boolean(identity?.isDirectory()) &&
+    (await sameSandboxHostPath(rootDir, expected)) &&
+    !(await isSeparateMount(
+      resolveSandboxHostPathViaExistingAncestor(stateDir),
+      resolveSandboxHostPathViaExistingAncestor(expected),
+    ))
+  );
+}
 
 function isRetainedEntryError(error: unknown): boolean {
   return ["already-exists", "EEXIST", "hardlink", "EXDEV", "EBUSY"].some((code) =>
@@ -108,66 +171,108 @@ export async function sharedWorkspaceFilesRecoveryWarning(
   return migration && migration.phase !== "pending" ? fileRecoveryWarning(migration) : undefined;
 }
 
-export async function prepareSharedWorkspaceFilesProtection(params: {
-  rootDir: string;
-  workspaceDir: string;
-  readProtectedPaths: () => {
-    canonicalProtectedPaths: string[];
-    privateRoots?: ReadonlySet<string>;
-  };
+type RecordedWorkspace = Pick<SandboxRegistryEntry, "sessionKey" | "workspaceDir">;
+
+async function workspaceFileExclusions(
+  config: OpenClawConfig | undefined,
+  workspaces: RecordedWorkspace[],
+  workspaceDir: string,
+  readIdentity: ReturnType<typeof createSandboxHostPathIdentityReader>,
+) {
+  const privateRoots = new Set<string>();
+  const canonicalProtectedPaths = new Set<string>();
+  for (const { sessionKey, workspaceDir: recorded } of workspaces) {
+    if (recorded) {
+      const canonical = resolveSandboxHostPathViaExistingAncestor(recorded);
+      if (sessionKey !== "shared") {
+        privateRoots.add(canonical);
+      } else if (await sameSandboxHostPath(canonical, workspaceDir, readIdentity)) {
+        continue;
+      }
+      canonicalProtectedPaths.add(canonical);
+    }
+  }
+  if (config) {
+    for (const agentId of listAgentIds(config)) {
+      const checkout = resolveSandboxHostPathViaExistingAncestor(
+        resolveAgentWorkspaceDir(config, agentId),
+      );
+      privateRoots.add(checkout);
+      canonicalProtectedPaths.add(checkout);
+      canonicalProtectedPaths.add(
+        resolveSandboxHostPathViaExistingAncestor(
+          resolveUserPath(resolveSandboxConfigForAgent(config, agentId).workspaceRoot),
+        ),
+      );
+    }
+  }
+  return { privateRoots, canonicalProtectedPaths };
+}
+
+export async function protectSharedWorkspaceFiles(params: {
+  config?: OpenClawConfig;
+  workspaces: RecordedWorkspace[];
   waitForLock?: boolean;
   guard?: WorkspaceStateGuard;
   assertCurrent?: () => void;
-}): Promise<(() => Promise<void>) | undefined> {
+}): Promise<void> {
   params.assertCurrent?.();
-  const rootDir = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
-  const workspaceDir = resolveSandboxHostPathViaExistingAncestor(params.workspaceDir);
+  const stateDir = captureOpenClawStateWorkerContext().environment.OPENCLAW_STATE_DIR;
+  const rootDir = resolveSandboxHostPathViaExistingAncestor(defaultWorkspaceRoot(stateDir));
+  const workspaceDir = resolveSandboxWorkspaceDir(rootDir, "shared");
   const target = migrationTarget(rootDir, workspaceDir);
   const prior = await readSharedWorkspaceFilesMigration(target);
   params.assertCurrent?.();
   if (prior && prior.phase !== "pending") {
-    return undefined;
+    return;
   }
-  const { canonicalProtectedPaths, privateRoots } = params.readProtectedPaths();
-  const protectedPaths: string[] = [];
-  const rootAliases: string[] = [];
+  if (!(await isDefaultWorkspaceRoot(rootDir, stateDir))) {
+    return;
+  }
   const readIdentity = createSandboxHostPathIdentityReader();
+  const { privateRoots, canonicalProtectedPaths } = await workspaceFileExclusions(
+    params.config,
+    params.workspaces,
+    workspaceDir,
+    readIdentity,
+  );
+  const protectedPaths: string[] = [];
   for (const value of canonicalProtectedPaths) {
-    if (await sameSandboxHostPath(value, rootDir, readIdentity)) {
-      rootAliases.push(value);
-    } else if (await isSandboxHostPathInside(rootDir, value, undefined, readIdentity)) {
+    if (
+      privateRoots.has(value) &&
+      (await isSandboxHostPathInside(value, rootDir, undefined, readIdentity))
+    ) {
+      protectedPaths.push(rootDir);
+      break;
+    }
+    if (
+      !(await sameSandboxHostPath(value, rootDir, readIdentity)) &&
+      (await isSandboxHostPathInside(rootDir, value, undefined, readIdentity))
+    ) {
       protectedPaths.push(value);
     }
   }
-  if (rootAliases.some((value) => privateRoots?.has(value))) {
-    protectedPaths.push(...rootAliases);
-  }
   params.assertCurrent?.();
-  if (protectedPaths.length === 0) {
-    return undefined;
-  }
   if (protectedPaths.every((value) => prior?.protectedPaths?.includes(value))) {
-    return undefined;
+    return;
   }
-  return async () => {
-    await withWorkspaceFilesLock(target, params, async () => {
-      params.assertCurrent?.();
-      const current = await readSharedWorkspaceFilesMigration(target);
-      if (current && current.phase !== "pending") {
-        return;
-      }
-      await writeSharedWorkspaceFilesMigration(
-        {
-          ...target,
-          key: current?.key ?? target.key,
-          phase: "pending",
-          protectedPaths,
-          skipped: [],
-        },
-        params.guard,
-      );
-    });
-  };
+  await withWorkspaceFilesLock(target, params, async () => {
+    params.assertCurrent?.();
+    const current = await readSharedWorkspaceFilesMigration(target);
+    if (current && current.phase !== "pending") {
+      return;
+    }
+    await writeSharedWorkspaceFilesMigration(
+      {
+        ...target,
+        key: current?.key ?? target.key,
+        phase: "pending",
+        protectedPaths,
+        skipped: [],
+      },
+      params.guard,
+    );
+  });
 }
 
 async function withWorkspaceFilesLock<T>(
@@ -283,7 +388,6 @@ export async function migrateSharedWorkspaceFiles(params: {
   rootDir: string;
   workspaceDir: string;
   config?: OpenClawConfig;
-  protectedPaths?: string[];
   waitForLock?: boolean;
   guard?: WorkspaceStateGuard;
   assertCurrent?: () => void;
@@ -342,50 +446,72 @@ export async function migrateSharedWorkspaceFiles(params: {
       const key = prior?.key ?? filesTarget.key;
       const config = params.config ?? (await captureRuntimeConfigAsyncReader({ assertCurrent })());
       const sourceRoot = resolveSandboxHostPathViaExistingAncestor(source.rootReal);
-      const sameRoot = (value: string) => sameSandboxHostPath(value, sourceRoot);
+      const readIdentity = createSandboxHostPathIdentityReader();
+      const inside = (parent: string, child: string) =>
+        isSandboxHostPathInside(parent, child, undefined, readIdentity);
+      const stateDir = context.environment.OPENCLAW_STATE_DIR;
+      const env = context.initializationEnvironment ?? process.env;
+      const agentIds = listAgentIds(config);
+      const gatewayData = [
+        path.dirname(context.admission.databasePath),
+        resolveConfigPath(env, stateDir),
+        resolveOAuthDir(env, stateDir),
+        path.join(stateDir, "agents"),
+        ...agentIds.map((agentId) => resolveEffectiveAgentDir(config, agentId, { env, stateDir })),
+      ].map(resolveSandboxHostPathViaExistingAncestor);
+      let retainRoot = !(await isDefaultWorkspaceRoot(sourceRoot, stateDir));
+      for (const value of new Set(gatewayData)) {
+        if ((await inside(workspaceDir, value)) || (await inside(value, workspaceDir))) {
+          throw new Error(
+            `Shared workspace ${workspaceDir} overlaps Gateway data at ${value}. Choose a separate sandbox workspaceRoot.`,
+          );
+        }
+        if (await inside(sourceRoot, value)) {
+          retainRoot = true;
+        }
+      }
+      if (await isSeparateMount(sourceRoot, workspaceDir)) {
+        throw new Error(
+          `Shared workspace ${workspaceDir} uses a separate mount. Choose a separate sandbox workspaceRoot.`,
+        );
+      }
       const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
-      const registered = [...containers.entries, ...browsers.entries];
-      const privateRoots = [
-        ...(prior?.protectedPaths ?? []),
-        ...registered.flatMap((entry) =>
-          entry.sessionKey !== "shared" && entry.workspaceDir ? [entry.workspaceDir] : [],
-        ),
-        ...listAgentIds(config).map((agentId) => resolveAgentWorkspaceDir(config, agentId)),
-      ];
-      const retainRoot = (
-        await Promise.all(
-          privateRoots.map((value) => sameRoot(resolveSandboxHostPathViaExistingAncestor(value))),
-        )
-      ).some(Boolean);
-      const knownPaths = [
+      const { privateRoots, canonicalProtectedPaths } = await workspaceFileExclusions(
+        config,
+        [...containers.entries, ...browsers.entries],
         workspaceDir,
-        ...(prior?.protectedPaths ?? []),
-        ...(params.protectedPaths ?? []),
-        ...registered.map((entry) => entry.workspaceDir),
-        ...listAgentIds(config).flatMap((agentId) => [
-          resolveAgentWorkspaceDir(config, agentId),
-          resolveUserPath(resolveSandboxConfigForAgent(config, agentId).workspaceRoot),
-        ]),
-      ]
-        .filter((value): value is string => Boolean(value))
-        .map(resolveSandboxHostPathViaExistingAncestor);
-      const protectedPaths: string[] = retainRoot ? [sourceRoot] : [];
+        readIdentity,
+      );
+      for (const value of prior?.protectedPaths ?? []) {
+        privateRoots.add(value);
+        canonicalProtectedPaths.add(value);
+      }
+      const protectedPaths: string[] = [];
       const protectedDirectories = new Set<string>();
       const protectedFiles = new Set<string>();
-      for (const value of new Set(knownPaths)) {
-        if ((await sameRoot(value)) || !(await isSandboxHostPathInside(sourceRoot, value))) {
+      for (const value of canonicalProtectedPaths) {
+        if (await inside(value, sourceRoot)) {
+          retainRoot ||= privateRoots.has(value);
+          continue;
+        }
+        if ((await inside(workspaceDir, value)) || (await inside(value, workspaceDir))) {
+          throw new Error(
+            `Shared workspace ${workspaceDir} overlaps another workspace at ${value}. Choose a separate sandbox workspaceRoot.`,
+          );
+        }
+        if (retainRoot || !(await inside(sourceRoot, value))) {
           continue;
         }
         protectedPaths.push(value);
-        if (value === workspaceDir) {
-          continue;
-        }
         const identity = await readSandboxHostPathIdentity(value);
         if (identity) {
           (identity.isDirectory() ? protectedDirectories : protectedFiles).add(
             getSandboxHostIdentityKey(identity),
           );
         }
+      }
+      if (retainRoot) {
+        protectedPaths.push(sourceRoot);
       }
       const protectedIdentity = (
         kind: "directory" | "file",
@@ -397,6 +523,7 @@ export async function migrateSharedWorkspaceFiles(params: {
       const protectedEntry = (relative: string) =>
         relative === LEGACY_WORKSPACE_STATE_CURRENT_FILENAME ||
         relative === LEGACY_WORKSPACE_STATE_CURRENT_FILENAME + WORKSPACE_DOCTOR_CLAIM_SUFFIX ||
+        isPathInside(workspaceDir, path.resolve(source.rootReal, relative)) ||
         protectedPaths.some((protectedPath) =>
           isPathInside(protectedPath, path.resolve(source.rootReal, relative)),
         );
@@ -465,11 +592,7 @@ export async function migrateSharedWorkspaceFiles(params: {
               );
             }
             await source.mkdir(destinationRelative, { mutationSymlinks: "reject" });
-            await writeSharedWorkspaceFilesMigration(
-              { key, phase: "completed", rootDir: source.rootReal, workspaceDir, skipped: ["."] },
-              params.guard,
-            );
-            return { recovery: retainedRootWarning(source.rootReal, workspaceDir) };
+            retainRoot = true;
           }
         } else {
           await source.mkdir(destinationRelative, { mutationSymlinks: "reject" });
@@ -477,11 +600,21 @@ export async function migrateSharedWorkspaceFiles(params: {
         if (retainRoot) {
           assertCurrent();
           await writeSharedWorkspaceFilesMigration(
-            { key, phase: "completed", rootDir: source.rootReal, workspaceDir, skipped: ["."] },
+            {
+              key,
+              phase: "completed",
+              rootDir: source.rootReal,
+              workspaceDir,
+              skipped: rootExisted ? ["."] : [],
+            },
             params.guard,
           );
-          const recovery = retainedRootWarning(source.rootReal, workspaceDir);
-          log.warn(recovery);
+          const recovery = rootExisted
+            ? retainedRootWarning(source.rootReal, workspaceDir)
+            : undefined;
+          if (recovery) {
+            log.warn(recovery);
+          }
           return { recovery };
         }
         if (destinationWasEmpty === undefined) {
