@@ -59,6 +59,7 @@ export type { CronAddOptions } from "./job-options.types.js";
 
 type CronEventContext = {
   runNotStarted?: boolean;
+  jobDeleted?: true;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   failureNotificationDetail?: CronFailureNotificationDetail;
@@ -66,6 +67,7 @@ type CronEventContext = {
     summary?: string;
     replyDisposition?: AgentRunTerminalReplySnapshot["disposition"];
     finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
+    finalDeliveredRoutes?: readonly CronDeliveryTraceMessageTarget[];
   };
 };
 

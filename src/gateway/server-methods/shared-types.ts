@@ -638,7 +638,7 @@ export type CronNotificationFacts = Readonly<{
   runNotStarted?: true;
   suppressed?: true;
   hasOutput?: true;
-  summary?: string;
+  jobDeleted?: true;
   replyOrigins?: readonly NotificationReplyOrigin[];
 }>;
 

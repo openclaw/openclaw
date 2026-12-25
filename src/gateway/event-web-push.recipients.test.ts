@@ -326,15 +326,16 @@ it("delivers scheduled-task-finished only to opted-in browsers with per-run tags
     {
       agentId: "research",
       sessionKeys: ["agent:research:main"],
-      cronNotification: { summary: "Here is today's briefing." },
+      cronNotification: { hasOutput: true },
     },
   );
   await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  expect(summarize).not.toHaveBeenCalled();
   expect(mocks.send.mock.calls[0]?.[0]).toMatchObject({
     subscriptions: [expect.objectContaining({ deviceId: "phone" })],
     payload: {
       title: "research",
-      body: "Daily briefing posted; no action needed.",
+      body: "Daily Briefing finished. Check Automations in OpenClaw.",
       tag: "openclaw-cron-finished-daily-run-1",
       url: "automations?job=daily&run=run-1",
     },
@@ -354,11 +355,15 @@ it("delivers scheduled-task-finished only to opted-in browsers with per-run tags
     {
       agentId: "research",
       sessionKeys: ["agent:research:main"],
-      cronNotification: { summary: "Here is tomorrow's briefing." },
+      cronNotification: { hasOutput: true, jobDeleted: true },
     },
   );
   await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2));
-  expect(mocks.send.mock.calls[1]?.[0].payload.tag).toBe("openclaw-cron-finished-daily-run-2");
+  expect(summarize).not.toHaveBeenCalled();
+  expect(mocks.send.mock.calls[1]?.[0].payload).toMatchObject({
+    tag: "openclaw-cron-finished-daily-run-2",
+    url: "automations?activity",
+  });
 });
 
 it("waits for final completion after a parent yields to its children", async () => {

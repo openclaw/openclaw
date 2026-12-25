@@ -2411,7 +2411,7 @@ describe("buildGatewayCronService", () => {
     }
   });
 
-  it("forwards confirmed cronNotification facts without restart bookkeeping or raw command stdout", async () => {
+  it("forwards confirmed cronNotification facts without restart bookkeeping or raw output", async () => {
     const broadcasts: Array<{ event: string; payload: unknown; opts: unknown }> = [];
     const cfg = createCronConfig("server-cron-notification-facts");
     await withCronService(
@@ -2420,6 +2420,7 @@ describe("buildGatewayCronService", () => {
         await state.cron.start();
         const deliveredJob = await addAgentTurnJob(state, "daily-briefing", "briefing", {
           agentId: "main",
+          deleteAfterRun: false,
           delivery: { mode: "none" },
         });
         mocks.runAgent.mockResolvedValueOnce({
@@ -2450,6 +2451,7 @@ describe("buildGatewayCronService", () => {
 
         const unconfirmedResolved = await addAgentTurnJob(state, "unconfirmed-route", "briefing", {
           agentId: "main",
+          deleteAfterRun: false,
           delivery: { mode: "none" },
         });
         mocks.runAgent.mockResolvedValueOnce({
@@ -2473,7 +2475,7 @@ describe("buildGatewayCronService", () => {
           "secret-command",
           'console.log("API_KEY=sk-proj-secretcommandoutput1234567890")',
           {
-            agentId: "main",
+            deleteAfterRun: false,
             delivery: { mode: "none" },
           },
         );
@@ -2485,6 +2487,7 @@ describe("buildGatewayCronService", () => {
           'console.log("HEARTBEAT_OK")',
           {
             agentId: "main",
+            deleteAfterRun: false,
             delivery: { mode: "none" },
           },
         );
@@ -2496,6 +2499,7 @@ describe("buildGatewayCronService", () => {
           'console.log("NO_REPLY")',
           {
             agentId: "main",
+            deleteAfterRun: false,
             delivery: { mode: "none" },
           },
         );
@@ -2503,6 +2507,7 @@ describe("buildGatewayCronService", () => {
 
         const scratchSkipped = await addAgentTurnJob(state, "empty-scratch", "check", {
           agentId: "main",
+          deleteAfterRun: false,
           delivery: { mode: "none" },
         });
         mocks.runAgent.mockResolvedValueOnce({
@@ -2514,6 +2519,31 @@ describe("buildGatewayCronService", () => {
           deliverySuppressionReason: "empty",
         });
         await state.cron.run(scratchSkipped.id, "force");
+
+        const oneShotJob = await addAgentTurnJob(state, "one-shot-reminder", "remind", {
+          agentId: "main",
+          deleteAfterRun: true,
+          delivery: { mode: "none" },
+        });
+        mocks.runAgent.mockResolvedValueOnce({
+          status: "ok",
+          summary: "Reminder delivered.",
+          delivered: false,
+        });
+        await state.cron.run(oneShotJob.id, "force");
+
+        const systemEventJob = await addSystemEventJob(state, "main-system-event", "ping", {
+          sessionTarget: "main",
+          deleteAfterRun: false,
+        });
+        mocks.runSession.mockResolvedValueOnce({
+          status: "ok",
+          summary: "Main session reply delivered to DM.",
+          executionStarted: true,
+          delivered: true,
+          finalDeliveredRoutes: [{ channel: "telegram", accountId: "default", to: "42" }],
+        });
+        await state.cron.run(systemEventJob.id, "force");
       },
       {
         broadcast: (event, payload, opts) => {
@@ -2529,23 +2559,28 @@ describe("buildGatewayCronService", () => {
         entry.payload !== null &&
         (entry.payload as { action?: string }).action === "finished",
     );
-    expect(finished).toHaveLength(6);
+    expect(finished).toHaveLength(8);
     expect(finished[0]?.payload).not.toHaveProperty("summary");
     expect(finished[0]?.opts).toMatchObject({
+      agentId: "main",
       cronNotification: {
-        summary: "Daily briefing ready.",
+        hasOutput: true,
         replyOrigins: [{ channel: "telegram", accountId: "default", to: "42", threadId: "77" }],
       },
     });
+    expect(
+      (finished[0]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("summary");
     expect(finished[1]?.opts).toMatchObject({
       cronNotification: {
-        summary: "Internal-only digest.",
+        hasOutput: true,
       },
     });
     expect(
       (finished[1]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
     ).not.toHaveProperty("replyOrigins");
     expect(finished[2]?.opts).toMatchObject({
+      agentId: "main",
       cronNotification: { hasOutput: true },
     });
     expect(
@@ -2557,6 +2592,15 @@ describe("buildGatewayCronService", () => {
     });
     expect(finished[5]?.opts).toMatchObject({
       cronNotification: { runNotStarted: true },
+    });
+    expect(finished[6]?.opts).toMatchObject({
+      cronNotification: { hasOutput: true, jobDeleted: true },
+    });
+    expect(finished[7]?.opts).toMatchObject({
+      cronNotification: {
+        hasOutput: true,
+        replyOrigins: [{ channel: "telegram", accountId: "default", to: "42" }],
+      },
     });
   });
 
@@ -2740,13 +2784,13 @@ describe("buildGatewayCronService", () => {
     expect(finished).toHaveLength(2);
     expect(finished[0]?.opts).toMatchObject({
       cronNotification: {
-        summary: "Final briefing delivered to Slack.",
+        hasOutput: true,
         replyOrigins: [{ channel: "slack", accountId: "work", to: "U1" }],
       },
     });
     expect(finished[1]?.opts).toMatchObject({
       cronNotification: {
-        summary: "Final summary ready in Automations.",
+        hasOutput: true,
       },
     });
     expect(

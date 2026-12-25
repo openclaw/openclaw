@@ -583,7 +583,8 @@ describe("scheduled session execution custody", () => {
     terminal.resolve({
       status: "completed",
       executionStarted: true,
-      delivered: false,
+      delivered: true,
+      deliveredRoutes: [{ channel: "telegram", accountId: "default", to: "42", threadId: 7 }],
       summary: "Report checked.",
       nextCheckMs: 120_000,
     });
@@ -592,6 +593,9 @@ describe("scheduled session execution custody", () => {
       summary: "Report checked.",
       sessionId: "target-session",
       sessionKey: "agent:main:scheduled",
+      finalDeliveredRoutes: [
+        { channel: "telegram", accountId: "default", to: "42", threadId: "7" },
+      ],
       nextCheck: { delayMs: 120_000 },
     });
     expect(source.release).toHaveBeenCalledOnce();

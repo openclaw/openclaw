@@ -12,7 +12,10 @@ import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { listKnownSessionStoreAgentIdsAsync } from "../config/sessions/targets-runtime.js";
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
+import {
+  resolveCronJobEffectiveAgentId,
+  tryResolveCronJobEffectiveAgentId,
+} from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { isCronExecutionIdle } from "../cron/execution-idle.js";
 import { cronScriptFailureMetadata, formatCronScriptFailure } from "../cron/script-failure.js";
@@ -136,6 +139,7 @@ function confirmedCronReplyOrigins(
   evt: CronEvent,
   completion?: {
     finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
+    finalDeliveredRoutes?: readonly CronDeliveryTraceMessageTarget[];
   },
 ): NotificationReplyOrigin[] {
   const destinations: NotificationReplyOrigin[] = [];
@@ -166,6 +170,9 @@ function confirmedCronReplyOrigins(
   for (const sent of messageToolTargets) {
     add(toNotificationReplyOrigin(sent));
   }
+  for (const delivered of completion?.finalDeliveredRoutes ?? []) {
+    add(toNotificationReplyOrigin(delivered));
+  }
   const progressOnlyMessageTool =
     completion?.finalMessageToolSentTo !== undefined &&
     completion.finalMessageToolSentTo.length === 0 &&
@@ -186,18 +193,26 @@ function confirmedCronReplyOrigins(
 
 function buildCronNotificationFacts(
   evt: CronEvent,
-  job: CronJob | undefined,
+  jobDeleted: boolean,
   eventContext?: {
     runNotStarted?: boolean;
+    jobDeleted?: true;
     quietTrigger?: boolean;
     completionNotification?: {
       summary?: string;
       replyDisposition?: "visible" | "silent" | "empty";
       finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
+      finalDeliveredRoutes?: readonly CronDeliveryTraceMessageTarget[];
     };
   },
 ): CronNotificationFacts | undefined {
-  if (evt.action !== "finished" || evt.status !== "ok") {
+  if (evt.action !== "finished") {
+    return undefined;
+  }
+  if (evt.status === "error") {
+    return jobDeleted ? { jobDeleted: true } : undefined;
+  }
+  if (evt.status !== "ok") {
     return undefined;
   }
   if (eventContext?.runNotStarted || eventContext?.quietTrigger) {
@@ -208,19 +223,16 @@ function buildCronNotificationFacts(
     return { suppressed: true };
   }
   const rawSummary = completion ? completion.summary : evt.summary;
-  const isCommand = job?.payload.kind === "command";
-  const summary = isCommand ? undefined : normalizeOptionalString(rawSummary);
   const hasOutput =
-    isCommand &&
     completion?.replyDisposition !== "empty" &&
     normalizeCronCompletionText(rawSummary) !== undefined
       ? true
       : undefined;
   const replyOrigins = confirmedCronReplyOrigins(evt, completion);
-  return summary || hasOutput || replyOrigins.length > 0
+  return hasOutput || jobDeleted || replyOrigins.length > 0
     ? {
         ...(hasOutput ? { hasOutput } : {}),
-        ...(summary ? { summary } : {}),
+        ...(jobDeleted ? { jobDeleted: true } : {}),
         ...(replyOrigins.length > 0 ? { replyOrigins } : {}),
       }
     : undefined;
@@ -707,17 +719,22 @@ export function buildGatewayCronService(params: {
         (jobSnapshot && resolveCronSessionTargetSessionKey(jobSnapshot.sessionTarget)) ??
         jobSnapshot?.sessionKey ??
         evt.sessionKey;
-      const scopedAgentId = jobSnapshot?.owner?.agentId ?? jobSnapshot?.agentId;
+      const ownerAgentId = normalizeOptionalString(jobSnapshot?.owner?.agentId);
+      const currentDefaultAgentId = normalizeOptionalString(cron.getDefaultAgentId());
+      const scopedAgentId =
+        (ownerAgentId ? normalizeAgentId(ownerAgentId) : undefined) ??
+        (jobSnapshot
+          ? tryResolveCronJobEffectiveAgentId(jobSnapshot, currentDefaultAgentId)
+          : undefined) ??
+        (currentDefaultAgentId ? normalizeAgentId(currentDefaultAgentId) : undefined);
+      const jobDeleted =
+        eventContext?.jobDeleted === true || (evt.action === "finished" && !cron.getJob(evt.jobId));
       const payload = toCronBroadcastEvent(evt);
-      const cronNotification = buildCronNotificationFacts(evt, jobSnapshot, eventContext);
+      const cronNotification = buildCronNotificationFacts(evt, jobDeleted, eventContext);
       params.broadcast("cron", payload, {
         dropIfSlow: true,
-        ...(scopedSessionKey
-          ? {
-              sessionKeys: [scopedSessionKey],
-              ...(scopedAgentId ? { agentId: scopedAgentId } : {}),
-            }
-          : {}),
+        ...(scopedSessionKey ? { sessionKeys: [scopedSessionKey] } : {}),
+        ...(scopedAgentId ? { agentId: scopedAgentId } : {}),
         ...(cronNotification ? { cronNotification } : {}),
       });
       runCronChangedHook(toPluginCronChangedEvent(evt, jobSnapshot));

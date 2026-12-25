@@ -1,14 +1,8 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import {
-  holdsRetainedCronRun,
-  retainedCronRunBaseKey,
-} from "../config/sessions/cron-run-retention.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
-  NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH,
-  redactNotificationSummaryInput,
   sanitizeNotificationDetail,
   type NotificationSummarySource,
 } from "./notification-intent.js";
@@ -30,8 +24,6 @@ const TASKS: Record<NotificationSummarySource["kind"], string> = {
     "The agent just finished replying. In one or two short sentences (at most 200 characters), say what the agent did and whether anything is needed from the person.",
   "agent-question":
     "The agent is waiting for an answer. In one short line (at most 120 characters), give the gist of what it is asking.",
-  "scheduled-task-finished":
-    "A scheduled automation just finished. In one or two short sentences (at most 200 characters), say what happened and whether anything is needed from the person.",
 };
 
 export type GenerateNotificationSummary = (params: {
@@ -75,39 +67,10 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
   }
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
   const scope = { agentId, sessionKey: source.sessionKey, storePath };
-  let summarySessionKey = source.sessionKey;
-  let entry = loadSessionEntryReadOnly(scope);
-  if (!entry && source.kind === "scheduled-task-finished" && source.jobId && source.sessionId) {
-    const baseSessionKey = retainedCronRunBaseKey(source.sessionKey, agentId, {
-      jobId: source.jobId,
-      sessionId: source.sessionId,
-    });
-    if (baseSessionKey) {
-      const baseEntry = loadSessionEntryReadOnly({ ...scope, sessionKey: baseSessionKey });
-      if (holdsRetainedCronRun(baseEntry, { jobId: source.jobId, sessionId: source.sessionId })) {
-        entry = baseEntry;
-        summarySessionKey = baseSessionKey;
-      }
-    }
-  }
+  const entry = loadSessionEntryReadOnly(scope);
   if (!entry) {
     return undefined;
   }
-  const redactedScheduledReply =
-    source.kind === "scheduled-task-finished"
-      ? redactNotificationSummaryInput(source.reply, cfg.logging)
-      : undefined;
-  const boundedScheduledReply =
-    redactedScheduledReply && redactedScheduledReply.length > NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH
-      ? redactedScheduledReply.slice(-NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH)
-      : redactedScheduledReply;
-  if (source.kind === "scheduled-task-finished" && !boundedScheduledReply) {
-    return undefined;
-  }
-  const redactedAutomation =
-    source.kind === "scheduled-task-finished" && source.jobName
-      ? redactNotificationSummaryInput(source.jobName, cfg.logging)
-      : undefined;
   const authority = createActivitySummaryAuthority({
     agentId,
     getEntry: () => entry,
@@ -139,18 +102,13 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
       operatorAuthority: admission.operatorAuthority,
       purpose: "notification-summary",
       sessionId: entry.sessionId,
-      sessionKey: summarySessionKey,
+      sessionKey: source.sessionKey,
       config: cfg,
       systemPrompt: `${NOTIFICATION_SUMMARY_SYSTEM_PROMPT}\n${TASKS[source.kind]}`,
       prompt: JSON.stringify(
         source.kind === "agent-finished"
           ? { request: request?.slice(-REQUEST_MAX_LENGTH), reply: source.reply }
-          : source.kind === "scheduled-task-finished"
-            ? {
-                ...(redactedAutomation ? { automation: redactedAutomation } : {}),
-                reply: boundedScheduledReply,
-              }
-            : { question: source.question },
+          : { question: source.question },
       ),
       timeoutMs,
       abortSignal: signal,

@@ -219,6 +219,7 @@ export type CronRunDeliveryResult = {
   deliveryState?: CronResolvedDeliveryState;
   delivery?: CronDeliveryTrace;
   finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
+  finalDeliveredRoutes?: readonly CronDeliveryTraceMessageTarget[];
 };
 
 export type CronTriggerEvalOutcome = {

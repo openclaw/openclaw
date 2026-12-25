@@ -8,6 +8,7 @@ import type {
   WebPushNotificationCategory,
 } from "../../packages/gateway-protocol/src/schema/push.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
+import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { stripHeartbeatToken } from "../auto-reply/heartbeat.js";
 import { isSilentReplyText } from "../auto-reply/tokens.js";
 import {
@@ -15,11 +16,10 @@ import {
   retainedCronRunBaseKey,
 } from "../config/sessions/cron-run-retention.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
-import { redactToolPayloadText, redactToolPayloadTextWithConfig } from "../logging/redact.js";
+import { redactToolPayloadText } from "../logging/redact.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
@@ -94,43 +94,11 @@ export type NotificationIntent = {
 
 export type NotificationSummarySource =
   | { kind: "agent-finished"; sessionKey: string; agentId?: string; reply: string }
-  | { kind: "agent-question"; sessionKey: string; agentId?: string; question: string }
-  | {
-      kind: "scheduled-task-finished";
-      sessionKey: string;
-      agentId?: string;
-      jobId?: string;
-      sessionId?: string;
-      jobName?: string;
-      reply: string;
-    };
+  | { kind: "agent-question"; sessionKey: string; agentId?: string; question: string };
 
 const NOTIFICATION_DETAIL_MAX_LENGTH = 240;
-export const NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH = 4_000;
+const NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH = 4_000;
 const QUESTION_DETAIL_MAX_LENGTH = 160;
-const SUMMARY_SECRET_ASSIGNMENT_RE =
-  /\b((?:access|refresh)[_-]?token|api[_-]?key|token|password|passwd|secret)\s*([:=])\s*([^\s;&,"'`]+)/giu;
-
-export function redactNotificationSummaryInput(
-  value: string | undefined,
-  loggingConfig?: OpenClawConfig["logging"],
-): string | undefined {
-  const text = normalizeOptionalString(value);
-  if (!text) {
-    return undefined;
-  }
-  const commandRedacted = redactCronCommandSummaryForExternalDelivery(text) ?? text;
-  const payloadRedacted = redactToolPayloadTextWithConfig(commandRedacted, loggingConfig).replace(
-    SUMMARY_SECRET_ASSIGNMENT_RE,
-    (_match, key: string, separator: string) => `${key}${separator}***`,
-  );
-  const cleaned = payloadRedacted
-    .split(/\r?\n/u)
-    .map((line) => sanitizeExecApprovalDisplayText(line.trim()))
-    .filter(Boolean)
-    .join("\n");
-  return cleaned || undefined;
-}
 
 export function sanitizeNotificationDetail(
   value: string | undefined,
@@ -198,8 +166,9 @@ function buildCronAutomationIntentBase(params: {
   outcome: "failed" | "finished";
   agentId: string | undefined;
   sessionKeys: readonly string[];
+  jobDeleted?: boolean;
 }) {
-  const { event, payload, value, outcome, sessionKeys } = params;
+  const { event, payload, value, outcome, sessionKeys, jobDeleted } = params;
   const job = isRecord(value.job) ? value.job : null;
   const jobId = normalizeOptionalString(value.jobId);
   const jobTag = normalizeWebPushDisplayLabel(jobId) ?? outcome;
@@ -208,7 +177,6 @@ function buildCronAutomationIntentBase(params: {
   const query = new URLSearchParams();
   let runId: string | undefined;
   if (jobId) {
-    query.set("job", jobId);
     runId =
       normalizeOptionalString(value.runId) ??
       (typeof value.runAtMs === "number" &&
@@ -216,11 +184,15 @@ function buildCronAutomationIntentBase(params: {
       value.runAtMs >= 0
         ? createCronExecutionId(jobId, value.runAtMs)
         : undefined);
-    if (runId) {
-      query.set("run", runId);
+    if (!jobDeleted) {
+      query.set("job", jobId);
+      if (runId) {
+        query.set("run", runId);
+      }
     }
   }
   const body = "Check Automations in OpenClaw.";
+  const path = jobDeleted ? "automations?activity" : `automations${query.size ? `?${query}` : ""}`;
   return {
     jobId,
     agentId,
@@ -237,7 +209,7 @@ function buildCronAutomationIntentBase(params: {
           : agentId || jobName
             ? `An automation run ${outcome}. ${body}`
             : body,
-      path: `automations${query.size ? `?${query}` : ""}`,
+      path,
       requiredScopes: [READ_SCOPE],
       ...(agentId ? { agentId } : {}),
       sessionKeys,
@@ -326,7 +298,12 @@ function cronRunCompletionVisibility(params: {
         return false;
       }
       const allowedAgents = resolveOperatorRoleAgents(client, cfg);
-      return !allowedAgents || !jobAgentId || allowedAgents.includes(jobAgentId);
+      if (!allowedAgents) {
+        return true;
+      }
+      const effectiveJobAgentId =
+        normalizeOptionalString(jobAgentId) ?? tryResolveAmbientOwnerAgentId(cfg);
+      return Boolean(effectiveJobAgentId && allowedAgents.includes(effectiveJobAgentId));
     }
     const prepared = sessionAccess();
     if (
@@ -470,6 +447,7 @@ export function resolveEventNotificationIntent(
       outcome: "failed",
       agentId,
       sessionKeys,
+      jobDeleted: opts?.cronNotification?.jobDeleted === true,
     });
     return {
       category: "scheduled-task-failed",
@@ -495,14 +473,12 @@ export function resolveEventNotificationIntent(
     if (result?.outcome === "no_change") {
       return null;
     }
-    const resultSummary = normalizeCronCompletionText(result?.summary);
-    const runSummary = normalizeCronCompletionText(opts?.cronNotification?.summary);
-    const completionText = resultSummary ?? runSummary;
     const hasDeliveredOutput =
       value.delivered === true ||
       value.deliveryStatus === "delivered" ||
       opts?.cronNotification?.hasOutput === true ||
-      completionText !== undefined;
+      normalizeCronCompletionText(result?.summary) !== undefined ||
+      normalizeCronCompletionText(value.summary) !== undefined;
     if (!hasDeliveredOutput) {
       return null;
     }
@@ -513,6 +489,7 @@ export function resolveEventNotificationIntent(
       outcome: "finished",
       agentId,
       sessionKeys,
+      jobDeleted: opts?.cronNotification?.jobDeleted === true,
     });
     const runTag = normalizeWebPushDisplayLabel(meta.runId);
     const runSessionKey = normalizeOptionalString(value.sessionKey);
@@ -533,9 +510,6 @@ export function resolveEventNotificationIntent(
         ),
       ),
     ];
-    const summarySessionKey = runSessionKey ?? sessionKeys[0];
-    const summaryAgentId = runSessionKey ? runAgentId : meta.agentId;
-    const summaryReply = redactNotificationSummaryInput(completionText);
     const replyOrigins = opts?.cronNotification?.replyOrigins;
     return {
       category: "scheduled-task-finished",
@@ -557,21 +531,6 @@ export function resolveEventNotificationIntent(
         retainedBaseSessionKey,
       }),
       ...(replyOrigins?.length ? { replyOrigins } : {}),
-      ...(summarySessionKey && summaryReply
-        ? {
-            summarySource: {
-              kind: "scheduled-task-finished",
-              sessionKey: summarySessionKey,
-              ...(summaryAgentId ? { agentId: summaryAgentId } : {}),
-              ...(meta.jobId ? { jobId: meta.jobId } : {}),
-              ...(runSessionId ? { sessionId: runSessionId } : {}),
-              ...(meta.jobName ? { jobName: meta.jobName } : {}),
-              reply: summaryReply,
-            },
-          }
-        : resultSummary
-          ? { detail: sanitizeNotificationDetail(redactNotificationSummaryInput(resultSummary)) }
-          : {}),
     };
   }
   return null;

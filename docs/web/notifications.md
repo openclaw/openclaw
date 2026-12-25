@@ -59,11 +59,11 @@ Selecting a notification opens its approval, question, conversation, or automati
 
 ### Message detail
 
-| Level          | What a notification shows                                                                                                                                                    |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Private**    | Generic text only, such as "Agent finished".                                                                                                                                 |
-| **Names only** | The session's label, or the agent's name. May also name the person, device, task, or automation.                                                                             |
-| **Detailed**   | Adds a short description: a one- or two-sentence summary of the reply or automation run, the question, an excerpt of the message that mentions you, or the approval command. |
+| Level          | What a notification shows                                                                                                                                                                                                                                                                          |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Private**    | Generic text only, such as "Agent finished".                                                                                                                                                                                                                                                       |
+| **Names only** | The session's label, or the agent's name. May also name the person, device, task, or automation.                                                                                                                                                                                                   |
+| **Detailed**   | Adds a short description: a one- or two-sentence summary of the reply, the question, an excerpt of the message that mentions you, or the approval command. **Scheduled task finished** and **Scheduled task failed** stay at **Names only** and never send background output to the utility model. |
 
 OpenClaw redacts secrets from detailed text. Summaries come from your [utility model](/gateway/config-agents/models). If it does not answer within 4 seconds, you get the **Names only** text. At **Detailed**, approval commands can appear on your lock screen.
 

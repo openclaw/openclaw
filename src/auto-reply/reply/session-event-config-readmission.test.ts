@@ -202,7 +202,7 @@ it("executes a recovery event after its producer's plugin scope closes", async (
         using routed = vi
           .spyOn(routedReplies, "routePreparedReply")
           .mockImplementation(plugin.wrap(async () => ({ ok: true, delivered: true }) as const));
-        const reply = invocations.run(() =>
+        const delivery = invocations.run(() =>
           createSessionEventReplyDelivery({
             ...target,
             options: { ...target, source: "restart" },
@@ -213,7 +213,10 @@ it("executes a recovery event after its producer's plugin scope closes", async (
             assertCurrent: () => {},
             assertEffectCurrent: () => {},
             sourceReplyDelivered: () => false,
-          }).deliver({ text: "Process completed" }, "final"),
+          }),
+        );
+        const reply = invocations.run(() =>
+          delivery.deliver({ text: "Process completed" }, "final"),
         );
         receipt = invocations.run(() =>
           enqueueSessionEventForHost("Resume required work", {
@@ -228,6 +231,7 @@ it("executes a recovery event after its producer's plugin scope closes", async (
         invocations.release();
         expect(() => oldCallback()).toThrow("Plugin event-source consumer is closed");
         await expect(reply).resolves.toBeUndefined();
+        expect(delivery.deliveredRoutes).toEqual([{ channel: "telegram", to: "-100001" }]);
         expect(routed).toHaveBeenCalledOnce();
         setRuntimeConfigSnapshot({ ...config, tools: { deny: ["exec"] } });
         const outcome = await withinTest(receipt.settled, signal);

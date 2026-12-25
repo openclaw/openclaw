@@ -440,6 +440,32 @@ export async function runCronSessionTurn(
       deliveryError: result.deliveryError ?? deliveryError,
       deliveryAttempted: result.deliveryAttempted || conversationDelivered,
       deliverySuppressionReason: result.deliverySuppressionReason ?? deliverySuppressionReason,
+      ...(result.deliveredRoutes?.length
+        ? {
+            finalDeliveredRoutes: result.deliveredRoutes.flatMap((deliveredRoute) => {
+              const channel = deliveredRoute.channel?.trim();
+              if (!channel) {
+                return [];
+              }
+              const to = deliveredRoute.to?.trim() || undefined;
+              const accountId = deliveredRoute.accountId?.trim() || undefined;
+              const threadId =
+                typeof deliveredRoute.threadId === "number"
+                  ? Number.isFinite(deliveredRoute.threadId)
+                    ? String(deliveredRoute.threadId)
+                    : undefined
+                  : deliveredRoute.threadId?.trim() || undefined;
+              return [
+                {
+                  channel,
+                  ...(to ? { to } : {}),
+                  ...(accountId ? { accountId } : {}),
+                  ...(threadId ? { threadId } : {}),
+                },
+              ];
+            }),
+          }
+        : {}),
       ...(delivery
         ? {
             delivery: buildCronDeliveryTrace({
