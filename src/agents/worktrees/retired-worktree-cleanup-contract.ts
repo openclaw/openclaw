@@ -16,3 +16,7 @@ const RETIRED_NAME =
 export function isRetiredCheckoutName(name: string): boolean {
   return RETIRED_NAME.test(name);
 }
+
+export function isWorktreeRepositoryFingerprint(name: string): boolean {
+  return /^[0-9a-f]{16}$/u.test(name);
+}

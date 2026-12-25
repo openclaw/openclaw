@@ -1058,18 +1058,37 @@ describe("ManagedWorktreeService garbage collection", () => {
     expect(await fs.readFile(path.join(replacement, "edits"), "utf8")).toBe("uncaptured");
   });
 
-  it("reports an inherited markerless retirement after its record expired", async () => {
-    const retired = path.join(
-      stateDir,
-      "worktrees",
-      "fingerprint",
+  async function leaveRetirement(storage: string, parent = "0123456789abcdef") {
+    const directory = path.join(
+      storage,
+      parent,
       ".openclaw-removing-expired.01234567-89ab-4def-8abc-0123456789ab",
     );
-    await fs.mkdir(retired, { recursive: true });
-    await fs.writeFile(path.join(retired, "edits"), "unverified");
-    for (const params of [{ automatic: true }, { retryDeferred: true }]) {
-      const result = await service.gc(params);
-      expect(result.retiredCheckoutPaths).toContain(retired);
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(path.join(directory, "edits"), "unverified");
+    return directory;
+  }
+
+  it("reports markerless retirements in both roots after their records expire", async () => {
+    const worktreeRoot = path.join(root, "custom");
+    service = new ManagedWorktreeService({ env, getConfig: () => ({ worktreeRoot }) });
+    const custom = await leaveRetirement(worktreeRoot);
+    const unrelated = await leaveRetirement(worktreeRoot, "documents");
+    const first = await service.gc({ automatic: true });
+    expect(first.retiredCheckoutBacklog).toEqual({
+      directories: 1,
+      directoriesComplete: true,
+      bytes: 10,
+      bytesComplete: true,
+    });
+    expect(first.retiredCheckoutPaths).toEqual([custom]);
+
+    const previous = await leaveRetirement(path.join(stateDir, "worktrees"));
+    const result = await service.gc({ retryDeferred: true });
+    expect(result.retiredCheckoutBacklog).toMatchObject({ directories: 2, bytes: 20 });
+    expect(result.retiredCheckoutPaths.toSorted()).toEqual([custom, previous].toSorted());
+    expect(await fs.readFile(path.join(unrelated, "edits"), "utf8")).toBe("unverified");
+    for (const retired of [custom, previous]) {
       expect(result.issues).toContainEqual(
         expect.objectContaining({
           stage: "orphans",
@@ -1081,6 +1100,32 @@ describe("ManagedWorktreeService garbage collection", () => {
       expect(await fs.readFile(path.join(retired, "edits"), "utf8")).toBe("unverified");
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "reports but does not remove orphans when the configured root cannot be resolved",
+    async () => {
+      const worktreeRoot = path.join(root, "loop");
+      await fs.symlink("loop", worktreeRoot);
+      const retired = await leaveRetirement(path.join(stateDir, "worktrees"));
+      const ordinary = path.join(path.dirname(retired), "orphan");
+      await fs.mkdir(ordinary);
+      const result = await new ManagedWorktreeService({
+        env,
+        getConfig: () => ({ worktreeRoot }),
+      }).gc();
+      expect(result).toMatchObject({
+        failedCount: 1,
+        retiredCheckoutPaths: [retired],
+        retiredCheckoutBacklog: {
+          directories: 1,
+          directoriesComplete: false,
+          bytes: 10,
+          bytesComplete: false,
+        },
+      });
+      expect(await fs.readdir(ordinary)).toEqual([]);
+    },
+  );
 
   it("keeps the recovery link across interrupted expiry under a symlinked default root", async () => {
     const physical = path.join(root, "physical-worktrees");

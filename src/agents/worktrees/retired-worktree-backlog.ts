@@ -3,10 +3,14 @@ import path from "node:path";
 import { isMissingPathError } from "../../infra/errno.js";
 import {
   isRetiredCheckoutName,
+  isWorktreeRepositoryFingerprint,
   type RetiredCheckoutBacklog,
 } from "./retired-worktree-cleanup-contract.js";
 
-export function scanRetiredCheckoutBacklog(root: string): RetiredCheckoutBacklog {
+export function scanRetiredCheckoutBacklog(
+  root: string,
+  customRoot?: string,
+): RetiredCheckoutBacklog {
   const directories: string[] = [];
   const listingDeadline = performance.now() + 500;
   let directoriesComplete = true;
@@ -33,16 +37,21 @@ export function scanRetiredCheckoutBacklog(root: string): RetiredCheckoutBacklog
       }
     }
   }
-  visitDirectories(root, (parent) => {
-    if (!parent.startsWith(".")) {
-      const parentPath = path.join(root, parent);
+  for (const storage of customRoot ? [customRoot, root] : [root]) {
+    visitDirectories(storage, (parent) => {
+      if (
+        storage === customRoot ? !isWorktreeRepositoryFingerprint(parent) : parent.startsWith(".")
+      ) {
+        return;
+      }
+      const parentPath = path.join(storage, parent);
       visitDirectories(parentPath, (entry) => {
         if (isRetiredCheckoutName(entry)) {
           directories.push(path.join(parentPath, entry));
         }
       });
-    }
-  });
+    });
+  }
   const result = {
     directories: directories.length,
     directoriesComplete,

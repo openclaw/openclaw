@@ -625,9 +625,11 @@ it("preserves the Git marker and reports a failed cleanup preflight as an error"
   expect(await fs.readFile(marker, "utf8")).toBe("marker");
 });
 
-it("reports the on-disk backlog for both retirement names without following symlinks", async () => {
+it("counts both retirement names once across root aliases without following child symlinks", async () => {
   const root = directories.make("retired-worktree-backlog-");
-  const repository = path.join(root, "repository");
+  const alias = path.join(root, "alias");
+  await fs.symlink(root, alias, "junction");
+  const repository = path.join(root, "0123456789abcdef");
   const old = path.join(repository, ".openclaw-removing-01234567-89ab-4def-8abc-0123456789ab");
   const current = path.join(
     repository,
@@ -640,7 +642,7 @@ it("reports the on-disk backlog for both retirement names without following syml
   }
   await fs.symlink(recovery, path.join(current, "symlink"), "junction");
   const { readRetiredCheckoutBacklog } = await import("./removal-git.js");
-  await expect(readRetiredCheckoutBacklog(root)).resolves.toEqual({
+  await expect(readRetiredCheckoutBacklog(root, alias)).resolves.toEqual({
     directories: 2,
     directoriesComplete: true,
     bytes: 8,

@@ -993,6 +993,7 @@ export class ManagedWorktreeService {
       const progress = new WorktreeGcProgress();
       const backlog = await readRetiredCheckoutBacklog(
         resolveManagedWorktreeRoot(this.env),
+        this.getConfig?.().worktreeRoot,
         params.signal,
       );
       assertCurrent();

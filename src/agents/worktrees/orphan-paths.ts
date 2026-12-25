@@ -38,6 +38,24 @@ export function defaultWorktreeRootKey(env: NodeJS.ProcessEnv): Promise<string |
   return existingCanonicalPathKey(resolveManagedWorktreeRoot(env));
 }
 
+export async function resolveWorktreeGcRoots(defaultPath: string, configuredPath?: string) {
+  const errors = new Map<string, unknown>();
+  const resolve = (root: string) =>
+    existingCanonicalPathKey(root).catch((error: unknown) => {
+      errors.set(root, error);
+      return undefined;
+    });
+  const defaultRoot = await resolve(defaultPath);
+  const customPath = configuredPath !== defaultPath ? configuredPath : undefined;
+  const configuredRoot = customPath ? await resolve(customPath) : undefined;
+  return {
+    defaultRoot,
+    customRoot: configuredRoot === defaultRoot ? undefined : configuredRoot,
+    reportOnly: customPath !== undefined && errors.has(customPath),
+    errors,
+  };
+}
+
 async function existingCanonicalPathKey(target: string): Promise<string | undefined> {
   try {
     return await canonicalPathKey(target);
