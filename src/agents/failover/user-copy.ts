@@ -89,7 +89,8 @@ export function renderOverloadCause(modelRef?: string): string {
 const OVERLOADED_ERROR_USER_MESSAGE = `${renderOverloadCause()} Please try again in a moment.`;
 const MODEL_CAPACITY_ERROR_RE = /\b(?:selected\s+)?model\s+(?:is\s+)?at capacity\b/i;
 const RATE_LIMIT_SPECIFIC_HINT_RE =
-  /\bmin(ute)?s?\b|\bhours?\b|\bseconds?\b|\btry again (?:in|at)\b|\bresets?\b|\bplan\b|\bquota\b|\ballowance\b|\b(?:reduce|lower|concurrent|parallel)\b|重置|分钟|小时|秒后|额度|配额/i;
+  /\bmin(ute)?s?\b|\bhours?\b|\bseconds?\b|\btry again (?:in|at)\b|\bresets?\b|\bplan\b|\bquota\b|\ballowance\b|重置|分钟|小时|秒后|额度|配额/i;
+const RATE_LIMIT_ACTIONABLE_GUIDANCE_RE = /\b(?:reduce|decrease|lower|slow down)\b/i;
 const CONTEXT_OVERFLOW_ERROR_HEAD_RE =
   /^(?:context overflow:|request_too_large\b|request size exceeds\b|request exceeds the maximum size\b|context (?:length|window) exceeded\b|maximum context length\b|prompt is too long\b|exceeds model context window\b)/i;
 const PROVIDER_PROMPT_SIZE_LIMIT_RE =
@@ -142,14 +143,17 @@ function splitTrailingRetryAfter(raw: string): {
   };
 }
 
-function extractProviderRateLimitMessage(raw: string): string | undefined {
+function extractProviderRateLimitMessage(
+  raw: string,
+  pattern: RegExp = RATE_LIMIT_SPECIFIC_HINT_RE,
+): string | undefined {
   const withoutPrefix = raw.replace(ERROR_PREFIX_RE, "").trim();
   const info = parseDisplayApiErrorInfo(raw) ?? parseDisplayApiErrorInfo(withoutPrefix);
   const plainBody = extractLeadingHttpStatus(withoutPrefix)?.rest || withoutPrefix;
   const { message: candidate, retryAfterSuffix } = info
     ? { message: info.message, retryAfterSuffix: info.retryAfterSuffix }
     : splitTrailingRetryAfter(plainBody);
-  if (!candidate || !RATE_LIMIT_SPECIFIC_HINT_RE.test(candidate)) {
+  if (!candidate || !pattern.test(candidate)) {
     return undefined;
   }
   if (isCloudflareOrHtmlErrorPage(withoutPrefix)) {
@@ -273,15 +277,17 @@ export function renderRateLimitOrOverloadedCopy(
     return promptSizeCopy;
   }
   const legs = splitFailoverAggregateLegs(raw);
-  for (const leg of legs) {
-    const fromLeg = extractProviderRateLimitMessage(leg);
-    if (fromLeg) {
-      return fromLeg;
+  for (const pattern of [RATE_LIMIT_SPECIFIC_HINT_RE, RATE_LIMIT_ACTIONABLE_GUIDANCE_RE]) {
+    for (const leg of legs) {
+      const fromLeg = extractProviderRateLimitMessage(leg, pattern);
+      if (fromLeg) {
+        return fromLeg;
+      }
     }
-  }
-  const extracted = extractProviderRateLimitMessage(raw);
-  if (extracted) {
-    return extracted;
+    const extracted = extractProviderRateLimitMessage(raw, pattern);
+    if (extracted) {
+      return extracted;
+    }
   }
   const retryAfterSeconds =
     legs.map(readTrailingRetryAfterSeconds).find((value): value is number => value !== undefined) ??
@@ -671,18 +677,19 @@ export function renderRateLimitReplyCopy(
     }
     return RATE_LIMIT_ERROR_USER_MESSAGE;
   }
-  for (const attempt of hints) {
-    if (
-      attempt.reason !== "rate_limit" ||
-      attempt.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ||
-      !attempt.error ||
-      readStandaloneClaudeLimitReset(attempt.error)
-    ) {
-      continue;
-    }
-    const hint = extractProviderRateLimitMessage(attempt.error);
-    if (hint) {
-      return params.sanitizeText?.(hint) ?? hint;
+  const eligibleRateLimitHints = hints.filter(
+    (attempt) =>
+      attempt.reason === "rate_limit" &&
+      attempt.code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
+      Boolean(attempt.error) &&
+      !readStandaloneClaudeLimitReset(attempt.error ?? ""),
+  );
+  for (const pattern of [RATE_LIMIT_SPECIFIC_HINT_RE, RATE_LIMIT_ACTIONABLE_GUIDANCE_RE]) {
+    for (const attempt of eligibleRateLimitHints) {
+      const hint = extractProviderRateLimitMessage(attempt.error ?? "", pattern);
+      if (hint) {
+        return params.sanitizeText?.(hint) ?? hint;
+      }
     }
   }
   const expiry = params.cooldownExpiry;
@@ -690,14 +697,7 @@ export function renderRateLimitReplyCopy(
   if (typeof expiry === "number" && expiry > nowMs) {
     return renderShortBreakWaitCopy((expiry - nowMs) / 1000);
   }
-  const retryAfterSeconds = hints
-    .filter(
-      (attempt) =>
-        attempt.reason === "rate_limit" &&
-        attempt.code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
-        Boolean(attempt.error) &&
-        !readStandaloneClaudeLimitReset(attempt.error ?? ""),
-    )
+  const retryAfterSeconds = eligibleRateLimitHints
     .map((attempt) => readTrailingRetryAfterSeconds(attempt.error ?? ""))
     .find((value): value is number => value !== undefined);
   if (retryAfterSeconds !== undefined) {
