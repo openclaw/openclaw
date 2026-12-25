@@ -142,6 +142,24 @@ it("preserves HTTP and access-error precedence over connection diagnostics", () 
   );
 });
 
+it("retains a bounded service error status for a saved timeout cause", () => {
+  const cause = readRunFailureCause({
+    provider: "claude-cli",
+    failoverReason: "timeout",
+    httpStatus: 500,
+  });
+  expect(cause?.httpStatus).toBe(500);
+  expect(readProviderRunFailurePresentation(cause)?.title).toBe(
+    "The AI service is having trouble.",
+  );
+  const timeout = readRunFailureCause({
+    provider: "claude-cli",
+    failoverReason: "timeout",
+    httpStatus: 408,
+  });
+  expect(readProviderRunFailurePresentation(timeout)?.title).toBe("The request took too long.");
+});
+
 it("keeps guidance for a model that was not found without a callable picker", () => {
   expect(readProviderRunFailurePresentation({ failoverReason: "model_not_found" })).toMatchObject({
     description: expect.stringContaining("Choose another model"),

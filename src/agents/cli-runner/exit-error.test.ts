@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FailoverError } from "../failover-error.js";
-import { createCliExitFailoverError } from "./exit-error.js";
+import { createCliExitFailoverError, createCliFailoverError } from "./exit-error.js";
 
 const context: Pick<FailoverError, "provider" | "model" | "sessionId" | "lane"> = {
   provider: "anthropic",
@@ -11,6 +11,32 @@ const context: Pick<FailoverError, "provider" | "model" | "sessionId" | "lane"> 
 
 const RESUME_AT_ARG = "--resume-session-at";
 const CHECKPOINT_UUID = "11111111-2222-3333-4444-555555555555";
+
+it.each([
+  ["API Error: 500 Internal server error.", "claude-cli", 500],
+  ["API Error: 503 Service unavailable.", "claude-cli", 503],
+  ["CLI produced no output for 600s and was terminated.", "claude-cli", 408],
+  ["API Error: 5000 is not an HTTP status.", "claude-cli", 408],
+  ["User says API Error: 500 Internal server error.", "claude-cli", 408],
+  ["API Error: 500 Internal server error.", "other-cli", 408],
+] as const)(
+  "retains only an exact Claude provider server diagnostic (%s)",
+  (message, provider, status) => {
+    expect(createCliFailoverError(message, "timeout", { ...context, provider }).status).toBe(
+      status,
+    );
+  },
+);
+
+it("preserves a Claude server status when classifying a CLI exit", () => {
+  expect(
+    createCliExitFailoverError({
+      context: { ...context, provider: "claude-cli" },
+      candidates: ["API Error: 500 Internal server error."],
+      retryEmptyFailure: false,
+    }),
+  ).toMatchObject({ reason: "timeout", status: 500 });
+});
 
 function classifyExit(
   candidates: readonly string[],

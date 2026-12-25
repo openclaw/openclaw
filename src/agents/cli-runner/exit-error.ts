@@ -40,6 +40,10 @@ export function createCliFailoverError(
   const nowMs = Date.now();
   const claudeLimit = reason === "rate_limit" && context.provider === "claude-cli";
   const rawError = options?.rawError ?? message;
+  const serverErrorStatus =
+    context.provider === "claude-cli" && reason === "timeout"
+      ? /^API Error: (5\d{2})\b/u.exec(rawError)?.[1]
+      : undefined;
   // Anchor relative delays before another fallback can move the retry time.
   const retryAfterMs = reason === "rate_limit" ? resolveRetryAfterMs(rawError, nowMs) : undefined;
   const resetAt = retryAfterMs === undefined ? undefined : nowMs + retryAfterMs;
@@ -48,7 +52,7 @@ export function createCliFailoverError(
     rateLimitResetAt: isFutureDateTimestampMs(resetAt, { nowMs }) ? resetAt : undefined,
     reason,
     ...context,
-    status: resolveFailoverStatus(reason),
+    status: serverErrorStatus ? Number(serverErrorStatus) : resolveFailoverStatus(reason),
     ...options,
     code:
       options?.code ??

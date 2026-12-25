@@ -80,6 +80,58 @@ async function receipt(
 }
 
 suite.define(() => {
+  it.each([
+    { status: 500, title: "The AI service is having trouble." },
+    { status: 408, title: "The request took too long." },
+  ])(
+    "preserves the Claude CLI failure reason live and from restored history ($status)",
+    async ({ status, title }) => {
+      await suite.withPage(
+        { viewport: { width: 1280, height: 900 }, locale: "en-US" },
+        async ({ page }) => {
+          const { gateway, runId } = await openRun(page);
+          const cause = { provider: "claude-cli", failoverReason: "timeout", httpStatus: status };
+          const error =
+            status === 500
+              ? "API Error: 500 Internal server error."
+              : "CLI produced no output and timed out.";
+          const now = Date.now();
+          const historyMessages = [
+            message("user", prompt, now - 1, ["input", 1, runId]),
+            message("custom", error, now, ["failure", 2, runId], {
+              customType: "run-failed-before-reply",
+              openclawRunError: { runId, summary: error, cause },
+            }),
+          ];
+          await gateway.setHistoryMessages(historyMessages);
+          await chat(gateway, runId, "error", { errorMessage: error, errorDetail: cause });
+          const failure = page.locator(".chat-run-failure-row");
+          await failure.waitFor();
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            const capture = await takeControlUiScreenshotFrame(page, failure, [failure]);
+            await writeFile(
+              path.join(suite.artifactDir, `claude-error-${status}.png`),
+              capture.png,
+            );
+          }
+          await expect.poll(() => failure.textContent()).toContain(title);
+          const restored = await page.context().newPage();
+          await installMockGateway(restored, {
+            sessionKey,
+            sessions: [
+              { key: sessionKey, status: "failed", lastRunId: runId, lastRunError: error },
+            ],
+            historyMessages,
+          });
+          await restored.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+          await expect
+            .poll(() => restored.locator(".chat-run-failure-row").textContent())
+            .toContain(title);
+        },
+      );
+    },
+  );
+
   it("keeps a failed reply dismissed after discarding a rejected memory-only send", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       await page.addInitScript(() => {
