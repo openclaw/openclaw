@@ -65,16 +65,17 @@ final class ChatBlockReader {
         drawing: @autoclosure () -> Drawing? = nil,
         failure: Failure? = nil)
     {
-        guard let item, source.matches(item.source), item.block.language == block.language else { return }
+        guard var item, source.matches(item.source), item.block.language == block.language else { return }
         if item.block != block {
             let code = item.block.code
             let shown = code.lastIndex { !$0.isWhitespace }.map { code[...$0] } ?? ""
             guard !item.block.isComplete, block.code.hasPrefix(shown) else { return }
-            self.item?.block = block
+            item.block = block
         }
-        if source.reply != item.source.reply { self.item?.source = source }
-        if let drawing = drawing(), drawing.isDark != item.drawing?.isDark { self.item?.drawing = drawing }
-        self.item?.failure = self.item?.drawing == nil ? failure : nil
+        item.source = source
+        if let drawing = drawing(), drawing.isDark != item.drawing?.isDark { item.drawing = drawing }
+        item.failure = item.drawing == nil ? failure : nil
+        self.item = item
     }
 }
 
