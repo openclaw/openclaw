@@ -159,6 +159,7 @@ it("keeps concurrent invocations independent while sharing prepared tools", asyn
     });
   });
   const first = runtime.evaluateTrigger(input);
+  await entered[0]!.promise;
   const second = runtime.evaluateTrigger(input);
   try {
     await Promise.all(entered.map((entry) => entry.promise));
