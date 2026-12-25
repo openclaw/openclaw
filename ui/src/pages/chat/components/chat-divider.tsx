@@ -29,17 +29,11 @@ registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
 export type ChatNoticeProps = {
   item: Extract<ChatItem, { kind: "notice" }>;
-  allowTextRecovery?: boolean;
   onOpenHelper?: (sessionKey: string) => void;
   onPermissionRetry?: (message: string) => void;
   modelCatalog?: ModelCatalogEntry[];
   presented?: boolean;
-  recovery?: Partial<
-    Pick<
-      ChatThreadProps,
-      "sessionKey" | "messages" | "connected" | "selectedSession" | "historyState" | "userId"
-    >
-  > &
+  recovery?: Partial<Pick<ChatThreadProps, "sessionKey">> &
     Pick<
       ChatThreadProps,
       | "currentAgentId"
@@ -55,6 +49,9 @@ export type ChatNoticeProps = {
       | "onStartNewSession"
       | "runFailureModelsAction"
       | "onRefreshRunFailure"
+      | "readUsageLimitDetails"
+      | "onRefresh"
+      | "connected"
       | "onDismissPendingInput"
     >;
 };

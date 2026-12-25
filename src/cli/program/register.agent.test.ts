@@ -321,6 +321,13 @@ describe("registered migration routes", () => {
     expect(commands.migrateListCommand).toHaveBeenCalledExactlyOnceWith(runtime, { json: true });
   });
 
+  it.each(["item", "skill", "plugin"])("rejects blank --%s before apply", async (flag) => {
+    await expect(runMigrate(`apply hermes --yes --overwrite --${flag}=`)).rejects.toThrow(
+      `--${flag} must not be blank`,
+    );
+    expect(commands.migrateApplyCommand).not.toHaveBeenCalled();
+  });
+
   it("rejects a parent dry-run before apply can mutate", async () => {
     await runMigrate("--dry-run apply hermes --yes");
     expect(commands.migrateApplyCommand).not.toHaveBeenCalled();

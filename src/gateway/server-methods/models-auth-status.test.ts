@@ -534,6 +534,7 @@ describe("models.authStatus", () => {
       source: "saved",
     });
     const result = firstRespondCall(reader)?.[1] as ModelAuthStatusResult;
+    expect(result).not.toHaveProperty("sharedApiKeyProviders");
     for (const field of [
       "email",
       "displayName",
@@ -604,6 +605,7 @@ describe("models.authStatus", () => {
         providers: {
           alpha: { baseUrl, apiKey: "alpha:primary", models: [] },
           beta: { baseUrl, apiKey: "alpha:studio", models: [] },
+          Unbound: { baseUrl, models: [] },
         },
       },
     });
@@ -613,7 +615,9 @@ describe("models.authStatus", () => {
     });
     await useRealHealth();
 
-    const alpha = (await readAuthStatus()).providers.find((entry) => entry.provider === "alpha");
+    const status = await readAuthStatus();
+    expect(status.sharedApiKeyProviders).toContain("unbound");
+    const alpha = status.providers.find((entry) => entry.provider === "alpha");
     const primary = alpha?.profiles.find((profile) => profile.profileId === "alpha:primary");
     const studio = alpha?.profiles.find((profile) => profile.profileId === "alpha:studio");
     expect(primary).toMatchObject({ source: "config", configuredForProvider: true });

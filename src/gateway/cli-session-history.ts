@@ -18,6 +18,7 @@ import {
 import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   dropPreSessionStartAnnouncePairs,
   isPreSessionStartAssistantMessage,
@@ -67,6 +68,7 @@ type CachedIndex = {
   leafEventId: string | null;
 };
 const indexes = new Map<string, CachedIndex>();
+const pendingBuilds = new Map<string, Promise<void>>();
 const MAX_INDEXES = 8;
 
 function retire(identity: string): void {
@@ -222,6 +224,13 @@ export async function prepareCliSessionHistoryReader(
     retire(identity);
     cached = undefined;
   }
+  const buildKey = revision?.database ? JSON.stringify([identity, key]) : undefined;
+  const findPending = () => (buildKey ? pendingBuilds.get(buildKey) : undefined);
+  for (let pending = findPending(); !cached && pending; pending = findPending()) {
+    await pending;
+    const built = indexes.get(identity);
+    cached = built?.database === revision?.database && built?.key === key ? built : undefined;
+  }
   const assertCurrent = async () => {
     if (!revision || !readRevision) {
       return;
@@ -239,6 +248,10 @@ export async function prepareCliSessionHistoryReader(
       params.entry?.incognito === true
         ? new MemoryCliSessionHistoryIndex()
         : new CliSessionHistoryIndex();
+    const build = createDeferredCore();
+    if (buildKey) {
+      pendingBuilds.set(buildKey, build.promise);
+    }
     try {
       const coverage = nativeAnswerCoverage();
       const complete = await visitClaudeCliSessionMessages(
@@ -341,6 +354,11 @@ export async function prepareCliSessionHistoryReader(
     } catch (error) {
       index.close();
       throw error;
+    } finally {
+      if (buildKey) {
+        pendingBuilds.delete(buildKey);
+      }
+      build.resolve();
     }
   }
   if (cached.database) {

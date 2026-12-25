@@ -5,6 +5,7 @@ import { readConfigFileSnapshot } from "../config/io.js";
 import { ExitError, type RuntimeEnv } from "../runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { ensureValidConfigSnapshotForCli } from "./config-cli-validation.js";
+import { runConfigUnset } from "./config-cli.js";
 import { ensureConfigReady, testApi } from "./program/config-guard.js";
 
 const originalArgv = process.argv;
@@ -69,6 +70,22 @@ it.each([
     }),
 );
 
+it.each([
+  [unreadableConfig, missingInclude],
+  ["{", "JSON5 parse failed"],
+])("reports existing config failures in dry-run JSON for %s", async (raw, message) =>
+  withConfig(raw, async (host) => {
+    const path = "gateway.port";
+    const run = runConfigUnset({ path, runtime: host, cliOptions: { dryRun: true, json: true } });
+    await expect(run).rejects.toMatchObject({ code: 1 });
+    expect(JSON.parse(host.log.mock.calls.flat().join(""))).toMatchObject({
+      ok: false,
+      operations: 0,
+      errors: [{ kind: "schema", message: expect.stringContaining(message) }],
+    });
+  }),
+);
+
 it("keeps gateway probes available after a config read failure", async () =>
   withConfig(unreadableConfig, async (host) => {
     await ready(["gateway", "probe"])(host);
@@ -77,9 +94,9 @@ it("keeps gateway probes available after a config read failure", async () =>
   }));
 
 it.each([
-  ["invalid JSON", "{ bad"],
-  ["invalid schema", JSON.stringify({ gateway: { port: "bad" } })],
-])("retains invalid-config diagnosis and repair guidance for %s", async (_name, raw) =>
+  ["invalid JSON", "{ bad", "openclaw.json.last-good", "doctor --fix"],
+  ["invalid schema", JSON.stringify({ gateway: { port: "bad" } }), "doctor --fix", ".last-good"],
+])("retains invalid-config diagnosis and repair guidance for %s", async (_name, raw, fix, other) =>
   withConfig(raw, async (host) => {
     await expect(ready(undefined, true)(host)).rejects.toMatchObject({
       name: "ExitError",
@@ -87,7 +104,8 @@ it.each([
     });
     const diagnostic = host.error.mock.calls.flat().join("\n");
     expect(diagnostic).toContain("OpenClaw config is invalid");
-    expect(diagnostic).toContain("doctor --fix");
+    expect(diagnostic).toContain(fix);
+    expect(diagnostic).not.toContain(other);
     expect(diagnostic).not.toContain("config could not be read");
   }),
 );

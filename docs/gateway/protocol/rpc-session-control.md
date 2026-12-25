@@ -92,10 +92,11 @@ before pagination, within the sessions the caller may see.
 The `owners` facet ignores `creatorId` and `ownerId`, so clients can show the full
 owner picker.
 
-In `ownerSessionCounts`, `open` counts sessions that are not archived, without subagents.
-`running` counts sessions, including subagents, that are working or waiting for a command or
-subagent; queued work does not count. So `running` can be higher than `open`. A profile that
-is not in the array has zero. If the whole array is missing, the counts are unknown. For sidebar
+In `ownerSessionCounts`, `open` counts unarchived conversations, including interactive child
+sessions (`dashboard:`). Subagents (`subagent:`) do not count toward either total. `running`
+counts each open conversation once if it is working or waiting for a background command or
+one or more subagents. Queued work does not count. A profile missing from the array has zero
+counts. If the whole array is missing, the counts are unknown. For sidebar
 totals, set `excludeCron`, `excludeSystem`, and `excludeDock`, send no other filters, and leave
 out the global and unknown entries.
 

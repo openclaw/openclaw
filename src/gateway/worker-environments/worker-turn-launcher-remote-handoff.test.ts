@@ -12,6 +12,10 @@ import {
   makeAgentAssistantMessage,
   makeAgentUserMessage,
 } from "../../agents/test-helpers/agent-message-fixtures.js";
+import {
+  getReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+} from "../../auto-reply/reply-payload.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
@@ -50,7 +54,7 @@ function readCall(id: string, timestamp: number) {
 describe("worker turn launcher remote handoff", () => {
   installLauncherTest();
 
-  it("settles a delegated remote-exec reply and conflict without borrowing its parent transcript", async () => {
+  const settleConflict = async (replied: boolean) => {
     setWorkerTurnSessionTarget({
       ...sessionTarget,
       agentId: "worker-agent",
@@ -159,6 +163,10 @@ describe("worker turn launcher remote handoff", () => {
     const parent = await SessionManager.openAsync(parentTarget);
     await parent.appendMessageAsync(makeAgentUserMessage({ content: "Delegate this task" }));
     const parentEntries = parent.getPersistedEntries();
+    const reply = setReplyPayloadMetadata(
+      { text: "Worker reply", mediaUrls: ["output/summary.pdf"] },
+      { assistantMessageIndex: 0 },
+    );
     const runLocal = vi.fn(async () => {
       expect(startTunnel).toHaveBeenCalledOnce();
       expect(placements.get(SESSION_ID)?.turnClaim).toMatchObject({
@@ -179,7 +187,7 @@ describe("worker turn launcher remote handoff", () => {
           }),
         );
       });
-      return { payloads: [{ text: "Worker reply" }], meta: { durationMs: 1 } };
+      return { payloads: replied ? [reply] : [], meta: { durationMs: 1 } };
     });
     const preparationStartedAtMs = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(preparationStartedAtMs);
@@ -226,10 +234,14 @@ describe("worker turn launcher remote handoff", () => {
     }
     const conflictSummary =
       "Cloud result applied with 1 conflict(s); kept local versions: src/local.ts. Cloud versions staged at refs/openclaw/worker-results/";
-    expect(result.payloads).toEqual([
-      { text: expect.stringMatching(/^Worker reply\n\nCloud result applied with 1 conflict/u) },
-    ]);
-    expect(result.payloads?.[0]?.text).toContain(conflictSummary);
+    const notice = expect.stringContaining(conflictSummary);
+    expect(result.meta.workspaceConflictNotice).toEqual(notice);
+    if (replied) {
+      expect(result.payloads).toEqual([{ text: notice, isStatusNotice: true }, reply]);
+      expect(getReplyPayloadMetadata(result.payloads![1]!)).toEqual({ assistantMessageIndex: 0 });
+    } else {
+      expect(result.payloads).toEqual([{ text: notice }]);
+    }
     await waitForSessionRunEnd(SESSION_ID, null);
     expect((await SessionManager.openAsync(parentTarget)).getPersistedEntries()).toEqual(
       parentEntries,
@@ -246,8 +258,8 @@ describe("worker turn launcher remote handoff", () => {
     expect(onAgentEvent).toHaveBeenCalledExactlyOnceWith({
       stream: "assistant",
       data: {
-        text: expect.stringContaining(`Worker reply\n\n${conflictSummary}`),
-        delta: expect.stringContaining(`\n\n${conflictSummary}`),
+        text: expect.stringContaining(`${replied ? "Worker reply\n\n" : ""}${conflictSummary}`),
+        delta: expect.stringContaining(`${replied ? "\n\n" : ""}${conflictSummary}`),
       },
     });
     const entries = (await openSessionManager()).getBranch();
@@ -271,5 +283,11 @@ describe("worker turn launcher remote handoff", () => {
           entry.type === "message" && entry.message.role === "user" ? [entry.message.content] : [],
         ),
     ).toContain("Canonical transcript request");
-  }, 180_000);
+  };
+
+  it.each([true, false])(
+    "settles a delegated remote-exec conflict (reply: %s)",
+    settleConflict,
+    180_000,
+  );
 });

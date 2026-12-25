@@ -1787,9 +1787,11 @@ describe("sidebar projection memo", () => {
     await settleLitElement(sidebar);
     expect(row(target.key)?.textContent).toContain("First activity");
     await vi.advanceTimersByTimeAsync(500);
+    const sections = vi.spyOn(SidebarSessionProjection.prototype, "project");
     const resolveAttention = vi.spyOn(sidebar.attention, "resolve");
     narrate("Second activity");
     await settleLitElement(sidebar);
+    expect(sections).not.toHaveBeenCalled();
     expect(row(target.key)?.textContent).toContain("First activity");
     expect(resolveAttention).not.toHaveBeenCalled();
     const parent = sidebar.hostElement.parentElement!;
@@ -1799,14 +1801,14 @@ describe("sidebar projection memo", () => {
     narrate("Second activity");
     await settleLitElement(sidebar);
     projectRows.mockClear();
-    const sections = vi.spyOn(SidebarSessionProjection.prototype, "project");
+    sections.mockClear();
     await advanceSidebarTime(sidebar, 1_499);
     expect(row(target.key)?.textContent).toContain("First activity");
     expect(sections).not.toHaveBeenCalled();
     await advanceSidebarTime(sidebar, 1);
     expect(row(target.key)?.textContent).toContain("Second activity");
     expect(row(target.key)?.textContent).not.toContain("First activity");
-    expect(sections).toHaveBeenCalledTimes(1);
+    expect(sections).not.toHaveBeenCalled();
     expect(projectRows).not.toHaveBeenCalled();
   });
 });
@@ -2039,29 +2041,34 @@ describe("sidebar one-row publish", () => {
     passes.mockRestore();
   });
 
-  it("updates the hidden-activity signal when a row below the page or its child starts or stops", async () => {
+  it("updates the collapsed group when a row or its child starts or stops without a structure pass", async () => {
     const child = session("hidden-child", {
       parentSessionKey: key("row-4000"),
       spawnedBy: key("row-4000"),
       updatedAt: 1,
     });
     const { sidebar, change } = await mountLarge([child]);
+    await update(sidebar, { sidebarEntries: [`session:${key("row-0")}`] });
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    await update(sidebar, () => {
+      owner.sessionOrganizer.collapsedSessionSections = new Set(["ungrouped"]);
+    });
     const other = () =>
       sidebar
         .zonedVisibleSections(sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState()))
         .sections.find((section) => section.id === "ungrouped");
     const passes = vi.spyOn(sessionParent, "collectPromotedMainChildRows");
-    expect(other()?.hiddenRunning).toBe(false);
+    expect(other()?.collapsedRunning).toBe(false);
 
     await change({ "row-3000": { yieldWaitReasons: ["background-command"] } });
-    expect(other()?.hiddenRunning).toBe(true);
+    expect(other()?.collapsedRunning).toBe(true);
     await change({ "row-3000": { yieldWaitReasons: undefined } });
-    expect(other()?.hiddenRunning).toBe(false);
+    expect(other()?.collapsedRunning).toBe(false);
 
     await change({ "hidden-child": { yieldWaitReasons: ["background-command"] } });
-    expect(other()?.hiddenRunning).toBe(true);
+    expect(other()?.collapsedRunning).toBe(true);
     await change({ "hidden-child": { yieldWaitReasons: undefined } });
-    expect(other()?.hiddenRunning).toBe(false);
+    expect(other()?.collapsedRunning).toBe(false);
     expect(passes).not.toHaveBeenCalled();
     passes.mockRestore();
   });

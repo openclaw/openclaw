@@ -10,6 +10,7 @@ import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
+import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -167,6 +168,7 @@ export function enqueueSessionEventForHost(
   const scriptWake =
     options.source === "cron" ? options.expectedTarget?.retainedScriptWake : undefined;
   const recovery = options.recoverScriptWake;
+  const recoveredInput = recovery?.row ?? options.recoverQueuedInput;
   const beforeNoticeExposure = options.scheduledAutomation
     ? scheduledNoticePreparations.get(options.scheduledAutomation.assertCurrent)
     : undefined;
@@ -211,6 +213,7 @@ export function enqueueSessionEventForHost(
   let readmittedReceipt: SessionEventReceipt | undefined;
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
+  let queuedInputSignal: AbortSignal | undefined;
   let conversationResultCommitted: true | undefined;
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
@@ -436,7 +439,11 @@ export function enqueueSessionEventForHost(
       try {
         await settleUserTurnPendingInput(
           inputRecorder,
-          operation?.abortSignal ?? signal,
+          // A restart cancels waiting input before it has a turn; its saved row must stay queued.
+          operation?.abortSignal ??
+            (queuedInputSignal && isAgentRunRestartAbortReason(queuedInputSignal.reason)
+              ? queuedInputSignal
+              : signal),
           failure,
           isDeletionBlocked?.(),
           "cancelled",
@@ -726,10 +733,6 @@ export function enqueueSessionEventForHost(
     const interactionExecution: InteractionExecution = interaction
       ? { readInteractionSenderName: () => ctx.SenderName }
       : {};
-    const review = options.internalPluginId ? options.workerReview : undefined;
-    if (review) {
-      ctx.BodyForAgent = `${promptText}\n\nTo request a revision of this result from ${review.assignment.target.sessionKey}, use sessions_send with mode="followup" and revisionOf="${review.resultId}". Omit revisionOf for other messages.`;
-    }
     const wakeOrigin = readSessionEventTargetRequesterOrigin(target);
     const requesterOrigin =
       !options.scheduledAutomation &&
@@ -814,7 +817,6 @@ export function enqueueSessionEventForHost(
         internalEventExecution: {
           ...interactionExecution,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
-          workerReview: review,
           execSourceRunId:
             options.source === "exec" && options.execResultStored !== undefined
               ? options.sourceRunId
@@ -849,12 +851,13 @@ export function enqueueSessionEventForHost(
                 occurrenceId,
                 assertInputCurrent,
                 retry.attempt,
-                recovery
-                  ? { recoverQueuedInput: recovery.row }
+                recoveredInput
+                  ? { recoverQueuedInput: recoveredInput }
                   : scriptOrigin && { scriptWakeOrigin: scriptOrigin },
               );
               assertInputCurrent();
               inputRecorder = recorder;
+              queuedInputSignal = sourceSignal;
             } catch (error) {
               await settleUserTurnPendingInput(
                 recorder,

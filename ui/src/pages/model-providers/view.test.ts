@@ -549,6 +549,17 @@ describe("renderModelProviders", () => {
     expect(onAddProviderToggle).toHaveBeenCalledOnce();
   });
 
+  it("shows where an added key goes before a provider has any accounts", () => {
+    const view = props({ addProviderOpen: true, addProviderId: "anthropic" });
+    const authStatus = { ts: 1, providers: [], sharedApiKeyProviders: ["openai"] };
+    const container = mount({ ...view, authStatus });
+    const description = () =>
+      text(container.querySelector("[data-models-key-dialog] .oc-dialog__description"));
+    expect(description()).toBe("Only for Writer");
+    mount({ ...view, authStatus, addProviderId: "openai" }, container);
+    expect(description()).toBe("Shared with all agents");
+  });
+
   it("freezes provider and credential fields while adding a provider", () => {
     const container = mount(
       props({

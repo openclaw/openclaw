@@ -7269,11 +7269,15 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(items[0].id != items[1].id)
     }
 
-    @Test func `watch chat preview disambiguates projected rows sharing server ID`() throws {
+    @Test func `watch chat preview skips tool results and keeps the assistant mirror`() throws {
         let rawMessages = try [
+            makeWatchChatRawMessage(role: "assistant", text: "Ready", timestamp: 100),
+            makeWatchChatRawMessage(role: "user", text: "Send the update", timestamp: 200),
+            makeWatchChatRawMessage(role: "tool", text: "Draft created", timestamp: 300),
+            makeWatchChatRawMessage(role: "tool_result", text: "Draft saved", timestamp: 400),
             makeProjectedWatchChatRawMessage(
                 role: "toolResult",
-                text: "Update sent",
+                text: #"{"sent":true}"#,
                 timestamp: 1000,
                 serverId: "shared-result"),
             makeProjectedWatchChatRawMessage(
@@ -7286,8 +7290,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
 
         let items = OpenClawChatHistoryPresentation.makeWatchItems(from: rawMessages)
 
-        #expect(items.count == 2)
-        #expect(items[0].id != items[1].id)
+        #expect(items.map(\.text) == ["Ready", "Send the update", "Update sent"])
     }
 
     @Test func `watch chat preview keeps message I ds stable when window rolls`() throws {

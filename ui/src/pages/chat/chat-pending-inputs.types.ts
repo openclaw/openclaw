@@ -18,7 +18,9 @@ export type ChatPendingInputView = {
   agentId: string | undefined;
   page: ChatPendingInputsPage;
   ownOnly?: true;
-  queuedInputs: ChatPendingInputsPage["items"];
+  queuedInputs: Array<
+    ChatPendingInputsPage["items"][number] & Pick<ChatPendingInputsPage, "waitingFor">
+  >;
   receiptRunIds: string[];
   queuedCount: number;
   queueBefore?: number;

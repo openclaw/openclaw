@@ -3,16 +3,18 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, flush } from "solid-js";
 import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { SESSION_REFRESH_GUIDANCE } from "../../../../src/shared/run-failure-notice.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import { t } from "../../i18n/index.ts";
 import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
 import { createChatErrorState } from "./chat-error-state.ts";
-import { renderChatComposerNotices, renderChatTopbarNotices } from "./chat-view-notices.tsx";
+import {
+  renderChatComposerNotices,
+  renderChatConversationNotices,
+  renderChatTopbarNotices,
+} from "./chat-view-notices.tsx";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import {
   renderChatInto,
@@ -43,7 +45,8 @@ const publishedComposer = (initial: Omit<ComposerProps, "messages">, mobile = fa
   publishedNotices<ComposerProps>(
     (props) => (
       <ChatConversationMobile value={() => mobile}>
-        {renderChatComposerNotices(props)}
+        <div class="chat-footer">{renderChatComposerNotices(props)}</div>
+        {renderChatConversationNotices(props)}
       </ChatConversationMobile>
     ),
     { messages: [], ...initial },
@@ -57,7 +60,6 @@ function publishHistory(
     publish({
       ...initial,
       messages,
-      runError: initial.runError && { ...initial.runError },
       placementStartup: initial.placementStartup && { ...initial.placementStartup },
       providerPolicyNotice: initial.providerPolicyNotice && { ...initial.providerPolicyNotice },
     });
@@ -66,23 +68,6 @@ function publishHistory(
   }
 }
 
-it.each([false, true])(
-  "replaces the full reply error without disclosure (mobile=%s)",
-  async (mobile) => {
-    const { container, publish } = publishedComposer(
-      { runError: { summary: "First diagnostic\nAdditional detail" } },
-      mobile,
-    );
-    await vi.dynamicImportSettled();
-    const message = await waitForElement(container, ".app-toast__message", "first diagnostic");
-    expect(message.textContent).toBe("First diagnostic\nAdditional detail");
-    publish({ messages: [], runError: { summary: "Second diagnostic\nReplacement detail" } });
-    await waitForSolid(() => {
-      expect(message.textContent).toBe("Second diagnostic\nReplacement detail");
-      expect(container.querySelector("details, [aria-expanded]")).toBeNull();
-    });
-  },
-);
 it("shows recovery instructions without redundant details", async () => {
   const error = "Session is busy; wait for the current run to finish.";
   const { container, publish } = publishedNotices<TopbarProps>(renderChatTopbarNotices, { error });
@@ -172,6 +157,7 @@ it.each([
   );
   const notice = container.querySelector(".chat-provider-policy-notice");
   expect(notice?.getAttribute("role")).toBe(role);
+  expect(Boolean(notice?.closest(".chat-footer"))).toBe(role === "status");
   if (state === "blocked") {
     expect(notice?.querySelector("strong")?.textContent).toBe("Response blocked");
   }
@@ -230,45 +216,6 @@ it("offers an explicit discard action with the full warning when unsaved starts 
 });
 
 it.each([
-  [false, true],
-  [false, false],
-  [true, true],
-  [true, false],
-])("refreshes without retrying (contention=%s, connected=%s)", async (contention, connected) => {
-  const onRefresh = vi.fn(),
-    onRetrySessionPlacementStartup = vi.fn();
-  const diagnostic = contention ? `Busy\n${model}` : SESSION_REFRESH_GUIDANCE;
-  const { container } = publishedComposer({
-    connected,
-    runError: {
-      ...(contention ? { kind: "state_contention" as const } : {}),
-      summary: diagnostic,
-    },
-    onRefresh,
-    ...(contention ? { onRetrySessionPlacementStartup } : {}),
-  });
-  await waitForSolid(() => expect(container.querySelector(".chat-error")).not.toBeNull());
-  const notice = container.querySelector(".chat-error");
-  if (contention) {
-    expect(notice?.classList.contains("chat-error--reply")).toBe(true);
-    expect(notice?.classList.contains("app-toast")).toBe(false);
-    expect(notice?.querySelector(".app-toast__message")?.getAttribute("role")).toBe("status");
-    expect(notice?.querySelector(".app-toast__message")?.textContent).toBe(diagnostic);
-    expect(notice?.querySelector("details, [aria-expanded], .lazy-view-error__detail")).toBeNull();
-    expect(notice?.querySelector(".app-toast__description")).toBeNull();
-    expect(notice?.querySelector("img")).toBeNull();
-  }
-  const action = notice?.querySelector<HTMLButtonElement>(".chat-error__refresh");
-  expect(action).toMatchObject({ disabled: !connected });
-  expect(action?.textContent?.trim()).toBe(contention ? "Check status" : "Refresh");
-  action?.click();
-  expect(onRefresh).toHaveBeenCalledTimes(connected ? 1 : 0);
-  if (contention) {
-    expect(onRetrySessionPlacementStartup).not.toHaveBeenCalled();
-  }
-});
-
-it.each([
   "Device setup was still in progress at the last check. Your message hasn’t been sent. Retry checks setup first.",
   "OpenClaw couldn’t confirm whether device setup finished. Your message hasn’t been sent. Retry checks setup first.",
 ])("does not present an unresolved startup as a confirmed failure: %s", async (diagnostic) => {
@@ -303,81 +250,66 @@ it("preserves expanded startup diagnostics and focus", async () => {
   });
 });
 
-it.each(["chatgpt_business_usage_limit", "chatgpt_consumer_usage_limit"] as const)(
-  "keeps %s recovery beside a transcript error and resets dismissal for a new run",
-  async (kind) => {
-    const restoreDialog = installDialogPolyfill();
-    const initial: ComposerProps = {
-      sessionKey: "agent:main:business-limit",
-      messages: [{ openclawRunError: { runId: "run-1", summary: "Usage limit reached" } }],
-      runError: {
-        kind,
-        runId: "run-1",
-        summary: "Usage limit reached",
-      },
-    };
-    const view = publishedNotices(renderChatComposerNotices, initial);
-    try {
-      await waitForSolid(() => expect(view.container.querySelector("dialog")?.open).toBe(true));
-      view.getByRole("button", { name: "Close" }).click();
-      flush();
-      publishHistory(view.publish, initial, () => {
-        expect(view.container.querySelector("dialog")?.open).toBe(false);
+describe("usage-limit recovery", () => {
+  it.each(["chatgpt_business_usage_limit", "chatgpt_consumer_usage_limit"] as const)(
+    "keeps one %s transcript action before and after the saved receipt",
+    async (kind) => {
+      onTestFinished(installDialogPolyfill());
+      installTranscriptDomMocks();
+      onTestFinished(() => {
+        resetChatViewState();
+        resetTranscriptTestDom();
       });
-      view.publish({ ...initial, runError: { ...initial.runError!, runId: "run-2" } });
-      await waitForSolid(() => expect(view.container.querySelector("dialog")?.open).toBe(true));
-      view.publish({ messages: [] });
-      flush();
-      expect(view.container.querySelector("dialog")).toBeNull();
-    } finally {
-      view.unmount();
-      restoreDialog();
-    }
-  },
-);
-
-it.each(["refresh", "details", "message"] as const)(
-  "keeps available mobile error actions and diagnostics (%s)",
-  async (variant) => {
-    const onRefresh = vi.fn();
-    const diagnostic =
-      variant === "message" ? "Stopped." : "Request interrupted.\nPlease check the conversation.";
-    const { container } = publishedComposer(
-      {
-        connected: true,
-        runError: { kind: "stop", summary: diagnostic },
-        onRefresh: variant === "refresh" ? onRefresh : undefined,
-      },
-      true,
-    );
-    await waitForSolid(() => expect(container.querySelector(".chat-error")).not.toBeNull());
-    const notice = container.querySelector(".chat-error")!;
-    expect(notice.textContent).toContain(
-      diagnostic === "Stopped." ? diagnostic : "Request interrupted.",
-    );
-    expect(notice.querySelector(".app-toast__dismiss")).toBeNull();
-    const details = notice.querySelector("details");
-    if (variant === "message") {
-      expect(details).toBeNull();
-    } else {
-      expect(details?.open).toBe(false);
-      expect(details?.querySelector("summary .chat-copy-btn")).toBeNull();
-      details!.open = true;
-      expect(details?.querySelector(".lazy-view-error__detail")?.textContent).toBe(diagnostic);
-      expect(details?.querySelector(".chat-copy-btn")?.getAttribute("aria-label")).toBe(
-        t("chat.copyError"),
-      );
-    }
-    const refresh = notice.querySelector<HTMLButtonElement>(".chat-error__refresh");
-    if (variant === "refresh") {
-      refresh!.click();
-      expect(onRefresh).toHaveBeenCalledOnce();
-      expect(details?.open).toBe(true);
-    } else {
-      expect(refresh).toBeNull();
-    }
-  },
-);
+      const summary = "Usage limit reached";
+      const runError = { kind, runId: "run-1", summary };
+      const initial = { runError, messages: [] };
+      const container = renderChatView(initial);
+      const details = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>(".chat-run-failure-row button"),
+        ).find((button) => button.textContent === "Details");
+      const dialog = () => container.querySelector("dialog");
+      await waitForSolid(() => {
+        expect(dialog()?.open).toBe(true);
+        expect(details()).toBeDefined();
+      });
+      expect(container.querySelectorAll(".chat-run-failure-row")).toHaveLength(1);
+      expect(container.querySelector(".chat-footer")?.textContent).not.toContain(summary);
+      dialog()?.querySelector<HTMLButtonElement>('button[aria-label="Close"]')?.click();
+      await waitForSolid(() => expect(dialog()?.open).toBe(false));
+      const sameDialog = dialog();
+      renderChatInto(container, {
+        ...initial,
+        messages: [
+          {
+            role: "custom",
+            customType: "run-failed-before-reply",
+            display: true,
+            timestamp: 1,
+            content: summary,
+            openclawRunError: { runId: "run-1", summary, summaryAsTitle: true },
+            __openclaw: { id: "failure", seq: 1, runId: "run-1" },
+          },
+        ],
+      });
+      await waitForSolid(() => {
+        expect(container.querySelectorAll(".chat-run-failure-row")).toHaveLength(1);
+        expect(details()).toBeDefined();
+      });
+      expect(dialog()).toBe(sameDialog);
+      expect(dialog()?.open).toBe(false);
+      details()?.click();
+      await waitForSolid(() => expect(dialog()?.open).toBe(true));
+      renderChatInto(container, { ...initial, runError: { ...runError, runId: "run-2" } });
+      await waitForSolid(() => {
+        expect(dialog()).not.toBe(sameDialog);
+        expect(dialog()?.open).toBe(true);
+      });
+      renderChatInto(container);
+      await waitForSolid(() => expect(dialog()).toBeNull());
+    },
+  );
+});
 
 describe("chat view notice integration", () => {
   beforeEach(async () => {
@@ -392,52 +324,6 @@ describe("chat view notice integration", () => {
   });
 
   describe("chat run error", () => {
-    it.each([false, true])(
-      "keeps the full redacted reply error and dismiss focus (mobile=%s)",
-      async (mobile) => {
-        const diagnostic =
-          "⚠️ 🛠️ Error:  gateway disconnected near 🧭\n  indented\tdetail\n<img src=x onerror=alert(1)>\npassword=synthetic-secret\nFinal diagnostic line  ";
-        const renderedDiagnostic =
-          "Error:  gateway disconnected near 🧭\n  indented\tdetail\n<img src=x onerror=alert(1)>\npassword=[redacted]\nFinal diagnostic line";
-        const onRefresh = vi.fn();
-        const onDismissRunError = vi.fn();
-        const initial: ComposerProps = {
-          connected: true,
-          messages: [],
-          runError: { summary: diagnostic },
-          onRefresh,
-          onDismissRunError,
-        };
-        const { container, publish } = publishedComposer(initial, mobile);
-        const notice = await waitForElement(container, ".chat-error.chat-error--reply");
-        const message = requireElement(notice, ".app-toast__message", "reply diagnostic");
-        expect(notice.classList.contains("app-toast")).toBe(false);
-        expect(message.getAttribute("role")).toBe("alert");
-        expect(message.textContent).toBe(renderedDiagnostic);
-        expect(notice.textContent).not.toContain("synthetic-secret");
-        expect(
-          notice.querySelector(
-            "img, details, summary, [aria-expanded], .lazy-view-error__chevron, .lazy-view-error__detail",
-          ),
-        ).toBeNull();
-        expect(notice.querySelectorAll("button")).toHaveLength(1);
-        const dismiss = notice.querySelector<HTMLButtonElement>(
-          ".chat-error__dismiss.app-toast__dismiss",
-        )!;
-        expect(dismiss.getAttribute("aria-label")).toBe("Dismiss error");
-        dismiss.focus();
-        publishHistory(publish, initial, () => {
-          expect(container.querySelector(".chat-error--reply")).toBe(notice);
-          expect(message.textContent).toBe(renderedDiagnostic);
-          expect(document.activeElement).toBe(dismiss);
-        });
-        expect(onRefresh).not.toHaveBeenCalled();
-        expect(onDismissRunError).not.toHaveBeenCalled();
-        dismiss.click();
-        expect(onDismissRunError).toHaveBeenCalledOnce();
-      },
-    );
-
     it("keeps diagnostic disclosure and copy in the persistent request error", async () => {
       const writeText = vi.fn().mockResolvedValue(undefined);
       vi.stubGlobal("navigator", { clipboard: { writeText } });
@@ -561,7 +447,8 @@ describe("chat view notice integration", () => {
       });
 
       const notice = await waitForElement(container, ".chat-workspace-conflict-notice");
-      expect(notice.closest(".agent-chat__composer-notices")).not.toBeNull();
+      expect(notice.closest(".chat-conversation-notices")).not.toBeNull();
+      expect(notice.closest(".chat-footer")).toBeNull();
       expect(notice.textContent).toContain("9 cloud workspace conflicts");
       expect(notice.querySelector(".chat-composer-neighbor-card__copy > span")?.textContent).toBe(
         "Expand to see affected paths.",

@@ -8,6 +8,17 @@ title: "Brave search"
 
 OpenClaw supports Brave Search API as a `web_search` provider.
 
+## Install plugin
+
+If the Brave plugin is not installed yet, run:
+
+```bash
+openclaw plugins install @openclaw/brave-plugin
+```
+
+Installation applies to a running local Gateway automatically; otherwise it takes effect
+on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+
 ## Get an API key
 
 1. Create a Brave Search API account at [https://brave.com/search/api/](https://brave.com/search/api/)

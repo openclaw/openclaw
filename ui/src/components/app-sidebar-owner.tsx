@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, lazy, Match, onSettled, Show, Switch } from "solid-js";
-import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import { finishBootFrame } from "../app/boot-composer.ts";
 import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
@@ -37,7 +36,6 @@ import {
   sidebarSessionPagination,
   storeSidebarCatalogGrouping,
   type SidebarRecentSession,
-  type SidebarToolActivity,
 } from "./app-sidebar-session-types.ts";
 import { loadSidebarPagination } from "./session-data-events.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
@@ -82,19 +80,6 @@ function SidebarReady() {
 }
 
 export class AppSidebarOwner extends AppSidebarSessionNavigationElement implements SessionListHost {
-  private readonly emptyNarrationLines = new Map<string, string>();
-  private readonly emptyNarrationTools = new Map<string, SidebarToolActivity>();
-  private readonly emptyObserverDigests = new Map<string, SessionObserverDigest>();
-  override get sidebarNarrationLines() {
-    return this.narration?.read().lines ?? this.emptyNarrationLines;
-  }
-  override get sidebarTools() {
-    return this.narration?.read().tools ?? this.emptyNarrationTools;
-  }
-  override get sidebarObserverDigests() {
-    return this.narration?.read().observerDigests ?? this.emptyObserverDigests;
-  }
-
   isOrdinaryPinRoot(pin: SidebarRecentSession): boolean {
     if (pin.offPageRoot && !this.sessionInvolvingMeFilterActive) {
       return !this.catalogOnlySessionKeys()?.has(pin.key);
@@ -107,7 +92,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   override readonly sessionOrganizer = new SessionOrganizer(this, () => this.invalidate());
   override readonly sidebarMenus = createSidebarMenus({
     host: this,
-    element: this.hostElement,
     commit: () => {
       this.invalidate();
       return this.updateComplete;
@@ -236,7 +220,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     this.isConnected ? this.narrationSyncInput() : null,
   );
 
-  get narration() {
+  override get narration() {
     return this.narrationLoader.read();
   }
 

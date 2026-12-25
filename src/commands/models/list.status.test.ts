@@ -346,13 +346,33 @@ describe("modelsStatusCommand auth overview", () => {
   });
 
   it("checks the implicit agent's model without displaying it as the shared default", async () => {
-    configureAgents({}, { main: { model: "anthropic/claude-sonnet-4-6" } });
+    configureAgents(
+      { model: { fallbacks: ["google/gemini-2.5-pro"] } },
+      { main: { model: "anthropic/claude-sonnet-4-6" } },
+    );
     const { payload, runtime } = await jsonStatus({ check: true });
     expect(payload).toMatchObject({ defaultModel: null, resolvedDefault: null });
+    expect(payload.fallbacks).toEqual(["google/gemini-2.5-pro"]);
     expect(payload).not.toHaveProperty("modelConfig");
     expect(runtime.exit).toHaveBeenCalledWith(0);
     mocks.store.profiles = {};
     expect((await jsonStatus({ check: true })).runtime.exit).toHaveBeenCalledWith(1);
+  });
+
+  it("checks the implicit agent's fallback using its own alias", async () => {
+    configureAgents(
+      {},
+      {
+        main: {
+          model: { primary: "anthropic/claude-sonnet-4-6", fallbacks: ["backup"] },
+          models: { "google/gemini-2.5-pro": { alias: "backup" } },
+        },
+      },
+    );
+    const { payload, runtime } = await jsonStatus({ check: true });
+    expect(payload.fallbacks).toEqual([]);
+    expect(payload.auth.missingProvidersInUse).toEqual(["google"]);
+    expect(runtime.exit).toHaveBeenCalledWith(1);
   });
 
   it("checks the provider default even when the implicit agent has healthy auth", async () => {

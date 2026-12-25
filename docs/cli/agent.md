@@ -84,7 +84,7 @@ To move a session that already ran, use a new `--session-id` or `/acp spawn`.
 
 `--local` refuses to start while a Gateway or another `--local` run uses the same state directory. Drop `--local` to use the Gateway, or stop it with `openclaw gateway stop`.
 
-If the model answers while a command it started in the background is still running, the run waits for the command and gives the model its result. When the time limit expires, OpenClaw stops the command and the run times out.
+If the model answers while a command it started in the background is still running, the run waits for the command and gives the model its result. When the time limit expires, OpenClaw stops the command if it is still running, prints the answer with a note that the result is missing, and exits `1`.
 
 If a `--local` error points to logs, use the file it names. `openclaw logs --follow` shows the Gateway log.
 
