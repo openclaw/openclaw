@@ -7,7 +7,11 @@ import type { ViteDevServer } from "vite";
 import { expect, it } from "vitest";
 import { summarizeMockInferenceRequest } from "../../../scripts/e2e/lib/mock-inference-facts.ts";
 import { resolveCronOperatorExecutionRevision } from "../../../src/cron/service/jobs-tool-policy.ts";
-import { loadCronStore, saveCronStore } from "../../../src/cron/store.ts";
+import {
+  loadCronJobsStoreWithConfigJobsReadOnly,
+  loadCronStore,
+  saveCronStore,
+} from "../../../src/cron/store.ts";
 import type { CronStoredJob } from "../../../src/cron/types.ts";
 import { writeToolCall } from "../../../src/gateway/gateway-provider-fixture.test-support.ts";
 import { operatorRecoverySnapshotFixture } from "../../../src/gateway/server/client-fixtures.test-support.ts";
@@ -636,9 +640,19 @@ suite.define(() => {
       await rpc(member, "sessions.create", { key, agentId: "main" });
     }
     const before = await rpc<CronJob>(member, "cron.get", { id: firstSignInJobId });
+    const readStoredJobs = async () =>
+      (
+        await loadCronJobsStoreWithConfigJobsReadOnly(
+          instance.state.statePath("cron", "jobs.json"),
+          instance.state.env,
+        )
+      ).store.jobs;
     await send(member, 1, other, firstSignInRequest, firstSignInFinished);
     expect(firstSignInToolResult).toContain("original requester");
     expect(await rpc<CronJob>(member, "cron.get", { id: firstSignInJobId })).toEqual(before);
+    expect(
+      (await readStoredJobs()).find((job) => job.id === firstSignInJobId)?.operatorSource,
+    ).toBeUndefined();
     await send(member, 1, firstSignInParent, firstSignInRequest, firstSignInFinished);
     expect(
       await rpc<CronJob>(member, "cron.get", { id: firstSignInJobId }),
@@ -659,6 +673,14 @@ suite.define(() => {
       firstSignInToolResult,
     ).toMatchObject({
       enabled: true,
+    });
+    const stored = await readStoredJobs();
+    expect(stored.find((job) => job.id === firstSignInJobId)).toMatchObject({
+      sourceConversation: { sessionKey: firstSignInParent },
+      operatorSource: { source: { snapshot: { profileId: profiles[1] } } },
+    });
+    expect(stored.find((job) => job.id === independentSignInJobId)).toMatchObject({
+      operatorSource: { source: { kind: "gateway", snapshot: { profileId: profiles[0] } } },
     });
     await suite.closeBrowserContext(memberContext);
     await suite.closeBrowserContext(adminContext);
