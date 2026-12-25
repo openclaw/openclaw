@@ -12,7 +12,12 @@ import {
 } from "openclaw/plugin-sdk/status-page";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { deleteBridgeAuthForPort, setBridgeAuthForPort } from "./bridge-auth-registry.js";
-import type { ResolvedBrowserConfig } from "./config.js";
+import {
+  deleteBridgeDownloadReader,
+  setBridgeDownloadReader,
+  type BridgeDownloadReader,
+} from "./bridge-download-registry.js";
+import { resolveProfile, type ResolvedBrowserConfig } from "./config.js";
 import { listenBrowserHttpServer } from "./http-listen.js";
 import { stopBrowserBridgeRuntime } from "./runtime-lifecycle.js";
 import type { BrowserServerState, ProfileContext } from "./server-context.js";
@@ -30,6 +35,10 @@ export type BrowserBridge = {
 };
 
 const bridgeStates = new WeakMap<Server, BrowserServerState>();
+const bridgeDownloadReaders = new WeakMap<
+  Server,
+  { cdpUrl: string; reader: BridgeDownloadReader }
+>();
 const bridgeStopPromises = new WeakMap<Server, Promise<void>>();
 
 async function closeBridgeHttpServer(server: Server): Promise<void> {
@@ -108,6 +117,8 @@ export async function startBrowserBridgeServer(params: {
   authToken?: string;
   authPassword?: string;
   onEnsureAttachTarget?: (profile: ProfileContext["profile"]) => Promise<void>;
+  /** Reads and removes a finished download from a browser that does not share the host's files. */
+  takeDownload?: BridgeDownloadReader;
   resolveSandboxNoVncToken?: (token: string) => ResolvedNoVncObserver | null;
 }): Promise<BrowserBridge> {
   const host = params.host ?? "127.0.0.1";
@@ -177,6 +188,11 @@ export async function startBrowserBridgeServer(params: {
   bridgeStates.set(server, state);
 
   setBridgeAuthForPort(resolvedPort, { token: authToken, password: authPassword });
+  const cdpUrl = resolveProfile(params.resolved, params.resolved.defaultProfile)?.cdpUrl;
+  if (params.takeDownload && cdpUrl) {
+    setBridgeDownloadReader(cdpUrl, params.takeDownload);
+    bridgeDownloadReaders.set(server, { cdpUrl, reader: params.takeDownload });
+  }
 
   const baseUrl = `http://${isIPv6(host) ? `[${host}]` : host}:${resolvedPort}`;
   return { server, port: resolvedPort, baseUrl, state };
@@ -212,6 +228,10 @@ async function stopBrowserBridgeServerOnce(server: Server): Promise<void> {
   );
   if (failed) {
     throw failed.reason;
+  }
+  const download = bridgeDownloadReaders.get(server);
+  if (download) {
+    deleteBridgeDownloadReader(download.cdpUrl, download.reader);
   }
   bridgeStates.delete(server);
 }

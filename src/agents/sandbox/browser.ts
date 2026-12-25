@@ -40,6 +40,7 @@ import {
   buildSandboxCreateArgs,
   dockerContainerState,
   execDocker,
+  execDockerRaw,
   formatDockerDaemonUnavailableError,
   isDockerDaemonUnavailable,
   readDockerContainerEnvVar,
@@ -579,6 +580,11 @@ async function ensureSandboxBrowserContainer(
         authToken: desiredAuthToken,
         authPassword: desiredAuthPassword,
         onEnsureAttachTarget,
+        takeDownload: async (browserPath) => {
+          const command = 'cat -- "$1" && rm -f -- "$1"';
+          const args = ["exec", containerName, "sh", "-c", command, "sh", browserPath];
+          return (await execDockerRaw(args, commandGuard)).stdout;
+        },
         resolveSandboxNoVncToken: consumeNoVncObserverToken,
       });
       params.assertCurrent?.();

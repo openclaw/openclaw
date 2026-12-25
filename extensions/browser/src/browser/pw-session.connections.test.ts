@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,6 +47,74 @@ function makeMutatingDisconnectBrowser() {
 
 beforeEach(() => {
   getChromeWebSocketUrlSpy.mockImplementation(async (url) => ({ url }));
+});
+
+describe("bridge browser downloads", () => {
+  it("saves files that only the container can read through the bridge that serves it now", async () => {
+    const { startBrowserBridgeServer, stopBrowserBridgeServer } =
+      await import("./bridge-server.js");
+    const { resolveBrowserConfig } = await import("./config.js");
+    const browserPath = "/tmp/playwright-artifacts-container/guid";
+    const bytes = Buffer.from([0, 255, 10]);
+    const startBridge = (takeDownload: (file: string) => Promise<Buffer>) =>
+      startBrowserBridgeServer({
+        resolved: resolveBrowserConfig({
+          attachOnly: true,
+          defaultProfile: "openclaw",
+          profiles: { openclaw: { cdpUrl } },
+        }),
+        authToken: "test-token",
+        takeDownload,
+      });
+    const events = new EventEmitter();
+    const fixture = makeBrowser("A", "https://a.example/");
+    Object.assign(fixture.page, { on: events.on.bind(events), off: events.off.bind(events) });
+    connectOverCdpSpy.mockResolvedValue(fixture.browser);
+    const emitDownload = () => {
+      const download = {
+        url: () => "https://a.example/report.pdf",
+        suggestedFilename: () => "report.pdf",
+        cancel: async () => {},
+        path: async () => browserPath,
+        saveAs: async (_outputPath: string) => {
+          throw Object.assign(new Error("ENOENT: copyfile"), { code: "ENOENT" });
+        },
+      };
+      events.emit("download", download);
+      return download;
+    };
+
+    const retired = await startBridge(async () => {
+      throw new Error("the turn that opened this bridge has ended");
+    });
+    await getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId: "A" });
+    await stopBrowserBridgeServer(retired.server);
+    await expect(emitDownload().path()).rejects.toThrow("Browser bridge stopped");
+
+    const containerFiles = new Map([[browserPath, bytes]]);
+    const bridge = await startBridge(async (file) => {
+      const content = containerFiles.get(file);
+      if (!content || !containerFiles.delete(file)) {
+        throw new Error(`missing container file: ${file}`);
+      }
+      return content;
+    });
+    const saved: string[] = [];
+    try {
+      await getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId: "A" });
+      expect(connectOverCdpSpy).toHaveBeenCalledOnce();
+      const download = emitDownload();
+      const savedPath = await download.path();
+      saved.push(savedPath, `${savedPath}.copy`);
+      await download.saveAs(`${savedPath}.copy`);
+      for (const file of saved) {
+        await expect(fs.readFile(file)).resolves.toEqual(bytes);
+      }
+    } finally {
+      await stopBrowserBridgeServer(bridge.server);
+      await Promise.all(saved.map((file) => fs.rm(file, { force: true })));
+    }
+  });
 });
 
 describe("pw-session connection scoping", () => {
