@@ -39,7 +39,9 @@ import type {
 import { resolveSessionToolPreviewSandboxPolicy } from "../../agents/tools-effective-sandbox-policy.js";
 import { resolveReplyToMode } from "../../auto-reply/reply/reply-threading.js";
 import { resolveRuntimeConfigCacheKey } from "../../config/config.js";
+import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { logDebug, logWarn } from "../../logger.js";
@@ -54,6 +56,8 @@ import {
   sessionDeliveryOrigin,
 } from "../../utils/delivery-context.read.js";
 import { getConnectedNodePluginToolsVersion } from "../node-plugin-tool-snapshot.js";
+import { resolveCreatorSandbox } from "../operator-role-policy.js";
+import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { withGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
@@ -62,7 +66,12 @@ import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { isStartableMainSession, retainSessionScopedRead } from "./session-scoped-read.js";
 import { projectSessionToolPreview } from "./tools-effective.projection.js";
-import type { GatewayRequestContext, GatewayRequestHandlers, RespondFn } from "./types.js";
+import type {
+  GatewayRequestContext,
+  GatewayRequestHandlerOptions,
+  GatewayRequestHandlers,
+  RespondFn,
+} from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
 type TrustedToolsEffectiveContext = NonNullable<
@@ -466,12 +475,21 @@ async function projectMcpCatalog(params: {
   }
 }
 
+function prospectiveSessionEntry(
+  cfg: OpenClawConfig,
+  client: GatewayRequestHandlerOptions["client"],
+) {
+  const creation = resolveOperatorSessionCreation(client);
+  return buildSessionCreationStamp({ ...creation, sandbox: resolveCreatorSandbox(cfg, creation) });
+}
+
 async function resolveTrustedToolsEffectiveContext(
   params: {
     sessionKey: string;
     requestedAgentId?: string;
     localEmbedded?: boolean;
     startableMain: boolean;
+    client: GatewayRequestHandlerOptions["client"];
     respond: RespondFn;
     context: GatewayRequestContext;
   },
@@ -502,6 +520,7 @@ async function resolveTrustedToolsEffectiveContext(
     return null;
   }
 
+  const capabilityEntry = entry ?? prospectiveSessionEntry(loaded.cfg, params.client);
   const delivery = deliveryContextFromSession(entry);
   const origin = sessionDeliveryOrigin(entry);
   const resolvedModel = resolveSessionModelRef(loaded.cfg, entry, sessionAgentId);
@@ -561,7 +580,7 @@ async function resolveTrustedToolsEffectiveContext(
     sessionProjectMoveEligible: isSessionProjectMoveEligible(
       loaded.cfg,
       sessionAgentId,
-      entry ?? {},
+      capabilityEntry,
       normalizeOptionalString(entry?.spawnedCwd) ?? workspaceDir,
     ),
     toolOverrides: entry?.toolOverrides,
@@ -578,12 +597,12 @@ async function resolveTrustedToolsEffectiveContext(
       config: context.cfg,
       workspaceDir,
       sessionKey: context.sessionKey,
-      preparedSessionEntry: { sessionKey: canonicalKey, entry: entry ?? {} },
+      preparedSessionEntry: { sessionKey: canonicalKey, entry: capabilityEntry },
       sandboxToolPolicy: await resolveSessionToolPreviewSandboxPolicy({
         cfg: context.cfg,
         agentId: context.agentId,
         sessionKey: canonicalKey,
-        sessionEntry: entry,
+        sessionEntry: capabilityEntry,
         context: params.context,
         agentRuntime: context.agentRuntime,
       }),
@@ -623,20 +642,21 @@ export const toolsEffectiveHandlers: GatewayRequestHandlers = {
       const consume = async (
         loaded: Pick<GatewaySessionEntryRead, "entry" | "canonicalKey" | "cfg">,
         assertSourceCurrent: () => void,
+        startableMain = !loaded.entry &&
+          isStartableMainSession({
+            cfg,
+            client: options.client,
+            sessionKey: params.sessionKey,
+            agentId: sessionOwner.agentId,
+          }),
       ) => {
         const trustedContext = await resolveTrustedToolsEffectiveContext(
           {
             sessionKey: params.sessionKey,
             requestedAgentId: sessionOwner.agentId,
             localEmbedded: context.localEmbedded,
-            startableMain:
-              !loaded.entry &&
-              isStartableMainSession({
-                cfg,
-                client: options.client,
-                sessionKey: params.sessionKey,
-                agentId: sessionOwner.agentId,
-              }),
+            startableMain,
+            client: options.client,
             respond,
             context,
           },
@@ -662,7 +682,7 @@ export const toolsEffectiveHandlers: GatewayRequestHandlers = {
           { requireMaterialized: true, allowStartableMain: true },
         );
         if (scopedRead) {
-          await consume(scopedRead.prepared, scopedRead.assertCurrent);
+          await consume(scopedRead.prepared, scopedRead.assertCurrent, scopedRead.startableMain);
           return;
         }
         const memory = captureSessionEntryMetadataRead(
