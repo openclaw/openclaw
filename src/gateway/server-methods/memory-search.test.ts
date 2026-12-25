@@ -595,6 +595,12 @@ describe("memory.search gateway method", () => {
       return [];
     });
     expect(await searchMode()).toBe("fts-only");
+    manager.search.mockImplementation(async (_query, opts) => {
+      opts?.onDebug?.({ backend: "builtin", effectiveMode: "keyword-only" });
+      opts?.onDebug?.({ backend: "builtin" });
+      return [];
+    });
+    expect(await searchMode()).toBe("hybrid");
   });
 
   it("returns unavailable when no memory manager is configured", async () => {

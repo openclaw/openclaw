@@ -402,7 +402,9 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         if (
           this.purpose === "default" &&
           indexIdentity.status === "mismatched" &&
+          indexIdentity.owner === "openclaw" &&
           indexIdentity.code !== "embedding_weights" &&
+          !indexIdentity.embeddingWeightsChanged &&
           formatUpgradePendingKeywordOnly(indexIdentity)
         ) {
           void this.runInBackgroundContext(() =>

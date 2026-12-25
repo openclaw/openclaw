@@ -134,8 +134,12 @@ describe("memory reindex state", () => {
           chunkingVersion: MEMORY_CHUNKING_VERSION - 1,
         }),
       });
-    expect(upgraded(key(first))).toMatchObject({ code: "embedding_weights" });
-    expect(upgraded(key(second))).toMatchObject({ code: "chunking_version" });
+    expect(upgraded(key(first))).toMatchObject({
+      code: "chunking_version",
+      chunkingVersionOnly: true,
+      embeddingWeightsChanged: true,
+    });
+    expect(upgraded(key(second))).not.toHaveProperty("embeddingWeightsChanged");
   });
 
   it.each<[string, Partial<MemoryIndexMeta>, boolean]>([
