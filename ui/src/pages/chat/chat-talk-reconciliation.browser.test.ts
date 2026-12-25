@@ -998,9 +998,9 @@ it("keeps an interrupting voice caption below the reply it interrupted", async (
   ]);
 });
 
-it.each([false, true])(
-  "keeps a recorded tool at its dispatch position when a voice caption saves (heartbeat: %s)",
-  async (heartbeat) => {
+it.each(["typed", "heartbeat", "activity"] as const)(
+  "keeps a recorded tool at its dispatch position when a voice caption saves after %s",
+  async (later) => {
     await page.viewport(390, 844);
     fixture = createComposerContainer();
     fixture.style.cssText = "display:block;height:844px;width:100%";
@@ -1011,19 +1011,24 @@ it.each([false, true])(
       seq: rawSeq + 1,
       transcriptPosition: { source: "snapshot", rawSeq },
     });
+    const search = (id: string, seq: number, afterRawSeq: number) =>
+      toolResult(id, "web_search", "Headlines", seq, {
+        __openclaw: {
+          ...meta(seq, id),
+          transcriptPosition: {
+            source: "snapshot",
+            rawSeq: seq,
+            activity: { afterRawSeq, scopeId: "news", startOrder: 0 },
+          },
+        },
+      });
     const earlier = [
       nativeMessage("user", "Fetch the news.", 1, meta(1, "first")),
       nativeMessage("assistant", "Here are the headlines.", 2, meta(2, "second")),
-      ...(heartbeat ? [nativeMessage("assistant", "HEARTBEAT_OK", 2, { id: "quiet" })] : []),
-      toolResult("news", "web_search", "Headlines", 3, {
-        __openclaw: {
-          ...meta(3, "search"),
-          transcriptPosition: {
-            ...meta(3, "search").transcriptPosition,
-            activity: { afterRawSeq: 1, scopeId: "news", startOrder: 0 },
-          },
-        },
-      }),
+      ...(later === "heartbeat"
+        ? [nativeMessage("assistant", "HEARTBEAT_OK", 2, { id: "quiet" })]
+        : []),
+      search("news", 3, 1),
       nativeMessage("user", "Show the links.", 4, meta(4, "links")),
     ];
     const props = createChatProps({
@@ -1059,7 +1064,12 @@ it.each([false, true])(
         "Show the links.",
         "Which story?",
       ]);
-    props.messages = [...earlier, nativeMessage("user", "Summarize it.", 5, meta(5, "typed"))];
+    props.messages = [
+      ...earlier,
+      later === "activity"
+        ? search("more", 5, 4)
+        : nativeMessage("user", "Summarize it.", 5, meta(5, "typed")),
+    ];
     renderChatPropsInto(fixture, props);
     await expect.poll(() => order().length).toBe(6);
     const live = order();
@@ -1068,7 +1078,11 @@ it.each([false, true])(
       nativeMessage("user", "Which story?", 6, meta(6, "voice:call:1")),
     ];
     renderChatPropsInto(fixture, props);
-    await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(5);
+    await expect.poll(() => fixture!.querySelector(".agent-chat__voice-turn")).toBeNull();
+    expect(live.slice(-2)).toEqual([
+      "Which story?",
+      later === "activity" ? "Search" : "Summarize it.",
+    ]);
     expect(order()).toEqual(live);
   },
 );

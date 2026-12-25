@@ -31,6 +31,7 @@ export function sameChatItemsStructuralInput(
     previous.locale === next.locale &&
     previous.projectAutomations === next.projectAutomations &&
     previous.messages === next.messages &&
+    previous.messagesInDisplayOrder === next.messagesInDisplayOrder &&
     previous.toolMessages === next.toolMessages &&
     previous.guardianNotices === next.guardianNotices &&
     previous.liveContextHandoff === next.liveContextHandoff &&

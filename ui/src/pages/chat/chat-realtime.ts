@@ -47,7 +47,7 @@ export type ChatRealtimeView = {
   realtimeTalkCameraDevices: RealtimeTalkCameraDevice[];
   realtimeTalkVideoCapable: boolean;
   realtimeTalkVideoPending: boolean;
-  realtimeTalkCameraError: boolean;
+  realtimeTalkCameraError: boolean | "discovery";
 };
 
 type ChatRealtimeSnapshot = {

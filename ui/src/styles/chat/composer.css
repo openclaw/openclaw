@@ -963,18 +963,13 @@
 }
 
 .agent-chat__video-preview {
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 12px);
-  z-index: 24;
-  width: min(240px, 45vw);
-  margin: 0;
+  position: relative;
+  width: min(240px, 45vw, 100%);
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
   border-radius: var(--radius-lg);
   background: var(--media-bg);
   box-shadow: var(--overlay-shadow);
-  transform: translateX(-50%);
 
   & video {
     display: block;

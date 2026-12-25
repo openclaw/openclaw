@@ -138,6 +138,7 @@ export function projectChatTranscript(
     compactionStatus: props.compactionStatus,
     locale,
     messages: talkHistory.messages,
+    messagesInDisplayOrder: talkHistory.displayedTails !== undefined,
     breakAfterMessageIds: pendingTalkAnchors(props, talkHistory.displayedTails),
     toolMessages: props.toolMessages,
     projectAutomations,
@@ -601,10 +602,9 @@ export function projectChatTranscript(
     props.replyMessageAccess?.navigationId ?? "",
   ]);
   transcript.entryAnimations.project(chatItems, realtimeConversation.replacedCaptionIds());
-  state.talkHistory =
-    talkHistory.messages === props.messages
-      ? undefined
-      : { saved: props.messages, displayed: talkHistory.messages, visible: messageRowKeysById };
+  state.talkHistory = !talkHistory.displayedTails?.size
+    ? undefined
+    : { saved: props.messages, displayed: talkHistory.messages, visible: messageRowKeysById };
   transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
     messages: props.messages,
     search: search.open ? { query: search.query.trim(), empty: noSearchHistoryRows } : null,

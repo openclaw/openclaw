@@ -19,6 +19,8 @@ export type BuildChatItemsProps = ChatInputPlacementProps &
     compactionStatus?: CompactionStatus | null;
     locale?: string;
     messages: unknown[];
+    /** Talk places saved captions after the Gateway has positioned recorded tools. */
+    messagesInDisplayOrder?: boolean;
     messageRecovery?: ChatMessageRecovery;
     toolMessages: unknown[];
     projectAutomations?: AutomationProjection;
