@@ -1810,8 +1810,10 @@ describe("buildLiveGatewayConfig", () => {
     const cfg = buildLiveGatewayConfig({
       cfg: {
         agents: {
+          defaults: { systemAgent: { agentId: "ops" } },
           entries: { ops: {} },
         },
+        talk: { agentId: "ops" },
         bindings: [{ agentId: "ops", match: { channel: "telegram" } }],
         broadcast: {
           strategy: "parallel",
@@ -1832,6 +1834,7 @@ describe("buildLiveGatewayConfig", () => {
     });
     expect(cfg.bindings).toBeUndefined();
     expect(cfg.broadcast).toBeUndefined();
+    expect(OpenClawSchema.safeParse(cfg).success).toBe(true);
   });
 
   it("replaces a configured live agent workspace with the isolated workspace", () => {
@@ -4760,11 +4763,13 @@ function buildLiveGatewayConfig(params: {
     ...isolateLiveGatewayConfig(params.cfg),
     bindings: undefined,
     broadcast: undefined,
+    talk: params.cfg.talk ? { ...params.cfg.talk, agentId: undefined } : undefined,
     agents: {
       ...params.cfg.agents,
       entries: configuredAgents,
       defaults: {
         ...params.cfg.agents?.defaults,
+        systemAgent: undefined,
         sandbox: { mode: "off" },
         models: Object.fromEntries(
           params.candidates.map((m) => [
@@ -6365,9 +6370,8 @@ describeLive("gateway live (dev agent, profile keys)", () => {
     let tempStateDir: string | undefined;
     try {
       const cfg = sourceConfig;
-      await ensureOpenClawModelsJson(cfg);
-
-      const agentDir = resolveDefaultAgentDir(cfg);
+      const agentDir = resolveDefaultAgentDir({});
+      await ensureOpenClawModelsJson(cfg, agentDir);
       const hostStore = ensureAuthProfileStore(agentDir, {
         allowKeychainPrompt: false,
       });
