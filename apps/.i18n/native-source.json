@@ -3967,6 +3967,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMermaidBlockView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.55f595c015db3037","source":"Couldn’t render this diagram"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMermaidBlockView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.dd69fefb5a82cf4e","source":"Couldn’t render this diagram. Check its syntax."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMermaidBlockView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a9a2932095e32fa9","source":"Show full diagram"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMermaidBlockView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.95644f50458598c9","source":"This diagram is empty."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMermaidBlockView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.fbbbfecbed220a84","source":"This diagram is too large to render."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMermaidBlockView.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.77702d7dba005a14","source":"Close diagram preview"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMermaidBlockView.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.67f51ed4bff1b0ce","source":"Diagram options"},

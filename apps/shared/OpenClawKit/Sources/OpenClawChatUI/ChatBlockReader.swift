@@ -16,18 +16,20 @@ final class ChatBlockReader {
     }
 
     struct Reply: Equatable {
+        var row: ChatAssistantListCell.ID?
         var run: String?
         var isLatest = false
 
         func matches(_ other: Self) -> Bool {
             if let run = self.run, let otherRun = other.run { return run == otherRun }
-            return self.isLatest == other.isLatest
+            if self.row == other.row { return true }
+            return self.isLatest && other.isLatest && (self.row == .live || other.row == .live)
         }
     }
 
     struct Item: Identifiable {
         let id = UUID()
-        let source: Source
+        var source: Source
         var block: ChatCodeBlock
         var svg: String?
         var failure: String?
@@ -57,6 +59,7 @@ final class ChatBlockReader {
             guard !item.block.isComplete, block.code.hasPrefix(item.block.code) else { return }
             self.item?.block = block
         }
+        if source.reply.row != item.source.reply.row { self.item?.source = source }
         guard item.svg == nil else { return }
         if let svg = svg() { self.item?.svg = svg }
         if failure != item.failure { self.item?.failure = failure }

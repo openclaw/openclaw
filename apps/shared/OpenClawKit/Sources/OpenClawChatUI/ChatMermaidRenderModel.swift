@@ -107,6 +107,7 @@ struct ChatMermaidResponse {
             guard let error = message.error, let retryable = message.retryable else {
                 throw ChatMermaidFailure.invalidResult
             }
+            if message.tooLarge == true { throw ChatMermaidFailure.tooLarge }
             throw ChatMermaidFailure.rendering(String(error.prefix(1000)), retryable: retryable)
         }
         guard let svg = message.svg, !svg.isEmpty, svg.utf16.count <= 1_000_000,
@@ -143,5 +144,6 @@ struct ChatMermaidResponse {
         let heightCssPx: Double?
         let error: String?
         let retryable: Bool?
+        let tooLarge: Bool?
     }
 }

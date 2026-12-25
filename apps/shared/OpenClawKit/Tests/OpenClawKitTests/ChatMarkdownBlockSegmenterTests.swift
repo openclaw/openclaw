@@ -1417,6 +1417,22 @@ struct ChatMarkdownBlockSegmenterTests {
         #expect(last == "{\n  \"a\": 1\n}")
     }
 
+    @Test(arguments: ["```sh\nls\n~~", "```sh\nls\n``\n", "```sh\nls\n    ``", "```sh\nls\n`` "])
+    func `a last line that cannot become the closing fence stays`(markdown: String) {
+        let blocks = ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: false)
+        guard case let .code(block)? = blocks.first else {
+            Issue.record("Expected a code block")
+            return
+        }
+        #expect(block.code.count > "ls\n".count)
+    }
+
+    @Test(arguments: ["```sh\nls\n``", "~~~sh\nls\n~", "````sh\nls\n   ```"])
+    func `a half-streamed closing fence is left out`(markdown: String) {
+        let blocks = ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: false)
+        #expect(blocks == [.code(ChatCodeBlock(language: "sh", code: "ls", isComplete: false))])
+    }
+
     @Test func `a line of backticks inside a longer fence stays once the code goes on`() {
         let blocks = ChatMarkdownBlockSegmenter.segments(markdown: "````md\na\n```\nb", isComplete: false)
         #expect(blocks == [.code(ChatCodeBlock(language: "md", code: "a\n```\nb", isComplete: false))])

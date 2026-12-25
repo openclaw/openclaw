@@ -2079,8 +2079,8 @@ private struct ChatReasoningDisclosure<Content: View>: View {
 #endif
 
 extension AssistantTextSegment.Kind {
-    func position(at index: Int, in kinds: [Self]) -> Int {
-        kinds.prefix(index).count { $0 == self }
+    func blockPath(at index: Int, in kinds: [Self]) -> [Int] {
+        [self == .thinking ? 0 : 1, kinds.prefix(index).count { $0 == self }]
     }
 
     @MainActor @ViewBuilder
@@ -2123,7 +2123,9 @@ private struct ChatAssistantTextBody: View {
                         .chatMarkdownFileLinks()
                 }
                 #if os(iOS)
-                .chatBlockPosition(segment.kind.position(at: entry.offset, in: segments.map(\.kind)))
+                .transformEnvironment(\.openClawChatBlockPath) {
+                        $0 += segment.kind.blockPath(at: entry.offset, in: segments.map(\.kind))
+                    }
                 #endif
             }
         }
@@ -2216,7 +2218,7 @@ struct ChatStreamingAssistantTextBody: View {
                 #if os(iOS)
                 .transformEnvironment(\.openClawChatBlockPath) { path in
                         if !self.isListItem {
-                            path.append(segment.kind.position(at: entry.offset, in: self.snapshot.segments.map(\.kind)))
+                            path += segment.kind.blockPath(at: entry.offset, in: self.snapshot.segments.map(\.kind))
                         }
                     }
                 #endif

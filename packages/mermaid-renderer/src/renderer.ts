@@ -14,6 +14,7 @@ export type MermaidTheme = {
 };
 
 export class MermaidTransientError extends Error {}
+export class MermaidTooLargeError extends Error {}
 
 const MAX_SOURCE_LENGTH = 20_000;
 const MAX_EDGES = 200;
@@ -130,7 +131,7 @@ let renderQueue = Promise.resolve();
 
 function sanitizeMermaidSvg(source: string, backgroundColor: string): string {
   if (source.length > MAX_SVG_LENGTH) {
-    throw new Error("Mermaid diagram output is too large.");
+    throw new MermaidTooLargeError("Mermaid diagram output is too large.");
   }
   const purifier = createDOMPurify(window);
   const fragment = purifier.sanitize(source, {
@@ -146,7 +147,7 @@ function sanitizeMermaidSvg(source: string, backgroundColor: string): string {
   }
   const elements = [svg, ...svg.querySelectorAll("*")];
   if (elements.length > MAX_SVG_ELEMENTS) {
-    throw new Error("Mermaid diagram contains too many elements.");
+    throw new MermaidTooLargeError("Mermaid diagram contains too many elements.");
   }
   const colorParser = document.createElement("canvas").getContext("2d");
   if (!colorParser) {

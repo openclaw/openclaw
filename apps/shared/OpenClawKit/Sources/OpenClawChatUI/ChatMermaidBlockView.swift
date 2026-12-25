@@ -188,6 +188,7 @@ struct ChatMermaidBlockView: View {
 
     private var failure: String? {
         guard case let .failure(error)? = self.result else { return nil }
+        if self.source.isEmpty { return String(localized: "This diagram is empty.") }
         return switch error {
         case .rendering(_, retryable: false): String(localized: "Couldn’t render this diagram. Check its syntax.")
         case .invalidRequest, .tooLarge: String(localized: "This diagram is too large to render.")

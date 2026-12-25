@@ -918,7 +918,10 @@ extension OpenClawChatView {
                         .environment(\.openClawQueueContinues, queueContinues.contains(cell.id))
                         .environment(
                             \.openClawChatBlockReply,
-                            .init(run: ChatReadingRowKey(cell).answerRun, isLatest: cell.id == latestReply))
+                            .init(
+                                row: cell.id,
+                                run: ChatReadingRowKey(cell).answerRun,
+                                isLatest: cell.id == latestReply))
                     if let answers = questions[cell.position] {
                         OpenClawQuestionCards(viewModel: self.viewModel, cards: answers)
                             .padding(.vertical, Layout.messageSpacing / 2)
@@ -928,7 +931,7 @@ extension OpenClawChatView {
         }
         if let ungroupedLiveCell {
             self.transcriptListCell(ungroupedLiveCell, spacing: spacing, transcript: transcript, inputs: inputs)
-                .environment(\.openClawChatBlockReply, .init(isLatest: true))
+                .environment(\.openClawChatBlockReply, .init(row: .live, isLatest: true))
         }
         let trailing = questions[nil] ?? []
         #else
@@ -1077,6 +1080,9 @@ extension OpenClawChatView {
                     metadata: message.presentationOwnsFooter ? metadata[message.id] : nil,
                     inputs: inputs,
                     showsActions: desktopActionGroup == nil)
+                    #if os(iOS)
+                        .environment(\.openClawChatBlockReply, .init(row: .row(message.id)))
+                    #endif
             }
         }
     }

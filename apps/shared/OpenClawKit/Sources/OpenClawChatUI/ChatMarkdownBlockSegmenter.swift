@@ -343,7 +343,7 @@ enum ChatMarkdownBlockSegmenter {
                     && opener.isClose(source.lines[lineRange.index(before: lineRange.endIndex)])
                 extractions.append(Extraction(
                     lineRange: lineRange,
-                    block: .code(self.codeBlock(code, isComplete: closed || isComplete))))
+                    block: .code(self.codeBlock(code, isComplete: closed || isComplete, source: source))))
                 continue
             }
 
@@ -567,19 +567,30 @@ enum ChatMarkdownBlockSegmenter {
         return raw.hasSuffix("]")
     }
 
-    private static func codeBlock(_ code: Markdown.CodeBlock, isComplete: Bool) -> ChatCodeBlock {
+    private static func codeBlock(
+        _ code: Markdown.CodeBlock,
+        isComplete: Bool,
+        source: SourceBuffer) -> ChatCodeBlock
+    {
         let text = code.code.hasSuffix("\n") ? String(code.code.dropLast()) : code.code
         return ChatCodeBlock(
             language: code.language?.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() },
-            code: isComplete ? text : self.withoutPartialFence(text),
+            code: isComplete ? text : self.withoutPartialFence(text, of: code, source: source),
             isComplete: isComplete)
     }
 
-    private static func withoutPartialFence(_ code: String) -> String {
-        let start = code.lastIndex(of: "\n") ?? code.startIndex
-        let line = code[start...].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let mark = line.first, mark == "`" || mark == "~", line.allSatisfy({ $0 == mark }) else { return code }
-        return String(code[..<start])
+    private static func withoutPartialFence(
+        _ text: String,
+        of code: Markdown.CodeBlock,
+        source: SourceBuffer) -> String
+    {
+        guard let range = code.range, range.upperBound.line >= source.lines.count,
+              let first = source.dedentedText(in: range)?.split(separator: "\n", maxSplits: 1).first,
+              let opener = FenceOpener.parse(String(first))
+        else { return text }
+        let start = text.lastIndex(of: "\n") ?? text.startIndex
+        let line = text[start...].drop { $0 == "\n" }
+        return opener.isPartialClose(String(line)) ? String(text[..<start]) : text
     }
 
     /// A block quote's content, segmented again from its lines without their `>` markers so the
@@ -998,7 +1009,8 @@ enum ChatMarkdownBlockSegmenter {
                 if let code = child as? Markdown.CodeBlock {
                     content.append(.code(self.codeBlock(
                         code,
-                        isComplete: isComplete || self.fenceIsClosed(code, source: source))))
+                        isComplete: isComplete || self.fenceIsClosed(code, source: source),
+                        source: source)))
                 } else if child is Markdown.OrderedList || child is Markdown.UnorderedList {
                     guard let nested = self.list(
                         child,
@@ -1230,6 +1242,12 @@ enum ChatMarkdownBlockSegmenter {
             }
             let fence = line[afterIndent...].prefix { $0 == self.character }
             return fence.count >= self.count && line[fence.endIndex...].allSatisfy(\.isWhitespace)
+        }
+
+        func isPartialClose(_ line: String) -> Bool {
+            let (indent, afterIndent) = Self.leadingSpaces(of: line)
+            return indent <= 3 && afterIndent < line.endIndex
+                && line[afterIndent...].allSatisfy { $0 == self.character }
         }
 
         fileprivate static func leadingSpaces(of line: String) -> (count: Int, end: String.Index) {

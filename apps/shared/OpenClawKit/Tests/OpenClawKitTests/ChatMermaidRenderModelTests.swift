@@ -119,6 +119,16 @@ struct ChatMermaidRenderModelTests {
         }
     }
 
+    @Test func `a diagram over the size limits is reported as too large`() throws {
+        let id = UUID()
+        let body = """
+        {"id":"\(id.uuidString)","success":false,"error":"Too large.","retryable":false,"tooLarge":true}
+        """
+        #expect(throws: ChatMermaidFailure.tooLarge) {
+            try ChatMermaidResponse(body: body, expectedID: id, request: self.request())
+        }
+    }
+
     @Test func `failed bridge results require both error and retryability`() throws {
         let id = UUID()
         let missingFields: [[String: Any]] = [["error": "Unavailable"], ["retryable": true]]

@@ -46,12 +46,12 @@ struct ChatBlockReaderTests {
 
     @Test func `an open sheet follows its own block, not one that starts the same`() {
         let reader = ChatBlockReader()
-        let opened = ChatBlockReader.Source(reply: .init(run: "run", isLatest: true), path: [3])
+        let opened = ChatBlockReader.Source(reply: .init(row: .live, run: "run", isLatest: true), path: [3])
         reader.open(self.block("{\n  \"a\"", isComplete: false), from: opened, isShort: false)
         let other = self.block("{\n  \"a\": 1\n}", isComplete: true)
-        reader.follow(other, from: .init(reply: .init(run: "run", isLatest: true), path: [1]))
+        reader.follow(other, from: .init(reply: .init(row: .live, run: "run", isLatest: true), path: [1]))
         reader.follow(other, from: .init(reply: .init(run: "other", isLatest: true), path: [3]))
-        reader.follow(other, from: .init(reply: .init(), path: [3]))
+        reader.follow(other, from: .init(reply: .init(row: .row(UUID())), path: [3]))
         #expect(reader.item?.block.isComplete == false)
         let finished = self.block("{\n  \"a\": 2\n}", isComplete: true)
         reader.follow(finished, from: .init(reply: .init(isLatest: true), path: [3]))
@@ -84,8 +84,35 @@ struct ChatBlockReaderTests {
         #expect(reader.item?.failure == "Check its syntax.")
     }
 
-    @Test func `reasoning before an answer does not move the answer's blocks`() {
-        #expect(AssistantTextSegment.Kind.response.position(at: 1, in: [.thinking, .response]) == 0)
-        #expect(AssistantTextSegment.Kind.response.position(at: 2, in: [.response, .thinking, .response]) == 1)
+    @Test func `blocks in reasoning and in the answer have different paths`() {
+        let answer = AssistantTextSegment.Kind.response
+        #expect(answer.blockPath(at: 1, in: [.thinking, .response]) == answer.blockPath(at: 0, in: [.response]))
+        let reasoning = AssistantTextSegment.Kind.thinking.blockPath(at: 0, in: [.thinking, .response])
+        #expect(reasoning != answer.blockPath(at: 1, in: [.thinking, .response]))
+    }
+
+    @Test func `earlier replies without a run never update each other's sheet`() {
+        let reader = ChatBlockReader()
+        let first = ChatBlockReader.Reply(row: .row(UUID()))
+        let block = self.block("flowchart LR\n  A[", isComplete: true, language: "mermaid")
+        reader.open(block, from: .init(reply: first, path: [1]), failure: "Check its syntax.", isShort: false)
+        reader.follow(block, from: .init(reply: .init(row: .row(UUID())), path: [1]), svg: "<svg/>")
+        #expect(reader.item?.svg == nil)
+        #expect(reader.item?.failure == "Check its syntax.")
+    }
+
+    @Test func `a live reply without a run hands its sheet to the finished row once`() {
+        let reader = ChatBlockReader()
+        let final = ChatBlockReader.Reply(row: .row(UUID()), isLatest: true)
+        reader.open(
+            self.block("{", isComplete: false),
+            from: .init(reply: .init(row: .live, isLatest: true), path: [1]),
+            isShort: false)
+        reader.follow(self.block("{\n  1", isComplete: false), from: .init(reply: final, path: [1]))
+        #expect(reader.item?.block.code == "{\n  1")
+        reader.follow(
+            self.block("{\n  1\n}", isComplete: true),
+            from: .init(reply: .init(row: .row(UUID()), isLatest: true), path: [1]))
+        #expect(reader.item?.block.isComplete == false)
     }
 }
