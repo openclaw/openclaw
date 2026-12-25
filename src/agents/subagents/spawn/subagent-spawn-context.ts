@@ -41,6 +41,7 @@ export async function prepareSubagentSessionContext(params: {
   targetAgentId: string;
   requesterInternalKey: string;
   childSessionKey: string;
+  signal?: AbortSignal;
 }): Promise<PreparedSpawnContext> {
   if (params.contextMode === "isolated") {
     return { status: "ok", mode: "isolated" };
@@ -78,6 +79,7 @@ export async function prepareSubagentSessionContext(params: {
       parentStoreKeys: parentTarget.storeKeys,
       sessionKey: childTarget.canonicalKey,
       sessionStoreKeys: childTarget.storeKeys,
+      signal: params.signal,
       agentId: params.requesterAgentId,
       entryPatch: {
         preserveVisibility: true,

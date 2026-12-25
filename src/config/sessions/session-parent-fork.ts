@@ -293,10 +293,10 @@ export async function decideParentForkFromTail(
 }
 
 export async function forkParentEntryInWorker(
-  params: ParentForkEntryParams & { commitGuard?: () => void },
+  params: ParentForkEntryParams & { commitGuard?: () => void; signal?: AbortSignal },
   patch?: ParentForkEntryPatch,
 ) {
-  const { commitGuard: _guard, ...serializable } = params;
+  const { commitGuard: _guard, signal, ...serializable } = params;
   const planned = structuredClone(serializable);
   const plannedPatch = patch ? structuredClone(patch) : undefined;
   return withForkWorkers(
@@ -323,11 +323,13 @@ export async function forkParentEntryInWorker(
         const { sessionId } = prepared.parentEntry;
         await owner.restore(sessionId);
         if (planned.contextOnly) {
+          const timeout = AbortSignal.timeout(PROJECTION_WAIT_TIMEOUT_MS);
           await waitForPreparedSessionTranscriptProjection(
             sessionId,
             prepareReconcileParams(owner.database),
-            AbortSignal.timeout(PROJECTION_WAIT_TIMEOUT_MS),
+            signal ? AbortSignal.any([signal, timeout]) : timeout,
           ).catch(() => {});
+          signal?.throwIfAborted();
         }
         const { cliBackendSupportsSessionFork } = await import("../../agents/cli-backends.js");
         owner.assertCurrent();

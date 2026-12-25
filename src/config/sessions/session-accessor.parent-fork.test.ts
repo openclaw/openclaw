@@ -732,7 +732,7 @@ async function prepareContext(
   return describeCopy(fork.events);
 }
 
-async function forkHelperContext(storePath: string, sessionId: string) {
+async function forkHelperContext(storePath: string, sessionId: string, signal?: AbortSignal) {
   const parentKey = "agent:main:main";
   const childKey = "agent:main:child";
   if (!loadSessionEntry({ sessionKey: parentKey, storePath })) {
@@ -740,6 +740,7 @@ async function forkHelperContext(storePath: string, sessionId: string) {
   }
   const fork = await forkWithPatch({
     contextOnly: true,
+    signal,
     storePath,
     parentTarget: { canonicalKey: parentKey, storeKeys: [parentKey] },
     sessionTarget: { canonicalKey: childKey, storeKeys: [childKey] },
@@ -937,6 +938,7 @@ it.each<{
   index?: "rebuilding" | "stale";
   checkpoint?: string;
   short?: boolean;
+  cancelled?: boolean;
 }>([
   {
     name: "its native checkpoint is kept",
@@ -946,66 +948,77 @@ it.each<{
   { name: "the chat has no compaction or reset", events: turn("later") },
   { name: "the transcript index is being rebuilt", index: "rebuilding", short: true },
   { name: "the transcript index is stale and nothing rebuilds it", index: "stale" },
+  { name: "it is cancelled while the index is rebuilt", index: "rebuilding", cancelled: true },
   { name: "its native checkpoint came before the compaction", checkpoint: "retired" },
-])("chooses how much a helper copies when $name", async ({ events, index, checkpoint, short }) => {
-  const { root, storePath } = await createStore();
-  const sessionId = "parent-helper";
-  const parent: Record<string, unknown>[] = [header(sessionId, root)];
-  let parentId: unknown = null;
-  for (const entry of [
-    ...beforeWindow,
-    ...(events ?? [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")]),
-  ]) {
-    parent.push({ timestamp: "2026-06-15T00:00:01.000Z", ...entry, parentId });
-    parentId = entry.id;
-  }
-  if (checkpoint) {
-    const reply = parent.find((entry) => entry.id === `${checkpoint}-reply`);
-    assert(reply);
-    reply.message = {
-      ...(reply.message as object),
-      provider: "claude-cli",
-      __openclaw: {
-        importedFrom: "claude-cli",
-        cliSessionId: "native-parent",
-        externalId: "checkpoint",
-      },
-    };
-    cliBackendsTesting.setDepsForTest({
-      resolveRuntimeCliBackends: () => [forkableClaudeCliBackend],
-      resolvePluginSetupCliBackend: () => undefined,
-    });
-    await replaceSessionEntry(
-      { sessionKey: "agent:main:main", storePath },
-      {
-        sessionId,
-        updatedAt: 1,
-        cliSessionBindings: { "claude-cli": cliBinding("native-parent", "checkpoint") },
-      },
-    );
-  }
-  await seedParentTranscript(storePath, sessionId, parent);
-  const full = await prepareContext(storePath, sessionId, false);
-  expect(full.ids).toEqual(expect.arrayContaining(["retired-user", "retired-reply"]));
-  if (index) {
-    const database = toDatabaseOptions(resolveSqliteStoreScope(storePath));
-    openOpenClawAgentDatabase(database)
-      .db.prepare(
-        "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
-      )
-      .run(sessionId);
-    if (index === "rebuilding") {
-      startSessionTranscriptIndexReconcile(database);
+])(
+  "chooses how much a helper copies when $name",
+  async ({ events, index, checkpoint, short, cancelled }) => {
+    const { root, storePath } = await createStore();
+    const sessionId = "parent-helper";
+    const parent: Record<string, unknown>[] = [header(sessionId, root)];
+    let parentId: unknown = null;
+    for (const entry of [
+      ...beforeWindow,
+      ...(events ?? [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")]),
+    ]) {
+      parent.push({ timestamp: "2026-06-15T00:00:01.000Z", ...entry, parentId });
+      parentId = entry.id;
     }
-  }
-  const helper = await forkHelperContext(storePath, sessionId);
-  expect(helper.ids).toEqual(
-    short
-      ? [...carried, "pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"]
-      : full.ids,
-  );
-  expect(helper.context).toEqual(full.context);
-});
+    if (checkpoint) {
+      const reply = parent.find((entry) => entry.id === `${checkpoint}-reply`);
+      assert(reply);
+      reply.message = {
+        ...(reply.message as object),
+        provider: "claude-cli",
+        __openclaw: {
+          importedFrom: "claude-cli",
+          cliSessionId: "native-parent",
+          externalId: "checkpoint",
+        },
+      };
+      cliBackendsTesting.setDepsForTest({
+        resolveRuntimeCliBackends: () => [forkableClaudeCliBackend],
+        resolvePluginSetupCliBackend: () => undefined,
+      });
+      await replaceSessionEntry(
+        { sessionKey: "agent:main:main", storePath },
+        {
+          sessionId,
+          updatedAt: 1,
+          cliSessionBindings: { "claude-cli": cliBinding("native-parent", "checkpoint") },
+        },
+      );
+    }
+    await seedParentTranscript(storePath, sessionId, parent);
+    const full = await prepareContext(storePath, sessionId, false);
+    expect(full.ids).toEqual(expect.arrayContaining(["retired-user", "retired-reply"]));
+    if (index) {
+      const database = toDatabaseOptions(resolveSqliteStoreScope(storePath));
+      openOpenClawAgentDatabase(database)
+        .db.prepare(
+          "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
+        )
+        .run(sessionId);
+      if (index === "rebuilding") {
+        startSessionTranscriptIndexReconcile(database);
+      }
+    }
+    if (cancelled) {
+      await expect(
+        forkHelperContext(storePath, sessionId, AbortSignal.abort()),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      expect(loadSessionEntry({ sessionKey: "agent:main:child", storePath })).toBeUndefined();
+      return;
+    }
+    const helper = await forkHelperContext(storePath, sessionId);
+    expect(helper.ids).toEqual(
+      short
+        ? [...carried, "pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"]
+        : full.ids,
+    );
+    expect(helper.context).toEqual(full.context);
+  },
+);
 
 it.each([undefined, "last-completed"] as const)(
   "keeps the message order of imported history stored before its parents (forkFrom=%s)",
