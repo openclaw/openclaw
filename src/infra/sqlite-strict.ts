@@ -400,6 +400,7 @@ export function migrateSqliteSchemaToStrictInTransaction(
     SqliteStrictMigrationOptions,
     "databaseLabel" | "expectedSchema" | "integrityCheck"
   > = {},
+  validateTextConversions?: (db: DatabaseSync) => ReadonlySet<string>,
 ): SqliteStrictMigrationResult {
   if (!db.isTransaction) {
     throw new Error("SQLite STRICT schema migration requires an active transaction");
@@ -455,6 +456,9 @@ export function migrateSqliteSchemaToStrictInTransaction(
     throw new Error("SQLite STRICT schema migration requires foreign_keys=OFF before BEGIN");
   }
 
+  // A byte-exact cast can still attach a reference to an unrelated row.
+  // Only the schema owner can validate those links before the first copy.
+  const textTables = validateTextConversions?.(db);
   const names = new Set(tablesToMigrate.map((table) => table.name));
   const preservedObjects = readPreservedSchemaObjects(db, names);
   for (const type of ["trigger", "view"] as const) {
@@ -496,7 +500,7 @@ export function migrateSqliteSchemaToStrictInTransaction(
     for (const column of columns) {
       const name = quoteSqliteIdentifier(column.name);
       targets.push(name);
-      if (column.type.toUpperCase() === "TEXT") {
+      if (textTables?.has(table.name) && column.type.toUpperCase() === "TEXT") {
         casts.set(name, `CAST(${name} AS TEXT)`);
       }
     }

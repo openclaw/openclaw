@@ -110,7 +110,7 @@ const LEGACY_CAPTURE_IDS_SQL = `
   GROUP BY kind, bytes
 `;
 
-function assertLegacyCaptureIds(db: DatabaseSync) {
+function validateLegacyCaptureTextConversions(db: DatabaseSync) {
   // An event without a session must stay unassociated, even if only one table
   // needs conversion. Check the full namespace before replacing either table.
   const decode = createSqliteLosslessTextDecoder(db);
@@ -132,6 +132,7 @@ function assertLegacyCaptureIds(db: DatabaseSync) {
       );
     }
   }
+  return new Set(["capture_sessions", "capture_events"]);
 }
 
 function isInMemoryDatabasePath(dbPath: string): boolean {
@@ -187,11 +188,12 @@ function ensureLegacyCaptureSchema(db: DatabaseSync, databaseLabel: string) {
         if (isCurrent()) {
           return;
         }
-        db.exec(DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL);
-        assertLegacyCaptureIds(db);
-        migrateSqliteSchemaToStrictInTransaction(db, DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL, {
-          databaseLabel,
-        });
+        migrateSqliteSchemaToStrictInTransaction(
+          db,
+          DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL,
+          { databaseLabel },
+          validateLegacyCaptureTextConversions,
+        );
         writeSqliteUserVersion(db, DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION);
       },
       { databaseLabel, busyTimeoutMs: 5000, operationLabel: "sqlite.strict-schema-migration" },
