@@ -1,14 +1,73 @@
 import { createMemo } from "solid-js";
+import { resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
-import type { ChatThreadProps } from "./chat-thread-interactions.ts";
+import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
 
 const persistedMessageIds = createTranscriptMemo<Set<string | null>>();
 const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
+
+const orderedTalkHistory = createTranscriptMemo<unknown[]>();
+
+// A typed follow-up can reach history before a caption already visible above it.
+// Preserve that position in this pane without rewriting storage or crossing a divider.
+function beforeTypedFollowUp(
+  result: readonly unknown[],
+  from: number,
+  anchor: string | null,
+  anchors: ReadonlyMap<string, string | null>,
+) {
+  let to = from;
+  while (to > 0 && resolveMessageRole(result[to - 1]) === "user") {
+    const previous = persistedMessageEntryId(result[to - 1]);
+    if (
+      !previous ||
+      previous === anchor ||
+      previous.startsWith("voice:") ||
+      anchors.has(previous)
+    ) {
+      break;
+    }
+    to--;
+  }
+  const before = to ? persistedMessageEntryId(result[to - 1]) : null;
+  return before === anchor || (before && anchors.get(before) === anchor) ? to : from;
+}
+
+export function placeTalkCaptions(props: ChatThreadProps, state: ChatThreadState) {
+  const { messages } = props;
+  for (const entry of props.readRealtimeTalkConversation?.() ?? []) {
+    if (entry.transcriptId && entry.afterMessageId !== undefined) {
+      (state.talkCaptionAnchors ??= new Map()).set(entry.transcriptId, entry.afterMessageId);
+    }
+  }
+  const anchors = state.talkCaptionAnchors;
+  if (!anchors?.size) {
+    return messages;
+  }
+  return orderedTalkHistory(messages, [...anchors].flat(), () => {
+    let result = messages;
+    for (let from = 1; from < result.length; from++) {
+      const id = persistedMessageEntryId(result[from]);
+      const anchor = id ? anchors.get(id) : undefined;
+      if (anchor === undefined) {
+        continue;
+      }
+      const to = beforeTypedFollowUp(result, from, anchor, anchors);
+      if (to < from) {
+        if (result === messages) {
+          result = messages.slice();
+        }
+        result.splice(to, 0, ...result.splice(from, 1));
+      }
+    }
+    return result;
+  });
+}
 
 export function projectRealtimeTalkConversation(
   props: Pick<
