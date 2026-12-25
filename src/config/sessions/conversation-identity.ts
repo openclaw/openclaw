@@ -197,11 +197,6 @@ export function conversationIdentityFromSessionEntry(
     threadId: routeOwnsTarget ? deliveryContext?.threadId : origin?.threadId,
     nativeChannelId: origin?.nativeChannelId,
     nativeDirectUserId: origin?.nativeDirectUserId,
-    label:
-      sessionKind === "direct"
-        ? routeContext !== undefined && pairedOriginPeerId
-          ? origin?.label
-          : undefined
-        : (entry.displayName ?? entry.label),
+    label: entry.displayName ?? entry.label,
   });
 }

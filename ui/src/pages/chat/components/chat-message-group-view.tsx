@@ -532,7 +532,7 @@ function FramedMessageGroup(props: {
       ref={(element) => (replyElements.group = element)}
       class={frame().className}
       style={
-        frame().normalizedRole === "user" || frame().isForwarded || frame().sentLabel
+        frame().normalizedRole === "user" || frame().isForwarded
           ? (participantPalette.read()?.style(frame().senderHue) ?? "")
           : ""
       }
@@ -544,11 +544,6 @@ function FramedMessageGroup(props: {
         <GroupAvatar frame={frame()} elementRef={(element) => (replyElements.avatar = element)} />
       </Show>
       <div ref={(element) => (replyElements.messages = element)} class="chat-group-messages">
-        <Show when={frame().sentLabel}>
-          <span class="chat-reply-attribution chat-reply-attribution--forwarded">
-            <span class="chat-sender-name">{frame().sentLabel}</span>
-          </span>
-        </Show>
         <Show when={frame().forwardedSource}>
           <ForwardedAttribution group={props.group} options={options()} />
         </Show>

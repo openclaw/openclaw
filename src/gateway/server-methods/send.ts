@@ -23,6 +23,7 @@ import { resolveChannelThreadAddressing } from "../../channels/thread-addressing
 import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { createOutboundSendDeps } from "../../cli/deps.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
+import { sentPayloadScope } from "../../config/sessions/transcript-write-context.js";
 import { resolveOutboundChannelPlugin } from "../../infra/outbound/channel-resolution.js";
 import { resolveImplicitMessageActionTarget } from "../../infra/outbound/message-action-normalization.js";
 import {
@@ -356,6 +357,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                 payload = result.payload;
                 if (result.kind === "send" && result.deliveredPayloads?.length) {
                   deliveredPayloads = result.deliveredPayloads;
+                  sentPayloadScope.getStore()?.push(...deliveredPayloads);
                 }
                 if (result.kind === "action") {
                   settleMutation?.(channel, accountId, result.toolResult);

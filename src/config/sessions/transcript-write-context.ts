@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { runWithAsyncStore } from "../../shared/async-store.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { readSessionActorEntryFacts } from "./session-actor-replica.js";
@@ -397,12 +399,10 @@ export function bindOwnedSessionTranscriptWrites<TArgs extends unknown[], TResul
   return (...args) => runWithAsyncStore(ownedTranscriptWriteContext, captured, () => run(...args));
 }
 
-export function ownedTranscriptAppendTarget(sessionKey: string, sessionId: string) {
-  return {
-    sessionKey,
-    expectedSessionId: sessionId,
-    ...getOwnedSessionTranscriptWriterFence({ sessionKey }),
-  };
+export const sentPayloadScope = new AsyncLocalStorage<ReplyPayload[]>();
+
+export function ownedTranscriptAppendTarget(sessionKey: string, expectedSessionId: string) {
+  return { sessionKey, expectedSessionId, ...getOwnedSessionTranscriptWriterFence({ sessionKey }) };
 }
 
 export function getOwnedSessionTranscriptWriterFence(

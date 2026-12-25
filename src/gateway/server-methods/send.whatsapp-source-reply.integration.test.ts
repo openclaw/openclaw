@@ -19,6 +19,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { sentPayloadScope } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   claimAgentRunDelegatedAuthority,
@@ -88,8 +89,9 @@ it("mirrors a Gateway WhatsApp reply once and keeps a cross-chat send private", 
     setWhatsAppRuntime(runtime);
     registerMessageChannel(whatsappPlugin, "bundled");
     const pluginRegistry = expectDefined(getActivePluginRegistry(), "active plugin registry");
-    const rewriteDraft: PluginHookHandlerMap["message_sending"] = (event) =>
-      event.content === "WA-DRAFT-43" ? { content: "WA-APPROVED-43" } : undefined;
+    const rewriteDraft: PluginHookHandlerMap["message_sending"] = ({ content }) => ({
+      content: content.replace("WA-DRAFT-", "WA-APPROVED-"),
+    });
     addTestHook({
       registry: pluginRegistry,
       pluginId: "whatsapp",
@@ -227,12 +229,12 @@ it("mirrors a Gateway WhatsApp reply once and keeps a cross-chat send private", 
       await executeTool("call-wa-other", {
         action: "send",
         to: otherPeer,
-        message: "WA-OTHER-99",
+        message: "WA-DRAFT-99",
       });
       expect(deliveries).toEqual([
         { to: sourcePeer, text: "WA-HISTORY-42" },
         { to: sourcePeer, text: "WA-APPROVED-43" },
-        { to: otherPeer, text: "WA-OTHER-99" },
+        { to: otherPeer, text: "WA-APPROVED-99" },
       ]);
 
       const otherEntry = expectDefined(
@@ -244,7 +246,7 @@ it("mirrors a Gateway WhatsApp reply once and keeps a cross-chat send private", 
         "cross-chat session entry",
       );
       expect(await readAssistantMessages(otherSessionKey, otherEntry.sessionId)).toMatchObject([
-        { role: "assistant", content: [{ type: "text", text: "WA-OTHER-99" }] },
+        { role: "assistant", content: [{ type: "text", text: "WA-APPROVED-99" }] },
       ]);
       expect(warnLog).not.toHaveBeenCalled();
       expect(await readAssistantMessages(sourceSessionKey, sessionId)).toMatchObject([
@@ -269,11 +271,23 @@ it("mirrors a Gateway WhatsApp reply once and keeps a cross-chat send private", 
           },
         },
         {
-          content: [{ type: "text", text: "WA-OTHER-99" }],
+          content: [{ type: "text", text: "**To another chat · WhatsApp**\n\nWA-APPROVED-99" }],
           provenance: { kind: "internal_system", sourceTool: "message" },
           openclawDeliveryMirror: { kind: "message-tool-send", channel: "whatsapp" },
         },
       ]);
+      const parallel = ["a", "b"].map((id) =>
+        executeTool(id, { action: "send", to: otherPeer, message: "WA-DRAFT-" + id }),
+      );
+      expect(sentPayloadScope.getStore()).toBeUndefined();
+      await Promise.all(parallel);
+      const rows = (await readAssistantMessages(sourceSessionKey, sessionId)).slice(3);
+      expect(rows).toHaveLength(2);
+      for (const text of ["WA-APPROVED-a", "WA-APPROVED-b"]) {
+        expect(rows.map((row) => row?.content)).toContainEqual([
+          { type: "text", text: `**To another chat · WhatsApp**\n\n${text}` },
+        ]);
+      }
     } finally {
       listenerLease?.dispose();
       revokeMessageActionTurnCapability(capability);

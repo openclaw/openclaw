@@ -37,12 +37,8 @@ function registerIdentities(
 ): void {
   for (const identity of identities) {
     const previous = shared.catalog.get(identity.conversationRef);
-    const current = structuredClone(identity);
-    if (previous?.identity.label) {
-      current.label ??= previous.identity.label;
-    }
     shared.catalog.set(identity.conversationRef, {
-      identity: current,
+      identity: structuredClone(identity),
       firstSeenAt: previous?.firstSeenAt ?? now,
       lastSeenAt: now,
     });

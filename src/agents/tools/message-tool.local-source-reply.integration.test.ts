@@ -5,9 +5,7 @@ import path from "node:path";
 import { afterEach, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
 import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
-import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { filterMessagingToolReplyPayload } from "../../auto-reply/reply/reply-payloads-dedupe.js";
-import { initSessionState } from "../../auto-reply/reply/session.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import { mergeSessionTranscriptContext } from "../../channels/inbound-event/session-transcript-context.runtime.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
@@ -15,6 +13,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { listConversations } from "../../config/sessions/conversation-registry.js";
 import {
   appendTranscriptMessage,
   loadSessionEntry,
@@ -606,25 +605,20 @@ it.each([
   {
     name: "different recipient",
     receipt: { ok: true, messageId: "elsewhere", channelId: "99999" },
-    stored: 1,
+    stored: "private",
   },
-])(
-  "does not complete the stored source turn for $name",
-  async ({ name, args, receipt, stored }) => {
-    await withLocalSource("automatic", async ({ tool, scope, handleAction }) => {
-      handleAction.mockResolvedValue(jsonResult(receipt));
-      await tool.execute("not-final", { action: "send", message: "60", final: true, ...args });
-      const marker =
-        name === "different recipient"
-          ? { kind: "message-tool-send", channel: "discord" }
-          : { final: false };
-      expect(await assistantMessages(scope)).toMatchObject(
-        stored ? [{ openclawDeliveryMirror: marker }] : [],
-      );
-      await expectPendingHistory(scope, true);
-    });
-  },
-);
+])("does not complete the stored source turn for $name", async ({ args, receipt, stored }) => {
+  await withLocalSource("automatic", async ({ tool, scope, handleAction }) => {
+    handleAction.mockResolvedValue(jsonResult(receipt));
+    await tool.execute("not-final", { action: "send", message: "60", final: true, ...args });
+    const progress = {
+      openclawDeliveryMirror:
+        stored === "private" ? { kind: "message-tool-send", channel: "discord" } : { final: false },
+    };
+    expect(await assistantMessages(scope)).toMatchObject(stored ? [progress] : []);
+    await expectPendingHistory(scope, true);
+  });
+});
 
 it("keeps the send result when the private row write fails", async () => {
   await withLocalSource("automatic", async ({ tool, scope, handleAction }) => {
@@ -635,11 +629,7 @@ it("keeps the send result when the private row write fails", async () => {
       ok: false,
       reason: "Private note for Ivan at 99999",
     });
-    const result = await tool.execute("note", {
-      action: "send",
-      target: "channel:99999",
-      message: "Private note",
-    });
+    const result = await tool.execute("note", { action: "send", target: "99999", message: "sent" });
     expect(result.details).toMatchObject(receipt);
     expect(handleAction).toHaveBeenCalledOnce();
     expect(await assistantMessages(scope)).toEqual([]);
@@ -649,136 +639,134 @@ it("keeps the send result when the private row write fails", async () => {
   });
 });
 
-it.each(["webchat", "telegram", "completion"])(
-  "records a private send to a second Telegram DM from %s",
-  async (origin) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const storePath = path.join(state.agentDir(), "openclaw-agent.sqlite");
-      const cfg: OpenClawConfig = {
-        session: { store: storePath, dmScope: "main" },
-        channels: { telegram: { enabled: true } },
-      };
-      setRuntimeConfigSnapshot(cfg);
-      stubMessageSecrets();
-      const key = "agent:main:main";
-      for (const [id, name] of [
-        ["456", "Ivan (@ivan)"],
-        ["123", "Anna"],
-      ] as const) {
-        const from = "telegram:" + id;
-        await initSessionState({
-          cfg,
-          commandAuthorized: false,
-          ctx: finalizeInboundContext({
-            Body: "Hello",
-            SessionKey: key,
-            Provider: "telegram",
-            Surface: "telegram",
-            ChatType: "direct",
-            From: from,
-            To: "telegram:bot",
-            OriginatingChannel: "telegram",
-            OriginatingTo: from,
-            AccountId: "default",
-            InboundAccessAuthorized: true,
-            ConversationRouteContextObserved: true,
-            ConversationRoutePeerId: id,
-            NativeDirectUserId: id,
-            SenderId: id,
-            SenderName: name,
-            ConversationLabel: name + " id:" + id,
-          }),
-        });
-      }
-      const scope = { agentId: "main", sessionKey: key, storePath };
-      const entry = loadSessionEntry(scope)!;
-      const target = { ...scope, sessionId: entry.sessionId, sessionEntry: entry };
-      const privateTurn = origin === "completion";
-      const run = privateTurn ? "announce:worker" : "send-run";
-      const inputProvenance = privateTurn
-        ? {
-            kind: "inter_session" as const,
-            sourceTool: "subagent_announce",
-            sourceSessionKey: "agent:main:subagent:worker",
-          }
-        : undefined;
-      if (privateTurn) {
-        await appendTranscriptMessage(target, {
-          eventId: "child-input",
-          now: 1,
-          message: {
-            role: "user",
-            content: "Private result",
-            display: false,
-            provenance: inputProvenance,
-            idempotencyKey: run + ":user",
+it.each([
+  ["webchat", "Ivan (@ivan) id:456", "Ivan"],
+  ["titled", "Ivan id:456", "Ivan"],
+  ["telegram", "Ivan id:456", "another chat"],
+  ["completion", "Ivan id:456", "Ivan"],
+  ["whitespace", "Ivan \n  Lee id:456", "Ivan Lee"],
+  [
+    "markdown",
+    "*Ivan* [x](https://example.com)",
+    String.raw`\*Ivan\* &#91;x\]&#40;https\:\/\/example\.com\)`,
+  ],
+] as const)("records a private Telegram send from %s", async (origin, name, recipient) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const storePath = path.join(state.agentDir(), "openclaw-agent.sqlite");
+    const cfg: OpenClawConfig = {
+      session: { store: storePath, dmScope: "main" },
+      channels: { telegram: { enabled: true } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    stubMessageSecrets();
+    const key = "agent:main:main";
+    const scope = { agentId: "main", sessionKey: key, storePath, sessionId };
+    const channel = "telegram";
+    const accountId = "default";
+    const label = origin === "titled" ? "Release reviewer" : undefined;
+    const seed = async (to: string, contact: string) =>
+      replaceSessionEntry(scope, {
+        sessionId,
+        label,
+        updatedAt: Date.now(),
+        chatType: "direct",
+        delivery: {
+          kind: "external",
+          context: { channel, accountId, to },
+          route: { channel, accountId, target: { to } },
+          origin: {
+            provider: channel,
+            accountId,
+            chatType: "direct",
+            from: to,
+            to,
+            label: contact,
           },
-        });
-      }
-      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
-        pluginId: "telegram",
-        artifactBasename: "channel-plugin-api.ts",
-      });
-      registerMessageChannel({
-        ...telegramPlugin,
-        outbound: { deliveryMode: "direct" },
-        actions: {
-          describeMessageTool: () => ({ actions: ["send"] }),
-          handleAction: async () => jsonResult({ ok: true, chatId: "456", messageId: "sent" }),
         },
       });
-      const tool = createMessageTool({
-        config: cfg,
-        agentId: "main",
-        agentSessionKey: key,
-        runSessionKey: key,
-        sessionId: entry.sessionId,
-        runId: run,
-        inputProvenance,
-        currentChannelProvider: origin === "telegram" ? "telegram" : "webchat",
-        currentChannelId: origin === "telegram" ? "123" : undefined,
+    await seed("telegram:456", name);
+    if (origin === "telegram") {
+      await seed("telegram:123", "Anna id:123");
+    }
+    const target = { ...scope, sessionEntry: loadSessionEntry(scope)! };
+    const privateTurn = origin === "completion";
+    const run = privateTurn ? "announce:worker" : "send-run";
+    const child = {
+      kind: "inter_session" as const,
+      sourceTool: "subagent_announce",
+      sourceSessionKey: "agent:main:subagent:worker",
+    };
+    const inputProvenance = privateTurn ? child : undefined;
+    if (privateTurn) {
+      await appendTranscriptMessage(target, {
+        eventId: "child-input",
+        now: 1,
+        message: {
+          role: "user",
+          content: "Private result",
+          display: false,
+          provenance: inputProvenance,
+          idempotencyKey: run + ":user",
+        },
       });
-      const live: unknown[] = [];
-      const stop = onSessionTranscriptUpdate((update) => {
-        if (update.target.sessionKey === key && update.message) {
-          live.push(update.message);
-        }
-      });
-      try {
-        const result = await tool.execute("note", {
-          action: "send",
-          channel: "telegram",
-          target: "456",
-          message: "Private note",
-          ...(privateTurn ? { media: "https://example.test/reports/report.pdf?download=1" } : {}),
-        });
-        expect(result.details).toMatchObject({ ok: true, messageId: "sent" });
-      } finally {
-        stop();
-      }
-      const history = (await readSessionHistorySnapshotAsync({ target })).history.messages;
-      for (const rows of [live, history]) {
-        expect(rows).toMatchObject([
-          {
-            role: "assistant",
-            content: [
-              { type: "text", text: privateTurn ? "Private note\nreport.pdf" : "Private note" },
-            ],
-            provenance: { kind: "internal_system", sourceTool: "message" },
-            openclawDeliveryMirror: {
-              kind: "message-tool-send",
-              channel: "telegram",
-              recipient: "Ivan",
-            },
-          },
-        ]);
-      }
-      const stored = await assistantMessages(target);
-      expect(projectPublicSessionItems(stored)).toEqual([]);
-      expect(projectTranscriptForModel(stored)).toEqual([]);
+    }
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: channel,
+      artifactBasename: "channel-plugin-api.ts",
     });
-  },
-);
+    registerMessageChannel({
+      ...telegramPlugin,
+      outbound: { deliveryMode: "direct" },
+      actions: {
+        describeMessageTool: () => ({ actions: ["send"] }),
+        handleAction: async () => jsonResult({ ok: true, chatId: "456", messageId: "sent" }),
+      },
+    });
+    const tool = createMessageTool({
+      config: cfg,
+      agentId: "main",
+      agentSessionKey: key,
+      runSessionKey: key,
+      sessionId,
+      runId: run,
+      inputProvenance,
+      currentChannelProvider: origin === "telegram" ? "telegram" : "webchat",
+      currentChannelId: origin === "telegram" ? "123" : undefined,
+    });
+    const live: unknown[] = [];
+    onTestFinished(
+      onSessionTranscriptUpdate(({ target: owner, message }) => {
+        if (owner.sessionKey === key && message) {
+          live.push(message);
+        }
+      }),
+    );
+    const media = "https://example.test/reports/report.pdf?download=1";
+    const args = privateTurn ? { media } : { message: "Private note" };
+    await tool.execute("note", { action: "send", channel, target: "456", ...args });
+    const history = (await readSessionHistorySnapshotAsync({ target })).history.messages;
+    const text = `**To ${recipient} · Telegram**\n\n${privateTurn ? "report.pdf" : "Private note"}`;
+    for (const rows of [live, history]) {
+      expect(rows).toMatchObject([
+        {
+          role: "assistant",
+          content: [{ text }],
+          provenance: { kind: "internal_system", sourceTool: "message" },
+        },
+      ]);
+      expect(rows[0]).toHaveProperty("openclawDeliveryMirror", {
+        kind: "message-tool-send",
+        channel,
+      });
+    }
+    if (label) {
+      expect(await listConversations(scope)).toMatchObject([{ label }]);
+    }
+    const stored = await assistantMessages(target);
+    expect(projectPublicSessionItems(stored)).toEqual([]);
+    expect(projectTranscriptForModel(stored)).toEqual([]);
+  });
+});
 
 const sentMediaDigestsKey = Symbol.for("openclaw.messageDelivery.sentMediaDigests");
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
