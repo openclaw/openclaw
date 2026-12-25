@@ -2301,7 +2301,6 @@ class GatewaySession(
                 clawhubWarning = it["warning"].asStringOrNull(),
                 missingScope = it["missingScope"].asStringOrNull(),
                 requiredScopes = it["requiredScopes"].asStringList(),
-                mutationAccepted = it["mutationAccepted"].asBooleanOrNull(),
               )
             }
           ErrorShape(wireError.code, wireError.message, details, retryable = wireError.retryable == true, retryAfterMs = retryAfterMs)

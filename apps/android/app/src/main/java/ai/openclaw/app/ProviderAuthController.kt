@@ -249,11 +249,9 @@ internal class ProviderAuthController(
         if (err is CancellationException) throw err
         if (err is GatewayRequestRejected && err.gatewayError.details?.code == "WIZARD_NOT_FOUND" && sessionId != id) return@launch
         if (sessionId == id || sessionId == null) {
-          val refusal = (err as? GatewayRequestRejected)?.gatewayError?.takeIf { it.details?.mutationAccepted == false }
-          val errorText =
-            refusal?.message?.let(::verbatimText)
-              ?: nativeText("Could not complete the sign-in request. Check the connection and try again.")
-          publish { it.copy(errorText = errorText) }
+          publish {
+            it.copy(errorText = nativeText("Could not complete the sign-in request. Check the connection and try again."))
+          }
         }
       } finally {
         if (sessionId == id || sessionId == null) publish { it.copy(busy = false) }

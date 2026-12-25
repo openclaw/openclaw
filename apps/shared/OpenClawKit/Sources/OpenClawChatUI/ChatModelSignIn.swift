@@ -421,8 +421,6 @@ final class ChatModelSignInModel {
             // Billing-route notices come from the Gateway and describe a successful save.
             let notices = (receipt.billingRouteWarnings ?? []).compactMap(\.trimmedNonEmpty)
             return ([saved] + notices).joined(separator: "\n")
-        } catch let error as GatewayResponseError where error.details["mutationAccepted"]?.boolValue == false {
-            return error.message
         } catch {
             return String(localized: "Couldn’t confirm whether the API key was saved. Refresh before trying again.")
         }

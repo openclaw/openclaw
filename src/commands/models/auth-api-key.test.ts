@@ -788,7 +788,7 @@ it("does not retry a pending credential write when its cleanup also failed", asy
 it.each([
   ['export SAMPLE_API_KEY="synthetic #1"; # pragma: allowlist secret', "synthetic #1"],
   ['\u200bexport\tSAMPLE_API_KEY="synthetic-\r\n1"\t# note\r\nexport OTHER=2\r\n', "synthetic-1"],
-  ["export SAMPLE_API_KEY=synthetic#1 # it's mine", "synthetic#1"],
+  ["export SAMPLE_API_KEY=synthetic_@%+=:,./-1 # it's mine", "synthetic_@%+=:,./-1"],
   ["export SAMPLE_API_KEY='$synthetic\\';# note", "$synthetic\\"],
   ['export SAMPLE_API_KEY="synthetic&1"&& note', "synthetic&1"],
   ["export SAMPLE_API_KEY=synthetic| note", "synthetic"],
@@ -808,7 +808,7 @@ it.each([
   "=sk-<key>",
   "='...'",
   "=sk-...",
-  "=sk-\u2026",
+  '="sk-\u2026"',
   '=" your-sample-key "',
   "=YOUR_KEY",
   '="example-sample-key-not-real"',
@@ -819,6 +819,9 @@ it.each([
   '="synthetic\\" # inside"',
   "=synthetic\\ #1",
   '="$OTHER_KEY"',
+  "=~",
+  "=synthetic#1",
+  "=synthetic-{1,2}",
   "=$(cat key.txt)",
   "=`cat key.txt`",
 ])("reads no key from export SAMPLE_API_KEY%s", (assignment) => {

@@ -21,7 +21,6 @@ data class GatewayErrorDetails(
   val requiredScopes: List<String> = emptyList(),
   val retryAfterMs: Int? = null,
   val endCause: String? = null,
-  val mutationAccepted: Boolean? = null,
 )
 
 data class GatewayMissingScopeErrorDetails(

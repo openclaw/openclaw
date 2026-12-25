@@ -1,8 +1,5 @@
 package ai.openclaw.app
 
-import ai.openclaw.app.gateway.ErrorShape
-import ai.openclaw.app.gateway.GatewayErrorDetails
-import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeText
@@ -167,36 +164,6 @@ class ProviderAuthControllerTest {
         fixture.controller.state.value.noticeText,
       )
       assertNull(fixture.controller.state.value.errorText)
-    }
-
-  @Test
-  fun refusedApiKeyShowsTheReasonOnlyWhenNothingWasSaved() =
-    runTest {
-      for (mutationAccepted in listOf(false, true, null)) {
-        val fixture = Fixture(this)
-        fixture.reply = { method, _ ->
-          if (method != "models.authStatus") {
-            val details = GatewayErrorDetails(null, false, null, mutationAccepted = mutationAccepted)
-            throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "Paste only the key.", details))
-          }
-          """{"ts":1,"providers":[],"providerCapabilities":[{"provider":"fixture","apiKeySupported":true,"quickApiKeySetup":true}]}"""
-        }
-        fixture.controller.refresh()
-        runCurrent()
-        fixture.controller.setApiKey("fixture", "export FIXTURE_API_KEY=")
-        runCurrent()
-        val state = fixture.controller.state.value
-        assertEquals(
-          if (mutationAccepted == false) {
-            verbatimText("Paste only the key.")
-          } else {
-            nativeText("Could not complete the sign-in request. Check the connection and try again.")
-          },
-          state.errorText,
-        )
-        assertNull(state.noticeText)
-        assertEquals(0L, state.apiKeySaveRevision)
-      }
     }
 
   @Test

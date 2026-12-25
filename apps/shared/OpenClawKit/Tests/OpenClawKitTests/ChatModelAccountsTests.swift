@@ -200,31 +200,3 @@ struct ChatModelSignOutTests {
         #expect(!model.busy)
     }
 }
-
-@MainActor
-struct ChatModelSetAPIKeyTests {
-    @Test(arguments: [false, true, nil] as [Bool?])
-    func `a refused key shows the reason only when nothing was saved`(mutationAccepted: Bool?) async {
-        let context = OpenClawChatModelSignInContext(
-            agentID: "main",
-            canSetAPIKey: true,
-            request: { method, _ in
-                if method == "models.authStatus" {
-                    return Data(#"{"providers":[],"providerCapabilities":[{"provider":"xai","apiKeySupported":true}]}"#
-                        .utf8)
-                }
-                throw GatewayResponseError(
-                    method: method,
-                    code: "INVALID_REQUEST",
-                    message: "Paste only the key.",
-                    details: mutationAccepted.map { ["mutationAccepted": AnyCodable($0)] })
-            },
-            isCurrent: { true })
-        let model = ChatModelSignInModel(context: context, onAuthChanged: {})
-        await model.refresh()
-        let message = await model.setAPIKey(provider: "xai", key: "export XAI_API_KEY=")
-        #expect(message == (mutationAccepted == false
-                ? "Paste only the key."
-                : "Couldn’t confirm whether the API key was saved. Refresh before trying again."))
-    }
-}
