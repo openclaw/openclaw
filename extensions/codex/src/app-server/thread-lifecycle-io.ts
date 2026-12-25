@@ -474,7 +474,11 @@ export async function resumeExistingCodexThread(
     if (
       (!acceptedConfiguration &&
         resumeBinding.historyCoveredThrough !== undefined &&
-        !isCodexThreadMissingError(error, resumeBinding.threadId)) ||
+        !isCodexThreadMissingError(
+          error,
+          resumeBinding.threadId,
+          params.client.getServerVersion(),
+        )) ||
       resumeBinding.pendingResumeConfiguration ||
       resumeBinding.preserveNativeModel ||
       resumeBinding.connectionScope === "supervision" ||

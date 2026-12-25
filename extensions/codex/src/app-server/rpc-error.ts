@@ -1,4 +1,5 @@
 import { coerceErrorMessage, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { parse as parseSemver } from "semver";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 
 export const CODEX_APP_SERVER_OVERLOADED_ERROR_CODE = -32_001;
@@ -58,10 +59,19 @@ export function isCodexThreadReadMissingError(error: unknown, threadId: string):
   );
 }
 
-export function isCodexThreadMissingError(error: unknown, threadId: string): boolean {
+const CODEX_RESUME_MISSING_REPLY_VERSION = "0.180.0";
+
+export function isCodexThreadMissingError(
+  error: unknown,
+  threadId: string,
+  serverVersion: string | undefined,
+): boolean {
+  const version = serverVersion ? parseSemver(serverVersion) : null;
+  const resumeReplyIsReliable = (version?.compare(CODEX_RESUME_MISSING_REPLY_VERSION) ?? -1) >= 0;
   return (
     isCodexThreadReadMissingError(error, threadId) ||
-    (error instanceof CodexAppServerRpcError &&
+    (resumeReplyIsReliable &&
+      error instanceof CodexAppServerRpcError &&
       error.method === "thread/resume" &&
       error.code === -32_600 &&
       (error.message === `no rollout found for thread id ${threadId}` ||

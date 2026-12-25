@@ -42,6 +42,7 @@ import {
   startOrResumeThread,
 } from "./thread-lifecycle.test-fixtures.js";
 import { CodexIncognitoPolicyChangeError } from "./thread-policy.js";
+import { CODEX_APP_SERVER_VERSION } from "./version.js";
 setupRunAttemptTestHooks();
 
 describe("Codex native configuration lifecycle", () => {
@@ -183,7 +184,9 @@ describe("Codex native configuration lifecycle", () => {
         "failed to resolve rollout path `/codex/rollout-2026-saved-thread.jsonl`: permission denied",
     },
     { reply: "no rollout found for thread id other-thread" },
-  ])("handles a refused resume of recorded history: $reply", async ({ reply, expected }) => {
+    { reply: "no rollout found for thread id saved-thread", serverVersion: "0.179.0" },
+  ])("handles a refused resume of recorded history: $reply $serverVersion", async (testCase) => {
+    const { reply, expected, serverVersion = CODEX_APP_SERVER_VERSION } = testCase;
     registerCodexTestSessionIdentity(sessionFile, "session-1", "agent:main:session-1");
     const fixture = await createAgentLifecycleHarness({
       persistedThreads: [threadStartResult("saved-thread")],
@@ -200,6 +203,7 @@ describe("Codex native configuration lifecycle", () => {
       },
     });
     ownCodexInferenceClient(fixture.client);
+    vi.spyOn(fixture.client, "getServerVersion").mockReturnValue(serverVersion);
     await writeCodexAppServerBinding(sessionFile, {
       threadId: "saved-thread",
       cwd: workspaceDir,
