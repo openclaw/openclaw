@@ -1101,6 +1101,30 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
   });
 
+  it("counts a mounted alias once when the storage paths have different realpaths", async () => {
+    const storage = path.join(stateDir, "worktrees");
+    const retired = await leaveRetirement(storage);
+    const worktreeRoot = path.join(root, "mount");
+    await fs.symlink(storage, worktreeRoot, process.platform === "win32" ? "junction" : "dir");
+    const realpath = fs.realpath;
+    using _ = vi
+      .spyOn(fs, "realpath")
+      .mockImplementation((target) =>
+        target === worktreeRoot ? Promise.resolve(worktreeRoot) : realpath(target),
+      );
+    const result = await new ManagedWorktreeService({
+      env,
+      getConfig: () => ({ worktreeRoot }),
+    }).gc();
+    expect(result.retiredCheckoutBacklog).toEqual({
+      directories: 1,
+      directoriesComplete: true,
+      bytes: 10,
+      bytesComplete: true,
+    });
+    expect(result.retiredCheckoutPaths).toEqual([retired]);
+  });
+
   it.skipIf(process.platform === "win32")(
     "reports but does not remove orphans when the configured root cannot be resolved",
     async () => {
@@ -1436,7 +1460,7 @@ describe("ManagedWorktreeService garbage collection", () => {
 
   const layouts = ["ancestor", "nested", "symlink"];
   if (process.platform !== "win32") {
-    layouts.push("unavailable");
+    layouts.push("unavailable", "file above configured");
   }
   it.each(layouts)("resumes retired checkouts with %s root", async (layout) => {
     const ancestor = path.join(root, "custom");
@@ -1454,6 +1478,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     const record = await initial.create({ repoRoot: repo, name: "interrupted", baseRef: "HEAD" });
     const parent = path.dirname(record.path);
     const brokenDefault = layout === "unavailable";
+    const brokenParent = layout === "file above configured";
     if (brokenDefault) {
       await fs.symlink("worktrees", path.join(stateDir, "worktrees"));
     }
@@ -1490,6 +1515,11 @@ describe("ManagedWorktreeService garbage collection", () => {
     } else {
       await fs.rename(repo, path.join(root, "offline"));
     }
+    if (brokenParent) {
+      const file = path.join(root, "not-a-directory");
+      await fs.writeFile(file, "");
+      worktreeRoot = path.join(file, "new");
+    }
     const restarted = new ManagedWorktreeService({ env, getConfig });
     if (layout === "symlink") {
       const offline = await restarted.gc();
@@ -1523,13 +1553,15 @@ describe("ManagedWorktreeService garbage collection", () => {
       await fs.chmod(defaultRoot, 0o600);
     }
     try {
-      const result = await restarted.gc();
+      const result = await restarted.gc(brokenParent ? { retryDeferred: true } : undefined);
       expect(result.orphansDeleted).toBe(1);
-      if (brokenDefault || blocked) {
+      if (brokenDefault || blocked || brokenParent) {
         expect(result.issues).toContainEqual(
           expect.objectContaining({
             stage: "orphans",
-            reason: expect.stringContaining(blocked ? "EACCES" : "ELOOP"),
+            reason: expect.stringContaining(
+              blocked ? "EACCES" : brokenParent ? "ENOTDIR" : "ELOOP",
+            ),
           }),
         );
       }
