@@ -366,6 +366,20 @@ it("resolves built-in and authored aliases without activating unused providers",
   expect(fs.existsSync(marker)).toBe(false);
 });
 
+it("keeps fallback accounts distinct when adding and removing the same model", async () => {
+  const work = "fixture/current@fixture:work";
+  const backup = "fixture/current@fixture:backup";
+  config.agents!.defaults!.model = { fallbacks: [work] };
+  writeConfig();
+
+  await fallback("add", "fixture/legacy@fixture:backup");
+  expectModel({ fallbacks: [work, backup] });
+  expect(defaults()?.models).toEqual({ "fixture/current": {} });
+  await fallback("remove", backup);
+  await expect(fallback("remove", backup)).rejects.toThrow("Fallback not found");
+  expectModel({ fallbacks: [work] });
+});
+
 it("repairs entries without rewriting fallback placeholders", async () => {
   config.agents!.defaults!.model = { fallbacks: ["${FALLBACK_REF}"] };
   const entry = { params: { temperature: 0.2 }, streaming: false };

@@ -1,4 +1,6 @@
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
+import { appendAuthProfileSuffix } from "../../agents/model-selection-config.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { logConfigUpdated } from "../../config/logging.js";
@@ -79,6 +81,10 @@ export async function listFallbacksCommand(
   }
 }
 
+function fallbackKey(key: string, raw: string) {
+  return appendAuthProfileSuffix(key, splitTrailingAuthProfile(raw).profile);
+}
+
 export async function changeFallbacksCommand(
   params: {
     label: string;
@@ -100,14 +106,17 @@ export async function changeFallbacksCommand(
         ).warning;
       }
       const nextModels = params.action === "add" ? { ...cfg.agents?.defaults?.models } : undefined;
-      const targetKey = nextModels
+      const canonicalKey = nextModels
         ? upsertCanonicalModelConfigEntry(nextModels, resolved, context)
         : modelKey(resolved.provider, resolved.model);
+      const targetKey = fallbackKey(canonicalKey, modelRaw);
       const existing = getFallbacks(cfg, params.key);
-      const existingKeys = resolveModelRefsFromEntries({
-        cfg: runtimeConfig,
-        entries: getFallbacks(runtimeConfig, params.key),
-      }).map((ref) => (ref ? modelKey(ref.provider, ref.model) : undefined));
+      const entries = getFallbacks(runtimeConfig, params.key);
+      const refs = resolveModelRefsFromEntries({ cfg: runtimeConfig, entries });
+      const existingKeys = entries.map((raw, index) => {
+        const ref = refs[index];
+        return ref ? fallbackKey(modelKey(ref.provider, ref.model), raw) : undefined;
+      });
       const fallbacks =
         params.action === "add"
           ? existingKeys.includes(targetKey)
