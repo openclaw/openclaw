@@ -61,7 +61,7 @@ async function startMcpAttempt(
 ) {
   const harness = createStartedThreadHarness();
   const run = runCodexAppServerAttempt(params, options);
-  await harness.waitForMethod("turn/start");
+  await run.waitForTurnAccepted();
   return {
     harness,
     finish: async () => {
