@@ -631,10 +631,6 @@ export function createCronPromptExecutor(
         throw error;
       })
       .finally(() => cronRunExecSource.dispose());
-    // Apply carried denials only after routing so they cannot mask a candidate’s provider error.
-    if (trigger === "cron" && modelWorkState?.pendingCronExecDenial) {
-      fallbackResult.result.meta.failureSignal ??= modelWorkState.pendingCronExecDenial;
-    }
     const executionFailed = Boolean(
       fallbackResult.result.meta.error || fallbackResult.outcome === "exhausted",
     );
@@ -661,6 +657,7 @@ export function createCronPromptExecutor(
     });
     const completed = {
       runResult: fallbackResult.result,
+      carriedExecDenial: trigger === "cron" ? modelWorkState?.pendingCronExecDenial : undefined,
       currentContextSnapshot,
       fallbackProvider: fallbackResult.provider,
       fallbackModel: fallbackResult.model,

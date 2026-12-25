@@ -69,9 +69,17 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
     expect(harness.runCliAgentMock).not.toHaveBeenCalled();
   });
 
-  it.each(["claude-cli", "anthropic"])(
-    "keeps an embedded command denial when %s returns only text",
-    async (fallback) => {
+  it.each([
+    { fallback: "claude-cli", failed: false },
+    { fallback: "anthropic", failed: false },
+    { fallback: "claude-cli", failed: true },
+    { fallback: "anthropic", failed: true },
+  ])(
+    "reports an embedded denial alongside the selected $fallback result (failed=$failed)",
+    async ({ fallback, failed }) => {
+      const { resolveCronPayloadOutcome } =
+        await vi.importActual<typeof import("./helpers.js")>("./helpers.js");
+      harness.resolveCronPayloadOutcomeMock.mockImplementation(resolveCronPayloadOutcome);
       harness.isCliProviderMock.mockImplementation((provider: string) => provider === "claude-cli");
       harness.runEmbeddedAgentMock.mockImplementationOnce(
         async ({ modelWorkState }: { modelWorkState: RunModelWorkState }) => {
@@ -90,7 +98,12 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
         fallback === "claude-cli" ? harness.runCliAgentMock : harness.runEmbeddedAgentMock;
       runner.mockResolvedValueOnce({
         payloads: [{ text: "done" }],
-        meta: { agentMeta: {} },
+        meta: {
+          agentMeta: {},
+          error: failed
+            ? { kind: "incomplete_turn", message: "fallback failed", fallbackSafe: false }
+            : undefined,
+        },
       });
       harness.runWithModelFallbackMock.mockImplementation(
         async (params: TestModelFallbackRunnerParams) => {
@@ -105,7 +118,17 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
       );
       const result = await runJob({});
       expect(harness.runCliAgentMock).toHaveBeenCalledTimes(fallback === "claude-cli" ? 1 : 0);
-      expect(result).toMatchObject({ status: "error", error: "allowlist miss" });
+      const expected = failed ? "cron isolated run failed: fallback failed" : "allowlist miss";
+      expect(result).toMatchObject({
+        status: "error",
+        error: expect.stringContaining(expected),
+        outputText: expected,
+        diagnostics: {
+          entries: expect.arrayContaining([
+            expect.objectContaining({ source: "tool", message: "allowlist miss" }),
+          ]),
+        },
+      });
     },
   );
 
