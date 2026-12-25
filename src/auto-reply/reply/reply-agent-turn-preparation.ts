@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
+import { sessionModelFallbackSelection } from "../../agents/model-selection-config.js";
 import { readAgentRunAbortCause } from "../../agents/run-termination.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
@@ -238,6 +239,16 @@ export async function prepareReplyAgentTurn<TConfigured>(
         agentAccountId: run.agentAccountId,
       });
       assertAdmissionCurrent();
+      // Use the normal session mode for this turn, not a sender tool filter or a saved preference.
+      const automation = run.scheduledAutomation;
+      if (automation?.readOwnerReadOnly) {
+        const ownerReadOnly = await automation.readOwnerReadOnly();
+        assertAdmissionCurrent();
+        if (ownerReadOnly) {
+          run.scheduledAutomation = { ...automation, ownerReadOnly: true };
+          run.permissionMode = "read-only";
+        }
+      }
       run = { ...run, config };
       if (claimQueuedFirst && run.thinkingCatalog?.length) {
         const { getPublishedPreparedModelCatalogOwnerSnapshot } =
@@ -316,6 +327,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           ...(sessionRotated ? { sessionId: operation.sessionId } : {}),
           sessionFile: resolveRunSessionFile(run),
           modelSelectionLocked: activeEntry?.modelSelectionLocked === true,
+          ...sessionModelFallbackSelection(activeEntry, run, params.defaults.opts?.modelOverride),
           ...(sessionRotated || lifecycleRevisionChanged
             ? {
                 cliSessionBindingFacts: undefined,

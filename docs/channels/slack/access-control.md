@@ -8,8 +8,6 @@ title: "Slack access control"
 sidebarTitle: "Access control"
 ---
 
-Who may reach OpenClaw through Slack, and which Slack actions it may take.
-
 ## Linked requester identity
 
 When a Slack sender is linked to an OpenClaw user profile, the agent sees that profile's ID and
@@ -19,9 +17,6 @@ and the agent uses the `sessions` tool's `assign_owner` action on sessions that 
 - The sender must be verified: Socket Mode events and signed HTTP requests qualify. Relay events and
   sender IDs taken from app-controlled message metadata do not.
 - Linking an ordinary member identifies them but grants no assignment access.
-- Unlinking, removing administrator access, or restarting the channel invalidates the turn. Send a new
-  request after access is restored.
-- Configured command owners without a linked administrator profile keep their existing command access.
 
 See [Channel identity links](/concepts/user-model#channel-identity-links).
 
@@ -102,10 +97,8 @@ lookup fails, the names are left out and the read still succeeds.
 
 ## Live policy changes
 
-DM access, allowlists, group policy, mention rules, and existing channel policy fields apply to new
-messages without reconnecting. Changes to credentials, account enablement, name-matching mode,
-presence settings, native command or approval registration, or adding or removing accounts or channel
-entries restart the Slack monitor, not the Gateway.
+Access and mention changes apply to new messages. Changes to credentials, accounts, or channel entries
+briefly reconnect Slack; the Gateway keeps running.
 
 ## Access control and routing
 
@@ -241,6 +234,6 @@ Provide 1-8 distinct member IDs, excluding the calling account. One recipient op
 scope `im:write`); several open or reuse a group DM with that exact audience (`mpim:write`). The
 result contains `channelId` and a `target`; send the message with `action: "send"` and that `target`.
 
-Use `accountId` to select a Slack account and `teamId` for a workspace. Detached Enterprise operations
-require `teamId`. The `messages` gate controls this action. Opening a conversation does not change DM
+Use `accountId` to select a Slack account and `teamId` for a workspace. On Enterprise
+Grid, `teamId` is required outside a Slack conversation. The `messages` gate controls this action. Opening a conversation does not change DM
 policy or grant history access.

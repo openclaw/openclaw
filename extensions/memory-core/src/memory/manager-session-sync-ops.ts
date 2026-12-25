@@ -26,6 +26,7 @@ import { readMemoryTranscriptStatsInWorker } from "./manager-cpu-worker-runtime.
 import {
   isMemorySessionIndexable,
   resolveMemorySessionStartupState,
+  selectRetainedChatWindows,
   type MemorySessionStartupFileState,
 } from "./manager-session-sync-state.js";
 import { inspectMemorySourceState } from "./manager-source-state.js";
@@ -91,15 +92,17 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     targets?: Pick<MemorySyncParams, "sessions" | "archiveFiles">,
   ): Promise<SessionTranscriptCorpusEntry[]> {
     this.cliSignal?.throwIfAborted();
-    let entries = await listSessionTranscriptCorpusEntriesForAgent(this.agentId, {
+    const corpusEntries = await listSessionTranscriptCorpusEntriesForAgent(this.agentId, {
       config: this.cfg,
       includeContentRevision: false,
+      includeRetainedSqlite: true,
       readOnly: this.database.readOnly,
     });
+    let entries = selectRetainedChatWindows(corpusEntries);
     this.cliSignal?.throwIfAborted();
     entries = entries.filter((entry) => {
       const archivedSessionKey =
-        entry.artifactKind === "archive-artifact" ? entry.sessionKey : undefined;
+        entry.artifactKind === "active-session" ? undefined : entry.sessionKey;
       return isMemorySessionIndexable(entry, archivedSessionKey);
     });
     if (targets) {

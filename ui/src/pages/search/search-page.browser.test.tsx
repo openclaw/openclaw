@@ -391,6 +391,9 @@ describe("Search settings", () => {
   });
 
   it.each([499, 500])("keeps large model catalogs searchable at %i models", async (length) => {
+    if (length === 500) {
+      await import("../../components/select-picker-window.tsx");
+    }
     const models = Array.from({ length }, (_, index) => ({
       id: `model-${index}`,
       name: `Model ${index}`,

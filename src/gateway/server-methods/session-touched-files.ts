@@ -124,6 +124,7 @@ async function foldSqliteTouchedFiles(
 
     while (true) {
       const delta = await reader.visible({
+        projection: "touched-files",
         ...(cursor ? { cursor } : {}),
         maxBytes,
         maxMessages: TOUCHED_FILES_DELTA_MAX_MESSAGES,

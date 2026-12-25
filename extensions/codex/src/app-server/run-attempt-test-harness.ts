@@ -574,7 +574,7 @@ function defaultAttemptHarnessResponse(method: string) {
   if (method === "turn/start") {
     return turnStartResult();
   }
-  if (method === "thread/backgroundTerminals/list") {
+  if (method === "thread/backgroundTerminals/list" || method === "mcpServerStatus/list") {
     return { data: [], nextCursor: null };
   }
   return {};

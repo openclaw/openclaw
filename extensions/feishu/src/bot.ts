@@ -1170,7 +1170,7 @@ export async function handleFeishuMessage(params: {
           body: combinedBody,
           bodyForAgent: messageBody,
           inboundHistory,
-          rawBody: commandFacingContent,
+          rawBody: audioTranscript === undefined ? ctx.content : "",
           commandBody: effectiveCommandProbeBody,
         },
         channelContext: {

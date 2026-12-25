@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -19,9 +20,12 @@ export async function closeGatewayTestHomeDatabases(home: string): Promise<void>
   }
   await closeOpenClawAgentDatabasesAsync(home);
   closeOpenClawAgentDatabasesForTest(home);
-  await closeOpenClawStateDatabaseByPathAsync(
-    resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: path.join(home, ".openclaw") }),
-  );
+  const databasePath = resolveOpenClawStateSqlitePath({
+    OPENCLAW_STATE_DIR: path.join(home, ".openclaw"),
+  });
+  await closeOpenClawStateDatabaseByPathAsync(databasePath);
+  // Suite resets replace this path. Release its admission descriptor with the old file.
+  retireSqliteDatabaseAdmissionForPath(databasePath);
 }
 
 export async function recreateGatewayTestStateDir(home: string, stateDir: string): Promise<void> {

@@ -24,7 +24,7 @@ export async function planDoctorStartupMigrations(params: {
 }): Promise<readonly DoctorStartupMigration[]> {
   const { cfg, env } = params;
   if (resolveStateDir(env) !== resolveStateDir(process.env)) {
-    return ["cron-payloads", "session-legacy-worker-prompts"].map((id): DoctorStartupMigration => ({
+    return ["cron-payloads"].map((id): DoctorStartupMigration => ({
       id,
       pending: "undecidable",
       databasePaths: [],
@@ -47,22 +47,21 @@ export async function planDoctorStartupMigrations(params: {
         (await hasLegacyCronStoreRepairWork({ cfg, state, recoverQuarantinedScheduleJobs: true }))
       ? "work"
       : "none";
-  const failedMigration = (id: string, error: unknown): DoctorStartupMigration => ({
-    id,
+  const failedMemory = (error: unknown): DoctorStartupMigration => ({
+    id: "retired-memory-state",
     pending: "work",
     databasePaths: [],
     apply: async () => {
       throw error;
     },
   });
-  const [workerPrompts, workspace] = await Promise.all([
-    import("./doctor-session-legacy-worker-prompts.js")
-      .then(({ planLegacyWorkerPrompts }) => planLegacyWorkerPrompts(params))
-      .catch((error: unknown) => failedMigration("session-legacy-worker-prompts", error)),
-    import("./doctor-retired-memory.js")
-      .then(({ planRetiredMemoryStartup }) => planRetiredMemoryStartup(cfg, env))
-      .catch((error: unknown) => failedMigration("retired-memory-state", error)),
-  ]);
+  let workspace: DoctorStartupMigration | undefined;
+  try {
+    const { planRetiredMemoryStartup } = await import("./doctor-retired-memory.js");
+    workspace = await planRetiredMemoryStartup(cfg, env);
+  } catch (error) {
+    workspace = failedMemory(error);
+  }
   let deferred: DoctorStartupMigration | undefined;
   return [
     {
@@ -89,7 +88,7 @@ export async function planDoctorStartupMigrations(params: {
         try {
           backup = await workspace?.prepareBackup?.();
         } catch (error) {
-          deferred = failedMigration("retired-memory-state", error);
+          deferred = failedMemory(error);
         }
         const result = await applyLegacyCronStoreRepair({
           cfg,
@@ -103,6 +102,5 @@ export async function planDoctorStartupMigrations(params: {
       },
     },
     ...(workspace ? [{ ...workspace, apply: () => (deferred ?? workspace).apply() }] : []),
-    workerPrompts,
   ];
 }

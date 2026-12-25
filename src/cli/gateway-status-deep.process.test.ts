@@ -13,18 +13,14 @@ import {
 } from "./gateway-backed-exit.process.test-support.js";
 import { startGateway } from "./gateway-backed-exit.test-helpers.js";
 
-it("reads concurrent deep status and local CLI reports without copying a large state database", async () => {
+const crash = { bootId: "rpc-crash", pid: 17, startedAtMs: 3_000, detectedAtMs: 4_000 };
+const storedCrash = { ...crash, bootId: "stored-crash" };
+
+async function prepareLargeState(port: number) {
   const root = tempDirs.make("openclaw-deep-status-", process.env.OPENCLAW_STATUS_TEST_SCRATCH);
-  const crash = { bootId: "rpc-crash", pid: 17, startedAtMs: 3_000, detectedAtMs: 4_000 };
-  const storedCrash = { ...crash, bootId: "stored-crash" };
-  let publishesCrashHistory = true;
-  const gateway = await startGateway({ health: { recentCrashes: [crash] } }, () => ({
-    methods: publishesCrashHistory ? ["health"] : [],
-    auth: { role: "operator", scopes: ["operator.read"] },
-  }));
   const fixture = await prepareGatewayCliFixture(
     root,
-    { mode: "local", port: gateway.port, auth: { mode: "none" } },
+    { mode: "local", port, auth: { mode: "none" } },
     { plugins: { enabled: false } },
   );
   const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: fixture.stateDir });
@@ -38,16 +34,6 @@ it("reads concurrent deep status and local CLI reports without copying a large s
     `);
   }
   await fs.truncate(databasePath, 256 * 1024 * 1024);
-  using writer = new DatabaseSync(databasePath);
-  writer.exec(`
-    INSERT INTO gateway_boot_lifecycle VALUES
-      ('prior-boot', 1, 1000, 2000, 'clean_stop', NULL, 'stop (SIGTERM)');
-  `);
-  writer
-    .prepare(
-      "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
-    )
-    .run("gateway.crashes", JSON.stringify({ recent: [storedCrash] }), 4_000);
   const copyLog = path.join(root, "copies");
   await fs.writeFile(copyLog, "");
   const preload = path.join(root, "record-copy.cjs");
@@ -78,6 +64,30 @@ require("node:module").syncBuiltinESMExports();
         XDG_CACHE_HOME: path.join(root, "cache"),
       },
     });
+  return { root, databasePath, copyLog, runCli };
+}
+
+function seedHistory(writer: DatabaseSync) {
+  writer.exec(`
+    INSERT INTO gateway_boot_lifecycle VALUES
+      ('prior-boot', 1, 1000, 2000, 'clean_stop', NULL, 'stop (SIGTERM)');
+  `);
+  writer
+    .prepare(
+      "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+    )
+    .run("gateway.crashes", JSON.stringify({ recent: [storedCrash] }), 4_000);
+}
+
+it("reads concurrent deep status without copying a large state database", async () => {
+  let publishesCrashHistory = true;
+  const gateway = await startGateway({ health: { recentCrashes: [crash] } }, () => ({
+    methods: publishesCrashHistory ? ["health"] : [],
+    auth: { role: "operator", scopes: ["operator.read"] },
+  }));
+  const { databasePath, copyLog, runCli } = await prepareLargeState(gateway.port);
+  using writer = new DatabaseSync(databasePath);
+  seedHistory(writer);
   const runStatus = () => runCli(["gateway", "status", "--deep", "--json", "--timeout", "3000"]);
   for (const phase of ["rpc", "local-fallback", "stopped"] as const) {
     const online = phase !== "stopped";
@@ -119,6 +129,16 @@ require("node:module").syncBuiltinESMExports();
     }
   }
   expect(gateway.calls).toEqual(["health", "health"]);
+}, 45_000);
+
+it("reads local CLI reports without copying a large state database", async () => {
+  const gateway = await startGateway({});
+  await gateway.close();
+  const { root, databasePath, copyLog, runCli } = await prepareLargeState(gateway.port);
+  {
+    using writer = new DatabaseSync(databasePath);
+    seedHistory(writer);
+  }
   const ownership = await runCli(["database", "ownership", "status", "--json"]);
   expect(ownership, ownership.stderr).toMatchObject({ code: 1, signal: null });
   expect(JSON.stringify(JSON.parse(ownership.stdout))).toContain("openclaw database preflight");

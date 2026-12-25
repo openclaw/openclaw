@@ -602,6 +602,9 @@ export function createSessionActorWorker(
                 accepted,
                 preimage,
                 command.input.reusePreparedAppendMessage,
+                command.input.hotStateReference === true && preimageSnapshot === true
+                  ? true
+                  : undefined,
               ),
               state,
               projectAuthority,

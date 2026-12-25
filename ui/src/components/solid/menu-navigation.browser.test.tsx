@@ -207,6 +207,13 @@ describe("Solid menu navigation", () => {
     expect(document.activeElement).toBe(alpha);
     const search = surface().querySelector<HTMLInputElement>("input")!;
     search.focus();
+    await vi.dynamicImportSettled();
+    const beta = item("Beta refreshed");
+    using closest = vi.spyOn(footer, "closest");
+    await userEvent.hover(beta);
+    await expect.poll(() => beta.hasAttribute("data-highlighted")).toBe(true);
+    expect(document.activeElement).toBe(search);
+    expect(closest).not.toHaveBeenCalled();
     await press("{ArrowDown}", alpha);
     await tabTo(surface().querySelector("[data-form-control]")!);
     await tabTo(alpha, true);

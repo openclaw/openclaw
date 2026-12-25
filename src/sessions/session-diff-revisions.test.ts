@@ -132,6 +132,82 @@ it.skipIf(process.platform === "win32").each([false, true])(
     }),
 );
 
+it.skipIf(process.platform === "win32").each([false, true])(
+  "skips metadata and tree walks for summary revisions when the index exceeds the entry budget with sparse checkout %s",
+  (sparse) =>
+    withCheckout("openclaw-large-index-summary-diff-", async ({ root, git, write, timing }) => {
+      await seedRepository(root, { "tracked.txt": "before\n" });
+      const blob = (
+        await execute("git", ["-C", root, "rev-parse", "HEAD:tracked.txt"])
+      ).stdout.trim();
+      const indexInfo = Array.from(
+        { length: 10_001 },
+        (_, i) => `100644 ${blob}\tdir-${Math.floor(i / 100)}/file-${i}.txt`,
+      ).join("\n");
+      const update = execute("git", ["-C", root, "update-index", "--index-info"]);
+      update.child.stdin?.end(`${indexInfo}\n`);
+      await update;
+      await git("commit", "-q", "-m", "many");
+      if (sparse) {
+        await git("sparse-checkout", "set", "--no-cone", "tracked.txt");
+      }
+      await write("tracked.txt", "after\n");
+      const actual = await vi.importActual<typeof import("../agents/worktrees/git.js")>(
+        "../agents/worktrees/git.js",
+      );
+      vi.mocked(runGit).mockReset().mockImplementation(actual.runGit);
+      const environment = Object.entries(process.env)
+        .filter(([key]) => /^(GIT_|HOME$|XDG_CONFIG_HOME$|PATH$|SUDO_UID$)/i.test(key))
+        .toSorted(([left], [right]) => left.localeCompare(right));
+      vi.spyOn(gitWorkerContext, "gitFilesystemEnvironmentRevision").mockReturnValue(
+        createHash("sha256").update(JSON.stringify(environment)).digest("hex"),
+      );
+      const directories = vi.spyOn(fsSync, "opendirSync");
+      const revision = await readCheckoutDiffRevision(root, { summaryOnly: true }, timing);
+      if (sparse) {
+        expect(revision).not.toBeNull();
+        expect(directories.mock.calls.filter(([directory]) => directory === root)).toHaveLength(1);
+      } else {
+        expect(revision).toBeNull();
+        expect(timing.revisionUnavailableReason).toBe("oversized");
+        expect(directories).not.toHaveBeenCalled();
+        expect(
+          vi.mocked(runGit).mock.calls.filter(([, args]) => args.includes("status")),
+        ).toHaveLength(0);
+      }
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "detects tracked edits between summaries when a real index exceeds 1 MiB with fewer than 10,000 entries",
+  () =>
+    withCheckout("openclaw-long-path-summary-diff-", async ({ root, git, write, timing }) => {
+      const longDir = Array.from({ length: 8 }, (_, i) => `segment-${i}-${"a".repeat(36)}`).join(
+        "/",
+      );
+      await fs.mkdir(path.join(root, longDir), { recursive: true });
+      const trackedFiles = Array.from({ length: 2_600 }, (_, i) => `${longDir}/file-${i}.txt`);
+      await Promise.all(
+        trackedFiles.map((file) => fs.writeFile(path.join(root, file), "before\n")),
+      );
+      await git("init", "-b", "main");
+      await git("add", ".");
+      await git("commit", "-q", "-m", "base");
+      expect(fsSync.statSync(path.join(root, ".git/index")).size).toBeGreaterThan(1_048_576);
+      const first = await loadCheckoutDiff(
+        { cwd: root, sessionKey: "fixture", summaryOnly: true },
+        timing,
+      );
+      expect(first.files).toEqual([]);
+      await write(trackedFiles[0]!, "after\n");
+      const second = await loadCheckoutDiff(
+        { cwd: root, sessionKey: "fixture", summaryOnly: true },
+        timing,
+      );
+      expect(second.files.map((file) => file.path)).toEqual([trackedFiles[0]]);
+    }),
+);
+
 it.each([undefined, "--show-object-format", "unknown-format"])(
   "reads Git's empty tree for format %s without retaining failures",
   async (objectFormat) => {

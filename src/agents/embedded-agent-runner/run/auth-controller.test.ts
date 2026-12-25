@@ -105,6 +105,15 @@ function expectProtected(value: string | null | undefined, plaintext: string): v
   expect(resolveSecretSentinel(value ?? "")).toBe(plaintext);
 }
 
+async function createControllerDirectory() {
+  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-controller-"));
+  onTestFinished(async () => {
+    await cleanupSessionStateForTest({ stateDir: agentDir });
+    await fs.rm(agentDir, { recursive: true, force: true });
+  });
+  return agentDir;
+}
+
 type ControllerParams = Parameters<typeof createEmbeddedRunAuthController>[0];
 function createController(params: Partial<ControllerParams> = {}) {
   return createEmbeddedRunAuthController({
@@ -114,8 +123,6 @@ function createController(params: Partial<ControllerParams> = {}) {
     authStore: { version: 1, profiles: {} },
     authStorage: { setRuntimeApiKey },
     profileCandidates: ["default"],
-    initialThinkLevel: "medium",
-    attemptedThinking: new Set(),
     fallbackConfigured: false,
     allowTransientCooldownProbe: false,
     provider: harness.models.runtime.provider,
@@ -142,7 +149,6 @@ beforeEach(() => {
     runtimeAuthState: null,
     runtimeAuthRefreshCancelled: false,
     profileIndex: 0,
-    thinkLevel: "medium",
   };
   setRuntimeApiKey = vi.fn();
   mocks.prepareProviderRuntimeAuth.mockReset();
@@ -312,8 +318,7 @@ it.each([false, true])(
 it.each([false, true])(
   "recovers mid-turn 401 auth errors for refreshable stored OAuth profiles (refresh fails: %s)",
   async (refreshFails) => {
-    const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-controller-"));
-    onTestFinished(() => fs.rm(agentDir, { recursive: true, force: true }));
+    const agentDir = await createControllerDirectory();
     harness.models.runtime.provider = "google";
     const profileId = "google:default";
     const auth = {
@@ -372,8 +377,7 @@ it.each([false, true])(
 );
 
 it("does not force-refresh a stored OAuth profile without a refreshable grant", async () => {
-  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-controller-"));
-  onTestFinished(() => fs.rm(agentDir, { recursive: true, force: true }));
+  const agentDir = await createControllerDirectory();
   harness.models.runtime.provider = "google";
   const profileId = "google:no-refresh";
   const authStore: AuthProfileStore = {
@@ -626,8 +630,7 @@ it.each([
 ] satisfies [string, string[], string[], boolean, boolean][])(
   "records a failed OAuth refresh for the %s and prefers the healthy profile next",
   async (_label, profileCandidates, expectedOrder, advanceAfterInitialization, retryable) => {
-    const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-controller-"));
-    onTestFinished(() => fs.rm(agentDir, { recursive: true, force: true }));
+    const agentDir = await createControllerDirectory();
     const authStore: AuthProfileStore = {
       version: 1,
       profiles: {
@@ -665,6 +668,7 @@ it.each([
       agentDir,
       log: { debug() {}, info() {}, warn },
     });
+    onTestFinished(() => controller.close());
 
     await controller.initializeAuthProfile();
     if (advanceAfterInitialization) {

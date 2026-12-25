@@ -12,6 +12,48 @@ export const PROVIDER_DEFERRED_TOOL_NAMES: unique symbol = Symbol("providerDefer
 export { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE };
 export const NATIVE_HISTORICAL_TOOL_CALL: unique symbol = Symbol("nativeHistoricalToolCall");
 
+export function isMediaUserMessage(message: {
+  role: string;
+  runtimeContextCarrier?: unknown;
+  runtimeContext?: unknown;
+  operatorMessage?: unknown;
+}): boolean {
+  return (
+    message.role === "user" &&
+    !message.runtimeContextCarrier &&
+    !message.runtimeContext &&
+    !message.operatorMessage
+  );
+}
+
+type TransportMedia = {
+  readonly audio: "responses" | "blocks";
+  readonly video?: "configured" | "declared";
+};
+
+const mediaByApi = new Map<string, TransportMedia>([
+  ["openai-responses", { audio: "responses" }],
+  ["openai-chatgpt-responses", { audio: "responses" }],
+  ["openclaw-openai-chatgpt-responses-transport", { audio: "responses" }],
+  ["openclaw-openai-responses-transport", { audio: "responses" }],
+  ["azure-openai-responses", { audio: "responses" }],
+  ["openclaw-azure-openai-responses-transport", { audio: "responses" }],
+  ["openai-completions", { audio: "blocks", video: "configured" }],
+  ["google-generative-ai", { audio: "blocks" }],
+  ["openclaw-google-generative-ai-transport", { audio: "blocks" }],
+  ["google-vertex", { audio: "blocks" }],
+  ["google-interactions", { audio: "blocks", video: "declared" }],
+  ["mistral-conversations", { audio: "blocks" }],
+]);
+
+export function transportMedia(api: string | undefined): TransportMedia | undefined {
+  return api ? mediaByApi.get(api) : undefined;
+}
+
+export function acceptsAudioBlocks(api: string | undefined): boolean {
+  return transportMedia(api)?.audio !== undefined;
+}
+
 export type AudioContent = Omit<Llm.ImageContent, "type"> & { type: "audio" };
 export type VideoContent = Omit<Llm.ImageContent, "type"> & { type: "video" };
 export type MediaContent = Llm.ImageContent | AudioContent | VideoContent;
@@ -27,7 +69,9 @@ export type ProviderContext = Omit<Llm.Context, "messages"> & { messages: Provid
 export type ProviderModel<TApi extends Llm.Api = Llm.Api> = Omit<Llm.Model<TApi>, "input"> & {
   input: ModelInputContent["type"][];
 };
-export type ProviderContextHandoff = () => Promise<ProviderContext>;
+export type ProviderContextHandoff = (() => Promise<ProviderContext>) & {
+  hasAudio?: () => boolean;
+};
 export type ProviderStreamOptions = Llm.StreamOptions & {
   [PROVIDER_CONTEXT_HANDOFF]?: ProviderContextHandoff;
   [PROVIDER_MODEL_INPUT]?: ProviderModel["input"];

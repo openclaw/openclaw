@@ -119,6 +119,12 @@ impl Connection {
         }
     }
 
+    /// UDP datagrams received on this connection, including keep-alive acknowledgements.
+    #[napi]
+    pub fn received_datagrams(&self) -> f64 {
+        self.0.stats().udp_rx.datagrams as f64
+    }
+
     /// Round-trip time of the selected path in milliseconds, if known.
     #[napi]
     pub fn rtt_ms(&self) -> Option<f64> {

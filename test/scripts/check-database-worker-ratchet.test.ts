@@ -372,6 +372,10 @@ it("rejects total T1 growth with call sites and allows splits, shrinkage, and wo
   const { root, git, write, errors } = fixture({ "src/runtime.ts": source.repeat(2) });
   expect(await main(root, ["--base", "HEAD"])).toBe(0);
   expect(await main(root, ["--base", "HEAD", "--staged"])).toBe(0);
+  vi.stubEnv("GITHUB_ACTIONS", "true");
+  vi.stubEnv("GITHUB_EVENT_NAME", "pull_request");
+  vi.stubEnv("GITHUB_BASE_REF", "main");
+  vi.stubEnv("GITHUB_STEP_SUMMARY", undefined);
   write("src/runtime.ts", source.repeat(3));
   expect(await main(root, ["--base", "HEAD"])).toBe(1);
   expectError(errors, "src/runtime.ts: 2 -> 3");

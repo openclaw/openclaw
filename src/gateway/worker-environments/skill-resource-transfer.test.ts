@@ -19,7 +19,7 @@ import { loadWorkspaceSkills } from "../../skills/loading/workspace-skill-loader
 import { buildSkillSnapshot } from "../../skills/loading/workspace-skill-prompt.js";
 import { readWorkspaceSkillSources } from "../../skills/loading/workspace-skill-source-reader.js";
 import { resolveWorkspaceSkillSourcePlan } from "../../skills/loading/workspace-skill-sources.js";
-import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
+import { resolveSkillEnvFromSnapshot } from "../../skills/runtime/env-overrides.js";
 import {
   readSkillResourceFiles,
   resolveExplicitSkillResource,
@@ -800,15 +800,12 @@ it.runIf(process.platform !== "win32").each([false, true])(
       expect(resources.mounts).toHaveLength(1);
       expect(resources.snapshot.prompt).not.toContain("stale");
       const entries = { stale: { apiKey: "must-not-apply" } }; // pragma: allowlist secret
-      const restoreEnv = applySkillEnvOverridesFromSnapshot({
-        snapshot: resources.snapshot,
-        config: { skills: { entries } },
-      });
-      try {
-        expect(process.env.STALE_SKILL_API_KEY).toBeUndefined();
-      } finally {
-        restoreEnv();
-      }
+      expect(
+        resolveSkillEnvFromSnapshot({
+          snapshot: resources.snapshot,
+          config: { skills: { entries } },
+        }),
+      ).toEqual({});
     });
   },
 );

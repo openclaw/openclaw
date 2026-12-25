@@ -1,7 +1,13 @@
+import {
+  markModelPayloadObserver,
+  modelRequestBodyState,
+} from "@openclaw/ai/internal/model-request-body";
 import { projectOpenAITools } from "@openclaw/ai/internal/openai";
+import { canReplayCompletionsTools } from "@openclaw/ai/internal/openai-completions-compat";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import {
   matchesContextOverflowMessage,
+  projectProviderError,
   resolveFailedAssistantReplay,
 } from "@openclaw/ai/internal/shared";
 import {
@@ -18,7 +24,6 @@ import type {
 } from "@openclaw/llm-core";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CompactionPreparation,
@@ -47,6 +52,7 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
@@ -121,7 +127,12 @@ export type CheckpointSource = {
   historyDropped?: boolean;
 };
 
-export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
+export type CheckpointReply = Pick<
+  AssistantMessage,
+  "content" | "stopReason" | "errorMessage" | "errorBody" | "errorCode" | "errorType"
+> & {
+  api?: AssistantMessage["api"];
+  requestKey?: string;
   usage?: UsageLike;
   historyDropped?: boolean;
 };
@@ -677,11 +688,7 @@ function nativeToolNames(
   tools: readonly Tool[] | undefined,
   deferred: ReadonlySet<string> | undefined,
 ): NativeToolReplay | undefined {
-  if (model.api !== "openai-completions") {
-    return undefined;
-  }
-  const compat = isRecord(model.compat) ? model.compat : undefined;
-  if (compat?.supportsTools === false || compat?.strictMessageKeys === true) {
+  if (!canReplayCompletionsTools(model)) {
     return undefined;
   }
   const projection = tools?.length ? projectOpenAITools(tools) : undefined;
@@ -704,6 +711,7 @@ export function createColdCheckpointRequest(params: {
   getDeferredToolNames?: () => ReadonlySet<string> | undefined;
   promptTokens: number;
   onResponse?: (response: AssistantMessage) => void;
+  rejectedRequests?: ReadonlyMap<string, Error>;
 }): CheckpointRequest {
   const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
     (selected) => {
@@ -720,8 +728,8 @@ export function createColdCheckpointRequest(params: {
       content: [{ type: "text", text: instruction }],
       timestamp: Date.now(),
     };
-    // Pin the deferred catalog so selection and serialization see the same one.
     const deferred =
+      // SAFETY: Provider options may carry the optional pinned catalog symbol; otherwise use the checkpoint callback.
       (params.options as ProviderStreamOptions)[PROVIDER_DEFERRED_TOOL_NAMES] ??
       params.getDeferredToolNames?.();
     const isNative = nativeToolNames(params.model, params.tools, deferred);
@@ -742,6 +750,29 @@ export function createColdCheckpointRequest(params: {
       toolChoice: "none" as const,
       ...(deferred ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferred } : {}),
     };
+    let requestKey: string | undefined;
+    let requestApi: string | undefined;
+    const { rejectedRequests } = params;
+    if (rejectedRequests) {
+      const onPayload = options.onPayload;
+      options.onPayload = markModelPayloadObserver((payload, target) => {
+        requestApi = target.api;
+        return onPayload?.(payload, target);
+      }, onPayload);
+      modelRequestBodyState(options).onRequestDigest = (digest) => {
+        requestKey = undefined;
+        if (!digest || !requestApi) {
+          return;
+        }
+        signal.throwIfAborted();
+        const key = requestApi + "/" + digest;
+        const rejection = rejectedRequests.get(key);
+        if (rejection) {
+          throw rejection;
+        }
+        requestKey = key;
+      };
+    }
     const response = await consumeAgentCoreStream(
       params.streamFn(
         params.model,
@@ -771,24 +802,38 @@ export function createColdCheckpointRequest(params: {
       );
       retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
     }
-    return dropped ? { ...response, historyDropped: true } : response;
+    const reply = dropped ? { ...response, historyDropped: true } : response;
+    return requestKey && response.stopReason === "error" && response.api === requestApi
+      ? { ...reply, requestKey }
+      : reply;
   };
 }
+
+type CheckpointRequestFailure = ApiRejection & {
+  aborted?: boolean;
+  responseApi?: string;
+  requestKey?: string;
+  errorBody?: string;
+};
 
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
 
   constructor(
     message: string,
-    readonly hasRequestFailure: boolean,
+    readonly requestFailures: readonly CheckpointRequestFailure[] = [],
   ) {
     super(message);
+  }
+
+  get hasRequestFailure() {
+    return this.requestFailures.length > 0;
   }
 }
 
 type Attempt =
   | { text: string; historyDropped: boolean }
-  | { failure: string; requestFailed: boolean };
+  | { failure: string; requestFailure?: CheckpointRequestFailure };
 
 async function ask(
   request: CheckpointRequest,
@@ -800,19 +845,34 @@ async function ask(
     reply = await request(instruction, signal);
   } catch (error) {
     signal.throwIfAborted();
-    return { failure: formatErrorMessage(error), requestFailed: true };
+    const failure = formatErrorMessage(error);
+    return {
+      failure,
+      requestFailure: captureApiRejection(failure, error, projectProviderError(error)),
+    };
   }
   signal.throwIfAborted();
   if (reply.stopReason !== "stop") {
+    const failure = `the reply ended with ${reply.stopReason}${reply.errorMessage ? `: ${reply.errorMessage}` : ""}`;
     return {
-      failure: `the reply ended with ${reply.stopReason}${reply.errorMessage ? `: ${reply.errorMessage}` : ""}`,
-      requestFailed: reply.stopReason === "error" || reply.stopReason === "aborted",
+      failure,
+      requestFailure:
+        reply.stopReason === "error" || reply.stopReason === "aborted"
+          ? {
+              ...captureApiRejection(reply.errorMessage ?? failure, reply),
+              ...(reply.stopReason === "aborted" ? { aborted: true } : {}),
+              responseApi: reply.api,
+              ...(reply.requestKey
+                ? { requestKey: reply.requestKey, errorBody: reply.errorBody }
+                : {}),
+            }
+          : undefined,
     };
   }
   const text = readCheckpointReplyText(reply);
   return text
     ? { text, historyDropped: reply.historyDropped === true }
-    : { failure: "the reply was empty", requestFailed: false };
+    : { failure: "the reply was empty" };
 }
 
 export function readCheckpointReplyText(reply: CheckpointReply): string | undefined {
@@ -880,7 +940,6 @@ export async function runCheckpointCompaction(params: {
   if (checkpointReplyLimit(budgetTokens) < estimateTokens(CHECKPOINT_HEADINGS)) {
     throw new CheckpointSummaryError(
       "The checkpoint headings cannot fit in the remaining context. Shorten the request or select a larger context window.",
-      false,
     );
   }
   const index = [...messages.values()].toSorted((left, right) => left.ref - right.ref);
@@ -915,7 +974,9 @@ export async function runCheckpointCompaction(params: {
     };
   };
   const failures: string[] = [];
-  let hasRequestFailure = false;
+  // Warm and cold requests can use different APIs. Keep each error paired
+  // with its own route, without retaining the full provider response.
+  const requestFailures: CheckpointRequestFailure[] = [];
   const attempts = params.warm
     ? ([
         ["warm", params.warm],
@@ -939,7 +1000,9 @@ export async function runCheckpointCompaction(params: {
     };
     let attempt = await ask(request, instruction, signal);
     if ("failure" in attempt) {
-      hasRequestFailure ||= attempt.requestFailed;
+      if (attempt.requestFailure) {
+        requestFailures.push(attempt.requestFailure);
+      }
       failures.push(`${variant} summary: ${attempt.failure}`);
       continue;
     }
@@ -953,7 +1016,9 @@ export async function runCheckpointCompaction(params: {
       signal,
     );
     if ("failure" in attempt) {
-      hasRequestFailure ||= attempt.requestFailed;
+      if (attempt.requestFailure) {
+        requestFailures.push(attempt.requestFailure);
+      }
       failures.push(`${variant} summary retry: ${attempt.failure}`);
       continue;
     }
@@ -965,6 +1030,6 @@ export async function runCheckpointCompaction(params: {
   }
   throw new CheckpointSummaryError(
     `Compaction could not produce a summary, so nothing was compacted (${failures.join("; ")}).`,
-    hasRequestFailure,
+    requestFailures,
   );
 }

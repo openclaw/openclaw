@@ -292,6 +292,11 @@ export function createCodexSessionCatalogControl(params: {
     observeHomes(params.getRuntimeConfig(), agentId, homes);
     return homes;
   };
+  const homeForNode = async (agentId?: string) => {
+    const source = await homeResolver.forNode(agentId);
+    observeHomes(params.getRuntimeConfig(), source.agentId, [source]);
+    return source;
+  };
   const resolveResident = async (
     agentId: string | undefined,
     source?: CodexCatalogControlSource,
@@ -383,6 +388,20 @@ export function createCodexSessionCatalogControl(params: {
           }
         },
         readNative: async (query, remainingRows, foreground) => {
+          if (
+            !foreground &&
+            binding.source &&
+            binding.options.config !== params.getRuntimeConfig()
+          ) {
+            if (binding.agentId === undefined || "codexHome" in binding.source) {
+              await homeForNode(binding.agentId);
+            } else {
+              await homesForAgent(binding.agentId);
+            }
+            if (indexes.get(homeId)?.binding !== binding) {
+              throw new Error("Codex resident catalog is closed");
+            }
+          }
           const currentSource = binding.source;
           currentSource?.assertCurrent();
           const requests = createRequestSnapshot(
@@ -683,8 +702,7 @@ export function createCodexSessionCatalogControl(params: {
     forUpstream,
     homesForAgent,
     async forNode(agentId) {
-      const source = await homeResolver.forNode(agentId);
-      observeHomes(params.getRuntimeConfig(), source.agentId, [source]);
+      const source = await homeForNode(agentId);
       return {
         assertCurrent: () => source.assertCurrent(),
         control: forRequest(source.agentId, source),

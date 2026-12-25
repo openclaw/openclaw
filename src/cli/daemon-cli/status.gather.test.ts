@@ -23,6 +23,7 @@ import {
   sendMinimalGatewayConnectChallenge,
   sendMinimalGatewayResponse,
 } from "../../gateway/minimal-gateway.test-helpers.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import * as hostMemory from "../../infra/host-memory.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import * as snapshots from "../../infra/sqlite-snapshot-source.js";
@@ -1109,6 +1110,31 @@ describe("gatherDaemonStatus", () => {
     expect(output).toContain("reason=plugin source changed");
   });
 
+  it.each([1234, 9876])("checks startup maintenance against the service PID %i", async (pid) => {
+    const env = { OPENCLAW_STATE_DIR: tempDirs.make("status-maintenance-") };
+    const file = resolveOpenClawStateSqlitePath(env);
+    serviceReadCommand.mockResolvedValueOnce(serviceCommand(env));
+    serviceReadRuntime.mockResolvedValue({ status: "running", pid });
+    const preflight = await import("../../state/openclaw-database-preflight.js");
+    const held = new StateDatabaseOfflineMaintenanceError(file, "maintenance pending", 1234, true);
+    const failure = vi
+      .spyOn(preflight, "getOpenClawDatabaseReadinessFailure")
+      .mockReturnValue(held);
+    onTestFinished(() => failure.mockRestore());
+    preflightOpenClawDatabaseSchemas.mockResolvedValueOnce({
+      incompatible: [],
+      indeterminate: [{ kind: "state", path: file, reason: held.message }],
+    });
+    const result = gatherStatus({ deep: true, requireRpc: true });
+    if (pid === 1234) {
+      await expect(result).resolves.toBeDefined();
+      expect(preflightOpenClawDatabaseSchemas).toHaveBeenCalledTimes(2);
+    } else {
+      await expect(result).rejects.toThrow("maintenance pending");
+      expect(preflightOpenClawDatabaseSchemas).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it("refuses a newer schema committed only in the live WAL without copying shared state", async () => {
     const env = { OPENCLAW_STATE_DIR: tempDirs.make("status-live-wal-") };
     const file = resolveOpenClawStateSqlitePath(env);
@@ -1569,7 +1595,10 @@ describe("gatherDaemonStatus", () => {
       );
       loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(officialPlugin());
 
-      const status = await gatherStatus({ pluginVersionTarget: "restart" });
+      const status = await gatherStatus({
+        pluginVersionTarget: "restart",
+        probeForPluginVersionOnly: true,
+      });
 
       expect(status.pluginVersionDrift).toBeUndefined();
       const drift = status.service.installationDrift;
@@ -1589,6 +1618,28 @@ describe("gatherDaemonStatus", () => {
     },
   );
 
+  it.each([
+    { purpose: "Doctor report", target: "restart", pluginOnly: true, probes: 0 },
+    { purpose: "ordinary status", target: "restart", pluginOnly: false, probes: 1 },
+    { purpose: "existing default", target: "restart", pluginOnly: undefined, probes: 1 },
+    { purpose: "running version", target: "running", pluginOnly: true, probes: 1 },
+  ] as const)(
+    "respects probe purpose for an absent service: $purpose",
+    async ({ target, pluginOnly, probes }) => {
+      serviceIsLoaded.mockResolvedValue(false);
+      serviceReadCommand.mockResolvedValue(null);
+      serviceReadRuntime.mockResolvedValue({ status: "stopped" });
+
+      const status = await gatherStatus({
+        pluginVersionTarget: target,
+        probeForPluginVersionOnly: pluginOnly,
+      });
+
+      expect(callGatewayStatusProbe).toHaveBeenCalledTimes(probes);
+      expect(status.pluginVersionRestartReadiness).toBeUndefined();
+    },
+  );
+
   it("reports unresolved restart readiness when the service package cannot be identified", async () => {
     loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(officialPlugin());
     const status = await gatherStatus({ pluginVersionTarget: "restart" });
@@ -1604,7 +1655,10 @@ describe("gatherDaemonStatus", () => {
     serviceReadCommand.mockResolvedValueOnce(null);
     loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(officialPlugin());
 
-    const status = await gatherStatus({ pluginVersionTarget: "restart" });
+    const status = await gatherStatus({
+      pluginVersionTarget: "restart",
+      probeForPluginVersionOnly: true,
+    });
 
     expect(status.pluginVersionRestartReadiness).toEqual({
       status: "unresolved",

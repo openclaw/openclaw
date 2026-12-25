@@ -409,7 +409,7 @@ describe("sidebar snapshot lifecycle", () => {
     expect(test.capture).toHaveBeenCalledOnce();
   });
 
-  it.each(["pointer", "Enter", " "])(
+  it.each(["pointer", "Enter", " ", "pointer after a missed Space keyup"])(
     "hands off after idle readiness and the %s activation",
     async (input) => {
       const idle = vi.fn<(callback: IdleRequestCallback) => number>().mockReturnValue(1);
@@ -432,8 +432,11 @@ describe("sidebar snapshot lifecycle", () => {
       test.host.hostElement.append(button);
       document.body.append(test.host.hostElement);
       disposers.push(() => test.host.hostElement.remove());
+      if (input === "pointer after a missed Space keyup") {
+        button.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: " " }));
+      }
       const event = (phase: "down" | "up") =>
-        input === "pointer"
+        input.startsWith("pointer")
           ? new PointerEvent(`pointer${phase}`, { bubbles: true, pointerId: 7, isPrimary: true })
           : new KeyboardEvent(`key${phase}`, { bubbles: true, key: input });
       button.dispatchEvent(event("down"));

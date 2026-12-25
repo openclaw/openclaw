@@ -51,6 +51,7 @@ export type LocalSetup = {
 export type OwnerPublicKeys = { ownerKey: string; rootPin: string; recoveryKey: string };
 export type SetupCommit = { bindingDigest: string; ownerProof: string };
 export type LiveAuthorityInputs = {
+  stagingUpgrade?: boolean;
   localSetup(connection: object): LocalSetup | null;
   approvesSetup(connection: object, approval: BindingApproval, keys: OwnerPublicKeys): boolean;
   authenticatedAccount: ClientRecoveryTrustSource["authenticatedAccount"];
@@ -79,7 +80,9 @@ export async function createLiveAuthority(
   active: () => boolean,
   onReduced: (id: string) => Promise<void>,
   scheduler: () => ResetScheduler | undefined,
+  readStartup?: () => Promise<StoredClaw | undefined>,
 ) {
+  let initialRead = readStartup;
   const scopeDigest = await ownerScopeDigest();
   let signer: V2GatewaySigner | undefined;
   /** The fresh key of a reset being prepared, and the retiring one until Discovery publishes. */
@@ -283,11 +286,33 @@ export async function createLiveAuthority(
   const authority: OpenClawIdAuthority = createOpenClawIdAuthority(
     {
       async read() {
-        const stored = await readStoredClaw();
+        const read = initialRead ?? readStoredClaw;
+        initialRead = undefined;
+        const stored = inputs.stagingUpgrade ? undefined : await read();
+        if (
+          stored &&
+          !stored.client_trust &&
+          !stored.authority &&
+          !stored.binding &&
+          !stored.upgrade &&
+          !stored.pending_unlinks?.length &&
+          !stored.token_bindings?.length
+        ) {
+          return undefined;
+        }
         return stored && requireV2(stored);
       },
-      clear: clearStoredClaw,
-      write: (record, ...rest) => writeStoredClaw(requireV2(record), ...rest),
+      clear: inputs.stagingUpgrade ? undefined : clearStoredClaw,
+      write: inputs.stagingUpgrade
+        ? async (record, guard, roles, install) => {
+            requireV2(record);
+            if (roles?.length) {
+              throw new Error("Cannot stage existing roles during upgrade");
+            }
+            guard?.();
+            install?.();
+          }
+        : (record, ...rest) => writeStoredClaw(requireV2(record), ...rest),
       clientRecovery: source,
     },
     active,
@@ -295,6 +320,7 @@ export async function createLiveAuthority(
     scheduler,
   );
   const record = await authority.load();
+  source.upgradedEndpoint = record?.upgradedEndpoint;
   if (record?.client_trust) {
     const binding = await validateLiveTrust(record.client_trust, scopeDigest);
     if (record.hostname !== binding.hostname || record.claw_id !== binding.clawId) {

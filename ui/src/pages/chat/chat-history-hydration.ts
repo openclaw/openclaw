@@ -72,6 +72,7 @@ import {
 import {
   prunePersistedAssistantStreamSegments,
   prunePersistedToolStreamMessages,
+  reconcileNativeToolPreambles,
 } from "./stream-segment-pruning.ts";
 import { reconcileAuthoritativeTerminalHistory } from "./terminal-message-identity.ts";
 import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
@@ -183,6 +184,7 @@ export async function hydrateChatHistory(
     );
   };
   try {
+    const openingStartedAt = performance.now();
     let admission = requests.subscriptionReady;
     while (admission) {
       const ready = await subscribeToSharedRequest(
@@ -201,16 +203,19 @@ export async function hydrateChatHistory(
           if (!isCurrent()) {
             return undefined;
           }
-          if (requests.subscriptionError) {
+          const failure = requests.subscriptionError;
+          if (failure) {
             setChatHistoryLoad(state, {
               phase: "failed",
               sessionKey,
               requestAgentId,
               startup: method === "chat.startup",
-              message: requests.subscriptionError,
+              ...failure,
               retryable: requests.historyLoad.phase === "failed" && requests.historyLoad.retryable,
             });
-            switchTiming?.finish("error");
+            if (failure.outcome) {
+              switchTiming?.finish(failure.outcome);
+            }
           }
           return undefined;
         }
@@ -231,6 +236,7 @@ export async function hydrateChatHistory(
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
     let response = await request(cursor, compactOpening);
+    const openingMs = performance.now() - openingStartedAt;
     if (!isCurrent()) {
       return undefined;
     }
@@ -254,6 +260,7 @@ export async function hydrateChatHistory(
     }
     const cursorReset = isHistoryCursor(response) && response.kind === "reset";
     if (cursorReset) {
+      delete requests.sendTarget;
       if (receipt && beforeCursorRead) {
         const prior = rejectedCursors.get(receipt);
         if (prior?.client === client && prior.connectionEpoch === connectionEpoch) {
@@ -272,6 +279,20 @@ export async function hydrateChatHistory(
     }
     const runResponse = response;
     const run = runResponse.inFlightRun;
+    const physical = historySessionId(runResponse);
+    if (
+      run ||
+      (runResponse.sessionInfo && isSessionRunStateActive(runResponse.sessionInfo)) ||
+      (physical !== state.currentSessionId &&
+        (physical !== null || !isHistoryCursor(runResponse))) ||
+      (!state.chatDisplayedLeafEntryId &&
+        (runResponse.sessionInfo?.activeLeafEntryId || runResponse.messages?.length)) ||
+      runResponse.pendingInputs?.total ||
+      runResponse.pendingInputs?.queuedCount ||
+      (!isHistoryCursor(runResponse) && runResponse.windowReset)
+    ) {
+      delete requests.sendTarget;
+    }
     let applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined;
     if (run) {
       const { prepareHistoryStream } =
@@ -362,6 +383,9 @@ export async function hydrateChatHistory(
       sessionId: string | null,
       projection: ReturnType<typeof getChatSessionProjection>,
     ) => {
+      if (previousSessionId && previousSessionId !== sessionId) {
+        delete state.chatLocalInputHistoryBySession?.[sessionKey];
+      }
       if (sessionId) {
         const row = response.sessionInfo;
         observeReconnectHistoryIdentity(
@@ -442,6 +466,7 @@ export async function hydrateChatHistory(
       compactPageRequested && !requests.acceptedHistory && previousMessages.length === 0
         ? sessionKey
         : undefined;
+    requests.compactOpeningMs = requests.compactOpeningSessionKey ? openingMs : undefined;
     const messages = Array.isArray(res.messages) ? res.messages : [];
     const nextPagination = resolveChatHistoryPagination(res);
     const visibleMessages = visibleChatHistoryMessages(messages);
@@ -543,6 +568,9 @@ export async function hydrateChatHistory(
           materializeVisibleAssistantStreamMessages(state.chatMessages, state, opts),
         );
       pruneKeyed();
+      if (retainsTranscriptIdentity && state.chatRunId) {
+        reconcileNativeToolPreambles(state, state.chatRunId);
+      }
       const parts = visibleAssistantStreamParts(state, streamReconciliation);
       const historyReplacedStream =
         !res.inFlightRun &&
@@ -618,6 +646,7 @@ export async function hydrateChatHistory(
       switchTiming?.cancel();
       return undefined;
     }
+    const outcome = classifyControlUiErrorOutcome(err);
     setChatHistoryLoad(state, {
       phase: "failed",
       sessionKey,
@@ -629,8 +658,8 @@ export async function hydrateChatHistory(
       retryable:
         isRetryableChatReadError(err, method) ||
         (err instanceof GatewayRequestError && err.retryable),
+      outcome,
     });
-    const outcome = classifyControlUiErrorOutcome(err);
     if (outcome) {
       switchTiming?.finish(outcome);
     } else {

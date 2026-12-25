@@ -20,13 +20,13 @@ Search ClawHub from the CLI:
 openclaw plugins search "calendar"
 ```
 
-Install a ClawHub plugin with an explicit source prefix:
+Install a plugin by name:
 
 ```bash
 openclaw plugins install <package-name>
 ```
 
-npm remains a supported direct-install path:
+Install directly from npm:
 
 ```bash
 openclaw plugins install npm:<package-name>
@@ -39,20 +39,15 @@ the full command reference and source-selection rules.
 ## Publish plugins
 
 Publish public community plugins on ClawHub so OpenClaw users can discover
-and install them. ClawHub owns the live package listing, release history,
-scan status, and install hints; the docs do not maintain a static
-third-party plugin catalog.
+and install them.
 
 ```bash
 clawhub package publish your-org/your-plugin --dry-run
 clawhub package publish your-org/your-plugin
 ```
 
-Before publishing, make sure the plugin has package metadata, a plugin
-manifest, setup docs, and a clear maintenance owner. ClawHub validates owner
-scope, package name, version, file limits, and source metadata before
-creating a release, then keeps new releases hidden from normal install and
-download surfaces until review and verification finish.
+New releases stay hidden from normal install and download until ClawHub review and
+verification finish.
 
 Checklist before you publish:
 

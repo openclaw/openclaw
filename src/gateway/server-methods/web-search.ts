@@ -18,6 +18,7 @@ import {
   resolveCatalogDecisionRuntime,
 } from "../../agents/model-catalog-decisions.js";
 import { findModelCatalogEntry } from "../../agents/model-catalog-lookup.js";
+import { projectModelCatalogEntryForRoute } from "../../agents/model-catalog-route.js";
 import {
   NO_MODEL_CONFIGURED_MESSAGE,
   resolveDefaultModelForAgent,
@@ -90,7 +91,75 @@ function credentialSource(
     : "missing";
 }
 
-async function prepareWebSearchStatus(
+export function planInstalledWebSearch(
+  status: WebSearchStatusResult,
+  pluginId: string,
+  severalAgents = false,
+  shared?: readonly string[],
+): { select?: string; ready?: string; notice?: string; guidance: string } | undefined {
+  const entries = status.providers.filter(
+    (entry) => entry.pluginId === pluginId && entry.available,
+  );
+  if (!entries.length) {
+    return undefined;
+  }
+  const { route, provider } = status;
+  if (!status.enabled) {
+    return {
+      guidance: "Web search is disabled. Leave it off and ask before enabling it with this plugin.",
+    };
+  }
+  if (route.kind === "disabled") {
+    return { guidance: "The agent's policy disallows web search. Do not offer to switch it." };
+  }
+  const ready = entries.filter(
+    (entry) => entry.configured && (!shared || shared.includes(entry.id)),
+  );
+  const next = ready.find((entry) => entry.requiresCredential) ?? ready[0];
+  if (!next) {
+    return {
+      guidance: "The plugin's web search requires setup. Do not claim that it is ready.",
+      notice:
+        "Web search was not changed because this plugin's search needs setup. Finish the plugin's setup, then choose it in Settings → Search.",
+    };
+  }
+  const active = provider?.toLowerCase() ?? (route.kind === "managed" ? route.provider : undefined);
+  const selected = ready.find((entry) => entry.id === active);
+  if (selected) {
+    return {
+      ready: selected.id,
+      guidance: `Web search already uses ${selected.label} (${selected.id}). No switch is needed.`,
+    };
+  }
+  const previous =
+    provider ||
+    (severalAgents
+      ? undefined
+      : route.kind === "native"
+        ? `${route.provider} native search`
+        : route.kind === "external"
+          ? `${status.model.runtimeLabel} native search`
+          : route.kind === "managed"
+            ? `the auto-detected ${route.label}`
+            : undefined);
+  const others = ready.filter((entry) => entry !== next).map((entry) => entry.id);
+  const saved = status.providers.find((entry) => entry.id === provider?.toLowerCase());
+  return {
+    select: next.id,
+    ready: next.id,
+    guidance: [
+      `Web search now uses ${next.label} (${next.id})${previous ? ` instead of ${previous}` : ""}.`,
+      provider
+        ? `To switch back, choose ${saved?.label ?? provider} in Settings → Search or set tools.web.search.provider to ${provider}.`
+        : `To ${previous || severalAgents ? "switch back" : "undo this"}, choose Automatic in Settings → Search or remove tools.web.search.provider.`,
+      others.length ? `This plugin also offers ${others.join(", ")}.` : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  };
+}
+
+export async function prepareWebSearchStatus(
   context: GatewayRequestContext,
   request: WebSearchStatusParams,
   requesterProfileId?: string,
@@ -268,29 +337,6 @@ async function prepareWebSearchStatus(
           : (catalog.pluginRegistry?.agentHarnesses.find(
               ({ harness }) => harness.id === status.model.runtime,
             )?.harness.label ?? "External agent runtime");
-      const native = resolveNativeWebSearchRoute({
-        config,
-        agentId: scope.agentId,
-        agentDir: scope.agentDir,
-        modelProvider: modelRef.provider,
-        modelId: modelRef.model,
-        authStore: catalog.authStore,
-        modelApi: evaluation.selectedRoute?.api ?? entry.api,
-        modelBaseUrl: evaluation.selectedRoute?.baseUrl ?? entry.baseUrl,
-        modelParams: entry.params,
-        pluginMetadataSnapshot: catalog.metadataSnapshot,
-      });
-      if (status.model.runtime === "openclaw" && native.kind === "native") {
-        status.route = {
-          kind: "native",
-          provider: native.provider,
-          label: "Native web search",
-          testable: false,
-          reason:
-            "Search runs inside the selected model's response. Test it by asking this model to search in a chat.",
-        };
-        return { status, config, agentDir: scope.agentDir };
-      }
       if (status.model.runtime !== "openclaw") {
         status.route = {
           kind: "external",
@@ -299,6 +345,46 @@ async function prepareWebSearchStatus(
           testable: false,
           reason:
             "The selected harness determines native search availability when the turn starts. A configured OpenClaw provider does not prove which tool that harness will use. Test search in a chat with this model.",
+        };
+        return { status, config, agentDir: scope.agentDir };
+      }
+      const routeModel = evaluation.selectedRoute
+        ? projectModelCatalogEntryForRoute({
+            entry,
+            projection: { kind: "selected", route: evaluation.selectedRoute },
+            catalog: variants,
+          }).runtimeEntry
+        : entry;
+      const native = resolveNativeWebSearchRoute({
+        config,
+        agentId: scope.agentId,
+        agentDir: scope.agentDir,
+        modelProvider: modelRef.provider,
+        modelId: modelRef.model,
+        authStore: catalog.authStore,
+        modelApi: routeModel.api,
+        modelBaseUrl: routeModel.baseUrl,
+        modelParams: routeModel.params,
+        modelSupportsTools: routeModel.compat?.supportsTools,
+        pluginMetadataSnapshot: catalog.metadataSnapshot,
+      });
+      if (native.kind === "unavailable") {
+        status.route = {
+          kind: "unavailable",
+          label: "Model does not support tools",
+          testable: false,
+          reason: "Select a tool-capable model to search in chat.",
+        };
+        return { status, config, agentDir: scope.agentDir };
+      }
+      if (native.kind === "native") {
+        status.route = {
+          kind: "native",
+          provider: native.provider,
+          label: "Native web search",
+          testable: false,
+          reason:
+            "Search runs inside the selected model's response. Test it by asking this model to search in a chat.",
         };
         return { status, config, agentDir: scope.agentDir };
       }

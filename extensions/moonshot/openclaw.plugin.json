@@ -1,6 +1,9 @@
 {
   "id": "moonshot",
   "categories": ["models"],
+  "homepage": "https://platform.kimi.ai/",
+  "privacyPolicyUrl": "https://platform.kimi.ai/docs/agreement/userprivacy",
+  "termsOfServiceUrl": "https://platform.kimi.ai/docs/agreement/modeluse",
   "activation": {
     "onStartup": false
   },
