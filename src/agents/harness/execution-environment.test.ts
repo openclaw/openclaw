@@ -282,14 +282,14 @@ it.each([
 
 it.each([true, false])(
   "explains a Full access refusal for a scheduling owner restriction: %s",
-  async (scheduled) => {
+  async (ownerRestricted) => {
     const runId = "scheduled-runtime-guidance";
     const admission = prepareAgentRunAdmission({
       cfg: {},
       operationalRunInstance: createOperationalRunInstanceRef(runId),
       executionGrant: {
         permissionMode: "read-only",
-        scheduledOwnerReadOnly: scheduled ? true : undefined,
+        scheduledOwnerReadOnly: ownerRestricted ? true : undefined,
       },
       facts: {
         runId,
@@ -313,7 +313,7 @@ it.each([true, false])(
       preparedRunAdmission: admission,
     });
     await expect(check).rejects.toThrow(
-      scheduled
+      ownerRestricted
         ? /Fixture requires Full access, but the scheduling conversation is Read only.*openclaw automations edit <jobId> --model <provider\/model>/
         : /requires Full access. Change this chat's permissions explicitly/,
     );
