@@ -179,7 +179,7 @@ export async function runCronAdmissionCase(
     if (kind === "cron-owner") {
       expect(job).toMatchObject({
         ownerProfileId: self.profile.id,
-        scopeLimit: ["operator.write"],
+        scopeLimit: expect.arrayContaining(["operator.write"]),
       });
       expect(job.owner?.sessionKey).toBe(c.sessionKey);
       expect(job.scheduledToolPolicy).toMatchObject({

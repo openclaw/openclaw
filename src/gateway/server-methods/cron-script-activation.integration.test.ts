@@ -161,7 +161,7 @@ it("runs a script with its owner’s rights across another administrator’s cha
       expect(await run()).not.toBe(false);
       const edited = { kind: "script", script: `${payload.script} // edited` };
       await rpc(ui(editor, "operator.write"), "cron.update", { id, patch: { payload: edited } });
-      expect((await read()).scopeLimit).toBe(true);
+      expect((await read()).scopeLimit).toEqual(["operator.write"]);
       expect(await run()).toBe(false);
       await rpc(manager, "cron.update", {
         id,

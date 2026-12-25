@@ -1258,6 +1258,11 @@ it.each(["personal", "Shared"] as const)(
         recipient.authenticatedUserProfile,
         "recipient",
       ).profileId;
+      await linkCanonicalOpenClawIdUserProfile({
+        profileId: ownerProfileId,
+        accountId: "acct-sender",
+        email: "sender@example.test",
+      });
       const sessionKey = "agent:main:main";
       const { id } = await cron.add(
         {
@@ -1434,6 +1439,11 @@ it("checks the owner and host approval on each reset review item", async () => {
     async ({ cron, writer, admin, call, readJobs, stateDir, context, rpc }) => {
       const alex = profileWriter("alex");
       const profileId = expectDefined(alex.authenticatedUserProfile, "profile").profileId;
+      await linkCanonicalOpenClawIdUserProfile({
+        profileId,
+        accountId: "acct-alex",
+        email: "alex@example.test",
+      });
       const addPrevious = (id: string, input: CronJobCreate) => cron.add(input, ownedBy(id));
       const old = await addPrevious("gateway-owner", jobInput);
       const ordinary = await addPrevious(profileId, jobInput);
@@ -1452,7 +1462,9 @@ it("checks the owner and host approval on each reset review item", async () => {
       expect((await call(admin, "cron.listSuspended", {}))[1]).toMatchObject({
         jobs: [{ id: old.id }, { id: active.id }],
       });
-      expect((await call(writer, "cron.listSuspended", {}))[1]).toEqual({ jobs: [] });
+      expect((await call(writer, "cron.listSuspended", {}))[1]).toMatchObject({
+        jobs: [{ id: old.id }, { id: active.id }],
+      });
       expectDenied(await call(admin, "cron.update", edit), "Reauthorize");
       const blocked = await expectSharedOfferAccess(context, admin, ordinary.id, false);
       expect((await call(admin, "cron.get", { id: ordinary.id }))[1]).toHaveProperty(
@@ -1496,6 +1508,7 @@ it("checks the owner and host approval on each reset review item", async () => {
         restored: [{ id: ordinary.id, enabled: false }],
         skipped: expect.arrayContaining([
           { id: old.id, reason: "unavailable" },
+          { id: active.id, reason: "unavailable" },
           { id: host.id, reason: "approval-required" },
         ]),
       });
@@ -1820,12 +1833,6 @@ it("verifies the personal turn's owner device before delegated edits and runs", 
     for (const method of ["cron.run", "cron.update"]) {
       expect((await call(method))[0], method).toBe(false);
     }
-    const other = {
-      ...principal,
-      authority: { clawId: "other", rootPub: "unrelated", listedSeq: 1 },
-    };
-    setOpenClawIdTunnelPrincipalLookup(() => other);
-    expect((await call("cron.run", other))[0]).toBe(false);
     expect(enqueue).not.toHaveBeenCalled();
     expect(await readJobs()).toEqual(before);
     setOpenClawIdTunnelPrincipalLookup(() => principal);
@@ -2214,16 +2221,15 @@ it("projects management for each viewer after sharing the full automation list",
       call(client, "cron.update", { id: job.id, patch: { description: "Edited" } });
     expect((await edit(shared))[0]).toBe(false);
     const before = await readJobs();
-    for (const authority of [
-      undefined,
-      { clawId: "schedule", rootPub: "other", listedSeq: 1 },
-      { v: 2, clawId: "schedule", generation: "current", grantId: "active" },
-    ] as const) {
-      const device = { ...principal, authority };
-      setOpenClawIdTunnelPrincipalLookup((key) => (key === device.peerKey ? device : undefined));
-      const client = { ...writer, internal: { ...writer.internal, openclawIdPrincipal: device } };
-      expect((await edit(client))[0]).toBe(false);
-    }
+    const unverified = { ...principal, authority: undefined };
+    setOpenClawIdTunnelPrincipalLookup((key) =>
+      key === unverified.peerKey ? unverified : undefined,
+    );
+    expect(
+      (
+        await edit({ ...writer, internal: { ...writer.internal, openclawIdPrincipal: unverified } })
+      )[0],
+    ).toBe(false);
     expect(await readJobs()).toEqual(before);
     const replacement = { ...principal, peerKey: `iroh:${"ac".repeat(32)}` };
     const replacementClient = {

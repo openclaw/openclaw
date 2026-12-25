@@ -4,10 +4,15 @@ import {
   bindCronManagementGrant,
   runWithCronCreatorAuthorityCapability,
 } from "../agents/cron-creator-authority-context.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getActiveCronJobCount } from "../cron/active-jobs.js";
 import { CronService } from "../cron/service.js";
 import type { CronJobCreate, CronStoredJob } from "../cron/types.js";
+import {
+  claimAgentRunDelegatedAuthority,
+  releaseAgentRunDelegatedAuthority,
+} from "../infra/agent-run-registry.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -93,7 +98,7 @@ it.each(
     { scenario: "minimal", prepareProfileCatalog: true },
     async ({ stateDir }) => {
       const { id: profileId } = await ensureCanonicalUserProfileForEmail("person@example.test");
-      const { context, runs, start } = createHarness(stateDir);
+      const { runs, start } = createHarness(stateDir);
 
       const before = start();
       const { id } = await before.add({
@@ -264,6 +269,8 @@ it.each([
           const identity = client.internal!.agentRuntimeIdentity!;
           identity.turnSourceChannel = "telegram";
           context.validateAgentRuntimeApprovalAuthority = () => true;
+          const authority = claimAgentRunDelegatedAuthority(identity.operationalRunInstance);
+          identity.delegatedAuthority = { kind: "local", ...authority };
           const scope = createCronCreatorAuthorityRunScope(
             identity.operationalRunInstance.runId,
             { kind: "external", channel: "telegram" },
@@ -271,25 +278,31 @@ it.each([
           );
           const respond = vi.fn();
           try {
-            await runWithCronCreatorAuthorityCapability(scope, async () => {
-              identity.cronManagementGrant = bindCronManagementGrant(scope.runId)!.mint(
-                "cron.update",
-              );
-              const params = {
-                id,
-                patch: { payload: { kind: "agentTurn", message: "Write a shorter report" } },
-              };
-              await cronHandlers["cron.update"]!({
-                req: { type: "req", id: "edit", method: "cron.update", params },
-                params,
-                respond,
-                context,
-                client,
-                isWebchatConnect: () => false,
-              });
-            });
+            await runWithCronCreatorAuthorityCapability(scope, () =>
+              withGatewayToolCallerIdentity(
+                { ...identity, approvalAuthority: authority },
+                async () => {
+                  identity.cronManagementGrant = bindCronManagementGrant(scope.runId)!.mint(
+                    "cron.update",
+                  );
+                  const params = {
+                    id,
+                    patch: { payload: { kind: "agentTurn", message: "Write a shorter report" } },
+                  };
+                  await cronHandlers["cron.update"]!({
+                    req: { type: "req", id: "edit", method: "cron.update", params },
+                    params,
+                    respond,
+                    context,
+                    client,
+                    isWebchatConnect: () => false,
+                  });
+                },
+              ),
+            );
           } finally {
             revokeCronCreatorAuthorityRunScope(scope);
+            releaseAgentRunDelegatedAuthority(authority);
           }
           expect(respond.mock.calls[0]?.[2]).toBeUndefined();
           expect(respond.mock.calls[0]?.[0]).toBe(true);

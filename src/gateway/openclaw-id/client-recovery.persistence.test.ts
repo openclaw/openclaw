@@ -43,6 +43,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { clearCronJobActive, markCronJobActive } from "../../cron/active-jobs.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
+import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { makeCronStreamOperatorSnapshot } from "../../cron/stream-sandbox.test-support.js";
 import type { CronJobCreate } from "../../cron/types.js";
@@ -730,6 +731,7 @@ it("keeps a committed reset closed across restart until exact successor publicat
     const { connection, owner, open, recovery, request, authority } = context;
     await publish(authority);
     const { pending, proof } = await request();
+    await prepareUserProfileCatalog();
     const reset = await armSignedReset(context, discovery);
     await cron.status();
     const stale = await reset.prepare();
@@ -1163,7 +1165,7 @@ it("previews a v2-only claw without treating recovery registrations as the compl
     expect(await preview()).toMatchObject({
       members: null,
       nodes: null,
-      scheduledWork: { enabled: 1, disabled: 0 },
+      scheduledWork: { enabled: 1, disabled: 1 },
     });
     expect(authority.current()).toEqual(before);
     expect(await readStoredClaw()).toMatchObject(before!);
@@ -1364,6 +1366,7 @@ it("suspends only the OpenClaw ID owner's scheduled work after a signed reset", 
   gateway.cron = cron;
   try {
     await publish(authority);
+    await prepareUserProfileCatalog();
     const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
     const fixture = await recoveryFixture(state.stateDir, profile.id, {
       config,
@@ -1386,12 +1389,31 @@ it("suspends only the OpenClaw ID owner's scheduled work after a signed reset", 
     const local = await cron.add(timer);
     const person = await ensureCanonicalUserProfileForEmail("local@example.test");
     const unrelated = await cron.add(timer, { saver: { profileId: person.id } });
-    const telegram = await cron.add(timer, {
-      saver: { profileId: profile.id },
-      toolsAllowProvenance: {
-        channelRequester: { version: 1, channel: "telegram", accountId: "default", senderId: "1001" },
+    const chat = { sessionKey: "agent:main:telegram:direct:1001", accountId: "default" };
+    const telegram = await cron.add(
+      {
+        ...timer,
+        owner: { agentId: "main", ...chat },
+        payload: { ...timer.payload, toolsAllow: ["read"] },
       },
-    });
+      {
+        saver: { profileId: profile.id },
+        scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+          ownerSessionKey: chat.sessionKey,
+          ownerAccountId: chat.accountId,
+        }),
+        toolsAllowProvenance: {
+          version: 1,
+          source: "final-executable-surface",
+          channelRequester: {
+            version: 1,
+            channel: "telegram",
+            accountId: "default",
+            senderId: "1001",
+          },
+        },
+      },
+    );
     const reset = await armSignedReset(context, discovery);
     expect((await reset.commit()).committed).toBe(true);
     verified = authority.current()!.client_trust!.binding;
