@@ -532,8 +532,6 @@ export function abortChatRunById(
     ops.onRunAborted?.(runId);
   } catch {}
   if (queuedOwner) {
-    // The stream owner has already selected the public tail. The direct Stop message
-    // can also contain saved transcript text; do not put that prefix back on the queue wire.
     const display = message?.[ASSISTANT_DISPLAY_CONTENT_FIELD];
     queuedOwner.commitStop({
       displayMessage: message && display !== undefined ? { ...message, content: display } : message,
