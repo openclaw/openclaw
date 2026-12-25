@@ -268,7 +268,7 @@ Running `enable` again replaces the schedule and any changes you made with `cron
 
 `openclaw status` shows the newest offsite backup. **Settings → Agent Defaults → Session → Backups** in the Control UI and the `backup.status` RPC show the history.
 
-`openclaw doctor` warns when no backup succeeded in the last 14 days, or when an offsite schedule failed or missed three intervals.
+`openclaw doctor` warns if the latest backup or Git push failed, or if no backup succeeded in the last 14 days. It also checks each enabled Git and offsite schedule for failures and warns if the destination has no successful run or its last success is more than three intervals old.
 
 ### Record external backup jobs
 
