@@ -67,6 +67,21 @@ vi.mock("../plugins/host-hook-cleanup.js", async (load) => {
   };
 });
 
+vi.mock("../agents/harness/registry.js", async (load) => {
+  const actual = await load<typeof import("../agents/harness/registry.js")>();
+  return {
+    ...actual,
+    resetRegisteredAgentHarnessSessions: async (
+      ...args: Parameters<typeof actual.resetRegisteredAgentHarnessSessions>
+    ) => {
+      const hook = beforeResetSaved.run;
+      beforeResetSaved.run = undefined;
+      await hook?.();
+      return actual.resetRegisteredAgentHarnessSessions(...args);
+    },
+  };
+});
+
 /** A real Gateway, real background commands and a provider that can be failed or held. */
 async function withBackgroundCommands(
   name: string,
@@ -88,6 +103,8 @@ async function withBackgroundCommands(
     results: () => Promise<Array<{ state: string; endCause?: string }>>;
     blockTurns: (blocked: boolean) => void;
     startOver: () => Promise<unknown>;
+    /** Starts over with a chat message instead of the button. */
+    typeNew: () => Promise<unknown>;
     shown: () => Promise<unknown[]>;
     pause: () => Promise<() => Promise<unknown>>;
   }) => Promise<void>,
@@ -216,6 +233,24 @@ async function withBackgroundCommands(
           blockTurns,
           startOver: () =>
             fixture.client.request("sessions.reset", { key: sessionKey, reason: "new" }),
+          typeNew: async () => {
+            const { runId } = await fixture.client.request<{ runId: string }>("chat.send", {
+              sessionKey,
+              message: "/new",
+              idempotencyKey: randomUUID(),
+            });
+            return await vi.waitFor(
+              async () => {
+                const ended = await fixture.client.request<{ status: string }>("agent.wait", {
+                  runId,
+                  timeoutMs: 1_000,
+                });
+                expect(["ok", "error"]).toContain(ended.status);
+                return ended.status;
+              },
+              { timeout: 60_000 },
+            );
+          },
           shown: async () =>
             (
               await fixture.client.request<{ messages: Array<{ role: string; content: unknown }> }>(
@@ -497,10 +532,12 @@ it.skipIf(process.platform === "win32").each([
 );
 
 it.skipIf(process.platform === "win32").each([
-  { name: "keeps the second result of a request when a refused reset stops", refused: true },
-  { name: "closes the second result of a request when a saved reset stops", refused: false },
-])("$name the turn for the first", { timeout: 300_000 }, ({ refused }) =>
-  withBackgroundCommands(`exec-wake-sibling-${refused}`, 2, async (chat) => {
+  { name: "keeps the second result of a request when a refused reset", refused: true },
+  { name: "keeps the second result of a request when a refused /new", refused: true, typed: true },
+  { name: "closes the second result of a request when a saved reset", refused: false },
+  { name: "closes the second result of a request when a saved /new", refused: false, typed: true },
+])("$name stops the turn for the first", { timeout: 300_000 }, ({ refused, typed }) =>
+  withBackgroundCommands(`exec-wake-sibling-${refused}-${typed}`, 2, async (chat) => {
     chat.provider("hold");
     chat.finish(1);
     await eventually(() => expect(chat.wakes()).toHaveLength(1));
@@ -510,14 +547,24 @@ it.skipIf(process.platform === "win32").each([
       beforeResetSaved.run = async () => {
         throw new Error("the reset was refused");
       };
-      await expect(chat.startOver()).rejects.toThrow();
+      if (typed) {
+        await chat.typeNew();
+        expect(beforeResetSaved.run).toBeUndefined();
+      } else {
+        await expect(chat.startOver()).rejects.toThrow();
+      }
       chat.provider("answer");
       await eventually(() => expect(chat.seen(chat.wakes().at(-1))).toEqual([1, 1]));
       expect(chat.seen(await chat.ask("Did the commands finish?"))).toEqual([1, 1]);
       expect(await chat.waiting()).toBe(0);
     } else {
-      await chat.startOver();
-      chat.provider("answer");
+      if (typed) {
+        chat.provider("answer");
+        await chat.typeNew();
+      } else {
+        await chat.startOver();
+        chat.provider("answer");
+      }
       expect(await chat.results()).toContainEqual({ state: "cancelled", endCause: "reset" });
       expect(await chat.waiting()).toBe(0);
       expect(chat.seen(await chat.ask("Something new."))).toEqual([0, 0]);
