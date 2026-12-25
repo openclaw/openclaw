@@ -77,6 +77,22 @@ function captureFailure(capture: () => unknown) {
   return captureThrown(capture, "Expected capture to fail");
 }
 
+it("excludes Finder metadata from package captures and their source digest", () => {
+  const source = fixture(Buffer.from("initial"), "fixture.dat");
+  const metadata = path.join(source.directory, ".DS_Store");
+  fs.writeFileSync(metadata, "initial Finder metadata");
+  const first = source.capture();
+
+  fs.writeFileSync(metadata, "rewritten Finder metadata");
+  const second = source.capture();
+
+  expect(fs.existsSync(path.join(path.dirname(second.resolve(source.filename)), ".DS_Store"))).toBe(
+    false,
+  );
+  expect(second.sourceDigest).toBe(first.sourceDigest);
+  expectBytes(second.resolve(source.filename), source.bytes);
+});
+
 it("rejects changed private worker bytes during host receipt verification and retires the directory", async () => {
   const source = fixture(Buffer.from("initial"), "handoff.dat");
   const createBatch = fsSafeAdvanced.createRootFileOpenBatchSync;
@@ -113,7 +129,7 @@ it("rejects changed private worker bytes during host receipt verification and re
     preparePluginGenerationArtifact({ rootDir: source.directory, source: source.filename }).then(
       async ({ artifact }) => artifact.disposeAsync(),
     ),
-  ).rejects.toThrow(reloadError);
+  ).rejects.toThrow(/hash mismatch for .*handoff\.dat during receipt verification/);
   expect(changed).toBeDefined();
   expect(fs.existsSync(changed!)).toBe(false);
   expectBytes(source.filename, source.bytes);
@@ -291,7 +307,7 @@ it.each(["replacement", "growth"] as const)(
       expect(readText(source.filename)).toBe("replacement");
     } else {
       expect(failure).toMatchObject({
-        message: "Plugin source changed while preparing its reload; retry after the edit finishes.",
+        message: `${reloadError}: copy of ${source.filename} exceeded the admitted size.`,
         cause: { code: "too-large" },
       });
     }
