@@ -877,11 +877,13 @@ export function buildChatItems(
   let streamOnset: Extract<ChatItem, { kind: "stream" }> | undefined;
   if (showWorkingIndicator) {
     const workingProgress = resolveProgress();
-    const workingRunId = props.runId ?? workingProgress.runId;
+    const workingRunId = props.runId ?? workingProgress.runId ?? props.soleActiveRunId;
+    const rowRunId = props.runId ?? props.soleActiveRunId;
+    const rowStart = rowRunId && rowRunId === workingRunId ? props.workingStartedAt : undefined;
     const indicator: Extract<ChatItem, { kind: "reading-indicator" }> = {
       kind: "reading-indicator",
       key: workingProgress.key,
-      startedAt: props.workingStartedAt ?? workingProgress.startedAt,
+      startedAt: rowStart ?? workingProgress.startedAt,
       ...optionalRunIdentity(workingRunId),
     };
     const contentEnd = insertionIndexesForBounds(items, activeTurnBounds).maximum;

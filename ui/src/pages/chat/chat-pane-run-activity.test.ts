@@ -119,15 +119,22 @@ async function workingTime({ pane, context }: ReturnType<typeof createRefreshCha
   return time;
 }
 
-it.each([true, false])(
-  "times a restored reply before the list arrives (snapshot: %s)",
-  async (snapshot) => {
+it.each([
+  { snapshot: "untimed", rowStart: 25_000 },
+  { snapshot: "missing", rowStart: 25_000 },
+  { snapshot: "timed", rowStart: 95_000 },
+  { snapshot: "timed", rowStart: 10_000 },
+])(
+  "times a restored reply (snapshot: $snapshot, row start: $rowStart)",
+  async ({ snapshot, rowStart }) => {
     vi.spyOn(Date, "now").mockReturnValue(100_000);
     const runId = "restored-" + snapshot;
     const history = activeHistory(runId);
-    history.sessionInfo!.startedAt = 25_000;
+    history.sessionInfo!.startedAt = rowStart;
     history.messages = [message("user", "Check")];
-    if (!snapshot) {
+    if (snapshot === "timed") {
+      history.inFlightRun!.startedAt = 25_000;
+    } else if (snapshot === "missing") {
       delete history.inFlightRun;
     }
     const chat = createRefreshChatPane(
@@ -137,7 +144,10 @@ it.each([true, false])(
     );
     chat.state.sessionKey = "main";
     await loadChatHistory(chat.state);
-    if (!snapshot) {
+    if (snapshot === "timed") {
+      chat.state.sessionsResult = sessionsResult([history.sessionInfo!]);
+    }
+    if (snapshot === "missing") {
       emitGatewayEvent(chat.state, "chat", {
         sessionKey: "main",
         runId,
@@ -149,6 +159,28 @@ it.each([true, false])(
     expect(await workingTime(chat)).toBe("1m 15s");
   },
 );
+
+it("does not time an unacknowledged interrupt from the previous reply's row", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(100_000);
+  const chat = createRefreshChatPane(createGatewayBrowserClientFixture());
+  chat.state.sessionKey = "main";
+  chat.state.chatMessages = [message("user", "Check")];
+  chat.state.sessionsResult = sessionsResult([
+    { ...activeHistory("previous").sessionInfo!, startedAt: 25_000 },
+  ]);
+  chat.state.chatQueue = [
+    {
+      id: "interrupt",
+      text: "Check instead",
+      createdAt: 95_000,
+      sendSubmittedAtMs: 95_000,
+      sendState: "sending",
+      sendRunId: "next",
+      queueMode: "interrupt",
+    },
+  ];
+  expect(await workingTime(chat)).toBe("5s");
+});
 
 it("times a new chat independently when two Gateways reuse the same run ID", async () => {
   vi.spyOn(Date, "now").mockReturnValue(100_000);

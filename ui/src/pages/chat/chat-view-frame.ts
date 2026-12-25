@@ -331,10 +331,9 @@ export function createChatViewFrame(
     loading: props.loading && !placementStartup,
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,
     workingStartedAt:
-      runStart(props.selectedSession) ??
       (props.runId && history?.sessionId === historyState?.currentSessionId
         ? runStart(history?.sessionInfo)
-        : undefined),
+        : undefined) ?? runStart(props.selectedSession),
     queue,
     initialTurnId: props.placementStartup?.initialTurn?.id,
     pendingInputs: displayedPendingInputs,

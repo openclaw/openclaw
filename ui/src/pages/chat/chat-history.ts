@@ -199,6 +199,7 @@ export async function loadChatHistory(
         if (opts.deferBranches !== true) {
           void refreshChatBranches(state, { ifStale: true });
         }
+        const { inFlightRun, sessionInfo } = result;
         setChatHistoryLoad(state, {
           phase: "committed",
           sessions,
@@ -206,7 +207,12 @@ export async function loadChatHistory(
           connectionEpoch,
           sessionKey,
           requestAgentId,
-          sessionInfo: result.sessionInfo,
+          sessionInfo:
+            inFlightRun?.startedAt &&
+            sessionInfo?.activeRunIds?.length === 1 &&
+            sessionInfo.activeRunIds[0] === inFlightRun.runId
+              ? { ...sessionInfo, startedAt: inFlightRun.startedAt }
+              : sessionInfo,
           deltaCursor: result.deltaCursor,
           sessionId: historySessionId(result) ?? (creationPending ? undefined : null),
         });
