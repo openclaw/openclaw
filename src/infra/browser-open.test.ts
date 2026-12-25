@@ -23,8 +23,13 @@ const { detect, execFile, readRelease, launch, launchDetached, success } = vi.ho
   };
 });
 
+const container = vi.hoisted(() => vi.fn(() => false));
+
 // mock-isolation: Model platform opener availability independently of installed host binaries.
 vi.mock("./detect-binary.js", () => ({ detectBinary: detect }));
+
+// mock-isolation: Keep WSL expectations independent of a containerized test runner.
+vi.mock("./container-environment.js", () => ({ isContainerEnvironment: container }));
 
 vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -85,6 +90,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  container.mockReset().mockReturnValue(false);
   detect.mockReset().mockResolvedValue(false);
   execFile.mockReset().mockReturnValue("");
   readRelease.mockReset().mockResolvedValue("6.8.0-generic");
@@ -218,6 +224,14 @@ describe("browser support and launch", () => {
         expect(launch).not.toHaveBeenCalled();
       },
     );
+
+    it("does not open a browser on the Windows host from a container on WSL", async () => {
+      container.mockReturnValue(true);
+
+      await expect(detectSupport({ localFile: true })).resolves.toEqual({ ok: false });
+      await expect(openLocalFile(handoffFile)).resolves.toBe(false);
+      expect(launch).not.toHaveBeenCalled();
+    });
 
     it("keeps the Windows opener out of the generic URL path", async () => {
       await expect(detectSupport()).resolves.toEqual({ ok: false });

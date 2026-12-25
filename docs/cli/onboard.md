@@ -104,7 +104,7 @@ Plain `openclaw onboard` does this:
 4. Tests your choice with a real request. Nothing is saved until the test passes. If it fails, choose again.
 5. Offers to copy memories from Claude Code, Codex, and Hermes into `memory/imports/` in the workspace. You can also do this later from the Control UI [Memory import page](/web/control-ui/settings#import-agent-memory).
 6. Sets up the workspace and Gateway, then recommends plugins and skills for your installed apps. The app names go to your model and ClawHub search. Turn this off with [`wizard.appRecommendations`](/gateway/config-runtime#wizard).
-7. Opens the Control UI and gives that browser lasting administrator access. Over SSH or without a display it prints a dashboard URL, with an SSH port-forward command for a loopback Gateway. In a local WSL session without a Linux browser opener, it opens the default Windows browser. If WSL cannot start Windows programs, it prints the dashboard URL to open there yourself. If the browser does not connect, it continues in the terminal.
+7. Opens the Control UI and gives that browser lasting administrator access. Over SSH or without a display it prints a dashboard URL, with an SSH port-forward command for a loopback Gateway. In a local WSL session without a Linux browser opener, it tries the default Windows browser. If that browser does not open, it prints the dashboard URL to open there yourself. If the browser does not connect, it continues in the terminal.
 
 **Skip for now** prepares the workspace and Gateway config, then exits without starting the Gateway.
 Run `openclaw onboard` again when you are ready to connect a model.

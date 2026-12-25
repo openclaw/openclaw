@@ -10,6 +10,7 @@ import { resolveLeastPrivilegeOperatorScopesForMethod } from "../gateway/method-
 import { createPresenceRecipientProjection } from "../gateway/presence-projection.js";
 import * as browserHandoff from "../infra/browser-handoff.js";
 import * as browserOpen from "../infra/browser-open.js";
+import * as containerEnvironment from "../infra/container-environment.js";
 import * as browserChoice from "../infra/control-ui-browser.js";
 import * as wsl from "../infra/wsl.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -28,6 +29,7 @@ function createMocks() {
     resolveControlUiBrowser: vi.spyOn(browserChoice, "resolveControlUiBrowser"),
     resolveAdvertisedControlUiLinks: vi.spyOn(uiLinks, "resolveAdvertisedControlUiLinks"),
     isWSL: vi.spyOn(wsl, "isWSL"),
+    isContainerEnvironment: vi.spyOn(containerEnvironment, "isContainerEnvironment"),
   };
 }
 let sharedMocks: ReturnType<typeof createMocks>;
@@ -73,6 +75,7 @@ beforeEach(async () => {
   sharedMocks.openUrlPrivately.mockResolvedValue(true);
   sharedMocks.resolveControlUiBrowser.mockResolvedValue({ canOpen: true });
   sharedMocks.isWSL.mockResolvedValue(false);
+  sharedMocks.isContainerEnvironment.mockReturnValue(false);
 });
 
 afterEach(() => {
@@ -243,6 +246,14 @@ it("keeps SSH tunnel advice for a WSL Gateway reached over SSH", async () => {
   mockProcessPlatform("linux");
   sharedMocks.isWSL.mockResolvedValue(true);
   vi.stubEnv("SSH_CONNECTION", "192.0.2.1 12345 192.0.2.2 22");
+  await runHandoff({});
+  expect(displayedNotes()).toContain("ssh -N -L 18789:127.0.0.1:18789");
+});
+
+it("keeps SSH tunnel advice for a Gateway in a container on a WSL host", async () => {
+  mockProcessPlatform("linux");
+  sharedMocks.isWSL.mockResolvedValue(true);
+  sharedMocks.isContainerEnvironment.mockReturnValue(true);
   await runHandoff({});
   expect(displayedNotes()).toContain("ssh -N -L 18789:127.0.0.1:18789");
 });
