@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { listAgentIds, resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
+import {
+  listAgentIds,
+  resolveAgentConfig,
+  resolveSessionAgentIdStrict,
+} from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
@@ -366,10 +370,21 @@ export default definePluginEntry({
           respond(true, { blocked: "restart" });
           return;
         }
-        const { listWorkspaceMemoryFiles } = await import("./src/memory-workspace-files.js");
+        const { importCanReadExtraFolders, listWorkspaceMemoryFiles } =
+          await import("./src/memory-workspace-files.js");
         for (const id of listAgentIds(config)) {
           const search = resolveMemorySearchSourceConfig(config, id);
           const workspace = api.runtime.agent.resolveAgentWorkspaceDir(config, id);
+          if (
+            !importCanReadExtraFolders(
+              config,
+              resolveAgentConfig(config, id),
+              workspace,
+              search.extraPaths,
+            )
+          ) {
+            throw new Error("This agent can’t read every configured memory folder.");
+          }
           const files = await listWorkspaceMemoryFiles(
             workspace,
             search.extraPaths,
