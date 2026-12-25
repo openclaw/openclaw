@@ -1,4 +1,5 @@
 import { isKnownTransportErrorCode } from "../shared/assistant-error-format.js";
+import { API_KEY_EXPIRED_ERROR_CODE } from "../shared/provider-run-failure-shape.js";
 
 export function shouldRedactStructuredAuthorizationCode(
   normalizedKey: string,
@@ -6,7 +7,11 @@ export function shouldRedactStructuredAuthorizationCode(
   value?: string,
   objectPath = true,
 ): boolean {
-  if (normalizedKey !== "code") {
+  if (
+    normalizedKey !== "code" ||
+    value === "invalid_api_key" ||
+    value === API_KEY_EXPIRED_ERROR_CODE
+  ) {
     return false;
   }
   const transportCode = objectPath ? value : undefined;
