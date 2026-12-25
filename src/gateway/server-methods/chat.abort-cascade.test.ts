@@ -20,7 +20,10 @@ import type { AgentHarness } from "../../agents/harness/types.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import * as chatAbortDescendants from "../../agents/subagents/cancel-descendants.js";
 import { getSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
-import { waitForUnaddedSubagentResultsNotice } from "../../agents/subagents/registry/subagent-unadded-results-notice.js";
+import {
+  recordUnaddedSubagentResults,
+  waitForUnaddedSubagentResultsNotice,
+} from "../../agents/subagents/registry/subagent-unadded-results-notice.js";
 import { releaseSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
@@ -342,6 +345,19 @@ describe("descendant cascade ownership", () => {
     } finally {
       stopDescendants.mockRestore();
     }
+  });
+
+  it("writes no note into a chat that was reset after the Stop", async () => {
+    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+    await recordUnaddedSubagentResults({
+      requesterSessionKey: mainIdentity.sessionKey,
+      requesterAgentId: mainIdentity.agentId,
+      transcript: { sessionId: "before-the-reset" },
+      count: 1,
+    });
+    expect(JSON.stringify(await loadTranscriptEvents(mainIdentity))).not.toContain(
+      "subagent-results-not-added",
+    );
   });
 
   it("still cancels the stopped turn's children when a hidden run blocks a whole-session Stop", async () => {

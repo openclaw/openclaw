@@ -1925,7 +1925,44 @@ describe("killSubagentRunAdmin", () => {
       failed: 1,
       error: expect.stringContaining("drop write rejected"),
     });
+    expect(result).toMatchObject({ undroppedResults: 1 });
     expect(result.unaddedResults).toBeUndefined();
+  });
+
+  it("leaves the results of a newer run of the same subagent alone", async () => {
+    const { run, storePath, childSessionKey } = await storedRun("reused-subagent", {
+      ...adminOwner,
+      ...pendingCompletion(Date.now() - 3_000),
+    });
+    const successor = await addRun(
+      runFixture("reused-subagent-successor", {
+        ...otherOwner,
+        childSessionKey,
+        childSessionIdentity: run.childSessionIdentity,
+        createdAt: Date.now() - 1_000,
+        startedAt: Date.now() - 1_000,
+      }),
+    );
+    const nested = (suffix: string, requesterTurnRunId: string) =>
+      addRun(
+        runFixture(suffix, {
+          ...runOwner(childSessionKey),
+          ...pendingCompletion(Date.now() - 500),
+          requesterTurnRunId,
+        }),
+      );
+    const own = await nested("reused-subagent-own-result", run.runId);
+    const foreign = await nested("reused-subagent-newer-result", successor.runId);
+
+    await killSessionSubagentRuns({
+      cfg: cfgWithSessionStore(storePath),
+      sessionKey: run.requesterSessionKey,
+      agentId: "main",
+    });
+
+    expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+    expect(subagentRuns.get(own.runId)?.delivery?.status).toBe("not_required");
+    expect(subagentRuns.get(foreign.runId)?.delivery?.status).toBe("pending");
   });
 
   it("counts a finished result that was queued to wake the stopped parent", async () => {

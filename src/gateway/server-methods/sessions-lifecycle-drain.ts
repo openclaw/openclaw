@@ -131,6 +131,7 @@ export async function prepareSessionLifecycleDrain(
       requesterSessionKey: params.sessionKey,
       requesterAgentId: params.agentId,
       storePath: params.storePath,
+      transcript: params.session?.ok ? params.session.value.entry : undefined,
       count,
     });
   };
@@ -277,6 +278,11 @@ export async function prepareSessionLifecycleDrain(
     }
     if (abortResult.error) {
       throw new Error(abortResult.error.message);
+    }
+    if (abortResult.descendants?.undroppedResults) {
+      throw blocked(
+        `Couldn't ${params.action} this chat because results from its subagents could not be cleared. Retry in a moment.`,
+      );
     }
     const controllerDrain = prepared.controllerDrain();
     void controllerDrain.catch(() => {});

@@ -1,4 +1,5 @@
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { releaseOrphanedSubagentResults } from "./subagent-kept-results.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   restoreSubagentRunsFromDisk,
@@ -53,7 +54,9 @@ export function createSubagentRegistryRestorer(config: {
     restoreOnce,
     activate(): Promise<void> {
       config.ensureListener();
-      return restoreOnce(true);
+      return restoreOnce(true).then(() => {
+        void releaseOrphanedSubagentResults();
+      });
     },
     reset() {
       restored = false;

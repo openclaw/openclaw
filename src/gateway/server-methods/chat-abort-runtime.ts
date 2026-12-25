@@ -380,13 +380,18 @@ export async function abortChatRunsForSessionKeyWithPartials(
     void recordUnaddedSubagentResults({
       requesterSessionKey: requester.controllerSessionKey,
       requesterAgentId: requester.controllerAgentId,
+      transcript: params.session?.ok ? params.session.value.entry : undefined,
       count: descendants.unaddedResults,
     });
   }
   await settleChatAbortPersistence(() => plan.finish(), failure);
   return {
     ...result,
-    aborted: result.aborted || Boolean(descendants?.killed || descendants?.continuationRetired),
+    aborted:
+      result.aborted ||
+      Boolean(
+        descendants?.killed || descendants?.continuationRetired || descendants?.unaddedResults,
+      ),
     descendants,
   };
 }

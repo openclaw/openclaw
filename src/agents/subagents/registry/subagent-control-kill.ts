@@ -460,6 +460,7 @@ export async function killAllControlledSubagentRuns(params: {
       killed: 0;
       labels: string[];
       unaddedResults?: number;
+      undroppedResults?: number;
       execAborted?: boolean;
       continuationRetired?: true;
     }
@@ -590,6 +591,7 @@ async function killSelectedSubagentRuns(
     });
     return { ...stopped, ...collectKillErrors(acceptedTrees) };
   });
+  const undropped = dropErrors.length > 0 ? { undroppedResults: dropErrors.length } : {};
   const earlierErrors = [...(params.preparationErrors ?? []), ...dropErrors];
   result.errors.unshift(...earlierErrors);
   result.failed += earlierErrors.length;
@@ -600,6 +602,7 @@ async function killSelectedSubagentRuns(
       failed: result.failed,
       killed: result.killed,
       labels: result.labels,
+      ...undropped,
       ...(unaddedResults > 0 ? { unaddedResults } : {}),
       ...(result.execAborted ? { execAborted: true } : {}),
       ...(result.continuationRetired ? { continuationRetired: true as const } : {}),
@@ -609,6 +612,7 @@ async function killSelectedSubagentRuns(
     status: "ok" as const,
     killed: result.killed,
     labels: result.labels,
+    ...undropped,
     ...(unaddedResults > 0 ? { unaddedResults } : {}),
     ...(result.execAborted ? { execAborted: true } : {}),
     ...(result.continuationRetired ? { continuationRetired: true as const } : {}),

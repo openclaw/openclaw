@@ -5,7 +5,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
-import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
+import {
+  deleteSessionEntryLifecycle,
+  replaceSessionEntry,
+} from "../../../config/sessions/session-accessor.js";
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { ensureContextEnginesInitialized } from "../../../context-engine/init.js";
 import { resolveContextEngine } from "../../../context-engine/registry.js";
@@ -19,7 +22,10 @@ import {
   captureSubagentCompletionReply,
   runSubagentAnnounceFlow,
 } from "../announce/subagent-announce.js";
-import { releaseKeptSubagentResults } from "./subagent-control-drop-results.js";
+import {
+  releaseKeptSubagentResults,
+  releaseOrphanedSubagentResults,
+} from "./subagent-kept-results.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
@@ -395,6 +401,35 @@ describe("subagent registry archive behavior", () => {
     expect(deleteSession).not.toHaveBeenCalled();
 
     await releaseKeptSubagentResults("agent:main:main", "main");
+    await restoreSubagentRunMetadata(subagentRuns, captureOpenClawStateWorkerContext(), noop);
+    await sweepAndSettleCleanup();
+    expectSingleDelete();
+    await waitForNoRequesterRuns();
+  });
+
+  it("removes a result Stop left out after a restart only when its parent chat is gone", async () => {
+    currentConfig = { agents: { defaults: { subagents: { archiveAfterMinutes: 0 } } } };
+    setRuntimeConfigSnapshot(currentConfig);
+    const parent = { agentId: "main", sessionKey: "agent:main:main" };
+    const storePath = resolvePhysicalSessionStorePath(parent);
+    await addExpiredRun({
+      requesterStorePath: storePath,
+      delivery: { status: "not_required", discardedAt: Date.now() },
+      suppressCompletionDelivery: true,
+      cleanupCompletedAt: Date.now(),
+      archiveAtMs: undefined,
+    });
+    await replaceSessionEntry(parent, { sessionId: "parent-session", updatedAt: Date.now() });
+    await releaseOrphanedSubagentResults();
+    expect(subagentRuns.get("run-expired")?.delivery?.discardedAt).toBeDefined();
+
+    await deleteSessionEntryLifecycle({
+      agentId: parent.agentId,
+      storePath,
+      archiveTranscript: false,
+      target: { canonicalKey: parent.sessionKey, storeKeys: [parent.sessionKey] },
+    });
+    await releaseOrphanedSubagentResults();
     await restoreSubagentRunMetadata(subagentRuns, captureOpenClawStateWorkerContext(), noop);
     await sweepAndSettleCleanup();
     expectSingleDelete();

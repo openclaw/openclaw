@@ -4,39 +4,41 @@ import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { waitForSubagentHistorySaves } from "../completion/subagent-completion-admission.store.js";
 import {
+  resolveSubagentChildAgentId,
+  resolveSubagentChildAuthority,
+} from "./subagent-child-owner-match.js";
+import { canTraverseToChildRun, type KillSelection } from "./subagent-control-kill-scope.js";
+import {
   captureSubagentControllerInputWithdrawal,
   cancelClaimedSubagentControllerInputs,
 } from "./subagent-controller-inputs.js";
-import {
-  hasPendingRequesterDelivery,
-  keepsUndeliveredSubagentResult,
-  pendingLateExecRunId,
-} from "./subagent-delivery-state.js";
+import { hasPendingRequesterDelivery, pendingLateExecRunId } from "./subagent-delivery-state.js";
 import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
-import {
-  createSubagentRetirementBatch,
-  mutateSubagentRuns,
-} from "./subagent-registry-persistence.js";
-import { listSubagentRunsForRequester } from "./subagent-registry-read.js";
+import { createSubagentRetirementBatch } from "./subagent-registry-persistence.js";
+import { listRunsForControllerFromRuns } from "./subagent-registry-queries.js";
 import { retireSubagentObligations } from "./subagent-registry.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
+type ResultSelection = Pick<
+  KillSelection,
+  "cfg" | "exactRunSelection" | "ownsRoot" | "assertCurrent"
+> & { runs: readonly SubagentRunRecord[] };
 type Withdrawal = ReturnType<typeof captureSubagentControllerInputWithdrawal>;
 
-function selectResults(
-  kind: "waiting" | "waking",
-  roots: readonly SubagentRunRecord[],
-  ownsRoot: ((entry: SubagentRunRecord) => boolean) | undefined,
-) {
+function selectResults(kind: "waiting" | "waking", selection: ResultSelection) {
   const waiting = new Map<string, { entry: SubagentRunRecord; root: boolean }>();
   const visited = new Set<string>();
   const select = (snapshot: SubagentRunRecord | undefined, root: boolean) => {
     const entry = snapshot && getCurrentSubagentRunOwner(subagentRuns, snapshot);
-    if (!entry || visited.has(entry.runId) || (root && ownsRoot?.(entry) === false)) {
+    if (!entry || visited.has(entry.runId) || (root && selection.ownsRoot?.(entry) === false)) {
       return;
     }
     visited.add(entry.runId);
+    const owned = resolveSubagentChildAuthority(entry).status !== "mismatch";
+    if (!root && !owned) {
+      return;
+    }
     if (
       entry.execution.status === "terminal" &&
       !isSubagentPausedByYield(entry) &&
@@ -46,64 +48,29 @@ function selectResults(
     ) {
       waiting.set(entry.runId, { entry, root });
     }
-    if (isDashboardSessionKey(entry.childSessionKey)) {
+    const childAgentId = resolveSubagentChildAgentId(entry);
+    if (!owned || !childAgentId || isDashboardSessionKey(entry.childSessionKey)) {
       return;
     }
-    for (const id of subagentRuns.readLookup.selectControllers(new Set([entry.childSessionKey]))) {
-      select(subagentRuns.get(id), false);
+    const children = listRunsForControllerFromRuns(
+      subagentRuns,
+      entry.childSessionKey,
+      childAgentId,
+    );
+    for (const child of children) {
+      if (canTraverseToChildRun(entry, child, selection)) {
+        select(child, false);
+      }
     }
   };
-  for (const root of roots) {
+  for (const root of selection.runs) {
     select(root, true);
   }
   return waiting;
 }
 
-export async function releaseKeptSubagentResults(
-  requesterSessionKey: string,
-  requesterAgentId: string,
-): Promise<void> {
-  const kept = listSubagentRunsForRequester(requesterSessionKey, { requesterAgentId }).filter(
-    keepsUndeliveredSubagentResult,
-  );
-  if (kept.length === 0) {
-    return;
-  }
-  await mutateSubagentRuns(
-    kept.map((entry) => entry.runId),
-    (rows) => ({
-      value: undefined,
-      postimages: new Map(
-        kept.flatMap((entry) => {
-          const current = rows.get(entry.runId);
-          return current && keepsUndeliveredSubagentResult(current)
-            ? [
-                [
-                  entry.runId,
-                  {
-                    ...current,
-                    delivery: {
-                      ...current.delivery,
-                      status: "not_required" as const,
-                      discardedAt: undefined,
-                    },
-                    cleanupCompletedAt: undefined,
-                  },
-                ] as const,
-              ]
-            : [];
-        }),
-      ),
-    }),
-  );
-}
-
-export function holdWaitingSubagentResults(params: {
-  runs: readonly SubagentRunRecord[];
-  ownsRoot?: (entry: SubagentRunRecord) => boolean;
-  assertCurrent?: () => void;
-}) {
-  const select = (kind: "waiting" | "waking") => selectResults(kind, params.runs, params.ownsRoot);
+export function holdWaitingSubagentResults(params: ResultSelection) {
+  const select = (kind: "waiting" | "waking") => selectResults(kind, params);
   const withdrawals = new Map<string, NonNullable<Withdrawal>>();
   for (const [runId, { entry }] of select("waiting")) {
     const withdrawal = captureSubagentControllerInputWithdrawal(entry);

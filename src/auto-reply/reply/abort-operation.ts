@@ -380,6 +380,7 @@ export async function stopSubagentsForRequester(params: {
         }
       : undefined;
   const preparation = params.prepareRequesterSession;
+  let requesterSession = params.requesterSession;
   let selected = captureExecRequestSubagentSelection({
     ...selectionParams,
     sessionOrigin: sessionOrigin(params.requesterSession),
@@ -402,9 +403,10 @@ export async function stopSubagentsForRequester(params: {
     },
     prepare: preparation
       ? async () => {
+          requesterSession = await preparation();
           selected = captureExecRequestSubagentSelection({
             ...selectionParams,
-            sessionOrigin: sessionOrigin(await preparation()),
+            sessionOrigin: sessionOrigin(requesterSession),
           });
         }
       : undefined,
@@ -434,6 +436,8 @@ export async function stopSubagentsForRequester(params: {
   void recordUnaddedSubagentResults({
     requesterSessionKey: requesterKey,
     requesterAgentId: controllerAgentId,
+    storePath: requesterSession?.storePath,
+    transcript: requesterSession,
     count: result.unaddedResults ?? 0,
   });
   return {

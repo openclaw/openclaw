@@ -1,0 +1,88 @@
+import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
+import { isIncognitoSessionKey, parseAgentSessionKey } from "../../../routing/session-key.js";
+import { keepsUndeliveredSubagentResult } from "./subagent-delivery-state.js";
+import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
+import { subagentRuns } from "./subagent-registry-memory.js";
+import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
+import { listSubagentRunsForRequester } from "./subagent-registry-read.js";
+import type { SubagentRunRecord } from "./subagent-registry.types.js";
+
+async function releaseRuns(runs: readonly SubagentRunRecord[]): Promise<void> {
+  if (runs.length === 0) {
+    return;
+  }
+  await mutateSubagentRuns(
+    runs.map((entry) => entry.runId),
+    (rows) => {
+      const postimages = new Map<string, SubagentRunRecord>();
+      for (const { runId } of runs) {
+        const current = rows.get(runId);
+        if (current && keepsUndeliveredSubagentResult(current)) {
+          postimages.set(runId, {
+            ...current,
+            delivery: { ...current.delivery, status: "not_required", discardedAt: undefined },
+            cleanupCompletedAt: undefined,
+          });
+        }
+      }
+      return { value: undefined, postimages };
+    },
+  );
+}
+
+/** Lets normal cleanup remove finished subagents whose parent chat was deleted. */
+export async function releaseKeptSubagentResults(
+  requesterSessionKey: string,
+  requesterAgentId: string,
+): Promise<void> {
+  try {
+    await releaseRuns(
+      listSubagentRunsForRequester(requesterSessionKey, { requesterAgentId }).filter(
+        keepsUndeliveredSubagentResult,
+      ),
+    );
+  } catch (error) {
+    subagentRegistryLog.warn("could not release subagents kept for a deleted chat", {
+      error: formatErrorMessage(error),
+    });
+  }
+}
+
+/** Finishes that release after a restart when the deletion could not. */
+export async function releaseOrphanedSubagentResults(): Promise<void> {
+  const byRequester = new Map<string, SubagentRunRecord[]>();
+  for (const entry of subagentRuns.values()) {
+    if (keepsUndeliveredSubagentResult(entry)) {
+      const key = JSON.stringify([entry.requesterStorePath, entry.requesterSessionKey]);
+      byRequester.set(key, [...(byRequester.get(key) ?? []), entry]);
+    }
+  }
+  for (const runs of byRequester.values()) {
+    const requesterSessionKey = runs[0]?.requesterSessionKey;
+    const requesterStorePath = runs[0]?.requesterStorePath;
+    const agentId = parseAgentSessionKey(requesterSessionKey)?.agentId;
+    if (
+      !requesterSessionKey ||
+      !agentId ||
+      !requesterStorePath ||
+      isIncognitoSessionKey(requesterSessionKey)
+    ) {
+      continue;
+    }
+    try {
+      const requester = await readSessionEntryReadOnlyInWorker({
+        agentId,
+        sessionKey: requesterSessionKey,
+        storePath: requesterStorePath,
+      });
+      if (!requester) {
+        await releaseRuns(runs);
+      }
+    } catch (error) {
+      subagentRegistryLog.warn("could not check the chat of a kept subagent", {
+        error: formatErrorMessage(error),
+      });
+    }
+  }
+}
