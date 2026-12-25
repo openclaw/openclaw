@@ -99,7 +99,11 @@ export function buildRequesterSettleWakeMessage(params: {
         ? "[Subagent Context] Child results are internal input, not a message from the user. Write your answer to the user of the original conversation, addressed to them directly, under that conversation's normal reply rules: if replies there must go through the message tool, send your answer with it. Continue any unfinished work, and avoid repeating an update already delivered."
         : params.requireVisibleReply
           ? "[Subagent Context] Child completion delivery is internal; the original user request still requires your visible final answer only after the requested outcome is complete or genuinely blocked."
-          : "[Subagent Context] Review the settled results and continue any unfinished work. Avoid repeating a consolidated final answer that was already delivered.",
+          : `[Subagent Context] Review the settled results and continue any unfinished work. ${
+              pending.length === 0 && deliveredChildren.length === params.children.length
+                ? "The user has seen only your replies, not these results: if any request they made is still unanswered, answer it now, covering every open one. "
+                : ""
+            }Avoid repeating a consolidated final answer that was already delivered.`,
     ...(modelRouteChange
       ? [
           modelRouteChange,

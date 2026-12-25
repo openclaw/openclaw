@@ -4,10 +4,7 @@ import {
   restartResumeMarkerMatchesRun,
 } from "../../../config/sessions/session-restart-resume-scope.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
-import {
-  hasSessionControllerRestartTurn,
-  isCompetingSessionControllerWorkActive,
-} from "../../../sessions/session-controller.context.js";
+import { hasSessionControllerRestartTurn } from "../../../sessions/session-controller.context.js";
 import {
   deliveryContextKey,
   type DeliveryContext,
@@ -158,13 +155,10 @@ export async function resolveSharedYieldWakes(params: {
       }
     }
   }
-  const identities = [canonicalKey, sessionId];
   if (
     turnRunId &&
     (isRestartResumePending(requesterEntry) ||
-      hasSessionControllerRestartTurn(storePath, identities, agentId) ||
-      (!isRequestedBy(required, turnRunId) &&
-        isCompetingSessionControllerWorkActive(storePath, identities, agentId)))
+      hasSessionControllerRestartTurn(storePath, [canonicalKey, sessionId], agentId))
   ) {
     return undefined;
   }
@@ -172,11 +166,17 @@ export async function resolveSharedYieldWakes(params: {
   if (!own) {
     return covered;
   }
+  if (
+    wakes.some(
+      (older) => canShareWake(older, own) && older.entries.some(hasSubagentControllerInput),
+    )
+  ) {
+    return undefined;
+  }
   for (const older of wakes) {
     if (
       canShareWake(older, own) &&
       !isRequestedBy(older.entries, lifecycleRunId) &&
-      !older.entries.some(hasSubagentControllerInput) &&
       !older.entries.some((entry) => isClaimedByLiveRequesterTurn(entry)) &&
       !older.entries.every(hasConsumedRequesterInput) &&
       (await params.hasUnusedInput(older)) &&
