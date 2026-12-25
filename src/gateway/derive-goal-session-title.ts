@@ -1,3 +1,4 @@
+import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   resolveSessionTitleSource,
@@ -108,6 +109,16 @@ export function deriveTaskSessionTitle(task: string): string | undefined {
 }
 
 export function deriveGoalSessionTitle(firstUserMessage?: string | null): string | undefined {
-  const text = firstUserMessage && sessionTitleText(resolveSessionTitleSource(firstUserMessage));
-  return text ? truncateTitle(toSentenceCase(pickGoalSentence(text))) : undefined;
+  const source = firstUserMessage ? resolveSessionTitleSource(firstUserMessage) : null;
+  // sessionTitleText checks host envelopes against the raw text first; flattening
+  // first would strip markers like "# AGENTS.md" that the envelope check keys on.
+  const text = sessionTitleText(source);
+  if (!text || !source) {
+    return undefined;
+  }
+  // Sidebar titles render as plain text, so drop Markdown syntax. Flatten the
+  // unjoined source so list markers are still at line starts. Keep the raw
+  // text when flattening leaves nothing (e.g. a message that is only a code fence).
+  const flattened = flattenMarkdownToPlainText(source) || text;
+  return truncateTitle(toSentenceCase(pickGoalSentence(flattened)));
 }

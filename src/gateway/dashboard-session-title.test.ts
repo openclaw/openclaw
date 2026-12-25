@@ -574,6 +574,14 @@ describe("deriveGoalSessionTitle", () => {
       "Hey. Investigate why heartbeat failed overnight.",
       "Investigate why heartbeat failed overnight.",
     ],
+    [
+      '1. **"Not now" is usually a deferral** and not a no.',
+      '"Not now" is usually a deferral and not a no.',
+    ],
+    ["Fix `my_file_name`", "Fix my_file_name"],
+    ["Plan:\n1. **Ship** the fix", "Plan: Ship the fix"],
+    ["# AGENTS.md instructions for /workspace\n\nDo the thing", undefined],
+    ["```\nconst answer = 42;\n```", "``` const answer = 42; ```"],
   ])("derives a task title from %s", (input, expected) => {
     expect(deriveGoalSessionTitle(input)).toBe(expected);
   });
