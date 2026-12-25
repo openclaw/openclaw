@@ -77,7 +77,12 @@ describe("plugins cli lazy runtime boundary", () => {
     "rejects an empty init directory (%j) before dispatching the scaffolder",
     async (...dirArgs) => {
       const runPluginsInitCommand = vi.fn();
-      vi.doMock("./plugins-authoring-command.js", () => ({ runPluginsInitCommand }));
+      vi.doMock("./plugins-authoring-command.js", async () => ({
+        ...(await vi.importActual<typeof import("./plugins-authoring-command.js")>(
+          "./plugins-authoring-command.js",
+        )),
+        runPluginsInitCommand,
+      }));
 
       const { registerPluginsCli } = await import("./plugins-cli.js");
       const program = new Command().exitOverride().configureOutput({ writeErr: () => {} });
