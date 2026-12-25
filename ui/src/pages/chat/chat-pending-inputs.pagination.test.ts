@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
@@ -1015,6 +1015,123 @@ describe("server-owned pending input pagination", () => {
       expect(getChatPendingInputs(host)?.queuedCount).toBe(1);
       expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
       expect(host.request).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it.each(["failed", "stale", "unflagged", "updated", "late", "live"] as const)(
+    "settles a separate consumed input during a steer refresh (%s)",
+    async (outcome) => {
+      const late = outcome === "late" || outcome === "live";
+      if (late) {
+        vi.useFakeTimers();
+        onTestFinished(() => {
+          vi.useRealTimers();
+        });
+      }
+      const history = createDeferred<unknown>();
+      const refresh = createDeferred<unknown>();
+      const first = queuedInput("first", 1);
+      const later = {
+        ...queuedInput("later", 2),
+        queued: undefined,
+        steerNow: { status: "available" as const, tools: [] },
+      };
+      const initial = { items: [first, later], total: 2, queuedCount: 1 };
+      const read = vi.fn().mockReturnValue(history.promise);
+      if (late) {
+        read.mockRejectedValueOnce(
+          new GatewayProtocolRequestTimeoutError({
+            method: "chat.history",
+            timeoutMs: 30_000,
+            requestSent: true,
+          }),
+        );
+      }
+      const host = makeChatHost({
+        sessionKey,
+        currentSessionId: sessionId,
+        chatRunId: late ? "run" : null,
+        requestHandlers: {
+          "chat.history": (query: { limit: number }) =>
+            query.limit === 20 ? refresh.promise : read(),
+          "chat.steerNow": { status: "interrupted", tools: [] },
+        },
+      });
+      applyChatPendingInputs(host, initial);
+      const loading = loadChatHistory(host, { deferBranches: true });
+      if (late) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        await loading;
+        if (outcome === "live") {
+          handleChatGatewayEvent(host, {
+            sessionKey,
+            runId: "run",
+            state: "final",
+            seq: 1,
+            message: { role: "assistant", content: "Live" },
+          });
+        }
+      }
+      const steering = mutateChatPendingInput(host, { kind: "steer", runId: "later" });
+      await vi.dynamicImportSettled();
+      expect(host.request.mock.calls.map(([method]) => method)).toEqual([
+        ...(late ? ["chat.history"] : []),
+        "chat.history",
+        "chat.steerNow",
+        "chat.history",
+      ]);
+      expect(host.request.mock.calls[0]![1]).toMatchObject({ inputRunIds: ["first"] });
+      expect(host.request.mock.calls.at(-2)?.[1]).toMatchObject({ runId: "later" });
+      history.resolve({
+        sessionId,
+        sessionInfo: { key: sessionKey, sessionId, lastRunId: "run", status: "done" },
+        messages: late
+          ? [
+              {
+                role: "assistant",
+                content: "Saved",
+                stopReason: "stop",
+                __openclaw: { id: "saved", runId: "run", seq: 1 },
+              },
+            ]
+          : [],
+        inputReceipts: [{ runId: "first", state: "consumed", consumedByEventId: "saved" }],
+      });
+      await loading;
+      if (late) {
+        await vi.dynamicImportSettled();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(host.chatMessages.at(-1)).toMatchObject({
+          content: outcome === "live" ? "Live" : "Saved",
+        });
+      }
+      expectPage(host, initial);
+      expect(readChatInputRunIds(host)).toEqual([]);
+      const fresh = { items: [queuedInput("third", 3)], total: 1, queuedCount: 1 };
+      if (outcome === "failed" || late) {
+        refresh.reject(new Error("Refresh failed"));
+      } else if (outcome === "unflagged") {
+        refresh.resolve({
+          sessionId,
+          pendingInputs: {
+            items: [{ ...first, queued: undefined }, ...fresh.items],
+            total: 2,
+            queuedCount: 1,
+          },
+        });
+      } else {
+        refresh.resolve({ sessionId, pendingInputs: outcome === "stale" ? initial : fresh });
+      }
+      await steering;
+      const added = outcome === "updated" || outcome === "unflagged";
+      if (outcome === "stale") {
+        expectPage(host, { items: [later], total: 1, queuedCount: 0 });
+      } else if (added) {
+        expectPage(host, fresh);
+      }
+      expect(readChatInputRunIds(host)).toEqual(added ? ["third"] : []);
+      expect(getChatPendingInputs(host)?.queuedCount).toBe(added ? 1 : 0);
+      expect(host.request).toHaveBeenCalledTimes(late ? 4 : 3);
     },
   );
 

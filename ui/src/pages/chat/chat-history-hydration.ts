@@ -123,14 +123,14 @@ function confirmsCompletedTurn(
 function captureInputs(state: ChatHistoryHost) {
   const view = getChatPendingInputs(state);
   const request = view?.request;
-  const owned = () =>
-    view === getChatPendingInputs(state) &&
-    (view?.request?.kind !== "refresh" || view.request === request);
+  const owned = () => view === getChatPendingInputs(state) && !view?.ownOnly;
+  const newerRefresh = () => view?.request?.kind === "refresh" && view.request !== request;
   const snapshot = () => {
     const queued = view?.queuedInputs;
     const page = view?.page;
     return () =>
-      owned() &&
+      view === getChatPendingInputs(state) &&
+      !newerRefresh() &&
       ((view?.queuedInputs === queued && view?.page === page) ||
         (request?.accepted !== undefined &&
           view?.page === request.accepted.page &&
@@ -151,7 +151,7 @@ function captureInputs(state: ChatHistoryHost) {
       return {
         receipts,
         apply(commit?: "foreground" | "recovered") {
-          if (!owned() || view?.ownOnly) {
+          if (!owned()) {
             return;
           }
           const page = issued?.() ? result.pendingInputs : undefined;
@@ -162,6 +162,7 @@ function captureInputs(state: ChatHistoryHost) {
           if (
             commit &&
             view &&
+            !newerRefresh() &&
             ((commit === "foreground" && view.before !== undefined) ||
               result.pendingInputs?.items.some(
                 (row) => row.state === "cancelled" && pending("id", row.id),
@@ -212,6 +213,7 @@ export async function hydrateChatHistory(
   fresh: boolean,
   recover: (history: RecoveredChatHistory) => void,
   recovered?: RecoveredChatHistory,
+  completedRunId?: string,
 ): Promise<ObservedChatHistoryResult | undefined> {
   const requests = chatHistoryRequests(state);
   const startup = method === "chat.startup";
@@ -232,7 +234,9 @@ export async function hydrateChatHistory(
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const previousRunProjections = readRuns();
   const previousRunId = state.chatRunId;
-  const currentTurn = !startup ? captureChatHistoryRun(state, isCurrent) : undefined;
+  const currentTurn = !startup
+    ? captureChatHistoryRun(state, isCurrent, completedRunId)
+    : undefined;
   const turn =
     currentTurn?.runId === recovered?.turn?.runId &&
     currentTurn?.sessionId === recovered?.turn?.sessionId

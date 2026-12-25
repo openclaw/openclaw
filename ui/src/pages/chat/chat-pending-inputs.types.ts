@@ -10,6 +10,7 @@ export type PendingInputRequest = {
   kind: "navigation" | "refresh" | "discovery";
   refreshAfterRequest?: boolean;
   accepted?: Pick<ChatPendingInputView, "page" | "queuedInputs">;
+  settled?: { queuedInputs: ChatPendingInputView["queuedInputs"]; runIds: Set<string> };
   client: GatewayBrowserClient;
   connectionEpoch: number;
 };

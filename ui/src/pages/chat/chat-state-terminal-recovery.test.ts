@@ -1,13 +1,15 @@
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BOUNDED_CONTEXT_NOTICE } from "../../../../src/context-engine/transcript-byte-limit.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
 import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
 import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { historyBudget } from "./chat-host.test-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
@@ -18,7 +20,11 @@ import {
   renderedTranscript,
 } from "./chat-state.test-support.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
-import { cacheChatSessionSnapshot, readChatMessagesFromCache } from "./session-message-cache.ts";
+import {
+  cacheChatSessionSnapshot,
+  readChatMessagesFromCache,
+  setChatHistoryCursor,
+} from "./session-message-cache.ts";
 
 function withAuthStatus(request: GatewayRequestHandler): GatewayRequestHandler {
   return (method, ...args) =>
@@ -95,6 +101,102 @@ describe("terminal reply recovery", () => {
     });
     return { prompt, persistedReply, request, state };
   }
+
+  it.each([
+    "final",
+    "queued",
+    "ordinary",
+    "denied",
+    "reset",
+    "new turn",
+    "aborted",
+    "empty",
+  ] as const)(
+    "limits Retry suppression to a delivered final during a deferred session reload (%s)",
+    async (kind) => {
+      vi.useFakeTimers();
+      try {
+        const runId = "deferred-run";
+        const { state, request, prompt } = fixture(runId, "Finish", []);
+        const held = createDeferred<unknown>();
+        const prior = createDeferred<unknown>();
+        if (kind === "queued") {
+          request.mockReturnValueOnce(prior.promise);
+          void loadChatHistory(state, { deferBranches: true });
+        }
+        if (kind === "reset") {
+          setChatHistoryCursor(state, "prior");
+          request.mockResolvedValueOnce({ kind: "reset" });
+        }
+        request
+          .mockRejectedValueOnce(
+            new GatewayProtocolRequestTimeoutError({
+              method: "chat.history",
+              timeoutMs: 30_000,
+              requestSent: true,
+            }),
+          )
+          .mockReturnValue(held.promise);
+        if (kind !== "ordinary") {
+          emitGatewayEvent(state, "session.message", {
+            sessionKey: state.sessionKey,
+            sessionId: state.currentSessionId,
+            runId,
+            hasActiveRun: true,
+            messageId: "running-2",
+            messageSeq: 2,
+            message: { role: "assistant", content: [], stopReason: "toolUse" },
+          });
+          expect(state.pendingSessionMessageReloadSessionKey).toBe(state.sessionKey);
+        }
+        expect(request).toHaveBeenCalledTimes(kind === "queued" ? 1 : 0);
+        event(
+          state,
+          {
+            runId,
+            state: kind === "aborted" ? "aborted" : "final",
+            message: kind === "empty" || kind === "aborted" ? undefined : assistant("Done"),
+          },
+          false,
+        )();
+        if (kind === "ordinary") {
+          void loadChatHistory(state, { deferBranches: true });
+        }
+        if (kind === "queued") {
+          prior.resolve(createTerminalHistory([prompt]));
+        }
+        expect(state.chatRunId).toBeNull();
+        expect(state.pendingSessionMessageReloadSessionKey).toBeNull();
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
+        if (kind === "new turn") {
+          event(state, { runId: "next", state: "delta", deltaText: "Starting" }, false)();
+          expect(state.chatRunId).toBe("next");
+        }
+        await vi.advanceTimersByTimeAsync(1);
+        expect(request.mock.calls.map(([method]) => method)).toEqual(
+          Array(kind === "queued" || kind === "reset" ? 3 : 2).fill("chat.history"),
+        );
+        if (kind !== "aborted" && kind !== "empty") {
+          expect(renderedTranscript(state)).toContainEqual({ role: "assistant", text: "Done" });
+        }
+        const suppressed = kind === "final" || kind === "denied" || kind === "queued";
+        expect(getChatHistoryLoadState(state).phase).toBe(suppressed ? "idle" : "failed");
+        if (kind === "denied") {
+          held.reject(new GatewayRequestError({ code: "FORBIDDEN", message: "History denied" }));
+          await vi.advanceTimersByTimeAsync(0);
+          expect(getChatHistoryLoadState(state)).toMatchObject({
+            phase: "failed",
+            message: "History denied",
+          });
+        } else {
+          held.resolve(createTerminalHistory([]));
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("hashes a delivered reply once without requesting recovery", () => {
     const runId = "delivered-final";

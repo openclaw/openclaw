@@ -37,8 +37,9 @@ export { chatHistoryRequestParams } from "./chat-history-request-params.ts";
 export function captureChatHistoryRun(
   state: ChatState,
   isCurrent: () => boolean,
+  completedRunId?: string,
 ): ChatHistoryRunObservation | undefined {
-  const runId = state.chatRunId;
+  const runId = state.chatRunId ?? completedRunId;
   const sessionId = state.currentSessionId;
   const generation = state.chatRunLifecycleGeneration ?? 0;
   return isCurrent() && runId && sessionId

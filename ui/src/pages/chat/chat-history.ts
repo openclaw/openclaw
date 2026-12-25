@@ -24,6 +24,7 @@ import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
 
 type LoadChatHistoryOptions = {
+  completedRun?: () => string | undefined;
   deferBranches?: boolean;
   supersedeInFlight?: boolean | "append";
   fresh?: boolean;
@@ -137,6 +138,9 @@ export async function loadChatHistory(
       inFlight.refresh.startup ||= startup;
       inFlight.refresh.deferBranches &&= opts.deferBranches === true;
       inFlight.refresh.fresh ||= opts.fresh === true;
+      if (opts.completedRun || opts.supersedeInFlight) {
+        inFlight.refresh.completedRun = opts.completedRun;
+      }
       if (opts.supersedeInFlight === true) {
         inFlight.refresh.version = ++requests.historyVersion;
       }
@@ -149,6 +153,7 @@ export async function loadChatHistory(
       requests.historyVersion++;
     }
     const refresh = {
+      completedRun: opts.completedRun,
       startup: startup || inFlight.startup,
       reconcileBeforeSend: !requests.sendTarget,
       deferBranches: opts.deferBranches === true,
@@ -193,6 +198,7 @@ export async function loadChatHistory(
     opts.fresh === true,
     (recovered) => void loadChatHistory(state, { deferBranches: true, recovered }),
     opts.recovered,
+    opts.completedRun?.(),
   ).then((result) => {
     const current = requests.historyLoad;
     if (current.phase === "in-flight" && current.request === promise) {

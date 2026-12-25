@@ -61,10 +61,19 @@ function refreshChatEventHistory(
   state: ChatPageHost,
   presented: boolean,
   supersedeInFlight?: true,
+  completedRunId?: string,
 ): void {
+  const { currentSessionId, chatRunLifecycleGeneration } = state;
   void loadChatHistory(state, {
     deferBranches: !presented,
     reconcileBeforeSend: true,
+    completedRun: completedRunId
+      ? () =>
+          state.currentSessionId === currentSessionId &&
+          state.chatRunLifecycleGeneration === chatRunLifecycleGeneration
+            ? completedRunId
+            : undefined
+      : undefined,
     ...(supersedeInFlight ? { supersedeInFlight } : {}),
   });
 }
@@ -73,6 +82,7 @@ function replayPendingSessionMessageReload(
   state: ChatPageHost,
   payload: ChatEventPayload | undefined,
   presentation: ChatPanePresentation,
+  completedRunId?: string,
 ): boolean {
   const pendingSessionKey = state.pendingSessionMessageReloadSessionKey;
   const payloadSessionKey = payload?.sessionKey?.trim();
@@ -86,7 +96,7 @@ function replayPendingSessionMessageReload(
     return false;
   }
   state.pendingSessionMessageReloadSessionKey = null;
-  refreshChatEventHistory(state, presentation());
+  refreshChatEventHistory(state, presentation(), undefined, completedRunId);
   return true;
 }
 
@@ -250,6 +260,7 @@ function applyPageGatewayEvent(
             refreshPullRequestsForStreamedLinks(state, payload.runId, payload.deltaText);
           }
           const shouldRefreshPullRequests = finalAssistantReplyHasPullRequestLink(state, payload);
+          const activeRunId = state.chatRunId;
           if (handleChatGatewayEvent(state, payload, event.seq) === "injected") {
             chatRunPresentation(state).publish();
             return;
@@ -262,6 +273,7 @@ function applyPageGatewayEvent(
             refreshPullRequestsForFinalReply(state, payload.runId, payload.message);
           }
           let shouldRecoverMissingTerminal = false;
+          let completedRunId: string | undefined;
           if (recoveryRunId && recoveryScope) {
             const run = getChatSessionProjection(state, recoveryScope).runs[recoveryRunId];
             if (payload?.state === "error") {
@@ -273,6 +285,9 @@ function applyPageGatewayEvent(
               const display = message && projectAssistantDisplayContent(message);
               const accepted =
                 display === run.message && run.acceptedFinalMessageIdentities?.length;
+              if (accepted && activeRunId === recoveryRunId) {
+                completedRunId = recoveryRunId;
+              }
               shouldRecoverMissingTerminal = !display
                 ? payload === incoming || !run.acceptedFinalMessageIdentities?.length
                 : !accepted && !readSessionProjectionFinalMessageIdentity(display);
@@ -286,7 +301,7 @@ function applyPageGatewayEvent(
             state.pendingSessionMessageReloadSessionKey = null;
             refreshChatEventHistory(state, isPresented(), true);
           } else {
-            replayPendingSessionMessageReload(state, payload, isPresented);
+            replayPendingSessionMessageReload(state, payload, isPresented, completedRunId);
           }
           if (terminalPayload) {
             if (resumeOutbox) {

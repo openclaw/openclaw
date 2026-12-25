@@ -163,11 +163,29 @@ export async function fetchPendingInputPage(
     if (!current() || result.sessionId !== view.sessionId) {
       return;
     }
-    const page = reconcilePendingInputPage(state, result.pendingInputs, result.inputReceipts);
-    if (view.queuedInputs === queuedAtRequest) {
+    const settled = request.settled;
+    let pending = result.pendingInputs;
+    if (settled && pending) {
+      let queuedCount = pending.queuedCount;
+      const items = pending.items.filter((item) => {
+        if (item.state !== "queued" || !item.runId || !settled.runIds.has(item.runId)) {
+          return true;
+        }
+        if (item.queued && queuedCount) {
+          queuedCount--;
+        }
+        return false;
+      });
+      const removed = pending.items.length - items.length;
+      if (removed) {
+        pending = { ...pending, items, total: pending.total - removed, queuedCount };
+      }
+    }
+    const page = reconcilePendingInputPage(state, pending, result.inputReceipts);
+    if (view.queuedInputs === queuedAtRequest || view.queuedInputs === settled?.queuedInputs) {
       view.queuedInputs = reconcileQueuedInputs(
         state,
-        queuedAtRequest,
+        view.queuedInputs,
         page,
         result.inputReceipts,
         inputRunIds,

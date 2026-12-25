@@ -61,6 +61,7 @@ type ChatHistoryLoadState =
       promise: Promise<ObservedChatHistoryResult | undefined>;
       refresh?: {
         promise: Promise<ObservedChatHistoryResult | undefined>;
+        completedRun?: () => string | undefined;
         startup: boolean;
         deferBranches: boolean;
         fresh: boolean;

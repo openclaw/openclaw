@@ -238,6 +238,15 @@ export function applyChatPendingInputs(
     };
     state.chatPendingInputs = view;
   } else if (merge) {
+    if (view.request?.kind === "refresh" && !page && receipts?.length) {
+      const runIds = view.request.settled?.runIds ?? new Set<string>();
+      for (const receipt of receipts) {
+        if (receipt.state === "consumed") {
+          runIds.add(receipt.runId);
+        }
+      }
+      view.request.settled = { queuedInputs, runIds };
+    }
     view.queuedCount = Math.max(
       queuedInputs.length,
       page?.queuedCount ?? view.queuedCount - view.queuedInputs.length + queuedInputs.length,
