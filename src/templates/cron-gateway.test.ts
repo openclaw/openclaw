@@ -18,16 +18,19 @@ it.each([true, false])(
       () => {},
       async () => ({ release }),
     );
-    const added = gateway.add({
-      name: "Weekly review",
-      declarationKey: "template:watcher:weekly",
-      enabled: true,
-      schedule: { kind: "every", everyMs: 3_600_000 },
-      sessionTarget: "isolated",
-      wakeMode: "now",
-      payload: { kind: "agentTurn", message: "Review the week." },
-      delivery: { mode: "none" },
-    }, undefined);
+    const added = gateway.add(
+      {
+        name: "Weekly review",
+        declarationKey: "template:watcher:weekly",
+        enabled: true,
+        schedule: { kind: "every", everyMs: 3_600_000 },
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "Review the week." },
+        delivery: { mode: "none" },
+      },
+      undefined,
+    );
     await (saved
       ? expect(added).resolves.toEqual({ id: "job" })
       : expect(added).rejects.toThrow("not saved"));

@@ -87,9 +87,16 @@ const SIGN_INS: SignIn[] = [
     device: READ,
     entry: { OctoDev: ADMIN },
   },
-  { name: "trusted proxy, command line", accessOnlyWhileConnected: true, via: "proxy", client: CLI_CLIENT, device: ADMIN },
   {
-    name: "trusted proxy, command line limited to its device", accessOnlyWhileConnected: true,
+    name: "trusted proxy, command line",
+    accessOnlyWhileConnected: true,
+    via: "proxy",
+    client: CLI_CLIENT,
+    device: ADMIN,
+  },
+  {
+    name: "trusted proxy, command line limited to its device",
+    accessOnlyWhileConnected: true,
     via: "proxy",
     client: CLI_CLIENT,
     device: ADMIN,
@@ -112,7 +119,13 @@ const SIGN_INS: SignIn[] = [
     device: READ,
     entry: { "octo@github": ADMIN },
   },
-  { name: "Tailscale, command line", accessOnlyWhileConnected: true, via: "tailscale", client: CLI_CLIENT, device: ADMIN },
+  {
+    name: "Tailscale, command line",
+    accessOnlyWhileConnected: true,
+    via: "tailscale",
+    client: CLI_CLIENT,
+    device: ADMIN,
+  },
   {
     name: "shared token, approved browser",
     via: "direct",
@@ -135,7 +148,13 @@ const SIGN_INS: SignIn[] = [
     secret: { token: "secret" },
     device: "none",
   },
-  { name: "delegated browser", accessOnlyWhileConnected: true, via: "delegated", user: DELEGATED_USER, device: "none" },
+  {
+    name: "delegated browser",
+    accessOnlyWhileConnected: true,
+    via: "delegated",
+    user: DELEGATED_USER,
+    device: "none",
+  },
 ];
 
 function stubGitHub() {
