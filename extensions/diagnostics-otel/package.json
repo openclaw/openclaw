@@ -10,7 +10,7 @@
   "dependencies": {
     "@opentelemetry/api": "1.9.1",
     "@opentelemetry/api-logs": "0.223.2",
-    "@opentelemetry/context-async-hooks": "2.12.1",
+    "@opentelemetry/context-async-hooks": "3.2.0",
     "@opentelemetry/core": "2.12.1",
     "@opentelemetry/exporter-logs-otlp-proto": "0.223.2",
     "@opentelemetry/exporter-metrics-otlp-proto": "0.223.2",
