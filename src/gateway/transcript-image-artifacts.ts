@@ -91,7 +91,10 @@ function hasInlineImagePayload(block: Record<string, unknown>): boolean {
   );
 }
 
-export function projectTranscriptImageArtifacts(message: unknown): unknown {
+export function projectTranscriptImageArtifacts(
+  message: unknown,
+  projectImage?: (image: Record<string, unknown>) => unknown,
+): unknown {
   const record = asOptionalRecord(message);
   if (!record) {
     return message;
@@ -115,8 +118,9 @@ export function projectTranscriptImageArtifacts(message: unknown): unknown {
     if (!reference) {
       continue;
     }
+    const image = { ...block, artifactId: encodeReference(reference) };
     projected ??= content.slice();
-    projected[index] = { ...block, artifactId: encodeReference(reference) };
+    projected[index] = projectImage ? projectImage(image) : image;
   }
   return projected ? { ...record, [field]: projected } : message;
 }
