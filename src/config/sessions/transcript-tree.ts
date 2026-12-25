@@ -56,6 +56,21 @@ export function isSessionTranscriptSideAppendEntry(record: unknown): boolean {
   return isCanonicalSessionTranscriptEntry(record) && record.appendMode === "side";
 }
 
+export function relinkSelectedTranscriptEntry(
+  entry: TranscriptRecord,
+  parentId: string | null,
+): TranscriptRecord {
+  const side = isSessionTranscriptSideAppendEntry(entry);
+  if (!side && entry.parentId === parentId) {
+    return entry;
+  }
+  const linked: TranscriptRecord = { ...entry, parentId };
+  if (side) {
+    delete linked.appendMode;
+  }
+  return linked;
+}
+
 export function isSessionTranscriptLeafControl(
   record: unknown,
 ): record is TranscriptRecord & { type: "leaf" } {
