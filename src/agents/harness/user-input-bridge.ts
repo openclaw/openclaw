@@ -322,7 +322,7 @@ function normalizeAgentHarnessUserInputAnswers(
       .every(
         (part) =>
           normalizeAgentHarnessUserInputOption(part, question) ||
-          question.options?.some((option) => option.label === part) ||
+          question.options?.some((option) => option.label.trim() === part) ||
           (recommendedSuffixOptional && matchRecommendedOption(part, question)),
       );
     if (!everyPartIsOption) {

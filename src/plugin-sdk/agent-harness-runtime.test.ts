@@ -877,7 +877,7 @@ Other: reply with your own answer.`,
       "labels are typed for options with their own values",
       {
         options: [
-          { label: "Packing", value: "pack" },
+          { label: "Packing ", value: "pack" },
           { label: "Forecast check", value: "forecast" },
         ],
       },
