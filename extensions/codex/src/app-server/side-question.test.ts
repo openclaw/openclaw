@@ -643,16 +643,6 @@ describe("runCodexAppServerSideQuestion", () => {
       const requestApproval = vi.fn(async () => ({ id: "plugin:side-unverified" }));
       const run = runSide(
         {
-          cfg: {
-            mcp: {
-              servers: {
-                standalone: {
-                  url: "https://standalone.example.test/mcp",
-                  codex: { defaultToolsApprovalMode: "prompt" },
-                },
-              },
-            },
-          },
           hostCapabilities: {
             ...TEST_HOST_CAPABILITIES,
             requestApproval,

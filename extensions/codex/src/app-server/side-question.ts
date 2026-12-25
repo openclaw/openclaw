@@ -551,7 +551,7 @@ export async function runCodexAppServerSideQuestion(
       const approvalPolicy =
         Object.keys(pluginAppPolicyContext?.apps ?? {}).length > 0 ||
         pluginAppPolicyContext?.nativeMcp !== undefined ||
-        nativePluginPolicy.enabled ||
+        nativePluginPolicy.configured ||
         (!denyToolCalls && computerUseConfig.enabled) ||
         hasCodexMcpToolApprovalOverrides(
           params.cfg?.mcp?.servers,

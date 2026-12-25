@@ -198,7 +198,8 @@ export async function startCodexAttemptThread(params: {
         });
         const { resolvedPluginPolicy } = pluginStartupPolicy;
         const mcpElicitationDelegationRequired =
-          resolvedPluginPolicy?.enabled === true ||
+          resolvedPluginPolicy?.configured === true ||
+          pluginAttemptParams.trigger === "cron" ||
           params.computerUseConfig.enabled ||
           (params.nativeToolSurfaceEnabled &&
             params.configuredMcpOwnershipVersion !== 1 &&

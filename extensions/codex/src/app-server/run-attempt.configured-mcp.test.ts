@@ -706,11 +706,21 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     },
   );
 
-  it.each([true, false])(
-    "handles unverified MCP approvals with native plugins explicitly disabled=%s",
-    async (explicitlyDisabled) => {
-      const params = createMcpParams();
-      params.config!.mcp!.servers!.fake!.codex = { defaultToolsApprovalMode: "prompt" };
+  it.each([
+    { explicitlyDisabled: true, scheduled: false },
+    { explicitlyDisabled: false, scheduled: false },
+    { explicitlyDisabled: false, scheduled: true },
+  ])(
+    "delegates unverified MCP approvals (native plugins explicitly disabled=$explicitlyDisabled, scheduled=$scheduled)",
+    async ({ explicitlyDisabled, scheduled }) => {
+      const params = createMcpParams(scheduled ? ["*"] : undefined);
+      if (scheduled || explicitlyDisabled) {
+        delete params.config!.mcp!.servers!.fake!.codex;
+      }
+      if (scheduled) {
+        params.trigger = "cron";
+        params.scheduledToolPolicy = { version: 1, mode: "trusted" };
+      }
       const requestApproval = vi.fn(async () => ({ id: "plugin:unverified" }));
       const waitForApproval = vi.fn(async () => ({
         decision: "allow-once" as const,
@@ -728,6 +738,12 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
         },
       });
       try {
+        for (const method of ["thread/start", "turn/start"]) {
+          expect(
+            harness.requests.find((request) => request.method === method)?.params,
+          ).toMatchObject({ approvalPolicy: { granular: { mcp_elicitations: true } } });
+        }
+        const requiresUser = !explicitlyDisabled && !scheduled;
         const approval = {
           threadId: "thread-1",
           turnId: "turn-1",
@@ -742,8 +758,8 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
             method: "mcpServer/elicitation/request",
             params: approval,
           }),
-        ).resolves.toMatchObject({ action: explicitlyDisabled ? "decline" : "accept" });
-        expect(requestApproval).toHaveBeenCalledTimes(explicitlyDisabled ? 0 : 1);
+        ).resolves.toMatchObject({ action: requiresUser ? "accept" : "decline" });
+        expect(requestApproval).toHaveBeenCalledTimes(requiresUser ? 1 : 0);
         const item = {
           id: "standalone-native",
           type: "mcpToolCall",
@@ -761,7 +777,7 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
             params: approval,
           }),
         ).resolves.toMatchObject({ action: "accept" });
-        expect(requestApproval).toHaveBeenCalledTimes(explicitlyDisabled ? 0 : 1);
+        expect(requestApproval).toHaveBeenCalledTimes(requiresUser ? 1 : 0);
       } finally {
         await finish();
       }
