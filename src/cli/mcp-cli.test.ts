@@ -747,30 +747,37 @@ it.runIf(process.platform !== "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "checks parent-relative commands and PATH entries from symlinked and literal-space stdio cwds",
+  "checks relative commands, PATH entries, and TLS paths through symlinked and spaced cwds",
   async () => {
     const app = path.join(workspaceDir, "release", "app");
+    const certs = path.join(workspaceDir, "release", "certs");
     const cwd = path.join(workspaceDir, "current");
     const spacedCwd = path.join(workspaceDir, "spaced", "app ");
     const bin = path.join("..", "bin");
-    await fs.mkdir(app, { recursive: true });
-    await fs.mkdir(spacedCwd, { recursive: true });
+    for (const dir of [app, certs, spacedCwd]) {
+      await fs.mkdir(dir, { recursive: true });
+    }
     await fs.symlink(app, cwd);
     await writeExecutable(path.join(app, bin, "docs-mcp"));
     await writeExecutable(path.join(workspaceDir, "spaced", "bin", "docs-mcp"));
+    await fs.writeFile(path.join(certs, "client.crt"), "cert", "utf8");
+    await fs.writeFile(path.join(certs, "client.key"), "key", "utf8");
     await writeMcpServers({
       direct: { command: path.join(bin, "docs-mcp"), cwd },
+      httpTls: {
+        url: "https://example.invalid/mcp",
+        clientCert: "current/../certs/client.crt",
+        clientKey: "current/../certs/client.key",
+      },
       lookup: { command: "docs-mcp", cwd, env: { PATH: bin } },
       spaced: { command: path.join(bin, "docs-mcp"), cwd: spacedCwd },
       spacedLookup: { command: "docs-mcp", cwd: spacedCwd, env: { PATH: bin } },
     });
 
-    expect((await readJson("doctor")).servers).toEqual([
-      { name: "direct", ok: true, issues: [] },
-      { name: "lookup", ok: true, issues: [] },
-      { name: "spaced", ok: true, issues: [] },
-      { name: "spacedLookup", ok: true, issues: [] },
-    ]);
+    const names = ["direct", "httpTls", "lookup", "spaced", "spacedLookup"];
+    expect((await readJson("doctor")).servers).toEqual(
+      names.map((name) => ({ name, ok: true, issues: [] })),
+    );
   },
 );
 

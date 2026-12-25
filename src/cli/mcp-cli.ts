@@ -222,7 +222,11 @@ async function commandExists(
       ? pathEntry
       : resolveConfiguredPath(pathEntry, cwd);
     for (const candidate of executableCandidates(command)) {
-      if (await executableFileExists(resolveConfiguredPath(candidate, resolvedPathEntry))) {
+      const candidatePath =
+        process.platform === "win32"
+          ? path.join(resolvedPathEntry, candidate)
+          : resolveConfiguredPath(candidate, resolvedPathEntry);
+      if (await executableFileExists(candidatePath)) {
         return true;
       }
     }
