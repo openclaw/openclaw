@@ -4,8 +4,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
-import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { closeAgentAndStateDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createFixtureSuite } from "../../test-utils/fixture-suite.js";
 import { isRetainedSessionTranscriptArchiveName } from "./artifacts.js";
 import { loadSessionEntry, loadTranscriptEvents, replaceSessionEntry } from "./session-accessor.js";
@@ -28,8 +27,7 @@ beforeAll(() => fixtureSuite.setup());
 afterEach(() => vi.restoreAllMocks());
 
 afterAll(async () => {
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
+  await closeAgentAndStateDatabasesForTest();
   await fixtureSuite.cleanup();
 });
 

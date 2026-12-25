@@ -114,6 +114,10 @@ it("preserves meaningful settings and bindings while archiving every retired sou
   expect(haltedBy).toBeUndefined();
   expect(receipts[0]?.outcome).toBe("warning");
   expect(result?.warnings).toHaveLength(fixtures.length);
+  expect(result?.warnings.join("\n")).not.toContain("/focus");
+  expect(result?.warnings.join("\n")).toContain(
+    "There is no command to reconnect these conversations. The archive preserves the original file, including any conversation and target-session details.",
+  );
   expect(readSetting("voicewake.triggers", { env })).toEqual(["wake up", "computer"]);
   expect(readSetting("voicewake.routing", { env })).toMatchObject({
     defaultTarget: { agentId: "work" },

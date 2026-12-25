@@ -325,7 +325,7 @@ if (!isMainThread) {
     await Promise.all(endpoints.map((endpoint) => endpoint.request("warm")));
     await delay(idleMs);
     const backend = await monitor.query<{ count: string }>(
-      "SELECT count(*) AS count FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'openclaw-pg-pool-topology'",
+      "SELECT count(*) AS count FROM pg_stat_activity WHERE datname = current_database() AND split_part(application_name, ':', 1) = 'openclaw-pg-pool-topology'",
     );
     const databaseBackends = Number(backend.rows.at(0)?.count);
     if (databaseBackends !== activeClients * (fillers + 1)) {

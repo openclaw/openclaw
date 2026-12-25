@@ -632,6 +632,7 @@ export function createAgentWorkerOperationLoaders(
     "toolUsage.firstSeen": loadAgentToolUsageOperations,
     "toolUsage.reset": loadAgentToolUsageOperations,
     "toolUsage.import": loadAgentToolUsageOperations,
+    "usageCache.claimMoved": loadUsageCacheOperations,
     "usageCache.writeRollup": loadUsageCacheOperations,
     "usageCache.writeQuarters": loadUsageCacheOperations,
     "usageCache.prune": loadUsageCacheOperations,

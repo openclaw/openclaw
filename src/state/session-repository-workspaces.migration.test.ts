@@ -77,6 +77,7 @@ it.each(["runtime", "doctor", "absent-repository"] as const)(
         [
           "operator_approvals",
           "worker_session_placements",
+          "meeting_transcript_sessions",
           "session_repository_workspaces",
           "worker_workspace_pending_results",
           "worker_environments",

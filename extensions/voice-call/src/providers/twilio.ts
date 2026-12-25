@@ -34,6 +34,7 @@ export interface TwilioProviderOptions {
   allowNgrokFreeTierLoopbackBypass?: boolean;
   publicUrl?: string;
   streamPath?: string;
+  ringTimeoutSec?: number;
   skipVerification?: boolean;
   webhookSecurity?: WebhookSecurityConfig;
 }
@@ -501,7 +502,7 @@ export class TwilioProvider implements VoiceCallProvider {
       From: input.from,
       StatusCallback: statusUrl.toString(),
       StatusCallbackEvent: ["initiated", "ringing", "answered", "completed"],
-      Timeout: "30",
+      Timeout: String(this.options.ringTimeoutSec ?? 30),
       ...(this.record ? { Record: "true" } : {}),
     };
 
