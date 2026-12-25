@@ -148,7 +148,6 @@ extensions/knowledge/src/scribes-actions.ts	1
 extensions/knowledge/src/session-panel.ts	1
 extensions/knowledge/src/store-registry.ts	3
 extensions/knowledge/src/supersede.ts	1
-extensions/knowledge/src/vault-scan.ts	2
 extensions/matrix/src/matrix/sdk/client-base.ts	1
 extensions/matrix/src/matrix/sdk/crypto-store-ownership.ts	1
 extensions/matrix/src/matrix/sdk/live-room-readiness.ts	1
