@@ -626,6 +626,7 @@ async function assertPreserved(saved, retainedIds = []) {
     0,
     "Unexpected container export",
   );
+  return rows;
 }
 const stats = (xs) => {
   const a = xs.toSorted((x, y) => x - y);
@@ -816,6 +817,7 @@ try {
     engine(["start", x.id]);
     x.running = true;
   }
+  const snapshotRegistrations = await list();
   run("cp", ["-a", "--reflink=auto", data, snapshot]);
   await record({
     type: "fixture",
@@ -854,7 +856,7 @@ for line in sys.stdin:
     cpuClockClosed = once(cpuClockReader, "close");
     cpuClock = createInterface({ input: cpuClockReader.stdout, output: cpuClockReader.stdin });
   }
-  const inactive = rows.filter(
+  const inactive = snapshotRegistrations.filter(
     (row) => !active.some((runtime) => runtime.name === row.containerName),
   );
   const lastInactiveDeadline = Math.max(
@@ -889,17 +891,12 @@ for line in sys.stdin:
       for (let n = 0; n < repetitions; n++) {
         warm.push(await measured("warm", key(n % managed), runtimeFor(key(n % managed))));
       }
-      await assertPreserved(saved);
       const load = os.loadavg();
       await stop();
       const eligibleAtEnd = getSandboxIdleEligibleNames(registrations, Date.now());
       const allCommands = commands().filter((command) => command.trace === gatewayTrace);
-      assert(
-        !allCommands.some((command) => command.operation === "export"),
-        "Unexpected container export",
-      );
       await fs.rm(path.join(proof, "measure"));
-      const idleSettled = (await list())
+      const idleSettled = (await assertPreserved(saved))
         .filter(
           (entry) =>
             idleEligible.includes(entry.containerName) &&
