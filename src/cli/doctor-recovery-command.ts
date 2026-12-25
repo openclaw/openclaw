@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveStateDir } from "../config/state-dir.js";
+import { resolveConfigDir } from "../infra/config-dir.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { formatRecoveryCommand } from "./command-format.js";
 import { isValidProfileName } from "./profile-name.js";
@@ -50,13 +51,16 @@ export function formatDoctorRecoveryCommand(
 ): string {
   const profile = env.OPENCLAW_PROFILE?.trim();
   const initial = recovery.getStore();
-  const fromDotEnv =
+  // Adding --profile pins the state directory. Cron otherwise uses the config
+  // directory for its default partition, even when dotenv changed nothing.
+  const preserveProfileEnv =
     initial &&
     !initial.explicitProfile &&
     profile &&
     isValidProfileName(profile) &&
     (!initial.profile ||
       initial.stateDir !== resolveStateDir(env) ||
+      initial.stateDir !== resolveConfigDir(env) ||
       initial.configPath !== env.OPENCLAW_CONFIG_PATH ||
       (profile === "dev" && initial.gatewayPort !== env.OPENCLAW_GATEWAY_PORT));
   const inheritedDev = profile === "dev" && !env.OPENCLAW_GATEWAY_PORT?.trim();
@@ -66,7 +70,7 @@ export function formatDoctorRecoveryCommand(
   if (targeted !== command) {
     return targeted;
   }
-  if (!fromDotEnv && !inheritedDev) {
+  if (!preserveProfileEnv && !inheritedDev) {
     const scoped = formatRecoveryCommand(command, env);
     const overrides = initial?.inheritedOverrides;
     return overrides?.length
@@ -74,6 +78,6 @@ export function formatDoctorRecoveryCommand(
       : scoped;
   }
   const port = inheritedDev ? " and OPENCLAW_GATEWAY_PORT unchanged" : "";
-  const selection = fromDotEnv && !initial.profile ? " unset" : `=${profile}`;
+  const selection = preserveProfileEnv && !initial.profile ? " unset" : `=${profile}`;
   return `${command} (only in the same shell and directory with OPENCLAW_PROFILE${selection}${port})`;
 }

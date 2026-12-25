@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveGatewayPort, resolveStateDir } from "../config/paths.js";
+import { resolveConfigDir } from "../infra/config-dir.js";
 import { loadDotEnv } from "../infra/dotenv.js";
 import {
   formatDoctorRecoveryCommand,
@@ -92,6 +93,22 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     expect(resolveStateDir()).toBe(path.join(root, "home", ".openclaw-work"));
   });
 
+  it("preserves the config directory's cron partition without a dotenv redirect", () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    const separate = path.join(root, "home", "separate");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(separate, "openclaw.json"));
+
+    expect(doctorHint()).toBe(
+      "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=work)",
+    );
+    expect(resolveConfigDir()).toBe(separate);
+
+    expect(doctorHint("work")).toBe(
+      "openclaw --profile work doctor --fix (only in the same shell and directory with OPENCLAW_CONFIG_PATH unchanged)",
+    );
+    expect(resolveConfigDir()).toBe(path.join(root, "home", ".openclaw-work"));
+  });
+
   it("replays a state redirect loaded later from the config directory only for inherited profiles", () => {
     vi.stubEnv("OPENCLAW_PROFILE", "work");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "home", "separate", "openclaw.json"));
@@ -170,7 +187,9 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     expect(process.env[key]).toBe(value);
 
     expect(doctorHint()).toBe(
-      `openclaw --profile ${profile} doctor --fix (only in the same shell and directory with ${key} unchanged)`,
+      key === "OPENCLAW_CONFIG_PATH"
+        ? `openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=${profile})`
+        : `openclaw --profile ${profile} doctor --fix (only in the same shell and directory with ${key} unchanged)`,
     );
     vi.stubEnv(key, undefined);
     expect(doctorHint(profile)).toBe(`openclaw --profile ${profile} doctor --fix`);
