@@ -90,6 +90,20 @@ it.each([
     global: true,
     otherMode: "read-only",
   },
+  {
+    target: "session:daily",
+    mode: "read-only",
+    expected: "read-only",
+    retarget: true,
+    workerMain: "workspace",
+  },
+  {
+    target: "session:daily",
+    mode: "workspace",
+    expected: "workspace",
+    retarget: true,
+    workerMain: "read-only",
+  },
   { target: "current", mode: "read-only", expected: "read-only" },
   { target: "isolated", mode: "workspace", expected: undefined },
   { target: "isolated", mode: undefined, expected: undefined },
@@ -105,7 +119,8 @@ it.each([
     const lineageParentKey = "agent:main:subagent:parent";
     const session = {
       agentId: creatorAgentId,
-      sessionKey: "global" in scenario ? "global" : SESSION,
+      sessionKey:
+        "global" in scenario ? "global" : "workerMain" in scenario ? "agent:main:main" : SESSION,
       sessionId: SESSION_ID,
     };
     const config = await prepareAuthorityConfig({
@@ -136,6 +151,12 @@ it.each([
           lifecycleRevision: "lineage-parent",
           spawnDepth: creatorLineageParentDepth,
         },
+      );
+    }
+    if ("workerMain" in scenario) {
+      replaceSessionEntrySync(
+        { agentId: "worker", sessionKey: "agent:worker:main" },
+        { sessionId: "worker-main", updatedAt: Date.now(), permissionMode: scenario.workerMain },
       );
     }
     if ("otherMode" in scenario) {
@@ -216,8 +237,8 @@ it.each([
       mode: "account",
       ownerSessionKey: session.sessionKey,
     });
-    if ("otherMode" in scenario) {
-      expect(job.owner).toMatchObject({ agentId: creatorAgentId, sessionKey: "global" });
+    if ("otherMode" in scenario || "workerMain" in scenario) {
+      expect(job.owner).toMatchObject({ agentId: creatorAgentId, sessionKey: session.sessionKey });
     }
     expect(job.operatorSource).toBeUndefined();
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
@@ -239,7 +260,10 @@ it.each([
     await execution.start();
     try {
       if ("retarget" in scenario || "otherMode" in scenario) {
-        await execution.update(job.id, { agentId });
+        await execution.update(job.id, {
+          agentId,
+          ...("workerMain" in scenario ? { sessionTarget: `session:${namedKey}` as const } : {}),
+        });
       }
       await execution.run(job.id, "force");
       const state = execution.getJob(job.id)?.state;
@@ -249,10 +273,10 @@ it.each([
     }
     const grant = readRunExecutionGrant(seen ?? {});
     if (target === "session:daily") {
+      expect(seen?.sessionKey).toBe(namedKey);
       expect(grant?.permissionMode).toBe(expected);
       expect(grant?.permissionCeiling).toBeUndefined();
       expect(grant?.scheduledOwnerReadOnly).toBe(mode === "read-only" ? true : undefined);
-      expect(seen?.sessionKey).toBe(namedKey);
       const saved = await readSessionEntryReadOnlyInWorker({ agentId, sessionKey: namedKey });
       expect(saved?.permissionMode).toBe("workspace");
     } else {
