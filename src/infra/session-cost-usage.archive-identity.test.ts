@@ -46,7 +46,10 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
-import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
+import {
+  refreshCostUsageCacheForAgent,
+  USAGE_COST_REFRESH_BATCH_SIZE,
+} from "./session-cost-usage-aggregation.js";
 import { loadUsageOverviewSqlFromCache } from "./session-cost-usage-cache-runtime.js";
 import { createUsageCacheWrite } from "./session-cost-usage-cache.fixtures.test-support.js";
 import { writeSessionCostUsageRollupsInDatabase } from "./session-cost-usage-cache.kernel.js";
@@ -1279,4 +1282,39 @@ describe("usage archive identity", () => {
       expect(carried[0]!.updatedAt).toBe(rows[0]!.updatedAt);
     },
   );
+
+  it("skips unchanged compressed archives during full refresh without follow-up batches", async () => {
+    const count = USAGE_COST_REFRESH_BATCH_SIZE + 12;
+    const fixtures: Array<{ manager: SessionManager; sessionFile: string }> = [];
+    for (let index = 0; index < count; index++) {
+      const manager = transcript(17);
+      const sessionFile = await writeArchive(manager, { mtime: archiveTime + index });
+      fixtures.push({ manager, sessionFile });
+    }
+    await expect(refreshCostUsageCacheForAgent(main)).resolves.toBe("refreshed");
+    await expectTotal("main", count * 17);
+
+    const workerRuntime = await import("./session-cost-usage-worker-runtime.js");
+    const runSpy = vi.spyOn(workerRuntime, "runUsageCostWorker");
+
+    await expect(refreshCostUsageCacheForAgent(main)).resolves.toBe("refreshed");
+    expect(runSpy).toHaveBeenCalledTimes(1);
+    await expectTotal("main", count * 17);
+
+    // Modifying one archive refreshes only that archive in a single worker pass.
+    runSpy.mockClear();
+    const target = fixtures[0]!;
+    target.manager.appendMessage(assistant(29));
+    await writeArchive(target.manager, { mtime: archiveTime + 10_000 });
+    await expect(refreshCostUsageCacheForAgent(main)).resolves.toBe("refreshed");
+    expect(runSpy).toHaveBeenCalledTimes(1);
+    await expectTotal("main", count * 17 + 29);
+
+    // Deleting one archive prunes it in a single worker pass.
+    runSpy.mockClear();
+    await fs.rm(fixtures[1]!.sessionFile);
+    await expect(refreshCostUsageCacheForAgent(main)).resolves.toBe("refreshed");
+    expect(runSpy).toHaveBeenCalledTimes(1);
+    await expectTotal("main", (count - 1) * 17 + 29);
+  });
 });

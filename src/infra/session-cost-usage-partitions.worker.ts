@@ -881,6 +881,7 @@ export type SessionUsageSourceCheckpoint = {
 export function readNonSqliteSessionUsageUpdatesInDatabase(
   db: EngineConnection,
   checkProgress?: () => void,
+  onFacts?: (rollupKey: string, updatedAt: number, rollupFacts: string | null) => void,
 ): Map<string, number> | undefined {
   if (
     isPostgresSqlConnection(db) ||
@@ -890,7 +891,28 @@ export function readNonSqliteSessionUsageUpdatesInDatabase(
   ) {
     return undefined;
   }
-  return readSessionUsageArchiveUpdatesInDatabase(db, undefined, checkProgress);
+  if (!onFacts) {
+    return readSessionUsageArchiveUpdatesInDatabase(db, undefined, checkProgress);
+  }
+  const updates = new Map<string, number>();
+  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+    .selectFrom("session_usage_sources")
+    .select(["rollup_key", "rollup_updated_at", "rollup_facts"]);
+  checkProgress?.();
+  let scanned = 0;
+  for (const range of [
+    query.where("rollup_key", "<", "sqlite:"),
+    query.where("rollup_key", ">=", "sqlite;"),
+  ]) {
+    for (const row of iterateSqliteQuerySync(db, range)) {
+      if (++scanned % 256 === 0) {
+        checkProgress?.();
+      }
+      updates.set(row.rollup_key, row.rollup_updated_at);
+      onFacts(row.rollup_key, row.rollup_updated_at, row.rollup_facts);
+    }
+  }
+  return updates;
 }
 
 export function readSessionUsageSourceCheckpointsInDatabase(
