@@ -1,8 +1,10 @@
-// Control UI tests cover schema-backed form constraints, draft recovery, and accessible names.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  defaultControlUiFeatureMethods,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import {
   configSnapshot,
   objectSchema,
@@ -103,6 +105,7 @@ suite.define(() => {
     await withPage(async ({ page }) => {
       const initial = config();
       const gateway = await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "agents.list", "config.get"],
         methodResponses: {
           "config.get": configSnapshot(initial, "agent-list-initial", true),
           "config.schema": schema,
@@ -111,7 +114,7 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}settings/agents`);
       await page
         .getByRole("button", {
-          name: "Agent defaults Defaults every agent inherits unless overridden.",
+          name: "Agent defaults",
         })
         .click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/ai-agents");
@@ -126,8 +129,11 @@ suite.define(() => {
       const rawOnly = page.locator(".settings-row").filter({
         has: page.locator(".settings-row__title").getByText("Agent code mode", { exact: true }),
       });
-      await revealControl(rawOnly);
-      expect(await rawOnly.textContent()).toContain("Unsupported schema node. Use Raw mode.");
+      await revealControl(rawOnly, ["Tools"]);
+      expect(await rawOnly.textContent()).toContain(
+        "Edit this setting in the Raw tab of Advanced settings.",
+      );
+      expect(await page.getByRole("button", { name: "Raw", exact: true }).count()).toBe(0);
       expect(await rawOnly.locator("input,select,textarea").count()).toBe(0);
 
       const agentKey = page.locator('input[aria-label="Key: main"]').first();
@@ -191,7 +197,9 @@ suite.define(() => {
         .toBe("2");
       await expect.poll(() => metadataEditor.inputValue()).toBe('{"mode":');
       await expect.poll(() => metadataEditor.getAttribute("aria-invalid")).toBe("true");
-      await expect.poll(() => page.getByRole("alert").textContent()).toContain("valid JSON");
+      await expect
+        .poll(() => page.getByRole("alert").textContent())
+        .toContain("Enter a JSON value this setting accepts.");
 
       const codes = page.locator(".cfg-array").filter({ hasText: "Codes" });
       await codes.getByRole("button", { name: "Add" }).click();
@@ -279,7 +287,6 @@ suite.define(() => {
       await expect
         .poll(() => status.textContent())
         .toContain("Couldn’t apply settings. Review your changes.");
-      // The reason is in view; clicking it blurs the edited field without resubmitting it.
       await status
         .getByText(
           `invalid config: models.providers.${providerId}.models.#4.name: Invalid model name`,

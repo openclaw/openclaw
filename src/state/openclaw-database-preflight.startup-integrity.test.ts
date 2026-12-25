@@ -1,24 +1,26 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { waitForFixtureFile } from "../../test/helpers/process-wait.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { writeSubagentRunValuesInDatabase } from "../agents/subagents/registry/subagent-registry.store.kernel.js";
 import { readSelectedSessionEntryRows } from "../config/sessions/session-accessor.sqlite-entry-select.js";
-import { requireNodeSqlite } from "../infra/node-sqlite.js";
+import { acquireGatewayLock } from "../infra/gateway-lock.js";
+import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
 import {
-  readSqliteCleanCloseSeal,
-  writeSqliteCleanCloseSeal,
-} from "../infra/sqlite-clean-close-seal.js";
+  acquireGatewayStateOwner,
+  acquireStateDatabaseSchemaLease,
+} from "../infra/gateway-state-owner.js";
+import { requireNodeSqlite } from "../infra/node-sqlite.js";
+import { sqlPublicationAnchor } from "../infra/sql-connection.js";
 import {
   revokeSqliteDatabaseAdmissionsForPath,
   retireSqliteDatabaseAdmissionForPath,
-  readSqliteDatabaseCleanClose,
 } from "../infra/sqlite-database-admission.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
-import * as integrityWorker from "../infra/sqlite-integrity-worker.js";
 import * as integrity from "../infra/sqlite-integrity.js";
-import * as snapshots from "../infra/sqlite-snapshot-source.js";
-import { VERSION } from "../version.js";
+import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
+import { updateRunLedgerSchema } from "../infra/update-run-write.js";
 import { readAgentDatabaseAdmissionRefusal } from "./agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
@@ -40,15 +42,12 @@ import {
   closeOpenClawAgentDatabaseByPath,
   withOpenClawAgentDatabaseAsync,
 } from "./openclaw-agent-db.js";
-import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
-import {
-  expectLiveReadSourceManifest,
-  snapshotPreflightSourceManifest,
-} from "./openclaw-database-preflight.test-support.js";
-import { sqliteDatabaseSealSchemaFor } from "./openclaw-database-seal-schema.js";
+import { createAgentSchemaInspectionWorker } from "./openclaw-agent-schema-inspection-worker.js";
+import { registerOpenClawStateDatabaseAsyncResource } from "./openclaw-state-db-cache.js";
 import {
   closeOpenClawStateDatabase,
   closeOpenClawStateDatabaseAsync,
+  runOpenClawStateWriteTransaction,
 } from "./openclaw-state-db.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -63,12 +62,71 @@ function transcriptRows(reader: OpenClawAgentReadOnlyDatabase) {
   });
 }
 
-it("cold-loads a compatible storage seal without validation SQL or snapshots", async () => {
+it.each(["schema lease", "offline maintenance"] as const)(
+  "handles a foreign %s observed by the native startup inspection child",
+  async (holder) => {
+    const fixture = databaseFixture(tempDirs.make("startup-inspection-handoff-"));
+    const { path: pathname } = fixture.state();
+    await closeOpenClawStateDatabaseAsync();
+    const lease =
+      holder === "schema lease"
+        ? acquireStateDatabaseSchemaLease(pathname)
+        : acquireGatewayStateOwner({ databasePath: pathname });
+    const receipt = path.join(fixture.dir, "observed-owner");
+    const preload = path.join(fixture.dir, "observe-owner.cjs");
+    try {
+      fs.writeFileSync(
+        preload,
+        [
+          'const fs = require("node:fs");',
+          "const read = fs.readFileSync;",
+          "fs.readFileSync = function (file, ...args) {",
+          "  const raw = read.call(this, file, ...args);",
+          "  if (file === " + JSON.stringify(lease.path) + ") {",
+          "    fs.writeFileSync(" + JSON.stringify(receipt) + ', "observed");',
+          "  }",
+          "  return raw;",
+          "};",
+        ].join("\n"),
+      );
+      for (const [key, value] of Object.entries(sqliteWorkerPreloadEnv(preload))) {
+        vi.stubEnv(key, value);
+      }
+      await using worker = createAgentSchemaInspectionWorker();
+      const inspection = worker.inspectState(
+        {
+          pathname,
+          supportedVersion: supportedVersions.state,
+          requireStartupMigrationReadiness: true,
+          purpose: "runtime",
+        },
+        undefined,
+      );
+      const asserted =
+        holder === "schema lease"
+          ? expect(inspection).resolves.toMatchObject({
+              schemas: { incompatible: [], indeterminate: [] },
+              registeredDatabases: [],
+            })
+          : expect(inspection).rejects.toBeInstanceOf(StateDatabaseOfflineMaintenanceError);
+      void asserted.catch(() => {});
+      if (holder === "schema lease") {
+        await waitForFixtureFile(receipt, inspection);
+        lease.release();
+      }
+      await asserted;
+    } finally {
+      lease.release();
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it("cold-loads a cleanly closed agent without integrity checks or snapshots", async () => {
   const fixture = databaseFixture(tempDirs.make("openclaw-clean-startup-"));
   const { path: agentPath } = fixture.agent();
   closeOpenClawAgentDatabaseByPath(agentPath);
   closeOpenClawStateDatabase();
-  expect(readSqliteDatabaseCleanClose(agentPath)).toBe(true);
   expectFiles([`${agentPath}-wal`, `${agentPath}-shm`], false);
   retireSqliteDatabaseAdmissionForPath(agentPath);
   const before = fs.readFileSync(agentPath);
@@ -76,17 +134,130 @@ it("cold-loads a compatible storage seal without validation SQL or snapshots", a
   rejectSnapshot(agentPath, "No space for a full agent database snapshot");
   const onAgentInspection = vi.fn();
   await expect(
-    fixture.ready(undefined, "gateway-startup", { onAgentInspection }),
+    withLiveStateReads(() => fixture.ready(undefined, "gateway-startup", { onAgentInspection })),
   ).resolves.toBeUndefined();
   expect(onAgentInspection).toHaveBeenLastCalledWith(
-    expect.objectContaining({ schemaSnapshotCount: 0, schemaProcessCount: 0 }),
+    expect.objectContaining({ schemaSnapshotCount: 0 }),
   );
   expect(validate).not.toHaveBeenCalled();
   expect(fs.readFileSync(agentPath)).toEqual(before);
-  expect(readSqliteDatabaseCleanClose(agentPath)).toBe(true);
 });
 
-it("checks an unsealed closed WAL agent at live startup without a private copy", async () => {
+it.each(["unchanged", "first-use update ledger"] as const)(
+  "starts without shared-state integrity checks after draining a reader (%s)",
+  async (change) => {
+    const fixture = databaseFixture(tempDirs.make("state-shutdown-drain-"));
+    const lock = await acquireGatewayLock({
+      env: fixture.env,
+      allowInTests: true,
+      listenerMode: "foreground",
+      port: 18789,
+    });
+    expect(lock).not.toBeNull();
+    const { db, path: pathname } = fixture.state();
+    integrity.assertSqliteIntegrity(sqlPublicationAnchor(db), pathname);
+    lock?.markListening?.();
+    if (change !== "unchanged") {
+      using updater = openRawDatabase(pathname);
+      updater.exec(updateRunLedgerSchema);
+    }
+    using reader = openRawDatabase(pathname, { readOnly: true });
+    reader.exec("BEGIN");
+    reader.prepare("SELECT * FROM state_leases").all();
+    const unregister = registerOpenClawStateDatabaseAsyncResource({
+      async close() {
+        reader.close();
+        unregister();
+      },
+    });
+    const check = vi.spyOn(integrity, "assertSqliteIntegrity");
+    try {
+      await lock?.release();
+    } finally {
+      unregister();
+    }
+    retireSqliteDatabaseAdmissionForPath(pathname);
+    await withLiveStateReads(() => fixture.ready(undefined, "gateway-startup"));
+    expect(check.mock.calls.filter(([, label]) => label === pathname).length).toBe(0);
+  },
+);
+
+it("opens and migrates an additive shared-state upgrade at Gateway startup without integrity PRAGMAs", async () => {
+  const fixture = databaseFixture(tempDirs.make("state-startup-additive-"));
+  const { path: pathname } = fixture.state();
+  await closeOpenClawStateDatabaseAsync();
+  {
+    using old = openRawDatabase(pathname);
+    old.exec(`
+      DROP INDEX idx_subagent_runs_maintenance_protected;
+      ALTER TABLE subagent_runs DROP COLUMN maintenance_protected;
+    `);
+  }
+  retireSqliteDatabaseAdmissionForPath(pathname);
+  const checks = path.join(fixture.dir, "integrity-pragmas.log");
+  const preload = path.join(fixture.dir, "record-integrity-pragmas.cjs");
+  const pattern = /PRAGMA\s+(?:\w+\.)?(?:integrity|quick)_check/i;
+  fs.writeFileSync(checks, "");
+  fs.writeFileSync(
+    preload,
+    `const fs = require("node:fs");
+const { DatabaseSync } = require("node:sqlite");
+for (const method of ["prepare", "exec"]) {
+  const run = DatabaseSync.prototype[method];
+  DatabaseSync.prototype[method] = function (sql, ...args) {
+    if (${pattern}.test(String(sql))) fs.appendFileSync(${JSON.stringify(checks)}, sql + "\\n");
+    return run.call(this, sql, ...args);
+  };
+}`,
+  );
+  for (const [key, value] of Object.entries(sqliteWorkerPreloadEnv(preload))) {
+    vi.stubEnv(key, value);
+  }
+  const { DatabaseSync } = requireNodeSqlite();
+  for (const method of ["prepare", "exec"] as const) {
+    const run = DatabaseSync.prototype[method] as (this: unknown, ...args: unknown[]) => unknown;
+    vi.spyOn(DatabaseSync.prototype, method).mockImplementation(function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      if (pattern.test(String(args[0]))) {
+        fs.appendFileSync(checks, `${String(args[0])}\n`);
+      }
+      return run.apply(this, args);
+    } as never);
+  }
+
+  await withLiveStateReads(() => fixture.ready(undefined, "gateway-startup"));
+  const state = fixture.state();
+  runOpenClawStateWriteTransaction(
+    (database) =>
+      writeSubagentRunValuesInDatabase(
+        database,
+        [
+          {
+            run_id: "after-update",
+            child_session_key: "agent:main:child",
+            requester_session_key: "agent:main:main",
+            requester_store_path: null,
+            controller_session_key: null,
+            controller_store_path: null,
+            created_at: 1,
+            payload_json: "{}",
+            maintenance_protected: 1,
+          },
+        ],
+        [],
+      ),
+    { database: state, env: fixture.env },
+  );
+
+  expect(state.db.prepare("SELECT maintenance_protected FROM subagent_runs").all()).toEqual([
+    { maintenance_protected: 1 },
+  ]);
+  expect(fs.readFileSync(checks, "utf8")).toBe("");
+});
+
+it("inspects a closed WAL agent at live startup without a private copy", async () => {
   const fixture = databaseFixture(tempDirs.make("openclaw-live-closed-wal-"));
   const { path: agentPath } = fixture.agent();
   closeDatabases();
@@ -97,7 +268,6 @@ it("checks an unsealed closed WAL agent at live startup without a private copy",
   `);
   mutation.close();
   retireSqliteDatabaseAdmissionForPath(agentPath);
-  expect(readSqliteDatabaseCleanClose(agentPath)).toBe(false);
   expectFiles([`${agentPath}-wal`, `${agentPath}-shm`], false);
   const snapshot = rejectSnapshot(agentPath, "No space for a full agent database snapshot");
   const onAgentInspection = vi.fn();
@@ -107,63 +277,16 @@ it("checks an unsealed closed WAL agent at live startup without a private copy",
   expect(onAgentInspection).toHaveBeenLastCalledWith(
     expect.objectContaining({ schemaSnapshotCount: 0 }),
   );
-  const corrupt = openRawDatabase(agentPath);
-  corrupt.exec("PRAGMA foreign_keys = OFF; INSERT INTO integrity_probe_child VALUES (42);");
-  corrupt.close();
-  await expect(withLiveStateReads(() => fixture.ready())).rejects.toMatchObject({
-    name: "SqliteIntegrityError",
-    message: expect.stringContaining(`foreign_key_check failed for ${agentPath}`),
-  });
   expect(snapshot.mock.calls.filter(([pathname]) => pathname === agentPath)).toEqual([]);
 });
 
-it.each(["legacy", "malformed", "unknown-policy"])(
-  "runs full agent admission for a %s seal",
-  async (kind) => {
-    const fixture = databaseFixture(tempDirs.make("openclaw-invalid-seal-"));
-    const { path: agentPath } = fixture.agent();
-    closeDatabases();
-    const file = fs.statSync(agentPath, { bigint: true });
-    const seal = readSqliteCleanCloseSeal(agentPath, file)!;
-    if (kind === "malformed") {
-      fs.writeFileSync(`${agentPath}.seal`, "{torn");
-    } else {
-      const identity =
-        kind === "legacy"
-          ? createHash("sha256")
-              .update(JSON.stringify([2, VERSION, "agent"]))
-              .update(OPENCLAW_AGENT_SCHEMA_SQL)
-              .digest("hex")
-          : "unknown-policy";
-      expect(
-        writeSqliteCleanCloseSeal(agentPath, identity, file, {
-          ...seal,
-          identity:
-            kind === "legacy"
-              ? undefined
-              : { ...sqliteDatabaseSealSchemaFor("agent")!.identity, policy: -1 },
-        }),
-      ).toBe(true);
-    }
-    retireSqliteDatabaseAdmissionForPath(agentPath);
-    expect(readSqliteDatabaseCleanClose(agentPath)).toBe(false);
-    fixture.state();
-    const check = vi.spyOn(integrityWorker, "runSqliteIntegrityCheckInWorkerSync");
-    fixture.agent();
-    expect(check.mock.calls.filter(([input]) => input.databaseLabel === agentPath)).toHaveLength(1);
-  },
-);
-
-it("admits every previously sealed same-version agent before transcript readers run", async () => {
-  const fixture = databaseFixture(tempDirs.make("startup-additive-seal-"));
+it("admits every same-version agent with pending additive columns before transcript readers run", async () => {
+  const fixture = databaseFixture(tempDirs.make("startup-additive-columns-"));
   const { env } = fixture;
   const ids = ["claude", "codex", "openclaw", "node-livetest", "roboclaw-x"];
   const agents = ids.map((agentId) => ({ agentId, path: fixture.agent(agentId).path }));
   closeDatabases();
   for (const agent of agents) {
-    const identity = sqliteDatabaseSealSchemaFor("agent")!.schemaIdentity;
-    const seal = readSqliteCleanCloseSeal(agent.path, fs.statSync(agent.path, { bigint: true }))!;
-    expect(seal).toBeDefined();
     revokeSqliteDatabaseAdmissionsForPath(agent.path);
     const old = new (requireNodeSqlite().DatabaseSync)(agent.path);
     old.exec(`
@@ -171,36 +294,11 @@ it("admits every previously sealed same-version agent before transcript readers 
       ALTER TABLE session_windows DROP COLUMN row_transcript_updated_at;
       PRAGMA wal_checkpoint(TRUNCATE);
     `);
-    const tableSql = old
-      .prepare("SELECT sql FROM sqlite_schema WHERE name='session_windows'")
-      .get()!.sql;
-    const schemaVersion = old.prepare("PRAGMA schema_version").get()!.schema_version;
     old.close();
     retireSqliteDatabaseAdmissionForPath(agent.path);
-    // Previous-build completed facts describe the actual older catalog. Keep the
-    // current identity too: a matching hash alone must not bless missing columns.
-    const facts = JSON.parse(String(seal.facts), (key, value) => {
-      if (key === "tableSql" && value?.sealType === "map") {
-        value.entries = value.entries.map(([name, sql]: [string, string]) => [
-          name,
-          name === "session_windows" ? tableSql : sql,
-        ]);
-      }
-      if (value?.tableSql) {
-        value.schemaVersion = schemaVersion;
-      }
-      return value;
-    });
-    expect(
-      writeSqliteCleanCloseSeal(agent.path, identity, fs.statSync(agent.path, { bigint: true }), {
-        verifiedAt: seal.verifiedAt,
-        facts: JSON.stringify(facts),
-      }),
-    ).toBe(true);
     expect(() => withFreshOpenClawAgentDatabaseReadOnly(transcriptRows, { ...agent, env })).toThrow(
       "requires writable startup admission before session reads",
     );
-    expect(readSqliteDatabaseCleanClose(agent.path)).toBe(false);
   }
   const config = agentConfig(ids, "claude");
   await withAgentDatabaseStartupAdmission(async (admission) => {
@@ -262,8 +360,8 @@ it("prioritizes newer schema refusal over missing same-version reader columns", 
   ).toThrow(/newer schema version/iu);
 });
 
-it("reads a replacement database's committed WAL after loading the old clean seal", async () => {
-  const fixture = databaseFixture(tempDirs.make("openclaw-startup-replaced-seal-"));
+it("reads a replacement database's committed WAL after the original closed cleanly", async () => {
+  const fixture = databaseFixture(tempDirs.make("openclaw-startup-replaced-"));
   const { path: statePath } = fixture.state();
   await closeOpenClawStateDatabaseAsync();
   const replacementPath = `${statePath}.replacement`;
@@ -273,9 +371,7 @@ it("reads a replacement database's committed WAL after loading the old clean sea
     using source = openRawDatabase(statePath, { readOnly: true });
     await sqlite.backup(source, replacementPath);
   }
-  expect(readSqliteDatabaseCleanClose(statePath)).toBe(true);
 
-  // Move complete SQLite families; the old seal intentionally stays at the live path.
   for (const file of resolveSqliteDatabaseFilePaths(statePath)) {
     if (fs.existsSync(file)) {
       fs.renameSync(file, `${archivedPath}${file.slice(statePath.length)}`);
@@ -308,84 +404,6 @@ it("reads a replacement database's committed WAL after loading the old clean sea
   });
 });
 
-it.each(["DELETE", "WAL", "closed WAL"])(
-  "freshly checks startup integrity off the main thread and preserves %s agent source artifacts",
-  async (mode) => {
-    const stateDir = tempDirs.make("openclaw-startup-integrity-");
-    const fixture = databaseFixture(stateDir);
-    const agentPath = path.join(stateDir, "agents/main/agent/openclaw-agent.sqlite");
-    fixture.agent("main", agentPath);
-    closeDatabases();
-    // These raw writers model unclean external mutation, outside the lease owner.
-    revokeSqliteDatabaseAdmissionsForPath(agentPath);
-    const { DatabaseSync } = requireNodeSqlite();
-    const writer = mode === "closed WAL" ? undefined : new DatabaseSync(agentPath);
-    writer?.exec(`PRAGMA journal_mode=${mode}; PRAGMA wal_autocheckpoint=0;`);
-    const prepare = snapshots.prepareSqliteReadOnlyLocation;
-    vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation((pathname, options) => {
-      if (pathname === agentPath && mode !== "closed WAL") {
-        throw new Error("No space for a full agent database snapshot");
-      }
-      return prepare(pathname, options);
-    });
-    const check = integrity.assertSqliteIntegrity;
-    const mainThreadChecks: string[] = [];
-    vi.spyOn(integrity, "assertSqliteIntegrity").mockImplementation((database, label) => {
-      if (label === agentPath || label === fixture.statePath) {
-        mainThreadChecks.push(label);
-      }
-      return check(database, label);
-    });
-    try {
-      for (const damaged of [false, true]) {
-        if (damaged) {
-          const mutation = writer ?? new DatabaseSync(agentPath);
-          try {
-            mutation.exec(
-              `PRAGMA foreign_keys = OFF; CREATE TABLE integrity_probe_parent(id INTEGER ${mode === "DELETE" ? "" : "PRIMARY KEY"}); CREATE TABLE integrity_probe_child(parent_id INTEGER REFERENCES integrity_probe_parent(id)); INSERT INTO integrity_probe_child VALUES (42);`,
-            );
-          } finally {
-            if (!writer) {
-              mutation.close();
-            }
-          }
-        }
-        const before = snapshotPreflightSourceManifest(
-          stateDir,
-          mode === "WAL" ? agentPath : undefined,
-        );
-        const readiness = fixture.ready();
-        if (damaged) {
-          await expect(readiness).rejects.toMatchObject({
-            name: "SqliteIntegrityError",
-            message: expect.stringContaining(`foreign_key_check failed for ${agentPath}`),
-            ...(mode === "DELETE"
-              ? {
-                  cause: {
-                    code: "ERR_SQLITE_ERROR",
-                    errcode: 1,
-                    message: expect.stringContaining("foreign key mismatch"),
-                  },
-                }
-              : {}),
-          });
-        } else {
-          await expect(readiness).resolves.toBeUndefined();
-        }
-        expect(mainThreadChecks).toEqual([]);
-        expectLiveReadSourceManifest(
-          stateDir,
-          before,
-          fixture.statePath,
-          mode === "WAL" ? agentPath : undefined,
-        );
-      }
-    } finally {
-      writer?.close();
-    }
-  },
-);
-
 it("isolates a corrupt foreign secondary before reporting its integrity failure", async () => {
   const fixture = databaseFixture(tempDirs.make("openclaw-startup-foreign-"));
   const agentPath = fixture.agent("worker").path;
@@ -412,3 +430,63 @@ it("names the failing state database when startup admission hits a corrupted sto
   });
   await expect(admission).rejects.toThrow(/not a database|disk image is malformed/iu);
 });
+
+function denyRegistryRead(sqlite: ReturnType<typeof requireNodeSqlite>) {
+  const { DatabaseSync, constants } = sqlite;
+  // oxlint-disable-next-line typescript/unbound-method -- Every call supplies the intercepted database receiver.
+  const prepare = DatabaseSync.prototype.prepare;
+  DatabaseSync.prototype.prepare = function (sql) {
+    if (!/from "agent_databases"/iu.test(sql)) {
+      return prepare.call(this, sql);
+    }
+    this.setAuthorizer((action, table) =>
+      action === constants.SQLITE_READ && table === "agent_databases"
+        ? constants.SQLITE_DENY
+        : constants.SQLITE_OK,
+    );
+    try {
+      return prepare.call(this, sql);
+    } finally {
+      this.setAuthorizer(null);
+    }
+  };
+  return () => {
+    DatabaseSync.prototype.prepare = prepare;
+  };
+}
+
+it.each(["gateway-startup", "doctor"] as const)(
+  "preserves the native registry-read failure during %s",
+  async (operation) => {
+    const fixture = databaseFixture(tempDirs.make("startup-registry-failure-"));
+    fixture.state();
+    closeDatabases();
+    const preload = path.join(fixture.dir, "deny-registry.cjs");
+    fs.writeFileSync(preload, "(" + denyRegistryRead.toString() + ")(require('node:sqlite'));");
+    for (const [key, value] of Object.entries(sqliteWorkerPreloadEnv(preload))) {
+      vi.stubEnv(key, value);
+    }
+    const restore = denyRegistryRead(requireNodeSqlite());
+    try {
+      const failure = {
+        code: "ERR_SQLITE_ERROR",
+        message: expect.stringContaining("prohibited"),
+      };
+      const admission = operation === "doctor" ? fixture.doctor() : fixture.ready({});
+      if (operation === "doctor") {
+        await expect(admission).rejects.toMatchObject({
+          message: expect.stringContaining("Doctor could not complete repair"),
+          cause: { errors: [expect.objectContaining(failure)] },
+        });
+      } else {
+        await expect(admission).rejects.toMatchObject(failure);
+        await expect(admission).rejects.toMatchObject({
+          message: expect.stringContaining(fixture.statePath),
+        });
+      }
+    } finally {
+      restore();
+      vi.unstubAllEnvs();
+    }
+  },
+);

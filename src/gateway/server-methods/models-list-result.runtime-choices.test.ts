@@ -1,10 +1,19 @@
 import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { ModelChoiceSchema } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { AgentHarnessV2 } from "../../agents/harness/types.js";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import * as modelSelection from "../../agents/model-selection-shared.js";
+import { applyModelDefaults } from "../../config/defaults.js";
+import * as providerModelConfig from "../../config/model-provider-config.js";
+import {
+  captureRuntimeConfigWithSource,
+  getRuntimeConfigCapture,
+} from "../../config/runtime-config-capture-state.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -12,7 +21,9 @@ import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
 import { prepareModelsListResult } from "./models-list-result.js";
 import {
+  createModelsListTestContext,
   modelAuthStore,
+  requestModelsList,
   withModelsListState,
 } from "./models-list-result.openai-routes.test-support.js";
 
@@ -46,7 +57,7 @@ function nativeModel(base: ModelCatalogEntry, nativeRuntime: string, windowId: s
 function projectorFor(
   cfg: OpenClawConfig,
   snapshot: ModelCatalogSnapshot,
-  extra: Partial<Parameters<typeof createModelCatalogDecisions>[0]> = {},
+  extra: Partial<Parameters<typeof createModelCatalogDecisions>[0]>,
   provider?: string,
 ) {
   return createModelCatalogDecisions({
@@ -132,6 +143,56 @@ function preparePicker(
   return { params, loadGatewayModelCatalogSnapshot };
 }
 
+it("isolates configured picker metadata for literal provider-prefixed IDs", async () => {
+  await withModelsListState(
+    async (state) => {
+      const ids = ["lab/vision", "vision"];
+      const entries = ids.map((id) => modelEntry("lab", { id }));
+      const lab = {
+        baseUrl: "https://lab.example/v1",
+        api: "openai-completions" as const,
+        models: ids.map((id) => modelDefinition(id)),
+      };
+      const cfg: OpenClawConfig = {
+        models: { providers: { lab } },
+        agents: {
+          defaults: {
+            workspace: state.workspaceDir,
+            model: { primary: "lab/vision", fallbacks: ["lab/lab/vision"] },
+            modelPolicy: { allow: ["lab/vision"] },
+            models: {
+              "lab/vision": { alias: "Base", pickerRuntimes: ["base-alt"] },
+              "lab/lab/vision": { alias: "Nested", pickerRuntimes: ["nested-alt"] },
+            },
+          },
+        },
+      };
+      const { params } = preparePicker(
+        cfg,
+        { entries, routeVariants: entries },
+        { pluginRegistry: createEmptyPluginRegistry() },
+        "lab",
+      );
+      const prepared = await prepareModelsListResult({ ...params, includeManualSelection: true });
+      const rows = prepared.read().models;
+      expect(rows).toHaveLength(2);
+      expect(rows.find((row) => row.id === "vision")).toMatchObject({
+        alias: "Base",
+        tags: ["default", "configured"],
+        manualSelectionAllowed: true,
+        runtimeChoices: [{ agentRuntime: { id: "base-alt" }, available: false }],
+      });
+      expect(rows.find((row) => row.id === "lab/vision")).toMatchObject({
+        alias: "Nested",
+        tags: ["fallback#1", "configured"],
+        manualSelectionAllowed: false,
+        runtimeChoices: [{ agentRuntime: { id: "nested-alt" }, available: false }],
+      });
+    },
+    { agentEnv: "main" },
+  );
+});
+
 it.each([false, true, "revoked"] as const)(
   "indexes configured rows once while projecting several logical models (auth rejects: %s)",
   async (rejectAuth) => {
@@ -193,10 +254,9 @@ it.each([false, true, "revoked"] as const)(
           },
         };
         const projector = projectorFor(cfg, { entries, routeVariants: entries }, {}, provider);
-        // Auth scope preparation visits configured models before projection begins.
         const visitsAfterConstruction = new Map(configuredRowVisits);
         if (rejectAuth === "revoked") {
-          const entered = createDeferred();
+          const entered = createTestCheckpoint();
           const release = createDeferred();
           const revoked = new Error("Session changed before private auth evaluation");
           let current = true;
@@ -213,11 +273,7 @@ it.each([false, true, "revoked"] as const)(
           });
           void preparation.catch(() => {});
           try {
-            await awaitGateBeforeSettlement(
-              entered.promise,
-              preparation,
-              "Catalog bypassed authority",
-            );
+            await entered.waitBefore(preparation, "Catalog bypassed authority");
             current = false;
             release.resolve();
             await expect(preparation).rejects.toBe(revoked);
@@ -248,6 +304,231 @@ it.each([false, true, "revoked"] as const)(
         const visitsAfterProjection = new Map(configuredRowVisits);
         expect(await projector.projectCatalog()).toBe(projected);
         expect(configuredRowVisits).toEqual(visitsAfterProjection);
+      },
+      { agentEnv: "main" },
+    );
+  },
+);
+
+it("bounds configured-row indexing through hydrated implicit OpenAI picker reads", async () => {
+  await withModelsListState(
+    async (state) => {
+      const { validateConfigObjectRaw } = await import("../../config/validation-core.js");
+      const ids = ["model-0", "model-4", "model-8", "model-12", "model-16"];
+      const parsed = validateConfigObjectRaw({
+        agents: {
+          entries: { main: {} },
+          defaults: {
+            workspace: state.workspaceDir,
+            model: "openai/model-0",
+            modelPolicy: { allow: ids.map((id) => "openai/" + id) },
+          },
+        },
+        models: {
+          providers: {
+            openai: {
+              baseUrl: "http://127.0.0.1:9/v1",
+              apiKey: "synthetic-test-key",
+              models: Array.from({ length: 17 }, (_, index) => ({
+                id: "model-" + index,
+                name: "Configured " + index,
+              })),
+            },
+          },
+        },
+      });
+      if (!parsed.ok) {
+        throw new Error(JSON.stringify(parsed.issues));
+      }
+      const metadata = createPluginMetadataSnapshotFixture({ plugins: [] });
+      const cfg = captureRuntimeConfigWithSource(
+        applyModelDefaults(parsed.config, { manifestRegistry: metadata.manifestRegistry }),
+        parsed.config,
+      );
+      const runtimeRows = cfg.models?.providers?.openai?.models;
+      const sourceRows = getRuntimeConfigCapture(cfg)?.source.models?.providers?.openai?.models;
+      if (!runtimeRows || !sourceRows) {
+        throw new Error("OpenAI fixture omitted its captured runtime/source rows");
+      }
+      expect(runtimeRows).toHaveLength(17);
+      expect(sourceRows[0]?.reasoning).toBeUndefined();
+      expect(runtimeRows[0]).toMatchObject({ reasoning: false, input: ["text"] });
+      expect(cfg.models?.providers?.openai?.api).toBeUndefined();
+      expect(runtimeRows.every((row) => row.api === undefined && !row.agentRuntime)).toBe(true);
+      const entries = modelSelection
+        .buildConfiguredModelCatalog({ cfg, manifestPlugins: metadata })
+        .filter((entry) => ids.includes(entry.id));
+      expect(entries).toHaveLength(5);
+      const merge = providerModelConfig.resolveMergedModelProviderModels;
+      let indexedRows = 0;
+      const witness: typeof merge = (input) => {
+        const result = merge(input);
+        if (input.models && (input.models === runtimeRows || input.models === sourceRows)) {
+          indexedRows += input.models.length;
+        }
+        return result;
+      };
+      using indexing = vi.spyOn(providerModelConfig, "resolveMergedModelProviderModels");
+      indexing.mockImplementation(witness);
+
+      const { params, loadGatewayModelCatalogSnapshot } = preparePicker(
+        cfg,
+        { entries, routeVariants: entries },
+        {},
+      );
+      const afterConstruction = indexedRows;
+      expect(afterConstruction, "Missing canonical construction witness").toBeGreaterThanOrEqual(
+        runtimeRows.length,
+      );
+      const prepared = await prepareModelsListResult({
+        ...params,
+        params: { ...params.params, includeDefaultModels: false },
+      });
+      const afterPreparation = indexedRows;
+      using rebuild = vi.spyOn(modelSelection, "buildConfiguredModelCatalog");
+      const first = prepared.read();
+      const afterFirstRead = indexedRows;
+      expect(first.models.map(({ id }) => id).toSorted()).toEqual(ids.toSorted());
+      for (const entry of entries) {
+        expect(params.catalogProjector.evaluateEntry(entry, [entry])).toMatchObject({
+          availability: true,
+          evidence: "provider-config",
+          selectedCredential: { source: "direct", provider: "openai", requirement: "api-key" },
+          routeResolution: { kind: "routes", defaultRuntimeId: "openclaw" },
+          selectedRoute: {
+            api: "openai-completions",
+            baseUrl: "http://127.0.0.1:9/v1",
+            authRequirement: "api-key",
+            runtimePolicy: { compatibleIds: ["openclaw"] },
+          },
+        });
+      }
+      for (const row of first.models) {
+        expect(row).toMatchObject({
+          provider: "openai",
+          available: true,
+          agentRuntime: { id: "openclaw", source: "implicit" },
+        });
+      }
+      expect(prepared.read()).toEqual(first);
+      expect(indexedRows).toBe(afterFirstRead);
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(loadGatewayModelCatalogSnapshot).not.toHaveBeenCalled();
+      expect(
+        afterFirstRead - afterConstruction,
+        JSON.stringify({ afterConstruction, afterPreparation, afterFirstRead }),
+      ).toBeLessThanOrEqual(runtimeRows.length);
+    },
+    {
+      agentEnv: "main",
+      env: {
+        ...WITHOUT_OPENAI_ENV_AUTH,
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
+        OPENCLAW_BUILD_PRIVATE_QA: undefined,
+        OPENCLAW_QA_FORCE_RUNTIME: undefined,
+      },
+    },
+  );
+});
+
+it.each(["selected", "alternative"] as const)(
+  "uses the %s route's thinking settings when another provider owns policy",
+  async (route) => {
+    await withModelsListState(
+      async (state) => {
+        const provider = "picker-fixture";
+        const nativeRuntime = "picker-native";
+        const donor = modelEntry("policy-owner");
+        const host = modelEntry(provider, {
+          reasoning: true,
+          thinkingPolicyProvider: donor.provider,
+          compat: { thinkingLevels: ["low", "high"], defaultThinkingLevel: "high" },
+        });
+        const native = nativeModel(modelEntry(provider), nativeRuntime, "native-only");
+        const alternative = route === "alternative";
+        const cfg = pickerConfig(
+          state.workspaceDir,
+          `${provider}/model`,
+          alternative ? nativeRuntime : "openclaw",
+          alternative ? ["openclaw"] : [],
+        );
+        const snapshot: ModelCatalogSnapshot = {
+          entries: [alternative ? native : host, donor],
+          routeVariants: [native, host, donor],
+        };
+        const { params } = preparePicker(
+          cfg,
+          snapshot,
+          { pluginRegistry: registryFor(nativeRuntime) },
+          provider,
+        );
+        const prepared = await prepareModelsListResult(params);
+        const row = prepared
+          .read()
+          .models.find((entry) => entry.provider === provider && entry.id === host.id);
+        const choice = alternative ? row?.runtimeChoices?.[0] : row;
+        expect(choice).toMatchObject({
+          agentRuntime: { id: "openclaw" },
+          reasoning: true,
+          thinkingLevels: ["low", "high", "ultra"].map((id) => ({ id, label: id })),
+          thinkingDefault: "high",
+        });
+        if (alternative) {
+          expect(row).toMatchObject({
+            agentRuntime: { id: nativeRuntime },
+            contextWindow: 128_000,
+          });
+        }
+      },
+      { agentEnv: "main" },
+    );
+  },
+);
+
+it.each([true, false])(
+  "checks recording on the selected built-in variant, not the native-first row (audio: %s)",
+  async (audio) => {
+    await withModelsListState(
+      async (state) => {
+        const provider = "picker-fixture";
+        const nativeRuntime = "picker-native";
+        const cfg = pickerConfig(state.workspaceDir, `${provider}/model`, nativeRuntime, [
+          "openclaw",
+        ]);
+        cfg.gateway = { controlUi: { experimental: { audioRecordings: true } } };
+        const host = modelEntry(provider, {
+          api: "openai-responses",
+          baseUrl: "https://picker.invalid/v1",
+          input: audio ? ["text", "audio"] : ["text"],
+        });
+        const native = nativeModel(host, nativeRuntime, "native-only");
+        native.input = audio ? ["text"] : ["text", "audio"];
+        const { params } = preparePicker(
+          cfg,
+          { entries: [native], routeVariants: [native, host] },
+          { pluginRegistry: registryFor(nativeRuntime) },
+          provider,
+        );
+        const prepared = await prepareModelsListResult(params);
+        const context = createModelsListTestContext({ cfg, catalog: [native] });
+        context.readPreparedModelsList = async () => prepared.read();
+        const response = await requestModelsList(context, {
+          agentId: "main",
+          view: "configured",
+          includeDetails: true,
+          recordingTarget: { provider, model: host.id, agentRuntime: "openclaw" },
+        });
+        expect(response.mock.calls[0]?.[1]).toMatchObject({
+          models: [
+            {
+              agentRuntime: { id: nativeRuntime },
+              runtimeChoices: [
+                { agentRuntime: { id: "openclaw" }, available: true, input: host.input },
+              ],
+            },
+          ],
+          recording: { supported: audio },
+        });
       },
       { agentEnv: "main" },
     );
@@ -323,6 +604,82 @@ it.each([true, false])(
         });
         expect(Value.Check(ModelChoiceSchema, scopedRow)).toBe(true);
         expect(loadGatewayModelCatalogSnapshot).not.toHaveBeenCalled();
+      },
+      { agentEnv: "main" },
+    );
+  },
+);
+
+it.each(["alternatives", "base-only", "matching-base"] as const)(
+  "projects global Settings harness readiness separately from the credential agent (%s)",
+  async (scenario) => {
+    await withModelsListState(
+      async (state) => {
+        const provider = "openai";
+        const id = "gpt-5.6-sol";
+        const ref = `${provider}/${id}`;
+        const hasAlternatives = scenario === "alternatives";
+        const scopedRuntime = scenario === "matching-base" ? "openclaw" : "codex";
+        const cfg = pickerConfig(
+          state.workspaceDir,
+          ref,
+          "openclaw",
+          hasAlternatives ? ["codex"] : [],
+        );
+        cfg.agents!.entries = {
+          main: {
+            models: {
+              [ref]: { agentRuntime: { id: scopedRuntime }, pickerRuntimes: ["agentsapi"] },
+            },
+          },
+        };
+        const base = modelEntry(provider, { id });
+        const native = nativeModel(base, "codex", "large");
+        const { params } = preparePicker(
+          cfg,
+          { entries: [base], routeVariants: [base, native] },
+          {
+            pluginRegistry: registryFor("codex", {
+              authBootstrap: "harness",
+              loadModelCatalog: async () => [native],
+              readModelCatalogReadiness: () =>
+                hasAlternatives ? { accountType: "chatgpt" } : undefined,
+            }),
+          },
+          provider,
+        );
+        const configured = (await prepareModelsListResult(params)).read();
+        const row = configured.models.find((model) => model.id === id);
+        expect(row).toMatchObject({ agentRuntime: { id: scopedRuntime } });
+        if (scenario === "matching-base") {
+          expect(row).toMatchObject({ available: true });
+          expect(row).not.toHaveProperty("defaultModelRuntimes");
+        } else {
+          expect(row?.defaultModelRuntimes).toMatchObject({
+            base: { agentRuntime: { id: "openclaw" }, available: true },
+            alternatives: hasAlternatives
+              ? [{ agentRuntime: { id: "codex" }, available: true }]
+              : [],
+          });
+        }
+        expect(row?.runtimeChoices?.map(({ agentRuntime }) => agentRuntime.id)).toEqual([
+          "agentsapi",
+        ]);
+        expect(Value.Check(ModelChoiceSchema, row)).toBe(true);
+
+        const ordinary = (
+          await prepareModelsListResult({
+            ...params,
+            params: { ...params.params, includeDefaultModels: false },
+          })
+        ).read();
+        expect(ordinary.models.find((model) => model.id === id)).toMatchObject({
+          agentRuntime: { id: scopedRuntime },
+          runtimeChoices: [{ agentRuntime: { id: "agentsapi" } }],
+        });
+        expect(ordinary.models.find((model) => model.id === id)).not.toHaveProperty(
+          "defaultModelRuntimes",
+        );
       },
       { agentEnv: "main" },
     );

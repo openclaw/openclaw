@@ -12,6 +12,7 @@ import {
 } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { createRequireRecord } from "../../../test/helpers/record.js";
+import { modelCatalogEventInvalidation } from "../lib/model-catalog-cache.ts";
 import { getControlUiContextHandle } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   waitForControlUiGatewayReady,
@@ -149,6 +150,7 @@ suite.define(() => {
     const frames: unknown[] = [];
     const requests: Array<{ id: string; params: Record<string, unknown> }> = [];
     const replies = new Map<string, Record<string, unknown>>();
+    let catalogPublicationPending = false;
     const stages: unknown[] = [];
     const assets: Array<{ path: string; sha256: string }> = [];
     const acquisitions = () => providerTraffic.filter((entry) => entry.path === "/api/tags").length;
@@ -189,7 +191,6 @@ suite.define(() => {
       }
     };
     try {
-      // The provider counter spans both owners; settle each before measuring page-owned requests.
       for (const agentId of ["main", "reviewer"]) {
         expect((await publish(agentId)).providerOutcomes).toContainEqual({
           provider: "ollama",
@@ -202,6 +203,9 @@ suite.define(() => {
           acquisitionDiagnostics.observe(page);
           page.on("response", collectAsset);
           page.on("websocket", (socket) => {
+            requests.length = 0;
+            replies.clear();
+            catalogPublicationPending = false;
             socket.on("framesent", ({ payload }) => {
               const frame = requireRecord(JSON.parse(payload.toString()));
               if (
@@ -209,12 +213,23 @@ suite.define(() => {
                 frame.method === "models.list" &&
                 typeof frame.id === "string"
               ) {
+                catalogPublicationPending = false;
                 requests.push({ id: frame.id, params: requireRecord(frame.params) });
                 frames.push({ direction: "sent", frame });
               }
             });
             socket.on("framereceived", ({ payload }) => {
               const frame = requireRecord(JSON.parse(payload.toString()));
+              if (
+                frame.type === "event" &&
+                typeof frame.event === "string" &&
+                modelCatalogEventInvalidation(
+                  { event: frame.event, payload: frame.payload },
+                  { agentId: "main" },
+                )
+              ) {
+                catalogPublicationPending = true;
+              }
               if (
                 frame.type === "res" &&
                 typeof frame.id === "string" &&
@@ -251,7 +266,6 @@ suite.define(() => {
           stages.push({ stage: "initial", acquisitions: acquisitions() });
 
           const catalogRefresh = async (action: () => Promise<void>) => {
-            // Publication can add passive reads; this action owns the explicit acquisition.
             const refreshRequests = () => requests.filter(({ params }) => params.refresh === true);
             const before = refreshRequests().length;
             await action();
@@ -267,6 +281,7 @@ suite.define(() => {
             return requireRecord(replies.get(request.id)?.payload);
           };
           const catalogIdle = async () =>
+            !catalogPublicationPending &&
             (await refreshButton.isEnabled()) &&
             (await catalogProgress.count()) === 0 &&
             requests.every(({ id }) => replies.has(id));
@@ -294,10 +309,14 @@ suite.define(() => {
             }
             await trigger.click();
             await primary.getByRole("listbox").waitFor({ state: "visible" });
-            expect(requests).toHaveLength(requestsBeforeOpen);
+            for (const { params } of requests.slice(requestsBeforeOpen)) {
+              expect(params).toEqual({ view: "configured", agentId: "main" });
+            }
             expect(acquisitions()).toBe(acquisitionsBeforeOpen);
           };
+          const requestsBeforeFirstOpen = requests.length;
           await open();
+          expect(requests).toHaveLength(requestsBeforeFirstOpen);
           await primary
             .locator('[role="option"][data-value="ollama/refresh-fixture:latest"]')
             .waitFor({ state: "visible" });
@@ -355,9 +374,7 @@ suite.define(() => {
           expect(await pickerValue(primary)).toBe("fixture/anchor");
           stages.push({ stage: "core-replacement-open", acquisitions: acquisitions() });
 
-          // A new page starts its own request lifetime and keeps the published rows on failure.
           acquisitionDiagnostics.trigger("reconnect");
-          // Chromium releases the old document's response bodies on navigation.
           await page.removeAllListeners("response", { behavior: "wait" });
           page.on("response", collectAsset);
           await page.reload();
@@ -437,7 +454,7 @@ suite.define(() => {
     }
   }, 120_000);
 
-  it("shows acquisition failures in automation editors while keeping model search quiet and usable", async () => {
+  it("keeps automation editors and model search quiet and usable after acquisition failures", async () => {
     const outcomes: unknown[] = [];
     const refresh = async () => {
       const payload = requireRecord(
@@ -456,7 +473,6 @@ suite.define(() => {
     if (typeof browserUrl !== "string") {
       throw new Error("Dashboard did not return a browser handoff");
     }
-    const warning = "Couldn’t refresh some models. Open Models to try again.";
     try {
       await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
         await page.goto(browserUrl);
@@ -473,6 +489,7 @@ suite.define(() => {
 
         providerMode = "failed";
         const failed = await refresh();
+        expect(failed.refreshFailed).toBe(true);
         expect(failed.providerOutcomes).toContainEqual({
           provider: "ollama",
           status: "unavailable",
@@ -481,24 +498,40 @@ suite.define(() => {
           expect.objectContaining({ provider: "ollama", id: "refresh-fixture:latest" }),
         );
         expect(JSON.stringify(failed)).not.toContain("private upstream error body");
-        await automations.locator('[data-test-id="cron-new-task"]').click();
-        await automations.getByText(warning, { exact: true }).waitFor({ state: "visible" });
-        await automations.locator('[data-test-id="cron-back"]').click();
-        await automations.locator('[data-test-id="cron-new-task"]').waitFor({ state: "visible" });
-        expect(await automations.getByText(warning, { exact: true }).count()).toBe(0);
-        await automations.locator('[data-test-id="cron-new-task"]').click();
-        await automations.getByText(warning, { exact: true }).waitFor({ state: "visible" });
+        const create = automations.locator('[data-test-id="cron-new-task"]');
+        const editorError = automations.locator('.callout[role="alert"]');
+        const openEditorAndSelectRetainedModel = async () => {
+          await create.click();
+          const select = automations.locator("[data-chat-model-select]");
+          await select.click();
+          await automations.locator("[data-chat-model-search]").fill("refresh-fixture");
+          const retainedModel = "ollama/refresh-fixture:latest";
+          await automations.locator(`[data-chat-model-option="${retainedModel}"]`).click();
+          await expect
+            .poll(() => select.getAttribute("data-chat-select-value"))
+            .toBe(retainedModel);
+          expect(await editorError.count()).toBe(0);
+        };
+        await openEditorAndSelectRetainedModel();
+        await automations
+          .locator(".cron-editor-actions")
+          .getByRole("button", { name: "Cancel", exact: true })
+          .click();
+        await automations.locator(".cron-overview-empty").waitFor({ state: "visible" });
+        expect(await editorError.count()).toBe(0);
+        await openEditorAndSelectRetainedModel();
         await page.keyboard.press("ControlOrMeta+K");
-        await page.locator(".cmd-palette__input").fill("refresh-fixture");
-        const model = page.getByRole("option", {
+        const palette = page.locator(".cmd-palette");
+        await palette.locator(".cmd-palette__input").fill("refresh-fixture");
+        const model = palette.getByRole("option", {
           name: "refresh-fixture:latest ollama",
           exact: true,
         });
         await model.waitFor({ state: "visible" });
         expect(await model.count()).toBe(1);
-        expect(await page.locator(".cmd-palette").getByText(warning, { exact: true }).count()).toBe(
-          0,
-        );
+        expect(await editorError.count()).toBe(0);
+        const searchError = palette.locator(".cmd-palette__source-error");
+        expect(await searchError.count()).toBe(0);
         if (captureEnabled) {
           await page.screenshot({ path: path.join(suite.artifactDir, "acquisition-failed.png") });
         }
@@ -509,11 +542,9 @@ suite.define(() => {
           status: "ready",
         });
         await model.waitFor({ state: "hidden" });
-        await automations.getByText(warning, { exact: true }).waitFor({ state: "hidden" });
-        await page
-          .locator(".cmd-palette")
-          .getByText(warning, { exact: true })
-          .waitFor({ state: "hidden" });
+        await palette.locator(".cmd-palette__no-results").waitFor({ state: "visible" });
+        expect(await editorError.count()).toBe(0);
+        expect(await searchError.count()).toBe(0);
         if (captureEnabled) {
           await page.screenshot({ path: path.join(suite.artifactDir, "acquisition-empty.png") });
         }
@@ -522,7 +553,7 @@ suite.define(() => {
           JSON.stringify({
             providerTraffic,
             outcomes,
-            automationEditorWarning: true,
+            automationEditorWarning: false,
             paletteWarning: false,
             retainedModelCount: 1,
             successfulEmptyClearedModelAndWarnings: true,
@@ -585,7 +616,6 @@ suite.define(() => {
           const result = await instance.cli(args);
           commands.push({ args, elapsedMs: Date.now() - startedAt, ...result });
           expect(result.code, result.stderr).toBe(0);
-          // Runtime rows can arrive before this accepted-config event retires them.
           await expect
             .poll(() => publication.evaluate(({ observed }) => observed.committed))
             .toBe(true);
@@ -645,7 +675,6 @@ suite.define(() => {
           });
           await page.goto(browserUrl);
           await waitForControlUiGatewayReady(page);
-          // The handshake can precede the lazy shell and its shortcut listener.
           await waitForControlUiInitialRoster(page);
           await page.keyboard.press("ControlOrMeta+K");
           const input = page.locator(".cmd-palette__input");
@@ -670,7 +699,6 @@ suite.define(() => {
           }
 
           rejectCatalogReplies = true;
-          // Refresh the same catalog owner; a config write retires its display facts.
           providerModel = "read-failure-fixture:latest";
           const refreshParams = { agentId: "main", view: "configured", refresh: true };
           const refreshed = requireRecord(await readback.request("models.list", refreshParams));
@@ -683,9 +711,9 @@ suite.define(() => {
             expect.objectContaining({ provider: "ollama", id: "read-failure-fixture:latest" }),
           );
           await expect.poll(() => rejectedCatalogReplies).toBeGreaterThan(0);
-          const status = page
-            .locator(".cmd-palette [role=status]")
-            .filter({ hasText: "Couldn’t search models" });
+          const status = page.locator(".cmd-palette [role=status]").filter({
+            hasText: "OpenClaw couldn’t load the model list. Edit your search to try again.",
+          });
           await status.waitFor({ state: "visible" });
           expect(await published.count()).toBe(1);
           if (captureEnabled) {
@@ -699,7 +727,6 @@ suite.define(() => {
           await status.waitFor({ state: "hidden" });
           await input.press("Enter");
           await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/model-providers");
-          // History changes before the new view commits; capture must not supply that wait.
           const settings = page.locator("openclaw-model-providers-page");
           await settings.waitFor({ state: "visible" });
           if (captureEnabled) {
@@ -716,7 +743,6 @@ suite.define(() => {
           await page.keyboard.press("ControlOrMeta+K");
           await input.fill("palette");
           await status.waitFor({ state: "visible" });
-          // The selected Chat can issue its session-scoped read on this connection too.
           expect(catalogParams.slice(requestsBeforeOpen)).toContainEqual({
             view: "configured",
             agentId: "reviewer",

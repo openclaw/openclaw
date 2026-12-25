@@ -2,6 +2,7 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
+import * as chunks from "../app/stale-chunk-reload.ts";
 import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
 import { sessionsResult } from "../lib/sessions/session-capability.test-support.ts";
 import "../test-helpers/app-sidebar-suite.ts";
@@ -13,6 +14,7 @@ import {
 } from "../test-helpers/agent-sidebar.test-support.ts";
 import { selectSessionMenuValue } from "../test-helpers/app-sidebar-menu.ts";
 import { sidebarBootSnapshot } from "../test-helpers/sidebar-boot-snapshot.test-support.ts";
+import { getAppSidebarOwner } from "./app-sidebar.tsx";
 import { snapshotSessions } from "./sidebar-snapshot-model.ts";
 
 const mine = () =>
@@ -64,6 +66,7 @@ it("settles with multiple owners and keeps an explicitly selected owner's empty 
       expect(sidebar.querySelector('[data-session-key="agent:main:mine"]')).toBeNull();
       expect(sidebar.querySelector("#sidebar-session-owner-title")?.textContent).toContain("Other");
     },
+    { savedOwnerId: viewer.id },
   );
 });
 
@@ -79,6 +82,7 @@ it("does not include an agent's sessions when its ID equals the signed-in human'
       expect(requests.at(-1)?.ownerId).toBe("viewer");
       expect(sidebar.querySelector('[data-session-key="agent:main:mine"]')).toBeNull();
     },
+    { savedOwnerId: viewer.id },
   );
 });
 
@@ -153,7 +157,6 @@ it.each(["owner", "involving-me", "refresh"])(
           ),
         );
         handoff!({ didTimeout: false, timeRemaining: () => 10 });
-        // A later shell update must not expose the stale managed window.
         sidebar.invalidate();
         await settle();
         expect(sidebar.querySelector('[data-session-key="agent:main:mine"]')).toBe(cachedRow);
@@ -168,6 +171,53 @@ it.each(["owner", "involving-me", "refresh"])(
         ).toContain("Replacement session");
         expect(sidebar.sidebarSnapshot).toBeNull();
       },
+      { savedOwnerId: viewer.id },
     );
   },
 );
+
+it("releases a cached roster on import failure and retries the live list", async () => {
+  await withOwnerSidebar([mine()], [viewer], "personal", async ({ sidebar, context, settle }) => {
+    await settle();
+    const failure = vi
+      .spyOn(chunks, "retryControlUiImport")
+      .mockRejectedValueOnce(new Error("Roster unavailable"));
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const parent = "agent:main:mine";
+    vi.spyOn(owner, "childSessionParents").mockReturnValue(new Set([parent]));
+    const child = createDeferred<SessionsListResult>();
+    const client = context.gateway.snapshot.client!;
+    const request = client.request.bind(client);
+    const reads = vi
+      .spyOn(client, "request")
+      .mockImplementation((method, params) =>
+        method === "sessions.list" && Reflect.get(params as object, "spawnedBy") === parent
+          ? child.promise
+          : request(method, params),
+      );
+    const loading = owner.sessionData.loadChildSessions(parent);
+    sidebar.sidebarAgentsMode = "roster";
+    sidebar.restoreSidebarSnapshot(sidebarBootSnapshot(captureBootRoster(context.sessions.state)));
+    sidebar.sessionData.synchronize();
+    sidebar.invalidate();
+    await settle();
+    failure.mockRestore();
+    expect(owner.sessionData.rosterLoadFailed).toBe(true);
+    expect(owner.sessionData.loadingChildSessionKeys.has(parent)).toBe(true);
+    expect(owner.sidebarSnapshotSettled()).toBe(false);
+    expect(sidebar.sidebarSnapshot).not.toBeNull();
+    child.resolve(sessionsResult([], 2));
+    await loading;
+    reads.mockRestore();
+    await vi.waitFor(() => expect(sidebar.sidebarSnapshot).toBeNull());
+    const retry = () => sidebar.querySelector<HTMLButtonElement>(".sidebar-agent-roster__link");
+    await vi.waitFor(() => expect(retry()).not.toBeNull());
+    const refresh = vi.spyOn(owner.sessionData, "refreshSidebarSessions");
+    retry()!.click();
+    expect(refresh).toHaveBeenCalledOnce();
+    await refresh.mock.results[0]!.value;
+    await vi.waitFor(() => expect(sidebar.sessionData.rosterSnapshot?.membershipReady).toBe(true));
+    await settle();
+    expect(retry()).toBeNull();
+  });
+});

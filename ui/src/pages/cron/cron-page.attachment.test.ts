@@ -1,43 +1,48 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import {
   createContext,
   createGateway,
   createPage,
-  createRequest,
-  operatorHello,
   waitForCronPage,
 } from "./cron-page.test-support.tsx";
-
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+import { cronRpc } from "./cron-rpc.test-support.ts";
 
 describe("CronPage lifecycle", () => {
-  it("loads catalog choices after a detached route mount is attached", async () => {
-    const fallback = createRequest();
-    const request = vi.fn(async (method: string) =>
-      method === "models.list"
-        ? { models: [{ id: "catalog-choice", provider: "fixture", name: "Catalog choice" }] }
-        : fallback(method),
-    );
+  it("waits for attachment before checking for automations paused by a reset", async () => {
+    const request = cronRpc({ "cron.listSuspended": () => ({ jobs: [] }) });
     const gateway = createGateway(createTestGatewayClient(request), true);
-    gateway.emitSnapshot({ hello: operatorHello(["operator.admin"]) });
+    const page = createPage(createContext(gateway), { render: true, attach: false });
+    try {
+      expect(request).not.toHaveBeenCalled();
+      document.body.append(page);
+      await waitForCronPage(() =>
+        expect(
+          request.mock.calls.filter(([method]) => method === "cron.listSuspended"),
+        ).toHaveLength(1),
+      );
+    } finally {
+      page.remove();
+    }
+  });
+
+  it("loads catalog choices after a detached route mount is attached", async () => {
+    const request = cronRpc({
+      "models.list": () => ({
+        models: [{ id: "catalog-choice", provider: "fixture", name: "Catalog choice" }],
+      }),
+    });
+    const gateway = createGateway(createTestGatewayClient(request), true);
     const page = createPage(createContext(gateway), { render: true, attach: false });
     try {
       expect(request).not.toHaveBeenCalled();
       document.body.append(page);
       page.querySelector<HTMLButtonElement>('[data-test-id="cron-new-task"]')!.click();
       await waitForCronPage(() =>
-        expect(page.querySelector("#cron-payload-model-picker")).not.toBeNull(),
+        expect(page.querySelector('[data-chat-model-select="true"]')).not.toBeNull(),
       );
-      page.querySelector<HTMLButtonElement>("#cron-payload-model-picker")!.click();
       await waitForCronPage(() =>
-        expect(
-          page.querySelector('[role="option"][data-value="fixture/catalog-choice"]'),
-        ).not.toBeNull(),
+        expect(page.cronCatalogModels).toEqual(["fixture/catalog-choice"]),
       );
       expect(request.mock.calls.filter(([method]) => method === "models.list")).toHaveLength(1);
     } finally {

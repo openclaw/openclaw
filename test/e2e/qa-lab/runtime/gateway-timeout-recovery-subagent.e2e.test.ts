@@ -25,18 +25,6 @@ const PROMPT =
 const CHILD_MARKER = "QA-TIMEOUT-RECOVERY-CHILD-OK";
 const PARENT_READY = "QA-TIMEOUT-RECOVERY-PARENT-READY";
 const RECOVERY_PROMPT = "Continue while the existing worker finishes. Do not spawn another worker.";
-const COMPACTION_SUMMARY = [
-  "## Decisions\nOne native worker has already been spawned.",
-  "## Open TODOs\nDeliver the existing worker's terminal reply once.",
-  "## Constraints/Rules\nDo not spawn another worker or use ACP.",
-  `## Pending user asks\n${RECOVERY_PROMPT}`,
-  "## Exact identifiers\nqa-timeout-recovery-child",
-].join("\n\n");
-const TURN_PREFIX_SUMMARY = [
-  `## Original Request\n${RECOVERY_PROMPT}`,
-  "## Early Progress\nThe existing worker is still running.",
-  "## Context for Suffix\nDeliver qa-timeout-recovery-child once; do not spawn another worker.",
-].join("\n\n");
 type SseEvent = {
   type: string;
   response?: Record<string, unknown>;
@@ -83,7 +71,7 @@ function responseEvents(
   ];
 }
 
-function buildAssistantEvents(text: string, inputTokens = 20): SseEvent[] {
+function buildAssistantEvents(text: string): SseEvent[] {
   const sequence = ++responseSequence;
   const itemId = `msg_qa_timeout_recovery_${sequence}`;
   const item = {
@@ -93,7 +81,7 @@ function buildAssistantEvents(text: string, inputTokens = 20): SseEvent[] {
     status: "completed",
     content: [{ type: "output_text", text, annotations: [] }],
   };
-  return responseEvents(`resp_qa_timeout_recovery_${sequence}`, item, inputTokens);
+  return responseEvents(`resp_qa_timeout_recovery_${sequence}`, item, 20);
 }
 
 function buildToolCallEventsWithArgs(name: string, args: Record<string, unknown>): SseEvent[] {
@@ -107,7 +95,7 @@ function buildToolCallEventsWithArgs(name: string, args: Record<string, unknown>
     name,
     arguments: argumentsText,
   };
-  return responseEvents(`resp_qa_timeout_recovery_tool_${sequence}`, item, 90_000);
+  return responseEvents(`resp_qa_timeout_recovery_tool_${sequence}`, item, 20);
 }
 
 async function streamAssistantReply(
@@ -120,7 +108,6 @@ async function streamAssistantReply(
   for (const event of buildAssistantEvents(text)) {
     response.write(`data: ${JSON.stringify(event)}\n\n`);
     if (event.type === "response.created") {
-      // Keep successful requests alive; only the silent parent should hit its idle deadline.
       const heartbeat = setInterval(() => {
         response.write(`data: ${JSON.stringify({ ...event, type: "response.in_progress" })}\n\n`);
       }, 500);
@@ -142,14 +129,14 @@ async function startProofProvider() {
   const proof: {
     parentContinuationStartedAt?: number;
     childReleasedAt?: number;
-    compactionStartedAt?: number;
-    compactionReleasedAt?: number;
+    recoveryStartedAt?: number;
+    recoveryReleasedAt?: number;
     recoveredParentReplies: string[];
   } = { recoveredParentReplies: [] };
   let parentContinuationSeen = false;
   let childRequestSeen = false;
-  const compactionStarted = createDeferred();
-  const compactionRelease = createDeferred();
+  const recoveryStarted = createDeferred();
+  const recoveryRelease = createDeferred();
   const server = createServer((request, response) => {
     void (async () => {
       if (request.method === "GET" && request.url === "/v1/models") {
@@ -163,47 +150,36 @@ async function startProofProvider() {
         response.writeHead(404).end();
         return;
       }
-      // Model identity distinguishes the child from its task in the parent's history.
       if (body.model === CHILD_MODEL.split("/")[1]) {
         if (!childRequestSeen) {
           childRequestSeen = true;
-          if (await streamAssistantReply(response, CHILD_MARKER, compactionStarted.promise)) {
+          if (await streamAssistantReply(response, CHILD_MARKER, recoveryStarted.promise)) {
             proof.childReleasedAt = performance.now();
           }
         } else {
-          // Preserve the original worker's completion time for the overlap proof.
           writeSse(response, buildAssistantEvents(CHILD_MARKER));
         }
         return;
       }
-      // Tool-free summaries quote old calls; they must not spawn another worker.
-      if (!Array.isArray(body.tools) || body.tools.length === 0) {
-        // Split-turn context has its own format; the retained suffix owns the pending ask.
-        const summary = inputText.includes("This is the PREFIX of a turn")
-          ? TURN_PREFIX_SUMMARY
-          : COMPACTION_SUMMARY;
-        // Multi-stage summaries must preserve the first request's overlap timestamps.
-        if (proof.compactionStartedAt !== undefined) {
-          writeSse(response, buildAssistantEvents(summary));
-          return;
-        }
-        proof.compactionStartedAt = performance.now();
-        compactionStarted.resolve();
-        if (await streamAssistantReply(response, summary, compactionRelease.promise)) {
-          proof.compactionReleasedAt = performance.now();
-        }
-        return;
-      }
       if (parentContinuationSeen) {
-        // Compacted history must neither respawn the child nor fabricate its completion.
-        // The "awaiting delivery" roster is status, not delivery; only the completion event counts.
-        const currentInput = JSON.stringify(Array.isArray(body.input) ? body.input.at(-1) : body);
+        const input = body.input as Array<{ role?: string }>;
+        const currentInput = JSON.stringify(
+          input.slice(input.findLastIndex((item) => item.role === "assistant") + 1),
+        );
         const hasChildCompletion =
           currentInput.includes("[Internal task completion event]") &&
           currentInput.includes("qa-timeout-recovery-child") &&
           currentInput.includes(CHILD_MARKER);
         const reply = hasChildCompletion ? CHILD_MARKER : "QA-TIMEOUT-RECOVERY-PARENT-OK";
         proof.recoveredParentReplies.push(reply);
+        if (proof.recoveryStartedAt === undefined) {
+          proof.recoveryStartedAt = performance.now();
+          recoveryStarted.resolve();
+          if (await streamAssistantReply(response, reply, recoveryRelease.promise)) {
+            proof.recoveryReleasedAt = performance.now();
+          }
+          return;
+        }
         writeSse(response, buildAssistantEvents(reply));
         return;
       }
@@ -230,7 +206,7 @@ async function startProofProvider() {
         return;
       }
       if (!inputText.includes(RECOVERY_PROMPT)) {
-        writeSse(response, buildAssistantEvents(PARENT_READY, 90_000));
+        writeSse(response, buildAssistantEvents(PARENT_READY));
         return;
       }
       parentContinuationSeen = true;
@@ -246,12 +222,12 @@ async function startProofProvider() {
   const baseUrl = await listenLoopback(server, "proof provider did not bind");
   return {
     baseUrl,
-    compactionStarted: compactionStarted.promise,
-    releaseCompaction: () => compactionRelease.resolve(),
+    recoveryStarted: recoveryStarted.promise,
+    releaseRecovery: () => recoveryRelease.resolve(),
     proof,
     stop: async () => {
-      compactionStarted.resolve();
-      compactionRelease.resolve();
+      recoveryStarted.resolve();
+      recoveryRelease.resolve();
       await closeHttpServer(server);
     },
   };
@@ -262,13 +238,11 @@ function withTimeoutConfig(config: OpenClawConfig): OpenClawConfig {
   if (!provider) {
     throw new Error("mock-openai provider missing from QA config");
   }
-  // Exercise model silence, not a terminal run deadline or deferred tool discovery.
   provider.timeoutSeconds = 4;
   config.tools = { ...config.tools, codeMode: false, toolSearch: false };
   const agents = (config.agents ??= {});
   const defaults = (agents.defaults ??= {});
-  defaults.model = { primary: MODEL }; // The alternate model identifies the child, not a fallback.
-  defaults.compaction = { ...defaults.compaction, keepRecentTokens: 1 };
+  defaults.model = { primary: MODEL };
   agents.entries = { ...agents.entries, qa: { ...agents.entries?.qa, model: { primary: MODEL } } };
   return config;
 }
@@ -306,7 +280,6 @@ it("delivers a child completion once while parent timeout recovery is active", a
     readQaSubagentRuns(gateway.runtimeEnv).filter(
       (entry) => entry.label === "qa-timeout-recovery-child",
     );
-  // The completion stays owed on its controller reservation while recovery holds the requester.
   const readChildHandoff = () =>
     readChildRuns().map((run) => ({
       execution: run.execution.status,
@@ -323,36 +296,27 @@ it("delivers a child completion once while parent timeout recovery is active", a
   const outbound = () => state.getSnapshot().messages.filter((m) => m.direction === "outbound");
   const waitOutbound = (sinceIndex: number, textIncludes: string, timeoutMs = 90_000) =>
     transport.waitForOutbound({ conversation: CONVERSATION, sinceIndex, textIncludes, timeoutMs });
-  // Four turns leave an older prefix beyond the three retained turns for model compaction.
-  for (let turn = 1; turn <= 4; turn += 1) {
-    const before = outbound().length;
-    await sendInbound(`Record timeout-recovery setup turn ${turn}. Acknowledge this setup.`);
-    await waitOutbound(before, "QA-TIMEOUT-RECOVERY-ANNOUNCE-OK");
-  }
   const sinceIndex = outbound().length;
   await sendInbound(PROMPT);
   await waitOutbound(sinceIndex, PARENT_READY);
-  // Recover the next turn; the committed spawn cannot be replayed.
   await sendInbound(RECOVERY_PROMPT);
   const completionDeadline = performance.now() + 90_000;
   const remainingMs = () => Math.max(1, completionDeadline - performance.now());
-  let phase = "compaction start";
+  let phase = "recovery response start";
   const completion = await withTestTimeout(
     (async () => {
-      await provider.compactionStarted;
+      await provider.recoveryStarted;
       phase = "child completion handoff";
-      // Hold compaction until the child is terminal with its delivery still owed.
       await expect
         .poll(readChildHandoff, { timeout: remainingMs() })
         .toEqual([{ execution: "terminal", outcome: "ok", delivery: "pending" }]);
-      provider.releaseCompaction();
+      provider.releaseRecovery();
       phase = "child completion outbound";
       return await waitOutbound(sinceIndex, CHILD_MARKER, remainingMs());
     })(),
     remainingMs(),
     "Timed out waiting for child completion during parent timeout recovery",
   ).catch((error: unknown) => {
-    // All barriers share one budget; name the stalled one with its evidence.
     const evidence = JSON.stringify({
       phase,
       provider: provider.proof,
@@ -367,22 +331,21 @@ it("delivers a child completion once while parent timeout recovery is active", a
   expect(completion.accountId).toBe("default");
   expect(provider.proof.parentContinuationStartedAt).toBeTypeOf("number");
   expect(provider.proof.childReleasedAt).toBeTypeOf("number");
-  expect(provider.proof.compactionStartedAt).toBeTypeOf("number");
-  expect(provider.proof.compactionReleasedAt).toBeTypeOf("number");
-  expect(provider.proof.compactionStartedAt!).toBeLessThan(provider.proof.childReleasedAt!);
-  expect(provider.proof.childReleasedAt!).toBeLessThan(provider.proof.compactionReleasedAt!);
-  // Prompt assembly no longer drains owed results; the reservation's own turn delivers it once.
+  expect(provider.proof.recoveryStartedAt).toBeTypeOf("number");
+  expect(provider.proof.recoveryReleasedAt).toBeTypeOf("number");
+  expect(provider.proof.parentContinuationStartedAt!).toBeLessThan(
+    provider.proof.recoveryStartedAt!,
+  );
+  expect(provider.proof.recoveryStartedAt!).toBeLessThan(provider.proof.childReleasedAt!);
+  expect(provider.proof.childReleasedAt!).toBeLessThan(provider.proof.recoveryReleasedAt!);
   expect(provider.proof.recoveredParentReplies).toEqual([
     "QA-TIMEOUT-RECOVERY-PARENT-OK",
     CHILD_MARKER,
   ]);
-  expect(gateway.logs()).toContain("attempting compaction before retry");
-  expect(gateway.logs()).toContain("compaction succeeded");
   const runs = readChildRuns();
   expect(runs).toHaveLength(1);
   const run = runs[0]!;
   expect(run.runId).toBeTypeOf("string");
-  // The terminal reply may precede the native outbox delivery commit.
   await expect.poll(readChildRuns, { timeout: 10_000 }).toEqual([
     expect.objectContaining({
       execution: expect.objectContaining({

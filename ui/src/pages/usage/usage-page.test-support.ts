@@ -13,6 +13,7 @@ import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { page as usageRoute } from "./route.tsx";
 import type { UsageRouteData, UsageSessionEntry } from "./types.ts";
 import { createUsagePage } from "./usage-page-state.ts";
+import { openUsageFilter } from "./view-render.test-support.ts";
 import { buildAggregatesFromSessions, usageTotals } from "./view.test-support.ts";
 
 export type TestUsagePage = Awaited<ReturnType<typeof createPage>>;
@@ -71,11 +72,14 @@ export async function settleUsagePage(page: TestUsagePage) {
 }
 
 export async function queryUsagePage(page: TestUsagePage, query: string) {
-  const input = page.querySelector<HTMLInputElement>(".usage-query-input")!;
+  const { trigger } = openUsageFilter(page);
+  const input = page.querySelector<HTMLInputElement>(".usage-filter-menu__query input")!;
   input.value = query;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   await settleUsagePage(page);
+  trigger.click();
+  await page.updateComplete;
 }
 
 export function changeUsageControl(control: HTMLInputElement | HTMLSelectElement, value: string) {
@@ -182,8 +186,6 @@ export async function createPage(
   initialContext: ApplicationContext = contextWithClient(client),
 ) {
   let context = initialContext;
-  // Legacy test fixtures describe canonical rows; expose the same server projection
-  // as the real RPC so page tests exercise request ownership and presentation.
   const originalRequest = client.request.bind(client);
   client.request = (async (method, params, options) => {
     const result = await originalRequest(method, params, options);
@@ -384,7 +386,6 @@ export async function preloadUsage(page: TestUsagePage): Promise<void> {
   await page.updateComplete;
 }
 
-/** Tests written against the recent-first session order opt back into it; the page sorts by cost. */
 export async function showRecentSessions(page: TestUsagePage): Promise<void> {
   page.read().callbacks.display.onChange({ sessionSort: "recent" });
   await vi.waitFor(() => expect(page.usageLoading).toBe(false));

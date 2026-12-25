@@ -2,6 +2,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
+import { readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
+import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
+import { readConfigFileSnapshotForWrite, replaceConfigFile } from "../config/config.js";
+import {
+  attachRuntimeConfigWriteApplication,
+  createRuntimeConfigWriteApplication,
+} from "../config/runtime-write-application.js";
 import { GatewayClient } from "../gateway/client.js";
 import { startGatewayServer } from "../gateway/server.js";
 import { GATEWAY_TEST_ENV_KEYS } from "../gateway/test-helpers.env.js";
@@ -18,8 +26,49 @@ import { prepareUserProfileCatalogForTest } from "../test-utils/user-profile-cat
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
 import { runStateOwnerCli as run, stateOwnerEnv } from "./cli-process-fixture.test-support.js";
 
-// One real Gateway owns the state root; CLI children are the shapes the Windows companion
-// app runs against its own running Gateway (setup wizard, gateway setup, local AI tray).
+const reloadFault = vi.hoisted(() => ({
+  failuresRemaining: 0,
+  onFailure: undefined as (() => void) | undefined,
+  observeFile: undefined as (() => void) | undefined,
+}));
+
+vi.mock("../config/source-file.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../config/source-file.js")>();
+  return {
+    ...actual,
+    createConfigFileAdapter: (opts: Parameters<typeof actual.createConfigFileAdapter>[0]) => {
+      reloadFault.observeFile = opts.onChange;
+      return actual.createConfigFileAdapter({
+        ...opts,
+        onChange: () => {
+          if (!reloadFault.onFailure) {
+            opts.onChange();
+          }
+        },
+      });
+    },
+  };
+});
+
+vi.mock("../gateway/config-reload.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../gateway/config-reload.js")>();
+  return {
+    ...actual,
+    startGatewayConfigReloader: (opts: Parameters<typeof actual.startGatewayConfigReloader>[0]) =>
+      actual.startGatewayConfigReloader({
+        ...opts,
+        onNoopConfigCommit: async (...args) => {
+          if (reloadFault.failuresRemaining > 0) {
+            reloadFault.failuresRemaining--;
+            reloadFault.onFailure?.();
+            throw new Error("Synthetic config apply failure");
+          }
+          return await opts.onNoopConfigCommit(...args);
+        },
+      }),
+  };
+});
+
 const roots = useAutoCleanupTempDirTracker(afterAll);
 const token = "synthetic-config-route-token";
 const prefixEnv = { SYNTH_ROUTE_PREFIX: "synthetic-prefix" };
@@ -57,7 +106,6 @@ describe("config mutations against a running Gateway", () => {
   };
 
   beforeAll(async () => {
-    // Canonical paths: the Gateway keys resident state by the identity path the CLI resolves.
     const root = await fs.realpath(roots.make("openclaw-config-owner-route-"));
     claim = await acquireTestPortBlock({ offsets: [0] });
     env = stateOwnerEnv(root, { OPENCLAW_GATEWAY_TOKEN: token, ...prefixEnv });
@@ -70,8 +118,8 @@ describe("config mutations against a running Gateway", () => {
         reload: { mode: "hybrid" },
       },
       agents: { entries: { main: {} } },
+      broadcast: { "slack:C0123": ["main"], "slack:C0456": ["main"] },
     });
-    // Plain assignment: suite-wide stubs would be reset before each test while this Gateway runs.
     Object.assign(process.env, {
       HOME: env.HOME,
       USERPROFILE: env.USERPROFILE,
@@ -97,9 +145,7 @@ describe("config mutations against a running Gateway", () => {
       hotReloadRecovery,
     });
     await server.startupSettled;
-    // Mirrors Gateway boot admission, which the CLI run loop performs around this server.
     releaseProfiles = (await prepareUserProfileCatalogForTest()).release;
-    // Stands in for the companion app's wizard connection, which must survive every write.
     const connected = createDeferredCore();
     observer = new GatewayClient({
       url: `ws://127.0.0.1:${claim.port}`,
@@ -135,6 +181,139 @@ describe("config mutations against a running Gateway", () => {
     await lock?.release();
     await claim?.release();
     restoreEnv.restore();
+  });
+
+  it("confirms a saved config set after the watcher retries the failed apply", async () => {
+    const failedApply = createDeferredCore();
+    reloadFault.failuresRemaining = 1;
+    reloadFault.onFailure = () => failedApply.resolve();
+    try {
+      const command = run(env, ["config", "set", "logging.level", "debug"]);
+      await Promise.race([failedApply.promise, command]);
+      reloadFault.observeFile!();
+      const result = await command;
+
+      expect(reloadFault.failuresRemaining).toBe(0);
+      expect((await readConfig()).logging.level).toBe("debug");
+      const revision = await observer!.request<{
+        configRevisionHash: string;
+        appliedConfigHash: string;
+      }>("config.get", {});
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toContain("Updated logging.level. The Gateway applied the change.");
+      expect(revision.configRevisionHash).toBeTruthy();
+      expect(revision.appliedConfigHash).toBe(revision.configRevisionHash);
+      expectGatewayKeptRunning();
+    } finally {
+      reloadFault.failuresRemaining = 0;
+      reloadFault.onFailure = undefined;
+    }
+  });
+
+  it("routes MCP set, configure, tools, unset, and add through the live Gateway", async () => {
+    const routed = { command: process.execPath, enabled: false };
+    const set = await run(env, ["mcp", "set", "routed", JSON.stringify(routed)]);
+    expect(set.code, set.stderr).toBe(0);
+    expect(set.stdout).toContain('Saved MCP server "routed"');
+    expect((await gatewayConfig()).mcp.servers.routed).toEqual(routed);
+
+    const configure = await run(env, ["mcp", "configure", "routed", "--timeout", "12"]);
+    expect(configure.code, configure.stderr).toBe(0);
+    const tools = await run(env, ["mcp", "tools", "routed", "--include", "search"]);
+    expect(tools.code, tools.stderr).toBe(0);
+    expect((await gatewayConfig()).mcp.servers.routed).toEqual({
+      ...routed,
+      requestTimeoutMs: 12_000,
+      toolFilter: { include: ["search"] },
+    });
+
+    const unset = await run(env, ["mcp", "unset", "routed"]);
+    expect(unset.code, unset.stderr).toBe(0);
+    expect((await gatewayConfig()).mcp?.servers?.routed).toBeUndefined();
+    const probed = await run(env, ["mcp", "add", "routed", "--command", process.execPath]);
+    expect(probed.code).not.toBe(0);
+    expect(probed.stderr).toContain("Probing a server needs the Gateway stopped");
+    expect((await gatewayConfig()).mcp?.servers?.routed).toBeUndefined();
+    const add = await run(env, [
+      "mcp",
+      "add",
+      "routed",
+      "--command",
+      process.execPath,
+      "--disabled",
+      "--no-probe",
+    ]);
+    expect(add.code, add.stderr).toBe(0);
+    expect((await gatewayConfig()).mcp.servers.routed).toEqual(routed);
+    const cleanup = await run(env, ["mcp", "unset", "routed"]);
+    expect(cleanup.code, cleanup.stderr).toBe(0);
+    expectGatewayKeptRunning();
+  });
+
+  it.each([
+    [
+      "URL replacement",
+      ["set", "mcp.servers.oauthCleanup.url", "https://replacement.example/mcp"],
+      false,
+    ],
+    ["removal", ["unset", "mcp.servers.oauthCleanup"], false],
+    ["hosted direct URL replacement", null, false],
+    [
+      "unchanged OAuth identity",
+      ["set", "mcp.servers.oauthCleanup.requestTimeoutMs", "12000"],
+      true,
+    ],
+  ] as const)("cleans online config credentials after %s", async (_name, mutation, retained) => {
+    const url = "https://oauth.example/mcp";
+    const oauthServer = {
+      url,
+      transport: "streamable-http",
+      auth: "oauth",
+      enabled: false,
+    } as const;
+    const setup = await run(env, [
+      "config",
+      "set",
+      "mcp.servers.oauthCleanup",
+      JSON.stringify(oauthServer),
+      "--strict-json",
+    ]);
+    expect(setup.code, setup.stderr).toBe(0);
+    const identity = operatorMcpOAuthIdentity("oauthCleanup", url);
+    seedMcpOAuthStoreForTest(identity.storeKey, {
+      tokens: { access_token: "synthetic-online-mcp-token", token_type: "Bearer" },
+    });
+
+    if (mutation === null) {
+      const { snapshot, writeOptions } = await readConfigFileSnapshotForWrite();
+      const application = createRuntimeConfigWriteApplication();
+      await replaceConfigFile({
+        sourceConfig: {
+          ...snapshot.sourceConfig,
+          mcp: {
+            ...snapshot.sourceConfig.mcp,
+            servers: {
+              ...snapshot.sourceConfig.mcp?.servers,
+              oauthCleanup: { ...oauthServer, url: "https://replacement.example/mcp" },
+            },
+          },
+        },
+        baseHash: snapshot.hash ?? undefined,
+        writeOptions: attachRuntimeConfigWriteApplication(writeOptions, application),
+      });
+      await expect(application.result).resolves.toBe("applied");
+    } else {
+      const changed = await run(env, ["config", ...mutation]);
+      expect(changed.code, changed.stderr).toBe(0);
+    }
+    expect((await readMcpOAuthStore(identity.storeKey)).tokens?.access_token).toBe(
+      retained ? "synthetic-online-mcp-token" : undefined,
+    );
+    if (mutation?.[0] !== "unset") {
+      const cleanup = await run(env, ["config", "unset", "mcp.servers.oauthCleanup"]);
+      expect(cleanup.code, cleanup.stderr).toBe(0);
+    }
+    expectGatewayKeptRunning();
   });
 
   it("suspends and restores gateway.reload.mode through the Gateway without a restart", async () => {
@@ -175,6 +354,70 @@ describe("config mutations against a running Gateway", () => {
     expectGatewayKeptRunning();
   });
 
+  it("honors --replace-path when an object replaces an array", async () => {
+    const group = { agents: ["main"], maxRounds: 2, maxTurns: 4 };
+    const result = await run(
+      env,
+      ["config", "patch", "--stdin", "--replace-path", "broadcast.slack:C0123"],
+      JSON.stringify({ broadcast: { "slack:C0123": group } }),
+    );
+    expect(result.code, result.stderr).toBe(0);
+    expect((await gatewayConfig()).broadcast["slack:C0123"]).toEqual(group);
+  });
+
+  it("honors --replace when config set replaces a Gateway-owned array with an object", async () => {
+    const group = { agents: ["main"], maxRounds: 2, maxTurns: 4 };
+    const args = ["config", "set", "broadcast.slack:C0456", JSON.stringify(group), "--strict-json"];
+    const refused = await run(env, args);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("config.patch would remove entries from array path(s)");
+    expect((await readConfig()).broadcast["slack:C0456"]).toEqual(["main"]);
+
+    const replaced = await run(env, [...args, "--replace"]);
+    expect(replaced.code, replaced.stderr).toBe(0);
+    expect((await readConfig()).broadcast["slack:C0456"]).toEqual(group);
+    expect((await gatewayConfig()).broadcast["slack:C0456"]).toEqual(group);
+    expectGatewayKeptRunning();
+  });
+
+  it("encodes array-entry replace paths for nested replacements", async () => {
+    const stagesPath = "agents.entries.main.params.stages";
+    const seed = await run(env, [
+      "config",
+      "set",
+      stagesPath,
+      '[{"id":"one","rules":["x"]}]',
+      "--strict-json",
+    ]);
+    expect(seed.code, seed.stderr).toBe(0);
+
+    const nestedArgs = [
+      "config",
+      "set",
+      `${stagesPath}[0].rules`,
+      '{"mode":"all"}',
+      "--strict-json",
+    ];
+    const refused = await run(env, nestedArgs);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toMatch(
+      /remove entries from array path\(s\): .*params\.stages\[\]\.rules/,
+    );
+    expect((await readConfig()).agents.entries.main.params.stages).toEqual([
+      { id: "one", rules: ["x"] },
+    ]);
+
+    const replaced = await run(env, [...nestedArgs, "--replace"]);
+    expect(replaced.code, replaced.stderr).toBe(0);
+    expect((await readConfig()).agents.entries.main.params.stages).toEqual([
+      { id: "one", rules: { mode: "all" } },
+    ]);
+    expect((await gatewayConfig()).agents.entries.main.params.stages).toEqual([
+      { id: "one", rules: { mode: "all" } },
+    ]);
+    expectGatewayKeptRunning();
+  });
+
   it("replaces a strict JSON array value", async () => {
     const allow = ["canvas.present", "camera.snap"];
     const result = await run(env, [
@@ -212,8 +455,10 @@ describe("config mutations against a running Gateway", () => {
 
   it("previews then applies a batch file, and unsets the written paths", async () => {
     const batchFile = path.join(env.HOME!, "local-ai.batch.json");
+    const ollama = { baseUrl: "http://127.0.0.1:11434", api: "ollama", apiKey: "ollama-local" };
     await writeFixtureJson(batchFile, [
       { path: "models.providers.llamacpp", value: provider },
+      { path: "models.providers.ollama", value: ollama },
       { path: "agents.defaults.model.primary", value: "llamacpp/local" },
     ]);
     const preview = await run(env, ["config", "set", "--batch-file", batchFile, "--dry-run"]);
@@ -221,23 +466,25 @@ describe("config mutations against a running Gateway", () => {
     expect((await readConfig()).models).toBeUndefined();
     const apply = await run(env, ["config", "set", "--batch-file", batchFile]);
     expect(apply.code, apply.stderr).toBe(0);
-    expect(apply.stdout).toContain("Updated 2 config paths.");
+    expect(apply.stdout).toContain("Updated 3 config paths.");
     const applied = await gatewayConfig();
     expect(applied.models.providers.llamacpp).toMatchObject({ baseUrl: provider.baseUrl });
     expect(applied.agents.defaults.model.primary).toBe("llamacpp/local");
 
-    for (const unsetPath of ["agents.defaults.model.primary", "models.providers.llamacpp"]) {
+    for (const unsetPath of [
+      "agents.defaults.model.primary",
+      "models.providers.llamacpp",
+      "models.providers.ollama",
+    ]) {
       const unset = await run(env, ["config", "unset", unsetPath]);
       expect(unset.code, unset.stderr).toBe(0);
       expect(unset.stdout).toContain(`Removed ${unsetPath}.`);
     }
     const removed = await readConfig();
-    expect(removed.models?.providers?.llamacpp).toBeUndefined();
+    expect(removed.models?.providers).toEqual({});
     expect(removed.agents?.defaults?.model?.primary).toBeUndefined();
   });
 
-  // config.patch carries no explicit paths, so the Gateway's writer would keep an escaped
-  // literal and clear a supplied session-store owner; both refuse instead of diverging.
   it("refuses changes the Gateway's writer would save differently", async () => {
     const literal = await run(env, [
       "config",
@@ -320,7 +567,6 @@ describe("config mutations against a running Gateway", () => {
     },
   );
 
-  // The Windows companion app runs baseline setup after onboarding, with its Gateway running.
   it("runs baseline setup through the Gateway with the offline result, then as a no-op", async () => {
     const before = await fs.readFile(env.OPENCLAW_CONFIG_PATH!, "utf8");
     const offlineRoot = await fs.realpath(roots.make("openclaw-setup-offline-"));
@@ -365,5 +611,24 @@ describe("config mutations against a running Gateway", () => {
     expect(result.stderr).toContain("stop the Gateway through its service owner");
     expect(await fs.readFile(env.OPENCLAW_CONFIG_PATH!, "utf8")).toBe(before);
     expectGatewayKeptRunning();
+  });
+
+  it("preserves the config set error when the saved revision stays inactive", async () => {
+    reloadFault.failuresRemaining = Number.POSITIVE_INFINITY;
+    try {
+      const result = await run(env, ["config", "set", "logging.level", "warn"]);
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("persisted but was not applied to the active Gateway");
+      expect((await readConfig()).logging.level).toBe("warn");
+      const revision = await observer!.request<{
+        configRevisionHash: string;
+        appliedConfigHash: string;
+      }>("config.get", {});
+      expect(revision.configRevisionHash).toBeTruthy();
+      expect(revision.appliedConfigHash).not.toBe(revision.configRevisionHash);
+      expectGatewayKeptRunning();
+    } finally {
+      reloadFault.failuresRemaining = 0;
+    }
   });
 });

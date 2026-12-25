@@ -1,4 +1,5 @@
-import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-transcript.types.js";
+import { normalizeInputProvenance } from "../../../sessions/input-provenance.js";
+import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import type {
   SessionEntry as SessionManagerEntry,
   SessionMessageEntry,
@@ -95,15 +96,29 @@ export function resolveOrphanRepairPlan(params: {
   sessionManager: OrphanRepairSessionManager;
   prompt: string;
   preserveLeaf: boolean;
+  currentTurnPersisted: boolean;
+  currentUserIdempotencyKey?: string;
 }): OrphanRepairPlan | undefined {
   const candidate = findTrailingMessageEntryForOrphanRepair(params.sessionManager);
   if (
     !candidate ||
     !isUserSessionMessageEntry(candidate.messageEntry) ||
+    candidate.messageEntry.message["__openclaw"]?.humanAddressed === true ||
     !params.sessionManager.hasLoadedTranscriptTail(
       candidate.messageEntry.id,
       candidate.messageEntry.parentId,
     )
+  ) {
+    return undefined;
+  }
+  const provenance = candidate.messageEntry.message.provenance;
+  if (
+    !params.preserveLeaf &&
+    !params.currentTurnPersisted &&
+    (!params.currentUserIdempotencyKey ||
+      candidate.messageEntry.message.idempotencyKey !== params.currentUserIdempotencyKey) &&
+    candidate.messageEntry.message.excludeFromContext !== true &&
+    (provenance == null || normalizeInputProvenance(provenance)?.kind === "external_user")
   ) {
     return undefined;
   }

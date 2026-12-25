@@ -19,8 +19,11 @@ main.content:where(.content--logs-page) .content-header {
   flex: 0 0 auto;
 }
 
-/* The page column stays in the fill-height chain, and the log's blocks keep their
-   tight rhythm rather than the page's section gap. */
+.content--logs-page .page-header-actions .btn {
+  height: var(--settings-control-height);
+  padding-block: 0;
+}
+
 .settings-workspace--fill-height > .settings-workspace__body > .settings-page {
   flex: 1 1 auto;
   min-height: 0;
@@ -34,7 +37,6 @@ main.content:where(.content--logs-page) .content-header {
   margin-top: var(--space-5);
 }
 
-/* The shell's page-end space is for reading past a form; a viewer wants the height. */
 .shell--settings:not(.shell--mobile-nav) .content.content--logs-page {
   padding-bottom: var(--space-5);
 }
@@ -52,13 +54,14 @@ main.content:where(.content--logs-page) .content-header {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: visible;
 }
 
-/* Log stream rules load with the logs page; keep them out of the startup sheet. */
 .log-stream {
   max-height: calc(100vh - 280px);
   min-height: 200px;
   overflow: auto;
+  border-radius: inherit;
   container-type: inline-size;
 }
 
@@ -103,8 +106,6 @@ main.content:where(.content--logs-page) .content-header {
   white-space: nowrap;
 }
 
-/* Severity is the word's ink. Trace and debug recede with their message; warnings and
-   worse are the only color in the stream. */
 .log-row.trace .log-level,
 .log-row.debug .log-level,
 .log-row.trace .log-message,
@@ -132,7 +133,6 @@ main.content:where(.content--logs-page) .content-header {
   overflow-wrap: anywhere;
 }
 
-/* No room for four columns: the meta becomes one line and the message takes the width. */
 @container (max-width: 640px) {
   .log-row {
     grid-template-columns: var(--log-time-width, 11ch) 5ch minmax(0, 1fr);
@@ -184,7 +184,6 @@ main.content:where(.content--logs-page) .content-header {
 }
 
 .logs-toolbar__search input {
-  height: var(--settings-control-height);
   padding-left: 34px;
 }
 
@@ -194,7 +193,7 @@ main.content:where(.content--logs-page) .content-header {
   background: var(--muted);
   cursor: var(--cursor-action);
   appearance: none;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 6 6 18'/%3E%3Cpath d='m6 6 12 12'/%3E%3C/svg%3E")
+  mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M18 6 6 18'/><path d='m6 6 12 12'/></svg>")
     center / contain no-repeat;
 }
 
@@ -206,13 +205,11 @@ main.content:where(.content--logs-page) .content-header {
   padding: 0;
 }
 
-/* The menu wraps its trigger in an inline label; center the icon, not its text line. */
 .logs-toolbar__button .oc-menu-item__label {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
   gap: var(--space-2);
-  min-width: 0;
 }
 
 .logs-toolbar .logs-toolbar__levels {
@@ -259,7 +256,6 @@ main.content:where(.content--logs-page) .content-header {
   white-space: normal;
 }
 
-/* Down to the phone the stream owns the rest of the page; only a landscape phone scrolls it. */
 @media (max-width: 640px), (max-width: 768px) and (min-height: 501px) {
   main.content.content--logs-page {
     display: flex;
@@ -271,7 +267,6 @@ main.content:where(.content--logs-page) .content-header {
     display: flex;
     flex: 1 1 auto;
     height: auto;
-    min-height: 0;
   }
 
   .content.content--logs-page openclaw-logs-page {
@@ -282,16 +277,12 @@ main.content:where(.content--logs-page) .content-header {
   .content.content--logs-page .settings-workspace--fill-height > .settings-workspace__body {
     display: flex;
     flex: 1 1 auto;
-    flex-direction: column;
     height: auto;
-    min-height: 0;
   }
 
   .content.content--logs-page .settings-workspace--fill-height .logs-card {
     display: flex;
     flex: 1 1 auto;
-    flex-direction: column;
-    min-height: 0;
   }
 
   .content.content--logs-page .settings-workspace--fill-height .log-stream {
@@ -301,7 +292,6 @@ main.content:where(.content--logs-page) .content-header {
   }
 }
 
-/* Phone: no frame around the stream, and the filter collapses to its icon. */
 @media (max-width: 640px) {
   .content.content--logs-page
     .settings-workspace--fill-height
@@ -310,7 +300,6 @@ main.content:where(.content--logs-page) .content-header {
     padding-top: 0;
   }
 
-  /* The stream starts right under the description. */
   main.content.content--logs-page .content-header + * {
     margin-top: 0;
   }
@@ -326,7 +315,6 @@ main.content:where(.content--logs-page) .content-header {
 
   .content.content--logs-page .settings-workspace--fill-height .logs-card {
     padding: 0;
-    overflow: visible;
     border: 0;
     border-radius: 0;
     background: none;

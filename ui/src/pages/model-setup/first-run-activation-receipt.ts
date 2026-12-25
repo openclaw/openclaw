@@ -32,7 +32,9 @@ export function subscribeFirstRunActivationCleared(
   };
 }
 
-type ActivationContext = Pick<ApplicationContext, "gateway" | "agentSelection">;
+type ActivationContext = Pick<ApplicationContext, "gateway"> & {
+  agentSelection: { state: { selectedId: string | null } };
+};
 
 export type FirstRunActivationReceipt = {
   version: 1;
@@ -69,8 +71,6 @@ function activationOwner(
     if (!explicitAuth && !deviceToken) {
       return null;
     }
-    // The existing high-entropy device key keeps this auth-bound receipt from
-    // becoming a standalone, offline verifier for a Gateway token or password.
     const values = [
       receipt.gatewayUrl,
       receipt.agentId,
@@ -84,7 +84,14 @@ function activationOwner(
       deviceToken ?? "",
       ...(receipt.modelTarget ? [receipt.modelTarget] : []),
       ...(receipt.wizard
-        ? [receipt.wizard.sessionId, receipt.wizard.authChoice, receipt.wizard.authKind ?? ""]
+        ? [
+            receipt.wizard.sessionId,
+            receipt.wizard.authChoice,
+            receipt.wizard.authKind ?? "",
+            ...(receipt.wizard.selectModel === undefined
+              ? []
+              : [String(receipt.wizard.selectModel)]),
+          ]
         : []),
     ];
     const encoder = new TextEncoder();
@@ -97,8 +104,6 @@ function activationOwner(
 
 function clearReceipt(storage: Storage, expected?: FirstRunActivationReceipt | null): void {
   try {
-    // Late cancellation may only remove its captured receipt, never validate
-    // a replacement against the cancelled operation's old authentication context.
     const previous = storage.getItem(FIRST_RUN_ACTIVATION_RECEIPT_KEY);
     if (expected === undefined || (expected && previous === JSON.stringify(expected))) {
       storage.removeItem(FIRST_RUN_ACTIVATION_RECEIPT_KEY);
@@ -108,9 +113,7 @@ function clearReceipt(storage: Storage, expected?: FirstRunActivationReceipt | n
         }
       }
     }
-  } catch {
-    // Disabled or quota-blocked browser storage must never block onboarding.
-  }
+  } catch {}
 }
 
 export function readFirstRunActivationReceipt(
@@ -123,8 +126,6 @@ export function readFirstRunActivationReceipt(
   }
   try {
     const raw = storage.getItem(FIRST_RUN_ACTIVATION_RECEIPT_KEY);
-    // An in-flight owner may validate only its own stored receipt. A replacement
-    // belongs to another context and must not be validated or removed here.
     if (!raw || (expected && raw !== JSON.stringify(expected))) {
       return null;
     }
@@ -136,12 +137,14 @@ export function readFirstRunActivationReceipt(
       (receipt.modelRef !== null && typeof receipt.modelRef !== "string") ||
       (receipt.modelTarget !== undefined && receipt.modelTarget !== "utility") ||
       (receipt.wizard !== undefined &&
-        (receipt.kind !== "provider-auth" ||
+        ((receipt.kind !== "provider-auth" && receipt.kind !== "provider-login") ||
           !receipt.wizard ||
           typeof receipt.wizard.sessionId !== "string" ||
           !receipt.wizard.sessionId ||
           typeof receipt.wizard.authChoice !== "string" ||
           !receipt.wizard.authChoice ||
+          (receipt.wizard.selectModel !== undefined &&
+            typeof receipt.wizard.selectModel !== "boolean") ||
           (receipt.wizard.authKind !== undefined &&
             receipt.wizard.authKind !== "secret" &&
             receipt.wizard.authKind !== "oauth" &&
@@ -214,5 +217,15 @@ export function clearFirstRunActivationReceipt(expected?: FirstRunActivationRece
   const storage = getSafeLocalStorage();
   if (storage) {
     clearReceipt(storage, expected);
+  }
+}
+
+export function hasFirstRunActivationReceipt(kind: string): boolean {
+  try {
+    const raw = getSafeLocalStorage()?.getItem(FIRST_RUN_ACTIVATION_RECEIPT_KEY);
+    const receipt: { kind?: unknown } | null = raw ? JSON.parse(raw) : null;
+    return receipt?.kind === kind;
+  } catch {
+    return false;
   }
 }

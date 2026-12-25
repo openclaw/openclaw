@@ -1,5 +1,7 @@
+import { REPETITIVE_OUTPUT_ERROR_CODE } from "@openclaw/llm-core/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { REPETITIVE_OUTPUT_STOPPED_TEXT } from "../../../packages/agent-core/src/errors.js";
 import type {
   ReplyDeliveryFactsObserver,
   ReplyDeliveryState,
@@ -18,11 +20,9 @@ import {
 import type { ReplyDispatcherOptions } from "../../auto-reply/reply/reply-dispatcher.js";
 import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispatcher.types.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import {
-  resolveSessionTranscriptDatabasePath,
-  waitForSessionTranscriptProjection,
-} from "../../config/sessions/session-accessor.js";
+import { waitForSessionTranscriptProjection } from "../../config/sessions/session-accessor.js";
 import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session-transcript-anchor-read.js";
+import { describeTranscriptCorrectionFailure } from "../../config/sessions/session-transcript-cold-error.js";
 import { retainSessionHistoryWorkerDatabase } from "../../config/sessions/session-transcript-worker-runtime.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import { getOwnedSessionTranscriptReader } from "../../config/sessions/transcript-write-context.js";
@@ -64,7 +64,10 @@ import { resolveChatReplyDeliveryFromAnchors } from "./chat-send-reply-delivery.
 import { retainCommittedChatReplyMedia } from "./chat-send-reply-finalization.js";
 import { createChatReplySessionReader, type ChatReplySession } from "./chat-send-reply-session.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
-import { rewriteAssistantTranscriptMessageById } from "./chat-transcript-media-enrichment.js";
+import {
+  settleCommittedAssistantMedia,
+  type BoundCommittedMediaSettlement,
+} from "./chat-transcript-media-enrichment.js";
 import {
   assistantTranscriptScope,
   publishAssistantTranscriptRewrite,
@@ -77,13 +80,13 @@ import {
 } from "./chat-tts-markers.js";
 import type { GatewayRequestContext } from "./types.js";
 
-/** Build delivery options and capture state for the core-owned webchat dispatcher. */
 export function createChatSendReplyDispatch(params: {
   getRuntimeConfig: GatewayRequestContext["getRuntimeConfig"];
   accountId: string | undefined;
   requesterContext?: WebchatReplyMediaRequesterContext;
   isAgentRunStarted: () => boolean;
   onCommandBlock?: (text: string) => void;
+  commandTurn?: boolean;
   isRunCurrent?: () => boolean;
   abortSignal?: AbortSignal;
   assertWorkCurrent?: () => void;
@@ -96,7 +99,6 @@ export function createChatSendReplyDispatch(params: {
   const { accountId, getRuntimeConfig, isAgentRunStarted, logGateway, session, userTurnRecorder } =
     params;
   const { backingSessionId, cfg, clientRunId } = session;
-  // Extract scalar transcript bindings from borrowed entries; reread after asynchronous work.
   const sessionLoadOptions = { ...session.sessionLoadOptions, clone: false };
   const {
     notePreparedSession,
@@ -114,6 +116,18 @@ export function createChatSendReplyDispatch(params: {
     const transcriptStart = captureTranscriptStart(prepared);
     assistantTranscriptRewriteState = transcriptStart;
     return transcriptStart !== undefined;
+  };
+  const settleBoundCommittedMedia: BoundCommittedMediaSettlement = async (settlement) => {
+    const transcriptStart = assistantTranscriptRewriteState;
+    const settled = await settleCommittedAssistantMedia({
+      ...settlement,
+      runId: agentRunId,
+      expectedLifecycleRevision: transcriptStart?.lifecycleRevision ?? null,
+    });
+    if (settled && transcriptStart) {
+      transcriptStart.generation = settled.generation;
+    }
+    return settled;
   };
   const { onModelSelected, ...replyPipeline } = createChannelMessageReplyPipeline({
     cfg,
@@ -138,10 +152,10 @@ export function createChatSendReplyDispatch(params: {
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
   });
   const resolveReplyDeliveryFacts: ReplyDeliveryFactsObserver = async (
-    minimumAssistantMessageIndex = 0,
+    minimumAssistantMessageIndex,
+    refusedAssistantMessageIndex,
   ) => {
     const source = session.sessionTarget?.readSource;
-    // Keep the selected database owner through the terminal disclosure snapshot.
     const retainedSource =
       assertRetainedSourceCurrent && source
         ? retainSessionHistoryWorkerDatabase({ agentId: source.agentId, path: source.path })
@@ -185,12 +199,7 @@ export function createChatSendReplyDispatch(params: {
           isRunCurrent() &&
           current.entry?.sessionId === admission.sessionId &&
           current.entry.lifecycleRevision === lifecycleRevision &&
-          resolveSessionTranscriptDatabasePath({
-            agentId: session.agentId,
-            sessionId: admission.sessionId,
-            sessionKey: session.sessionKey,
-            storePath: current.storePath,
-          }) === admission.storePath
+          current.readSource?.path === admission.storePath
         );
       };
       if (
@@ -202,8 +211,6 @@ export function createChatSendReplyDispatch(params: {
         return { source: "missing", terminal: "missing" };
       }
       const scope = admission;
-      // Inspection exposes no result until the final anchor snapshot rechecks the stored session.
-      // Between reads, retain physical/run custody; each history operation keeps its own freshness.
       await waitForSessionTranscriptProjection(scope, params.abortSignal);
       if (!(reader || assertRetainedSourceCurrent ? isInspectionCurrent() : await isCurrent())) {
         return { source: "missing", terminal: "missing" };
@@ -249,16 +256,24 @@ export function createChatSendReplyDispatch(params: {
               latestInput = row.anchor;
             }
           }
-          if (minimumAssistantMessageIndex > 0 && latestInput.entryId === input.entryId) {
+          if ((minimumAssistantMessageIndex ?? 0) > 0 && latestInput.entryId === input.entryId) {
             decision = "missing";
             return;
           }
           decision = "missing";
-          // Payload visibility and anchors were selected in this same history snapshot.
-          // The callback consumes them before releasing the FIFO and native mutation witness.
           for (const row of facts.tail?.entries ?? []) {
             const message = asOptionalRecord(row.message);
             if (message?.role !== "assistant" || readSessionTranscriptRunId(message) !== runId) {
+              continue;
+            }
+            if (
+              refusedAssistantMessageIndex !== undefined &&
+              message.stopReason === "error" &&
+              Array.isArray(message.diagnostics) &&
+              message.diagnostics.some(
+                (diagnostic) => asOptionalRecord(diagnostic)?.type === "provider_refusal",
+              )
+            ) {
               continue;
             }
             const hasTools =
@@ -270,7 +285,26 @@ export function createChatSendReplyDispatch(params: {
             const answer = hasTools
               ? extractAssistantTextForPhase(message, { phase: "final_answer" })
               : extractAssistantPhaseText(message);
-            if (!answer || !extractAssistantPhaseText(projectChatDisplayMessage(message))) {
+            const guardMarkerOnly =
+              message.stopReason === "error" &&
+              message.errorCode === REPETITIVE_OUTPUT_ERROR_CODE &&
+              !message.openclawDeliveryMirror &&
+              Array.isArray(message.content) &&
+              answer === REPETITIVE_OUTPUT_STOPPED_TEXT &&
+              asOptionalRecord(message.content.at(-1))?.type === "text" &&
+              asOptionalRecord(message.content.at(-1))?.text === REPETITIVE_OUTPUT_STOPPED_TEXT &&
+              message.content.slice(0, -1).every((part) => {
+                const block = asOptionalRecord(part);
+                return (
+                  block?.type === "thinking" ||
+                  (block?.type === "text" && typeof block.text === "string" && !block.text.trim())
+                );
+              });
+            if (
+              !answer ||
+              guardMarkerOnly ||
+              !extractAssistantPhaseText(projectChatDisplayMessage(message))
+            ) {
               continue;
             }
             const selected = resolveChatReplyDeliveryFromAnchors({
@@ -301,9 +335,14 @@ export function createChatSendReplyDispatch(params: {
       retainedSource?.release();
     }
   };
-  const needsAgentMediaTranscriptFinalization = (payload: ReplyPayload): boolean =>
-    isMediaBearingPayload(payload) ||
-    Boolean(getReplyPayloadMetadata(payload)?.assistantMediaFailures?.length);
+  const needsAgentMediaTranscriptFinalization = (payload: ReplyPayload): boolean => {
+    const metadata = getReplyPayloadMetadata(payload);
+    return Boolean(
+      isMediaBearingPayload(payload) ||
+      metadata?.assistantMediaFailures?.length ||
+      metadata?.ttsTextFallback,
+    );
+  };
   const agentMediaTranscriptKey = (payload: ReplyPayload): string => {
     const metadata = getReplyPayloadMetadata(payload);
     const ownedIdempotencyKey =
@@ -313,14 +352,12 @@ export function createChatSendReplyDispatch(params: {
     if (ownedIdempotencyKey) {
       return `owned:${ownedIdempotencyKey}`;
     }
-    if (metadata?.assistantMessageIndex !== undefined) {
-      return `index:${metadata.assistantMessageIndex}`;
-    }
+    const index = metadata?.assistantMessageIndex;
     const messageId = metadata?.assistantTranscriptSource?.committedMessageId;
     if (messageId) {
-      return `message:${messageId}`;
+      return index === undefined ? `message:${messageId}` : `message-index:${messageId}:${index}`;
     }
-    return "unkeyed";
+    return index === undefined ? "unkeyed" : `index:${index}`;
   };
   const appendWebchatAgentMediaTranscriptIfNeeded = async (input: ReplyDispatchOperation) => {
     const payload = readChatSendReplyPayload(input);
@@ -386,8 +423,12 @@ export function createChatSendReplyDispatch(params: {
       const transcriptPayloadMetadata = getReplyPayloadMetadata(transcriptPayload);
       const mediaFailures = transcriptPayloadMetadata?.assistantMediaFailures ?? [];
       const mediaNormalizationFailed = mediaFailures.length > 0;
+      const payloadMetadata = getReplyPayloadMetadata(payload);
+      const speechFallback = payloadMetadata?.ttsTextFallback;
       const persistedContentForAppend =
-        hasAssistantDisplayMediaContent(persistedAssistantContent) || mediaNormalizationFailed
+        hasAssistantDisplayMediaContent(persistedAssistantContent) ||
+        mediaNormalizationFailed ||
+        speechFallback
           ? persistedAssistantContent
           : undefined;
       if (!persistedContentForAppend?.length) {
@@ -397,7 +438,6 @@ export function createChatSendReplyDispatch(params: {
         mediaMessage?.transcriptText ??
         extractAssistantDisplayText(assistantContent) ??
         buildTranscriptReplyTextFromInputs(transcriptInputs);
-      const payloadMetadata = getReplyPayloadMetadata(payload);
       const sourceMediaUrls = uniqueStrings(
         payloadMetadata?.assistantTranscriptMediaUrls?.length
           ? payloadMetadata.assistantTranscriptMediaUrls
@@ -422,7 +462,6 @@ export function createChatSendReplyDispatch(params: {
         payloadMetadata?.assistantTranscriptSource?.committedMessageId;
       let rewritten: { messageId: string } | null = null;
       if (ownedTranscriptIdempotencyKey && transcriptScope) {
-        // Receipt identity is not authority after asynchronous media preparation.
         if (
           transcript &&
           (await readCurrentSession(sessionKey, agentId)).entry?.sessionId !== transcript.sessionId
@@ -430,10 +469,9 @@ export function createChatSendReplyDispatch(params: {
           logGateway.warn("webchat runtime-owned media skipped: transcript session changed");
           return;
         }
-        // The harness row is the canonical final assistant. Replace that exact
-        // identity so media materialization cannot append a parallel reply.
         rewritten = await rewriteAssistantTranscriptMessageByIdempotencyKey({
           content: persistedContentForAppend,
+          responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
           idempotencyKey: ownedTranscriptIdempotencyKey,
           managedMediaUrls: sourceMediaUrls,
@@ -446,18 +484,16 @@ export function createChatSendReplyDispatch(params: {
           return;
         }
       } else if (assistantTranscriptMessageId && transcriptScope && !ttsSupplementMarker) {
-        // The persistence receipt identifies the occurrence; a later input projection
-        // can rotate the transcript generation without changing this assistant reply.
-        const exactRewrite = await rewriteAssistantTranscriptMessageById({
+        const exactRewrite = await settleBoundCommittedMedia({
           messageId: assistantTranscriptMessageId,
-          runId: agentRunId,
           content: persistedContentForAppend,
+          responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
           mediaUrls: sourceMediaUrls,
-          expectedLifecycleRevision: assistantTranscriptRewriteState?.lifecycleRevision ?? null,
           scope: transcriptScope,
           assertCurrent: mediaScope.assertCurrent,
           abortSignal: params.abortSignal,
+          attachBlocks: assistantContent,
         });
         if (!exactRewrite) {
           logGateway.warn(
@@ -465,13 +501,9 @@ export function createChatSendReplyDispatch(params: {
           );
           return;
         }
-        if (assistantTranscriptRewriteState) {
-          assistantTranscriptRewriteState.generation = exactRewrite.generation;
-        }
-        rewritten = exactRewrite;
+        finalizedAgentMediaTranscriptKeys.add(finalizationKey);
+        return;
       } else if (assistantMessageIndex !== undefined && transcriptScope) {
-        // Embedded runtimes identify their owned turn by message index, not a persisted key.
-        // Require that exact current-turn row and media set so a sibling reply cannot be rewritten.
         if (assistantTranscriptRewriteState?.sessionId !== sessionId) {
           return;
         }
@@ -479,6 +511,7 @@ export function createChatSendReplyDispatch(params: {
           afterSeq: assistantTranscriptRewriteState.afterSeq,
           assistantMessageIndex,
           content: persistedContentForAppend,
+          responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
           expectedGeneration: assistantTranscriptRewriteState.generation,
           mediaUrls: sourceMediaUrls,
@@ -521,8 +554,6 @@ export function createChatSendReplyDispatch(params: {
         hasOnlyFailureDisplay &&
         runtimeOwnedText
       ) {
-        // Agent message_end owns the text row. Without its identity, appending a failure card
-        // would duplicate that row; the live broadcast still carries the visible failure.
         return;
       }
       const isRuntimeMediaSupplement =
@@ -535,20 +566,17 @@ export function createChatSendReplyDispatch(params: {
         !payloadMetadata?.toolErrorWarning &&
         !payloadMetadata?.nonTerminalToolErrorWarning &&
         !payloadMetadata?.terminalProviderError;
-      // The runtime owns text persistence, including hook suppression. Queued tool media
-      // can supplement that turn without recreating text when the exact rewrite cannot match.
       const appendContent = isRuntimeMediaSupplement
         ? persistedContentForAppend.filter((block) => block.type !== "text")
         : persistedContentForAppend;
       const appended = await appendInjectedAssistantMessageToTranscript({
         sessionKey,
-        message: isRuntimeMediaSupplement ? "" : transcriptReply,
-        content: appendContent,
+        ...(speechFallback
+          ? { message: "", displayMessage: transcriptReply }
+          : { message: isRuntimeMediaSupplement ? "" : transcriptReply, content: appendContent }),
         sessionId,
         storePath: latestStorePath,
         agentId,
-        // Runtime message identity is the dedupe boundary; distinct rows must not collapse
-        // onto the single unkeyed media fallback used by tool/audio-only payloads.
         idempotencyKey:
           assistantMessageIndex !== undefined && assistantMessageIndex >= 1
             ? `${clientRunId}:assistant-media:${assistantMessageIndex}`
@@ -592,7 +620,12 @@ export function createChatSendReplyDispatch(params: {
         ) {
           const parts = deliveredReplies.map(({ input: replyInput, kind }) => {
             const reply = readChatSendReplyPayload(replyInput);
-            if (kind !== "block" || reply.isReasoning === true || isBtwReplyPayload(reply)) {
+            if (
+              kind !== "block" ||
+              reply.isReasoning === true ||
+              isBtwReplyPayload(reply) ||
+              (!params.commandTurn && reply.isCompactionNotice !== true)
+            ) {
               return "";
             }
             const displayText =
@@ -608,7 +641,6 @@ export function createChatSendReplyDispatch(params: {
         }
         break;
       case "tool":
-        // TTS tool media becomes a final payload so downstream audio extraction sees it.
         if (isMediaBearingPayload(payload)) {
           const mediaPayload = copyReplyPayloadMetadata(payload, { ...payload, text: undefined });
           deliveredReplies.push(
@@ -642,7 +674,9 @@ export function createChatSendReplyDispatch(params: {
       try {
         await appendWebchatAgentMediaTranscriptIfNeeded(input);
       } catch (error) {
-        logGateway.warn(`webchat media finalization failed: ${formatForLog(error)}`);
+        logGateway.warn(
+          describeTranscriptCorrectionFailure("webchat media finalization", error, formatForLog),
+        );
       }
     }
   };
@@ -662,8 +696,6 @@ export function createChatSendReplyDispatch(params: {
         ) {
           assistantTranscriptRewriteState.generation = commentaryRewrite.generation;
         }
-        // Stay inside the session admission after the runtime owner unwinds; callers chain
-        // post-dispatch persistence from this Promise, and finalizer errors stay best-effort.
         await finalizeAgentMediaTranscript();
       }
     });
@@ -676,9 +708,10 @@ export function createChatSendReplyDispatch(params: {
     hasAppendedWebchatAgentMedia: () => finalizedAgentMediaTranscriptKeys.size > 0,
     onModelSelected,
     prepareAssistantTranscriptMessage: commentaryMedia.prepareAssistantTranscriptMessage,
-    resolveReplyDelivery: async (minimumAssistantMessageIndex?: number) =>
-      (await resolveReplyDeliveryFacts(minimumAssistantMessageIndex)).terminal,
+    resolveReplyDelivery: async (minimum?: number, refused?: number) =>
+      (await resolveReplyDeliveryFacts(minimum, refused)).terminal,
     resolveReplyDeliveryFacts,
     runAgentMediaTranscript,
+    settleBoundCommittedMedia,
   };
 }

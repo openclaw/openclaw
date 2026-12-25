@@ -1,6 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import type { Command } from "commander";
+import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import { readRegularFile } from "openclaw/plugin-sdk/file-access-runtime";
 import { callGatewayFromCli } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveDefaultAgentId } from "openclaw/plugin-sdk/memory-host-core";
@@ -246,30 +247,17 @@ function isMemoryWikiImportResult(value: unknown): value is MemoryWikiImportedSo
   );
 }
 
-async function callWikiGateway(method: "wiki.status", agentId?: string): Promise<MemoryWikiStatus>;
-async function callWikiGateway(
-  method: "wiki.doctor",
-  agentId?: string,
-): Promise<MemoryWikiDoctorReport>;
-async function callWikiGateway(
-  method: "wiki.bridge.import",
-  agentId?: string,
-): Promise<MemoryWikiImportedSourceSyncResult>;
-async function callWikiGateway(
+async function callWikiGateway<T>(
   method: "wiki.status" | "wiki.doctor" | "wiki.bridge.import",
+  isResult: (value: unknown) => value is T,
   agentId?: string,
-) {
-  const result = await callGatewayFromCli(
-    method,
-    { timeout: WIKI_GATEWAY_TIMEOUT_MS },
-    agentId ? { agentId } : undefined,
-    { progress: false },
-  );
-  if (
-    (method === "wiki.status" && isMemoryWikiStatus(result)) ||
-    (method === "wiki.doctor" && isMemoryWikiDoctorReport(result)) ||
-    (method === "wiki.bridge.import" && isMemoryWikiImportResult(result))
-  ) {
+  signal?: AbortSignal,
+): Promise<T> {
+  const options = { timeout: WIKI_GATEWAY_TIMEOUT_MS };
+  const params = agentId ? { agentId } : undefined;
+  const result = await callGatewayFromCli(method, options, params, { progress: false, signal });
+  signal?.throwIfAborted();
+  if (isResult(result)) {
     return result;
   }
   throw new Error(`Invalid Gateway response for ${method}.`);
@@ -313,12 +301,9 @@ async function resolveWikiApplyBody(params: { body?: string; bodyFile?: string }
     return params.body;
   }
   if (params.bodyFile?.trim()) {
-    // Keep symlinked body files working while the SDK refuses special files.
     const { buffer: bytes } = await readRegularFile({
       filePath: await fs.realpath(params.bodyFile),
     }).catch((error: unknown) => {
-      // SDK admission errors are unclassified; structured I/O errors retain
-      // their original identity and code for callers.
       if (!(error instanceof Error) || "code" in error) {
         throw error;
       }
@@ -327,8 +312,6 @@ async function resolveWikiApplyBody(params: { body?: string; bodyFile?: string }
         { cause: error },
       );
     });
-    // Reject before mutation: blank files would wipe an existing synthesis, and
-    // replacement decoding would turn Latin-1 bytes into U+FFFD in the vault.
     if (!isUtf8(bytes)) {
       throw new Error(
         `wiki apply synthesis --body-file must be valid UTF-8: ${params.bodyFile}. Save the file as UTF-8, then retry.`,
@@ -387,7 +370,6 @@ function addWikiSearchConfigOptions<T extends Command>(command: T): T {
 }
 
 function invalidCliArgument(message: string): Error & { code: string; exitCode: number } {
-  // Commander recognizes parser failures by code; keep the import type-only for bundled plugin deps.
   return Object.assign(new Error(message), {
     name: "InvalidArgumentError",
     code: "commander.invalidArgument",
@@ -435,19 +417,27 @@ async function runWikiStatus(params: {
     localStatus = await resolveMemoryWikiStatus(params.config, { appConfig: params.appConfig });
   }
   const format = routeThroughGateway ? formatGatewayJsonOrText : formatJsonOrText;
-  if (params.doctor) {
-    const report = localStatus
-      ? buildMemoryWikiDoctorReport(localStatus)
-      : await callWikiGateway("wiki.doctor", params.agentId);
-    if (!report.healthy) {
-      process.exitCode = 1;
+  const signal = routeThroughGateway ? getAsyncWorkSignal() : undefined;
+  try {
+    if (params.doctor) {
+      const report = localStatus
+        ? buildMemoryWikiDoctorReport(localStatus)
+        : await callWikiGateway("wiki.doctor", isMemoryWikiDoctorReport, params.agentId, signal);
+      if (!report.healthy) {
+        process.exitCode = 1;
+      }
+      writeOutput(format(report, params.json, renderMemoryWikiDoctor));
+      return;
     }
-    writeOutput(format(report, params.json, renderMemoryWikiDoctor));
-    return report;
+    const status =
+      localStatus ??
+      (await callWikiGateway("wiki.status", isMemoryWikiStatus, params.agentId, signal));
+    writeOutput(format(status, params.json, renderMemoryWikiStatus));
+  } catch (error) {
+    if (!signal?.aborted) {
+      throw error;
+    }
   }
-  const status = localStatus ?? (await callWikiGateway("wiki.status", params.agentId));
-  writeOutput(format(status, params.json, renderMemoryWikiStatus));
-  return status;
 }
 
 async function runWikiBridgeImport(params: {
@@ -459,7 +449,11 @@ async function runWikiBridgeImport(params: {
   const render = (value: MemoryWikiImportedSourceSyncResult) =>
     terminalText`Bridge import synced ${value.artifactCount} artifacts across ${value.workspaces} workspaces (${value.importedCount} new, ${value.updatedCount} updated, ${value.skippedCount} unchanged, ${value.removedCount} removed). Indexes ${value.indexesRefreshed ? `refreshed (${value.indexUpdatedFiles.length} files)` : `not refreshed (${value.indexRefreshReason})`}.`;
   if (shouldRouteBridgeRuntimeThroughGateway(params.config)) {
-    const result = await callWikiGateway("wiki.bridge.import", params.agentId);
+    const result = await callWikiGateway(
+      "wiki.bridge.import",
+      isMemoryWikiImportResult,
+      params.agentId,
+    );
     writeOutput(formatGatewayJsonOrText(result, params.json, render));
     return result;
   }
@@ -837,7 +831,6 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
       const { config } = requireCommandContext();
       assertOfficialObsidianCliSupported(config);
       const result = await runObsidianAction({ config, action, value });
-      // External command stdout is raw output, rather than a Wiki report.
       writeOutput(
         opts.json ? JSON.stringify(result, null, 2) : result.stdout.trim() || action.success,
       );
@@ -849,4 +842,3 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

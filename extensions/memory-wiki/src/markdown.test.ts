@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { describe, expect, it } from "vitest";
+import { extractWikiLinks } from "./markdown-links.js";
 import {
   extractHumanNotesBlock,
+  formatWikiLink,
   parseWikiMarkdown,
   preserveHumanNotesBlock,
   renderWikiMarkdown,
@@ -32,6 +35,26 @@ it.each([
   [" --\u2028__ ", "page"],
 ])("slugifies %j without collapsing distinct combining marks", (input, expected) => {
   expect(slugifyWikiSegment(input)).toBe(expected);
+});
+
+it.each(["\n", "\r\n"])("requires a complete closing frontmatter line with %j", (eol) => {
+  const header = ["---", "id: entity.example", "---draft: true", "title: Example"].join(eol);
+  expect(parseWikiMarkdown(header)).toEqual({
+    hasFrontmatter: false,
+    frontmatter: {},
+    body: header,
+  });
+  const frontmatter = { id: "entity.example", "---draft": true, title: "Example" };
+  expect(parseWikiMarkdown(header + eol + "---")).toEqual({
+    hasFrontmatter: true,
+    frontmatter,
+    body: "",
+  });
+  expect(parseWikiMarkdown([header, "---  ", "# Body"].join(eol))).toEqual({
+    hasFrontmatter: true,
+    frontmatter,
+    body: "# Body",
+  });
 });
 
 describe("human Notes blocks", () => {
@@ -91,6 +114,14 @@ describe("renderWikiMarkdown", () => {
     expect(page).toBe(canonical);
     expect(parseWikiMarkdown(page).frontmatter).toEqual(frontmatter);
   });
+  it.each([
+    ["\n", "    first_line()\n    second_line()\n"],
+    [" \t\r\n\r\n", "\tfirst_line()\r\n"],
+    ["", "first_line()\n"],
+  ])("preserves the first content line after leading blank lines %j", (prefix, content) => {
+    const page = renderWikiMarkdown({ frontmatter: { confidence: 0.5 }, body: prefix + content });
+    expect(parseWikiMarkdown(page).body).toBe("\n" + content);
+  });
   it("keeps block-scalar newlines when deleting a sibling", () => {
     const original = "---\nnotes: |+\n  body\n\n\nextra: drop me\n---\n\n# Alpha\n";
     const { extra: _extra, ...kept } = parseWikiMarkdown(original).frontmatter;
@@ -102,6 +133,16 @@ describe("renderWikiMarkdown", () => {
 });
 
 describe("toWikiPageSummary", () => {
+  it.each([
+    ["Release `Guide`\n=============\n", "Release `Guide`"],
+    ["First line\r\nsecond line\r\n===\r\n", "First line second line"],
+    ["Subtitle\n--------\n\n  # Real title ##\n", "Real title"],
+    ["Subtitle\n--------\n", "test"],
+    ["---\ntitle: Explicit\n---\nBody title\n==========\n", "Explicit"],
+  ])("uses the first level-one Markdown heading as the fallback title for %j", (raw, title) => {
+    expect(scanWikiSummary(raw).title).toBe(title);
+  });
+
   it("reports and excludes sequence frontmatter roots from page scans", () => {
     const raw = "---\n- pageType: synthesis\n---\n\n# Invalid Root";
     const relativePath = "syntheses/invalid-root.md";
@@ -112,6 +153,32 @@ describe("toWikiPageSummary", () => {
     expect(result.error.message).toBe("Wiki frontmatter must be a YAML mapping");
     expect(toWikiPageSummary(params)).toBeNull();
     expect(() => parseWikiMarkdown(raw)).toThrow("Wiki frontmatter must be a YAML mapping");
+  });
+
+  it("parses and updates UTF-8 BOM frontmatter", () => {
+    const raw =
+      "\uFEFF---\r\n# keep\r\npageType: entity\r\n---draft: true\r\nid: entity.alpha\r\ntitle: Alpha\r\nstatus: active\r\n---\r\n\r\n# Alpha\r\n";
+    const frontmatter = {
+      pageType: "entity",
+      "---draft": true,
+      id: "entity.alpha",
+      title: "Alpha",
+      status: "active",
+    };
+    expect(parseWikiMarkdown(raw)).toEqual({
+      hasFrontmatter: true,
+      frontmatter,
+      body: "\r\n# Alpha\r\n",
+    });
+    expect(scanWikiSummary(raw)).toMatchObject({ hasFrontmatter: true, id: "entity.alpha" });
+    const updated = renderWikiMarkdown({
+      frontmatter: { ...frontmatter, status: "review" },
+      body: "# Alpha\n",
+      original: raw,
+    });
+    expect(updated).toContain("# keep\n");
+    expect(parseWikiMarkdown(updated).frontmatter).toEqual({ ...frontmatter, status: "review" });
+    expect(() => parseWikiMarkdown("\uFEFF---\n- bad\n---\n")).toThrow("must be a YAML mapping");
   });
 });
 
@@ -130,10 +197,32 @@ it.each([
   expect(scanWikiSummary(markdown)).toMatchObject(expected);
 });
 
-it("keeps inline link filtering while parsing CommonMark destinations", () => {
+it.each(["Plain", "[x]", "[x", "]", "a\\", "`C:\\x[y]`", "*raw* _text_ &amp; <tag>"])(
+  "renders native link titles literally: %s",
+  (title) => {
+    const relativePath = "sources/meeting notes.md";
+    for (const sourceRelativeTo of ["index.md", "entities/plan.md"]) {
+      const link = formatWikiLink({ renderMode: "native", relativePath, sourceRelativeTo, title });
+      expect(extractWikiLinks(link, sourceRelativeTo)).toEqual([relativePath]);
+      expect(JSON.stringify(fromMarkdown(link))).toContain(`"value":${JSON.stringify(title)}`);
+    }
+  },
+);
+
+it("keeps external Markdown links and images out of vault targets", () => {
   const markdown = [
-    '[[Wiki target|Alias]]\n\n[Plan](../syntheses/plan(v2).md?view=full#details "Project plan")\n\n[Escaped](../syntheses/plan\\(v3\\).md)\n\n![Image](../assets/diagram.png)',
-    "[External](https://example.com/page.md)\n\n[Anchor](#details)\n\n`[Inline code](inline.md)`\n\n```markdown\n[Fenced code](fenced.md)\n```",
+    "![Logo](//cdn.example.org/logo.svg)",
+    "[Repository](git+ssh://example.org/team/repo)",
+    "[Call](matrix.to-v2:room)",
+    "[Local note](./team+notes.md#agenda)",
+  ].join("\n\n");
+  expect(extractWikiLinks(markdown, "entities/guide.md")).toEqual(["entities/team+notes.md"]);
+});
+
+it("filters literal links while parsing CommonMark destinations", () => {
+  const markdown = [
+    '\\\\[[Wiki target|Alias]]\n\n[Plan](../syntheses/plan(v2).md?view=full#details "Project plan")\n\n[Escaped](../syntheses/plan\\(v3\\).md)\n\n![Image](../assets/diagram.png)',
+    "[External](https://example.com/page.md)\n\n[Anchor](#details)\n\n`[Inline code](inline.md)`\n\n```markdown\n[Fenced code](fenced.md)\n```\n\n<!-- [[missing-comment]] [[Literal]] -->\n<!--\n[[missing-multiline]]\n-->\n\\[[missing-escape]] and \\[[Literal]]\n\\\\\\[[missing-odd-run]]",
     "<!-- openclaw:wiki:related:start -->\n\n[Generated](generated.md)\n\n<!-- openclaw:wiki:related:end -->",
     "[Reference][ref]\n\n[ref]: reference.md\n\n[Notes](../syntheses/plan%20notes.md)\n\n[Cafe](../syntheses/caf%C3%A9.md#menu)\n\n[Malformed](../syntheses/100%.md)",
   ].join("\n\n");

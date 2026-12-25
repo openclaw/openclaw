@@ -1,0 +1,21 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: xiaomi-voicedesign
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/f94512cd7f76f4b360a88ff3758dffaf1a12bab4/extensions/xiaomi/speech-provider.ts
+      revision: f94512cd7f76f4b360a88ff3758dffaf1a12bab4
+extends: openclaw/base
+appliesTo:
+  providers: [xiaomi]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+  modelIds:
+    - exact: mimo-v2.5-tts-voicedesign
+spec:
+  common:
+    behavior:
+      synthesis:
+        prompt:
+          text: "Warm, natural, and friendly voice with clear pronunciation and conversational pacing."

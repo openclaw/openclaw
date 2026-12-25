@@ -9,6 +9,7 @@ import { createSandbox } from "../../agents/sandbox/fs-bridge.test-helpers.js";
 import { createRemoteShellSandboxFsBridge } from "../../agents/sandbox/remote-fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "../../agents/sandbox/remote-fs-bridge.test-helpers.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
+import { expectRpcFailure, expectRpcSuccess } from "../rpc-frame.test-support.js";
 import { callAgentHandler } from "./agents-mutate.test-support.js";
 import { agentsHandlers } from "./agents.js";
 
@@ -16,7 +17,6 @@ function hashContent(content: string): string {
   return createHash("sha256").update(content, "utf8").digest("hex");
 }
 
-// The real remote scripts require GNU tools, as they do on the execution host.
 const hasGnuShell =
   process.platform !== "win32" &&
   spawnSync("stat", ["--version"], { encoding: "utf8" }).stdout?.includes("GNU coreutils");
@@ -90,11 +90,21 @@ function registerFileTests(storage: "local" | "remote") {
     fs.writeFileSync(path.join(storageDir, name), content);
   }
 
-  it.each(["x", "é"])("bounds UTF-8 bytes (%s)", async (character) => {
-    const name = "AGENTS.md";
-    const accepted = character.repeat((2 * 1024 * 1024) / Buffer.byteLength(character));
+  it.each([
+    ["x", "AGENTS.md", 2],
+    ["é", "AGENTS.md", 2],
+    ["x", "IDENTITY.md", 4],
+  ] as const)("bounds UTF-8 bytes (%s, %s, %s MiB)", async (character, name, mebibytes) => {
+    const accepted = character.repeat((mebibytes * 1024 * 1024) / Buffer.byteLength(character));
     expect(await setFile(accepted, {}, name)).toMatchObject({ ok: true });
     expect(readFile(name)).toBe(accepted);
+    expect(await invokeFiles("agents.files.get", { agentId: "main", name })).toMatchObject({
+      ok: true,
+      payload: { file: { size: Buffer.byteLength(accepted) } },
+    });
+    expect(await setFile(accepted, { expectedHash: hashContent(accepted) }, name)).toMatchObject({
+      ok: true,
+    });
 
     await expect(setFile(`${accepted}x`, {}, name)).rejects.toThrow(
       "Workspace document exceeds its write bound",
@@ -126,19 +136,43 @@ function registerFileTests(storage: "local" | "remote") {
     }
   });
 
-  it("preserves the first creation when two callers observed a missing document", async () => {
-    expect(await invokeFiles("agents.files.get", { agentId: "main", name: memory })).toMatchObject({
-      ok: true,
-      payload: { workspace, file: { missing: true } },
-    });
-    const preconditions = { expectedMissing: true, expectedWorkspace: workspace };
-    expect(await setFile(drafts[0], preconditions)).toMatchObject({ ok: true });
-    expect(await setFile(drafts[1], preconditions)).toMatchObject({
-      ok: false,
-      error: { details: { type: "agent_file_conflict", name: memory } },
-    });
-    expect(readFile()).toBe(drafts[0]);
-  });
+  it.each(
+    (
+      [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+      ] as const
+    ).flatMap((order) => [false, true].map((external) => ({ order, external }))),
+  )(
+    "preserves the creation winner (order=$order, external=$external)",
+    async ({ order, external }) => {
+      const contents = [...drafts, "# Memory\n- third operator\n"] as const;
+      const observations = await Promise.all(
+        order.map(() => invokeFiles("agents.files.get", { agentId: "main", name: memory })),
+      );
+      for (const observation of observations) {
+        expectRpcSuccess(observation, { workspace, file: { missing: true } });
+      }
+      const winner = external ? "# Memory\n- external editor\n" : contents[order[0]];
+      if (external) {
+        writeFile(winner);
+      }
+      const preconditions = { expectedMissing: true, expectedWorkspace: workspace };
+      for (const [position, index] of order.entries()) {
+        const result = await setFile(contents[index], preconditions);
+        if (!external && position === 0) {
+          expect(result).toMatchObject({ ok: true });
+        } else {
+          expectRpcFailure(result, { details: { type: "agent_file_conflict", name: memory } });
+        }
+        expect(readFile()).toBe(winner);
+      }
+    },
+  );
 
   it("rejects an old workspace binding even when the replacement matches the draft", async () => {
     writeFile(original);
@@ -147,15 +181,13 @@ function registerFileTests(storage: "local" | "remote") {
     workspace = fs.realpathSync(tempDirs.make("openclaw-replacement-workspace-"));
     storageDir = workspace;
     writeFile(edited);
-    expect(
+    expectRpcFailure(
       await setFile(edited, { expectedWorkspace, expectedHash: hashContent(original) }),
-    ).toMatchObject({
-      ok: false,
-      error: {
+      {
         message: expect.stringContaining("workspace changed"),
         details: { type: "agent_file_conflict", name: memory },
       },
-    });
+    );
     expect(readFile()).toBe(edited);
     expect(
       await setFile(drafts[0], {
@@ -177,9 +209,8 @@ function registerFileTests(storage: "local" | "remote") {
         stat: bridge.stat.bind(bridge),
       },
     });
-    expect(await setFile("unsaved new memory", { expectedMissing: true })).toMatchObject({
-      ok: false,
-      error: { message: expect.stringContaining("Update its workspace provider") },
+    expectRpcFailure(await setFile("unsaved new memory", { expectedMissing: true }), {
+      message: expect.stringContaining("Update its workspace provider"),
     });
     expect(fs.existsSync(path.join(storageDir, memory))).toBe(false);
 

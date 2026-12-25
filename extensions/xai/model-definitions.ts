@@ -16,7 +16,6 @@ export const XAI_IMAGE_MODELS = [
 export const XAI_DEFAULT_CONTEXT_WINDOW = 1_000_000;
 export const XAI_DEFAULT_MAX_TOKENS = 64_000;
 export const XAI_DEFAULT_MODEL_ID = "grok-4.7";
-/** Models outside the manifest carry no price until the manifest lists them. */
 export const XAI_UNKNOWN_MODEL_COST = {
   input: 0,
   output: 0,
@@ -34,11 +33,9 @@ function toXaiModelDefinition(model: (typeof manifest.modelCatalog.providers.xai
   return { ...model, input: model.input.filter(isXaiModelInput) } satisfies ModelDefinitionConfig;
 }
 
-// The manifest is the one curated xAI model list; discovery only adds or prunes around it.
 const XAI_MODEL_CATALOG: ModelDefinitionConfig[] =
   manifest.modelCatalog.providers.xai.models.map(toXaiModelDefinition);
 
-/** Curated pricing and supported-family capabilities share one lookup owner. */
 export function resolveXaiCatalogEntry(modelId: string): ModelDefinitionConfig | undefined {
   const normalized = normalizeXaiCatalogModelId(modelId);
   const entry = XAI_MODEL_CATALOG.find((model) => model.id.toLowerCase() === normalized);

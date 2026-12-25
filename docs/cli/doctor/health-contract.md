@@ -6,35 +6,25 @@ read_when:
   - You are adding a plugin-backed health check through the plugin SDK
 ---
 
-This page describes the structured health check contract for check authors.
-Operators do not need it to run doctor.
+For authors of Doctor checks. You do not need this page to run Doctor.
 
 ## Structured health checks
 
-To inspect registry clone shape, run
-`openclaw doctor --lint --only core/doctor/project-clone-shape --json`.
-This check also runs in ordinary Doctor and `--lint --all`. Unreadable clones
-produce a skipped-inspection warning without aborting the remaining checks.
-Repair guidance removes all partial-clone filters, refetches from origin
-(unshallowing only when needed), fetches missing objects by ID, clears promisor
-settings and `extensions.partialclone`, then repacks. See the
-[repair sequence](/gateway/doctor#11e-project-clone-shape) before running these
-network and disk operations manually.
-
-Doctor checks that use the structured health registry declare a small split contract:
+A check has a `detect` function and an optional `repair` function. Plugins import the contract from `openclaw/plugin-sdk/health`; their checks run after the core checks.
 
 ```ts
 detect(ctx, scope?) -> HealthFinding[]
 repair?(ctx, findings) -> HealthRepairResult
 ```
 
-`detect()` powers `doctor --lint`. `repair()` is optional and only runs under `doctor --fix` / `doctor --repair`. Doctor contributions that declare only a `run()` handler instead of `healthChecks` are not exposed through this contract.
+- `detect()` runs in `doctor --lint` and must not change anything.
+- `repair()` runs only with `doctor --fix` or `doctor --repair`. It returns `status: "repaired" | "skipped" | "failed"`; without a status, `repaired` is assumed.
+- After a repair, Doctor runs `detect()` again for the repaired findings and warns if they are still there.
+- A repair can receive `dryRun` and `diff` requests, and can return `diffs` (config and file edits) and `effects` (other changes, such as services or packages).
 
-Repair contexts can carry `dryRun`/`diff` requests; repair results can return structured `diffs` (config/file edits) and `effects` (service, process, package, state, or other side effects), so converted checks can grow toward `doctor --fix --dry-run` without moving mutation planning into `detect()`.
+Checks with only a `run()` handler do not appear in `--lint`.
 
-`repair()` reports `status: "repaired" | "skipped" | "failed"` (omitted status means `repaired`). When repair returns `skipped` or `failed`, doctor reports the reason and skips validation for that check. After a successful repair, doctor re-runs `detect()` scoped to the repaired findings; if the finding is still present, doctor reports a repair warning instead of treating the change as complete.
-
-A finding includes:
+### Findings
 
 | Field             | Purpose                                                                                        |
 | ----------------- | ---------------------------------------------------------------------------------------------- |
@@ -48,16 +38,13 @@ A finding includes:
 | `category`        | Optional `fix-now`, `recommended`, or `historical` operator priority, independent of severity. |
 | `docsUrl`         | Documentation explaining the finding and its remedy.                                           |
 
-Core doctor checks that declare structured health checks stay attached to the ordered doctor contribution that owns their human `doctor` / `doctor --fix` behavior. The shared structured health registry is the extension point: bundled and plugin-backed checks run after core doctor checks once their owning package registers them in the active command path. `openclaw/plugin-sdk/health` exposes the same contract for plugin authors.
-
-Set `category` at the producing check. Do not classify free-form message text. Absent a category, warning/error findings require attention and info findings are recommendations. Historical findings describe retained evidence, not current readiness. Doctor summarizes remaining findings after repair verification.
+Without a `category`, warnings and errors are shown as needing attention, and `info` as a recommendation. Use `historical` for kept recovery data that says nothing about current health.
 
 ### Model-reference retirement inventory
 
-The internal `openclaw/plugin-sdk/doctor-repair-runtime` surface exports
-`inspectDoctorModelReferences({ cfg, env, matches })`
-for provider retirement checks. It resolves configured model aliases and reads
-saved session selectors and the selected cron partition without editing state
-or loading transcripts. The result contains `references` (path, canonical model
-reference, optional agent ID) and `warnings` for incomplete scans. Report those
-warnings as findings; an unreadable store is not evidence of a clean migration.
+Bundled provider plugins can find uses of a retired model with `inspectDoctorModelReferences({ cfg, env, matches })` from the internal `openclaw/plugin-sdk/doctor-repair-runtime`. It reads config, saved sessions, and cron jobs without changing them. It returns `references` and `warnings`. Report the warnings as findings, because a store that could not be read can still contain the old model.
+
+## Related
+
+- [Lint and post-upgrade modes](/cli/doctor/lint)
+- [Doctor CLI](/cli/doctor)

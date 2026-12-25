@@ -3,8 +3,6 @@ import { findCodeRegions, isInsideCode, type CodeRegion } from "../../shared/tex
 import { stripInternalMetadataForDisplay } from "./display-text-sanitize.js";
 
 const MESSAGE_ID_LINE = /^\s*\[message_id:\s*[^\]]+\]\s*$/i;
-// Stored task envelopes predate the separation of user task and system guidance.
-// Match only the generated leading context, never arbitrary bracketed task text.
 const SUBAGENT_TASK_PREFIX =
   /^\[Subagent Context\] You are running as a subagent \(depth \d+\/\d+\)\. Complete the current \[Subagent Task\]; inherited conversation is background context, not your assignment\.\n\n(?:\[Subagent Context\] This subagent session is persistent and remains available for thread follow-up messages\.\n\n)?\[Subagent Task\]\n\n/u;
 const SUBAGENT_TASK_SUFFIX = "\n\nBegin. Execute the assigned task to completion.";
@@ -12,8 +10,6 @@ const SUBAGENT_TASK_SUFFIX = "\n\nBegin. Execute the assigned task to completion
 export function stripUserEnvelopeForDisplay(text: string): string {
   let displayText = stripEnvelope(stripInternalMetadataForDisplay(text));
   if (/\[message_id:/i.test(displayText)) {
-    // Match parser offsets against the same LF-normalized lines used for removal.
-    // Return the original bytes when no generated hint is removed.
     const normalized = displayText.replace(/\r\n/g, "\n");
     const lines = normalized.split("\n");
     let offset = 0;

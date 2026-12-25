@@ -157,7 +157,6 @@ describe("X OAuth client ownership", () => {
     await expect(api.getMentions({ userId: "9" })).rejects.toThrow("database is locked");
     await expect(api.getMentions({ userId: "9" })).rejects.toThrow("accounting unavailable");
 
-    // Channel restart reopens the account; the cached client must adopt the recovered owner.
     expect(await getXApi("default", config())).toBe(api);
     await api.getMentions({ userId: "9" });
     expect(requests.filter((url) => url.includes("/mentions"))).toHaveLength(1);
@@ -179,7 +178,10 @@ describe("X OAuth client ownership", () => {
       if (input.endsWith("/activity/subscriptions")) {
         bearerHeaders.push(new Headers(init?.headers).get("authorization"));
         return Response.json({
-          data: [{ event_type: "post.mention.create", filter: { user_id: "9" } }],
+          data: ["post.mention.create", "post.reply.create"].map((event_type) => ({
+            event_type,
+            filter: { user_id: "9" },
+          })),
         });
       }
       return Response.json({ data: [] });

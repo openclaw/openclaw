@@ -1,10 +1,12 @@
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { closeBrowserLogin } from "../browser-login.js";
+import { browserLoginForTab, getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
 import {
   assertChromeMcpCdpTransportAllowed,
   resolveCdpControlPolicy,
 } from "./cdp-reachability-policy.js";
-import { isSelectableCdpBrowserTarget } from "./cdp-target-filter.js";
+import { isOperatorOnlyBrowserPageUrl, isSelectableCdpBrowserTarget } from "./cdp-target-filter.js";
 import { CDP_JSON_NEW_TIMEOUT_MS } from "./cdp-timeouts.js";
 import {
   assertCdpEndpointAllowed,
@@ -99,10 +101,6 @@ function normalizeWsUrl(raw: string | undefined, cdpBaseUrl: string): string | u
   }
 }
 
-/**
- * Collects the freshest page activity for a profile, including durable aliases.
- * Durable native identities include activity observed after the record froze.
- */
 async function readProfileTabLastUsedAt(profileName: string): Promise<Map<string, number>> {
   const profile = normalizeOptionalLowercaseString(profileName);
   const lastUsedByTarget = new Map<string, number>();
@@ -147,32 +145,30 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
     };
   };
 
-  const readTabs = async (options?: BrowserOperationOptions): Promise<BrowserTab[]> => {
+  const readTabs = async (
+    options?: BrowserOperationOptions,
+  ): Promise<{ tabs: BrowserTab[]; rawTargetIds?: Set<string> }> => {
     if (capabilities.usesChromeMcp) {
       assertChromeMcpCdpTransportAllowed(profile, getCdpControlPolicy());
       const { listChromeMcpTabs } = await getChromeMcpModule();
-      return await listChromeMcpTabs(profile.name, profile, options);
+      return { tabs: await listChromeMcpTabs(profile.name, profile, options) };
     }
 
     if (capabilities.usesPersistentPlaywright) {
       const mod = await getPwAiModule({ mode: "strict" });
       if (mod) {
-        const ssrfPolicy = getCdpControlPolicy();
+        const cdpPolicy = getCdpControlPolicy();
         const resolved = state().resolved;
-        // Enumeration budget must reflect the work of listing all tabs, not the
-        // CDP handshake. Prefer a caller-supplied deadline, fall back to the
-        // action-level timeout, and keep it no smaller than the handshake so a
-        // healthy but slow enumeration is not mistaken for a dead connection.
         const enumerationBudgetMs =
           typeof options?.timeoutMs === "number" && Number.isFinite(options.timeoutMs)
             ? options.timeoutMs
             : resolved.actionTimeoutMs;
         const timeoutMs = Math.max(enumerationBudgetMs, resolved.remoteCdpHandshakeTimeoutMs);
-        await assertCdpEndpointAllowed(profile.cdpUrl, ssrfPolicy);
+        await assertCdpEndpointAllowed(profile.cdpUrl, cdpPolicy);
         const pages = await mod.listPagesViaPlaywright({
           cdpUrl: profile.cdpUrl,
           ...(profile.engine ? { engine: profile.engine } : {}),
-          ssrfPolicy,
+          cdpPolicy,
           timeoutMs,
           ...(capabilities.requiresCompleteTargetEnumeration
             ? { requireCompleteTargetList: true }
@@ -185,7 +181,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
                 appendCdpPath(cdpHttpBase, "/json/list"),
                 Math.min(timeoutMs, resolved.remoteCdpTimeoutMs),
                 options?.signal ? { signal: options.signal } : undefined,
-                ssrfPolicy,
+                cdpPolicy,
               )
                 .then(
                   (targets) =>
@@ -205,21 +201,24 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
                   return new Map<string, number>();
                 })
             : undefined;
-        return pages.filter(isSelectableCdpBrowserTarget).map((p) => {
-          // Correlate only by the relay's exact CDP target id. The native Chrome
-          // tab id is runtime-scoped and must not replace OpenClaw's stable tN alias.
-          const webExtensionTabId = webExtensionTabIds?.get(p.targetId);
-          const tab: BrowserTab = {
-            targetId: p.targetId,
-            title: p.title,
-            url: p.url,
-            type: p.type,
-          };
-          if (webExtensionTabId !== undefined) {
-            tab.webExtensionTabId = webExtensionTabId;
-          }
-          return tab;
-        });
+        return {
+          rawTargetIds: new Set(pages.map((p) => p.targetId)),
+          tabs: pages
+            .filter((p) => isSelectableCdpBrowserTarget(p, options))
+            .map((p) => {
+              const webExtensionTabId = webExtensionTabIds?.get(p.targetId);
+              const tab: BrowserTab = {
+                targetId: p.targetId,
+                title: p.title,
+                url: p.url,
+                type: p.type,
+              };
+              if (webExtensionTabId !== undefined) {
+                tab.webExtensionTabId = webExtensionTabId;
+              }
+              return tab;
+            }),
+        };
       }
     }
 
@@ -230,8 +229,12 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       getCdpControlPolicy(),
     );
     const cdpControlPolicy = getCdpControlPolicy();
+    const rawTargetIds = new Set<string>();
     const tabs: BrowserTab[] = [];
     for (const t of raw) {
+      if (t.id) {
+        rawTargetIds.add(t.id);
+      }
       const tab: BrowserTab = {
         targetId: t.id ?? "",
         title: t.title ?? "",
@@ -239,7 +242,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         wsUrl: normalizeWsUrl(t.webSocketDebuggerUrl, profile.cdpUrl),
         type: t.type,
       };
-      if (!tab.targetId || !isSelectableCdpBrowserTarget(tab)) {
+      if (!tab.targetId || !isSelectableCdpBrowserTarget(tab, options)) {
         continue;
       }
       if (tab.wsUrl) {
@@ -253,20 +256,39 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       }
       tabs.push(tab);
     }
-    return tabs;
+    return { tabs, rawTargetIds };
   };
 
   const listTabs = async (options?: BrowserOperationOptions): Promise<BrowserTab[]> => {
-    const tabs = await readTabs(options);
+    const requests = getOptionalBrowserStateRuntime()?.loginRequests;
+    const pending = requests?.size
+      ? [...requests.values()].filter((login) => login.tab.profile === profile.name)
+      : [];
+    const { tabs, rawTargetIds } = await readTabs(options);
     options?.signal?.throwIfAborted();
-    // Chrome MCP target identity is authoritative. A replacement tab cannot
-    // inherit an alias safely, even when its URL matches the closed tab.
-    return assignTabAliases(
+    if (rawTargetIds) {
+      for (const login of pending) {
+        const { targetId } = login.tab;
+        if (
+          !rawTargetIds.has(targetId) &&
+          requests?.get(targetId) === login &&
+          getOptionalBrowserStateRuntime()?.loginRequests === requests
+        ) {
+          await closeBrowserLogin(targetId);
+        }
+      }
+    }
+    const aliased = assignTabAliases(
       runtime,
-      tabs,
+      tabs.filter((tab) => !isOperatorOnlyBrowserPageUrl(tab.url)),
       !capabilities.usesChromeMcp &&
         resolveBrowserEngine(profile.engine).descriptor.sessionScope !== "connection",
     );
+    if (aliased.length === tabs.length) {
+      return aliased;
+    }
+    const byTargetId = new Map(aliased.map((tab) => [tab.targetId, tab]));
+    return tabs.map((tab) => byTargetId.get(tab.targetId) ?? tab);
   };
 
   const enforceManagedTabLimit = async (
@@ -288,18 +310,11 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
     const candidates = pageTabs.filter(
       (tab) =>
         tab.targetId !== keepTargetId &&
+        !browserLoginForTab(tab.targetId) &&
         !findRetainedBrowserDashboardTab(tab.targetId, profile.name, retained),
     );
     const excessCount = pageTabs.length - MANAGED_BROWSER_PAGE_TAB_LIMIT;
     const lastUsedByTarget = await readProfileTabLastUsedAt(profile.name);
-    /**
-     * Orders eviction candidates for the managed tab cap. Chrome reports CDP
-     * targets most-recently-activated first, so raw /json/list order is exactly
-     * backwards for cleanup: slicing from the front closes the tabs other sessions
-     * opened seconds ago while long-idle tabs survive. Untracked tabs (no recorded
-     * session activity) evict first in reverse CDP order; tracked tabs follow in
-     * ascending last-use order.
-     */
     const evictionOrder = candidates
       .toReversed()
       .toSorted(
@@ -313,6 +328,9 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         profile.name,
         () => {
           options?.signal?.throwIfAborted();
+          if (browserLoginForTab(tab.targetId)) {
+            return Promise.resolve();
+          }
           return fetchOk(
             appendCdpPath(cdpHttpBase, `/json/close/${tab.targetId}`),
             undefined,
@@ -321,9 +339,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
           );
         },
         { skipRetained: true },
-      ).catch(() => {
-        // best-effort cleanup only
-      });
+      ).catch(() => {});
     }
   };
 
@@ -332,12 +348,13 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
     options?: BrowserOperationOptions & { label?: string },
   ): BrowserTab => {
     options?.signal?.throwIfAborted();
-    // Rejected, aborted, or undiscovered opens must preserve the prior implicit target.
-    // Alias and sticky state therefore change only at this final validated adoption point.
-    const adopted = assignTabAlias({ profileState: runtime, tab, label: options?.label });
-    runtime.lastTargetId = tab.targetId;
-    // This local-managed raw HTTP cleanup owns no browser process or adapter.
-    // Keep it best-effort so an unresponsive old target cannot block tab creation.
+    const operatorOnly = isOperatorOnlyBrowserPageUrl(tab.url);
+    const adopted = operatorOnly
+      ? tab
+      : assignTabAlias({ profileState: runtime, tab, label: options?.label });
+    if (!operatorOnly) {
+      runtime.lastTargetId = tab.targetId;
+    }
     void enforceManagedTabLimit(tab.targetId, options).catch(() => {});
     return adopted;
   };
@@ -373,9 +390,11 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
   const openTab: ProfileTabOps["openTab"] = async (url, opts) => {
     opts?.signal?.throwIfAborted();
     const normalizedLabel = opts?.label === undefined ? undefined : normalizeTabLabel(opts.label);
-    let ssrfPolicyOpts = getNavigationPolicy();
+    let ssrfPolicyOpts = {
+      ...getNavigationPolicy(),
+      ...(opts?.includeOperatorPages ? { allowOperatorPages: true as const } : {}),
+    };
     const cdpPolicy = getCdpControlPolicy();
-    // Runtime shutdown fences state() before draining this operation's cleanup.
     const cleanupTimeoutMs = state().resolved.remoteCdpTimeoutMs;
     const adoptOwnedTab = async (tab: BrowserTab) =>
       adoptValidatedTab(await withTabOwnership(tab, opts), { ...opts, label: normalizedLabel });
@@ -398,12 +417,14 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
     let createdTargetId: string | undefined;
     let closeCreatedPage: (() => Promise<void>) | undefined;
     try {
+      const chromium = resolveBrowserEngine(profile.engine).descriptor.id === "chromium";
       const headless =
-        resolveBrowserEngine(profile.engine).descriptor.id === "chromium" &&
+        chromium &&
         (runtime.running?.headless ?? (await runtime.externalBrowserMode?.headless)) === true;
       opts?.signal?.throwIfAborted();
-      // Playwright installs the context guard before creating or navigating the first page.
+      const trackAudio = chromium && opts?.muted !== undefined;
       if (
+        trackAudio ||
         capabilities.usesPersistentPlaywright ||
         headless ||
         ssrfPolicyOpts.assertNavigationCurrent
@@ -415,6 +436,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
             ...(profile.engine ? { engine: profile.engine } : {}),
             url,
             cdpPolicy,
+            ...(trackAudio && { muted: opts.muted }),
             ...(headless ? { headless: true } : {}),
             ...(opts?.signal ? { signal: opts.signal } : {}),
             ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
@@ -430,9 +452,9 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
           });
         }
         if (ssrfPolicyOpts.assertNavigationCurrent) {
-          // Raw CDP cannot carry the automatic grant's final-effect authority fence.
           ssrfPolicyOpts = withBrowserNavigationPolicy(state().resolved.ssrfPolicy, {
             browserProxyMode: ssrfPolicyOpts.browserProxyMode,
+            allowOperatorPages: ssrfPolicyOpts.allowOperatorPages,
           });
         }
       }
@@ -448,8 +470,10 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       const createdViaCdp = await createTargetViaCdp({
         cdpUrl: profile.cdpUrl,
         url,
-        ssrfPolicy: cdpPolicy,
+        cdpPolicy,
+        ssrfPolicy: ssrfPolicyOpts.ssrfPolicy,
         waitForNavigationResult: true,
+        ...(ssrfPolicyOpts.allowOperatorPages ? { allowOperatorPages: true } : {}),
         ...(cdpActionTimeouts ? { timeouts: cdpActionTimeouts } : {}),
         ...(opts?.signal ? { signal: opts.signal } : {}),
       }).catch(() => null);
@@ -465,20 +489,16 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
           const deadline = performance.now() + OPEN_TAB_DISCOVERY_WINDOW_MS;
           while (performance.now() < deadline) {
             opts?.signal?.throwIfAborted();
-            const tabs = await readTabs(opts).catch(() => [] as BrowserTab[]);
+            const { tabs } = await readTabs(opts).catch(() => ({ tabs: [] as BrowserTab[] }));
             const found = tabs.find((t) => t.targetId === createdViaCdp.targetId);
             if (found) {
               await assertBrowserNavigationResultAllowed({ url: found.url, ...ssrfPolicyOpts });
-              // The attached target owns the committed URL; /json/list supplies the
-              // remaining metadata and may briefly lag that exact document snapshot.
               return await adoptOwnedTab({ ...found, url: createdViaCdp.finalUrl });
             }
             await sleepWithAbort(OPEN_TAB_DISCOVERY_POLL_MS, opts?.signal);
           }
           opts?.signal?.throwIfAborted();
         }
-        // Uncommitted or undiscovered targets are returned without sticky,
-        // alias, or managed-cleanup adoption.
         return await withTabOwnership(
           {
             targetId: createdViaCdp.targetId,
@@ -524,7 +544,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         throw new Error("Failed to open tab (missing id)");
       }
       const resolvedUrl = created.url ?? url;
-      if (!isSelectableCdpBrowserTarget({ url: resolvedUrl, type: created.type })) {
+      if (!isSelectableCdpBrowserTarget({ url: resolvedUrl, type: created.type }, opts)) {
         throw new Error("Failed to open tab (non-selectable target)");
       }
       await assertBrowserNavigationResultAllowed({ url: resolvedUrl, ...ssrfPolicyOpts });
@@ -565,8 +585,6 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       if (closeCreatedPage) {
         await closeCreatedPage().catch(() => {});
       } else if (createdTargetId) {
-        // Creation owns the target until a successful handoff. Cleanup must not
-        // inherit the caller's abort or replace the original open failure.
         await fetchOk(
           appendCdpPath(cdpHttpBase, `/json/close/${encodeURIComponent(createdTargetId)}`),
           cleanupTimeoutMs,

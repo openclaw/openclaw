@@ -7,9 +7,7 @@ read_when:
 title: "Access groups"
 ---
 
-Access groups are named sender lists you define once under `accessGroups` and reference from channel allowlists with `accessGroup:<name>`.
-
-Use them when the same people should be allowed across several message channels, or when one trusted set should apply to both DMs and group sender authorization.
+Access groups are named sender lists. You define a group once under `accessGroups` and reference it from channel allowlists with `accessGroup:<name>`. Use them when the same people should be allowed across several channels, or in both DMs and groups.
 
 A group grants nothing by itself. It only matters where an allowlist field references it.
 
@@ -114,14 +112,14 @@ You can mix groups and direct entries:
 
 ## Supported message-channel paths
 
-Access groups work in the shared message-channel authorization paths:
+Access groups work in:
 
 - DM sender allowlists such as `channels.<channel>.allowFrom`
 - group sender allowlists such as `channels.<channel>.groupAllowFrom`
-- channel-specific per-room sender allowlists that use the same sender matching rules (for example Google Chat `groups.<space>.users`)
-- command authorization paths that reuse message-channel sender allowlists
+- per-room sender allowlists (for example Google Chat `groups.<space>.users`)
+- command authorization that uses these allowlists
 
-Channel support depends on whether that channel is wired through the shared OpenClaw sender-authorization helpers. Current supported channel integrations include ClickClack, Discord, Feishu, Google Chat, iMessage, IRC, LINE, Mattermost, Microsoft Teams, Nextcloud Talk, Nostr, QQ Bot, Signal, Slack, SMS, Telegram, WhatsApp, Zalo, and Zalo Personal. Static `message.senders` groups are channel-agnostic, so new message channels get them by using the shared plugin SDK ingress helpers instead of custom allowlist expansion.
+Supported channels are ClickClack, Discord, Feishu, Google Chat, iMessage, IRC, LINE, Mattermost, Microsoft Teams, Nextcloud Talk, Nostr, QQ Bot, Signal, Slack, SMS, Telegram, WhatsApp, Zalo, and Zalo Personal.
 
 ## Discord channel audiences
 
@@ -146,9 +144,7 @@ Discord also supports a dynamic access group type:
 }
 ```
 
-`discord.channelAudience` means "allow Discord DM senders who can currently view this guild channel." OpenClaw resolves the sender through Discord at authorization time and applies Discord `ViewChannel` permission rules. `membership` is optional and defaults to `canViewChannel`.
-
-Use this when a Discord channel is already the source of truth for a team, such as `#maintainers` or `#on-call`.
+`discord.channelAudience` allows Discord DM senders who can currently view this guild channel. OpenClaw checks Discord's `ViewChannel` permission for each sender. `membership` is optional and defaults to `canViewChannel`.
 
 Requirements and failure behavior:
 
@@ -175,13 +171,13 @@ const state = await resolveAccessGroupAllowFromState({
 });
 ```
 
-The result reports referenced, matched, missing, unsupported, and failed groups. Use it for diagnostics or conformance tests. Use `expandAllowFromWithAccessGroups(...)` only for compatibility paths that still expect a flat `allowFrom` array.
+The result reports referenced, matched, missing, unsupported, and failed groups. Use it for diagnostics. Use `expandAllowFromWithAccessGroups(...)` only for compatibility paths that still expect a flat `allowFrom` array.
 
 ## Security notes
 
 - Access groups are allowlist aliases, not roles. They do not create owners, approve pairing requests, or grant tool permissions by themselves.
 - `dmPolicy: "open"` still requires `"*"` in the effective DM allowlist. Referencing an access group is not the same as public access.
-- Missing group names grant no access. If `allowFrom` contains `accessGroup:operators` and `accessGroups.operators` is absent, that entry authorizes nobody.
+- Missing group names grant no access.
 - Keep channel ids stable. Prefer numeric/user ids over display names when the channel supports both.
 
 ## Troubleshooting

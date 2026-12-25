@@ -23,18 +23,15 @@ export type AgentToolWithMeta<TParameters extends TSchema, TResult> = AgentTool<
   TResult
 > & {
   displaySummary?: string;
-  /** Keep this tool model-visible; hidden catalog bridges cannot preserve its result contract. */
-  catalogMode?: "direct-only";
-  /** Gateway client capabilities required before this tool can be assembled. */
+  catalogMode?:
+    | "direct-only"
+    | /** @deprecated Treated as an ordinary deferred catalog tool; never changes the tool list. */ "on-demand";
   requiredClientCaps?: string[];
-  /**
-   * Allow a result's `details.sourceReply` to be delivered to the current source as the
-   * user-visible reply, without another model turn. Only the tool author can declare this;
-   * tool results alone never grant it.
-   */
   canDeliverSourceReply?: boolean;
-  /** Tool-owned execution and transport wait budget, before any harness completion grace. */
-  getExecutionTimeoutMs?: (args: unknown) => number | undefined;
+  getExecutionTimeoutMs?: (
+    args: unknown,
+    context?: { parentTimeoutMs: number },
+  ) => number | undefined;
   prepareBeforeToolCallParams?: (
     params: unknown,
     ctx: { toolCallId?: string; hookContext?: unknown; signal?: AbortSignal },
@@ -109,7 +106,6 @@ export function readToolStringParam(
   return value;
 }
 
-/** "default" resets a model override to its configured fallback. */
 export function normalizeToolModelOverride(value: string | undefined): string | undefined {
   if (typeof value !== "string") {
     return undefined;
@@ -191,7 +187,6 @@ export function readNumberParam(
   return integer ? Math.trunc(value) : value;
 }
 
-// Blank optional numbers are absent; nonblank invalid input keeps the caller's error.
 function readStrictNumberParam(
   params: Record<string, unknown>,
   key: string,
@@ -282,10 +277,13 @@ export function readStringArrayParam(
   key: string,
   options: StringParamOptions = {},
 ) {
-  const { required = false, label = key } = options;
+  const { required = false, label = key, allowEmpty = false } = options;
   const values = normalizeSingleOrTrimmedStringList(readSnakeCaseParamRaw(params, key));
   if (values.length > 0) {
     return values;
+  }
+  if (allowEmpty && Array.isArray(readSnakeCaseParamRaw(params, key))) {
+    return [];
   }
   if (required) {
     throw new ToolInputError(`${label} required`);
@@ -322,8 +320,6 @@ export function readReactionParams(
 
 type PublicToolProgress = Pick<AgentToolProgress, "text" | "id">;
 
-// Long-running tools can arm delayed progress and cancel it on completion or
-// abort. This avoids stale "still working" lines after a fast or canceled call.
 export function scheduleToolProgress(
   onUpdate: AgentToolUpdateCallback | undefined,
   progress: PublicToolProgress,
@@ -333,12 +329,12 @@ export function scheduleToolProgress(
   if (!onUpdate || options.signal?.aborted) {
     return () => {};
   }
-  const clear = () => {
+  const cancelPendingProgress = () => {
     clearTimeout(timer);
-    options.signal?.removeEventListener("abort", clear);
+    options.signal?.removeEventListener("abort", cancelPendingProgress);
   };
   const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
-    clear();
+    cancelPendingProgress();
     const text = progress.text.trim();
     if (!text) {
       return;
@@ -354,12 +350,10 @@ export function scheduleToolProgress(
           ...(progress.id ? { id: progress.id } : {}),
         },
       });
-    } catch {
-      // Progress is best-effort UI state; tool execution must not depend on subscribers.
-    }
+    } catch {}
   }, delayMs);
-  options.signal?.addEventListener("abort", clear, { once: true });
-  return clear;
+  options.signal?.addEventListener("abort", cancelPendingProgress, { once: true });
+  return cancelPendingProgress;
 }
 
 type AvailableTag = {
@@ -391,6 +385,5 @@ export function parseAvailableTags(raw: unknown): AvailableTag[] | undefined {
           : {},
       ),
     );
-  // Return undefined instead of empty array to avoid accidentally clearing all tags
   return result.length ? result : undefined;
 }

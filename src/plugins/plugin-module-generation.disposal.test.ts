@@ -297,7 +297,7 @@ it.each(["consumer", "context engine"])(
       }
       expect(cleanup).toHaveBeenCalledOnce();
       expect(() => run(() => value.read())).toThrow(
-        scope ? "invocation scope is closed" : "consumer is closed",
+        scope ? "reloaded or disabled" : "consumer is closed",
       );
       await timeout.settled;
       expect(fs.existsSync(value.filename)).toBe(false);

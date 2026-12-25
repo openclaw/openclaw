@@ -1,0 +1,21 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: google-speech
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/extensions/google/speech-models.ts
+      revision: b63b1e1ee193ce89448550b133dd2cfe26cba503
+    - uri: https://github.com/openclaw/openclaw/blob/56b2108db3e81a900fbcd31dd4dff83388076e2e/extensions/google/speech-provider.ts#L621-L644
+      revision: 56b2108db3e81a900fbcd31dd4dff83388076e2e
+extends: openclaw/base
+appliesTo:
+  providers: [google]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        voice: Kore
+        outputFormat: wav

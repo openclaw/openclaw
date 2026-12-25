@@ -3,7 +3,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginCommandReplyOptions } from "../../plugins/plugin-command-dispatch-contract.js";
 import {
   createPluginCommandRuntime,
-  matchPluginCommandInvocation,
+  matchPluginCommandInvocationWithOriginal,
   PLUGIN_COMMAND_DISPATCH,
 } from "../../plugins/plugin-command-runtime.js";
 import { isNativeCommandTurn } from "../command-turn-context.js";
@@ -15,7 +15,7 @@ import {
 } from "../commands-registry.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
 import type { FinalizedRuntimeMsgContext } from "../templating.js";
-import { resolveCommandChannel } from "./commands-context.js";
+import { resolveCommandChannel, resolveOriginalCommandInvocation } from "./commands-context.js";
 import { resolveCommandContextText } from "./context-text.js";
 
 export function shouldBypassPluginOwnedBindingForCommand(
@@ -23,8 +23,6 @@ export function shouldBypassPluginOwnedBindingForCommand(
   cfg: OpenClawConfig,
   replyOptions?: PluginCommandReplyOptions,
 ): boolean {
-  // Command authorization is a trust boundary. Reject malformed runtime context
-  // before command-turn normalization can coerce a truthy value.
   if (ctx.CommandAuthorized !== undefined && typeof ctx.CommandAuthorized !== "boolean") {
     return false;
   }
@@ -64,9 +62,14 @@ export function shouldBypassPluginOwnedBindingForCommand(
     return true;
   }
   const channel = resolveCommandChannel(ctx);
-  const match = matchPluginCommandInvocation(createPluginCommandRuntime(), commandBody, {
-    channel,
-  });
+  const match = matchPluginCommandInvocationWithOriginal(
+    createPluginCommandRuntime(),
+    commandBody,
+    resolveOriginalCommandInvocation(ctx, commandBody, cfg, ctx.AgentId),
+    {
+      channel,
+    },
+  );
   if (match) {
     if (replyOptions) {
       Object.assign(replyOptions, { [PLUGIN_COMMAND_DISPATCH]: match.dispatch });

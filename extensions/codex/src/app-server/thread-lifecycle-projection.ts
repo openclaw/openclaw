@@ -24,7 +24,6 @@ type CodexProjectionBackgroundRetentionReason =
   | "plugin-policy-mismatch"
   | "immutable-config-mismatch";
 
-/** Return the first disqualifier; later checks are unevaluated, not matching. */
 export async function qualifyCodexProjectionBackgroundWork(
   params: CodexStartOrResumeThreadParams,
   binding: CodexAppServerThreadBinding,
@@ -66,7 +65,6 @@ export async function qualifyCodexProjectionBackgroundWork(
     return "plugin-policy-mismatch";
   }
   const context = await prepareRequestContext();
-  // Projection identity omits persistent instructions: use warm reuse's full policy.
   const finalConfig = await prepareCodexThreadFinalConfigPatch(
     params,
     context.nativeModelInputTools,
@@ -86,7 +84,6 @@ export async function qualifyCodexProjectionBackgroundWork(
     authProfileId,
     buildCodexThreadRequestConfig(params, context, pluginConfig, finalConfig.configPatch),
   );
-  // Ownership can change while configuration is prepared; do not mislabel that as policy drift.
   if (!isCodexAppServerLiveThreadBackgroundOnly(params.client, binding.threadId)) {
     return "not-background-only";
   }

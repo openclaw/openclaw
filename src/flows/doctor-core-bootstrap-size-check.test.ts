@@ -42,8 +42,6 @@ describe("core/doctor/bootstrap-size", () => {
   });
 
   it("reports a hook-added extra file the total bootstrap budget dropped", async () => {
-    // The extra repeats the root basename, so only source-path identity can tell
-    // the doctor that this file received no injected bytes at all.
     const root = await workspace({
       "AGENTS.md": "a".repeat(1_000),
       "packages/core/AGENTS.md": "b".repeat(500),

@@ -5,6 +5,11 @@ import * as fsSafe from "@openclaw/fs-safe/advanced";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  createPluginGenerationMetrics,
+  withPluginGenerationMetrics,
+} from "./plugin-generation-metrics.js";
+import { createPluginGenerationReceipt } from "./plugin-generation-receipt.js";
 import { copyPluginSourceFile, pluginSourceStatIdentity } from "./plugin-source-file.js";
 
 vi.mock("@openclaw/fs-safe/advanced", async (importOriginal) => ({
@@ -32,6 +37,7 @@ it("copies small files through owned descriptors with the same bytes, identity a
     contentHash: createHash("sha256").update(bytes).digest("hex"),
     sizeBytes: bytes.length,
     sourceIdentity: pluginSourceStatIdentity(admitted),
+    capturedIdentity: pluginSourceStatIdentity(fs.lstatSync(target, { bigint: true })),
   });
   expect(fs.statSync(target).ino).not.toBe(fs.statSync(source).ino);
   if (process.platform !== "win32") {
@@ -40,6 +46,169 @@ it("copies small files through owned descriptors with the same bytes, identity a
   fs.writeFileSync(source, "edited");
   expect(fs.readFileSync(target)).toEqual(bytes);
 });
+
+it.each(["capture", "receipt"])(
+  "closes native batch descriptors without Node warnings during %s",
+  (operation) => {
+    const { root, source, target, bytes } = fixture();
+    const createBatch = fsSafe.createRootFileOpenBatchSync;
+    const close = fs.closeSync;
+    const nativeDescriptors = new Set<number>();
+    const warnings = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    vi.spyOn(fs, "closeSync").mockImplementation((fd) => {
+      if (nativeDescriptors.has(fd)) {
+        process.emitWarning(`File descriptor ${fd} closed but not opened in unmanaged mode`);
+      }
+      close(fd);
+    });
+    vi.spyOn(fsSafe, "createRootFileOpenBatchSync").mockImplementation(() => {
+      const batch = createBatch();
+      return {
+        ...batch,
+        openFile(params) {
+          const opened = batch.openFile(params);
+          if (!opened.ok) {
+            return opened;
+          }
+          nativeDescriptors.add(opened.fd);
+          return {
+            ...opened,
+            close: () => {
+              nativeDescriptors.delete(opened.fd);
+              close(opened.fd);
+            },
+          };
+        },
+      };
+    });
+    if (operation === "capture") {
+      using batch = fsSafe.createRootFileOpenBatchSync();
+      copyPluginSourceFile(source, root, target, { openFile: batch.openFile.bind(batch) });
+      expect(fs.readFileSync(target)).toEqual(bytes);
+    } else {
+      const receipt = createPluginGenerationReceipt();
+      receipt.file({
+        target: source,
+        boundary: root,
+        sizeBytes: bytes.length,
+        native: true,
+        onContent() {},
+      });
+      expect(receipt.finish().sourceDigest).toBe(
+        createHash("sha256").update(String(bytes.length)).update("\0").update(bytes).digest("hex"),
+      );
+    }
+    expect(warnings).not.toHaveBeenCalled();
+    expect(nativeDescriptors.size).toBe(0);
+  },
+);
+
+// Windows timestamp and path canonicalization may miss the identity shortcut; that only falls
+// back to the full read, which the tamper assertions below cover on every platform elsewhere.
+it.runIf(process.platform !== "win32")(
+  "admits an unchanged copy by identity and rereads a copy changed after hashing",
+  () => {
+    const { root, target, copy } = fixture();
+    const content = copy()!;
+    const record = (receipt: ReturnType<typeof createPluginGenerationReceipt>) =>
+      receipt.file({
+        target,
+        boundary: root,
+        sizeBytes: content.sizeBytes,
+        native: false,
+        onContent() {},
+        prepared: content,
+      });
+    const first = createPluginGenerationReceipt();
+    record(first);
+    const prepared = first.finish();
+    const metrics = createPluginGenerationMetrics();
+    const unchanged = createPluginGenerationReceipt(prepared);
+    record(unchanged);
+    expect(withPluginGenerationMetrics(metrics, () => unchanged.finish())).toEqual(prepared);
+    expect(metrics.receiptFileReads).toBe(0);
+    fs.writeFileSync(target, "tampered");
+    const changed = createPluginGenerationReceipt(prepared);
+    record(changed);
+    expect(() => changed.finish()).toThrow("Plugin source changed while preparing its reload");
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "rereads through the root-aware open when a parent directory is swapped for a link",
+  () => {
+    const root = fs.realpathSync(dirs.make("plugin-receipt-parent-"));
+    const boundary = path.join(root, "capture");
+    const source = path.join(root, "input.js");
+    const target = path.join(boundary, "sub", "input.js");
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(source, "captured");
+    const content = copyPluginSourceFile(source, root, target, { hashCopiedContent: true })!;
+    const record = (receipt: ReturnType<typeof createPluginGenerationReceipt>) =>
+      receipt.file({
+        target,
+        boundary,
+        sizeBytes: content.sizeBytes,
+        native: false,
+        onContent() {},
+        prepared: content,
+      });
+    const first = createPluginGenerationReceipt();
+    record(first);
+    const prepared = first.finish();
+    // The leaf keeps its identity; only its parent now leaves the boundary.
+    fs.renameSync(path.join(boundary, "sub"), path.join(root, "outside"));
+    fs.symlinkSync(path.join(root, "outside"), path.join(boundary, "sub"));
+    const swapped = createPluginGenerationReceipt(prepared);
+    record(swapped);
+    expect(() => swapped.finish()).toThrow();
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "revalidates parent directories after the receipt yields between batches",
+  () => {
+    const root = fs.realpathSync(dirs.make("plugin-receipt-yield-"));
+    const boundary = path.join(root, "capture");
+    const directory = path.join(boundary, "sub");
+    fs.mkdirSync(directory, { recursive: true });
+    // More files than one 32-event receipt batch, so finishing must yield in between.
+    const copies = Array.from({ length: 40 }, (_, index) => {
+      const source = path.join(root, `input-${index}.js`);
+      const target = path.join(directory, `input-${index}.js`);
+      fs.writeFileSync(source, `export const value = ${index};`);
+      return {
+        target,
+        content: copyPluginSourceFile(source, root, target, { hashCopiedContent: true })!,
+      };
+    });
+    const record = (receipt: ReturnType<typeof createPluginGenerationReceipt>) => {
+      for (const { target, content } of copies) {
+        receipt.file({
+          target,
+          boundary,
+          sizeBytes: content.sizeBytes,
+          native: false,
+          onContent() {},
+          prepared: content,
+        });
+      }
+    };
+    const first = createPluginGenerationReceipt();
+    record(first);
+    const prepared = first.finish();
+    const swapped = createPluginGenerationReceipt(prepared);
+    record(swapped);
+    const steps = swapped.finishSteps();
+    expect(steps.next().done).toBe(false);
+    // After the first batch, the checked directory leaves the boundary behind a link.
+    fs.renameSync(directory, path.join(root, "outside"));
+    fs.symlinkSync(path.join(root, "outside"), directory);
+    expect(() => {
+      while (!steps.next().done) {}
+    }).toThrow();
+  },
+);
 
 it("refuses source growth during the bounded transfer", () => {
   const { source, copy } = fixture();
@@ -92,7 +261,6 @@ it("preserves disk-full diagnostics and does not retry descriptor transfer", () 
 
 it("admits Windows copies through the native spelling of an aliased root", () => {
   const { root, source, target } = fixture(Buffer.alloc(128 * 1024, 1));
-  // A symlink stands in for an 8.3 alias: its native realpath differs from its spelling.
   const alias = `${root}-alias`;
   fs.symlinkSync(root, alias, "dir");
   vi.spyOn(process, "platform", "get").mockReturnValue("win32");

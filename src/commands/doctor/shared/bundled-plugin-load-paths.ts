@@ -28,7 +28,6 @@ function isOpenClawNodeModulesPackageRoot(packageRoot: string): boolean {
   return packageDir === "openclaw" && parentDir === "node_modules";
 }
 
-/** Find configured plugin load paths that alias bundled plugins already shipped by OpenClaw. */
 export function scanBundledPluginLoadPathMigrations(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -88,7 +87,6 @@ export function scanBundledPluginLoadPathMigrations(
       const old =
         parsePackagedBundledPluginPath(normalized) ?? parseLegacyBundledPluginPath(normalized);
       match =
-        // Only rewrite paths rooted in the installed OpenClaw package; user plugin paths stay intact.
         old?.packageRoot && old.bundledLeaf && isOpenClawNodeModulesPackageRoot(old.packageRoot)
           ? packagedBundledLeafMap.get(normalizeBundledLookupPath(old.bundledLeaf))
           : undefined;
@@ -122,7 +120,6 @@ export function collectBundledPluginLoadPathWarnings(params: {
   return lines.map((line) => sanitizeForLog(line));
 }
 
-/** Remove redundant bundled plugin load path aliases while preserving unrelated custom paths. */
 export function maybeRepairBundledPluginLoadPaths(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,

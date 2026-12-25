@@ -1,10 +1,15 @@
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import { isPrExemptRuntimeTestFile } from "../../scripts/lib/ci-proof-test-inventory.mts";
+import { readFileSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { isPrExemptRuntimeTestFile } from "../../scripts/lib/ci-test-tier-policy.mts";
 import { createWindowsTestShards } from "../../scripts/lib/ci-windows-test-plan.mts";
 import { resolveVitestPretestBuildMode } from "../../scripts/lib/vitest-build-prerequisites.mts";
+import { spawnNodeEvalSync } from "../../src/test-utils/node-process.js";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const command = "node scripts/test-projects.mts";
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const compareFiles = (a: string, b: string) => a.localeCompare(b);
 const targets = (shards: ReturnType<typeof createWindowsTestShards>) =>
   shards.flatMap((shard) => shard.targets);
@@ -26,16 +31,89 @@ function expectPlacement(scripts: Record<string, string>, files: string[], budge
 }
 
 describe("Windows CI whole-file placement", () => {
-  it("covers the package-owned native inventory exactly once within five budgeted jobs", () => {
+  it("batches cold file discovery before planning individual targets", () => {
+    const cwd = realpathSync(tempDirs.make("openclaw-windows-inventory-"));
+    const plannerUrl = pathToFileURL(path.resolve("scripts/lib/ci-windows-test-plan.mts")).href;
+    const result = spawnNodeEvalSync(
+      `
+        import assert from "node:assert/strict";
+        import childProcess from "node:child_process";
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        process.chdir(${JSON.stringify(cwd)});
+        fs.mkdirSync("test");
+        const files = ["test/first.test.ts", "test/second.test.ts", "test/third.test.ts"];
+        for (const file of files) {
+          fs.writeFileSync(file, 'import { it } from "vitest"; it("pure", () => {});');
+        }
+        assert.equal(childProcess.spawnSync("git", ["init", "-q"]).status, 0);
+        const queries = [];
+        const spawn = childProcess.spawnSync;
+        childProcess.spawnSync = function(command, args, options) {
+          if (command === "git" && args[0] === "ls-files") queries.push(args);
+          return spawn.call(this, command, args, options);
+        };
+        syncBuiltinESMExports();
+        const { createWindowsTestShards } = await import(${JSON.stringify(plannerUrl)});
+        queries.length = 0;
+        const shards = createWindowsTestShards({
+          "test:windows:ci:1": "node scripts/test-projects.mts " + files.slice(0, 2).join(" "),
+          "test:windows:ci:2": "node scripts/test-projects.mts " + files[2],
+        });
+        assert.deepEqual(shards, [{
+          check_name: "checks-windows-node-test-1",
+          targets: files,
+          predicted_seconds: 113,
+        }]);
+        assert.equal(queries.length, 1);
+        assert.deepEqual(queries[0].slice(queries[0].indexOf("--") + 1),
+          files.map(file => ":(literal)" + file));
+      `,
+      { imports: ["tsx"] },
+    );
+    expect(result.status, result.stderr).toBe(0);
+  });
+
+  it("isolates the measured worker-deployment bottleneck without dropping other work", () => {
+    const deployment = "test/scripts/worker-deploy-build-plugin.test.ts";
+    const files = [
+      deployment,
+      "test/scripts/vitest-worker-artifacts.test.ts",
+      "test/scripts/write-plugin-sdk-entry-dts.test.ts",
+      "test/scripts/write-unified-entry-dts.test.ts",
+      "src/process/exec.windows.integration.test.ts",
+    ];
+    const shards = createWindowsTestShards(packageScripts(files));
+    expect(targets(shards).toSorted(compareFiles)).toEqual(files.toSorted(compareFiles));
+    expect(shards.length).toBeLessThanOrEqual(5);
+    expect(shards.find((shard) => shard.targets.includes(deployment))).toMatchObject({
+      targets: [deployment],
+      predicted_seconds: 931,
+    });
+    expect(
+      shards.filter(
+        (shard) =>
+          resolveVitestPretestBuildMode([{ includePatterns: shard.targets }]) !== undefined,
+      ),
+    ).toHaveLength(1);
+    expect(createWindowsTestShards(packageScripts(files.toReversed()))).toEqual(shards);
+  });
+
+  it("covers the native inventory in five jobs with the indivisible bottleneck isolated", () => {
     const { scripts } = JSON.parse(
       readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
     );
     const inventory = [1, 2].flatMap((part) =>
       scripts[`test:windows:ci:${part}`].slice(command.length + 1).split(" "),
     );
-    // Includes the unmeasured managed-handoff regression's 3s fallback envelope.
-    const shards = expectPlacement(scripts, inventory, 432);
+    const shards = createWindowsTestShards(scripts);
+    expect(targets(shards).toSorted(compareFiles)).toEqual(inventory.toSorted(compareFiles));
+    expect(createWindowsTestShards(packageScripts(inventory.toReversed()))).toEqual(shards);
     expect(shards).toHaveLength(5);
+    expect(Math.max(...shards.map((shard) => shard.predicted_seconds))).toBe(931);
+    expect(shards.find((shard) => shard.predicted_seconds === 931)?.targets).toEqual([
+      "test/scripts/worker-deploy-build-plugin.test.ts",
+    ]);
     expect(
       shards.filter(
         (shard) =>

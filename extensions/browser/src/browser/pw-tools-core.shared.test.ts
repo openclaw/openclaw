@@ -1,4 +1,3 @@
-// Browser tests cover pw tools core.shared plugin behavior.
 import { describe, expect, it } from "vitest";
 import { BrowserActionError, BrowserCdpEndpointBlockedError } from "./errors.js";
 import { toAIFriendlyError } from "./pw-tools-core.shared.js";

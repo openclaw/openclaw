@@ -1,13 +1,21 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { writeConfigDocBaselineArtifacts } from "../src/config/doc-baseline.js";
+import { reportRatchetWarnings, reportsMainRatchets } from "./lib/shrink-ratchet.mts";
 
-const args = new Set(process.argv.slice(2));
-const checkOnly = args.has("--check");
+const { values } = parseArgs({
+  options: {
+    check: { type: "boolean" },
+    write: { type: "boolean" },
+    "accept-growth": { type: "string", multiple: true },
+  },
+});
+const checkOnly = values.check;
 
-if (checkOnly && args.has("--write")) {
-  console.error("Use either --check or --write, not both.");
+if (checkOnly && (values.write || values["accept-growth"])) {
+  console.error("Run --check separately from --write and --accept-growth.");
   process.exit(1);
 }
 
@@ -15,7 +23,15 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const result = await writeConfigDocBaselineArtifacts({
   repoRoot,
   check: checkOnly,
+  acceptGrowth: values["accept-growth"],
 });
+
+if (result.countBudgetError !== undefined) {
+  console.error(
+    `Config baseline count budget invalid: ${result.countBudgetError}. Restore ${path.relative(repoRoot, result.countsPath)} from version control before regenerating.`,
+  );
+  process.exit(1);
+}
 
 if (checkOnly) {
   if (!result.changed) {
@@ -24,13 +40,17 @@ if (checkOnly) {
     );
     process.exit(0);
   }
-  if (result.countBudgetError) {
-    console.error(
-      `Config baseline count budget invalid: ${result.countBudgetError}. Run \`pnpm config:docs:gen\` to recreate ${path.relative(repoRoot, result.countsPath)}.`,
-    );
-  }
-  for (const violation of result.countViolations) {
-    console.error(violation.message);
+  if (
+    !result.hashChanged &&
+    result.countViolations.length > 0 &&
+    reportsMainRatchets({ staged: false, prune: false })
+  ) {
+    reportRatchetWarnings(path.relative(repoRoot, result.countsPath), [
+      {
+        title: "Config entry count budget",
+        entries: result.countViolations.map(({ message }) => message),
+      },
+    ]);
   }
   if (result.hashChanged) {
     console.error(
@@ -42,6 +62,16 @@ if (checkOnly) {
       ].join("\n"),
     );
   }
+}
+
+for (const violation of result.countViolations) {
+  console.error(violation.message);
+}
+if (checkOnly) {
+  process.exit(1);
+}
+if (result.countViolations.length > 0) {
+  console.error("Regenerated config artifacts. The increases listed above remain blocked.");
   process.exit(1);
 }
 

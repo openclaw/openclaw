@@ -20,8 +20,6 @@ const run = (id: number, file: string, title: string, fields: object = {}) => ({
   ...fields,
 });
 const parentTitle = (file: string, parent = "900/2") => `${file} [${tag}] publish parent=${parent}`;
-// The failed parent mirrors 2026.11.5-beta.1: a later resume parent shares its
-// tooling tag and source, and the core child's Windows notify job failed.
 const parent = run(900, "openclaw-release-publish.yml", "OpenClaw Release Publish", {
   run_attempt: 2,
   actor: { login: "release-manager" },
@@ -117,5 +115,84 @@ describe("release:watch", () => {
       failedJobs: [{ runId: "904", name: "Notify Windows of published Gateway packages" }],
     });
     expect(runner.mock.calls.every(([bin, args]) => bin === "gh" && args.length === 2)).toBe(true);
+  });
+
+  it.each([
+    [20, false, "human release manager"],
+    [5, false, "expires soon"],
+    [0, false, "do not approve"],
+    [0, true, "approve pending gates now"],
+  ] as const)(
+    "reports approval expiry with %i minutes left (activation=%s)",
+    async (minutes, activation, advice) => {
+      const print = vi
+        .spyOn(console, "log")
+        .mockImplementation(() => {})
+        .mockClear();
+      const expiry = new Date(Date.now() + minutes * 60_000).toISOString();
+      const waiting = { status: "waiting", conclusion: null };
+      const publisher = job(9, "Publish plugins, then OpenClaw", "success");
+      const list = [
+        {
+          ...job(8, "Resolve release target", "success"),
+          steps: [{ name: `Initial fast-track approval expires ${expiry}`, conclusion: "success" }],
+        },
+        activation ? publisher : { ...publisher, ...waiting },
+      ];
+      if (activation) {
+        list.push({
+          ...job(10, "Approve verified GitHub release activation", "success"),
+          ...waiting,
+        });
+      }
+      const base = `repos/${repo}/actions/runs/900`;
+      const responses: Record<string, unknown> = {
+        [base]: { ...parent, run_attempt: 1, ...waiting },
+        [`${base}/pending_deployments`]: [
+          { environment: { id: 1, name: "npm-release" }, current_user_can_approve: true },
+        ],
+        [`${base}/attempts/1/jobs?per_page=100&page=1`]: { total_count: list.length, jobs: list },
+      };
+      const options = {
+        run: "900",
+        repo,
+        once: true,
+        json: false,
+        pollSeconds: 1,
+        timeoutSeconds: 60,
+      };
+      const status = await runReleaseWatch(options, async (_bin, args) => ({
+        stdout: JSON.stringify(responses[args[1]!] ?? { workflow_runs: [] }),
+        stderr: "",
+        exitCode: 0,
+      }));
+      expect(status).toBe(1);
+      const output = print.mock.calls.flat().join("\n");
+      expect(output).toContain(advice);
+      expect(output.includes(expiry)).toBe(!activation);
+      expect(output.includes("approve pending gates now")).toBe(activation);
+    },
+  );
+
+  it("tells the operator to approve pending gates in text output", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const runner = vi.fn(async (_bin: string, args: string[]) => ({
+      stdout: JSON.stringify(respond(args[1] ?? "")),
+      stderr: "",
+      exitCode: 0,
+    }));
+    const options = {
+      run: "900",
+      repo,
+      once: true,
+      json: false,
+      pollSeconds: 1,
+      timeoutSeconds: 60,
+    };
+    await expect(runReleaseWatch(options, runner)).resolves.toBe(1);
+    const lines = vi.mocked(console.log).mock.calls.map(([line]) => String(line));
+    expect(lines).toContain(
+      "next: approve pending gates now with pnpm release:approve or the pending_deployments API; only a fast-track publish run's initial npm-release gate waits for a human release manager.",
+    );
   });
 });

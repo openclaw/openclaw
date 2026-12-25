@@ -1,3 +1,4 @@
+import { registerTurnObject } from "../../infra/turn-object-census.js";
 import { AsyncContext } from "../../shared/async-context.js";
 import type {
   EmbeddedRunAttemptParams,
@@ -17,15 +18,13 @@ export type ContextEngineAssemblySnapshot = AssemblyTarget & {
 };
 
 type AssemblyAttempt = { snapshot?: ContextEngineAssemblySnapshot };
-// Core selection and SDK assembly can load in different runtime chunks. Share the
-// scope carrier, never a last-budget value or settings across attempts.
 const assemblyAttempt = new AsyncContext<AssemblyAttempt>(
   Symbol.for("openclaw.contextEngineAssemblyAttempt"),
 );
 
-/** Each concrete retry owns its assembly facts; rejected and concurrent attempts share none. */
 export async function runWithContextEngineAssemblyAttempt<T>(run: () => Promise<T>) {
   const attempt: AssemblyAttempt = {};
+  registerTurnObject("turn_async_store", attempt);
   const result = await assemblyAttempt.run(attempt, run);
   return { result, assembly: attempt.snapshot };
 }
@@ -61,7 +60,15 @@ export function readContextEngineAssemblyBudget(
 }
 
 export function resolveContextEngineCompletionRuntimeContext(
-  params: EmbeddedRunAttemptParams,
+  params: Pick<
+    EmbeddedRunAttemptParams,
+    | "provider"
+    | "modelId"
+    | "sessionKey"
+    | "contextTokenBudget"
+    | "modelContextWindow"
+    | "authoredContextTokenCap"
+  >,
   result: EmbeddedRunAttemptResult,
   nativeSession: boolean,
   assembly: ContextEngineAssemblySnapshot | undefined,
@@ -79,7 +86,7 @@ export function resolveContextEngineCompletionRuntimeContext(
     },
     assembly ?? null,
   );
-  // A startup estimate may describe the thread's previous model.
+  const promptCache = result.promptCache ? { promptCache: result.promptCache } : {};
   const reportedContextTokens =
     result.contextTokensSource === "runtime" || result.contextTokensSource === "runtime-configured"
       ? result.contextTokens
@@ -90,7 +97,6 @@ export function resolveContextEngineCompletionRuntimeContext(
       acceptedModel.provider !== params.provider ||
       acceptedModel.model !== params.modelId)
   ) {
-    // Native identity alone does not attest the host's window or context cap.
     return {
       provider: acceptedModel.provider,
       modelId: acceptedModel.model,
@@ -98,6 +104,7 @@ export function resolveContextEngineCompletionRuntimeContext(
       ...(assemblyBudget === undefined && reportedContextTokens === undefined
         ? {}
         : { tokenBudget: assemblyBudget ?? reportedContextTokens }),
+      ...promptCache,
     };
   }
   return {
@@ -112,5 +119,6 @@ export function resolveContextEngineCompletionRuntimeContext(
       params.contextTokenBudget ??
       reportedContextTokens ??
       params.authoredContextTokenCap,
+    ...promptCache,
   };
 }

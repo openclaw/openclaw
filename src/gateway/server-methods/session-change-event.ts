@@ -90,7 +90,6 @@ function registerPendingLifetime(owner: SessionChangeOwner): void {
   owner.unregister ??= owner.registerStop?.();
 }
 
-/** The Gateway sidecar owner admits late work until its existing shutdown seal. */
 export function attachSessionChangeEventLifetime(
   context: object,
   registerStop: () => () => void,
@@ -154,7 +153,7 @@ function broadcastSessionsChanged(
   context: SessionChangeContext,
   payload: SessionChangedPayload,
   scope: SessionEventAgentScope | null,
-  includeSnapshot = true,
+  mode: "caller-prepared" | "snapshot-or-invalidate" | "invalidate",
   read?: SessionRowReadView,
 ): void {
   if (scope === null) {
@@ -173,7 +172,6 @@ function broadcastSessionsChanged(
   };
   const drain = resolveSessionDrain(context, payload, scope, connIds);
   if (drain && drain.connIds.size > 0) {
-    // Publish in row order; a slow recipient must reconnect instead of missing eviction.
     context.broadcastToConnIds(
       "socket.drain",
       { ...eventPayload, agentId: routingAgentId },
@@ -188,9 +186,7 @@ function broadcastSessionsChanged(
   if (!hasSessionChangeReceivers(connIds)) {
     return;
   }
-  if (!includeSnapshot) {
-    // Native plugins need the keyed notice, but a keyed WebSocket payload would
-    // ask recipient projection to read the unavailable row again.
+  const broadcastInvalidation = () => {
     if (payload.sessionKey) {
       context.broadcastToConnIds(
         "sessions.changed",
@@ -222,6 +218,9 @@ function broadcastSessionsChanged(
       connIds,
       routingOptions,
     );
+  };
+  if (mode === "invalidate") {
+    broadcastInvalidation();
     return;
   }
   const projection = getSessionRowProjection(context);
@@ -237,21 +236,35 @@ function broadcastSessionsChanged(
         : [],
     ...resolvePrivateSessionEventBroadcastScope(payload.sessionKey, scope),
     ...(read && projection
-      ? { prepareSessionProjection: prepareSessionEventProjection(projection, read) }
+      ? {
+          prepareSessionProjection: prepareSessionEventProjection(projection, read, {
+            reuseEnvelope: true,
+          }),
+        }
       : {}),
   };
-  // A deletion describes the removed generation, never the row now occupying its key.
   const query = snapshotTarget(payload, scope);
   if (!query) {
     context.broadcastToConnIds("sessions.changed", eventPayload, connIds, broadcastOptions);
     return;
   }
-  const preparedRow = read ? read.describe(query) : projection?.describe(query);
-  const currentRow = preparedRow
-    ? read
-      ? read.present(preparedRow)
-      : projection?.present(preparedRow)
-    : undefined;
+  let preparedRow: ReturnType<SessionRowReadView["describe"]>;
+  let currentRow: ReturnType<SessionRowReadView["present"]> | undefined;
+  try {
+    preparedRow = read ? read.describe(query) : projection?.describe(query);
+    currentRow = preparedRow
+      ? read
+        ? read.present(preparedRow)
+        : projection?.present(preparedRow)
+      : undefined;
+  } catch (error) {
+    if (mode === "caller-prepared") {
+      throw error;
+    }
+    log.warn("Session change preparation failed", { error: formatErrorMessageWithCode(error) });
+    broadcastInvalidation();
+    return;
+  }
   const sessionRow =
     payload.sessionId && payload.sessionId !== currentRow?.sessionId ? null : currentRow;
   const activeRunState =
@@ -278,8 +291,6 @@ function broadcastSessionsChanged(
               sessionRow,
               agentId: eventAgentId,
               activeRunState,
-              // A send publication is the producer's current running fact; a queued
-              // source must not downgrade it using an older preparation phase.
               status: payload.reason === "send" ? "running" : undefined,
             }),
             ...(context.workerSessionPlacementService
@@ -313,17 +324,15 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
   const projection = getSessionRowProjection(context);
   const query = snapshotTarget(payload, scope);
   let publicationStarted = false;
-  const broadcast = (includeSnapshot = true, read?: SessionRowReadView) => {
+  const broadcast = (read?: SessionRowReadView) => {
     publicationStarted = true;
-    broadcastSessionsChanged(context, payload, scope, includeSnapshot, read);
+    broadcastSessionsChanged(context, payload, scope, "snapshot-or-invalidate", read);
   };
   try {
     if (query && projection) {
       await sessionEventPublicationRows(projection).withPreparedExactRows(
         () => [query],
-        (read) => {
-          broadcast(true, read);
-        },
+        broadcast,
         { includeAncestors: true },
       );
     } else {
@@ -334,7 +343,7 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
       throw error;
     }
     log.warn("Session change preparation failed", { error: formatErrorMessageWithCode(error) });
-    broadcast(false);
+    broadcastSessionsChanged(context, payload, scope, "invalidate");
   }
 }
 
@@ -342,7 +351,6 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
   if (pending.work) {
     return;
   }
-  // The sidecar drain owns publication after the emitting request has completed.
   pending.work = runOutsideAsyncWorkScope(async () => {
     await Promise.resolve();
     if (leading) {
@@ -384,7 +392,6 @@ function finishPendingSessionChange(pending: PendingSessionChange): void {
   }
 }
 
-/** Flush timers and join publications, including work admitted during the drain. */
 export async function flushPendingSessionsChangedEvents(context?: object): Promise<void> {
   for (;;) {
     const pending = [...pendingSessionChanges].filter(
@@ -407,17 +414,15 @@ export function emitSessionsChanged(
   payload: SessionChangedPayload,
   options: {
     accessChanged?: boolean;
-    /** The producer changed liveness only; durable owners publish their own row facts. */
     rowScope?: "runtime";
+    rowAlreadyPublished?: boolean;
     preparedPublication?: boolean;
     sessionRows?: SessionRowReadView;
     catalogOnly?: boolean;
   } = {},
 ): void {
-  // Catalog absorption changes no session facts. Rename/delete callers retain
-  // normal invalidation because their sweeps can have committed member changes.
   const catalogOnly = options.catalogOnly && payload.reason === "groups" && !payload.sessionKey;
-  if (!options.preparedPublication && !catalogOnly) {
+  if (!options.preparedPublication && !options.rowAlreadyPublished && !catalogOnly) {
     sessionChanges.emit(
       payload.sessionKey
         ? {
@@ -430,16 +435,13 @@ export function emitSessionsChanged(
         : { all: true, scope: "sessions" },
     );
   }
-  // Only a committed producer may certify unchanged access; unknown changes stay conservative.
   if (!catalogOnly && options.accessChanged !== false) {
     bumpGatewayAccessRevision();
   }
   if (!catalogOnly && options.rowScope !== "runtime") {
-    // Inbox subscriptions are independent of session-list subscriptions, including a closed sidebar.
     void context.mentionInbox?.invalidateAsync(payload.sessionKey);
   }
   const connIds = context.getSessionEventSubscriberConnIds();
-  // Lightweight contexts without either kind of listener need no routing config.
   if (!hasSessionChangeReceivers(connIds) && !context.getSessionMessageSubscriberConnIds) {
     return;
   }
@@ -454,7 +456,13 @@ export function emitSessionsChanged(
     return;
   }
   if (options.preparedPublication && payload.sessionKey) {
-    return broadcastSessionsChanged(context, payload, scope, true, options.sessionRows);
+    return broadcastSessionsChanged(
+      context,
+      payload,
+      scope,
+      "caller-prepared",
+      options.sessionRows,
+    );
   }
   const publicationKey = sessionChangeKey(cfg, payload, scope);
   const owner = ownerFor(context);
@@ -465,7 +473,6 @@ export function emitSessionsChanged(
       ...payload,
       ...(pending.catalogChanged ? { catalogChanged: true as const } : {}),
     };
-    // Notifications are best effort: rapid delete/recreate cycles coalesce to the latest row.
     pending.latest = { payload: latestPayload, scope };
     if (pending.due) {
       startPendingSessionChange(pending);
@@ -505,7 +512,6 @@ export function emitSessionsChanged(
   startPendingSessionChange(next, { payload, scope });
 }
 
-/** Naming changes runtime presentation without changing access or stored session facts. */
 export function emitSessionTitleChanged(
   context: SessionChangeContext,
   target: { sessionKey: string; sessionId?: string; agentId: string },
@@ -516,7 +522,6 @@ export function emitSessionTitleChanged(
       { ...target, reason: "chat.title" },
       { accessChanged: false, rowScope: "runtime" },
     );
-    // Title completion follows a metadata commit even though naming state is runtime-only.
     void context.mentionInbox?.invalidateAsync(target.sessionKey);
   } catch (error) {
     log.warn("Session title state publication failed", {

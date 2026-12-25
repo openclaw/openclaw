@@ -1,8 +1,9 @@
-import { createSignal } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
+import { createSignal, merge } from "solid-js";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
+import * as metrics from "./metrics.ts";
 import type { CostDailyEntry } from "./types.ts";
 import { dailyEntry } from "./usage-chart.test-support.ts";
 import { UsageHeatmap } from "./view-heatmap.tsx";
@@ -11,6 +12,15 @@ import { mountView } from "./view-render.test-support.ts";
 function mountHeatmap(daily: CostDailyEntry[], start: string, end: string) {
   return mountView(() => UsageHeatmap({ daily, rangeStartDate: start, rangeEndDate: end }))
     .container;
+}
+
+function fullDate(locale?: string) {
+  return new Intl.DateTimeFormat(locale, {
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
 }
 
 describe("UsageHeatmap", () => {
@@ -28,12 +38,7 @@ describe("UsageHeatmap", () => {
       );
       const cells = [...container.querySelectorAll(".usage-heatmap__cell")];
       expect(cells).toHaveLength(364);
-      const dateFormat = new Intl.DateTimeFormat(undefined, {
-        month: "long",
-        day: "numeric",
-        year: "numeric",
-        timeZone: "UTC",
-      });
+      const dateFormat = fullDate();
       expect(cells[0]?.getAttribute("data-tooltip")).toContain(
         dateFormat.format(new Date("2025-07-11T12:00:00Z")),
       );
@@ -68,24 +73,14 @@ describe("UsageHeatmap", () => {
   });
 
   it("retains refreshed dates and moves overlapping cells when the visible range changes", () => {
+    const dateFormat = vi.spyOn(metrics, "formatFullDate");
+    onTestFinished(() => dateFormat.mockRestore());
     const [state, setState] = createSignal({
       daily: [dailyEntry("2026-07-09", 20)],
-      start: "2026-05-08",
-      end: "2026-07-09",
+      rangeStartDate: "2026-05-08",
+      rangeEndDate: "2026-07-09",
     });
-    const { container } = mountView(() =>
-      UsageHeatmap({
-        get daily() {
-          return state().daily;
-        },
-        get rangeStartDate() {
-          return state().start;
-        },
-        get rangeEndDate() {
-          return state().end;
-        },
-      }),
-    );
+    const { container } = mountView(() => UsageHeatmap(merge(state)));
     const svg = container.querySelector(".usage-heatmap__svg");
     const cells = () => [...container.querySelectorAll(".usage-heatmap__cell")];
     const initial = cells();
@@ -95,11 +90,13 @@ describe("UsageHeatmap", () => {
     const originalX = Number(last.getAttribute("x"));
     expect(last.classList.contains("usage-heatmap__cell--l4")).toBe(true);
 
+    dateFormat.mockClear();
     setState((current) => ({
       ...current,
       daily: [dailyEntry("2026-07-08", 10), dailyEntry("2026-07-09", 0)],
     }));
     flush();
+    expect(dateFormat).not.toHaveBeenCalled();
     expect(container.querySelector(".usage-heatmap__svg")).toBe(svg);
     expect(cells()).toHaveLength(initial.length);
     for (const [index, cell] of cells().entries()) {
@@ -109,26 +106,27 @@ describe("UsageHeatmap", () => {
     expect(last.getAttribute("data-tooltip")).toContain("0 tokens");
     expect(last.getAttribute("aria-label")).toBe(last.getAttribute("data-tooltip"));
 
-    setState((current) => ({ ...current, start: "2026-05-15", end: "2026-07-16" }));
+    dateFormat.mockClear();
+    setState((current) => ({
+      ...current,
+      rangeStartDate: "2026-05-15",
+      rangeEndDate: "2026-07-16",
+    }));
     flush();
+    expect(dateFormat).toHaveBeenCalledWith("2026-07-16");
     expect(container.querySelector(".usage-heatmap__svg")).toBe(svg);
     expect(cells()).toHaveLength(63);
     expect(cells().at(-8)).toBe(last);
     expect(cells()).not.toContain(first);
     expect(Number(last.getAttribute("x"))).toBe(originalX - 14);
     expect(cells().at(-1)?.getAttribute("data-tooltip")).toContain(
-      new Intl.DateTimeFormat(undefined, {
-        month: "long",
-        day: "numeric",
-        year: "numeric",
-        timeZone: "UTC",
-      }).format(new Date("2026-07-16T12:00:00Z")),
+      fullDate().format(new Date("2026-07-16T12:00:00Z")),
     );
 
-    setState((current) => ({ ...current, start: "2026-05-16" }));
+    setState((current) => ({ ...current, rangeStartDate: "2026-05-16" }));
     flush();
     expect(container.querySelector(".usage-heatmap__svg")).toBeNull();
-    setState((current) => ({ ...current, start: "2026-05-15" }));
+    setState((current) => ({ ...current, rangeStartDate: "2026-05-15" }));
     flush();
     expect(cells()).toHaveLength(63);
     setState((current) => ({ ...current, daily: [] }));
@@ -138,6 +136,7 @@ describe("UsageHeatmap", () => {
 
   it("updates localized labels without replacing the SVG or its cells", async () => {
     const restoreI18n = captureI18nStateForTesting();
+    const dateFormat = vi.spyOn(metrics, "formatFullDate");
     try {
       await i18n.setLocale("en");
       const container = mountHeatmap([dailyEntry("2026-07-09", 1234)], "2026-05-08", "2026-07-09");
@@ -174,13 +173,15 @@ describe("UsageHeatmap", () => {
           i18n.t("usage.heatmap.more"),
         );
         expect(cell.getAttribute("data-tooltip")).toBe(
-          `${new Intl.DateTimeFormat(i18n.getLocale(), { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" }).format(Date.UTC(2026, 6, 9))} · ${i18n.t("usage.heatmap.cellTokens", { tokens: new Intl.NumberFormat(i18n.getLocale(), { maximumFractionDigits: 0 }).format(1234) })}`,
+          `${fullDate(i18n.getLocale()).format(Date.UTC(2026, 6, 9))} · ${i18n.t("usage.heatmap.cellTokens", { tokens: new Intl.NumberFormat(i18n.getLocale(), { maximumFractionDigits: 0 }).format(1234) })}`,
         );
         expect(cell.getAttribute("aria-label")).toBe(cell.getAttribute("data-tooltip"));
       };
       labels();
+      dateFormat.mockClear();
       await i18n.setLocale("de");
       flush();
+      expect(dateFormat).toHaveBeenCalled();
       labels();
       expect(cell.getAttribute("data-tooltip")).not.toBe(englishTooltip);
       await i18n.setLocale("en");
@@ -188,6 +189,7 @@ describe("UsageHeatmap", () => {
       labels();
       expect(cell.getAttribute("data-tooltip")).toBe(englishTooltip);
     } finally {
+      dateFormat.mockRestore();
       await restoreI18n();
     }
   });

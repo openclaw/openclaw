@@ -8,7 +8,7 @@ import {
   emitAgentRunOutputTokens,
 } from "../infra/agent-events.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
-import type { AssistantMessage, Usage } from "../llm/types.js";
+import type { AssistantHistoryMessage, HistoryUsage, Usage } from "../llm/types.js";
 import {
   createUsageAccumulator,
   mergeUsageIntoAccumulator,
@@ -31,7 +31,10 @@ import {
   type NormalizedUsage,
 } from "./usage.js";
 
-function preserveAssistantUsage(message: AssistantMessage, pending: NormalizedUsage | undefined) {
+function preserveAssistantUsage(
+  message: AssistantHistoryMessage,
+  pending: NormalizedUsage | undefined,
+) {
   if (!pending || message.usage.usageReport?.state === "unavailable") {
     return;
   }
@@ -46,21 +49,26 @@ function preserveAssistantUsage(message: AssistantMessage, pending: NormalizedUs
         ...message.usage.cost,
         ...pending.cost,
       };
+      // A billed total covers the whole call, so an estimate's missing prices no longer matter.
+      delete message.usage.cost.status;
     }
     return;
   }
 
-  // Only missing/zero final counters inherit this call's stream; provider totals win.
   const input = pending.input ?? 0;
   const output = pending.output ?? 0;
   const cacheRead = pending.cacheRead ?? 0;
   const cacheWrite = pending.cacheWrite ?? 0;
-  message.usage = {
+  const usage = {
     ...makeZeroUsageSnapshot(),
     input,
     output,
     cacheRead,
     cacheWrite,
+    ...(pending.cacheTelemetry ? { cacheTelemetry: { ...pending.cacheTelemetry } } : {}),
+    ...(pending.cacheUnmeasuredInput !== undefined
+      ? { cacheUnmeasuredInput: pending.cacheUnmeasuredInput }
+      : {}),
     ...(pending.cacheWrite1h !== undefined ? { cacheWrite1h: pending.cacheWrite1h } : {}),
     ...(pending.cacheWrite5m !== undefined ? { cacheWrite5m: pending.cacheWrite5m } : {}),
     ...(pending.contextUsage ? { contextUsage: { ...pending.contextUsage } } : {}),
@@ -68,10 +76,14 @@ function preserveAssistantUsage(message: AssistantMessage, pending: NormalizedUs
     totalTokens: pending.total ?? input + output + cacheRead + cacheWrite,
     ...(pending.reasoningTokens !== undefined ? { reasoningTokens: pending.reasoningTokens } : {}),
   };
-  Object.assign(message.usage.cost, pending.cost);
+  message.usage = usage;
+  Object.assign(
+    usage.cost,
+    pending.cost,
+    pending.costStatus ? { status: pending.costStatus } : undefined,
+  );
 }
 
-/** Owns model facts at event ingress, independently of queued reply delivery. */
 export function createEmbeddedModelState(
   params: SubscribeEmbeddedAgentSessionParams,
   log: Parameters<typeof runBestEffortCallback>[0]["log"],
@@ -80,12 +92,12 @@ export function createEmbeddedModelState(
   let pending: NormalizedUsage | undefined;
   let lastUsage: NormalizedUsage | undefined;
   let retryUsage: NormalizedUsage | undefined;
-  let completed: AssistantMessage | undefined;
+  let completed: AssistantHistoryMessage | undefined;
   let successfulModelResponse = false;
   let publishedMessageModel: string | undefined;
   const runContext = getAgentRunContext(params.runId);
 
-  const publishMessageModel = (message: AssistantMessage, reset: boolean) => {
+  const publishMessageModel = (message: AssistantHistoryMessage, reset: boolean) => {
     if (reset) {
       publishedMessageModel = undefined;
     }
@@ -112,21 +124,23 @@ export function createEmbeddedModelState(
     publishedMessageModel = identity;
   };
 
-  const recordPendingUsage = (raw: Usage) => {
+  const recordPendingUsage = (raw: HistoryUsage) => {
     const usage = normalizeUsage(raw);
     if (!hasObservedModelUsage(usage)) {
       return;
     }
-    const cost = usage.cost;
+    const { cost, costStatus } = usage;
     const next =
-      !usage.usageReport && pending && !hasNonzeroUsage(usage) ? { ...pending, cost } : usage;
-    // A provider-billed price remains authoritative over a later catalog estimate.
+      !usage.usageReport && pending && !hasNonzeroUsage(usage)
+        ? { ...pending, cost, costStatus }
+        : usage;
     if (
       usage.usageReport?.state !== "unavailable" &&
       pending?.cost?.totalOrigin === "provider-billed" &&
       cost?.totalOrigin !== "provider-billed"
     ) {
       next.cost = pending.cost;
+      delete next.costStatus;
     }
     pending = next;
   };
@@ -153,7 +167,7 @@ export function createEmbeddedModelState(
       });
     }
   };
-  const recordContextAccounting = (message: AssistantMessage, successful: boolean) =>
+  const recordContextAccounting = (message: AssistantHistoryMessage, successful: boolean) =>
     params.onContextAccountingEvent?.({
       kind: "model",
       contextTokens: deriveSessionTotalTokens({ lastCallUsage: normalizeUsage(message.usage) }),
@@ -164,7 +178,6 @@ export function createEmbeddedModelState(
     captureModelEvent: (evt: AgentSessionEvent): AssistantSnapshotReasoning | undefined => {
       if (evt.type === "compaction_end") {
         if (evt.outcome.status === "completed" && evt.outcome.willRetry) {
-          // Retain the prior call only until the retry completes or reports its own usage.
           completed = undefined;
           retryUsage = lastUsage ?? retryUsage;
           lastUsage = undefined;
@@ -189,7 +202,6 @@ export function createEmbeddedModelState(
       publishMessageModel(message, evt.type === "message_start");
       switch (evt.type) {
         case "turn_end":
-          // message_end may describe an async tool fragment, not a completed provider response.
           if (
             !successfulModelResponse &&
             (message.stopReason === "stop" || message.stopReason === "toolUse") &&
@@ -203,7 +215,6 @@ export function createEmbeddedModelState(
           pending = undefined;
           return undefined;
         case "message_update":
-          // Capture the prepared message; core consumes done/error before message_end.
           if (evt.assistantMessageEvent.type === "text_end") {
             recordPendingUsage(message.usage);
           }
@@ -225,14 +236,12 @@ export function createEmbeddedModelState(
               }),
           });
           pending = undefined;
-          // Context-engine projection can later mutate transcript objects; retain this run's result.
           const { snapshot, reasoning } = snapshotAssistantMessage(message);
           completed = applyAssistantDeliveryDirectives(snapshot);
           const sourceReceipt = readAgentAssistantSource(message);
           if (sourceReceipt) {
             bindAgentAssistantSource(completed, sourceReceipt);
           }
-          // Delivery facts are prepared here, but terminal classification still owns the raw text.
           for (let index = 0; index < message.content.length; index += 1) {
             const source = message.content[index];
             const captured = completed.content[index];

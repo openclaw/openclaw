@@ -22,8 +22,6 @@ export const CONNECTION_SETTINGS_TARGET_IDS = {
   host: "settings-connection-host",
 } as const;
 
-// Stable scroll-target id predates the dedicated Notifications page; keeping it
-// preserves old deep links and the settings-search hash.
 export const COMMUNICATION_SETTINGS_TARGET_IDS = {
   notifications: "settings-communications-notifications",
   meetingCapture: "settings-communications-meeting-capture",
@@ -51,9 +49,26 @@ export type SettingsSearchTarget = {
   readonly requiresNativeDeviceSettings?: true;
 };
 
-// Keep destinations and translation keys together without importing page
-// renderers: settings search runs before the destination page is loaded.
 export const SETTINGS_SEARCH_TARGETS = {
+  codeMode: {
+    routeId: "ai-agents",
+    labelKey: "configView.toolWorkflows.codeMode",
+    search: "?section=tools",
+    hash: "#config-section-tools",
+    searchKeys: [
+      "configView.toolWorkflows.codeModeDescription",
+      "configView.toolWorkflows.executor",
+    ],
+    aliases: "code mode auto node quickjs executor",
+  },
+  toolSearch: {
+    routeId: "ai-agents",
+    labelKey: "configView.toolWorkflows.toolSearch",
+    search: "?section=tools",
+    hash: "#config-section-tools",
+    searchKeys: ["configView.toolWorkflows.toolSearchDescription"],
+    aliases: "tool search deferred schemas catalog",
+  },
   webSearch: {
     routeId: "search",
     labelKey: "tabs.search",
@@ -84,8 +99,29 @@ export const SETTINGS_SEARCH_TARGETS = {
     labelKey: "configView.sessionStorage.title",
     search: "?section=session",
     hash: `#${SESSION_STORAGE_SETTINGS_TARGET_ID}`,
-    searchKeys: ["configView.sessionStorage.automatic", "configView.sessionStorage.afterDays"],
-    aliases: "database disk size transcripts storage cleanup archive compression retention",
+    searchKeys: [
+      "configView.sessionStorage.automatic",
+      "configView.backups.title",
+      "configView.backups.locations",
+    ],
+    aliases:
+      "database disk size chats chat history transcripts storage cleanup archive compression retention backup offsite snapshot restore",
+  },
+  archiveOlderChats: {
+    routeId: "ai-agents",
+    labelKey: "configView.sessionStorage.enabled",
+    search: "?section=session",
+    hash: "#session.maintenance.coldStorage.enabled",
+    searchKeys: [],
+    aliases: "automatically archive old chats session.maintenance.coldStorage.enabled",
+  },
+  archiveAfterDays: {
+    routeId: "ai-agents",
+    labelKey: "configView.sessionStorage.afterDays",
+    search: "?section=session",
+    hash: "#session.maintenance.coldStorage.afterDays",
+    searchKeys: [],
+    aliases: "archive after inactive days session.maintenance.coldStorage.afterDays",
   },
   meetingCapture: {
     routeId: "communications",
@@ -258,12 +294,7 @@ export const SETTINGS_SEARCH_TARGETS = {
     routeId: "profile",
     labelKey: "githubConnections.title",
     hash: `#${PROFILE_SETTINGS_TARGET_IDS.githubConnections}`,
-    searchKeys: [
-      "githubConnections.mine",
-      "githubConnections.system",
-      "githubConnections.forMe",
-      "githubConnections.forSystem",
-    ],
+    searchKeys: ["githubConnections.mine", "githubConnections.system"],
     aliases:
       "github oauth account connection publication authentication auth status dashboard actions",
   },
@@ -348,12 +379,11 @@ export const SETTINGS_SEARCH_TARGETS = {
     labelKey: "configView.appearance.tabIcon.title",
     searchKeys: [
       "configView.appearance.tabIcon.agent",
-      "configView.appearance.tabIcon.square",
-      "configView.appearance.tabIcon.rounded",
-      "configView.appearance.tabIcon.circle",
       "configView.appearance.tabIcon.lobsterdex",
+      "configView.appearance.tabIcon.shape",
+      "configView.appearance.tabIcon.homeScreenPreview",
     ],
-    aliases: "favicon browser tab icon agent avatar image",
+    aliases: "favicon browser tab icon apple touch icon agent avatar image",
   },
   appearanceTextSize: {
     ...appearanceSettingsRouteTarget(APPEARANCE_SETTINGS_TARGET_IDS.textSize),
@@ -396,6 +426,9 @@ export const SETTINGS_SEARCH_TARGETS = {
     ...appearanceSettingsRouteTarget(APPEARANCE_SETTINGS_TARGET_IDS.chat),
     labelKey: "configView.chatPrefs.title",
     searchKeys: [
+      "configView.chatPrefs.githubLinks",
+      "configView.chatPrefs.githubReader",
+      "configView.chatPrefs.githubWebsite",
       "configView.chatPrefs.openLinksExternally",
       "configView.chatPrefs.openLinksExternallyHint",
       "configView.chatPrefs.messageWidth",
@@ -430,8 +463,6 @@ export const SETTINGS_SEARCH_TARGETS = {
       "chat.composer.systemDefaultCamera",
       "chat.composer.microphoneInput",
       "chat.composer.systemDefaultMicrophone",
-      "chat.composer.holdToRecordSetting",
-      "chat.composer.holdToRecordSettingDescription",
     ],
     aliases: "voice audio input dictation dictate",
   },
@@ -461,7 +492,6 @@ export const SETTINGS_SEARCH_TARGETS = {
     ],
     aliases: "vapid gateway",
   },
-  // Workspace pages without config schemas need explicit search destinations.
   usage: {
     routeId: "usage",
     labelKey: "profilePage.usageStatistics",

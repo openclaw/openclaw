@@ -4,8 +4,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeAgentId } from "../routing/session-key.js";
 import { readVoiceWakeMachineState } from "../state/config-machine-state-async.js";
 
-// Voice wake routing maps normalized wake phrases to an agent, session key, or
-// current session target and persists the mapping under state settings.
 type VoiceWakeRouteTarget =
   | { mode: "current"; agentId?: undefined; sessionKey?: undefined }
   | { agentId: string; sessionKey?: undefined; mode?: undefined }

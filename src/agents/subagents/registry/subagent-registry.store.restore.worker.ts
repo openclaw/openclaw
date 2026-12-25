@@ -13,7 +13,6 @@ import type { DB as OpenClawStateKyselyDatabase } from "../../../state/openclaw-
 import type { OpenClawStateReadRequest } from "../../../state/openclaw-state-read.types.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 
-/** The single SELECT owns its snapshot; backpressure bounds decoded facts in flight. */
 export async function streamSubagentRegistryInWorker(
   input: OpenClawStateReadRequest,
   channel: WorkerTaskChannel,
@@ -36,8 +35,7 @@ export async function streamSubagentRegistryInWorker(
     onAdmitted();
     const query = getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "subagent_runs">>(db)
       .selectFrom("subagent_runs")
-      .selectAll()
-      .orderBy("run_id", "asc");
+      .selectAll();
     let batch = [];
     let bytes = 0;
     for (const row of iterateSqliteQuerySync(db, query)) {

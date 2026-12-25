@@ -39,7 +39,7 @@ vi.mock("../program/config-guard.js", () => ({ ensureConfigReady: ensureConfigRe
 const actionState = vi.hoisted(() => ({
   warnings: [] as string[],
   emitted: [] as DaemonActionResponse[],
-  failed: [] as Array<{ message: string; hints?: string[] }>,
+  failed: [] as Array<{ message: string; hints?: string[]; result?: string }>,
 }));
 const service = vi.hoisted(() => ({
   loadedText: "loaded",
@@ -87,15 +87,14 @@ vi.mock("../../commands/random-token.js", () => ({
 vi.mock("../../commands/daemon-install-helpers.js", () => ({
   buildGatewayInstallPlan: buildGatewayInstallPlanMock,
 }));
-vi.mock("../../daemon/program-args.js", () => ({
-  OPENCLAW_WRAPPER_ENV_KEY: "OPENCLAW_WRAPPER",
+vi.mock("../../daemon/program-args.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/program-args.js")>()),
   resolveOpenClawWrapperPath: async (value: string | undefined) => value?.trim() || undefined,
 }));
 vi.mock("./shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./shared.js")>()),
   createDaemonInstallActionContext: (jsonFlag: unknown) => {
     const json = Boolean(jsonFlag);
-    // Plan decisions only; the integration suite exercises actual CLI output.
     const emit = (payload: DaemonActionResponse) => {
       actionState.emitted.push(payload);
     };
@@ -112,8 +111,8 @@ vi.mock("./shared.js", async (importOriginal) => ({
           defaultRuntime.log(message);
         }
       },
-      fail: (message: string, hints?: string[]) => {
-        actionState.failed.push({ message, hints });
+      fail: (message: string, hints?: string[], result?: string) => {
+        actionState.failed.push({ message, hints, result });
       },
     };
   },
@@ -129,7 +128,7 @@ vi.mock("./response.js", () => ({
   buildDaemonServiceSnapshot: vi.fn(),
   installDaemonServiceAndEmit: installDaemonServiceAndEmitMock,
 }));
-const { defaultRuntime, resetRuntimeCapture } = createCliRuntimeCapture();
+const { defaultRuntime, resetRuntimeCapture, runtimeLogs } = createCliRuntimeCapture();
 vi.mock("../../runtime.js", () => ({
   defaultRuntime,
 }));
@@ -193,6 +192,7 @@ export function setupInstallTests() {
   });
 }
 export {
+  runtimeLogs,
   actionState,
   buildGatewayInstallPlanMock,
   ensureConfigReadyMock,

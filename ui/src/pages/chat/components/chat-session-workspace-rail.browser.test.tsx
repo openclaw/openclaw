@@ -7,15 +7,23 @@ import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { SessionWorkspaceRail } from "./chat-session-workspace-rail-solid.tsx";
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
 
+function desktopRailContainer(id?: string) {
+  const container = document.createElement("div");
+  if (id) {
+    container.id = id;
+  }
+  container.style.cssText = "position:fixed;left:0;top:0;width:440px;height:320px";
+  document.body.append(container);
+  onTestFinished(() => container.remove());
+  return container;
+}
+
 it.each([false, true])(
   "restores a loaded Files catalog after remount (search open: %s)",
   async (searchInitiallyOpen) => {
     const { page, userEvent } = await import("vitest/browser");
     await page.viewport(1200, 800);
-    const container = document.createElement("div");
-    container.style.cssText = "position:fixed;left:0;top:0;width:440px;height:320px";
-    document.body.append(container);
-    onTestFinished(() => container.remove());
+    const container = desktopRailContainer();
     let savedTop = 0;
     const [searchOpen, setSearchOpen] = createSignal(false);
     const [publication, setPublication] = createSignal(0);
@@ -76,7 +84,6 @@ it.each([false, true])(
       container.querySelector<HTMLElement>(".workspace-desktop__project-scroll")!;
     await waitForSolid(() => expect(scroll().scrollHeight).toBeGreaterThan(scroll().clientHeight));
     scroll().scrollTop = 180;
-    // A click can publish before the native scroll event records its offset.
     setPublication((value) => value + 1);
     flush();
     expect(scroll().scrollTop).toBe(180);
@@ -98,10 +105,7 @@ it.each(["open", "threshold"])(
   async (attachment) => {
     const { page, userEvent } = await import("vitest/browser");
     await page.viewport(1200, 800);
-    const container = document.createElement("div");
-    container.style.cssText = "position:fixed;left:0;top:0;width:440px;height:320px";
-    document.body.append(container);
-    onTestFinished(() => container.remove());
+    const container = desktopRailContainer();
     const opening = attachment !== "threshold";
     const prefixes = ["a-prefix"];
     const [count, setCount] = createSignal(opening ? 250 : 99);
@@ -229,11 +233,7 @@ it.each(["open", "threshold"])(
 it("keeps native file navigation and selection while windowing a large leaf folder", async () => {
   const { page, userEvent } = await import("vitest/browser");
   await page.viewport(1200, 800);
-  const container = document.createElement("div");
-  container.id = "workspace-leaf-window-proof";
-  container.style.cssText = "position:fixed;left:0;top:0;width:440px;height:320px";
-  document.body.append(container);
-  onTestFinished(() => container.remove());
+  const container = desktopRailContainer("workspace-leaf-window-proof");
   const opened: string[] = [];
   const filename = (index: number) => "docs/file-" + String(index).padStart(4, "0") + ".ts";
   const [revision, setRevision] = createSignal(0);
@@ -342,7 +342,6 @@ it("keeps native file navigation and selection while windowing a large leaf fold
   expect(selected.parentElement?.getAttribute("aria-posinset")).toBe("301");
   expect(selected.parentElement?.getAttribute("aria-setsize")).toBe("500");
 
-  // Cross the visible window's end with ordinary Tab, not a tree keyboard shim.
   const boundary = [...mountedFiles()]
     .map((node) => Number(node.getAttribute("aria-label")?.match(/file-(\d+)/)?.[1]))
     .filter((index) => index < 100)
@@ -369,7 +368,6 @@ it("keeps native file navigation and selection while windowing a large leaf fold
   await userEvent.keyboard("{Enter}");
   expect(opened.at(-1)).toBe(filename(499));
 
-  // Search parks the same tree; its scroll owner and pinned selection survive.
   scroll().scrollTop = 4000;
   await waitForSolid(() => expect(savedTop).toBe(4000));
   const frames = () =>
@@ -386,7 +384,6 @@ it("keeps native file navigation and selection while windowing a large leaf fold
   const visiblePath = visibleBeforeSearch.getAttribute("aria-label")!;
   setSearchOpen(true);
   await waitForSolid(() => expect(scroll().offsetHeight).toBe(0));
-  // Let both the native ResizeObserver and virtual-core's following frame run.
   await frames();
   await frames();
   setSearchOpen(false);
@@ -399,7 +396,6 @@ it("keeps native file navigation and selection while windowing a large leaf fold
     expect(button(filename(300))).toBe(selected);
   });
 
-  // The same keyed button survives both sides of the eager/windowed boundary.
   button(filename(0))!.focus();
   const retained = button(filename(0));
   setFileCount(99);
@@ -419,7 +415,6 @@ it("keeps native file navigation and selection while windowing a large leaf fold
     expect(document.activeElement).toBe(retained);
   });
 
-  // The realistic Changed filter keeps 125 of 250 files without remounting focus.
   setFileCount(250);
   await waitForSolid(() => {
     expect(retained?.parentElement?.getAttribute("aria-setsize")).toBe("250");
@@ -443,7 +438,6 @@ it("keeps native file navigation and selection while windowing a large leaf fold
     expect(mountedFiles()).toHaveLength(250);
     expect(button(filename(0))).toBe(retained);
   });
-  // Mixed insertion also blurs the retained button in the eager base renderer.
   retained!.focus();
   setNestedFolder(false);
   await waitForSolid(() => {
@@ -460,7 +454,6 @@ it("keeps native file navigation and selection while windowing a large leaf fold
   await userEvent.keyboard("{Tab}");
   expect(document.activeElement).toBe(button(filename(0)));
 
-  // Row height is measured, so a larger font must not overlap the next file.
   const style = document.createElement("style");
   style.textContent = "#workspace-leaf-window-proof .workspace-desktop__row { line-height: 40px; }";
   container.append(style);
@@ -471,7 +464,6 @@ it("keeps native file navigation and selection while windowing a large leaf fold
     expect(second.top).toBeGreaterThanOrEqual(first.bottom);
   });
 
-  // A same-size replacement must invalidate the old key-to-position mapping.
   style.remove();
   setFileOffset(500);
   await waitForSolid(() => expect(button(filename(0))).toBeNull());
@@ -480,3 +472,100 @@ it("keeps native file navigation and selection while windowing a large leaf fold
     expect(button(filename(550))).not.toBeNull();
   });
 });
+
+it.each([400, 820, 1280])(
+  "keeps default Files actions reachable in a bounded %spx catalog",
+  async (width) => {
+    const { page, userEvent } = await import("vitest/browser");
+    await page.viewport(width, 800);
+    const container = document.createElement("div");
+    container.style.cssText = `position:fixed;left:0;top:0;width:${Math.min(width, 440)}px;height:420px`;
+    document.body.append(container);
+    onTestFinished(() => container.remove());
+    const [query, setQuery] = createSignal("");
+    const opened: unknown[][] = [];
+    const filename = (index: number) => `folder/file-${String(index).padStart(3, "0")}.md`;
+    const workspace = (): SessionWorkspaceProps => ({
+      sessionKey: "catalog:imported",
+      loading: false,
+      error: null,
+      activeId: null,
+      filter: "all",
+      browserPath: "",
+      browserSearch: query(),
+      navigation: {
+        browserPath: "",
+        browserSearch: query(),
+        filter: "all",
+        expandedPaths: [""],
+        searchOpen: Boolean(query()),
+        sessionExpanded: true,
+        treeVisible: true,
+        treeScroll: 0,
+        sessionScroll: 0,
+      },
+      list: {
+        sessionKey: "catalog:imported",
+        root: "/workspace/" + "long-project-name/".repeat(20),
+        files: [],
+        browser: {
+          path: "",
+          ...(query() ? { search: query() } : {}),
+          entries: Array.from({ length: 500 }, (_, index) => ({
+            path: filename(index),
+            name: filename(index).split("/").at(-1)!,
+            kind: "file" as const,
+            size: 2048,
+          })).filter((entry) => entry.path.includes(query())),
+        },
+      },
+      onBrowsePath: () => {},
+      onRetry: () => {},
+      onOpenFile: (...args) => opened.push(args),
+      onSearch: setQuery,
+      onSetFilter: () => {},
+      onOpenArtifact: () => {},
+    });
+    const mounted = mountSolid(() => <SessionWorkspaceRail workspace={workspace()} />, {
+      container,
+    });
+    onTestFinished(mounted.unmount);
+    const rows = () => [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        ".workspace-desktop__project-scroll .workspace-desktop__row",
+      ),
+    ];
+    await waitForSolid(() => {
+      expect(rows().length).toBeGreaterThan(2);
+      expect(rows().length).toBeLessThan(80);
+      expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth);
+    });
+    const heading = container.querySelector<HTMLElement>(".workspace-desktop__heading")!;
+    container.style.setProperty("--control-ui-text-xs", "18px");
+    await waitForSolid(() => expect(getComputedStyle(heading).fontSize).toBe("18px"));
+    container.style.removeProperty("--control-ui-text-xs");
+    const boundary = rows().findLast(
+      (row) => Number(row.getAttribute("aria-label")!.match(/file-(\d+)/)![1]) < 100,
+    )!;
+    const next = filename(Number(boundary.getAttribute("aria-label")!.match(/file-(\d+)/)![1]) + 1);
+    boundary.focus();
+    await waitForSolid(() =>
+      expect(container.querySelector(`button[aria-label="${next}"]`)).not.toBeNull(),
+    );
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Preview");
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Copy path");
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(next);
+    await userEvent.keyboard("{Enter}");
+    expect(opened.at(-1)).toEqual([next, "workspace", undefined]);
+    await userEvent.fill(mounted.getByRole("searchbox"), "file-490");
+    await waitForSolid(() => {
+      expect(container.querySelector(".workspace-desktop__catalog")).not.toBeNull();
+      expect(container.querySelectorAll(".workspace-desktop__row")).toHaveLength(1);
+    });
+    await userEvent.fill(mounted.getByRole("searchbox"), "");
+    await waitForSolid(() => expect(rows().length).toBeGreaterThan(2));
+  },
+);

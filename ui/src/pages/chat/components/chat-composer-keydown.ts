@@ -13,6 +13,7 @@ import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types
 type ComposerKeyDownDeps = {
   prediction?: { text: string | null; dismiss: () => void };
   acceptPrediction?: () => void;
+  acceptProposal?: () => boolean;
   state: ChatComposerState;
   props: ChatComposerProps;
   skillMenuHost: SkillMenuHost;
@@ -27,13 +28,23 @@ type ComposerKeyDownDeps = {
   ) => void;
   queueSubmit: (draft: string) => void;
   showAbortableUi: boolean;
+  onStop?: () => void;
   alternateFollowUpMode?: ChatFollowUpMode;
   goalComposer: GoalComposer;
 };
 
+function matchesSendShortcut(event: KeyboardEvent, sendShortcut: ChatSendShortcut): boolean {
+  return (
+    event.key === "Enter" &&
+    !event.shiftKey &&
+    (sendShortcut === "enter" || event.metaKey || event.ctrlKey)
+  );
+}
+
 export function createComposerKeyDownHandler({
   prediction,
   acceptPrediction,
+  acceptProposal,
   state,
   props,
   skillMenuHost,
@@ -44,12 +55,11 @@ export function createComposerKeyDownHandler({
   submitDraft,
   queueSubmit,
   showAbortableUi,
+  onStop,
   alternateFollowUpMode,
   goalComposer,
 }: ComposerKeyDownDeps): (event: KeyboardEvent) => void {
   return (event) => {
-    // The handler only ever binds to the composer textarea; narrowing here
-    // keeps the draft/selection reads below assertion-free.
     const target = event.target;
     if (!(target instanceof HTMLTextAreaElement)) {
       return;
@@ -70,15 +80,17 @@ export function createComposerKeyDownHandler({
     }
 
     if (goalComposer.active) {
-      if (event.key === "Escape") {
+      if (
+        (event.key === "Backspace" || event.key === "Delete") &&
+        target.value.length === 0 &&
+        goalComposer.restoreCommand()
+      ) {
+        event.preventDefault();
+        state.slashMenu.update(target.value, slashMenuHost);
+      } else if (event.key === "Escape") {
         event.preventDefault();
         goalComposer.cancel();
-      } else if (
-        event.key === "Enter" &&
-        !event.shiftKey &&
-        (sendShortcut === "enter" || event.metaKey || event.ctrlKey) &&
-        canSubmitDraft(target.value)
-      ) {
+      } else if (matchesSendShortcut(event, sendShortcut) && canSubmitDraft(target.value)) {
         event.preventDefault();
         submitDraft(target.value, event);
       }
@@ -91,6 +103,25 @@ export function createComposerKeyDownHandler({
         state.slashMenu.handleKeydown(event, slashMenuHost, sendShortcut))
     ) {
       return;
+    }
+
+    if (state.tasks()?.card?.kind === "proposal") {
+      if (
+        event.key === "Tab" &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        acceptProposal?.()
+      ) {
+        event.preventDefault();
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        state.tasks()?.dismiss();
+        return;
+      }
     }
 
     if (prediction?.text && !target.value) {
@@ -112,66 +143,73 @@ export function createComposerKeyDownHandler({
       }
     }
 
-    if ((event.key === "ArrowUp" || event.key === "ArrowDown") && props.onHistoryKeydown) {
-      commitComposerDraft(props, target.value);
-      const result = props.onHistoryKeydown({
-        key: event.key,
+    if (
+      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+      props.onHistoryKeydown &&
+      !target.readOnly
+    ) {
+      const key = event.key;
+      const selection = {
+        key,
         selectionStart: target.selectionStart,
         selectionEnd: target.selectionEnd,
-        altKey: event.altKey,
-        ctrlKey: event.ctrlKey,
-        metaKey: event.metaKey,
-        shiftKey: event.shiftKey,
-        isComposing: event.isComposing,
-        keyCode: event.keyCode,
-      });
-      if (result.handled) {
-        state.editRevision += 1;
-        if (result.preventDefault) {
-          event.preventDefault();
+      } as const;
+      if (key === "ArrowDown") {
+        state.pendingRecallRevision = null;
+      }
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+        if (key === "ArrowDown") {
+          void props.onHistoryKeydown({ ...selection, modified: true });
         }
-        if (result.restoreCaret) {
-          restoreHistoryCaret(target, result.restoreCaret);
+        return;
+      }
+      commitComposerDraft(props, target.value);
+      const handled = props.onHistoryKeydown(selection);
+      if (handled) {
+        state.editRevision += 1;
+        event.preventDefault();
+        const revision = state.editRevision;
+        if (handled instanceof Promise) {
+          state.pendingRecallRevision = revision;
+          void handled.then((recalled) => {
+            if (state.pendingRecallRevision === revision) {
+              state.pendingRecallRevision = null;
+            }
+            if (recalled && state.editRevision === revision) {
+              restoreHistoryCaret(target, key);
+            }
+          });
+        } else {
+          restoreHistoryCaret(target, key);
         }
         return;
       }
     }
 
-    if (
-      event.key === "Escape" &&
-      !state.skillMenu.state.skillMenuOpen &&
-      !state.slashMenu.state.slashMenuOpen &&
-      !state.mentionMenu.open &&
-      !props.replyTarget &&
-      !state.dictation?.active &&
-      showAbortableUi &&
-      props.onAbort
-    ) {
+    if (event.key === "Escape" && stopRunFromEscape({ state, props, onStop })) {
       event.preventDefault();
-      props.onAbort();
       return;
     }
 
-    const sendShortcutMatches = sendShortcut === "enter" || event.metaKey || event.ctrlKey;
-    if (event.key === "Enter" && !event.shiftKey && sendShortcutMatches) {
-      // Holding send is one action, even after the draft clears into the queue.
-      if (event.repeat) {
+    if (matchesSendShortcut(event, sendShortcut)) {
+      if (
+        event.repeat ||
+        state.slashMenu.state.pendingSkillPick ||
+        state.pendingRecallRevision === state.editRevision
+      ) {
         event.preventDefault();
         return;
       }
       const attachments = props.getAttachments?.() ?? props.attachments ?? [];
       const hasComposedContent = Boolean(target.value.trim() || attachments.length);
       if (!hasComposedContent) {
-        // Mirror the queue chip's Steer availability exactly (visible surface,
-        // connected + composable gate), or offline Enter would swallow the key
-        // and invoke a lifecycle that returns with no visible outcome.
         const queued =
           showAbortableUi &&
           props.connected &&
           props.canSend &&
           !props.submitDisabledReason &&
           props.onQueueSteer
-            ? steerableQueuedMessage(props.displayQueue ?? props.queue)
+            ? steerableQueuedMessage(props.displayQueue ?? props.queue, props.pausedQueueIds)
             : undefined;
         if (queued) {
           event.preventDefault();
@@ -198,9 +236,29 @@ export function createComposerKeyDownHandler({
   };
 }
 
+export function stopRunFromEscape({
+  state,
+  props,
+  onStop,
+}: Pick<ComposerKeyDownDeps, "state" | "props" | "onStop">): boolean {
+  if (
+    state.skillMenu.state.skillMenuOpen ||
+    state.slashMenu.state.slashMenuOpen ||
+    state.mentionMenu.open ||
+    props.replyTarget ||
+    state.dictation?.active ||
+    !onStop
+  ) {
+    return false;
+  }
+  onStop();
+  return true;
+}
+
 export function handleQueueEditKeydown(
   event: KeyboardEvent,
   edit: ChatComposerProps["queuedEdit"],
+  sendShortcut: ChatSendShortcut = "enter",
 ): void {
   if (keepMobileReturnNative(event)) {
     return;
@@ -212,7 +270,7 @@ export function handleQueueEditKeydown(
     event.preventDefault();
     event.stopPropagation();
     edit?.onCancel();
-  } else if (event.key === "Enter" && !event.shiftKey) {
+  } else if (matchesSendShortcut(event, sendShortcut)) {
     event.preventDefault();
     edit?.onEditSubmit?.();
   }

@@ -21,7 +21,11 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
     .option("--agent <id>", "Agent id for this job")
     .option("--session <target>", "Session target (main|isolated|current|session:<id>)")
     .option("--session-key <key>", "Session key for job routing")
-    .option("--wake <mode>", "Wake mode (now|next-heartbeat)", create ? "now" : undefined)
+    .option(
+      "--wake <mode>",
+      "Deprecated (now|next-heartbeat). Use the schedule to control job timing.",
+      create ? "now" : undefined,
+    )
     .option("--at <when>", "One-shot time (ISO, offset-less uses --tz) or duration like 20m")
     .option("--every <duration>", "Interval duration (e.g. 10m, 1h)")
     .option("--pacing-min <duration>", "Minimum delay for a dynamic next check")
@@ -29,6 +33,7 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
     .option("--active-hours-start <HH:MM>", "Execution window start (inclusive)")
     .option("--active-hours-end <HH:MM>", "Execution window end (exclusive; 24:00 allowed)")
     .option("--active-hours-timezone <zone>", "Execution window timezone (IANA|user|local)")
+    .option("--access <program>", "Access for agent turns (standard|daybreak_blue|daybreak_red)")
     .option("--idle-only", "Yield scheduled execution to foreground work")
     .option("--no-idle-only", "Do not require an idle agent")
     .option("--cron <expr>", "Cron expression (5-field or 6-field with seconds)")
@@ -74,7 +79,10 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
     )
     .option("--command-input <text>", "stdin for command payloads")
     .option("--thinking <level>", `Thinking level for agent jobs (${THINKING_LEVELS_HELP})`)
-    .option("--model <model>", "Model override for agent jobs (provider/model or alias)")
+    .option(
+      "--model <model>",
+      "Model override for agent jobs (provider/model or alias; append @<profileId> to choose the job's account)",
+    )
     .option("--fallbacks <list>", "Fallback model list for agent jobs")
     .option(
       "--timeout-seconds <n>",
@@ -120,8 +128,23 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
 export async function resolveCronExecutionPolicyOptions(
   opts: Record<string, unknown>,
   loadExistingJob?: () => Promise<CronJob>,
-): Promise<Pick<CronJobPatch, "activeHours" | "idleOnly">> {
-  const patch: Pick<CronJobPatch, "activeHours" | "idleOnly"> = {};
+): Promise<Pick<CronJobPatch, "activeHours" | "idleOnly" | "cyberAccessProgram">> {
+  const patch: Pick<CronJobPatch, "activeHours" | "idleOnly" | "cyberAccessProgram"> = {};
+  if (opts.clearAccess && opts.access !== undefined) {
+    throw new CronCliError("Use --access or --clear-access, not both");
+  }
+  if (opts.clearAccess) {
+    patch.cyberAccessProgram = null;
+  } else if (opts.access !== undefined) {
+    if (
+      opts.access !== "standard" &&
+      opts.access !== "daybreak_blue" &&
+      opts.access !== "daybreak_red"
+    ) {
+      throw new CronCliError("--access must be standard, daybreak_blue, or daybreak_red");
+    }
+    patch.cyberAccessProgram = opts.access;
+  }
   if (opts.clearIdleOnly && typeof opts.idleOnly === "boolean") {
     throw new CronCliError("Use --idle-only/--no-idle-only or --clear-idle-only, not both");
   }

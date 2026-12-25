@@ -10,8 +10,12 @@ import type { OpenClawPluginService, OpenClawPluginServiceContext } from "opencl
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { OpenClawPluginApi } from "./runtime-api.js";
 import { ACPX_NATIVE_AGENT_IDS } from "./src/config-schema.js";
-import { createAcpAgentHarness } from "./src/harness.js";
+import { createAcpAgentHarness, createAcpNativeSessionControls } from "./src/harness.js";
 import { isAcpxNativeAgentEnabled, listAcpxNativeAgents } from "./src/native-agents.js";
+import {
+  createAcpxNativeSessionCommand,
+  type AcpxSessionAgent,
+} from "./src/native-session-command.js";
 import { registerPiSessionCatalog } from "./src/pi-session-catalog-plugin.js";
 import { createLazyAcpRuntimeProxy, type CompleteAcpRuntime } from "./src/runtime-proxy.js";
 
@@ -59,7 +63,9 @@ const plugin = {
           await loadServiceModule();
         const activeService = createAcpxRuntimeServiceLocal({
           pluginConfig,
+          runtimeSource: api.runtimeSource,
           getAllowedAgents: () => api.runtime.config.current().acp?.allowedAgents,
+          getSessionMaintenance: () => api.runtime.config.current().session?.maintenance,
           openKeyedStore: (options) => api.runtime.state.openKeyedStoreV2(options),
           probeAtStartup,
           startupPurpose: purpose,
@@ -80,21 +86,17 @@ const plugin = {
               if (published && getAcpRuntimeBackend(ACPX_BACKEND_ID)?.runtime !== deferredRuntime) {
                 throw new Error("ACPX runtime service lost registry ownership during activation");
               }
-              // Publication is a synchronous compare-and-replace: another plugin
-              // generation cannot be adopted between the ownership check and write.
               if (published) {
                 const { healthy } = backend;
                 registerAcpRuntimeBackend({
                   id: ACPX_BACKEND_ID,
                   ...backend,
                   runtime: deferredRuntime,
-                  // The facade can accept callers while they share the bounded startup probe.
                   ...(healthy ? { healthy: () => starting || healthy() } : {}),
                 });
               }
               publishedRuntime = backend.runtime;
             },
-            // The outer service owns the stable facade and retracts it before inner cleanup.
             retract() {},
           },
         });
@@ -109,8 +111,6 @@ const plugin = {
         if (published && getAcpRuntimeBackend(ACPX_BACKEND_ID)?.runtime !== deferredRuntime) {
           throw new Error("ACPX runtime service lost registry ownership during activation");
         }
-        // Registry publication intentionally precedes the startup probe, but callers
-        // must keep sharing the start promise until the inner service is fully ready.
         return publishedRuntime;
       })().finally(() => {
         starting = false;
@@ -131,7 +131,6 @@ const plugin = {
         ...createLazyAcpRuntimeProxy(() => startRealService(expectedRevision, deferredRuntime)),
         async ensureSession(input) {
           const runtime = await startRealService(expectedRevision, deferredRuntime);
-          // Recheck the published health after startup; doctor must remain available for recovery.
           requireAcpRuntimeBackend(ACPX_BACKEND_ID);
           return await runtime.ensureSession(input);
         },
@@ -210,8 +209,6 @@ const plugin = {
           return await stopPromise;
         }
 
-        // Invalidate every deferred proxy before waiting for startup. The in-flight
-        // service still owns cleanup, but it can no longer become the active runtime.
         lifecycleRevision += 1;
         ctx = null;
         published = false;
@@ -239,23 +236,38 @@ const plugin = {
     api.registerService(service);
     const currentConfig = () => api.runtime.config.current().plugins?.entries?.acpx?.config;
     const registry = createAgentRegistry();
+    const sessionAgents = new Map<string, AcpxSessionAgent>();
     const nativeAgents = ACPX_NATIVE_AGENT_IDS.map((agentId) => {
       const agent = registry.inspect(agentId);
       if (!agent) {
         throw new Error(`Unknown ACP harness: ${agentId}`);
       }
+      const runtimeId = `acp-${agentId}`;
+      const isEnabled = () => isAcpxNativeAgentEnabled(currentConfig()?.nativeAgents, agentId);
+      sessionAgents.set(runtimeId, {
+        label: agent.name,
+        controls: createAcpNativeSessionControls({
+          agent: agentId,
+          label: agent.name,
+          api,
+          getRuntime: service.getRuntime,
+        }),
+        containedTurns: agentId === "antigravity",
+        isEnabled,
+      });
       api.registerAgentHarness(
         createAcpAgentHarness({
           agent: agentId,
           label: agent.name,
-          isEnabled: () => isAcpxNativeAgentEnabled(currentConfig()?.nativeAgents, agentId),
+          isEnabled,
           api,
           getRuntime: service.getRuntime,
           shutdown: () => stopPromise ?? (ctx ? service.stop?.(ctx) : undefined),
         }),
       );
-      return { id: agentId, name: agent.name, runtimeId: `acp-${agentId}` };
+      return { id: agentId, name: agent.name, runtimeId };
     });
+    api.registerCommand(createAcpxNativeSessionCommand({ api, agents: sessionAgents }));
     api.registerReload({ noopPrefixes: ["plugins.entries.acpx.config.nativeAgents"] });
     api.registerGatewayMethod(
       "acpx.agents.list",
