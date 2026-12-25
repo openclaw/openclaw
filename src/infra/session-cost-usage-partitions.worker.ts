@@ -1091,7 +1091,14 @@ export function readMovedSessionUsageSourcesInDatabase(
     db,
     kysely
       .selectFrom("session_usage_sources as s")
-      .select(["s.source_id", "s.rollup_key", "s.session_id", "s.applied_seq"])
+      .select([
+        "s.source_id",
+        "s.rollup_key",
+        "s.session_id",
+        "s.applied_seq",
+        "s.checkpoint_generation",
+        "s.rollup_updated_at",
+      ])
       .where("s.rollup_key", ">=", prefix)
       .where("s.rollup_key", "<", `${prefix.slice(0, -1)};`)
       .where(
@@ -1133,10 +1140,15 @@ export function claimMovedSessionUsageSourcesInDatabase(
       db,
       kysely
         .selectFrom("session_usage_sources")
-        .select("applied_seq")
+        .select(["applied_seq", "checkpoint_generation", "rollup_updated_at"])
         .where("rollup_key", "=", moved.currentKey),
     ).rows[0];
-    if (current && (current.applied_seq ?? -1) >= (moved.applied_seq ?? -1)) {
+    const keepCurrent =
+      current &&
+      (current.checkpoint_generation === moved.checkpoint_generation
+        ? (current.applied_seq ?? -1) >= (moved.applied_seq ?? -1)
+        : current.rollup_updated_at >= moved.rollup_updated_at);
+    if (keepCurrent) {
       deleteSessionUsageSourcesInDatabase(db, [moved.rollup_key]);
       continue;
     }

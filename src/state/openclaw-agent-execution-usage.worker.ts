@@ -27,11 +27,12 @@ export async function loadUsageCacheOperations() {
       { writeTransaction, admit, open },
     ) => {
       if (readMovedSessionUsageSourcesInDatabase(open().db, input).length === 0) {
-        return;
+        return false;
       }
-      writeTransaction("session-cost-usage.moved.claim", "Usage cache", ({ db }) => {
+      return writeTransaction("session-cost-usage.moved.claim", "Usage cache", ({ db }) => {
         claimMovedSessionUsageSourcesInDatabase(db, input);
         admit("commit");
+        return true;
       });
     },
     "usageCache.retireLegacy": (_input: undefined, { writeTransaction, admit }) =>

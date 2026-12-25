@@ -553,6 +553,6 @@ async function runPreparedUsageCostWorker(
         });
       }
     }
-    return result;
+    return result.kind === "refresh" && lock?.claimedMoved ? { ...result, changed: true } : result;
   });
 }

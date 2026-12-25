@@ -221,6 +221,7 @@ export async function prepareSessionCostUsageRefreshLock(
   const refreshKey = observed.canonicalPath;
   let releasing: Promise<void> | undefined;
   let closed = false;
+  let claimedMoved = false;
   let acquired: ReturnType<typeof createCacheWriter> | undefined;
   let completion: Deferred | undefined;
   const assertCurrent = () => {
@@ -250,6 +251,9 @@ export async function prepareSessionCostUsageRefreshLock(
     return releasing;
   };
   return {
+    get claimedMoved() {
+      return claimedMoved;
+    },
     async acquire(waitForRefresh = false): Promise<boolean> {
       const signal = getAsyncWorkSignal();
       while (!acquired) {
@@ -282,7 +286,7 @@ export async function prepareSessionCostUsageRefreshLock(
       await assertCurrent().prepareExisting(assertCurrent, signal);
       const claimKey = JSON.stringify([options.path, observed.key]);
       if (observed.key.startsWith("file:") && !claimedDatabases.has(claimKey)) {
-        await assertCurrent().write(
+        claimedMoved = await assertCurrent().write(
           "usageCache.claimMoved",
           {
             agentId: options.agentId,

@@ -198,7 +198,8 @@ it("keeps usage for live and deleted chats after the state folder moves", async 
 });
 
 it("stops counting a chat twice when an earlier refresh stored it under both folders", async () => {
-  await withScenario("tables-doubled", async ({ db, turn, sourceId, quiesce }) => {
+  vi.mocked(usageResultCache.loadSessionsUsageSnapshotCached).mockRestore();
+  await withScenario("tables-doubled", async ({ db, turn, sourceId }) => {
     await turn(100);
     copySource(db, sourceId(), {
       key: "sqlite:main:tables-doubled-session:/old/openclaw-agent.sqlite",
@@ -206,8 +207,36 @@ it("stops counting a chat twice when an earlier refresh stored it under both fol
       familyKey: "agent:main:dashboard:tables-doubled-session",
     });
     expect((await overviewTotals()).totalTokens).toBe(200);
-    await quiesce();
+    await refreshUsage({
+      config: getRuntimeConfig(),
+      agentId: "main",
+      waitForRefresh: true,
+      sessionFiles: [],
+    });
     expect((await overviewTotals()).totalTokens).toBe(100);
+  });
+});
+
+it("keeps the newer count of a deleted chat that was shortened after the move", async () => {
+  await withScenario("tables-shortened", async ({ db, turn, sourceId, quiesce }) => {
+    await turn(100);
+    const source = sourceId();
+    const { path: databasePath } = openOpenClawAgentDatabase({ agentId: "main" });
+    const deleted = { sessionId: "shortened-chat", familyKey: "agent:main:shortened-chat" };
+    const old = "sqlite:main:shortened-chat:/old/openclaw-agent.sqlite";
+    copySource(db, source, { ...deleted, key: `sqlite:main:shortened-chat:${databasePath}` });
+    copySource(db, source, { ...deleted, key: old });
+    db.prepare(
+      `UPDATE session_usage_sources SET applied_seq = applied_seq + 100,
+         checkpoint_generation = 'before-shortening', rollup_updated_at = rollup_updated_at - 1
+       WHERE rollup_key = ?`,
+    ).run(old);
+    db.prepare(
+      `UPDATE session_usage_quarters SET total_tokens = 900
+       WHERE source_id = (SELECT source_id FROM session_usage_sources WHERE rollup_key = ?)`,
+    ).run(old);
+    await quiesce();
+    expect((await overviewTotals()).totalTokens).toBe(200);
   });
 });
 
