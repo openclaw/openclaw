@@ -233,7 +233,6 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
     const results = await manager.search(searchQuery, {
       ...searchOptions,
       onDebug: (debug) => {
-        // A retried search reports again; only its final attempt produced the results.
         keywordOnly = debug.effectiveMode === "keyword-only";
       },
     });

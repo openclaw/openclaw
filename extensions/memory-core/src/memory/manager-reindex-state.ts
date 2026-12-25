@@ -13,7 +13,6 @@ export type MemoryIndexIdentityState =
   | Exclude<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }>
   | (Extract<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }> & {
       versionOrder: "older" | "newer";
-      // An older format can also hold vectors from replaced weights.
       embeddingWeightsChanged?: true;
     });
 

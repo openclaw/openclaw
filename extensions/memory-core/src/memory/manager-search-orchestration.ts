@@ -372,13 +372,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           indexIdentity = refreshSearchIdentity();
         }
       }
-      const formatUpgradePendingKeywordOnly = (state: MemoryIndexIdentityState): boolean =>
-        state.status === "mismatched" &&
-        state.owner === "openclaw" &&
-        state.versionOrder === "older" &&
-        (state.chunkingVersionOnly === true || state.lexicalCompatible === true) &&
-        this.fts.enabled &&
-        this.fts.available;
       const shouldRepairConfiguration =
         searchSyncEnabled && canRepairIndexConfiguration(indexIdentity, indexState.meta);
       const shouldRepairIdentity =
@@ -402,17 +395,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         if (shouldRepairIdentity) {
           this.recordAutomaticRebuild();
         }
-        // One-shot CLI managers close after the search, so only long-lived ones can defer.
-        // Changed weights are not a format upgrade: wait, or semantic matches go missing.
-        if (
-          this.purpose === "default" &&
-          indexIdentity.status === "mismatched" &&
-          indexIdentity.owner === "openclaw" &&
-          indexIdentity.code !== "embedding_weights" &&
-          !indexIdentity.embeddingWeightsChanged &&
-          formatUpgradePendingKeywordOnly(indexIdentity)
-        ) {
-          // The maintenance manager ignores agent activity, so a busy turn cannot discard the rebuild.
+        if (this.canDeferFormatUpgrade(indexIdentity)) {
           this.formatUpgradeRepair ??= this.runInBackgroundContext(() =>
             this.withManagerOperation(async () => {
               await this.syncPublishedIndexInBackground({ reason: "search" });
@@ -442,7 +425,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       const repairedIndexIdentity =
         shouldRepairIdentity || shouldUpgradeProviderKey ? refreshSearchIdentity() : indexIdentity;
       if (repairedIndexIdentity.status !== "valid") {
-        if (!formatUpgradePendingKeywordOnly(repairedIndexIdentity)) {
+        if (!this.isKeywordCompatibleFormatUpgrade(repairedIndexIdentity)) {
           return [];
         }
         log.warn(
@@ -456,7 +439,10 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         }
         const leasedIdentity = refreshSearchIdentity();
         effectiveIdentity = leasedIdentity;
-        if (leasedIdentity.status === "valid" || formatUpgradePendingKeywordOnly(leasedIdentity)) {
+        if (
+          leasedIdentity.status === "valid" ||
+          this.isKeywordCompatibleFormatUpgrade(leasedIdentity)
+        ) {
           break;
         }
         await releaseReadGeneration();
@@ -483,10 +469,10 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
 
       const keywordOnly =
         embeddingBootstrapKeywordOnly ||
-        formatUpgradePendingKeywordOnly(effectiveIdentity) ||
+        this.isKeywordCompatibleFormatUpgrade(effectiveIdentity) ||
         !this.provider ||
         opts?.lexicalOnly;
-      if (formatUpgradePendingKeywordOnly(effectiveIdentity)) {
+      if (this.isKeywordCompatibleFormatUpgrade(effectiveIdentity)) {
         opts?.onDebug?.({ backend: "builtin", effectiveMode: "keyword-only" });
       }
       const loadKeywordResults = async () => {

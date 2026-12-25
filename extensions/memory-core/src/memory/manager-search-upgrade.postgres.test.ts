@@ -73,7 +73,6 @@ describe("PostgreSQL memory format upgrade", () => {
       const memory = path.join(fixture.workspace, "memory");
       await fs.mkdir(memory, { recursive: true });
       await fs.writeFile(path.join(memory, "quartz.md"), "Quartz compass points north.");
-      // Rebuilds only check for active turns while they index session transcripts.
       const session = {
         agentId: "main",
         sessionKey: "agent:main:telegram:direct:upgrade",
@@ -110,7 +109,6 @@ describe("PostgreSQL memory format upgrade", () => {
       ).sync!({ reason: "cli", force: true });
       await closeAllMemorySearchManagers();
       state.olderFormat = false;
-      // Unchanged notes reuse stored embeddings, so add one that has to be embedded.
       await fs.writeFile(path.join(memory, "amber.md"), "Amber lantern hangs by the door.");
 
       const embedding = Promise.withResolvers<void>();
@@ -126,12 +124,15 @@ describe("PostgreSQL memory format upgrade", () => {
       };
       fields.sessionAgentBusy = true;
       const hit = [{ path: "memory/quartz.md" }];
-      expect(await manager.search("quartz")).toMatchObject(hit);
-      expect(await manager.search("quartz")).toMatchObject(hit);
-      expect((await readMemorySearchManagerStatus(manager)).custom?.indexIdentity).toMatchObject({
-        status: "mismatched",
-      });
-      embedding.resolve();
+      try {
+        expect(await manager.search("quartz")).toMatchObject(hit);
+        expect(await manager.search("quartz")).toMatchObject(hit);
+        expect((await readMemorySearchManagerStatus(manager)).custom?.indexIdentity).toMatchObject({
+          status: "mismatched",
+        });
+      } finally {
+        embedding.resolve();
+      }
       await fields.awaitManagerIdle();
 
       expect(batches).toBe(1);

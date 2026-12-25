@@ -249,7 +249,6 @@ describe("memory index", () => {
       } finally {
         openShadow.mockRestore();
       }
-      // The agent tool drops hits unless the diagnostic marks them keyword-compatible.
       expect(resolveMemoryIndexIdentityDiagnostic(manager.status())).toMatchObject({
         chunkingVersionOnly: true,
       });

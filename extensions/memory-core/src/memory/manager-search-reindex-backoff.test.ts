@@ -123,6 +123,41 @@ describe("memory maintenance reindex backoff", () => {
     },
   );
 
+  it("serves keyword results while a recovered optional provider rebuilds", async () => {
+    const manager = await baseline("auto");
+    const fields = manager as unknown as { awaitManagerIdle(): Promise<void> };
+    const hit = expect.arrayContaining([expect.objectContaining({ path: "memory/2026-01-12.md" })]);
+    memoryIndexFixtureWriter(manager).exec(oldChunking);
+    await reviseMemory("recovery");
+    const time = clock();
+    const failed = failEmbedding("upgrade rebuild failed");
+    expect(await manager.search("zebra")).toEqual(hit);
+    await fields.awaitManagerIdle();
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(manager.status().custom?.providerUnavailableReason).toContain("upgrade rebuild failed");
+
+    const release = createDeferred<void>();
+    const embedding = vi.fn(() => release.promise);
+    fixture.provider.embedBatchPermanentFailure = null;
+    fixture.provider.beforeEmbedBatch = embedding;
+    time.now += 30_000;
+    let results: Awaited<ReturnType<typeof manager.search>> | undefined;
+    const search = manager.search("zebra").then((found) => {
+      results = found;
+    });
+    try {
+      await vi.waitFor(() => expect(results).toEqual(hit), { timeout: 10_000 });
+      expect(manager.status().custom?.indexIdentity).toMatchObject({ status: "mismatched" });
+    } finally {
+      release.resolve();
+      await search;
+    }
+    await fields.awaitManagerIdle();
+    expect(embedding).toHaveBeenCalledTimes(1);
+    expect(await manager.search("recovery revision")).toEqual(hit);
+    expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+  });
+
   it.each([false, true])("publishes queued sessions during backoff (force=%s)", async (force) => {
     const sessionId = "queued-cooldown";
     const sessionKey = `agent:main:chat:${sessionId}`;

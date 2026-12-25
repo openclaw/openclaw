@@ -122,7 +122,6 @@ describe("memory reindex state", () => {
     expect(compare(key(first), key())).toMatchObject({ code: "embedding_weights" });
     expect(compare(`${key()}:other`, key())).toMatchObject({ code: "provider_settings" });
     expect(compare(key(first, 256))).toMatchObject({ code: "provider_settings" });
-    // An upgrade can change the index format and the weights together.
     const upgraded = (published: string) =>
       identity({
         provider,

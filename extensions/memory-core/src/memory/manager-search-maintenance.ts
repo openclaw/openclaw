@@ -104,7 +104,6 @@ export async function runMemorySearchMaintenance<
     }
   } catch (err) {
     params.restoreDirtyGeneration(dirtyGeneration);
-    // A failed rebuild marks its retry on this manager; without it the owner skips the backoff.
     params.restoreDirtyGeneration(manager.takeReindexRetryStateForMaintenance());
     maintenanceError = toErrorObject(err, "Memory search maintenance failed");
   } finally {

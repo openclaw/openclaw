@@ -205,6 +205,10 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
 
     const currentIdentity = this.refreshIndexIdentityDirty({ providerKeyKnown: true, indexState });
     let activeFailure = failure;
+    if (this.canDeferFormatUpgrade(currentIdentity)) {
+      onDebug?.({ backend: "builtin", embeddingBootstrap: failure });
+      return true;
+    }
     if (currentIdentity.status !== "valid") {
       try {
         await this.syncAdmitted({ reason: "embedding-bootstrap-recovery", force: true });
@@ -230,6 +234,28 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     activeFailure = this.embeddingBootstrapFailure ?? activeFailure;
     onDebug?.({ backend: "builtin", embeddingBootstrap: activeFailure });
     return true;
+  }
+
+  protected isKeywordCompatibleFormatUpgrade(state: MemoryIndexIdentityState): boolean {
+    return (
+      state.status === "mismatched" &&
+      state.owner === "openclaw" &&
+      state.versionOrder === "older" &&
+      (state.chunkingVersionOnly === true || state.lexicalCompatible === true) &&
+      this.fts.enabled &&
+      this.fts.available
+    );
+  }
+
+  protected canDeferFormatUpgrade(state: MemoryIndexIdentityState): boolean {
+    return (
+      this.purpose === "default" &&
+      state.status === "mismatched" &&
+      state.owner === "openclaw" &&
+      state.code !== "embedding_weights" &&
+      !state.embeddingWeightsChanged &&
+      this.isKeywordCompatibleFormatUpgrade(state)
+    );
   }
 
   protected refreshEmbeddingBootstrapFailure(failure: MemoryEmbeddingBootstrapDebug) {

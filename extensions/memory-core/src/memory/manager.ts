@@ -338,7 +338,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   }
 
   protected async syncPublishedIndexInBackground(params: { reason: string }): Promise<void> {
-    // Each run takes the owner's retry state, so an overlapping run would ignore the backoff.
     while (this.publishedIndexMaintenance) {
       await this.publishedIndexMaintenance.catch(() => undefined);
     }
