@@ -3,6 +3,7 @@ import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/i
 import type { Ed25519PublicKey } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { isEd25519PublicKey } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
+import { captureResidentProfileLinks } from "../../state/user-profile-list.js";
 import { VERSION } from "../../version.js";
 import {
   createOpenClawIdSignIn,
@@ -28,7 +29,11 @@ import {
   hasCurrentPersonalGatewaySource,
   resolveAuthenticatedPersonalGatewayProfileId,
 } from "./gateway-personal-caller.js";
-import { resolveVerifiedProfileLink } from "./openclaw-id-profile-link.js";
+import {
+  existingProfileLink,
+  matchesConnectionEmail,
+  resolveVerifiedProfileLink,
+} from "./openclaw-id-profile-link.js";
 import {
   auditRemoteAccessSetup,
   prepareRemoteAccessSetup,
@@ -196,6 +201,181 @@ async function linkRunnerProfile(
   }
 }
 
+/**
+ * The held sign-in this admin obtained through this Gateway. An account that neither a profile link
+ * nor a verified email ties to them can become the owner only after they confirm it by ID. Resuming
+ * needs neither check: the saved setup already fixes the owner, and only that account can finish it.
+ */
+async function verifySetupAccount(
+  opts: GatewayRequestHandlerOptions,
+  setup: RemoteAccessSetup,
+  action: SetupAction,
+  params: Record<string, unknown>,
+): Promise<OpenClawIdAccount | OpenClawIdSignInRefusal> {
+  const held = verifyHeldOpenClawIdSignIn(opts, params.idToken);
+  if ("ok" in held) {
+    return held;
+  }
+  if (held.owner !== setup.profileId) {
+    return { ok: false, code: "not_admin", detail: "this connection changed" };
+  }
+  if (action === "setup_resume") {
+    return held.account;
+  }
+  const existing = await existingProfileLink(held.owner, held.account.sub);
+  if (existing && existing !== "linked") {
+    throw new OpenClawIdSetupError(existing);
+  }
+  if (
+    !existing &&
+    !matchesConnectionEmail(opts.client, held.account) &&
+    params.ownerAccountId !== held.account.sub
+  ) {
+    throw new OpenClawIdSetupError("account_unconfirmed");
+  }
+  return held.account;
+}
+
+const SETUP_ACTIONS = [
+  "setup_key",
+  "setup_prepare",
+  "setup_commit",
+  "setup_resume",
+  "setup_cancel",
+] as const;
+type SetupAction = (typeof SETUP_ACTIONS)[number];
+
+async function handleSetup(
+  opts: GatewayRequestHandlerOptions,
+  service: OpenClawIdService,
+  action: SetupAction,
+  params: Record<string, unknown>,
+) {
+  const connection = opts.client?.connectionSignal;
+  const setup = await admitCeremony(opts, action);
+  if (!setup) {
+    return;
+  }
+  const saves = action === "setup_commit" || action === "setup_resume";
+  const fail = (code: string) => {
+    if (saves) {
+      auditRemoteAccessSetup(opts, { action, setup, outcome: "failure", code });
+    }
+  };
+  const remote = setup.route === "personal_admin";
+  try {
+    const flow = await service.localSetup(remote);
+    let input = params;
+    let assertAccount = () => {};
+    if (flow && connection && remote) {
+      if (action === "setup_cancel") {
+        const held = verifyHeldOpenClawIdSignIn(opts, params.idToken);
+        if ("account" in held && held.owner === setup.profileId) {
+          flow.signedIn(connection, held.account);
+        }
+      } else {
+        const linksUnchanged = captureResidentProfileLinks();
+        const account = await verifySetupAccount(opts, setup, action, params);
+        if ("ok" in account) {
+          fail(account.code);
+          refuse(opts, account);
+          return;
+        }
+        assertAccount = () => {
+          if (action !== "setup_resume" && !linksUnchanged()) {
+            throw new OpenClawIdSetupError("profile_links_changed");
+          }
+        };
+        setup.assertCurrent();
+        flow.signedIn(connection, account);
+      }
+      const { idToken, ownerAccountId: _ownerAccountId, ...rest } = params;
+      input = saves ? { ...rest, idToken } : rest;
+    }
+    const request = readGatewayRequestMutationAuthority(opts);
+    const result =
+      connection &&
+      (await flow?.run(connection, input, () => {
+        request.assertCurrent();
+        setup.assertCurrent();
+        assertAccount();
+      }));
+    if (result) {
+      let profileLink: string | undefined;
+      if (saves) {
+        auditRemoteAccessSetup(opts, { action, setup, outcome: "success" });
+        profileLink = remote ? await linkSetupProfile(opts, setup, params.idToken) : undefined;
+      }
+      opts.respond(true, profileLink ? { ...result, profileLink } : result);
+      return;
+    }
+  } catch (error) {
+    if (!isCurrent(setup)) {
+      refuseChanged(opts, action, setup);
+      return;
+    }
+    if (error instanceof OpenClawIdSetupRefusal) {
+      const { step, httpStatus, discoveryCode } = error;
+      opts.context.logGateway.warn(`openclaw-id: setup refused at ${error.diagnostic}`);
+      fail(step);
+      opts.respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.INVALID_REQUEST, error.message, {
+          details: { code: "setup_refused", step, httpStatus, discoveryCode },
+        }),
+      );
+      return;
+    }
+    const failure = error instanceof OpenClawIdSetupError ? error : null;
+    const code = failure?.code ?? "setup_unavailable";
+    opts.context.logGateway.warn(`openclaw-id: setup failed (${code})`);
+    fail(code);
+    if (failure) {
+      refuse(opts, { code: failure.code, detail: failure.message });
+      return;
+    }
+    opts.respond(
+      false,
+      undefined,
+      errorShape(
+        ErrorCodes.UNAVAILABLE,
+        "OpenClaw ID setup could not finish. Check Discovery and your sign-in.",
+      ),
+    );
+    return;
+  }
+  fail("setup_refused");
+  refuse(opts, {
+    code: "setup_refused",
+    detail: "Sign in and approve the current OpenClaw ID setup",
+  });
+}
+
+async function linkSetupProfile(
+  opts: GatewayRequestHandlerOptions,
+  setup: RemoteAccessSetup,
+  idToken: unknown,
+): Promise<string> {
+  let link: string;
+  try {
+    const held = verifyHeldOpenClawIdSignIn(opts, idToken);
+    link =
+      "ok" in held
+        ? held.code
+        : await resolveVerifiedProfileLink(opts, held.owner, held.account, setup.assertCurrent);
+  } catch {
+    link = "not_admin";
+  }
+  auditRemoteAccessSetup(opts, {
+    action: "link_profile",
+    setup,
+    outcome: link === "linked" ? "success" : "failure",
+    ...(link === "linked" ? {} : { code: link }),
+  });
+  return link;
+}
+
 async function handleAccount(opts: GatewayRequestHandlerOptions, action: string) {
   const config = opts.context.getRuntimeConfig().gateway?.openclawId;
   if (config?.enabled !== true) {
@@ -242,12 +422,15 @@ async function handleAccount(opts: GatewayRequestHandlerOptions, action: string)
           state: params.state,
           code: params.code,
           onVerifiedAccount: async (account) => {
-            const setup = await service.localSetup();
-            if (!setup) {
-              return service.recordVerifiedAccount(account);
-            }
+            await service.recordVerifiedAccount(account);
+            const setup = await service.localSetup().catch((error: unknown) => {
+              opts.context.logGateway.warn(
+                `openclaw-id: signed in, but setup could not be prepared: ${String(error)}`,
+              );
+              return null;
+            });
             const connection = opts.client?.connectionSignal;
-            if (connection) {
+            if (setup && connection) {
               readGatewayRequestMutationAuthority(opts).assertCurrent();
               setup.signedIn(connection, account);
             }
@@ -622,6 +805,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
     const unavailable = await service.unavailableV2Status();
     if (unavailable) {
       const { protocol, upgrade } = await service.protocolStatus();
+      const signIn = resolveOpenClawIdSignInRoute(opts.client);
       opts.respond(true, {
         protocol,
         upgrade: channel === "local_operator" ? upgrade : null,
@@ -630,7 +814,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         link: { version: 2, linked: false },
         channel: channel ?? null,
         remoteAccessSetup: null,
-        accountSignIn: null,
+        accountSignIn: config?.issuerUrl && config.clientId ? signIn : null,
         owner: false,
         connection: { kind: "none" },
         services,
@@ -643,12 +827,12 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
     const connection = await service.connectionIdentity(channel, peerKey);
     const link = await service.linkSummary(channel);
     const remoteAccessSetup = resolveRemoteAccessSetupRoute(opts.client);
-    const setup =
-      remoteAccessSetup === "personal_admin" && link.linked && !ownerCheck()
+    const prepared =
+      remoteAccessSetup === "personal_admin" && !ownerCheck()
         ? await prepareRemoteAccessSetup(opts)
         : undefined;
-    const publication =
-      setup && !("ok" in setup) ? (await service.linkStatus()).publication : undefined;
+    const setup = prepared && !("ok" in prepared) ? prepared : undefined;
+    const publication = setup && link.linked ? (await service.linkStatus()).publication : undefined;
     const principal = opts.client?.internal?.openclawIdPrincipal;
     const owner =
       ownerCheck() || (principal?.kind === "owner" && browserChannelGuard(principal)?.() === true);
@@ -658,13 +842,18 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       !principal &&
       !opts.client?.internal?.remoteIngressPrincipal &&
       opts.client?.connect?.scopes?.includes("operator.admin") === true;
-    const { protocol, upgrade } = await service.protocolStatus(localAdmin, owner);
+    const { protocol, upgrade, setupProblem } = await service.protocolStatus(
+      localAdmin,
+      owner || (setup !== undefined && !link.linked),
+    );
+    const remoteAdmin = setup !== undefined && isCurrent(setup);
     opts.respond(true, {
       remoteAccessSetup,
-      ...(publication && setup && !("ok" in setup) && isCurrent(setup) ? { publication } : {}),
+      ...(publication && remoteAdmin ? { publication } : {}),
       protocol,
       upgrade: owner ? upgrade : null,
-      pendingSetup: !link.linked && localAdmin ? service.pendingSetup() : null,
+      ...(setupProblem && (owner || remoteAdmin) ? { setupProblem } : {}),
+      pendingSetup: !link.linked && (localAdmin || remoteAdmin) ? service.pendingSetup() : null,
       status: service.status(),
       link,
       channel: channel ?? null,
@@ -745,57 +934,12 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       return;
     }
     if (typeof params.action === "string" && params.action.startsWith("setup_")) {
-      const connection = opts.client?.connectionSignal;
-      if (!connection || resolveOpenClawIdClientChannel(opts.client) !== "local_operator") {
-        refuse(opts, { code: "not_local_operator", detail: "Set up OpenClaw ID on this computer" });
-        return;
+      const setupAction = SETUP_ACTIONS.find((known) => known === params.action);
+      if (setupAction) {
+        await handleSetup(opts, service, setupAction, params);
+      } else {
+        refuse(opts, { code: "malformed", detail: "unknown setup action" });
       }
-      try {
-        const setup = await service.localSetup();
-        const result = await setup?.run(
-          connection,
-          params,
-          readGatewayRequestMutationAuthority(opts).assertCurrent,
-        );
-        if (result) {
-          opts.respond(true, result);
-          return;
-        }
-      } catch (error) {
-        if (error instanceof OpenClawIdSetupRefusal) {
-          const { step, httpStatus, discoveryCode } = error;
-          opts.context.logGateway.warn(`openclaw-id: setup refused at ${error.diagnostic}`);
-          opts.respond(
-            false,
-            undefined,
-            errorShape(ErrorCodes.INVALID_REQUEST, error.message, {
-              details: { code: "setup_refused", step, httpStatus, discoveryCode },
-            }),
-          );
-          return;
-        }
-        const failure = error instanceof OpenClawIdSetupError ? error : null;
-        opts.context.logGateway.warn(
-          `openclaw-id: setup failed (${failure?.code ?? "setup_unavailable"})`,
-        );
-        if (failure) {
-          refuse(opts, { code: failure.code, detail: failure.message });
-          return;
-        }
-        opts.respond(
-          false,
-          undefined,
-          errorShape(
-            ErrorCodes.UNAVAILABLE,
-            "OpenClaw ID setup could not finish. Check Discovery and the local sign-in.",
-          ),
-        );
-        return;
-      }
-      refuse(opts, {
-        code: "setup_refused",
-        detail: "Sign in locally and approve the current OpenClaw ID setup",
-      });
       return;
     }
     if (params.action === "device_mail") {

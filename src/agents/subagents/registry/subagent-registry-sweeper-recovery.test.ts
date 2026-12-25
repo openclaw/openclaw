@@ -151,6 +151,41 @@ describe("subagent registry cleanup scheduling", () => {
 
   registerSubagentSweepRetainedAuthorityTests(killSessionEntry);
 
+  it("keeps a yielded parent's turn only while the agent can resume it", async () => {
+    const endedAt = Date.now() - 6 * 60_000;
+    const { entry, runs, sweeper } = createHarness(
+      createSubagentRunRecord({
+        runId: "delivered",
+        createdAt: endedAt - 1000,
+        endedAt,
+        spawnMode: "session",
+        expectsCompletionMessage: true,
+        cleanupCompletedAt: endedAt,
+        delivery: { status: "delivered" },
+        requesterSettleWake: { status: "dispatching", attemptCount: 1, requesterYieldBatch: true },
+      }),
+    );
+    const orphan = {
+      ...entry,
+      runId: "orphan",
+      childSessionKey: "agent:main:subagent:orphan",
+      requesterAgentId: "removed",
+      requesterSessionKey: "agent:removed:main",
+    };
+    runs.set(orphan.runId, orphan);
+    subagentRuns.retireCompletionAuthority(entry);
+    subagentRuns.retireCompletionAuthority(orphan);
+
+    await sweeper.sweepOnce();
+    expect(runs.has(entry.runId)).toBe(true);
+    expect(runs.has(orphan.runId)).toBe(false);
+
+    const settled = { ...entry, requesterSettleWake: undefined };
+    runs.set(entry.runId, copySubagentRunRuntimeOwner(entry, settled));
+    await sweeper.sweepOnce();
+    expect(runs.has(entry.runId)).toBe(false);
+  });
+
   it.each(["terminal", "running"] as const)(
     "only gives ended %s children requester-wake priority over pending cleanup",
     async (executionStatus) => {

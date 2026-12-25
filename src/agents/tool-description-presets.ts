@@ -73,7 +73,7 @@ export function describeSessionsListTool(
       ? "Embedded inventory has no personal pin state. To list your pins, use a signed-in Gateway chat."
       : "pinned selects the signed-in requester's sidebar; omitted pin state is unknown.",
     "Metadata-only by default. limit defaults to 100; larger requests stay valid but limitApplied never exceeds 200. count is this page, not an inventory total. Continue with nextOffset and identical filters while hasMore; truncationReason names a scan/byte budget. Pages are live: deduplicate by agentId/key/sessionId or restart for a fresh inventory. archived=all includes active and archived rows.",
-    "Preview recent messages inline via includeLastMessage/messageLimit; includeDerivedTitles adds derived titles. enrichmentOmitted means previews exceeded the byte budget; read history separately.",
+    "Preview recent messages inline via includeLastMessage/messageLimit (up to 20 per session); includeDerivedTitles adds derived titles. enrichmentOmitted means previews exceeded the byte budget; read history separately.",
     "hasBoard reports saved dashboard presence without content; omitted means unknown, not empty. Use before history/send target selection.",
     "Never loop-poll sessions_list for children; check status only on demand, debug, or intervention.",
     ...(options?.sessionLinkBase ? [describeSessionLinkRule(options.sessionLinkBase)] : []),

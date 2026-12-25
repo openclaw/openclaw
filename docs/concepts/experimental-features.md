@@ -153,22 +153,26 @@ OpenClaw ID lets you open this claw from your other devices without opening a po
 }
 ```
 
-No service URL has a production default yet. The Gateway reports `unconfigured` until a relay is set. The default v1 settings apply without a restart. [OpenClaw ID v2](/gateway/config-gateway#openclaw-id-protocol) needs an explicit protocol choice and a Gateway restart.
+No service URL has a production default yet. The Gateway reports `unconfigured` until a relay and, on v2, `issuerUrl`, `discoveryUrl`, and `loaderDomain` are set. New setups use [OpenClaw ID v2](/gateway/config-gateway#openclaw-id-protocol).
 
 <a id="make-a-claw-reachable" />
 
 ### Turn on remote access
 
-1. With the lab on, open the account menu (your avatar, bottom left of the sidebar) and choose **Sign in with OpenClaw ID**.
-2. Choose **Turn on remote access**. If setup asks for a **Link code**, get one from **Add a claw** at `https://claws.<loaderDomain>/link`.
-3. Save the recovery kit (`OCK1-…`) and confirm that you saved it. The kit never leaves the browser.
-4. Setup links the claw and approves this browser as an owner device. The address is `<name>-<account tag>.<loaderDomain>`. Without a link code, the claw is linked locally and you can publish it later.
+1. Open the account menu (your avatar, bottom left).
+   - **v2:** choose **Set up remote access**, then sign in. If setup can't start yet, OpenClaw says why first.
+   - **v1** (`protocol: "v1"`): choose **Sign in with OpenClaw ID**, then **Turn on remote access**. If setup asks for a **Link code**, get one from **Add a claw** at `https://claws.<loaderDomain>/link`.
+2. Choose a name. The address is `<name>-<account tag>.<loaderDomain>`.
+3. Save the recovery kit (`OCK1-…` on v1, `OCK2-…` on v2) and confirm that you saved it. The kit never leaves the browser.
+4. Finish setup. V1 approves this browser as an owner device; without a link code, you publish the claw later. On v2, add your first remote browser with the kit.
 
 You can do this on the computer that runs the claw (direct loopback), or as an **admin** through a personal sign-in such as Tailscale Serve, Cloudflare Access, another trusted proxy, or an enterprise principal. It is refused for shared token or password connections over the network, members, non-administrators, and connections over the OpenClaw ID tunnel.
 
-Through a personal sign-in, setup also tries to [link OpenClaw ID to your profile](#link-openclaw-id-to-your-profile). If it cannot, [invite yourself to your existing profile](#invite-someone-who-already-has-a-profile) from an approved owner browser, with your current role.
+Through a personal sign-in, setup also tries to [link OpenClaw ID to your profile](#link-openclaw-id-to-your-profile). If it cannot, on v1 [invite yourself to your existing profile](#invite-someone-who-already-has-a-profile) from an approved owner browser, with your current role. On v2, your devices appear as the shared owner.
 
 The Gateway log records who ran each step (`openclaw-id: remote access …`).
+
+New setups use v2 unless you [select v1](/gateway/config-gateway#openclaw-id-protocol). V2 setup needs HTTPS or localhost and refuses an OpenClaw ID linked to another profile. Upgrades and resets need a local connection. Without a personal sign-in, [connect over SSH](/gateway/remote#set-up-openclaw-id-over-ssh).
 
 ### Sign in with OpenClaw ID
 
@@ -184,10 +188,10 @@ Signing in alone grants no access. The Mac app keeps its own account, separate f
 
 ### Link OpenClaw ID to your profile
 
-Through a personal sign-in, choose **Settings → Profile → Identity → OpenClaw ID → Link**. If you already signed in with OpenClaw ID here, you may not need a second code.
+Through a personal sign-in, choose **Settings → Profile → Identity → OpenClaw ID → Link**. You may not need a second code.
 
 - Your OpenClaw ID email must be verified and match the email you connected with (your Tailscale login or trusted-proxy identity). Email aliases on your profile do not count.
-- If the emails differ, or your sign-in is not an email address, ask an owner to [invite you to your existing profile](#invite-someone-who-already-has-a-profile).
+- Otherwise, unless you own the claw on v2, ask an owner to [invite you to your existing profile](#invite-someone-who-already-has-a-profile).
 - An account links to one profile only. Linking one that belongs to another profile is refused. Merging profiles in **Users** keeps the link.
 
 Once the claw's owner account is linked to your profile, owner devices appear as you instead of the shared owner. Linking does not change permissions. **Unlink** returns owner devices to the shared owner on their next connection; sessions they already created do not change.
@@ -204,7 +208,7 @@ Adding presets rewrites the config file as JSON and removes JSON5 comments. The 
 
 **Choose a role.** On **Access**, pick the invite's role from the defined roles. **Operator** is preselected when defined; otherwise the first role alphabetically. Roles with `operator.admin` are marked **Administrator access** and need confirmation. With no roles defined, add one in config first. Role names use 1–64 lowercase letters, digits, `-`, or `_`, and start with a letter.
 
-**Change a role.** An owner or `operator.admin` administrator uses **Settings → Team → Roles** (`users.setRole`). The member's connections and active work stop, and they reconnect with the new permissions without another device approval. Editing a role definition also reconnects affected members.
+**Change a role.** An owner or `operator.admin` administrator uses **Settings → Team → Roles** (`users.setRole`). The member's connections close, and they reconnect with the new permissions without another device approval. Lowering the role also [stops their running work](/concepts/multi-user#lowering-someones-role). Editing a role definition also reconnects affected members.
 
 **Missing role.** A member whose role has no definition cannot connect and shows as **Blocked** with the missing role's name. Assign another role to restore access.
 

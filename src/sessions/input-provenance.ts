@@ -22,6 +22,7 @@ export type InputProvenance = {
   jobId?: string;
   runId?: string;
   completedToolCall?: { id: string; result: string };
+  mcpTask?: true;
 };
 
 export function isHostGeneratedInputProvenance(provenance: InputProvenance | undefined): boolean {
@@ -155,6 +156,9 @@ export function normalizeInputProvenance(value: unknown): InputProvenance | unde
     if (id && result) {
       provenance.completedToolCall = { id, result };
     }
+  }
+  if (record.mcpTask === true && isExecCompletionInputProvenance(provenance)) {
+    provenance.mcpTask = true;
   }
   return provenance;
 }

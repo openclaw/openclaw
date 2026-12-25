@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -15,6 +16,7 @@ import { normalizeAnyChannelId } from "../../channels/registry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import { findRewrittenSentMedia } from "../../media/sent-media-digests.js";
 import {
   channelRouteTargetsMatchExact,
   stringifyRouteThreadId,
@@ -25,6 +27,7 @@ import {
   formatBtwTextForExternalDelivery,
   getReplyPayloadMetadata,
   hasExplicitReplyTarget,
+  hasReplyPayloadSpeechContent,
   isReplyPayloadTerminalContent,
   type ReplyDeliveryContext,
 } from "../reply-payload.js";
@@ -44,6 +47,23 @@ type MessagingToolDedupeRouteParams = {
   replyDelivery?: ReplyDeliveryContext;
   accountId?: string;
 };
+
+export async function omitRewrittenSentMedia(sent: {
+  messagingToolSentTargets?: MessagingToolSend[];
+  messagingToolSentMediaUrls?: string[];
+}) {
+  const fileName = (url: string) => path.basename(normalizeMediaReferenceForComparison(url));
+  const stale = new Set<string>();
+  const messagingToolSentTargets: MessagingToolSend[] = [];
+  for (const target of sent.messagingToolSentTargets ?? []) {
+    const rewritten = await findRewrittenSentMedia(target);
+    rewritten.forEach((name) => stale.add(name));
+    const mediaUrls = target.mediaUrls?.filter((url) => !rewritten.includes(fileName(url)));
+    messagingToolSentTargets.push({ ...target, mediaUrls });
+  }
+  const sentMediaUrls = sent.messagingToolSentMediaUrls?.filter((url) => !stale.has(fileName(url)));
+  return { messagingToolSentTargets, sentMediaUrls };
+}
 
 export function filterMessagingToolMediaDuplicates(params: {
   payloads: ReplyPayload[];
@@ -160,6 +180,9 @@ export function getMatchingMessagingToolReplyTargets(
     accountId: originAccount,
   });
   return sentTargets.filter((target) => {
+    if (target.partialDelivery) {
+      return false;
+    }
     const targetProvider = normalizeProviderForComparison(target.provider);
     if (targetProvider && targetProvider !== "message" && targetProvider !== provider) {
       return false;
@@ -290,13 +313,14 @@ export function filterMessagingToolReplyPayload(
   },
 ): ReplyPayload[] | Promise<ReplyPayload[]> {
   const metadata = getReplyPayloadMetadata(params.payload);
-  const decision = resolveMessagingToolPayloadDedupe({
+  const route = {
     ...params,
     replyToId: params.payload.replyToId,
     replyToIsExplicit: hasExplicitReplyTarget(params.payload),
     replyToCurrent: params.payload.replyToCurrent,
     replyDelivery: metadata?.replyDelivery,
-  });
+  };
+  const decision = resolveMessagingToolPayloadDedupe(route);
   if (!decision.shouldDedupePayloads) {
     const payloads = [params.payload];
     return params.normalizeSentMediaUrls ? Promise.resolve(payloads) : payloads;
@@ -329,6 +353,8 @@ export function filterMessagingToolReplyPayload(
       params.onDeliveredTerminalDuplicate &&
       decision.matchingRoute &&
       remaining.length === 0 &&
+      !metadata?.precedingInputAnswer &&
+      !hasReplyPayloadSpeechContent(params.payload) &&
       isReplyPayloadTerminalContent(params.payload) &&
       normalizeReplyPayload(params.payload, { applyChannelTransforms: false }) !== null
     ) {
