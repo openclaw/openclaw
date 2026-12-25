@@ -261,6 +261,29 @@ describe("renderSessionProgressCard", () => {
     expect(query(container, ".session-run-spinner")).toBeNull();
   });
 
+  it.each([
+    ["queued", "Queued", false],
+    ["done", "Waiting for delegated work", true],
+  ] as const)(
+    "keeps %s activity beside detached command counts",
+    (sessionStatus, label, delegated) => {
+      const container = mountCard({
+        sessionStatus,
+        startedAt: RUN_STARTED_MS,
+        hasActiveRun: false,
+        runtime: {
+          known: true,
+          connected: true,
+          hasActiveSubagentRun: delegated,
+          backgroundProcessCount: 2,
+        },
+      });
+      expect(query(container, ".session-progress-card__runtime")?.textContent).toBe(
+        `${label} · 2 background commands running`,
+      );
+    },
+  );
+
   it("keeps the wait visible while the process count is unavailable", () => {
     const container = mountCard({
       sessionStatus: "done",

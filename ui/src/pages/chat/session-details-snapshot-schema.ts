@@ -52,6 +52,8 @@ export const detailsSnapshotSchema = json.optional(
           known: json.optionalBoolean,
           connected: json.optionalBoolean,
           hasActiveSubagentRun: json.optionalBoolean,
+          backgroundProcessCount: json.optionalNonnegative,
+          waitingForBackgroundProcess: json.optionalBoolean,
           lastRunError: json.optionalText,
           childError: json.optionalText,
           waitingOn: json.optionalText,

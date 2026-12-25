@@ -171,6 +171,14 @@ suite.define(() => {
           });
           const sessionKey = fixture.selectedSessionKey;
           const selectedSession = fixture.scenario.sessions!.find((row) => row.key === sessionKey)!;
+          const backgroundWait =
+            face === "chat" && !archived && !delayedEnvironment && !closedDetails;
+          if (backgroundWait) {
+            Object.assign(selectedSession, {
+              backgroundProcessCount: 1,
+              waitingForBackgroundProcess: true,
+            });
+          }
           await page.addInitScript(
             ({ key, settings }) => {
               for (const [name, value] of Object.entries(settings.sidebarPrefs)) {
@@ -235,6 +243,9 @@ suite.define(() => {
           const details = await openChatDetails(page);
           const progress = details.locator('[data-progress-card-placement="details"]');
           await progress.getByText("Synthetic project verification is in progress.").waitFor();
+          if (backgroundWait) {
+            await progress.getByText("1 background command running", { exact: false }).waitFor();
+          }
           await page.waitForFunction(
             ({ sessionKey: targetKey, wide }) => {
               const pane = document.querySelector(".chat-pane-cache__pane--active");
