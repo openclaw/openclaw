@@ -24,7 +24,7 @@ Installed plugins and connected apps stay available under your policy.
 - `plugins.entries.codex.enabled` and
   `plugins.entries.codex.config.codexPlugins.enabled` are `true`.
 - Codex app-server reports `0.149.0` or newer. The official plugin ships
-  `@openai/codex` `0.179.0` and may select a newer installed Codex. Newer
+  `@openai/codex` `0.180.0` and may select a newer installed Codex. Newer
   custom, remote, and macOS desktop-owned binaries continue with a compatibility
   warning.
 - The target Codex app-server can see the expected marketplace, plugin, and app

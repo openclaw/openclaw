@@ -100,6 +100,7 @@ export class KnowledgeStorage extends StorageConversations {
     if (!Check(ScribeCheckpointInput, input) || access.scope.visibility !== "private") {
       throw new Error("Scribe progress is kept only in the agent's private store.");
     }
+    this.assertReadable();
     return this.run(access, async () => {
       access.assertCurrent();
       return this.store.withDatabase((db) =>

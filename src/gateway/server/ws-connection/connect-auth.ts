@@ -12,6 +12,7 @@ import {
   deriveDeviceIdFromPublicKey,
   normalizeDevicePublicKeyBase64Url,
 } from "../../../infra/device-identity.js";
+import { loadPairedDevicePairingStoreRecordReadOnly } from "../../../infra/device-pairing-store-readonly.js";
 import {
   CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   deviceBootstrapProfilesEqual,
@@ -21,11 +22,13 @@ import { resolveRuntimeServiceBuildId } from "../../../version.js";
 import { captureGatewayAuthPolicy } from "../../auth-policy.js";
 import { AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET } from "../../auth-rate-limit.js";
 import type { GatewayAuthResult } from "../../auth.js";
+import { CONTROL_UI_ROLE_REFRESH_CAP } from "../../control-ui-bootstrap-contract.js";
 import { getRemoteControlUiIngressContext } from "../../ingress-attribution.js";
 import {
   checkDeviceTokenPeer,
   openclawIdPeerKeyOf,
 } from "../../openclaw-id/device-token-binding.js";
+import { matchesVerifiedIdentity } from "../../operator-identity-scopes.js";
 import { verifyGatewayDeviceToken } from "../../person-device-token.js";
 import { isPublicationTransportScope } from "../../publication-reader.js";
 import { withSerializedCredentialFallbackAttempt } from "../../rate-limit-attempt-serialization.js";
@@ -506,6 +509,33 @@ async function authenticateGatewayConnectCore(
       await rejectGatewayStartupConnect(context);
       return undefined;
     }
+    const proxyAuth = connectAuthState.authResult;
+    if (
+      authResult.reason === "issuer-generation-stale" &&
+      proxyAuth.ok &&
+      proxyAuth.method === "trusted-proxy" &&
+      proxyAuth.user &&
+      device &&
+      connectParams.caps?.includes(CONTROL_UI_ROLE_REFRESH_CAP)
+    ) {
+      const paired = await loadPairedDevicePairingStoreRecordReadOnly(device.id);
+      const person = paired?.tokens?.[role]?.person;
+      if (
+        person?.authPolicy.verifiedIdentity &&
+        matchesVerifiedIdentity(person.authPolicy.verifiedIdentity, proxyAuth.user)
+      ) {
+        markHandshakeFailure("proxy-sign-in-refresh");
+        sendHandshakeErrorResponse(ErrorCodes.UNAVAILABLE, "Sign in again to stay connected", {
+          retryable: true,
+          details: {
+            code: ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE,
+            approvedScopes: person.deviceScopes,
+          },
+        });
+        close(4001, "gateway auth changed");
+        return undefined;
+      }
+    }
     rejectUnauthorized(authResult);
     return undefined;
   }
@@ -613,6 +643,11 @@ async function authenticateGatewayConnectCore(
     scopes = applyConnectionScopeCap({ role, scopes, upgradeReq });
     connectParams.scopes = scopes;
   }
+  const savedAuthPolicy = authResult.deviceTokenPerson?.authPolicy;
+  const pairedByLink =
+    (savedAuthPolicy?.authMethod ?? authMethod) === "bootstrap-token" &&
+    connectAuthState.authOk &&
+    Boolean(connectAuthState.authResult.user);
   const controlUiPairingKind = shouldSkipControlUiPairing({
     isControlUi,
     device,
@@ -625,10 +660,10 @@ async function authenticateGatewayConnectCore(
     ...admission,
     remoteIngressPrincipal,
     authPolicy:
-      authResult.deviceTokenPerson?.authPolicy ??
+      (pairedByLink ? undefined : savedAuthPolicy) ??
       captureGatewayAuthPolicy(context.configSnapshot, {
         role,
-        authMethod,
+        authMethod: pairedByLink ? connectAuthState.authMethod : authMethod,
         authModeOverride: resolvedAuth.modeSource === "override" ? resolvedAuth.mode : undefined,
         verifiedIdentity: authResult.user,
         delegation: authResult.delegation,

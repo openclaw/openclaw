@@ -391,6 +391,7 @@ export {
   runSetupWizardPrepare,
   type WizardPrompter,
 } from "../test-utils/plugin-setup-wizard.js";
+export { createExporterDiagnosticsForTest } from "../plugins/service-diagnostics.test-support.js";
 export { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 export { registerSkillsChangeListener } from "../skills/runtime/refresh-state.js";
 type AdmittedHostCapabilityTestFixtureFactory =

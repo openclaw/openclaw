@@ -17,10 +17,9 @@ vi.mock("openclaw/plugin-sdk/media-runtime", async () => {
 installSignalToolResultTestHooks();
 
 it("reports malformed base64 attachments unavailable without writing media", async () => {
-  const { replyMock, signalRpcRequestMock, sendMock } = signalToolResultMocks;
+  const { replyMock, signalRpcRequestMock } = signalToolResultMocks;
   configureSignalToolResultTest({ autoStart: false }, { visibleReplies: "automatic" });
   replyMock.mockResolvedValue({ text: "ok" });
-  sendMock.mockResolvedValue({ messageId: "1700000000002" });
   signalRpcRequestMock.mockResolvedValue({
     data: "iVBORw0KGgoAAAANSUhE%%%UgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2Nk+M/wHwAF/gL+M6Q10QAAAABJRU5ErkJggg==",
   });

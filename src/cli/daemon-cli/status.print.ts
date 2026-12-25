@@ -35,7 +35,7 @@ import {
 import { defaultRuntime } from "../../runtime.js";
 import { displayPath } from "../../utils.js";
 import { formatCliCommand } from "../command-format.js";
-import { quoteCliArg } from "../quote-cli-arg.js";
+import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
 import {
   createCliStatusTextStyles,
   formatGatewayCrashHistory,
@@ -115,7 +115,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   if (service.command?.programArguments?.length) {
     printInfo(
       managerUnavailable ? "Recorded command:" : "Command:",
-      terminalText`${service.command.programArguments.join(" ")}`,
+      terminalText`${formatServiceCommand(service.command.programArguments)}`,
     );
   }
   if (service.command?.sourcePath) {
@@ -179,6 +179,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   }
 
   if (status.config) {
+    const displayLimit = 5;
     for (const [kind, config] of [
       ["cli", status.config.cli],
       ["service", status.config.daemon],
@@ -191,20 +192,26 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       if (!config.valid && config.issues?.length) {
         const issueLabel =
           kind === "cli" ? "Warning: Config issue:" : "Warning: Service config issue:";
-        for (const issue of config.issues.slice(0, 5)) {
+        for (const issue of config.issues.slice(0, displayLimit)) {
           printWarning(
             terminalText`${issueLabel} ${formatConfigIssueLine(issue, "", { normalizeRoot: true })}`,
           );
+        }
+        if (config.issues.length > displayLimit) {
+          printWarning(`Showing ${displayLimit} of ${config.issues.length} config issues.`);
         }
       }
       if (config.warnings?.length && (kind === "cli" || config !== status.config.cli)) {
         const warningsLabel =
           config.path === status.config.cli.path ? "Config warnings:" : "Service config warnings:";
         printWarning(warningsLabel);
-        for (const warning of config.warnings.slice(0, 5)) {
+        for (const warning of config.warnings.slice(0, displayLimit)) {
           printWarning(
             terminalText`${formatConfigIssueLine(warning, "-", { normalizeRoot: true })}`,
           );
+        }
+        if (config.warnings.length > displayLimit) {
+          printWarning(`Showing ${displayLimit} of ${config.warnings.length} config warnings.`);
         }
       }
     }

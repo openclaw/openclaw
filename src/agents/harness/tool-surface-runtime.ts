@@ -40,6 +40,7 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   "forceDirectMessageTool" | "toolsEnabled" | "isRawModelRun"
 > & {
   abortSignal?: AbortSignal;
+  subagentResultSource?: Parameters<typeof createCodeModeTools>[0]["subagentResultSource"];
   executeTool?: ToolSearchCatalogToolExecutor;
   presentation?: AgentToolSurfacePresentation;
   forceMessageTool?: boolean;

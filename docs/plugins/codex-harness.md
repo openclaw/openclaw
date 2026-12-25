@@ -18,7 +18,7 @@ Turns without a source conversation, such as operator CLI turns, return their fi
 
 - The official `@openclaw/codex` plugin installed. Include `codex` in
   `plugins.allow` if your config uses an allowlist.
-- The managed Codex binary. The plugin ships `@openai/codex` `0.179.0` and can use a [newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex) from `PATH`.
+- The managed Codex binary. The plugin ships `@openai/codex` `0.180.0` and can use a [newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex) from `PATH`.
 - Custom, remote, and macOS desktop-owned app-servers must report version `0.149.0` or newer. Newer versions continue with a compatibility warning.
 - Node.js on the remote app-server host when `remoteWorkspaceRoot` is set and workspace attachments must be transferred.
 - Codex auth through `openclaw models auth login --provider openai`, an OpenAI API-key auth profile, or [your native Codex login](/plugins/codex-harness/native-features#share-threads-with-codex-desktop-and-cli).

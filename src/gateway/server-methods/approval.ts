@@ -140,7 +140,7 @@ async function applyApprovalDecision<TPayload>(params: {
   forceMalformedDeny: boolean;
   resolver: OperatorApprovalResolver;
   localResolvedBy: string | null;
-  operatorReview: { reviewerId?: string; note?: string };
+  operatorReview: { reviewerId?: string };
   grantExpiresAtMs?: number;
   guard: OperatorApprovalStoreGuard;
 }): Promise<ApplyApprovalDecisionResult<TPayload>> {
@@ -358,11 +358,9 @@ export function createApprovalHandlers(
         return;
       }
       const { guard: approvalGuard, readCurrent } = retainedApproval;
-      const liveExec =
-        record.kind === "exec" ? params.execApprovalManager.getLiveSnapshot(record.id) : null;
       const liveRecord =
         record.kind === "exec"
-          ? liveExec
+          ? params.execApprovalManager.getLiveSnapshot(record.id)
           : record.kind === "plugin"
             ? params.pluginApprovalManager.getLiveSnapshot(record.id)
             : params.systemAgentApprovalManager?.getLiveSnapshot(record.id);
@@ -442,12 +440,7 @@ export function createApprovalHandlers(
           forceMalformedDeny,
           resolver,
           localResolvedBy,
-          operatorReview: {
-            ...approvalReviewer(client, Boolean(custody)),
-            note: liveExec?.request.acceptsNote
-              ? normalizeOptionalString(resolveParams?.note)
-              : undefined,
-          },
+          operatorReview: approvalReviewer(client, Boolean(custody)),
           guard: { family: approvalGuard.family, assertCurrent },
           manager:
             record.kind === "exec"
