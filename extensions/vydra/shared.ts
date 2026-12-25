@@ -303,6 +303,9 @@ export async function runVydraGeneration(
         resolveVydraErrorMessage(submitted) ?? `${operationLabel} response missing job id`,
       );
     }
+    if (deadline) {
+      deadline.label = `Vydra job ${jobId}`;
+    }
     completedPayload = await pollProviderOperationJson<unknown>({
       url: `${baseUrl}/jobs/${jobId}`,
       signal: params.signal,

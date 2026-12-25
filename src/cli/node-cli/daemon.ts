@@ -9,6 +9,7 @@ import {
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
 import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
+import { normalizePathForComparison, resolveStateDir } from "../../config/paths.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
@@ -31,6 +32,7 @@ import {
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
 } from "../../daemon/runtime-pin-state.js";
+import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
@@ -95,6 +97,16 @@ function renderNodeServiceStartHints(): string[] {
   });
 }
 
+function formatNodeStateSelectors(
+  env: Record<string, string | undefined>,
+  stateDir: string,
+): string[] {
+  return [
+    ...(env.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
+    ...(env.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
+  ];
+}
+
 export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const { json, stdout, warnings, warn, emit, emitMessage, fail } =
     createDaemonInstallActionContext(opts.json);
@@ -142,6 +154,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
   const installEnv: NodeJS.ProcessEnv = {
     ...process.env,
+    OPENCLAW_HOME: process.env.OPENCLAW_HOME,
     OPENCLAW_WRAPPER:
       process.env.OPENCLAW_WRAPPER ?? existingManagedCommand?.environment?.OPENCLAW_WRAPPER,
   };
@@ -227,6 +240,30 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     if (!json) {
       defaultRuntime.log(`Reinstall with: ${formatCliCommand("openclaw node install --force")}`);
     }
+    return;
+  }
+  const serviceEnv = mergeGatewayServiceEnv(process.env, existingServiceCommand);
+  const serviceState = resolveStateDir(serviceEnv);
+  const shellState = resolveStateDir(process.env);
+  if (
+    existingManagedCommand &&
+    normalizePathForComparison(serviceState) !== normalizePathForComparison(shellState)
+  ) {
+    const keep = [
+      ...formatNodeStateSelectors(serviceEnv, serviceState).map((value) => `${value} set`),
+      ...["OPENCLAW_HOME", "OPENCLAW_STATE_DIR"]
+        .filter((key) => process.env[key] && !serviceEnv[key])
+        .map((key) => `${key} unset`),
+    ];
+    fail(
+      `The node service uses the pairing in ${serviceState}, but this shell uses ${shellState}. The service was not changed.`,
+      [
+        ...(keep.length
+          ? [`To keep the current pairing, reinstall the node with ${keep.join(" and ")}.`]
+          : []),
+        `To use ${shellState} instead, pair a node from this shell if it has none. If the Gateway uses Cloudflare Access, set its variables in this shell. Then run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
+      ],
+    );
     return;
   }
 
@@ -319,11 +356,17 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       installed: existingManagedCommand,
     });
   }
+  const updateSelectors =
+    process.platform === "win32" ? [] : formatNodeStateSelectors(environment, shellState);
+  const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
+    "openclaw",
+    "npx -y openclaw@latest",
+  );
   const installationMessage = [
     `OpenClaw ${VERSION}`,
     `Runtime: ${runtime} (${programArguments[0]})`,
     `Service command: ${programArguments.map(quoteCliArg).join(" ")}`,
-    `Update this node: ${formatCliCommand("openclaw node install --force", installEnv).replace("openclaw", "npx -y openclaw@latest")}`,
+    `Update this node: ${[...(updateSelectors.length ? ["env"] : []), ...updateSelectors, updateCommand].join(" ")}`,
   ].join("\n");
 
   if (!json) {

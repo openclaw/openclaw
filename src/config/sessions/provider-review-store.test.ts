@@ -123,6 +123,9 @@ it.each(["default", "shared"] as const)(
         });
         expect(entry()?.providerReview).toEqual(review);
         expect(pauseError(entry())).toContain("paused as a precaution");
+        expect(pauseError({ ...original, providerReview: review, archivedAt: 1 })).toContain(
+          "is archived",
+        );
         const newer = { ...review, id: "review-2" };
         await compare(selectedTarget, newer, review);
         expect(entry()?.providerReview).toEqual(newer);
