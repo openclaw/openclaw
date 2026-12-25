@@ -39,7 +39,7 @@ separately. Health timings include the complete response body. The ordinary
 chat pairs start and finish with no eligible idle work. Docker also finishes
 the two startup inventories for persistent commands before the first ordinary
 chat. The acceptance summary compares elapsed time from launch through completion
-of this wait, as well as readiness and chat timings. It includes all Gateway engine operations
+of this wait and the chat connection, as well as readiness and chat timings. It includes all Gateway engine operations
 through shutdown in the whole-sample totals. The acceptance summary uses the
 requested number of ordinary pairs, five by default.
 Per-chat engine counts include operations with a positive measured overlap with the chat. Engine

@@ -937,6 +937,7 @@ for line in sys.stdin:
         await until(() => dockerOrphanChecks(commands()) >= 2, "Docker startup orphan checks");
       }
       const startupEngineWaitMs = performance.now() - startupEngineWait;
+      await connect();
       const measurementReadyMs = performance.now() - startedAt;
       const first = await measured("first", key(0), runtimeFor(key(0)));
       const warm = [];
