@@ -4,7 +4,6 @@ import { mkdirSync, readdirSync } from "node:fs";
 import nodePath from "node:path";
 import { afterEach, beforeEach, expect, it, vi, afterAll, describe } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createContextEngineLogicalTurnLease } from "../agents/harness/context-engine-logical-turn.js";
 import { ensureCliPluginRegistryLoaded } from "../cli/plugin-registry-loader.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -40,6 +39,7 @@ import { getProcessStartTime } from "../shared/pid-alive.js";
 import { seedNativeVersionZeroState } from "../state/native-version-zero.test-support.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
+import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { LegacyContextEngine } from "./legacy.js";
 import { registerLegacyContextEngine } from "./legacy.registration.js";
 import {
@@ -73,14 +73,14 @@ import {
 import type { ContextEngine } from "./types.js";
 
 describe("selection", () => {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempDirs = useSessionStoreTempDirs(afterEach, "context-engine-selection-");
   const engineId = "synthetic-engine";
   const ownerId = "synthetic-owner";
   const selectedConfig = { plugins: { slots: { contextEngine: engineId } } };
   const legacySelection = { id: "legacy", owner: undefined, failure: undefined };
 
   beforeEach(async () => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("context-engine-selection-"));
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make());
     await resetContextEngineRuntimeQuarantineForTests();
   });
   afterEach(async () => {
