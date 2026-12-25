@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { createGatewayMethodDescriptorsFromHandlers } from "../src/gateway/methods/registry.js";
 import { createLazyCoreHandlers } from "../src/gateway/server-methods/lazy-core-handlers.js";
+import { GatewayRpcDiagnostics } from "../src/gateway/server/ws-connection/request-diagnostics.js";
 import {
   connectOk,
   getGatewayTestPort,
@@ -17,11 +18,18 @@ import {
   trackConnectChallengeNonce,
 } from "../src/gateway/test-helpers.js";
 import {
+  createQueuedDiagnosticPhaseEmitter,
+  emitWorkerRequestDiagnosticEvent,
   emitTrustedDiagnosticEventWithPrivateData,
   onTrustedInternalDiagnosticEvent,
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../src/infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../src/infra/diagnostic-trace-context.js";
+import { capturePostgresTrace } from "../src/infra/diagnostic-trace-propagation.js";
 import type {
   OpenClawPluginApi,
   OpenClawPluginServiceContextV2,
@@ -31,6 +39,7 @@ import {
   createTestPluginServiceScheduler,
 } from "../src/plugin-sdk/plugin-test-api.js";
 import { createEmptyPluginRegistry } from "../src/plugins/registry-empty.js";
+import { createExporterDiagnosticsForTest } from "../src/plugins/service-diagnostics.test-support.js";
 import { createDeferredCore } from "../src/shared/deferred.js";
 import { withEnvAsync } from "../src/test-utils/env.js";
 import { startLocalOtlpReceiver } from "./e2e/qa-lab/runtime/otel-test-support.js";
@@ -376,27 +385,143 @@ async function assertGatewayExporters() {
   }
 }
 
+function withLocalExporters(run: () => Promise<void>) {
+  return withEnvAsync(
+    {
+      ...Object.fromEntries(
+        Object.keys(process.env)
+          .filter(
+            (key) =>
+              key.startsWith("OTEL_") ||
+              key.startsWith("OPENCLAW_PROXY_") ||
+              /^(?:https?|all|no)_proxy$/i.test(key) ||
+              key === "NODE_USE_ENV_PROXY",
+          )
+          .map((key) => [key, undefined]),
+      ),
+      OPENCLAW_OTEL_PRELOADED: "0",
+      OTEL_SDK_DISABLED: "false",
+      OTEL_NODE_RESOURCE_DETECTORS: "none",
+    },
+    run,
+  );
+}
+
 it(
   "exports RPC phases and completed event-loop windows through the same Gateway exporters",
-  () =>
-    withEnvAsync(
-      {
-        ...Object.fromEntries(
-          Object.keys(process.env)
-            .filter(
-              (key) =>
-                key.startsWith("OTEL_") ||
-                key.startsWith("OPENCLAW_PROXY_") ||
-                /^(?:https?|all|no)_proxy$/i.test(key) ||
-                key === "NODE_USE_ENV_PROXY",
-            )
-            .map((key) => [key, undefined]),
-        ),
-        OPENCLAW_OTEL_PRELOADED: "0",
-        OTEL_SDK_DISABLED: "false",
-        OTEL_NODE_RESOURCE_DETECTORS: "none",
-      },
-      assertGatewayExporters,
-    ),
+  () => withLocalExporters(assertGatewayExporters),
   120_000,
 );
+
+it("shares PostgreSQL queue capacity through RPC settlement and accounts for omitted batches", () =>
+  withLocalExporters(async () => {
+    const { createDiagnosticsOtelService } =
+      await import("../extensions/diagnostics-otel/runtime-api.js");
+    const receiver = startLocalOtlpReceiver();
+    const { diagnostics, lease } = createExporterDiagnosticsForTest("diagnostics-otel");
+    const service = createDiagnosticsOtelService();
+    const port = await receiver.listen();
+    const ctx = {
+      config: {
+        diagnostics: {
+          otel: {
+            enabled: true,
+            traces: true,
+            metrics: false,
+            logs: false,
+            endpoint: "http://127.0.0.1:" + port,
+          },
+        },
+      },
+      stateDir: process.env.OPENCLAW_STATE_DIR!,
+      logger: { info() {}, warn() {}, error() {}, debug() {} },
+      internalDiagnostics: diagnostics,
+    };
+    const statement = {
+      operation: "SELECT",
+      store: "agent",
+      outcome: "ok",
+      startedAt: Date.now(),
+      durationMs: 1,
+    } as const;
+    const full = Array.from({ length: 1024 }, () => statement);
+    const begin = (request = createDiagnosticTraceContext()) =>
+      runWithDiagnosticTraceContext(request, () => {
+        const rpc = new GatewayRpcDiagnostics("chat.history", "control-ui");
+        const traceparent = capturePostgresTrace(request)!.traceparent;
+        const phase = createQueuedDiagnosticPhaseEmitter()!;
+        return {
+          rpc,
+          read: (statements: typeof full, dropped = 0) =>
+            phase(
+              {
+                name: "session.history.read",
+                startedAt: statement.startedAt,
+                endedAt: statement.startedAt + 1,
+                durationMs: 1,
+                details: { interval: true },
+              },
+              { traceparent, statements, dropped },
+            ),
+          write: (statements: typeof full, dropped = 0, failed?: true) =>
+            runWithDiagnosticTraceContext(request, () =>
+              emitWorkerRequestDiagnosticEvent(
+                {
+                  type: "worker.request",
+                  kind: "sqlite_writer",
+                  requestClass: "session.transcript.append",
+                  phase: "completed",
+                  queueDepth: 0,
+                  durationMs: 1,
+                },
+                { traceparent, statements, dropped, failed },
+              ),
+            ),
+        };
+      });
+    try {
+      await withEnvAsync({ OTEL_BSP_MAX_QUEUE_SIZE: "16384" }, () =>
+        Promise.resolve(service.start(ctx)),
+      );
+      const first = begin();
+      for (let i = 0; i < 4; i++) {
+        first.read(full);
+        first.write(full);
+      }
+      const second = begin();
+      second.write(full, 3, true);
+      await waitForDiagnosticEventsDrained();
+      second.write([], 0, true);
+      second.read([statement], 2);
+      second.write([statement], 2);
+      second.rpc.finish("returned");
+      await waitForDiagnosticEventsDrained();
+      first.rpc.finish("returned");
+      await waitForDiagnosticEventsDrained();
+      const reused = begin();
+      reused.write([statement]);
+      reused.rpc.finish("returned");
+      await waitForDiagnosticEventsDrained();
+      await service.stop?.(ctx);
+      const spans = receiver.capturedSpans;
+      const dispatches = spans.filter((span) => span.name === "openclaw.gateway.rpc.dispatch");
+      expect(dispatches).toHaveLength(3);
+      const [overflow, accepted, recovered] = dispatches;
+      expect(overflow?.attributes).toMatchObject({
+        "openclaw.postgresql.statements_dropped": 1027 + 6,
+        "openclaw.postgresql.requests_dropped": 4,
+        "openclaw.postgresql.failed_requests_dropped": 2,
+      });
+      const requests = spans.filter((span) => span.name === "openclaw.postgresql.request");
+      expect(requests.map((span) => span.parentSpanId)).toEqual([
+        ...Array<string | undefined>(8).fill(accepted?.spanId),
+        recovered?.spanId,
+      ]);
+      expect(spans.indexOf(accepted!)).toBeLessThan(spans.indexOf(requests[0]!));
+      expect(spans.filter((span) => span.name === "SELECT agent")).toHaveLength(8193);
+    } finally {
+      await service.stop?.(ctx);
+      lease.revoke();
+      await receiver.close();
+    }
+  }));

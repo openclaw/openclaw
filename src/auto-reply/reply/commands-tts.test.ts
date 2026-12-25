@@ -1,9 +1,7 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import {
@@ -14,6 +12,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import type { TtsProviderAttempt, TtsResult, TtsStatusEntry } from "../../tts/tts-runtime-types.js";
 
 const ttsMocks = vi.hoisted(() => ({
@@ -55,7 +54,7 @@ type TtsCommandResult = Awaited<ReturnType<typeof handleTtsCommands>>;
 type TtsCommandParams = Parameters<typeof handleTtsCommands>[0];
 
 afterEach(() => memorySessionActorOwners.reset());
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-tts-");
 
 function buildTtsParams(
   commandBodyNormalized: string,
@@ -108,7 +107,7 @@ function attempt(
 }
 
 async function transcriptFixture(agentId = "main", sessionKey = "session-key", sessionId = "s1") {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-tts-latest-"));
+  const tempDir = tempDirs.make();
   const storePath = path.join(tempDir, "sessions.json");
   const sessionEntry: SessionEntry = { sessionId, updatedAt: 1 };
   const scope = {
@@ -157,7 +156,7 @@ describe("handleTtsCommands status fallback reporting", () => {
   });
 
   it("replies with repair guidance without overwriting malformed preferences", async () => {
-    const prefsPath = path.join(tempDirs.make("openclaw-tts-command-prefs-"), "tts.json");
+    const prefsPath = path.join(tempDirs.make(), "tts.json");
     const malformed = '{"tts":{"provider":"custom",';
     fs.writeFileSync(prefsPath, malformed);
     ttsMocks.resolveTtsPrefsPathAsync.mockResolvedValue(prefsPath);
