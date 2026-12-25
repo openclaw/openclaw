@@ -99,29 +99,34 @@ export async function rememberGeneratedAuthOrders(snapshot: ConfigFileSnapshot) 
   if (!generated.length && !chosen.size) {
     return;
   }
-  await updateGeneratedOrders((provider) => chosen.has(provider), generated);
+  await updateGeneratedOrders(
+    (provider) => chosen.has(provider),
+    generated.map(([provider, ids]) => [provider, JSON.stringify(ids)]),
+  );
 }
 
 export async function forgetEditedAuthOrders(paths: readonly string[]) {
-  await updateGeneratedOrders((provider) => changesOrder(paths, provider), []);
+  const removed = await updateGeneratedOrders((provider) => changesOrder(paths, provider), []);
+  return removed.length ? () => updateGeneratedOrders(() => false, removed) : undefined;
 }
 
 async function updateGeneratedOrders(
   clear: (provider: string) => boolean,
-  generated: [string, string[]][],
+  generated: [string, string][],
 ) {
+  const removed: [string, string][] = [];
   const result = await updateAuthProfileStoreWithLock({
     sharedStoreWrite: true,
     updater: (store) => {
       let changed = false;
-      for (const provider of Object.keys(store.generatedOrder ?? {})) {
+      for (const [provider, source] of Object.entries(store.generatedOrder ?? {})) {
         if (store.generatedOrder && clear(provider)) {
+          removed.push([provider, source]);
           delete store.generatedOrder[provider];
           changed = true;
         }
       }
-      for (const [provider, ids] of generated) {
-        const source = JSON.stringify(ids);
+      for (const [provider, source] of generated) {
         if (store.generatedOrder?.[provider] !== source) {
           store.generatedOrder = { ...store.generatedOrder, [provider]: source };
           changed = true;
@@ -135,4 +140,5 @@ async function updateGeneratedOrders(
       "Could not save the account order for review. Run openclaw doctor --fix again.",
     );
   }
+  return removed;
 }

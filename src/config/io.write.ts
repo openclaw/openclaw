@@ -622,6 +622,7 @@ export async function writeConfigFileFromContext(
         "Cleared agents.defaults.sessionStore.agentId because session.store changed. Set that owner path explicitly to assign the destination store's owner.",
       );
     }
+    let restoreOrders: (() => Promise<unknown>) | undefined;
     if (
       (options.auditOrigin === "cli" || options.auditOrigin === "config-rpc") &&
       !isDeepStrictEqual(snapshot.sourceConfig.auth?.order, sourceConfigForPreflight.auth?.order)
@@ -629,7 +630,7 @@ export async function writeConfigFileFromContext(
       await withConfigWriteState(acceptedStateSelection, async () => {
         const { forgetEditedAuthOrders } =
           await import("../commands/doctor/shared/legacy-config-auth-order.js");
-        await forgetEditedAuthOrders([...changedPaths]);
+        restoreOrders = await forgetEditedAuthOrders([...changedPaths]);
       });
     }
     setDeferredPluginMigrationConfigFacts(sourceConfigForPreflight, pendingMigrations);
@@ -645,6 +646,10 @@ export async function writeConfigFileFromContext(
         restoreFile,
         restoreEffects: async (assertCurrent) => {
           assertCurrent();
+          if (restoreOrders) {
+            await withConfigWriteState(acceptedStateSelection, restoreOrders);
+            assertCurrent();
+          }
           await withConfigWriteState(acceptedStateSelection, () =>
             restoreConfigSnapshotAuditRecordAsync(
               {

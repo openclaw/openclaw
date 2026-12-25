@@ -718,7 +718,8 @@ export function createModelAuthAvailabilityResolver(
           ),
       explicitOrder: order.hasExplicitOrder,
       preserveProfilePriority: options.preserveProfilePriority,
-      ...(policy.hasDirectFallback && !order.subscriptionProfileId
+      ...(policy.hasDirectFallback &&
+      (!order.subscriptionProfileId || envAuth(provider)?.mode === "oauth")
         ? { fallback: policy.direct }
         : {}),
     });
@@ -841,19 +842,17 @@ export function createModelAuthAvailabilityResolver(
           routeResolution,
         };
       }
-      const plan = sourcePlanForTarget(
-        provider,
-        basePolicy,
-        profileOrder(provider, ref),
-        () => baseTarget,
-        {
-          profileLock: modelLock,
-          boundProfileId,
-        },
-      );
+      const order = profileOrder(provider, ref);
+      const plan = sourcePlanForTarget(provider, basePolicy, order, () => baseTarget, {
+        profileLock: modelLock,
+        boundProfileId,
+      });
       const decision = selectProviderModelAuthSources({ provider, plan });
       if (decision.kind === "rejected") {
         return { ...rejectedProfileEvaluation(decision, plan, baseTarget), routeResolution };
+      }
+      if (decision.selection.kind === "none" && order.subscriptionProfileId) {
+        return { availability: false, unavailableReason: "auth-failed", routeResolution };
       }
       return routeResolution
         ? { availability: undefined, routeResolution }

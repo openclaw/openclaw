@@ -510,10 +510,14 @@ async function resolveApiKeyForProviderCoreInner(input: {
     if (!resolved) {
       return null;
     }
+    const isOAuth = resolved.source.includes("OAUTH_TOKEN");
+    if (selection?.subscriptionProfileId && !isOAuth) {
+      return null;
+    }
     const mode = resolveDirectProviderCredentialMode({
       cfg,
       provider,
-      inferredMode: resolved.source.includes("OAUTH_TOKEN") ? "oauth" : "api-key",
+      inferredMode: isOAuth ? "oauth" : "api-key",
     });
     if (mode === "api-key") {
       assertInlineSourceUsable(resolved.source);
@@ -533,10 +537,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
       mode,
     };
   };
-  if (
-    params.credentialPrecedence === "env-first" &&
-    (authOverride === "api-key" || !selection?.subscriptionProfileId)
-  ) {
+  if (params.credentialPrecedence === "env-first") {
     const auth = await resolveEnvAuth();
     if (auth) {
       return auth;
@@ -660,6 +661,10 @@ async function resolveApiKeyForProviderCoreInner(input: {
     throw refreshFailure;
   }
 
+  const envAuth = await resolveEnvAuth();
+  if (envAuth) {
+    return envAuth;
+  }
   if (selection?.subscriptionProfileId) {
     if (order.length > 0) {
       throw new ProviderAuthError(
@@ -674,10 +679,6 @@ async function resolveApiKeyForProviderCoreInner(input: {
       modelId: params.modelId,
       authMode: store.profiles[selection.subscriptionProfileId]?.type,
     });
-  }
-  const envAuth = await resolveEnvAuth();
-  if (envAuth) {
-    return envAuth;
   }
 
   const managedRuntimeAuth = resolveManagedSecretRefRuntimeProviderAuth(directAuthParams);
