@@ -287,9 +287,17 @@ export async function requestPendingInputPage(
     ownsPendingInputRequest(state, view, view.request) &&
     (kind !== "navigation" || view.request.kind === "navigation")
   ) {
+    if (kind === "refresh" && view.request.kind === "discovery") {
+      view.request.refreshAfterDiscovery = true;
+    }
     return;
   }
-  const request = { before, kind, client, connectionEpoch: state.connectionEpoch };
+  const request: PendingInputRequest = {
+    before,
+    kind,
+    client,
+    connectionEpoch: state.connectionEpoch,
+  };
   view.request = request;
   view.error = undefined;
   if (kind === "navigation") {
@@ -305,7 +313,11 @@ export async function requestPendingInputPage(
     }
   } finally {
     if (view.request === request) {
+      const refresh = request.refreshAfterDiscovery && current();
       view.request = undefined;
+      if (refresh) {
+        void requestPendingInputPage(state, view.before, "refresh");
+      }
       if (getChatPendingInputs(state) === view) {
         chatRunPresentation(state).publish();
       }

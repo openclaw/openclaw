@@ -526,6 +526,9 @@ describe("server-owned pending input pagination", () => {
     "failed",
     "newer navigation",
     "newer history",
+    "refresh first",
+    "newer history failed",
+    "navigation after refresh",
     "repeated",
     "row only",
     "receipt only",
@@ -538,6 +541,7 @@ describe("server-owned pending input pagination", () => {
   ] as const)("refreshes Latest in place when navigation overlaps history (%s)", async (kind) => {
     const original = createDeferred<unknown>();
     const reread = createDeferred<unknown>();
+    const nextHistory = createDeferred<unknown>();
     const first = queuedInput("first", 22);
     const later = queuedInput("later", 23);
     const cancelled = { ...first, state: "cancelled" as const, queued: undefined };
@@ -556,6 +560,12 @@ describe("server-owned pending input pagination", () => {
     const params: { limit: number; pendingBefore?: number; inputRunIds?: string[] }[] = [];
     let ordinary = 0;
     let latestReads = 0;
+    const newerResult = {
+      sessionId,
+      messages: [],
+      pendingInputs: newer,
+      inputReceipts: [stillQueued("first"), stillQueued("later")],
+    };
     const controls = new Map<string, ChatInputReceipts | undefined>([
       ["empty", undefined],
       ["complete", undefined],
@@ -571,14 +581,7 @@ describe("server-owned pending input pagination", () => {
       (query: (typeof params)[number]) => {
         params.push(query);
         if (query.limit !== 20) {
-          return ++ordinary === 1
-            ? original.promise
-            : {
-                sessionId,
-                messages: [],
-                pendingInputs: newer,
-                inputReceipts: [stillQueued("first"), stillQueued("later")],
-              };
+          return ++ordinary === 1 ? original.promise : nextHistory.promise;
         }
         if (query.pendingBefore === 21) {
           return {
@@ -658,7 +661,17 @@ describe("server-owned pending input pagination", () => {
       await loadChatPendingInputs(host, 21);
     }
     if (kind === "newer history") {
+      nextHistory.resolve(newerResult);
       await loadChatHistory(host, { deferBranches: true });
+    }
+    const loadingNewer =
+      kind === "refresh first" ||
+      kind === "newer history failed" ||
+      kind === "navigation after refresh"
+        ? loadChatHistory(host, { deferBranches: true })
+        : undefined;
+    if (loadingNewer) {
+      expect(params.at(-1)).toMatchObject({ limit: 80, inputRunIds: ["first", "later"] });
     }
     if (kind === "failed") {
       reread.reject(new Error("Latest unavailable"));
@@ -673,6 +686,28 @@ describe("server-owned pending input pagination", () => {
       });
     }
     await vi.dynamicImportSettled();
+    if (loadingNewer) {
+      expectPage(host, updated);
+      expect(readChatInputRunIds(host)).toEqual(["later"]);
+      if (kind === "navigation after refresh") {
+        await loadChatPendingInputs(host);
+      }
+      if (kind === "newer history failed") {
+        nextHistory.reject(new Error("Newer history unavailable"));
+      } else {
+        nextHistory.resolve(newerResult);
+      }
+      await loadingNewer;
+      await vi.dynamicImportSettled();
+      const accepted = kind === "refresh first";
+      expectPage(host, accepted ? newer : updated);
+      expect(readChatInputRunIds(host)).toEqual(accepted ? ["first", "later", "third"] : ["later"]);
+      expect(getChatPendingInputs(host)?.queuedCount).toBe(accepted ? 3 : 1);
+      expect(host.chatMessage).toBe("Draft");
+      expect(params).toHaveLength(calls + (kind === "navigation after refresh" ? 3 : 2));
+      expect(host.request.mock.calls.every(([method]) => method === "chat.history")).toBe(true);
+      return;
+    }
     const stale = kind === "newer navigation" || kind === "newer history";
     const changed = !stale && kind !== "failed" && kind !== "still queued";
     expectPage(
@@ -702,40 +737,74 @@ describe("server-owned pending input pagination", () => {
     expect(host.request.mock.calls.every(([method]) => method === "chat.history")).toBe(true);
   });
 
-  it("revalidates an unflagged queued Latest row after a cancellation", async () => {
-    const history = createDeferred<unknown>();
-    const first = { ...queuedInput("first", 22), queued: undefined };
-    const cancelled = { ...first, state: "cancelled" as const };
-    const earlier = { items: [input], total: 21, queuedCount: 0 };
-    const latest = { items: [first], total: 1, queuedCount: 0 };
-    const updated = { items: [cancelled], total: 1, queuedCount: 0 };
-    let latestReads = 0;
-    const params: { limit: number; pendingBefore?: number; inputRunIds?: string[] }[] = [];
-    const host = makeHost((query: (typeof params)[number]) => {
-      params.push(query);
-      if (query.limit !== 20) {
-        return history.promise;
+  it.each(["idle", "discovering", "navigate"])(
+    "revalidates an unflagged queued Latest row after a cancellation (%s)",
+    async (kind) => {
+      const history = createDeferred<unknown>();
+      const discovery = createDeferred<unknown>();
+      const hidden = queuedInput("hidden", 10);
+      const discovered = { items: [hidden], total: 21, queuedCount: 1 };
+      const first = { ...queuedInput("first", 22), queued: undefined };
+      const cancelled = { ...first, state: "cancelled" as const };
+      const earlier = { items: [input], total: 21, queuedCount: 0 };
+      const latest =
+        kind === "idle"
+          ? { items: [first], total: 1, queuedCount: 0 }
+          : { items: [first], total: 21, queuedCount: 1, nextBefore: 21 };
+      const updated = { ...latest, items: [cancelled] };
+      let latestReads = 0;
+      const params: { limit: number; pendingBefore?: number; inputRunIds?: string[] }[] = [];
+      const host = makeHost((query: (typeof params)[number]) => {
+        params.push(query);
+        if (query.limit !== 20) {
+          return history.promise;
+        }
+        if (query.pendingBefore === 21 && latestReads) {
+          return discovery.promise;
+        }
+        if (query.pendingBefore === 11) {
+          return { sessionId, pendingInputs: discovered };
+        }
+        return {
+          sessionId,
+          pendingInputs:
+            query.pendingBefore === 21 ? earlier : ++latestReads === 1 ? latest : updated,
+        };
+      });
+      applyChatPendingInputs(host, earlier);
+      await loadChatPendingInputs(host, 21);
+      const loading = loadChatHistory(host, { deferBranches: true });
+      expect(params.at(-1)?.inputRunIds).toBeUndefined();
+      const navigating = loadChatPendingInputs(host);
+      await vi.dynamicImportSettled();
+      expectPage(host, latest);
+      expect(getChatPendingInputs(host)?.queuedInputs).toEqual([]);
+      if (kind !== "idle") {
+        expect(params.at(-1)).toMatchObject({ limit: 20, pendingBefore: 21 });
       }
-      return {
-        sessionId,
-        pendingInputs:
-          query.pendingBefore === 21 ? earlier : ++latestReads === 1 ? latest : updated,
-      };
-    });
-    applyChatPendingInputs(host, earlier);
-    await loadChatPendingInputs(host, 21);
-    const loading = loadChatHistory(host, { deferBranches: true });
-    expect(params.at(-1)?.inputRunIds).toBeUndefined();
-    await loadChatPendingInputs(host);
-    expectPage(host, latest);
-    expect(getChatPendingInputs(host)?.queuedInputs).toEqual([]);
-    history.resolve({ sessionId, messages: [], pendingInputs: updated });
-    await loading;
-    await vi.dynamicImportSettled();
-    expect(latestReads).toBe(2);
-    expectPage(host, updated);
-    expect(host.request.mock.calls.every(([method]) => method === "chat.history")).toBe(true);
-  });
+      history.resolve({ sessionId, messages: [], pendingInputs: updated });
+      await loading;
+      await vi.dynamicImportSettled();
+      if (kind === "navigate") {
+        await loadChatPendingInputs(host, 11);
+      }
+      discovery.resolve({ sessionId, pendingInputs: discovered });
+      await navigating;
+      await vi.dynamicImportSettled();
+      expect(latestReads).toBe(kind === "navigate" ? 1 : 2);
+      expectPage(
+        host,
+        kind === "navigate" ? discovered : updated,
+        kind === "navigate" ? 11 : undefined,
+      );
+      expect(readChatInputRunIds(host)).toEqual(kind === "idle" ? [] : ["hidden"]);
+      if (kind === "discovering") {
+        expect(params.at(-1)).toMatchObject({ limit: 20, inputRunIds: ["hidden"] });
+        expect(params.at(-1)).not.toHaveProperty("pendingBefore");
+      }
+      expect(host.request.mock.calls.every(([method]) => method === "chat.history")).toBe(true);
+    },
+  );
 
   it.each([
     ["history-first", false],

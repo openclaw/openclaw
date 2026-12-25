@@ -129,7 +129,12 @@ function captureInputs(state: ChatHistoryHost) {
   const snapshot = () => {
     const queued = view?.queuedInputs;
     const page = view?.page;
-    return () => owned() && view?.queuedInputs === queued && view?.page === page;
+    return () =>
+      owned() &&
+      ((view?.queuedInputs === queued && view?.page === page) ||
+        (request?.accepted !== undefined &&
+          view?.page === request.accepted.page &&
+          view.queuedInputs === request.accepted.queuedInputs));
   };
   let issued: ReturnType<typeof snapshot> | undefined;
   return {

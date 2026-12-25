@@ -177,6 +177,9 @@ export async function fetchPendingInputPage(
       if (request.kind === "discovery" || request.before === undefined) {
         view.queueBefore = page.nextBefore;
       }
+      if (request.kind === "refresh" && request.before === undefined) {
+        request.accepted = { page, queuedInputs: view.queuedInputs };
+      }
     }
     if (request.kind !== "discovery") {
       view.page = page;
