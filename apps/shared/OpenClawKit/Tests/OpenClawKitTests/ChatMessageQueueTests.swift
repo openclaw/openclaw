@@ -252,6 +252,36 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.held.map(\.id) == [message.id])
     }
 
+    @Test func `a released message keeps its place after the reply when the outbox lets it go`() {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        let question = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "Plan three days in Lisbon")],
+            timestamp: 1,
+            idempotencyKey: "a:user")
+        let followUp = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "Add a day trip to Sintra")],
+            timestamp: 2,
+            idempotencyKey: "b:user")
+        let answer = OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "text", text: "Here is a relaxed three-day plan.")],
+            timestamp: 3,
+            idempotencyKey: "a")
+        model.replaceMessages([question, followUp, answer])
+        model.healthOK = true
+        model.outboxCommandIDsByMessageID[followUp.id] = "b"
+        model.outboxMessageIDsByCommandID["b"] = followUp.id
+        model.outboxStatesByMessageID = [followUp.id: .confirming]
+        model.outboxSendContextByMessageID[followUp.id] = (mode: .followup, waitsForReply: true)
+        let order = [question.id, answer.id, followUp.id]
+        #expect(model.messageQueue.transcript(model.messages).map(\.id) == order)
+        model.handleOutboxChange(.confirmed(gatewayID: "gateway", id: "b"))
+        #expect(model.messageQueue.transcript(model.messages).map(\.id) == order)
+    }
+
     @Test func `a send behind a running reply waits above the composer until that reply ends`() async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {

@@ -1714,11 +1714,22 @@ extension OpenClawChatViewModel {
 
     private func clearOutboxState(forCommandID commandID: String) {
         self.outboxDispatchedCommandIDs.remove(commandID)
-        guard let messageID = self.outboxMessageIDsByCommandID.removeValue(forKey: commandID) else { return }
+        guard let messageID = self.outboxMessageIDsByCommandID[commandID] else { return }
+        self.keepReleasedPlace(of: messageID)
+        self.outboxMessageIDsByCommandID.removeValue(forKey: commandID)
         self.outboxCommandIDsByMessageID.removeValue(forKey: messageID)
         self.outboxStatesByMessageID.removeValue(forKey: messageID)
         self.outboxSendContextByMessageID.removeValue(forKey: messageID)
         self.outboxFailuresByMessageID.removeValue(forKey: messageID)
+    }
+
+    /// A message that left the queue shows after the reply it waited for, while the outbox still names it. Its
+    /// canonical row can sit before that reply, so the place is written into the transcript before the outbox lets
+    /// go of it.
+    private func keepReleasedPlace(of messageID: UUID) {
+        guard self.messageQueue.released.contains(messageID) else { return }
+        let placed = ChatMessageQueue(released: [messageID]).transcript(self.messages)
+        if placed.map(\.id) != self.messages.map(\.id) { self.replaceMessages(placed) }
     }
 
     func removeCanceledOutboxMessage(_ messageID: UUID) {

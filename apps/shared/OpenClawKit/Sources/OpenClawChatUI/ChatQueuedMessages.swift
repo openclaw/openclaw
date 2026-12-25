@@ -12,6 +12,10 @@ struct ChatMessageQueue: Equatable {
 
     init() {}
 
+    init(released: Set<UUID>) {
+        self.released = released
+    }
+
     /// `waiting` is in transcript order. Offline, or while another reply runs, every message waits. Once the reply
     /// ahead ends, the oldest one is the next turn and the rest keep waiting behind it. A message that has not
     /// started leaving the device (`unsent`) waits even then, so a reconnect alone never moves it.
