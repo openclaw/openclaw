@@ -135,7 +135,7 @@ Your Gateway profile has a display name, avatar, linked emails, and an optional 
 
 - **Your access** shows your permissions. Request more through **Admin access**; an admin approves the device.
 - **Personal instructions** stores your preferences in your personal `USER.md`, separate from the shared workspace file.
-- On a single-user Gateway, everyone shares one owner profile. Its name defaults to the host account's full name, or **Owner**. On macOS, its avatar defaults to the host account picture; restart the Gateway to pick up a changed picture.
+- On a single-user Gateway, the shared owner name defaults to the host account's full name or **Owner**. [Your model provider may see this name](/help/faq/where-things-live-on-disk#is-all-data-used-with-openclaw-saved-locally). On macOS, the avatar defaults to the host account picture. Restart the Gateway to refresh it.
 - For Discord linking, Profile suggests an account that is already linked or available.
 
 ### Saved accounts
