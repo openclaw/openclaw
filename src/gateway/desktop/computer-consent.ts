@@ -92,19 +92,18 @@ export async function saveComputerConsent<T>(
 ) {
   return withPluginLifecycleLeaseAsync(scope, async (lease) => {
     const key = await localKey(configPath, binding !== null);
+    const authority = { signal: scope.signal, assertCurrent: lease.assertCurrent };
     if (binding === null) {
       return save("off", async () => {
         if (key) {
-          lease.assertCurrent();
-          await writeConfigMachineStateAsync(key, null);
+          await writeConfigMachineStateAsync(key, null, {}, authority);
         }
       });
     }
     const computer = randomUUID();
     const result = await save(computer);
     if (key) {
-      lease.assertCurrent();
-      await writeConfigMachineStateAsync(key, sha256Hex(binding + computer));
+      await writeConfigMachineStateAsync(key, sha256Hex(binding + computer), {}, authority);
     }
     return result;
   }).catch((error: unknown) => {

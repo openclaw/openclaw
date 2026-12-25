@@ -11,11 +11,13 @@ import { resolveGatewayComputerTarget } from "../gateway/desktop/computer-target
 import * as machine from "../infra/current-machine-identity.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import * as machineState from "../state/config-machine-state-async.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { getOpenClawStateWorkerOwner } from "../state/openclaw-state-worker-owner.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { setupGatewayDesktop } from "../wizard/setup.desktop.js";
 import * as shared from "../wizard/setup.shared.js";
@@ -332,6 +334,77 @@ it("revokes the previous approval even after restoring manual provider settings"
     await attempt(["off"]);
     expect((await read()).desktop?.computer).toBe("off");
     expect(await hasComputerConsent(selection)).toBe(false);
+  });
+});
+
+it("offers cleanup after a restore removes both the provider and selection", async () => {
+  await fixture({}, async ({ attempt, check, read, restore }) => {
+    const choose = vi.fn(async () => "main");
+    const off = expect.objectContaining({
+      options: expect.arrayContaining([expect.objectContaining({ value: "off" })]),
+    });
+    expect((await attempt(["skip"])).select).not.toHaveBeenCalledWith(off);
+    check.mockResolvedValueOnce();
+    await attempt(["allow"]);
+    const approved = await read();
+    await restore({});
+    const prompts = await attempt(["off"], undefined, choose);
+    expect(prompts.select).toHaveBeenCalledWith(off);
+    expect(await read()).toEqual({});
+    expect(choose).not.toHaveBeenCalled();
+    expect(check).toHaveBeenCalledOnce();
+    await restore(approved);
+    await closeOpenClawStateDatabaseAsync();
+    expect(await hasComputerConsent(approved.desktop!.computer!)).toBe(false);
+  });
+});
+
+it.each(["cancel", "revoke"])("rejects a queued desktop approval on %s", async (phase) => {
+  await fixture({}, async ({ attempt, check, read }) => {
+    check.mockResolvedValue();
+    const work = new AsyncWorkScope();
+    let revoked = false;
+    const write = machineState.writeConfigMachineStateAsync;
+    using record = vi
+      .spyOn(machineState, "writeConfigMachineStateAsync")
+      .mockImplementation(async (key, ...args) => {
+        if (!key.startsWith("desktop.computer.")) {
+          return write(key, ...args);
+        }
+        const owner = getOpenClawStateWorkerOwner();
+        const open = owner.open.bind(owner);
+        using gate = vi.spyOn(owner, "open").mockImplementationOnce(async (...params) => {
+          const store = await open(...params);
+          if (phase === "cancel") {
+            work.beginClose(new Error("cancelled"));
+          } else {
+            revoked = true;
+          }
+          return store;
+        });
+        try {
+          return await write(key, ...args);
+        } finally {
+          expect(gate).toHaveBeenCalled();
+        }
+      });
+    const scope = {
+      signal: work.signal,
+      assertCurrent() {
+        if (revoked) {
+          throw new Error("revoked");
+        }
+      },
+    };
+    await expect(
+      work.run(() => attempt(["allow"], phase === "cancel" ? undefined : scope)),
+    ).rejects.toThrow(phase);
+    record.mockRestore();
+    await closeOpenClawStateDatabaseAsync();
+    const published = (await read()).desktop!.computer!;
+    expect(await hasComputerConsent(published)).toBe(false);
+    await attempt(["test"]);
+    expect(await hasComputerConsent((await read()).desktop!.computer!)).toBe(true);
   });
 });
 

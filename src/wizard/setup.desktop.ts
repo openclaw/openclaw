@@ -74,7 +74,10 @@ async function readDesktopTarget(
         { signal, assertCurrent: assertSetupCurrent },
         async (computer, beforeCommit) => {
           effects.assertCurrent();
-          if (computer === "off" && selection === "off") {
+          if (
+            computer === "off" &&
+            (selection === "off" || (!selection && enabled === undefined))
+          ) {
             await beforeCommit?.();
             return current;
           }
@@ -124,7 +127,10 @@ export async function setupGatewayDesktop(params: {
     return config;
   }
   let retryOff = false;
-  if (selection === "off") {
+  if (
+    selection === "off" ||
+    (manage && !selection && enabled === undefined && !hasManagedComputerOverride(config))
+  ) {
     const { hasStoredComputerConsent } = await import("../gateway/desktop/computer-consent.js");
     retryOff = await hasStoredComputerConsent(params.configPath);
   }
