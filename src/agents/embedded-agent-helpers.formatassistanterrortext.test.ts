@@ -384,6 +384,9 @@ describe("formatAssistantErrorText", () => {
   it.each([
     'Invalid request: {"effort":"high"}',
     'Invalid request: {"type":"text","message":"high"}',
+    'Invalid request: {"status":"draft","message":"high"}',
+    'Invalid request: {"statusCode":200,"message":"Supported values are: medium."}',
+    'Invalid request: {"error":false,"attempts":2,"code":null,"param":null,"message":"high"}',
     'Unsupported value {"type":"input_text","message":"Supported values are: medium."}',
     'Param Incorrect: [1,"Supported values are: medium."]',
     '{"value":"Supported values are: medium."}',
@@ -487,7 +490,7 @@ describe("formatAssistantErrorText", () => {
       fc.property(fc.jsonValue({ maxDepth: 3 }), fc.boolean(), (value, array) => {
         const trace = "Reasoning is required. Supported values are: medium.";
         const quoted = JSON.stringify(
-          array ? [value, trace] : { type: "message", message: trace, value },
+          array ? [value, trace] : { type: "message", status: "complete", message: trace, value },
         );
         const pick = (prefix: string, suffix: string) =>
           pickFallbackThinkingLevel({
@@ -538,6 +541,16 @@ describe("formatAssistantErrorText", () => {
         "503",
       ].map((type) => `Invalid request: ${JSON.stringify({ type, message: "high" })}. ${offer}`),
       'Invalid choice {"type":"text","param":"reasoning.summary","message":"high"}. ' + offer,
+      ...[400, 422, 429, 503, "503", "HTTP 503", "failed", "RESOURCE_EXHAUSTED"].flatMap((status) =>
+        ["status", "statusCode"].map(
+          (field) =>
+            `Invalid choice ${JSON.stringify({ [field]: status, message: "high" })}. ${offer}`,
+        ),
+      ),
+      'Invalid choice {"status":"draft","statusCode":429,"message":"high"}. ' + offer,
+      'Invalid choice {"status":"draft","code":"invalid_value","message":"high"}. ' + offer,
+      'Invalid choice {"status":"draft","response":{"status":503},"message":"high"}. ' + offer,
+      'Invalid choice {"attempts":[{"status":503}]}. ' + offer,
       'Invalid choice {"text":"Reasoning is required."}.',
       'Unsupported value {"trace":"' + offer + '"}.',
       'Invalid value {"field":1} then {"trace":"' + offer,

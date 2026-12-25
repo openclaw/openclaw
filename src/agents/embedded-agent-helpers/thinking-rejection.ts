@@ -1,6 +1,7 @@
 import { extractBalancedJsonFragments } from "@openclaw/normalization-core";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { ALL_THINKING_LEVELS } from "../../auto-reply/thinking.shared.js";
 import {
@@ -12,6 +13,7 @@ import {
   type ApiRejection,
 } from "../../shared/assistant-error-format.js";
 import { readStoredRequestFailureId } from "../../shared/provider-run-failure-shape.js";
+import { classifyFailoverReasonFromCode } from "../failover/classification-rules.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import {
   isAuthErrorMessage,
@@ -148,18 +150,45 @@ export function isValidationEnvelope(value: string): boolean {
   return /^[{[<]|\{\s*"/u.test(withoutProviderLabel(value));
 }
 
-// Echoed message objects have a type too. Only a failure label can veto
-// an offer outside the object when no status, code or field identifies it.
-function isFailureType(value: unknown): boolean {
+function isFailureLabel(value: unknown): boolean {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value >= 400 && value <= 599;
+  }
   if (typeof value !== "string") {
     return false;
   }
   const label = value.trim().toLowerCase();
   return (
-    /(?:error|failure|failed)(?:$|[._-])|^[45]\d{2}$/u.test(label) ||
+    (extractErrorHttpStatus(label)?.code ?? 0) >= 400 ||
+    /(?:error|failure|failed)(?:$|[._-])/u.test(label) ||
+    classifyFailoverReasonFromCode(label) !== null ||
     isPublicProviderFailureCode(label) ||
     readStoredRequestFailureId(label, label) !== undefined ||
     hasNonValidationError([label])
+  );
+}
+
+// Echoed values can have their own message, type and status. An error or
+// proxy envelope can veto the surrounding offer, ordinary metadata cannot.
+function isFailureFragment(data: Record<string, unknown>): boolean {
+  if (data.error || (data.attempts != null && typeof data.attempts !== "number")) {
+    return true;
+  }
+  if (!("message" in data)) {
+    return false;
+  }
+  const response = asOptionalRecord(data.response);
+  return (
+    hasNonEmptyString(data.param) ||
+    hasNonEmptyString(data.code) ||
+    [
+      data.type,
+      data.code,
+      data.status,
+      data.statusCode,
+      response?.status,
+      response?.statusCode,
+    ].some(isFailureLabel)
   );
 }
 
@@ -199,15 +228,7 @@ export function readValidationContent(
     }
     const prefix = value.slice(offset, startIndex);
     const data = safeParseJson(json);
-    if (
-      !Array.isArray(data) &&
-      (!isRecord(data) ||
-        "error" in data ||
-        "attempts" in data ||
-        ("message" in data &&
-          (["param", "code", "status", "statusCode"].some((key) => key in data) ||
-            isFailureType(data.type))))
-    ) {
+    if (!Array.isArray(data) && (!isRecord(data) || isFailureFragment(data))) {
       return "";
     }
     const offered =
