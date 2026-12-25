@@ -519,6 +519,7 @@ export async function restoreOwnCancelledInputs(
   sessionKey: string,
   sessionId: ChatState["currentSessionId"],
   agentId: string | undefined,
+  afterHistory?: Promise<void>,
 ): Promise<void> {
   const current = () =>
     ownsRequest() &&
@@ -533,10 +534,13 @@ export async function restoreOwnCancelledInputs(
       sessionId?: string;
       pendingInputs: ChatPendingInputsPage;
     }>("chat.pendingInputs.own", { sessionKey, agentId });
-    if (!current()) {
+    if (afterHistory) {
+      await afterHistory;
+    }
+    if (!current() || (sessionId && result.sessionId && result.sessionId !== sessionId)) {
       return;
     }
-    if (result.sessionId) {
+    if (!sessionId && result.sessionId) {
       state.currentSessionId = result.sessionId;
     }
     clearChatPendingInputs(state);

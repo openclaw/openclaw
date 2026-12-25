@@ -46,6 +46,7 @@ import {
 import {
   beginHistoryRequest,
   chatHistoryRequests,
+  getAcceptedChatHistorySession,
   ownsChatInputHistory,
   ownsHistoryRequest,
   acceptsHistoryResult,
@@ -177,7 +178,11 @@ function replacesPersistedReply(messages: unknown[], live: unknown) {
   });
 }
 
-function restoreMissingOwnInputs(state: ChatHistoryHost, ownsFailure: () => boolean) {
+function restoreMissingOwnInputs(
+  state: ChatHistoryHost,
+  ownsFailure: () => boolean,
+  afterHistory?: Promise<void>,
+) {
   const view = getChatPendingInputs(state);
   if (
     !mayRestoreOwnCancelledInputs(state) ||
@@ -194,6 +199,7 @@ function restoreMissingOwnInputs(state: ChatHistoryHost, ownsFailure: () => bool
   return loadOwnCancelledInputs(
     state,
     () => ownsFailure() && getChatPendingInputs(state) === view && view?.revision === revision,
+    afterHistory,
   );
 }
 
@@ -309,6 +315,7 @@ export async function hydrateChatHistory(
   let beforeReset = recovered?.beforeReset;
   let beforeCursorRead = recovered?.beforeCursorRead;
   let continuation: Promise<void> | undefined;
+  let waiting: typeof requests.historyLoad;
   const release = () => {
     if (requests.historyRead === read) {
       delete requests.historyRead;
@@ -837,8 +844,8 @@ export async function hydrateChatHistory(
     }
     const timedOut =
       !startup && err instanceof GatewayProtocolRequestTimeoutError && err.method === method;
-    const lateFailure = continuation !== undefined && !missingReadScope;
-    if (!timedOut && !lateFailure && mayRestoreOwnCancelledInputs(state)) {
+    const retainedFailure = retainedHistory !== undefined && !missingReadScope;
+    if (!timedOut && !retainedFailure && mayRestoreOwnCancelledInputs(state)) {
       const failed = { ...ownership, version: requests.historyVersion };
       const ownsFailure = () => acceptsHistoryResult(state, failed);
       await loadOwnCancelledInputs(state, ownsFailure);
@@ -875,99 +882,105 @@ export async function hydrateChatHistory(
         (err instanceof GatewayRequestError && err.retryable),
       outcome,
     } as const;
-    let waiting = suppressed ? ({ phase: "idle" } as const) : failure;
+    waiting = suppressed ? { phase: "idle" } : failure;
     if (beforeReset && rejection) {
       rejection.failure = failure;
     }
     setChatHistoryLoad(state, waiting);
+    if (continuation) {
+      return;
+    }
     const ownsResult = () => requests.historyLoad === waiting && Boolean(ownsTurn());
-    if (lateFailure) {
-      await restoreMissingOwnInputs(state, ownsResult);
-    } else if (timedOutTurn && retainedHistory) {
-      continuation = retainedHistory
-        .then(
-          async (result) => {
-            if (!ownsResult() || !result.observation) {
+    if (timedOutTurn && retainedHistory) {
+      const settledHistory = retainedHistory.then(
+        async (result) => {
+          if (!ownsResult() || !result.observation) {
+            return;
+          }
+          const page = isHistoryCursor(result) && result.kind === "reset" ? undefined : result;
+          const replacement = page && !isHistoryCursor(page) && (page.windowReset || requiredReset);
+          const { sessionId, runId } = timedOutTurn;
+          const current = timedOutTurn.isCurrent();
+          const displayed = !current && settled();
+          if (!current && !displayed) {
+            return;
+          }
+          if (page) {
+            if (beforeReset && isHistoryCursor(page)) {
               return;
             }
-            const page = isHistoryCursor(result) && result.kind === "reset" ? undefined : result;
-            const replacement =
-              page && !isHistoryCursor(page) && (page.windowReset || requiredReset);
-            const { sessionId, runId } = timedOutTurn;
-            const current = timedOutTurn.isCurrent();
-            const displayed = !current && settled();
-            if (!current && !displayed) {
+            if (
+              !confirmsCompletedTurn(page, sessionId, runId) &&
+              (current ||
+                !replacement ||
+                !acceptsHistoryReplacement(page, sessionId, runId, displayed, settledAtDeadline))
+            ) {
               return;
             }
-            if (page) {
-              if (beforeReset && isHistoryCursor(page)) {
-                return;
-              }
-              if (
-                !confirmsCompletedTurn(page, sessionId, runId) &&
-                (current ||
-                  !replacement ||
-                  !acceptsHistoryReplacement(page, sessionId, runId, displayed, settledAtDeadline))
-              ) {
-                return;
-              }
-            } else if (!beforeCursorRead || beforeReset) {
-              return;
-            }
-            if (!current) {
-              if (replacement) {
-                beforeReset ??= atRead;
-              } else if (page && !requiredReset) {
-                const { view } = inputSnapshot;
-                const hasRows = page.pendingInputs?.items.length;
-                if (hasRows || page.inputReceipts?.length) {
-                  if (
-                    hasRows ||
-                    view?.request ||
-                    view?.page.items.length ||
-                    view?.queuedInputs.length
-                  ) {
-                    const pending =
-                      loadPendingInputRuntime.peek() ??
-                      (await loadPendingInputRuntime().catch((error: unknown) =>
-                        ownsResult() ? fail(error) : undefined,
-                      ));
-                    if (!pending || !ownsResult() || !settled()) {
-                      return;
-                    }
-                    pending.preparePartialInputs(state, inputSnapshot, page, inputRunIds).apply();
-                  } else if (view === getChatPendingInputs(state) && !view?.ownOnly) {
-                    const confirmed = confirmedInputReceipts(page.inputReceipts, inputRunIds);
-                    if (confirmed?.length) {
-                      reconcilePendingInputPage(state, undefined, confirmed);
-                    }
+          } else if (!beforeCursorRead || beforeReset) {
+            return;
+          }
+          if (!current) {
+            if (replacement) {
+              beforeReset ??= atRead;
+            } else if (page && !requiredReset) {
+              const { view } = inputSnapshot;
+              const hasRows = page.pendingInputs?.items.length;
+              if (hasRows || page.inputReceipts?.length) {
+                if (
+                  hasRows ||
+                  view?.request ||
+                  view?.page.items.length ||
+                  view?.queuedInputs.length
+                ) {
+                  const pending =
+                    loadPendingInputRuntime.peek() ??
+                    (await loadPendingInputRuntime().catch((error: unknown) =>
+                      ownsResult() ? fail(error) : undefined,
+                    ));
+                  if (!pending || !ownsResult() || !settled()) {
+                    return;
+                  }
+                  pending.preparePartialInputs(state, inputSnapshot, page, inputRunIds).apply();
+                } else if (view === getChatPendingInputs(state) && !view?.ownOnly) {
+                  const confirmed = confirmedInputReceipts(page.inputReceipts, inputRunIds);
+                  if (confirmed?.length) {
+                    reconcilePendingInputPage(state, undefined, confirmed);
                   }
                 }
-                if (!suppressed) {
-                  waiting = { phase: "idle" };
-                  setChatHistoryLoad(state, waiting);
-                }
-                return;
               }
+              if (!suppressed) {
+                waiting = { phase: "idle" };
+                setChatHistoryLoad(state, waiting);
+              }
+              return;
             }
-            recover({
-              response: { ...result, observation: result.observation },
-              inputRunIds,
-              inputSnapshot,
-              turn,
-              beforeReset,
-              beforeCursorRead,
-            });
-          },
-          (error: unknown) =>
-            isChatHistoryDenied(error) && ownsResult() ? fail(error) : undefined,
+          }
+          recover({
+            response: { ...result, observation: result.observation },
+            inputRunIds,
+            inputSnapshot,
+            turn,
+            beforeReset,
+            beforeCursorRead,
+          });
+        },
+        (error: unknown) => (isChatHistoryDenied(error) && ownsResult() ? fail(error) : undefined),
+      );
+      const role = getAcceptedChatHistorySession(state)?.sharingRole;
+      const invited = role === "member" || role === "viewer";
+      const lookup = invited
+        ? restoreMissingOwnInputs(state, ownsResult, settledHistory)
+        : undefined;
+      continuation = settledHistory
+        .then(
+          () => lookup ?? (ownsResult() ? restoreMissingOwnInputs(state, ownsResult) : undefined),
         )
-        .then(() => (ownsResult() ? restoreMissingOwnInputs(state, ownsResult) : undefined))
         .finally(release);
-    } else if (timedOut) {
+    } else if (timedOut || retainedFailure) {
       continuation = restoreMissingOwnInputs(
         state,
-        () => requests.historyLoad === waiting && ownsTarget(),
+        retainedFailure ? ownsResult : () => requests.historyLoad === waiting && ownsTarget(),
       )?.finally(release);
     }
   }

@@ -432,6 +432,7 @@ export function mayRestoreOwnCancelledInputs(state: ChatState): boolean {
 export async function loadOwnCancelledInputs(
   state: ChatState,
   ownsRequest = () => true,
+  afterHistory?: Promise<void>,
 ): Promise<void> {
   if (!state.client || !state.connected) {
     return;
@@ -447,6 +448,7 @@ export async function loadOwnCancelledInputs(
       sessionKey,
       currentSessionId,
       agentId,
+      afterHistory,
     );
   } catch {}
 }
