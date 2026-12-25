@@ -238,6 +238,7 @@ export function formatAssistantErrorText(
   const formatCopy = renderAssistantFormatFailureCopy(
     msg,
     failoverReason ?? (providerRuntimeFailureKind === "schema" ? "format" : undefined),
+    { liveAssistant: true },
   );
   if (formatCopy && !formatCopy.startsWith("LLM request rejected:")) {
     return formatCopy;
@@ -432,7 +433,9 @@ export function formatUserFacingAssistantError(
     friendlyError === PROVIDER_SCHEMA_REJECTION_USER_TEXT ||
     friendlyError?.startsWith("LLM request rejected:");
   const safeFriendlyError =
-    (schemaFriendlyError ? renderAssistantFormatFailureCopy(msg, facts.reason) : undefined) ??
+    (schemaFriendlyError
+      ? renderAssistantFormatFailureCopy(msg, facts.reason, { liveAssistant: true })
+      : undefined) ??
     (rawPassthrough
       ? schemaFriendlyError
         ? PROVIDER_SCHEMA_REJECTION_USER_TEXT

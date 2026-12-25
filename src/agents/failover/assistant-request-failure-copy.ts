@@ -549,7 +549,21 @@ type AssistantFormatFailure = {
   errorCode?: unknown;
 };
 
-function renderThinkingFailureCopy(failure: ApiRejection, options?: FailureCopyOptions) {
+function isItemConflict(code?: string, message?: string) {
+  return (
+    code === "item_conflict" ||
+    /^(?:LLM request rejected: )?An input item conflicts with an existing record\.$/u.test(
+      message ?? "",
+    )
+  );
+}
+
+type FormatFailureOptions = FailureCopyOptions & {
+  failure?: ApiRejection;
+  liveAssistant?: boolean;
+};
+
+function renderThinkingFailureCopy(failure: ApiRejection, options?: FormatFailureOptions) {
   const rejection = readThinkingRejection(failure);
   if (rejection?.kind === "summary") {
     if (
@@ -561,7 +575,14 @@ function renderThinkingFailureCopy(failure: ApiRejection, options?: FailureCopyO
     }
     return "The AI service rejected the reasoning summary setting. Use /model list to find another model, then try again.";
   }
-  if (rejection?.kind === "effort" && rejection.requiresReasoning) {
+  // Saved and thrown errors can carry just the headline of a summary failure.
+  // Only the live assistant historically offered a hint from wording alone.
+  const field = failure.rejection?.param;
+  if (
+    rejection?.kind === "effort" &&
+    rejection.requiresReasoning &&
+    (options?.liveAssistant || (field && !isThinkingParentField(field)))
+  ) {
     return (
       "Reasoning is required for this model endpoint. " +
       "Use /think minimal (or any non-off level) and try again."
@@ -579,7 +600,7 @@ function renderThinkingFailureCopy(failure: ApiRejection, options?: FailureCopyO
 export function renderAssistantFormatFailureCopy(
   message: AssistantFormatFailure,
   reason?: FailoverReason | null,
-  options?: FailureCopyOptions & { failure?: ApiRejection },
+  options?: FormatFailureOptions,
 ): string | undefined {
   const recovery = renderAssistantRequestFailureCopy({
     code: typeof message.errorCode === "string" ? message.errorCode : undefined,
@@ -602,12 +623,7 @@ export function renderAssistantFormatFailureCopy(
     const selected = failure.rejection;
     const text = selected?.message ?? raw;
     const status = extractErrorHttpStatus(text, "rejection");
-    if (
-      selected?.code === "item_conflict" ||
-      /^(?:LLM request rejected: )?An input item conflicts with an existing record\.$/u.test(
-        status?.rest ?? text,
-      )
-    ) {
+    if (isItemConflict(selected?.code, status?.rest ?? text)) {
       return ITEM_CONFLICT_USER_TEXT;
     }
     const rejectedStatus = findNonValidationStatus(failure);
@@ -637,6 +653,15 @@ export function renderAssistantFormatFailureCopy(
         : renderAssistantRequestFailureCopy({ status: status?.code });
     }
     if (unrelated) {
+      // A generic request label can hide the final conversation conflict. Keep
+      // recovery separate so the detached body cannot supply settings advice.
+      if (
+        status &&
+        /^(?:bad|invalid) request(?: error)?[.!:]?$/iu.test(content) &&
+        isItemConflict(detail.code, detail.message)
+      ) {
+        return ITEM_CONFLICT_USER_TEXT;
+      }
       break;
     }
     failure.rejection = {
@@ -805,14 +830,16 @@ export function renderRecordedAssistantFailureCopy(
   ) {
     return CONTEXT_OVERFLOW_ERROR_MESSAGE;
   }
-  const formatCopy =
-    !classification?.reason || classification.reason === "format"
-      ? renderAssistantFormatFailureCopy(message, classification?.reason, options)
-      : undefined;
-  if (formatCopy) {
-    return formatCopy;
-  }
   const observed = message.observedFailure;
+  if (!classification?.reason || classification.reason === "format") {
+    if (observed?.code === "item_conflict") {
+      return ITEM_CONFLICT_USER_TEXT;
+    }
+    const formatCopy = renderAssistantFormatFailureCopy(message, classification?.reason, options);
+    if (formatCopy) {
+      return formatCopy;
+    }
+  }
   const observedCopy = observed
     ? renderAssistantRequestFailureCopy({
         storageFailure,

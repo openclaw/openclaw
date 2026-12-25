@@ -391,6 +391,82 @@ describe("renderAssistantRequestFailureCopy", () => {
     }
   });
 
+  it.each([undefined, "reasoning", "reasoning.effort", "thinking.type"])(
+    "requires field evidence for a saved or thrown reasoning requirement (%s)",
+    (param) => {
+      const message = "Reasoning is required.";
+      const errorMessage = "400 " + message;
+      const errorBody = param && JSON.stringify({ error: { param, message } });
+      const fields = { errorMessage, errorBody };
+      const assistant = makeAssistant(fields);
+      expect(formatUserFacingAssistantErrorText(assistant)).toContain("/think minimal");
+      const thrown = Object.assign(new Error(errorMessage), { errorBody });
+      const expected = param && param !== "reasoning" ? "/think minimal" : "LLM request rejected:";
+      for (const reply of [
+        renderRecordedAssistantFailureCopy(structuredClone(assistant)),
+        resolveReplyFailoverFacts(thrown, errorMessage).requestFailureText,
+      ]) {
+        expect(reply).toContain(expected);
+        expect(reply).toContain("Reasoning is required");
+      }
+    },
+  );
+
+  it("keeps the observed conversation recovery when only the headline was saved", () => {
+    const message = {
+      errorMessage: "400 Reasoning is required.",
+      observedFailure: { code: "item_conflict", reason: "format" },
+    };
+    for (const includeRawFormatDetails of [true, false]) {
+      expect(renderRecordedAssistantFailureCopy(message, { includeRawFormatDetails })).toContain(
+        "/compact",
+      );
+    }
+  });
+
+  it.each([400, 422])("recovers the final item conflict behind a generic %i headline", (status) => {
+    const conflict = {
+      code: "item_conflict",
+      type: "invalid_request_error",
+      message: "An input item conflicts with an existing record.",
+    };
+    const unrelated = { param: "service_tier", message: "Invalid service tier." };
+    const attempt = (error: object, code = status) => ({ status: code, details: { error } });
+    const rejected = attempt(conflict);
+    const other = attempt(unrelated);
+    for (const [error, recover] of [
+      [conflict, true],
+      [{ ...conflict, message: "Please retry." }, true],
+      [{ message: conflict.message }, true],
+      [{ attempts: [other, rejected] }, true],
+      [{ attempts: [rejected, other] }, false],
+      [{ attempts: [other, attempt(conflict, 503)] }, false],
+    ] as const) {
+      const errorBody = JSON.stringify({ error });
+      const assistant = makeAssistant({ errorMessage: status + " Invalid request.", errorBody });
+      for (const text of [
+        formatUserFacingAssistantErrorText(assistant),
+        renderRecordedAssistantFailureCopy(structuredClone(assistant)),
+      ]) {
+        expect(text).toBeTruthy();
+        expect(text?.includes("/compact")).toBe(recover);
+      }
+    }
+    const detached = JSON.stringify({ error: { message: effortHeadline } });
+    for (const text of copies(
+      makeAssistant({ errorMessage: status + " Invalid request.", errorBody: detached }),
+    )) {
+      expect(text).toContain("Invalid request");
+      expect(text).not.toContain("supportsReasoningEffort");
+    }
+    const errorBody = JSON.stringify({ error: conflict });
+    for (const text of copies(
+      makeAssistant({ errorMessage: status + " " + outputHeadline, errorBody }),
+    )) {
+      expect(text).toContain("reply length");
+    }
+  });
+
   it("keeps a plain diagnostic body out of replies when the headline is missing", () => {
     const assistant = makeAssistant({
       errorMessage: "",
