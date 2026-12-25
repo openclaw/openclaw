@@ -189,7 +189,7 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
     expect(() => readEvents(scope)).toThrow(/Compressed transcript payload length does not match/u);
   });
 
-  it("rereads in one transaction when the transcript changes between slices", async () => {
+  it("rereads in one transaction when earlier rows change between slices", async () => {
     const { events, scope } = await seedSession();
     sliceBudget.bytes = 1;
     const db = openStore(scope);
@@ -198,6 +198,9 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
         `UPDATE transcript_events SET event_json = json_set(event_json, '$.cwd', 'rewritten')
          WHERE session_id = ? AND seq = (SELECT min(seq) FROM transcript_events WHERE session_id = ?)`,
       ).run(scope.sessionId, scope.sessionId);
+      db.prepare(
+        "UPDATE transcript_rewrite_watermarks SET generation = 'rewritten' WHERE session_id = ?",
+      ).run(scope.sessionId);
       touchTranscript(scope)();
     };
     expect(readEvents(scope)).toEqual([{ ...events[0], cwd: "rewritten" }, ...events.slice(1)]);
