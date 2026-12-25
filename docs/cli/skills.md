@@ -131,6 +131,11 @@ with a `--force` recovery `hint`, and an interrupted batch reports
 `{ ok: false, interrupted: true, results }` while keeping the signal exit code.
 Command-level errors return `{ ok: false, error }`.
 
+Pass `--json` before or after `install` for `ok`, `slug`, `targetDir`, and `version`
+(ClawHub) or `source` (Git or local). Failures return `{ ok: false, error }` and exit 1.
+JSON mode writes audit notices to stderr, skips interactive prompts, keeps blocked
+verdicts terminal, and follows the non-interactive install-policy warning rules.
+
 JSON output preserves tabs and line endings in descriptions and paths as escaped
 characters.
 
