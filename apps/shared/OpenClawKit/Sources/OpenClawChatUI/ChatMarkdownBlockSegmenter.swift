@@ -568,10 +568,18 @@ enum ChatMarkdownBlockSegmenter {
     }
 
     private static func codeBlock(_ code: Markdown.CodeBlock, isComplete: Bool) -> ChatCodeBlock {
-        ChatCodeBlock(
+        let text = code.code.hasSuffix("\n") ? String(code.code.dropLast()) : code.code
+        return ChatCodeBlock(
             language: code.language?.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() },
-            code: code.code.hasSuffix("\n") ? String(code.code.dropLast()) : code.code,
+            code: isComplete ? text : self.withoutPartialFence(text),
             isComplete: isComplete)
+    }
+
+    private static func withoutPartialFence(_ code: String) -> String {
+        let start = code.lastIndex(of: "\n") ?? code.startIndex
+        let line = code[start...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let mark = line.first, mark == "`" || mark == "~", line.allSatisfy({ $0 == mark }) else { return code }
+        return String(code[..<start])
     }
 
     /// A block quote's content, segmented again from its lines without their `>` markers so the

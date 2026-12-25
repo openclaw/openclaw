@@ -1400,4 +1400,25 @@ struct ChatMarkdownBlockSegmenterTests {
         }
         #expect(table.rows.count == bodyRowCount)
     }
+
+    @Test func `a streamed closing fence never shows as code`() {
+        let reply = "```json\n{\n  \"a\": 1\n}\n```\nDone."
+        var last = ""
+        for end in reply.indices.dropFirst("```json\n{".count) {
+            let blocks = ChatMarkdownBlockSegmenter.segments(markdown: String(reply[..<end]), isComplete: false)
+            guard case let .code(block)? = blocks.first else {
+                Issue.record("Expected the code block first")
+                return
+            }
+            #expect(!block.code.contains("`"))
+            #expect(block.code.hasPrefix(last))
+            last = block.code
+        }
+        #expect(last == "{\n  \"a\": 1\n}")
+    }
+
+    @Test func `a line of backticks inside a longer fence stays once the code goes on`() {
+        let blocks = ChatMarkdownBlockSegmenter.segments(markdown: "````md\na\n```\nb", isComplete: false)
+        #expect(blocks == [.code(ChatCodeBlock(language: "md", code: "a\n```\nb", isComplete: false))])
+    }
 }
