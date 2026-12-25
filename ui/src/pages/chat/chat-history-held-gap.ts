@@ -110,7 +110,10 @@ export function historyReplacement(
     info?.activeRunIds?.length ||
     (info && isSessionRunStateActive(info))
   ) {
-    return complete ? undefined : "incomplete";
+    if (complete) {
+      return undefined;
+    }
+    return savedReplyAtPosition(page.messages, live) === "keep" ? "keep" : "incomplete";
   }
   if (matchesRun) {
     return !info?.lastRunId || info.lastRunId === runId || (complete && settledAtDeadline)

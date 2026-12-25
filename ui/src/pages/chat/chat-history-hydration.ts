@@ -161,11 +161,13 @@ function restoreMissingOwnInputs(
   invited: boolean,
 ) {
   const view = getChatPendingInputs(state);
+  const candidates = view?.ownCancellationRuns;
   const queued =
     view &&
     (view.queuedInputs.length ||
-      (view.ownCancellationRuns &&
-        Array.from(view.ownCancellationRuns.values()).some((input) => input.confirmed)))
+      (candidates?.size &&
+        (view.before === undefined ||
+          Array.from(candidates.values()).some((input) => input.confirmed))))
       ? view.queuedInputs
       : undefined;
   if (
