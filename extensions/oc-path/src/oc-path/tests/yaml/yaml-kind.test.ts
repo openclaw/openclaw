@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isMap, type Scalar } from "yaml";
 import { inferKind } from "../../dispatch.js";
 import { findOcPaths } from "../../find.js";
@@ -70,6 +70,17 @@ describe("YAML", () => {
 
   it("keeps the comment and newline when clearing a commented block scalar", () => {
     expect(set("name: |- # keep\n  old\n", "name", "").raw).toBe('name: "" # keep\n');
+  });
+
+  it("edits a value without warnings when the file has a collection key", () => {
+    const warn = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    try {
+      const raw = "name: old\n? [build, nightly]\n: enabled\n";
+      expect(set(raw, "name", "new").raw).toBe(raw.replace("old", "new"));
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("writes the exact value behind a numeric key shadowed by a string key", () => {

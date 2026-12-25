@@ -169,7 +169,7 @@ function hasSameDocumentValue(a: string, b: string): boolean {
     if (left.errors.length > 0 || right.errors.length > 0) {
       return false;
     }
-    return isDeepStrictEqual(left.toJS(), right.toJS());
+    return isDeepStrictEqual(left.toJS({ mapAsMap: true }), right.toJS({ mapAsMap: true }));
   } catch {
     return false;
   }
