@@ -98,15 +98,6 @@ export function createSessionEventReplyDelivery(params: {
       if (kind === "final" && payload.text && (!payload.isStatusNotice || payload.isError)) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
-      const sourceReply = params.options.readYieldedSourceReply?.();
-      if (sourceReply) {
-        if (kind === "final") {
-          sourceReply.finals.push(payload);
-          state.delivered = true;
-          params.onDelivered?.();
-        }
-        return;
-      }
       const route = state.channelRoute;
       const metadata = getReplyPayloadMetadata(payload);
       const terminalAnswer =
@@ -116,6 +107,17 @@ export function createSessionEventReplyDelivery(params: {
         (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError;
+      const sourceReply = params.options.readYieldedSourceReply?.();
+      if (sourceReply) {
+        if (kind === "final") {
+          sourceReply.finals.push(payload);
+          state.delivered = true;
+          if (terminalAnswer) {
+            params.onDelivered?.();
+          }
+        }
+        return;
+      }
       if (!route) {
         if (
           terminalAnswer &&

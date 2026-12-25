@@ -4,10 +4,7 @@ import {
 } from "../../agents/agent-run-terminal-outcome.js";
 import { waitForExecYieldWake } from "../../agents/bash-process-registry.js";
 import { selectSourceDeliverablePayloads } from "../../agents/command/delivery-result.js";
-import {
-  COMMAND_DID_NOT_RESUME,
-  SessionFollowupCompletion,
-} from "../../agents/subagents/completion/session-followup-completion.js";
+import { SessionFollowupCompletion } from "../../agents/subagents/completion/session-followup-completion.js";
 import { acquireTranscriptLease } from "../../config/sessions/transcript-lease.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -96,40 +93,30 @@ export function prepareSourceReplyContinuation(
       });
     }
   };
-  const retain = () => {
-    const releaseCallbacks = followupRun[replyCallbackCustody]?.retain();
-    followupRun.queuedFollowupReplyDisposition = { kind: "drop", reason: "completion-retained" };
-    if (!signal.aborted) {
-      void (async () => source.deliver.onYielded?.(runId))().catch((error: unknown) =>
-        defaultRuntime.error?.(`source yield notification: ${formatErrorMessage(error)}`),
-      );
-    }
-    return releaseCallbacks;
-  };
-  /** The command's wake turn owes the answer; a wake that yields again passes the debt on. */
   const waitForCommand = () => {
     let releaseCallbacks: (() => void) | undefined;
     let passedOn = false;
     let answered = false;
-    const deliver = async ({ payloads, completion: outcome }: QueuedFollowupReplyBatch) => {
-      if (outcome.kind === "progress" || answered) {
+    const deliver = async (batch: QueuedFollowupReplyBatch) => {
+      if (batch.completion.kind === "progress" || answered) {
         return;
       }
       answered = true;
       using resources = new DisposableStack();
       resources.defer(() => releaseCallbacks?.());
       if (!signal.aborted) {
-        await source.deliver({
-          kind: "queued-followup",
-          runId,
-          originatingChannel: channel,
-          payloads: suppressReply ? [] : selectSourceDeliverablePayloads(payloads, followupRun.run),
-          completion: outcome,
-        });
+        const payloads = suppressReply
+          ? []
+          : selectSourceDeliverablePayloads(batch.payloads, followupRun.run);
+        await source.deliver({ ...batch, payloads });
+      }
+      for (const joined of reply.joined) {
+        await joined(batch);
       }
     };
     const reply: YieldedSourceReply = {
       finals: [],
+      joined: [],
       deliver: Object.assign(deliver, {
         ownsCompletion: source.deliver.ownsCompletion,
         onYielded: () => {
@@ -139,27 +126,25 @@ export function prepareSourceReplyContinuation(
     };
     const wake = waitForExecYieldWake(runId, sessionKey, signal, reply);
     if (!wake) {
-      return false;
+      return undefined;
     }
-    releaseCallbacks = retain();
-    void runOutsideAdmittedTurnScopes(async () => {
+    completion.close();
+    return async (release?: () => void) => {
+      releaseCallbacks = release;
       const resumed = await wake;
-      if (!passedOn) {
-        const outcome = resumed
-          ? ({ kind: "completed" } as const)
-          : ({ kind: "failed", error: COMMAND_DID_NOT_RESUME } as const);
-        await deliver({
-          kind: "queued-followup",
-          runId,
-          originatingChannel: channel,
-          payloads: reply.finals,
-          completion: outcome,
-        });
+      if (passedOn) {
+        return;
       }
-    }).catch((error: unknown) =>
-      defaultRuntime.error?.(`source reply command wake: ${formatErrorMessage(error)}`),
-    );
-    return true;
+      await deliver({
+        kind: "queued-followup",
+        runId,
+        originatingChannel: channel,
+        payloads: reply.finals,
+        completion: resumed
+          ? { kind: "completed" }
+          : { kind: "failed", error: "The command did not resume the chat." },
+      });
+    };
   };
   completion.markAccepted(runId);
   return {
@@ -172,15 +157,20 @@ export function prepareSourceReplyContinuation(
         return;
       }
       const settlement = await completion.settle(runId, { status: "ok", yielded: true });
-      if (settlement.kind !== "yielded") {
-        if (waitForCommand()) {
-          completion.close();
-        }
+      const command = settlement.kind === "yielded" ? undefined : waitForCommand();
+      if (settlement.kind !== "yielded" && !command) {
         return;
       }
-      const releaseCallbacks = retain();
+      const releaseCallbacks = followupRun[replyCallbackCustody]?.retain();
+      followupRun.queuedFollowupReplyDisposition = { kind: "drop", reason: "completion-retained" };
+      if (!signal.aborted) {
+        void (async () => source.deliver.onYielded?.(runId))().catch((error: unknown) =>
+          defaultRuntime.error?.(`source yield notification: ${formatErrorMessage(error)}`),
+        );
+      }
       completion.finishExecution(runId);
-      void runOutsideAdmittedTurnScopes(() => deliverRetainedReply(releaseCallbacks)).catch(
+      const deliverOwed = command ?? deliverRetainedReply;
+      void runOutsideAdmittedTurnScopes(() => deliverOwed(releaseCallbacks)).catch(
         (error: unknown) =>
           defaultRuntime.error?.(`source reply continuation: ${formatErrorMessage(error)}`),
       );
