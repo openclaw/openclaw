@@ -238,6 +238,351 @@ describe("OpenAI realtime voice response control", () => {
     expectTurnDetection(socket);
   });
 
+  function emitPassageAudio(socket: Socket, id: string) {
+    const request = sentOfType(socket, "response.create").at(-1);
+    const metadata = requireNestedRecord(request, ["response", "metadata"]);
+    expect(metadata.openclaw_passage).toBe(request?.event_id);
+    emitServerEvent(socket, { type: "response.created", response: { id, metadata } });
+    emitServerEvent(socket, {
+      type: "response.audio.delta",
+      item_id: id,
+      delta: Buffer.alloc(160).toString("base64"),
+    });
+  }
+
+  it("ignores an earlier automatic response that finishes without a create rejection", async () => {
+    const { bridge, socket } = await ready();
+    const onDispatch = vi.fn();
+    bridge.triggerGreeting?.("passage", {
+      signal: new AbortController().signal,
+      interruptible: true,
+      onDispatch,
+    });
+    emitAssistantPlayback(socket, { responseId: "automatic" });
+    expect(onDispatch).toHaveBeenLastCalledWith("queued");
+    emitServerEvent(socket, {
+      type: "response.done",
+      response: { id: "automatic", status: "completed" },
+    });
+    emitPassageAudio(socket, "passage");
+    expect(onDispatch).toHaveBeenLastCalledWith("requested");
+    expect(sentOfType(socket, "response.create")).toHaveLength(1);
+  });
+
+  it("recognizes a tagged standalone passage while the automatic response is still in flight", async () => {
+    const onEvent = vi.fn();
+    const { bridge, socket } = await ready({ onToolCall: vi.fn(), onEvent });
+    emitCompletedToolCalls(socket);
+    const onDispatch = vi.fn();
+    bridge.triggerGreeting?.("passage", {
+      signal: new AbortController().signal,
+      interruptible: true,
+      onDispatch,
+    });
+    emitServerEvent(socket, { type: "response.created", response: { id: "automatic" } });
+    expect(onDispatch).toHaveBeenLastCalledWith("queued");
+    emitPassageAudio(socket, "standalone");
+    expect(onDispatch).toHaveBeenLastCalledWith("requested");
+    emitServerEvent(socket, {
+      type: "response.done",
+      response: { id: "standalone", status: "completed" },
+    });
+    expect(onEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "response.done",
+        responseId: "standalone",
+        responseStatus: "completed",
+      }),
+    );
+    emitServerEvent(socket, {
+      type: "response.done",
+      response: { id: "automatic", status: "completed" },
+    });
+  });
+
+  it.each([true, false])(
+    "restores a pending reply after protected speech (unhandled=%s)",
+    async (unhandled) => {
+      const { bridge, socket } = await ready({ interruptResponseOnInputAudio: false });
+      const playback = new AbortController();
+      const options = {
+        signal: playback.signal,
+        interruptible: false,
+        onDispatch: vi.fn(),
+        shouldReplyAfterPlayback: () => unhandled,
+      };
+      bridge.triggerGreeting?.("passage", options);
+      emitPassageAudio(socket, "passage");
+      emitServerEvent(socket, {
+        type: "response.done",
+        response: { id: "passage", status: "completed" },
+      });
+      expect(sentOfType(socket, "response.create")).toHaveLength(1);
+      playback.abort();
+      expect(sentOfType(socket, "response.create")).toHaveLength(unhandled ? 2 : 1);
+    },
+  );
+
+  it.each(["late", "restored", "busy", "disabled", "handled", "quiet"])(
+    "recovers a suppressed caller turn after the last mark exactly once (%s)",
+    async (mode) => {
+      const { bridge, socket } = await ready({
+        interruptResponseOnInputAudio: false,
+        autoRespondToAudio: mode !== "disabled",
+      });
+      const playback = new AbortController();
+      bridge.triggerGreeting?.("statement", {
+        signal: playback.signal,
+        interruptible: false,
+        shouldReplyAfterPlayback: () => mode === "handled",
+        hasPendingCallerSpeech: () => mode !== "quiet",
+        onDispatch: vi.fn(),
+      });
+      emitPassageAudio(socket, "passage");
+      emitServerEvent(socket, {
+        type: "response.done",
+        response: { id: "passage", status: "completed" },
+      });
+      emitServerEvent(socket, { type: "input_audio_buffer.speech_started", item_id: "caller" });
+      playback.abort();
+      const updated = (enabled: boolean) =>
+        emitServerEvent(socket, {
+          type: "session.updated",
+          session: { audio: { input: { turn_detection: { create_response: enabled } } } },
+        });
+      if (mode === "restored") {
+        updated(true);
+      } else if (mode === "busy") {
+        emitServerEvent(socket, { type: "response.created", response: { id: "other" } });
+      } else {
+        updated(false);
+      }
+      for (let repeat = 0; repeat < 2; repeat++) {
+        emitServerEvent(socket, { type: "input_audio_buffer.speech_stopped", item_id: "caller" });
+      }
+      const expectsReply = mode === "late" || mode === "handled";
+      expect(sentOfType(socket, "response.create")).toHaveLength(expectsReply ? 2 : 1);
+      if (expectsReply) {
+        emitServerEvent(socket, { type: "response.created", response: { id: "answer" } });
+        emitServerEvent(socket, {
+          type: "response.done",
+          response: { id: "answer", status: "completed" },
+        });
+        expect(sentOfType(socket, "response.create")).toHaveLength(2);
+        expect(
+          requireNestedRecord(sentOfType(socket, "session.update").at(-1)?.session, [
+            "audio",
+            "input",
+            "turn_detection",
+          ]),
+        ).toMatchObject({
+          create_response: true,
+          interrupt_response: false,
+        });
+      }
+    },
+  );
+
+  it("retries a protected passage after a competing response calls a tool", async () => {
+    const { bridge, socket } = await ready({ onToolCall: vi.fn() });
+    const playback = new AbortController();
+    const onDispatch = vi.fn();
+    bridge.triggerGreeting?.("passage", {
+      signal: playback.signal,
+      interruptible: false,
+      onDispatch,
+    });
+    const event_id = eventId(socket, "response.create");
+    emitServerEvent(socket, {
+      type: "error",
+      error: {
+        event_id,
+        code: "conversation_already_has_active_response",
+        message: "Conversation already has an active response in progress: resp_1",
+      },
+    });
+    emitCompletedToolCalls(socket);
+    expect(onDispatch).toHaveBeenLastCalledWith("queued");
+    await bridge.submitToolResult("call_1", { text: "answer" });
+    expect(sentOfType(socket, "response.create")).toHaveLength(2);
+    emitPassageAudio(socket, "retried");
+    emitServerEvent(socket, {
+      type: "response.done",
+      response: { id: "retried", status: "completed" },
+    });
+    playback.abort();
+    expectTurnDetection(socket, false, -2);
+    expect(sentOfType(socket, "response.create")).toHaveLength(3);
+  });
+
+  it("starts another response after cancelling a stalled passage", async () => {
+    const { bridge, socket } = await ready();
+    const playback = new AbortController();
+    bridge.triggerGreeting?.("passage", {
+      signal: playback.signal,
+      interruptible: false,
+      onDispatch: vi.fn(),
+    });
+    emitPassageAudio(socket, "stalled");
+    bridge.handleBargeIn?.({ force: true });
+    playback.abort();
+    const cancel = eventId(socket, "response.cancel");
+    emitError(socket, "Cancellation failed: no active response found", cancel);
+    expectTurnDetection(socket);
+    bridge.triggerGreeting?.("After timeout");
+    expect(sentOfType(socket, "response.create")).toHaveLength(2);
+  });
+
+  it("holds automatic replies and delayed barge-in through the final playback acknowledgment", async () => {
+    const onAudio = vi.fn();
+    const onClearAudio = vi.fn();
+    const { bridge, socket } = await ready({
+      onAudio,
+      onClearAudio,
+      providerConfig: { apiKey: "test-api-key-test", minBargeInAudioEndMs: 0 },
+    });
+    const playback = new AbortController();
+    const onDispatch = vi.fn();
+    for (const message of ["First passage", "Last passage"]) {
+      bridge.triggerGreeting?.(message, {
+        signal: playback.signal,
+        interruptible: false,
+        onDispatch,
+      });
+      emitPassageAudio(socket, message);
+      emitServerEvent(socket, { type: "input_audio_buffer.speech_started" });
+      emitServerEvent(socket, {
+        type: "response.output_audio.delta",
+        delta: Buffer.alloc(160).toString("base64"),
+      });
+      emitServerEvent(socket, {
+        type: "response.done",
+        response: { id: message, status: "completed" },
+      });
+      expect(onClearAudio).not.toHaveBeenCalled();
+      const updates = sentOfType(socket, "session.update");
+      expect(
+        requireNestedRecord(updates.at(-1)?.session, ["audio", "input", "turn_detection"]),
+      ).toMatchObject({
+        create_response: false,
+        interrupt_response: false,
+      });
+    }
+    expect(sentOfType(socket, "conversation.item.truncate")).toHaveLength(0);
+    expect(onAudio).toHaveBeenCalledTimes(4);
+    expect(onDispatch).toHaveBeenCalledTimes(2);
+    playback.abort();
+    expectTurnDetection(socket);
+    emitServerEvent(socket, { type: "input_audio_buffer.speech_started" });
+    expect(onClearAudio).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { cancelled: true, toolPending: true },
+    { cancelled: false, toolPending: true },
+    { cancelled: false, toolPending: false },
+  ])(
+    "associates a prepared passage with its own queued response (cancelled=$cancelled, toolPending=$toolPending)",
+    async ({ cancelled, toolPending }) => {
+      const { bridge, socket } = await ready({ onToolCall: vi.fn() });
+      if (toolPending) {
+        emitCompletedToolCalls(socket);
+      }
+      bridge.triggerGreeting?.("status");
+      bridge.triggerGreeting?.("steer");
+      const playback = new AbortController();
+      const onDispatch = vi.fn();
+      bridge.triggerGreeting?.("passage", {
+        signal: playback.signal,
+        interruptible: true,
+        onDispatch,
+      });
+      if (cancelled) {
+        playback.abort();
+      }
+      for (const id of ["status", "steer"]) {
+        expect(onDispatch).not.toHaveBeenCalled();
+        emitServerEvent(socket, { type: "response.created", response: { id } });
+        emitServerEvent(socket, {
+          type: "response.done",
+          response: { id, status: "completed", output: [] },
+        });
+      }
+      expect(sentOfType(socket, "response.create")).toHaveLength(cancelled ? 2 : 3);
+      expect(onDispatch).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+    },
+  );
+
+  it.each([true, false])(
+    "keeps a passage tied to its retry after an automatic response wins (cancelled=%s)",
+    async (cancelled) => {
+      const { bridge, socket } = await ready();
+      const playback = new AbortController();
+      const onDispatch = vi.fn();
+      bridge.triggerGreeting?.("passage", {
+        signal: playback.signal,
+        interruptible: true,
+        onDispatch,
+      });
+      const event_id = eventId(socket, "response.create");
+      emitServerEvent(socket, { type: "response.created", response: { id: "automatic" } });
+      emitServerEvent(socket, {
+        type: "error",
+        error: {
+          code: "conversation_already_has_active_response",
+          event_id,
+          message: "Conversation already has an active response in progress: automatic",
+        },
+      });
+      expect(onDispatch).toHaveBeenLastCalledWith("queued");
+      if (cancelled) {
+        playback.abort();
+      }
+      emitServerEvent(socket, {
+        type: "response.done",
+        response: { id: "automatic", status: "completed" },
+      });
+      expect(sentOfType(socket, "response.create")).toHaveLength(cancelled ? 1 : 2);
+      expect(sentOfType(socket, "conversation.item.create")).toHaveLength(1);
+      if (!cancelled) {
+        expect(onDispatch).toHaveBeenLastCalledWith("requested");
+      }
+    },
+  );
+
+  it.each(["generating", "playing"])(
+    "holds a tool result received while a protected passage is %s",
+    async (phase) => {
+      const { bridge, socket } = await ready({ onToolCall: vi.fn() });
+      emitCompletedToolCalls(socket);
+      const playback = new AbortController();
+      const options = { signal: playback.signal, interruptible: false, onDispatch: vi.fn() };
+      bridge.triggerGreeting?.("first", options);
+      emitPassageAudio(socket, "first");
+      if (phase === "generating") {
+        await bridge.submitToolResult("call_1", { text: "answer" });
+      }
+      emitServerEvent(socket, {
+        type: "response.done",
+        response: { id: "first", status: "completed" },
+      });
+      if (phase === "playing") {
+        await bridge.submitToolResult("call_1", { text: "answer" });
+      }
+      expect(sentOfType(socket, "response.create")).toHaveLength(1);
+      bridge.triggerGreeting?.("last", options);
+      emitPassageAudio(socket, "last");
+      emitServerEvent(socket, {
+        type: "response.done",
+        response: { id: "last", status: "completed" },
+      });
+      expect(sentOfType(socket, "response.create")).toHaveLength(2);
+      playback.abort();
+      expectTurnDetection(socket, false, -2);
+      expect(sentOfType(socket, "response.create")).toHaveLength(3);
+    },
+  );
+
   it("serializes standalone control speech while an agent tool call is pending", async () => {
     const { bridge, socket } = await ready({ onToolCall: vi.fn() });
     emitCompletedToolCalls(socket);

@@ -19,6 +19,7 @@ import {
   type RealtimeCallIdleState,
   type RealtimeCallCheckInDelivery,
 } from "./realtime-call-session-control.js";
+import { createRealtimeReading } from "./realtime-reading.js";
 import type { StreamFrameAdapter } from "./stream-frame-adapter.js";
 
 const MAX_REALTIME_WS_BUFFERED_BYTES = 1024 * 1024;
@@ -33,6 +34,10 @@ export function createRealtimeCallPlayback(params: {
   harness: RealtimeVoiceSessionHarness;
   capabilities?: InternalRealtimeVoiceProviderCapabilities;
   initialGreetingInstructions?: string;
+  initialGreeting?: string;
+  paceStatements: boolean;
+  canInterrupt: () => boolean;
+  canAutoReply: () => boolean;
   hostOwnsOpening: boolean;
   holdOpeningMaxMs?: number;
   idleHangupMs?: number;
@@ -65,6 +70,7 @@ export function createRealtimeCallPlayback(params: {
     getOutputAudioTargetMs: () => params.getSession()?.bridge.outputAudioTargetMs,
     onPlaybackReset: () => {
       pendingMarkAcks.clear();
+      reading?.cancel(params.isClosed());
       hostSpeech.onPlaybackReset();
     },
     onAudioSent: (audio) => {
@@ -85,7 +91,20 @@ export function createRealtimeCallPlayback(params: {
       }
     },
   });
+  const reading = params.paceStatements
+    ? createRealtimeReading({
+        getSession: params.getSession,
+        canInterrupt: params.canInterrupt,
+        hasPendingCallerSpeech: (): boolean =>
+          params.canAutoReply() && audioController.hasCallerSpeech(),
+        audioPacer,
+        pendingMarkAcks,
+        onActivityChange: () => activity.noteSpeech(),
+      })
+    : undefined;
   const outboundGreeting = createOutboundGreetingController({
+    startReading: () =>
+      Boolean(params.initialGreeting && reading?.start(params.initialGreeting, "opening")),
     deferOpening: params.hostOwnsOpening,
     instructions: initialGreetingInstructions,
     call: callRecord,
@@ -295,6 +314,7 @@ export function createRealtimeCallPlayback(params: {
     harness,
     isOpen: () => !params.isClosed() && ws.readyState === WebSocket.OPEN,
     isBlocked: () => outboundGreeting.isBlocked() && !hostSpeech.isActive(),
+    reading,
     isOpening: () => Boolean(initialGreetingInstructions) && !outboundGreeting.isBlocked(),
     pendingMarkAcks,
     providerCallId: callSid,
@@ -303,7 +323,8 @@ export function createRealtimeCallPlayback(params: {
     params.idleHangupMs ?? (callRecord.direction === "outbound" ? 30_000 : undefined);
   const activity = createRealtimeCallActivityController({
     idleHangupMs,
-    isPaused: () => outboundGreeting.isBlocked() || hostSpeech.isActive(),
+    isPaused: () =>
+      outboundGreeting.isBlocked() || hostSpeech.isActive() || reading?.isActive() === true,
     checkIn: {
       state: params.idleState,
       canSpeak: () =>
@@ -337,6 +358,7 @@ export function createRealtimeCallPlayback(params: {
     audioPacer,
     pendingMarkAcks,
     outboundGreeting,
+    reading,
     audioController,
     activity,
     hostSpeech,

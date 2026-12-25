@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   RealtimeVoiceAudioFormat,
   RealtimeVoiceBargeInOptions,
+  RealtimeVoiceBridge,
   RealtimeVoicePlaybackItem,
   RealtimeVoiceToolResultOptions,
 } from "openclaw/plugin-sdk/realtime-voice";
@@ -69,6 +70,12 @@ export abstract class OpenAIRealtimeProtocol {
   } | null = null;
 
   protected completedToolCallIds = new Set<string>();
+
+  protected pendingPassage?: { signal: AbortSignal; retry?: boolean; send: () => void };
+  protected currentPassage?: Parameters<NonNullable<RealtimeVoiceBridge["triggerGreeting"]>>[1];
+
+  protected playbackGuard?: AbortSignal;
+  protected awaitingPlaybackSpeechStop = false;
 
   protected standaloneSpeechQueue: string[] = [];
 
@@ -180,6 +187,9 @@ export abstract class OpenAIRealtimeProtocol {
     const turnDetection = buildOpenAIRealtimeTurnDetectionConfig({
       ...this.config,
       createResponse,
+      interruptResponseOnInputAudio: this.playbackGuard
+        ? false
+        : this.config.interruptResponseOnInputAudio,
       includeInterruptResponse: !this.azureRealtimeApi,
     });
     this.sendEvent({
@@ -195,6 +205,7 @@ export abstract class OpenAIRealtimeProtocol {
     this.responseActive = false;
     this.responseCreateState = "idle";
     this.manualResponseCreateEventId = null;
+    this.currentPassage = undefined;
     this.responseCancelInFlight = false;
     this.manualResponseCancelEventId = null;
     this.standaloneSpeechEventId = null;
@@ -212,15 +223,26 @@ export abstract class OpenAIRealtimeProtocol {
     );
   }
 
-  private drainResponseQueue(): void {
+  protected drainResponseQueue(): void {
     if (this.responseBusy) {
       return;
     }
     if (this.standaloneSpeechQueue.length > 0) {
       this.flushStandaloneSpeech();
-    } else if (this.responseCreatePending) {
+      return;
+    }
+    if (this.responseCreatePending && !this.playbackGuard && this.pendingToolCallIds.size === 0) {
       this.flushPendingResponseCreate();
-    } else {
+      return;
+    }
+    const passage = this.pendingPassage;
+    if (passage?.retry && !passage.signal.aborted && this.pendingToolCallIds.size > 0) {
+      return;
+    }
+    this.pendingPassage = undefined;
+    if (passage && !passage.signal.aborted) {
+      passage.send();
+    } else if (!this.responseCreatePending) {
       this.restoreAutoRespondAfterManualResponse();
     }
   }
@@ -314,7 +336,9 @@ export abstract class OpenAIRealtimeProtocol {
       this.responseCreatePending = true;
       return;
     }
-    this.responseCreatePending = false;
+    if (!this.playbackGuard) {
+      this.responseCreatePending = false;
+    }
     this.responseCreateState = "preparing";
     this.suppressAutoRespondForManualResponse();
     if (this.responseCreateState !== "preparing") {
@@ -326,9 +350,11 @@ export abstract class OpenAIRealtimeProtocol {
     this.sendEvent({
       type: "response.create",
       event_id: eventId,
-      ...(options?.toolChoice
-        ? { response: { output_modalities: ["audio"], tool_choice: options.toolChoice } }
-        : {}),
+      ...(this.currentPassage
+        ? { response: { metadata: { openclaw_passage: eventId } } }
+        : options?.toolChoice
+          ? { response: { output_modalities: ["audio"], tool_choice: options.toolChoice } }
+          : {}),
     });
   }
 
@@ -348,6 +374,7 @@ export abstract class OpenAIRealtimeProtocol {
       event_id: eventId,
       response: {
         conversation: "none",
+        ...(this.currentPassage ? { metadata: { openclaw_passage: eventId } } : {}),
         output_modalities: ["audio"],
         input: [
           {
@@ -360,11 +387,50 @@ export abstract class OpenAIRealtimeProtocol {
     });
   }
 
-  protected suppressAutoRespondForManualResponse(): void {
-    const autoRespond =
+  protected protectPlayback(playback: NonNullable<typeof this.currentPassage>): void {
+    const { signal } = playback;
+    if (this.playbackGuard === signal) {
+      return;
+    }
+    this.awaitingPlaybackSpeechStop = false;
+    this.playbackGuard = signal;
+    this.autoRespondSuppressedForManualResponse = true;
+    this.sendAutoResponseSessionUpdate(false);
+    signal.addEventListener(
+      "abort",
+      () => {
+        if (this.playbackGuard !== signal) {
+          return;
+        }
+        this.playbackGuard = undefined;
+        if (this.autoRespond && playback.shouldReplyAfterPlayback?.()) {
+          this.responseCreatePending = true;
+        } else if (
+          this.autoRespond &&
+          !this.responseBusy &&
+          !this.responseCreatePending &&
+          playback.hasPendingCallerSpeech?.()
+        ) {
+          this.awaitingPlaybackSpeechStop = true;
+        }
+        if (this.responseBusy || this.responseCreatePending) {
+          this.sendAutoResponseSessionUpdate(false);
+        }
+        this.drainResponseQueue();
+      },
+      { once: true },
+    );
+  }
+
+  private get autoRespond(): boolean {
+    return (
       this.config.gaSessionPolicy?.audio.input.turn_detection.create_response ??
-      resolveOpenAIRealtimeAutoResponse(this.config.autoRespondToAudio);
-    if (!autoRespond || this.autoRespondSuppressedForManualResponse) {
+      resolveOpenAIRealtimeAutoResponse(this.config.autoRespondToAudio)
+    );
+  }
+
+  protected suppressAutoRespondForManualResponse(): void {
+    if (!this.autoRespond || this.autoRespondSuppressedForManualResponse) {
       return;
     }
     this.autoRespondSuppressedForManualResponse = true;
@@ -372,11 +438,11 @@ export abstract class OpenAIRealtimeProtocol {
   }
 
   protected restoreAutoRespondAfterManualResponse(): void {
-    if (!this.autoRespondSuppressedForManualResponse) {
+    if (!this.autoRespondSuppressedForManualResponse || this.playbackGuard) {
       return;
     }
     this.autoRespondSuppressedForManualResponse = false;
-    this.sendAutoResponseSessionUpdate(true);
+    this.sendAutoResponseSessionUpdate(this.autoRespond);
   }
 
   protected flushPendingResponseCreate(): void {
@@ -398,6 +464,9 @@ export abstract class OpenAIRealtimeProtocol {
     this.pendingToolCallIds.clear();
     this.completedToolCallIds.clear();
     this.standaloneSpeechQueue = [];
+    this.pendingPassage = undefined;
+    this.playbackGuard = undefined;
+    this.awaitingPlaybackSpeechStop = false;
   }
 
   protected createPlaybackMark(): string {

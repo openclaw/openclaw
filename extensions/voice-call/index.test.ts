@@ -353,7 +353,7 @@ it("does not fall back to one-shot TwiML speak when realtime-only speech is requ
     message: "hello",
   });
 
-  expect(speakRealtime).toHaveBeenCalledWith("call-1", "hello");
+  expect(speakRealtime).toHaveBeenCalledWith("call-1", "hello", "statement");
   expect(runtimeStub.manager["speak"]).not.toHaveBeenCalled();
   expect(respond).toEqual([true, { success: false, error: "No active realtime bridge for call" }]);
 });
@@ -376,7 +376,7 @@ it.each([true, false])("uses realtime speech or classic fallback (%s)", async (r
     callId: realtime ? "CA123" : "call-1",
     message: "hello",
   });
-  expect(speakRealtime).toHaveBeenCalledWith("call-1", "hello");
+  expect(speakRealtime).toHaveBeenCalledWith("call-1", "hello", "statement");
   expect(speak.mock.calls).toEqual(realtime ? [] : [["call-1", "hello"]]);
   expect(result.details.success).toBe(true);
 });

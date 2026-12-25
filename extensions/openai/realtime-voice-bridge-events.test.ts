@@ -146,7 +146,10 @@ describe("OpenAI realtime voice bridge events", () => {
     }
     emitServerEvent(socket, { type: "input_audio_buffer.speech_started" });
     expectTruncations(socket, ["audible", 620], ["queued", 0]);
-    expect(onAudio).toHaveBeenLastCalledWith(Buffer.alloc(8_000), { itemId: "queued" });
+    expect(onAudio).toHaveBeenLastCalledWith(Buffer.alloc(8_000), {
+      itemId: "queued",
+      responseId: "queued",
+    });
     bridge.handleBargeIn?.({ audioPlaybackActive: true, force: true });
     expect(sentOfType(socket, "conversation.item.truncate")).toHaveLength(2);
     await bridge.close();

@@ -79,11 +79,14 @@ export function makeHandler(params: {
   createBridge: RealtimeVoiceProviderPlugin["createBridge"];
   endCall?: CallManager["endCall"];
   idleHangupMs?: number;
+  interruptResponseOnInputAudio?: boolean;
   nativeConsult?: boolean;
+  consultPolicy?: "always";
   capabilities?: Partial<InternalRealtimeVoiceProviderCapabilities>;
 }) {
   const config = {
     ...createRealtimeConfig(),
+    ...(params.consultPolicy ? { consultPolicy: params.consultPolicy } : {}),
     ...(params.idleHangupMs ? { idleHangupMs: params.idleHangupMs } : {}),
   };
   const capabilities: InternalRealtimeVoiceProviderCapabilities = {
@@ -107,7 +110,10 @@ export function makeHandler(params: {
     agentId: "main",
     instructions: config.instructions,
     provider,
-    providerConfig: { apiKey: "test-key" },
+    providerConfig: {
+      apiKey: "test-key",
+      interruptResponseOnInputAudio: params.interruptResponseOnInputAudio,
+    },
     capabilities: { ...capabilities, ...params.capabilities },
   }));
   handler.setPublicUrl("https://public.example/voice/webhook");

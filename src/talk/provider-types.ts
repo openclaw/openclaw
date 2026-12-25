@@ -88,6 +88,7 @@ export type RealtimeVoiceBridgeEvent = {
   detail?: string;
   itemId?: string;
   responseId?: string;
+  responseStatus?: RealtimeVoiceResponseOutcome["status"];
 };
 
 export type RealtimeVoiceResponseError = {
@@ -168,6 +169,7 @@ export type RealtimeVoiceAudioClearReason = "barge-in";
 
 export type RealtimeVoiceAudioChunkMetadata = {
   itemId: string;
+  responseId?: string;
 };
 
 export type RealtimeVoicePlaybackItem = {
@@ -261,7 +263,16 @@ export type RealtimeVoiceBridge = {
     text: string,
     options?: { toolChoice?: { type: "function"; name: string } },
   ): void;
-  triggerGreeting?(instructions?: string): void;
+  triggerGreeting?(
+    instructions?: string,
+    playback?: {
+      signal: AbortSignal;
+      interruptible: boolean;
+      shouldReplyAfterPlayback?: () => boolean;
+      hasPendingCallerSpeech?: () => boolean;
+      onDispatch: (phase: "queued" | "requested") => void;
+    },
+  ): void;
   handleBargeIn?(options?: RealtimeVoiceBargeInOptions): void;
   submitToolResult(
     callId: string,

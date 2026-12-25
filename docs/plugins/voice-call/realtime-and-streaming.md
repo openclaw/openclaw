@@ -49,7 +49,11 @@ The voice model gets two built-in tools: `openclaw_agent_consult` asks your agen
 current information, or tool work, and `openclaw_end_call` hangs up. GPT-Live uses native delegation
 to the agent instead; it does not support custom `realtime.tools`.
 
-The caller cannot interrupt the opening greeting. After it finishes, normal interruption works.
+Once the opening greeting starts, callers cannot interrupt it, even between passages.
+In OpenAI response mode, Voice Call plays long greetings and `voicecall.speak` messages
+in short passages, waiting for the carrier to confirm playback before starting the next one.
+If interruptions are enabled, callers can interrupt a later message to skip the rest
+and keep talking.
 
 ### GPT-Live
 

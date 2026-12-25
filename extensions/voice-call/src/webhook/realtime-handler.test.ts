@@ -645,6 +645,7 @@ describe("RealtimeCallHandler path routing", () => {
       providerCallId: "CA-continuity-reset",
       bridge: { announcesResponseStart: false },
     });
+    vi.useFakeTimers({ toFake: ["Date"] });
     callbacks.onTranscript?.("user", "Old caller ", false);
     callbacks.onTranscript?.("assistant", "Old assistant ", false);
     callbacks.onAudio?.(Buffer.alloc(320, 0xff));
@@ -664,6 +665,9 @@ describe("RealtimeCallHandler path routing", () => {
       resetEvents.findIndex((event) => event.type === "turn.cancelled"),
     );
 
+    callbacks.onTranscript?.("user", "Unconfirmed echo", true);
+    expect(transcripts(processEvent)).toEqual([]);
+    vi.setSystemTime(Date.now() + 500);
     callbacks.onTranscript?.("user", "Fresh caller", true);
     callbacks.onTranscript?.("assistant", "Fresh assistant", true);
 

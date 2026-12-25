@@ -10,6 +10,7 @@ import { CallBriefSchema } from "../call-brief.js";
 import { DEFAULT_VOICEMAIL_HOLD_OPENING_MAX_MS } from "../errand-config.js";
 import type { CallRecord } from "../types.js";
 import type { RealtimeAudioPacer } from "./realtime-audio-pacer.js";
+import type { RealtimeReading } from "./realtime-reading.js";
 
 const OUTBOUND_GREETING_FALLBACK_MS = 3_000;
 export const REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS = 30_000;
@@ -27,25 +28,30 @@ export function speakOnRealtimeBridge(
   bridges: ReadonlyMap<string, Pick<RealtimeVoiceBridgeSession, "triggerGreeting">>,
   callId: string,
   instructions: string,
+  startReading?: () => boolean,
 ): RealtimeCallControlResult {
   const bridge = bridges.get(callId);
   if (!bridge) {
     return { success: false, error: "No active realtime bridge for call" };
   }
   try {
-    bridge.triggerGreeting(instructions);
+    if (!startReading?.()) {
+      bridge.triggerGreeting(instructions);
+    }
     return { success: true };
   } catch (error) {
     return { success: false, error: formatErrorMessage(error) };
   }
 }
 
-export function buildForcedConsultSpeechPrompt(result: string): string {
+export function buildForcedConsultSpeechPrompt(answers: readonly string[]): string {
   return [
     "Internal OpenClaw consult result is ready.",
     "Do not call tools for this internal result.",
-    "Speak the following answer to the caller now, briefly and naturally:",
-    result,
+    answers.length > 1
+      ? "Speak each answer to the caller in order, briefly and naturally."
+      : "Speak the following answer to the caller now, briefly and naturally:",
+    answers.join("\n\n"),
   ].join("\n");
 }
 
@@ -82,6 +88,7 @@ export function buildVerbatimGreetingInstructions(
 
 export function createOutboundGreetingController(params: {
   deferOpening: boolean;
+  startReading?: () => boolean;
   instructions?: string;
   holdOpeningMaxMs?: number;
   call?: Pick<CallRecord, "direction" | "metadata">;
@@ -107,9 +114,14 @@ export function createOutboundGreetingController(params: {
     clearTimeout(timer);
     timer = undefined;
   };
+  const speakOpening = (session: RealtimeVoiceBridgeSession) => {
+    if (!params.startReading?.()) {
+      session.triggerGreeting(params.instructions);
+    }
+  };
   const triggerOpening = () => {
     if (!closed && readySession && params.instructions && claim()) {
-      readySession.triggerGreeting(params.instructions);
+      speakOpening(readySession);
     }
   };
   const isBlocked = (): boolean => {
@@ -202,13 +214,13 @@ export function createOutboundGreetingController(params: {
       }
       if (!params.deferOpening) {
         openingRequested = true;
-        session.triggerGreeting(params.instructions);
+        speakOpening(session);
         return;
       }
       clearTimer();
       timer = setTimeout(() => {
         if (claim()) {
-          session.triggerGreeting(params.instructions);
+          speakOpening(session);
         }
       }, OUTBOUND_GREETING_FALLBACK_MS);
       timer.unref();
@@ -382,6 +394,7 @@ export function createRealtimeCallAudioController(params: {
   isOpen: () => boolean;
   isBlocked?: () => boolean;
   isOpening?: () => boolean;
+  reading?: Pick<RealtimeReading, "isGreetingPlaying" | "isOpening" | "noteAudio">;
   pendingMarkAcks: Map<string, () => void>;
   providerCallId: string;
 }) {
@@ -389,17 +402,27 @@ export function createRealtimeCallAudioController(params: {
   let greetingPending = true;
   let greetingResponseDone = false;
   const isGreetingPlaying = (): boolean => {
+    const protectedOpening = params.reading?.isGreetingPlaying();
+    if (protectedOpening !== undefined) {
+      return protectedOpening;
+    }
     const playing = params.harness.talk.outputAudioActive || params.audioPacer.hasPlaybackAudio(0);
     if (greetingResponseDone && !playing) {
       greetingPending = false;
     }
     return greetingPending && params.isOpening?.() === true && playing;
   };
+  const canAcceptUserTranscript = () =>
+    !isGreetingPlaying() &&
+    (callerSpeechDetected || !params.audioPacer.hasPlaybackAudio(ASSISTANT_ECHO_TAIL_MS));
   const cancelOutputAudioForBargeIn = (
     source: "local" | "provider" | "host",
     interruptProvider?: (audioPlaybackActive: boolean) => void,
     clearedAudioBytes = 0,
   ): void => {
+    if (source === "local" && params.reading?.isOpening()) {
+      return;
+    }
     if (source === "host") {
       callerSpeechDetected = false;
       if (params.isOpening?.()) {
@@ -443,6 +466,9 @@ export function createRealtimeCallAudioController(params: {
         return;
       }
       isGreetingPlaying();
+      if (muLaw.length) {
+        params.reading?.noteAudio(metadata?.responseId);
+      }
       params.harness.recordOutputAudio(muLaw);
       params.audioPacer.sendAudio(muLaw, metadata);
     },
@@ -484,10 +510,13 @@ export function createRealtimeCallAudioController(params: {
     noteCallerSpeech: () => {
       callerSpeechDetected = true;
     },
+    canAcceptUserTranscript,
+    hasCallerSpeech: () => callerSpeechDetected,
+    resetCallerSpeech: () => {
+      callerSpeechDetected = false;
+    },
     acceptUserTranscript(isFinal: boolean) {
-      const accept =
-        !isGreetingPlaying() &&
-        (callerSpeechDetected || !params.audioPacer.hasPlaybackAudio(ASSISTANT_ECHO_TAIL_MS));
+      const accept = canAcceptUserTranscript();
       callerSpeechDetected = accept && !isFinal;
       return accept;
     },
