@@ -59,6 +59,9 @@ until the message is 3 hours old. After that, a message that has used its five a
 dropped and the Gateway logs `expired unsent`. One with attempts left, such as after a long
 Gateway shutdown, can still be sent.
 
+During the extra attempts, newer messages to the same chat no longer wait, so the delayed
+message can arrive after them. If part of a message arrived, it gets no extra attempts.
+
 If a send was interrupted and the channel can tell OpenClaw whether it arrived,
 OpenClaw resends only what did not arrive. Otherwise it resends only plain final
 text, and only once.

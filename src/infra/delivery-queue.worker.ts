@@ -80,7 +80,7 @@ type OutboundDeliveryMutation = {
   expectedPlatformSendAttemptId?: string | null;
 } & (
   | {
-      kind: "fail" | "fail-before-send" | "fail-after-send";
+      kind: "fail" | "fail-before-send" | "fail-partial" | "fail-after-send";
       error: string;
       ambiguousTransportError?: true;
     }
@@ -158,6 +158,7 @@ function mutateOutbound(database: OpenClawStateDatabase, input: OutboundDelivery
     switch (input.kind) {
       case "fail":
       case "fail-before-send":
+      case "fail-partial":
       case "fail-after-send":
         return {
           ...entry,
@@ -173,7 +174,7 @@ function mutateOutbound(database: OpenClawStateDatabase, input: OutboundDelivery
               : entry.maxRetries,
           availableAt: undefined,
           producerClaimId: undefined,
-          ...(input.kind === "fail-before-send"
+          ...(input.kind === "fail-before-send" || input.kind === "fail-partial"
             ? {
                 platformSendAttemptId: undefined,
                 platformSendStartedAt: undefined,

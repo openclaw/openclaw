@@ -30,6 +30,7 @@ import {
   createQueuedDeliveryOwner,
   findTerminalBatchRejection,
   isProvenBatchNotSent,
+  resolveNotSentFailureRecorder,
   persistQueuedPostSendState,
   type QueuedPostSendState,
   type QueuedDeliveryOwner,
@@ -74,6 +75,7 @@ import {
   isAmbiguousFinalTextCandidate,
   isPermanentDeliveryError,
   recoveryPlatformAttemptId,
+  resolveMaxRetries,
   resolveRecoveryMaxRetries,
   resolveUnknownSendRecovery,
   shouldInspectQueuedDelivery,
@@ -1020,7 +1022,7 @@ async function drainQueuedEntry(
     return await recordRecoveryFailure(
       owner,
       errMsg,
-      isProvenDeliveryNotSentError(err) ? failDeliveryBeforePlatformSend : failDelivery,
+      isProvenDeliveryNotSentError(err) ? resolveNotSentFailureRecorder(err) : failDelivery,
     );
   } finally {
     releaseWriterAuthority?.();
@@ -1065,7 +1067,11 @@ function createRecoveryOrder(cfg: OpenClawConfig, stateDir: string) {
       String(entry.threadId ?? "").trim(),
     ]);
   return {
-    defer: (entry: QueuedDelivery) => deferred.add(key(entry)),
+    defer: (entry: QueuedDelivery) => {
+      if (resolveRecoveryMaxRetries(entry, Date.now()) === resolveMaxRetries(entry)) {
+        deferred.add(key(entry));
+      }
+    },
     isDeferred: (entry: QueuedDelivery) => deferred.size > 0 && deferred.has(key(entry)),
   };
 }
@@ -1164,7 +1170,6 @@ async function processQueuedRecovery(
     }
     return "continue";
   }
-  const now = Date.now();
   const eligibility = isDeliveryRecoveryRetryEligible(entry, now);
   if (!decision.bypassBackoff && !eligibility.eligible) {
     const waitingForReview =

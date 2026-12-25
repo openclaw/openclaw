@@ -1,4 +1,5 @@
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { createInitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
 import { PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import { recoverPendingDeliveries } from "./delivery-queue-recovery.js";
@@ -241,6 +242,49 @@ describe("outbound delivery recovery retry backoff", () => {
     await expect(recoverAtAge(140 * MINUTE_MS)).resolves.toMatchObject({ recovered: 1 });
     expect(deliver).toHaveBeenCalledOnce();
     await expect(loadPendingDeliveries(stateDir)).resolves.toEqual([]);
+  });
+
+  it("keeps the normal attempts when part of the message arrived", async () => {
+    const { id, stateDir, deliver, recoverAtAge } = await queueDelivery();
+    deliver.mockImplementation(async () => {
+      throw createChannelPartialDeliveryError(connectionRefused(), { visibleReplySent: true });
+    });
+    for (let minutes = 10; minutes <= 80; minutes += 10) {
+      await recoverAtAge(minutes * MINUTE_MS);
+    }
+    expect(deliver).toHaveBeenCalledTimes(5);
+    expect(readQueueStatus(stateDir, id)).toBe("failed");
+  });
+
+  it("lets a later text pass an image on its extra attempts", async () => {
+    const { stateDir, deliver, recoverAtAge } = await queueDelivery("demo-channel-a", {
+      payloads: [{ text: "image" }],
+    });
+    await enqueueDelivery(
+      { channel: "demo-channel-a", to: "+1", payloads: [{ text: "later text" }] },
+      stateDir,
+    );
+    let uploadsWork = false;
+    const arrived: string[] = [];
+    deliver.mockImplementation(async (params: { payloads: Array<{ text?: string }> }) => {
+      const text = params.payloads[0]?.text ?? "";
+      if (text === "image" && !uploadsWork) {
+        throw mediaUploadFailure();
+      }
+      arrived.push(text);
+      return [{ channel: "demo-channel-a", messageId: text }];
+    });
+    for (let minutes = 10; minutes <= 50; minutes += 10) {
+      await recoverAtAge(minutes * MINUTE_MS);
+    }
+    expect(arrived).toEqual([]);
+    await recoverAtAge(60 * MINUTE_MS);
+    expect(arrived).toEqual(["later text"]);
+    await recoverAtAge(130 * MINUTE_MS);
+    uploadsWork = true;
+    await recoverAtAge(140 * MINUTE_MS);
+    await recoverAtAge(150 * MINUTE_MS);
+    expect(arrived).toEqual(["later text", "image"]);
   });
 
   it("stops extra attempts for a proven-unsent delivery at three hours", async () => {
