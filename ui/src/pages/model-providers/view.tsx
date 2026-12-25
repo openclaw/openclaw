@@ -192,8 +192,12 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   const providerSetUp = () => props.cards.some(isProviderUsable);
   // Keep section order stable while provider details reload.
   const placement = createMemo<"new" | "saved" | "connected" | undefined>((previous) => {
-    if (props.providerDetailsReady === false || props.loading) return previous;
-    if (providerSetUp()) return "connected";
+    if (props.providerDetailsReady === false || props.loading) {
+      return previous;
+    }
+    if (providerSetUp()) {
+      return "connected";
+    }
     return props.renderCatalog &&
       props.cards.some((card) => card.configKeys.length > 0 || card.profiles.length > 0)
       ? "saved"
@@ -240,8 +244,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.modelRequired &&
     props.cards.some(hasVerifiedProvider) &&
     !props.configuredModels.some(available);
-  const makeCatalog = () => {
-    const Catalog = props.renderCatalog ?? ProviderCatalog;
+  const makeCatalog = (Catalog: NonNullable<ModelProvidersViewProps["renderCatalog"]>) => {
     return (
       <Catalog
         presented={placement() !== undefined}
@@ -257,9 +260,9 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         loading={props.loading}
         providerQuery={props.providerQuery}
         searchRef={props.catalogSearchRef}
-        onManage={(id) => {
-          const target = canonicalModelAuthProviderId(id);
-          const card = props.cards.find(
+        onManage={(providerId) => {
+          const target = canonicalModelAuthProviderId(providerId);
+          const match = props.cards.find(
             (card) =>
               isProviderUsable(card) &&
               !providerSignInRejected(card) &&
@@ -267,7 +270,9 @@ export function ModelProviders(props: ModelProvidersViewProps) {
                 (id) => canonicalModelAuthProviderId(id) === target,
               ),
           );
-          if (card) props.onManageProvider(card.id);
+          if (match) {
+            props.onManageProvider(match.id);
+          }
         }}
         onConnect={props.onCatalogConnect}
         onDiscover={props.onDiscover}
@@ -275,10 +280,12 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       />
     );
   };
-  // Only normal Settings embeds local setup. Let it load in parallel with credential and agent
-  // details; the search ref and remote actions mount when the page actually presents the catalog.
-  const settingsCatalog = props.renderCatalog ? makeCatalog() : undefined;
-  const catalog = () => settingsCatalog ?? makeCatalog();
+  const settingsCatalog = (
+    <Show keyed when={props.renderCatalog}>
+      {(Catalog) => makeCatalog(Catalog)}
+    </Show>
+  );
+  const catalog = () => (props.renderCatalog ? settingsCatalog : makeCatalog(ProviderCatalog));
   const providerDetails = () => (
     <>
       <Show when={props.loading && placement() === "connected"}>

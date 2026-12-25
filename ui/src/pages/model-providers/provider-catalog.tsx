@@ -29,6 +29,8 @@ export type LocalCatalogProvider = {
 };
 
 function CatalogGroup(props: {
+  visible: boolean;
+  fallback?: JSX.Element;
   title: string;
   count: number;
   connected: number;
@@ -40,31 +42,33 @@ function CatalogGroup(props: {
   const [expanded, setExpanded] = createSignal(true);
   const open = () => expanded() || props.searching;
   return (
-    <div class="model-providers__catalog-group">
-      <div class="model-providers__catalog-heading">
-        <h3>
-          <button
-            type="button"
-            class="btn btn--ghost btn--sm"
-            aria-expanded={open() ? "true" : "false"}
-            aria-controls={id}
-            onClick={() => setExpanded(!expanded())}
-          >
-            <span aria-hidden="true">{open() ? "▾" : "▸"}</span>
-            {props.title} <span class="muted">{props.count}</span>
-          </button>
-        </h3>
-        <Show when={props.connected > 0}>
-          <span class="model-providers__catalog-connected">
-            {t("modelProviders.catalog.connectedCount", { count: String(props.connected) })}
-          </span>
-        </Show>
-        {props.actions}
+    <Show when={props.visible} fallback={props.fallback}>
+      <div class="model-providers__catalog-group">
+        <div class="model-providers__catalog-heading">
+          <h3>
+            <button
+              type="button"
+              class="btn btn--ghost btn--sm"
+              aria-expanded={open() ? "true" : "false"}
+              aria-controls={id}
+              onClick={() => setExpanded(!expanded())}
+            >
+              <span aria-hidden="true">{open() ? "▾" : "▸"}</span>
+              {props.title} <span class="muted">{props.count}</span>
+            </button>
+          </h3>
+          <Show when={props.connected > 0}>
+            <span class="model-providers__catalog-connected">
+              {t("modelProviders.catalog.connectedCount", { count: String(props.connected) })}
+            </span>
+          </Show>
+          {props.actions}
+        </div>
+        <div id={id} hidden={!open()}>
+          {props.children}
+        </div>
       </div>
-      <div id={id} hidden={!open()}>
-        {props.children}
-      </div>
-    </div>
+    </Show>
   );
 }
 
@@ -180,14 +184,15 @@ export function ProviderCatalog(props: {
   const query = () => draft() ?? (props.first ? routeQuery() : "");
   const [showAll, setShowAll] = createSignal(false);
   const connectedId = (provider: LoginProvider) =>
-    provider.authProviders.find((id) =>
-      props.connected.has(canonicalModelAuthProviderId(id)),
-    );
-  const ranked = createMemo(() =>
-    props.providers.toSorted(
-      (a, b) => Number(Boolean(connectedId(b))) - Number(Boolean(connectedId(a))),
-    ),
-  );
+    provider.authProviders.find((id) => props.connected.has(canonicalModelAuthProviderId(id)));
+  const ranked = createMemo(() => {
+    const connected: LoginProvider[] = [];
+    const others: LoginProvider[] = [];
+    for (const provider of props.providers) {
+      (connectedId(provider) ? connected : others).push(provider);
+    }
+    return connected.concat(others);
+  });
   const popular = createMemo(() => {
     const featured = props.providers.filter((provider) => provider.featured);
     const defaults = new Set(
@@ -214,25 +219,29 @@ export function ProviderCatalog(props: {
   // First-run discovery keeps Connect as its add-another-account entry point.
   const manageId = (provider: LoginProvider) => props.renderLocal && connectedId(provider);
   const [localSettled, setLocalSettled] = createSignal(false);
-  // Construct local setup once, independently of the remote catalog’s first paint.
-  const local = props.renderLocal && (
-    <div class="model-providers__local-section">
-      {props.renderLocal({
-        get query() {
-          return needle();
-        },
-        onSettled: () => setLocalSettled(true),
-      })}
-    </div>
+  const local = (
+    <Show keyed when={props.renderLocal}>
+      {(renderLocal) => (
+        <div class="model-providers__local-section">
+          {renderLocal({
+            get query() {
+              return needle();
+            },
+            onSettled: () => setLocalSettled(true),
+          })}
+        </div>
+      )}
+    </Show>
   );
-  // Prefer Local first. Once remote actions are presented, never insert late rows above them.
-  const remoteFirst = createMemo<boolean | undefined>(
-    (placed) =>
-      placed ??
-      (props.presented !== false && !props.loading
-        ? Boolean(local && props.providers.length > 0 && !localSettled())
-        : undefined),
-  );
+  const localFirst = createMemo<boolean | undefined>((placed) => {
+    if (placed !== undefined || props.presented === false || props.loading) {
+      return placed;
+    }
+    if (localSettled()) {
+      return true;
+    }
+    return props.providers.length > 0 ? false : undefined;
+  });
   const content = () => (
     <section class="settings-section model-providers__catalog" data-models-catalog>
       <SettingsSectionHeader
@@ -280,55 +289,55 @@ export function ProviderCatalog(props: {
             onInput={(event) => setDraft(event.currentTarget.value)}
           />
         </CatalogDiscoverySearch>
-        {remoteFirst() ? undefined : local}
-        <Show
-          when={shown().length > 0}
+        {localFirst() ? local : undefined}
+        <CatalogGroup
+          visible={shown().length > 0}
           fallback={props.loading ? <SettingsLoadingSkeleton rows={2} /> : undefined}
+          title={t("modelProviders.catalog.remote")}
+          count={needle() ? shown().length : props.providers.length}
+          connected={props.providers.filter(connectedId).length}
+          searching={Boolean(needle())}
         >
-          <CatalogGroup
-            title={t("modelProviders.catalog.remote")}
-            count={needle() ? shown().length : props.providers.length}
-            connected={props.providers.filter(connectedId).length}
-            searching={Boolean(needle())}
-          >
-            <PluginCatalogGrid items={shown()}>
-              {(provider, contentRef) => (
-                <CatalogCard
-                  id={provider().id}
-                  brandId={provider().id}
-                  label={provider().label}
-                  description={waysIn(provider())}
-                  status={connectedId(provider()) ? "connected" : undefined}
-                  actionLabel={t(
-                    manageId(provider())
-                      ? "modelProviders.catalog.manage"
-                      : "modelProviders.catalog.connect",
-                  )}
-                  disabled={!manageId(provider()) && props.disabled}
-                  onConnect={() => {
-                    const entry = provider();
-                    const id = manageId(entry);
-                    if (id) props.onManage(id);
-                    else props.onConnect(entry.id);
-                  }}
-                  contentRef={contentRef}
-                />
-              )}
-            </PluginCatalogGrid>
-            <Show when={!needle() && props.providers.length > popular().length}>
-              <button
-                type="button"
-                class="btn btn--sm btn--ghost model-providers__catalog-more"
-                aria-expanded={showAll() ? "true" : "false"}
-                onClick={() => setShowAll(!showAll())}
-              >
-                {showAll()
-                  ? t("modelProviders.catalog.showPopular")
-                  : t("modelProviders.catalog.showAll", { count: String(props.providers.length) })}
-              </button>
-            </Show>
-          </CatalogGroup>
-        </Show>
+          <PluginCatalogGrid items={shown()}>
+            {(provider, contentRef) => (
+              <CatalogCard
+                id={provider().id}
+                brandId={provider().id}
+                label={provider().label}
+                description={waysIn(provider())}
+                status={connectedId(provider()) ? "connected" : undefined}
+                actionLabel={t(
+                  manageId(provider())
+                    ? "modelProviders.catalog.manage"
+                    : "modelProviders.catalog.connect",
+                )}
+                disabled={!manageId(provider()) && props.disabled}
+                onConnect={() => {
+                  const entry = provider();
+                  const id = manageId(entry);
+                  if (id) {
+                    props.onManage(id);
+                  } else {
+                    props.onConnect(entry.id);
+                  }
+                }}
+                contentRef={contentRef}
+              />
+            )}
+          </PluginCatalogGrid>
+          <Show when={!needle() && props.providers.length > popular().length}>
+            <button
+              type="button"
+              class="btn btn--sm btn--ghost model-providers__catalog-more"
+              aria-expanded={showAll() ? "true" : "false"}
+              onClick={() => setShowAll(!showAll())}
+            >
+              {showAll()
+                ? t("modelProviders.catalog.showPopular")
+                : t("modelProviders.catalog.showAll", { count: String(props.providers.length) })}
+            </button>
+          </Show>
+        </CatalogGroup>
         <Show
           when={!props.loading && shown().length === 0 && (!props.renderLocal || Boolean(needle()))}
         >
@@ -342,7 +351,7 @@ export function ProviderCatalog(props: {
             )}
           />
         </Show>
-        {remoteFirst() ? local : undefined}
+        {localFirst() ? undefined : local}
       </div>
     </section>
   );
@@ -370,63 +379,62 @@ export function LocalCatalog(props: {
   const localConnected = (provider: LocalCatalogProvider) =>
     props.connected.has(canonicalModelAuthProviderId(provider.brandId));
   return (
-    <Show when={!props.query || local().length > 0}>
-      <CatalogGroup
-        title={t("modelProviders.catalog.local")}
-        count={local().length}
-        connected={local().filter(localConnected).length}
-        searching={Boolean(props.query)}
-        actions={
-          <RefreshButton
-            label={t("modelProviders.catalog.refreshLocal")}
-            tooltip={t("modelProviders.catalog.refreshLocal")}
-            busy={props.scanning}
-            disabled={props.scanDisabled}
-            onClick={props.scan}
-          />
+    <CatalogGroup
+      visible={!props.query || local().length > 0}
+      title={t("modelProviders.catalog.local")}
+      count={local().length}
+      connected={local().filter(localConnected).length}
+      searching={Boolean(props.query)}
+      actions={
+        <RefreshButton
+          label={t("modelProviders.catalog.refreshLocal")}
+          tooltip={t("modelProviders.catalog.refreshLocal")}
+          busy={props.scanning}
+          disabled={props.scanDisabled}
+          onClick={props.scan}
+        />
+      }
+    >
+      <Show
+        when={local().length > 0}
+        fallback={
+          props.scanning ? (
+            <SettingsLoadingSkeleton rows={2} />
+          ) : props.failed ? undefined : (
+            <SettingsEmpty message={t("modelProviders.catalog.noLocal")} />
+          )
         }
       >
-        <Show
-          when={local().length > 0}
-          fallback={
-            props.scanning ? (
-              <SettingsLoadingSkeleton rows={2} />
-            ) : props.failed ? undefined : (
-              <SettingsEmpty message={t("modelProviders.catalog.noLocal")} />
-            )
-          }
-        >
-          <PluginCatalogGrid items={local()}>
-            {(provider, contentRef) => (
-              <CatalogCard
-                id={provider().id}
-                brandId={provider().brandId}
-                label={provider().label}
-                description={provider().description}
-                status={
-                  localConnected(provider())
-                    ? "connected"
-                    : provider().detected
-                      ? "detected"
-                      : undefined
-                }
-                actionLabel={
-                  localConnected(provider())
-                    ? t("modelProviders.catalog.manage")
-                    : provider().actionLabel
-                }
-                disabled={!localConnected(provider()) && props.disabled}
-                onConnect={() =>
-                  localConnected(provider())
-                    ? props.onManage(provider().brandId)
-                    : provider().onConnect()
-                }
-                contentRef={contentRef}
-              />
-            )}
-          </PluginCatalogGrid>
-        </Show>
-      </CatalogGroup>
-    </Show>
+        <PluginCatalogGrid items={local()}>
+          {(provider, contentRef) => (
+            <CatalogCard
+              id={provider().id}
+              brandId={provider().brandId}
+              label={provider().label}
+              description={provider().description}
+              status={
+                localConnected(provider())
+                  ? "connected"
+                  : provider().detected
+                    ? "detected"
+                    : undefined
+              }
+              actionLabel={
+                localConnected(provider())
+                  ? t("modelProviders.catalog.manage")
+                  : provider().actionLabel
+              }
+              disabled={!localConnected(provider()) && props.disabled}
+              onConnect={() =>
+                localConnected(provider())
+                  ? props.onManage(provider().brandId)
+                  : provider().onConnect()
+              }
+              contentRef={contentRef}
+            />
+          )}
+        </PluginCatalogGrid>
+      </Show>
+    </CatalogGroup>
   );
 }

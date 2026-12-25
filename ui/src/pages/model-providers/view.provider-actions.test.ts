@@ -40,7 +40,8 @@ const providerCards = [
 it.each([
   { localReady: true, remoteReady: true, localFirst: true },
   { localReady: false, remoteReady: true, localFirst: false },
-  { localReady: false, remoteReady: false, localFirst: true },
+  { localReady: true, remoteReady: false, localFirst: true },
+  { localReady: false, remoteReady: false, localFirst: false },
 ])(
   "keeps catalog focus and reading order (local ready: $localReady; remote ready: $remoteReady)",
   ({ localReady, remoteReady, localFirst }) => {
@@ -94,13 +95,16 @@ it.each([
     focused.focus();
     setHasRemote(true);
     flush();
+    expect(document.activeElement).toBe(focused);
+    const target = localReady ? focused : remote();
+    target.focus();
     const precedesRemote = () =>
       Boolean(local.compareDocumentPosition(remote()) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(precedesRemote()).toBe(localFirst);
     settle();
     flush();
     expect(precedesRemote()).toBe(localFirst);
-    expect(document.activeElement).toBe(focused);
+    expect(document.activeElement).toBe(target);
   },
 );
 

@@ -113,6 +113,7 @@ suite.define(() => {
       });
       await page.goto(`${suite.server.baseUrl}settings/model-providers?connect=1`);
       const localGroup = page.getByRole("button", { name: /^local models\b/iu });
+      const remoteGroup = page.getByRole("button", { name: /^remote providers\b/iu });
       const search = page.getByRole("searchbox", { name: "Search providers…", exact: true });
       const localCard = page.locator('[data-models-catalog-provider="local-extra"]');
       const remoteCard = page.locator('[data-models-catalog-provider="openrouter"]');
@@ -128,10 +129,17 @@ suite.define(() => {
       await search.clear();
       await localGroup.click();
       expect(await localCard.isVisible()).toBe(false);
+      await remoteGroup.click();
       await search.fill("local extra");
       await localCard.waitFor();
+      await remoteGroup.waitFor({ state: "hidden" });
       expect(await remoteCard.isVisible()).toBe(false);
+      await search.fill("openrouter");
+      await remoteCard.waitFor();
+      await localGroup.waitFor({ state: "hidden" });
       await search.clear();
+      await expect.poll(() => remoteGroup.getAttribute("aria-expanded")).toBe("false");
+      await expect.poll(() => localGroup.getAttribute("aria-expanded")).toBe("false");
       expect(await localCard.isVisible()).toBe(false);
       const previousScans = (await gateway.getRequests(rpc.detect)).length;
       await page.getByRole("button", { name: "Refresh local models", exact: true }).click();

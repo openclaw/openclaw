@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { Page, WebSocketRoute } from "playwright";
 import { expect, it } from "vitest";
+import { loadPersistedAuthProfileStoreAtDatabasePath } from "../../../src/agents/auth-profiles/persisted.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import { resolveAgentModelPrimary } from "../lib/agents/display.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
@@ -92,22 +95,22 @@ async function beginSignIn(page: Page, fixture: LoginFixture, entry: Entry, arti
     await connect.click();
   }
   const modal = page.getByRole("dialog");
-  const method = modal.getByRole("button", { name: loginLabel, exact: true });
+  const loginMethod = modal.getByRole("button", { name: loginLabel, exact: true });
   const link = modal.locator(".wizard-step__external-link");
   if (entry === "unseeded") {
     // A provider with no accounts can go straight to its only sign-in method.
-    await method.or(link).first().waitFor();
-    if (await method.isVisible()) {
-      await method.click();
+    await loginMethod.or(link).first().waitFor();
+    if (await loginMethod.isVisible()) {
+      await loginMethod.click();
     }
   } else {
     await modal.locator(account).waitFor();
-    await method.waitFor();
+    await loginMethod.waitFor();
     expect(writes).toEqual([]);
     const requests = fixture.requests.slice(requestsBeforeVisit);
     expect(requests).not.toContain("/authorize");
     expect(requests).not.toContain("/token");
-    await method.click();
+    await loginMethod.click();
   }
   await link.waitFor();
   const popup = page.context().waitForEvent("page");
@@ -141,29 +144,39 @@ const pageOptions = {
 } as const;
 
 // Each scenario owns a Gateway and a fresh store; a previous login cannot supply :default.
-function defineLeaveCase(entry: Entry, name: string) {
+function defineLeaveCase(entry: Entry, interruption: "reload" | "reconnect", name: string) {
   let fixture: LoginFixture;
   const browserArgs: string[] = [];
-  const seeded = entry !== "unseeded";
+  const saved =
+    entry === "unseeded"
+      ? undefined
+      : {
+          type: "oauth",
+          provider: loginProvider,
+          access: randomUUID(),
+          refresh: randomUUID(),
+          expires: Date.now() + 86_400_000,
+        };
+  let database: string;
+  const checkSavedAccount = () => {
+    if (!saved) {
+      return;
+    }
+    const store = loadPersistedAuthProfileStoreAtDatabasePath(database, "agent");
+    expect(isDeepStrictEqual(store?.profiles[savedProfile], saved)).toBe(true);
+  };
   const suite = createControlUiE2eSuite({
-    name: `Provider sign-in survives leaving the tab: ${entry}`,
+    name: `Provider sign-in survives leaving the tab: ${entry} ${interruption}`,
     startServerBeforeBrowser: true,
     browserLaunchOptions: { args: browserArgs },
     async startServer() {
       fixture = await startProviderBrowserLoginFixture({
+        savedModelAccess: saved?.access,
         async bootstrap({ instance, startCandidate }) {
-          if (seeded) {
-            await instance.state.writeAuthProfiles({
+          if (saved) {
+            database = await instance.state.writeAuthProfiles({
               version: 1,
-              profiles: {
-                [savedProfile]: {
-                  type: "oauth",
-                  provider: loginProvider,
-                  access: "synthetic-browser-login-key",
-                  refresh: "synthetic-refresh",
-                  expires: Date.now() + 86_400_000,
-                },
-              },
+              profiles: { [savedProfile]: saved },
             });
           }
           await startCandidate();
@@ -180,13 +193,14 @@ function defineLeaveCase(entry: Entry, name: string) {
     it(
       name,
       async () => {
-        const initial = seeded ? [savedProfile] : [];
+        const initial = saved ? [savedProfile] : [];
         const before = await expectAccountState(fixture, initial);
+        checkSavedAccount();
         await suite.withPage(pageOptions, async ({ page }) => {
           const reconnect = Promise.withResolvers<void>();
           let gatewaySocket: WebSocketRoute | undefined;
           let holdReconnect = false;
-          if (entry !== "first-run") {
+          if (interruption === "reconnect") {
             const url = new URL(loginOrigin);
             url.protocol = "wss:";
             await page.routeWebSocket(`${url.origin}/**`, async (socket) => {
@@ -203,7 +217,7 @@ function defineLeaveCase(entry: Entry, name: string) {
             entry,
             suite.artifactDir,
           );
-          if (entry === "first-run") {
+          if (interruption === "reload") {
             await page.reload();
           } else {
             // Offline emulation can leave an established WebSocket open. Drop the
@@ -224,11 +238,12 @@ function defineLeaveCase(entry: Entry, name: string) {
           await waitForControlUiGatewayReady(page, 30_000);
           await finishSignIn(page, providerPage);
           expect(writes.filter((method) => method !== "wizard.next")).toEqual(["models.authLogin"]);
-          expect(fixture.requests.filter((path) => path === "/token")).toHaveLength(1);
+          expect(fixture.requests.filter((endpoint) => endpoint === "/token")).toHaveLength(1);
           const after = await expectAccountState(fixture, [...initial, `${loginProvider}:default`]);
+          checkSavedAccount();
           await fs.writeFile(
-            path.join(suite.artifactDir, `${entry}-accounts.json`),
-            JSON.stringify({ entry, agent: "main", before, after }),
+            path.join(suite.artifactDir, `${entry}-${interruption}-accounts.json`),
+            JSON.stringify({ entry, interruption, agent: "main", before, after }),
           );
         });
       },
@@ -237,9 +252,19 @@ function defineLeaveCase(entry: Entry, name: string) {
   });
 }
 
-defineLeaveCase("unseeded", "finishes the first account sign-in after reconnecting");
-defineLeaveCase("manage", "adds an account from Manage and finishes sign-in after reconnecting");
+defineLeaveCase("unseeded", "reconnect", "finishes the first account sign-in after reconnecting");
+defineLeaveCase(
+  "manage",
+  "reconnect",
+  "adds an account from Manage and finishes sign-in after reconnecting",
+);
+defineLeaveCase(
+  "manage",
+  "reload",
+  "adds an account from Manage and finishes sign-in after reload",
+);
 defineLeaveCase(
   "first-run",
+  "reload",
   "adds an account from first-run Connect and finishes sign-in after reload",
 );

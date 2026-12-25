@@ -77,8 +77,12 @@ async function gateInventory(page: Page) {
       const f: GatewayFrame = JSON.parse(String(msg));
       if (f.type === "req" && gates.has(f.method)) {
         pending.set(f.id, { method: f.method, gets: modelListGets });
-        if ((f.params as { agentId?: string })?.agentId !== "main") unexpected.push(f.method);
-      } else if (f.type === "req" && mutation.test(f.method)) unexpected.push(f.method);
+        if ((f.params as { agentId?: string })?.agentId !== "main") {
+          unexpected.push(f.method);
+        }
+      } else if (f.type === "req" && mutation.test(f.method)) {
+        unexpected.push(f.method);
+      }
       server.send(msg);
     });
     server.onMessage(async (msg) => {
@@ -86,14 +90,18 @@ async function gateInventory(page: Page) {
       const request = f.type === "res" && pending.get(f.id);
       if (f.type === "res" && request) {
         const { method, gets } = request;
-        if (method === detect) scanGets.push(modelListGets - gets);
+        if (method === detect) {
+          scanGets.push(modelListGets - gets);
+        }
         replies.push(method);
         replyIds.set(f.id, method);
         const data = f.payload as { candidates?: { kind: string; modelRef: string }[] } | undefined;
         const found = data?.candidates?.some(
           (c) => c.kind === "provider-auto:lmstudio" && c.modelRef === modelRef,
         );
-        if (!f.ok || found !== (method === detect)) unexpected.push(method);
+        if (!f.ok || found !== (method === detect)) {
+          unexpected.push(method);
+        }
         await gates.get(method)!.promise;
       }
       socket.send(msg);
@@ -121,8 +129,9 @@ async function gateInventory(page: Page) {
 
 function trackTarget(page: Page, target: string) {
   return page.evaluateHandle((selector) => {
-    if (!PerformanceObserver.supportedEntryTypes.includes("layout-shift"))
-      throw Error("Chromium layout-shift required");
+    if (!PerformanceObserver.supportedEntryTypes.includes("layout-shift")) {
+      throw new Error("Chromium layout-shift required");
+    }
     const button = () => document.querySelector<HTMLButtonElement>(selector);
     const r = button()!.getBoundingClientRect();
     const point = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
@@ -130,15 +139,17 @@ function trackTarget(page: Page, target: string) {
       const el = button();
       const scroll = [[scrollX, scrollY]];
       for (let p = el?.parentElement; p; p = p.parentElement) {
-        if (p.scrollTop || p.scrollLeft) scroll.push([p.scrollLeft, p.scrollTop]);
+        if (p.scrollTop || p.scrollLeft) {
+          scroll.push([p.scrollLeft, p.scrollTop]);
+        }
       }
       return {
         box: el?.getBoundingClientRect().toJSON(),
         scroll,
         viewport: [innerWidth, innerHeight],
-        focused: !!el && document.activeElement === el,
-        enabled: !!el && !el.disabled && el.checkVisibility(),
-        hit: !!el?.contains(document.elementFromPoint(point.x, point.y)),
+        focused: Boolean(el) && document.activeElement === el,
+        enabled: el !== null && !el.disabled && el.checkVisibility(),
+        hit: Boolean(el?.contains(document.elementFromPoint(point.x, point.y))),
       };
     };
     const initial = read();
@@ -203,7 +214,9 @@ async function measure(
     await page.goto(url, { waitUntil: "domcontentloaded" });
     if (entry === "profile-nav") {
       await waitForControlUiRoute(page, { pathname: profile, routeId: "profile" });
-      if (width < 1280) await page.locator(".topbar-nav-toggle").click();
+      if (width < 1280) {
+        await page.locator(".topbar-nav-toggle").click();
+      }
       await page.getByRole("link", { name: "Models", exact: true }).click();
     }
     await page.waitForURL((u) => u.pathname === models && !u.search);
@@ -219,7 +232,10 @@ async function measure(
     expect(await rows.count()).toBe(0);
     const probe = await trackTarget(page, targets[action]);
     const shifts = await observeLayoutShifts(page);
-    const { point, initial } = await probe.evaluate(({ point, initial }) => ({ point, initial }));
+    const { point, initial } = await probe.evaluate((state) => ({
+      point: state.point,
+      initial: state.initial,
+    }));
     const click = { ...point, sent: false, destination: null as string | null };
     Object.assign(proof, { initial, click });
     expect(initial).toMatchObject({ enabled: true, focused: true, hit: true });
@@ -237,8 +253,9 @@ async function measure(
       const second = first === options ? detect : options;
       release(first);
       await expectReceived(first);
-      for (const name of ["LM Studio", "Ollama"])
+      for (const name of ["LM Studio", "Ollama"]) {
         await local.getByRole("heading", { name, exact: true }).waitFor();
+      }
       await expect.poll(() => refresh.isEnabled()).toBe(first === detect);
       proof.firstInventoryRows = await rows.count();
       await probe.evaluate((p) => p.mark("first-inventory"));
@@ -259,7 +276,9 @@ async function measure(
     proof.shiftSum = shift.value;
     proof.shifts = shift.entries;
     // Record the measured rollback before failing; never click a displaced action.
-    for (const { state, phase } of samples) expect(state, phase).toEqual(initial);
+    for (const { state, phase } of samples) {
+      expect(state, phase).toEqual(initial);
+    }
     expect(shift.value).toBe(0);
     expect(unexpected).toEqual([]);
     expect((await readFile(fixture.instance.configPath)).equals(before)).toBe(true);
@@ -292,7 +311,7 @@ async function measure(
         .locator('[data-candidate-kind="provider-auto:lmstudio"]');
       const description = choice.locator(".settings-row__desc").first();
       await description.waitFor({ state: "visible" });
-      const [observedModel] = (await description.innerText()).split(" · ");
+      const [observedModel] = ((await description.textContent()) ?? "").trim().split(" · ");
       expect(observedModel).toBe(modelRef);
       expect(replies).toHaveLength(2);
       expect(scanGets).toHaveLength(1);
@@ -318,7 +337,9 @@ suite.define(() => {
         const label = `${entry}-${width}x${height}-${order}`;
         const context = { ...defaults, viewport: { width, height } };
         for (const action of ["connect", "remove"] as const) {
-          if (order === "held-click" && action === "remove") continue;
+          if (order === "held-click" && action === "remove") {
+            continue;
+          }
           const name = action === "connect" ? label : `${label}-remove`;
           const run = () =>
             suite.withPage(context, ({ page }) => measure(page, entry, width, order, name, action));

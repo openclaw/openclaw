@@ -90,7 +90,9 @@ export function ModelProvidersContent(props: {
             <ModelSetup
               routeData={settingsSetupRoute}
               onSetupState={({ detected }) => {
-                if (detected) search.onSettled();
+                if (detected) {
+                  search.onSettled();
+                }
               }}
               agentLabel={discoveryData().agentLabel}
               credentialChoices={discoveryData().credentialChoices}

@@ -41,12 +41,9 @@ function exampleCapabilities(
       provider: "example",
       apiKeySupported: false,
       quickApiKeySetup: false,
-      loginOptions: choices.map((choice) => ({
-        brandId: "example",
-        kind: "oauth",
-        featured: true,
-        ...choice,
-      })),
+      loginOptions: choices.map((choice) =>
+        Object.assign({ brandId: "example", kind: "oauth", featured: true }, choice),
+      ),
     },
   ];
 }

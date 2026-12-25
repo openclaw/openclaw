@@ -339,8 +339,8 @@ export function createModelProviders(
       if (connect && state.data && canMutate() && !core.loading) {
         pendingConnection = null;
         connect();
-        const { search, hash } = context.router.getState().location;
-        const query = new URLSearchParams(search);
+        const { search: currentSearch, hash } = context.router.getState().location;
+        const query = new URLSearchParams(currentSearch);
         if (query.get("connect") === "1" && query.has("provider")) {
           query.delete("connect");
           query.delete("connectProfile");
