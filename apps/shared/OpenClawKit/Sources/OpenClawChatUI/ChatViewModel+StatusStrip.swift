@@ -8,7 +8,9 @@ extension OpenClawChatStatus {
 extension OpenClawChatViewModel {
     var composerStatuses: (strip: OpenClawChatStatus?, pill: OpenClawChatStatus?) {
         let current = self.statusStrip.current
-        guard case let .restored(text) = self.composerNoticesBySession[self.visibleComposerKey] else {
+        guard case let .restored(text) = self.composerNoticesBySession[self.visibleComposerKey],
+              !ChatComposerReplacement.replacesComposer(self.activeSessionEntry())
+        else {
             return (current, nil)
         }
         let draft = OpenClawChatStatus(

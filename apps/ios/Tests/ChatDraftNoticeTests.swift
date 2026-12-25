@@ -78,6 +78,12 @@ final class ChatDraftNoticeTests: XCTestCase {
         XCTAssertEqual(editor.selectedRange, NSRange(location: "Review the outline".utf16.count, length: 0))
         XCTAssertEqual(model.input, "Review the outline")
         XCTAssertEqual(model.composerStatuses.pill, status)
+        let sessions = model.sessions
+        model.sessions = [.init(key: model.sessionKey, archived: true)]
+        XCTAssertEqual(model.composerStatuses.strip?.id, "connection")
+        XCTAssertNil(model.composerStatuses.pill)
+        model.sessions = sessions
+        XCTAssertEqual(model.composerStatuses.pill, status)
         model.statusStrip.clear("connection")
         XCTAssertEqual(model.composerStatuses.strip, status)
         XCTAssertNil(model.composerStatuses.pill)
