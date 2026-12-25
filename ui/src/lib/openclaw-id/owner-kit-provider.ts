@@ -41,7 +41,12 @@ export async function openOwnerKitProvider(signal: AbortSignal): Promise<OwnerKi
 
 async function openLibcrux(signal: AbortSignal): Promise<OwnerKitSupport> {
   signal.throwIfAborted();
-  const worker = new Worker(new URL("./ml-dsa.worker.ts", import.meta.url), { type: "module" });
+  let worker: Worker;
+  try {
+    worker = new Worker(new URL("./ml-dsa.worker.ts", import.meta.url), { type: "module" });
+  } catch {
+    return { problem: "module" };
+  }
   const pending = new Map<number, PromiseWithResolvers<Bytes>>();
   const ready = Promise.withResolvers<boolean>();
   const listeners = new AbortController();

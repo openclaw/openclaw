@@ -72,6 +72,19 @@ it.each(["unavailable", "error"] as const)("refuses when the module is %s", asyn
   expect(workers[0]!.terminate).toHaveBeenCalledOnce();
 });
 
+it("refuses when the browser blocks the worker", async () => {
+  withoutNative();
+  vi.stubGlobal(
+    "Worker",
+    class {
+      constructor() {
+        throw new Error("Blocked");
+      }
+    },
+  );
+  expect(await openOwnerKitProvider(new AbortController().signal)).toEqual({ problem: "module" });
+});
+
 it("refuses when the module never finishes loading", async () => {
   vi.useFakeTimers();
   try {
