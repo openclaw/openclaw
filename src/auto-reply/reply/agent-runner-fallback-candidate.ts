@@ -17,10 +17,7 @@ import { scheduledNoticeStarts, withScheduledNoticePrompt } from "../../infra/sc
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
-import {
-  isProgressCardRefreshInputProvenance,
-  shouldPreserveUserFacingSessionStateForInputProvenance,
-} from "../../sessions/input-provenance.js";
+import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { sameModelRoute } from "../../shared/model-key.js";
@@ -133,7 +130,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const fallbackOrigin = params.effectiveRun.hasAutoFallbackProvenance
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
-  const progressRefresh = isProgressCardRefreshInputProvenance(queuedRun.inputProvenance);
   const beforePrompt =
     eventExecution &&
     scheduledNoticeStarts.get(eventExecution.onStarted)?.bind(undefined, params.runId);
@@ -173,18 +169,14 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
         images: params.currentTurnImages.images,
         cwd: turn.followupRun.run.cwd,
-        modelSelectionLocked:
-          explicitCli || queuedRun.modelSelectionLocked || turn.followupRun.refreshFallbackSelected,
-        context: {
-          ...buildModelResolveContext({
-            run: turn.followupRun.run,
-            replyRoute: turn.followupRun,
-            sessionCtx: turn.sessionCtx,
-            hasRepliedRef: turn.opts?.hasRepliedRef,
-            trigger,
-          }),
-          ...(progressRefresh ? { inputProvenance: queuedRun.inputProvenance } : {}),
-        },
+        modelSelectionLocked: explicitCli || queuedRun.modelSelectionLocked,
+        context: buildModelResolveContext({
+          run: turn.followupRun.run,
+          replyRoute: turn.followupRun,
+          sessionCtx: turn.sessionCtx,
+          hasRepliedRef: turn.opts?.hasRepliedRef,
+          trigger,
+        }),
       },
       selection: {
         ...buildRunEntrySelection(selection, turn.followupRun.run),
@@ -265,9 +257,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         params.state.attemptedRuntimeProvider = provider;
         params.state.attemptedRuntimeModel = model;
         const useCliExecution = runOptions.route.kind === "cli";
-        const candidateRun = progressRefresh
-          ? { ...effectiveRun, modelSelectionLocked: true }
-          : resolveFallbackCandidateRun(effectiveRun, provider, model);
+        const candidateRun = resolveFallbackCandidateRun(params.effectiveRun, provider, model);
         bindSourceReplyDeliveryRuntime(candidateRun, sourceReplyDeliveryRuntime);
         const candidateSourceReplyDeliveryMode =
           sourceReplyDeliveryModeOrigin === "runtime_default" && useCliExecution
@@ -376,7 +366,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               model: route.requestedModel,
             };
             if (
-              !progressRefresh &&
               !announcedFallback &&
               !route.selectionChanged &&
               info.phase === "model_call_started" &&

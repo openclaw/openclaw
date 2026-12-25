@@ -28,7 +28,6 @@ import {
   withPluginRuntimeGenerationScope,
 } from "../../plugins/runtime/generation-scope.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import {
   AsyncWorkScope,
   captureAsyncWorkTracker,
@@ -183,10 +182,7 @@ async function runEmbeddedAgentForSession(
   });
   const globalLane = resolveGlobalLane(params.lane, params);
   const failureSuspension =
-    params.sessionPersistence === "detached" ||
-    isProgressCardRefreshInputProvenance(params.inputProvenance)
-      ? undefined
-      : captureSessionSuspension();
+    params.sessionPersistence === "detached" ? undefined : captureSessionSuspension();
   const suspendForFailure = (suspensionParams: SessionSuspensionParams) =>
     failureSuspension?.({
       ...suspensionParams,

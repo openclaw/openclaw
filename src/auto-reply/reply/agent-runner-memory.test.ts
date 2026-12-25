@@ -259,9 +259,7 @@ describe("runMemoryFlushIfNeeded", () => {
       const result = await runDefaultMemoryFlush(entry, {
         compactionPending: true,
         cfg: {
-          agents: {
-            defaults: { compaction: { memoryFlush: {} }, model: { fallbacks: ["openai/gpt-4o"] } },
-          },
+          ...compactionConfig({ memoryFlush: {} }),
           plugins: { entries: { acpx: { enabled: true } } },
         },
         followupRun: createTestFollowupRun({ provider }),
@@ -270,13 +268,9 @@ describe("runMemoryFlushIfNeeded", () => {
       expect(runEmbeddedAgentMock).toHaveBeenCalledWith(
         expect.objectContaining({
           provider,
-          modelSelectionLocked: true,
           agentHarnessId: expectedPin,
           agentHarnessRuntimeOverride: override,
         }),
-      );
-      expect(runWithModelFallbackMock).toHaveBeenCalledWith(
-        expect.objectContaining({ fallbacksOverride: [] }),
       );
       expect(loadMainSessionEntry(path.join(rootDir, "sessions.json")).agentHarnessId).toBe(
         "acp-antigravity",

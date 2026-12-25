@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../config/sessions.js";
 import { SessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
+import * as systemEvents from "../../infra/system-events.js";
 import {
   MODEL_SELECTION_LOCKED_MESSAGE,
   ModelSelectionLockedError,
@@ -25,6 +26,7 @@ import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
 } from "./reply-operation-run-state.js";
+import * as sessionPersistence from "./session-entry-persistence.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 // mock-isolation: Supply synthetic directive facts while keeping the application predicates real.
@@ -171,6 +173,61 @@ describe("resolveReplyDirectives", () => {
       hasModelDirective: false,
     });
   });
+
+  it.each([
+    ["no longer allowed", "gpt-4o-mini", "gpt-4o-mini"],
+    ["the default outside the allow list", "gpt-4o", "gpt-4o"],
+  ])(
+    "refreshes progress like an ordinary message when the saved model is %s",
+    async (_name, defaultModel, expected) => {
+      const persist = vi.spyOn(sessionPersistence, "persistReplySessionEntry");
+      const enqueue = vi.spyOn(systemEvents, "enqueueSystemEvent");
+      const select = async (refresh: boolean) => {
+        const ctx = buildTestCtx({
+          Body: "hello",
+          CommandBody: "hello",
+          ...(refresh && {
+            InputProvenance: { kind: "internal_system", sourceTool: "progress_card_refresh" },
+          }),
+        });
+        const sessionKey = "agent:main:whatsapp:+2000";
+        const entry = makeSessionEntry({
+          providerOverride: "openai",
+          modelOverride: "gpt-4o",
+          modelOverrideSource: "user",
+        });
+        const saved = structuredClone(entry);
+        const agentCfg = {
+          model: `openai/${defaultModel}`,
+          modelPolicy: { allow: ["openai/gpt-4o-mini"] },
+        };
+        const result = await resolveReplyDirectives(
+          replyDirectiveParams({
+            ctx,
+            cfg: withFastReplyConfig({ agents: { defaults: agentCfg } }),
+            agentCfg,
+            sessionCtx: ctx,
+            sessionEntry: entry,
+            sessionStore: { [sessionKey]: entry },
+            sessionKey,
+            defaultModel,
+            primaryProvider: "openai",
+            primaryModel: defaultModel,
+            model: "gpt-4o",
+            preparedModelCatalog: { entries: [], routeVariants: [] },
+            ...(refresh ? {} : { storePath: undefined }),
+          }),
+        );
+        await expectContinueResult(result, { provider: "openai", model: expected });
+        return { entry, saved };
+      };
+      const { entry, saved } = await select(true);
+      expect(entry).toEqual(saved);
+      expect(persist).not.toHaveBeenCalled();
+      expect(enqueue).not.toHaveBeenCalled();
+      await select(false);
+    },
+  );
 
   const storedReasoning = () => makeSessionEntry({ reasoningLevel: "stream" });
   it.each<[string, () => Parameters<typeof resolveHelloWithModelDefaults>[0], string]>([

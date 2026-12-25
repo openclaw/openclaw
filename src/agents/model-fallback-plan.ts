@@ -48,7 +48,10 @@ type Selection = Pick<
 
 export function planModelFallback(
   params: Selection &
-    Pick<RunWithModelFallbackParams<unknown>, "stickySessionFallback" | "stickyRefusalFallback">,
+    Pick<
+      RunWithModelFallbackParams<unknown>,
+      "stickySessionFallback" | "stickyRefusalFallback" | "firstModelOnly"
+    >,
   operatorModelPolicy?: PreparedOperatorModelPolicy,
 ) {
   const chain = resolveModelCandidateChain(params);
@@ -58,7 +61,7 @@ export function planModelFallback(
   const requestedCandidate = candidates.find((candidate) => candidate.routeOrigin === "requested");
   return {
     candidates,
-    stickyFallback,
+    stickyFallback: params.firstModelOnly ? undefined : stickyFallback,
     roleFor(candidate: ModelFallbackCandidate) {
       const isPrimary = candidate.routeOrigin === "requested";
       const requestedModel =
@@ -120,17 +123,6 @@ export function planModelFallback(
   };
 }
 
-export function planSessionModelFallback(params: Selection, policy?: PreparedOperatorModelPolicy) {
-  return planModelFallback(
-    {
-      ...params,
-      stickySessionFallback: true,
-      stickyRefusalFallback: resolveEmbeddedCyberFailoverConfig(params.cfg).mode === "auto",
-    },
-    policy,
-  );
-}
-
 export function previewModelFallbackAttempt(
   params: Selection & {
     agentId: string;
@@ -138,7 +130,14 @@ export function previewModelFallbackAttempt(
     operatorModelPolicy?: PreparedOperatorModelPolicy;
   },
 ): (ModelFallbackCandidate & { cooldownProbe?: true }) | undefined {
-  const plan = planSessionModelFallback(params, params.operatorModelPolicy);
+  const plan = planModelFallback(
+    {
+      ...params,
+      stickySessionFallback: true,
+      stickyRefusalFallback: resolveEmbeddedCyberFailoverConfig(params.cfg).mode === "auto",
+    },
+    params.operatorModelPolicy,
+  );
   const { authStore, sessionId } = params;
   const { candidates } = plan.orderByRateLimit(authStore);
   for (const candidate of candidates) {

@@ -18,7 +18,6 @@ import { isOwnedTranscriptPayload } from "../../../config/sessions/transcript-js
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import { resolveMaxActiveTranscriptBytes } from "../../../context-engine/transcript-byte-limit.js";
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
-import { isProgressCardRefreshInputProvenance } from "../../../sessions/input-provenance.js";
 import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
@@ -166,13 +165,9 @@ export async function prepareEmbeddedAttemptHistory(
     const storePath = resolveSessionStorePathCore(attempt.config?.session?.store, {
       agentId: sessionAgentId,
     });
-    const progressRefresh = isProgressCardRefreshInputProvenance(attempt.inputProvenance);
-    const readEntry = progressRefresh
-      ? readSessionEntryInWorker
-      : loadAttemptSessionEntryAfterQuotaMaintenance;
     const sessionEntry =
       attempt.sessionKey && attempt.sessionPersistence !== "detached" && !isSettledTurnFinalization
-        ? await readEntry(
+        ? await loadAttemptSessionEntryAfterQuotaMaintenance(
             { agentId: sessionAgentId, storePath, sessionKey: attempt.sessionKey },
             assertActive,
           )
@@ -252,7 +247,7 @@ export async function prepareEmbeddedAttemptHistory(
       ) {
         validated = describePastProjectMoves(validated);
       }
-      const suspension = progressRefresh ? undefined : sessionEntry?.quotaSuspension;
+      const suspension = sessionEntry?.quotaSuspension;
       if (sessionEntry && suspension?.state === "resuming") {
         const entries = await readSessionEntrySummariesInWorker({
           agentId: sessionAgentId,

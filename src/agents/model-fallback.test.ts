@@ -1070,6 +1070,22 @@ describe("runWithModelFallback", () => {
     expect(result.result).toBe("backup");
   });
 
+  it("skips a primary in cooldown and calls only one backup for a progress refresh", async () => {
+    const store = apiKeyStore(["primary", "fallback"], {
+      "primary:default": cooldown(Date.now() + 5 * 60_000, "m1"),
+    });
+    const run = vi.fn(async (provider: string) => provider);
+    await runWithModelFallback({
+      ...configuredFallback("primary/m1", ["fallback/ok-model", "other/last"]),
+      agentDir: installAuthStore(store),
+      firstModelOnly: true,
+      run,
+    });
+    expect(run.mock.calls).toMatchObject([
+      ["fallback", "ok-model", { isFinalFallbackAttempt: true }],
+    ]);
+  });
+
   it.each([
     { minutes: 5, first: "fallback" },
     { minutes: 1, first: "primary" },

@@ -54,7 +54,6 @@ describe("run entry durable fallback notices", () => {
       unadmittedPrimary?: boolean;
       entry?: Partial<InternalSessionEntry>;
       repeatedRoute?: boolean;
-      progressRefresh?: boolean;
       accessFallback?: boolean;
       cyberReturn?: boolean;
       elevatedAccess?: "daybreak_blue" | "daybreak_red";
@@ -112,14 +111,6 @@ describe("run entry durable fallback notices", () => {
           ...(options.omitSessionKey ? { sessionKey: undefined } : {}),
         },
         preparedRunAdmission: admission,
-        modelResolve: options.progressRefresh
-          ? {
-              prompt: "Refresh progress",
-              context: {
-                inputProvenance: { kind: "internal_system", sourceTool: "progress_card_refresh" },
-              },
-            }
-          : undefined,
         harness: {
           ...createDirectHarness(),
           workspaceDir: files.sessionsDir(),
@@ -215,25 +206,6 @@ describe("run entry durable fallback notices", () => {
       });
     return { scope, entry, candidates, steps, run, [Symbol.dispose]: () => admission.close() };
   }
-
-  it.each(["replace", "access"] as const)(
-    "keeps fallback notices out of progress refresh (%s)",
-    async (scenario) => {
-      const saved = scenario === "replace" ? { model: primary, speed: "fast" as const } : undefined;
-      using f = await fixture({
-        progressRefresh: true,
-        entry: { ultrafastFallbackNotice: saved },
-        accessFallback: scenario === "access",
-        ultrafastFallback: { current: "standard" },
-      });
-      const before = await loadTranscriptEvents(f.scope);
-      const result = await f.run();
-      expect(f.candidates).toEqual([primary]);
-      expect.soft(loadSessionEntry(f.scope)?.ultrafastFallbackNotice).toEqual(saved);
-      expect.soft(result.result.meta.ultrafastFallbackNotice).toBeUndefined();
-      expect(await loadTranscriptEvents(f.scope)).toEqual(before);
-    },
-  );
 
   it("completes repeated turns with one durable System Access notice outside model context", async () => {
     using f = await fixture({ accessFallback: true });

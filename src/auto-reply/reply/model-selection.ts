@@ -7,7 +7,6 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { resolveAgentConfig, resolveAgentDir } from "../../agents/agent-scope.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "../../agents/auth-profiles/order.js";
-import { resolveSessionAuthProfilePreference } from "../../agents/auth-profiles/selection-preference.js";
 import { clearSessionAuthProfileOverride } from "../../agents/auth-profiles/session-override.js";
 import { assertModelSupportsChat } from "../../agents/failover/error.js";
 import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
@@ -15,11 +14,7 @@ import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model
 import type { ModelFallbackRouteResolution } from "../../agents/model-fallback.types.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
-import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
-import {
-  NO_MODEL_CONFIGURED_MESSAGE,
-  resolveSessionModelFallbackAvailability,
-} from "../../agents/model-selection-config.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import {
   normalizeProviderId,
   resolveModelRefFromString,
@@ -37,7 +32,6 @@ import {
   type ModelVisibilityPolicy,
 } from "../../agents/model-visibility-policy.js";
 import { resolveOperatorModelDefault } from "../../agents/operator-model-policy.js";
-import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import {
   isStaleStoredSelection,
   resolveStoredSelection,
@@ -50,17 +44,15 @@ import {
   adoptPersistedSessionSnapshot,
   sessionModelOverrideChangesApplied,
 } from "../../config/sessions/session-snapshot-merge.js";
-import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { admitOperatorTurnModel } from "../../gateway/operator-admission.js";
 import { isDiagnosticFlagEnabled } from "../../infra/diagnostic-flags.js";
 import { shouldPreserveUnavailableSessionAuthProfileOverride } from "../../sessions/auth-profile-preservation.js";
 import { applyModelOverrideToSessionEntry } from "../../sessions/model-overrides.js";
-import { ModelSelectionLockedError } from "../../sessions/model-selection-error.js";
 import * as storedModelOverrides from "../../sessions/stored-model-overrides.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
-import { resolveActiveFallbackModel } from "../../status/fallback-notice-state.js";
 import type { ThinkLevel } from "../thinking.shared.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import {
@@ -95,8 +87,6 @@ type ModelSelectionState = {
   modelPolicy: ModelVisibilityPolicy;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   operatorModelOverride?: boolean;
-  refreshProfileId?: string;
-  refreshFallbackSelected?: boolean;
   allowedModelKeys: Set<string>;
   allowedModelCatalog: ModelCatalog;
   resetModelOverride: boolean;
@@ -178,7 +168,6 @@ export async function createModelSelectionState(params: {
   hasModelDirective: boolean;
   skipStoredModelOverride?: boolean;
   hasResolvedTurnModelOverride?: boolean;
-  progressRefresh?: { entry: InternalSessionEntry; hasEffectiveStoredModelOverride: boolean };
   preparedModelCatalog?: ModelCatalogSnapshot;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<ModelSelectionState> {
@@ -222,7 +211,7 @@ export async function createModelSelectionState(params: {
   let { provider, model } = params;
   const primaryProvider = params.primaryProvider ?? defaultProvider;
   const primaryModel = params.primaryModel ?? defaultModel;
-  const refresh = params.progressRefresh?.entry;
+  const modelSelectionLocked = sessionEntry?.modelSelectionLocked === true;
   const agentEntry = params.agentId ? resolveAgentConfig(cfg, params.agentId) : undefined;
 
   const createVisibilityPolicy = (catalog: ModelCatalog) =>
@@ -268,12 +257,7 @@ export async function createModelSelectionState(params: {
       allowPluginNormalization: runtimeModelNormalization.allowPluginNormalization,
       manifestPlugins: runtimeModelNormalization.manifestPlugins,
     });
-  const effectiveStoredModelOverride =
-    params.progressRefresh?.hasEffectiveStoredModelOverride === false
-      ? null
-      : resolveStoredOverride();
-  const lockStoredSelection = Boolean(refresh && effectiveStoredModelOverride);
-  const modelSelectionLocked = sessionEntry?.modelSelectionLocked === true || lockStoredSelection;
+  const effectiveStoredModelOverride = resolveStoredOverride();
   const selectionContext = {
     cfg,
     agentId: params.agentId,
@@ -406,7 +390,7 @@ export async function createModelSelectionState(params: {
     model = primaryModel;
   }
 
-  const storedOverride = refresh ? effectiveStoredModelOverride : resolveStoredOverride();
+  const storedOverride = resolveStoredOverride();
   const skipStoredOverride =
     params.skipStoredModelOverride === true ||
     params.hasResolvedTurnModelOverride === true ||
@@ -455,7 +439,7 @@ export async function createModelSelectionState(params: {
   }
 
   const skipResolveSelection =
-    params.hasModelDirective || sessionEntry?.modelSelectionLocked || usesStoredAutomaticSelection;
+    params.hasModelDirective || modelSelectionLocked || usesStoredAutomaticSelection;
   if (!skipResolveSelection && model) {
     const allowedInitialSelection = visibilityPolicy.resolveSelection({
       provider,
@@ -468,108 +452,27 @@ export async function createModelSelectionState(params: {
         `Configured default model "${buildModelCatalogRef(provider, model)}" is not allowed by ${policyPath}, and no allowed model is available.`,
       );
     }
-    if (
-      lockStoredSelection &&
-      (allowedInitialSelection.provider !== provider || allowedInitialSelection.model !== model)
-    ) {
-      throw new ModelSelectionLockedError("Selected model unavailable for progress refresh.");
-    }
     ({ provider, model } = allowedInitialSelection);
   }
   let operatorModelOverride = false;
-  const operatorDefault = (modelId: string) =>
-    resolveOperatorModelDefault({
-      cfg,
-      agentId: params.agentId,
-      manifestPlugins: runtimeModelNormalization.manifestPlugins,
-      policy: operatorAuthority?.modelPolicy,
-      model: { provider, model: modelId },
-      allows: visibilityPolicy.allows,
-    });
-  let refreshProfileId: string | undefined;
-  let refreshFallbackSelected = false;
-  if (refresh && model) {
-    const { agentId } = params;
-    const lastStart =
-      refresh.fallbackNotice?.selectedModel ??
-      (refresh.modelProvider &&
-        refresh.model &&
-        buildModelCatalogRef(refresh.modelProvider, refresh.model));
-    const role = !sessionEntry?.modelSelectionLocked && operatorDefault(model);
-    if (
-      role &&
-      lastStart &&
-      (role.provider !== provider || role.model !== model) &&
-      areRuntimeModelRefsEquivalent(buildModelCatalogRef(role.provider, role.model), lastStart, {
-        config: cfg,
-      })
-    ) {
-      ({ provider, model } = role);
-      operatorModelOverride = true;
-    }
-    const origin = { provider, model };
-    const policy = resolveSessionModelFallbackAvailability(
-      cfg,
-      agentId,
-      sessionKey,
-      refresh,
-      origin,
-      "chat",
-    );
-    const { planSessionModelFallback } = await import("../../agents/model-fallback-plan.js");
-    const { candidates, stickyFallback } = planSessionModelFallback({
-      cfg,
-      agentId,
-      sessionKey,
-      sessionId: refresh.sessionId,
-      ...origin,
-      requestedRouteResolution: "resolved",
-      fallbacksOverride: policy.kind === "active" ? policy.models : [],
-    });
-    let route = stickyFallback?.attempts.length ? candidates[0] : undefined;
-    if (!route) {
-      const active = resolveActiveFallbackModel({
-        selectedProvider: provider,
-        selectedModel: model,
-        entry: refresh,
-        config: cfg,
-      });
-      if (active) {
-        const backups = candidates.filter((c) => c.routeOrigin === "configured-fallback");
-        const reported = buildModelCatalogRef(active.provider, active.model);
-        route =
-          backups.find((c) => c.provider === active.provider && c.model === active.model) ??
-          backups.find((c) =>
-            areRuntimeModelRefsEquivalent(buildModelCatalogRef(c.provider, c.model), reported, {
-              config: cfg,
-            }),
-          );
-      }
-    }
-    if (route) {
-      refreshFallbackSelected = true;
-      const pin = resolveSessionAuthProfilePreference({ cfg, agentId, provider, modelId: model });
-      refreshProfileId =
-        pin &&
-        resolveProviderIdForAuth(provider, { config: cfg }) ===
-          resolveProviderIdForAuth(route.provider, { config: cfg })
-          ? pin.profileId
-          : route.configuredFallbackProfileId;
-      ({ provider, model } = route);
-    }
-  }
-
-  if (model && (refresh || !params.hasModelDirective)) {
-    const selection =
-      refresh || modelSelectionLocked ? { provider, model } : operatorDefault(model);
+  if (!params.hasModelDirective && model) {
+    const selection = modelSelectionLocked
+      ? { provider, model }
+      : resolveOperatorModelDefault({
+          cfg,
+          agentId: params.agentId,
+          manifestPlugins: runtimeModelNormalization.manifestPlugins,
+          policy: operatorAuthority?.modelPolicy,
+          model: { provider, model },
+          allows: visibilityPolicy.allows,
+        });
     admitOperatorTurnModel(operatorAuthority, selection);
     assertOperatorModelAllowed(operatorAuthority, selection);
-    operatorModelOverride ||= selection.provider !== provider || selection.model !== model;
+    operatorModelOverride = selection.provider !== provider || selection.model !== model;
     ({ provider, model } = selection);
   }
 
   if (
-    !refresh &&
     !params.skipStoredModelOverride &&
     !params.hasResolvedTurnModelOverride &&
     !operatorModelOverride &&
@@ -780,7 +683,6 @@ export async function createModelSelectionState(params: {
   return {
     provider,
     model,
-    ...(refreshFallbackSelected ? { refreshFallbackSelected, refreshProfileId } : {}),
     requestedRouteResolution: "resolved",
     modelPolicy: visibilityPolicy,
     ...(operatorAuthority ? { operatorAuthority } : {}),

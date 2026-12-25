@@ -26,9 +26,9 @@ async function openProgress(page: Page) {
     historyMessages: ["user", "assistant"].map((role) => ({ role, content: "Review." })),
     sessionInfo,
     sessions: [{ ...sessionInfo, kind: "direct", label: "Main", updatedAt: sessionInfo.endedAt }],
-    featureMethods: [...scenario.featureMethods, "progressCard.refresh"],
+    featureMethods: [...scenario.featureMethods, "progressCard.refresh", "agent.wait"],
     deferredMethods: [],
-    heldMethods: ["progressCard.refresh"],
+    heldMethods: ["progressCard.refresh", "agent.wait"],
     methodResponses: { ...scenario.methodResponses, "progressCard.get": { card: saved } },
   });
   await page.goto(suite.server.baseUrl + "chat");
@@ -136,6 +136,38 @@ suite.define(() => {
     },
   );
 
+  it("distinguishes a hidden turn failure from a timeout without changing chat", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      await page.clock.install();
+      const f = await openProgress(page);
+      const original = await f.markdown.textContent();
+      await f.button.click();
+      await f.gateway.waitForRequest("progressCard.refresh");
+      await f.gateway.resolveDeferred("progressCard.refresh", {
+        runId: "blocked-refresh",
+        status: "accepted",
+        revision: 1,
+      });
+      await f.gateway.waitForRequest("agent.wait", { match: { runId: "blocked-refresh" } });
+      await f.gateway.resolveDeferred("agent.wait", { status: "error", runId: "blocked-refresh" });
+      await expect.poll(() => f.status.getAttribute("data-state")).toBe("failed");
+      expect(await f.status.textContent()).toContain(
+        "OpenClaw couldn’t confirm a progress update. If this keeps happening, choose another model for this chat.",
+      );
+      expect(await f.markdown.textContent()).toBe(original);
+      expect(await f.snapshot()).toEqual(f.initial);
+      await f.status.getByRole("button", { name: "Retry", exact: true }).click();
+      await f.gateway.waitForRequest("progressCard.refresh", { after: 1 });
+      await page.clock.fastForward(120_000);
+      await expect.poll(() => f.status.getAttribute("data-state")).toBe("timeout");
+      expect(await f.status.textContent()).toContain(
+        "No new update yet. The agent may still be working.",
+      );
+      expect(await f.markdown.textContent()).toBe(original);
+      expect(await f.snapshot()).toEqual(f.initial);
+    });
+  });
+
   it("keeps the old card on failure and retries the same hidden intent", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const f = await openProgress(page);
@@ -148,7 +180,7 @@ suite.define(() => {
       });
       await expect.poll(() => f.status.getAttribute("data-state")).toBe("failed");
       expect(await f.button.isEnabled()).toBe(true);
-      expect(await f.status.locator("span").textContent()).toBe(
+      expect(await f.status.textContent()).toContain(
         "OpenClaw couldn’t confirm a progress update. If this keeps happening, choose another model for this chat.",
       );
       expect(await f.status.isVisible()).toBe(true);

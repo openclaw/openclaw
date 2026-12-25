@@ -248,7 +248,7 @@ async function executeAgentTurnInternalLoop(
     modelPatch = await createAgentPatchedSessionModelRunGuard({
       cfg: runtimeConfig,
       agentId: params.followupRun.run.agentId,
-      sessionKey: isProgressCardRefreshInputProvenance(params.followupRun.run.inputProvenance)
+      sessionKey: isProgressCardRefreshInputProvenance(runnableRun.inputProvenance)
         ? undefined
         : params.sessionKey,
       storePath: params.storePath,

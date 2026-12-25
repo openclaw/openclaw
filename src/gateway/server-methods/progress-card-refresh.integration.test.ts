@@ -3,16 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
-import {
-  loadTranscriptEventsSync,
-  patchSessionEntryCore,
-} from "../../config/sessions/session-accessor.js";
+import { loadTranscriptEventsSync } from "../../config/sessions/session-accessor.js";
 import {
   getAgentRunContext,
   registerAgentRunContext,
   clearAgentRunContext,
 } from "../../infra/agent-run-registry.js";
-import { chatRef } from "../../sessions/chat-ref.js";
 import type { ReplyBackendMessageInjectionV2 } from "../../sessions/session-controller.contracts.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import {
@@ -35,7 +31,6 @@ import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { progressCardStore } from "../progress-card-store.js";
-import { createChatAbortMarker } from "../server-chat-state.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
@@ -290,23 +285,6 @@ describe("registered progress refresh admission", () => {
       expectNoChat(f);
     },
   );
-  it("returns only the fixed terminal error when retrying a cancelled Refresh", async () => {
-    await using f = await createFixture({ active: false, preserveContent: true });
-    await putCard(f, "Old status");
-    const runId = acceptedRunId(await refreshCard(f, "cancelled"));
-    await f.dispatchedRecorder;
-    await f.finishDispatch();
-    f.context.chatRunState.getOrCreate(runId).abortMarker = {
-      ...createChatAbortMarker(),
-      pendingInputCancellation: { chat: chatRef(f.scope), endCause: "user-stop" },
-    };
-    const retry = await refreshCard(f, "cancelled");
-    expect(retry.mock.calls[0]?.[2]).toStrictEqual({
-      code: "UNAVAILABLE",
-      message: "The agent could not refresh this card. Retry the refresh.",
-      details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
-    });
-  });
   it("deduplicates concurrent refresh bursts with distinct intents through completion", async () => {
     const intentCount = 2;
     await using f = await createFixture({ active: false, preserveContent: true });
@@ -415,8 +393,8 @@ describe("registered progress refresh admission", () => {
       }
     },
   );
-  it.each([false, true, "pending pick"] as const)(
-    "routes active refreshes without injecting a pending pick into the old run (unconfirmed=%s)",
+  it.each([false, true])(
+    "steers duplicate active refreshes without answering questions or cancelling work (unconfirmed=%s)",
     async (unconfirmed) => {
       const f = await createFixture({ active: true, preserveContent: true });
       const operation = f.activeRun!;
@@ -462,7 +440,7 @@ describe("registered progress refresh admission", () => {
           assertCurrent();
           options?.onQueueAccepted?.(true);
           steeringAccepted.resolve();
-          if (unconfirmed === true) {
+          if (unconfirmed) {
             return { transcriptCommit: "unconfirmed", errorMessage: "Receipt still pending" };
           }
           return undefined;
@@ -492,25 +470,6 @@ describe("registered progress refresh admission", () => {
       try {
         expect(captured).toBeDefined();
         await putCard(f, "Working");
-        if (unconfirmed === "pending pick") {
-          await patchSessionEntryCore(f.scope, () => ({
-            providerOverride: "openai",
-            modelOverride: "gpt-4o",
-            modelOverrideSource: "user",
-            liveModelSwitchPending: true,
-          }));
-          const response = await refreshCard(f, "new-model");
-          await vi.waitFor(() =>
-            expect(
-              queueMessage.mock.calls.length || dispatchInboundMessageMock.mock.calls.length,
-            ).toBeGreaterThan(0),
-          );
-          expect(queueMessage).not.toHaveBeenCalled();
-          const claimed = await claimRefreshOperation(f, acceptedRunId(response));
-          claimed.release();
-          await f.finishDispatch();
-          return;
-        }
         const responses = await refreshBurst(f, ["active-refresh", "active-refresh"]);
         for (const response of responses) {
           expect(response).toHaveBeenCalledExactlyOnceWith(...acceptedResponse());

@@ -6,7 +6,6 @@ import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
-import { isProgressCardRefreshInputProvenance } from "../../../sessions/input-provenance.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasRunningCommandFromRun } from "../../bash-process-registry.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
@@ -353,22 +352,20 @@ export async function recoverEmbeddedRunAttempt(input: {
       : runtime.lastProfileId
         ? "auto"
         : params.authProfileIdSource;
-  const requestedSelection = isProgressCardRefreshInputProvenance(params.inputProvenance)
-    ? undefined
-    : await shouldSwitchToLiveModel({
-        cfg: params.config,
-        sessionPersistence: params.sessionPersistence,
-        sessionKey: runInput.resolvedSessionKey,
-        agentId: params.agentId,
-        defaultProvider: preparedRuntime.provider,
-        defaultModel: preparedRuntime.modelId,
-        currentProvider: preparedRuntime.provider,
-        currentModel: preparedRuntime.modelId,
-        currentAgentRuntimeOverride: params.agentHarnessRuntimeOverride,
-        currentAgentRuntime: runtime.agentHarness?.id,
-        currentAuthProfileId,
-        currentAuthProfileIdSource,
-      });
+  const requestedSelection = await shouldSwitchToLiveModel({
+    cfg: params.config,
+    sessionPersistence: params.sessionPersistence,
+    sessionKey: runInput.resolvedSessionKey,
+    agentId: params.agentId,
+    defaultProvider: preparedRuntime.provider,
+    defaultModel: preparedRuntime.modelId,
+    currentProvider: preparedRuntime.provider,
+    currentModel: preparedRuntime.modelId,
+    currentAgentRuntimeOverride: params.agentHarnessRuntimeOverride,
+    currentAgentRuntime: runtime.agentHarness?.id,
+    currentAuthProfileId,
+    currentAuthProfileIdSource,
+  });
   if (
     currentAttemptReplaySafe &&
     !signalOwnedInterruption &&

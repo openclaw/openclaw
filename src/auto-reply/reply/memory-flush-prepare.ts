@@ -59,24 +59,20 @@ export async function prepareMemoryFlushAttempt(params: {
   if (!sessionKey || !sessionEntry) {
     throw new Error("Memory flush has no current transcript target.");
   }
-  const run = sessionEntry.modelSelectionLocked
-    ? { ...followupRun.run, modelSelectionLocked: true }
-    : followupRun.run;
-  const agentId = run.agentId ?? resolveDefaultAgentId(params.cfg);
-  const selection = resolveModelFallbackOptions(run, params.cfg);
+  const agentId = followupRun.run.agentId ?? resolveDefaultAgentId(params.cfg);
+  const selection = resolveModelFallbackOptions(followupRun.run, params.cfg);
   const sourcePolicySessionKey =
-    params.runtimePolicySessionKey ?? run.runtimePolicySessionKey ?? sessionKey;
+    params.runtimePolicySessionKey ?? followupRun.run.runtimePolicySessionKey ?? sessionKey;
   const maintenanceRun = createSessionMaintenanceFollowup({
-    run,
+    run: followupRun.run,
     sessionEntry,
     cfg: params.cfg,
     sessionKey,
     runtimePolicySessionKey: sourcePolicySessionKey,
     provider: selection.provider,
     model: selection.model,
-    auth: run,
+    auth: followupRun.run,
   }).run;
-  maintenanceRun.modelSelectionLocked = run.modelSelectionLocked;
   if (params.recoveryContextTokenBudget !== undefined) {
     maintenanceRun.sessionUserProfileId = undefined;
   }

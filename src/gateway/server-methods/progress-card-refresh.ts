@@ -79,7 +79,6 @@ export async function requestProgressCardRefresh(
         "read",
         "sessions_history",
         "sessions_list",
-        "session_status",
         "memory_search",
         "memory_get",
       ],
@@ -100,7 +99,6 @@ export async function requestProgressCardRefresh(
   readGatewayRequestMutationAuthority(invocation).assertCurrent();
   invocation.sessionMutationAuthorization?.assertCurrent();
   const terminalFailure =
-    asOptionalRecord(error?.details)?.reason === "chat-input-cancelled" ||
     (result?.status === "completed" && (currentCard?.revision ?? 0) <= revision) ||
     result?.status === "error" ||
     result?.status === "timeout" ||

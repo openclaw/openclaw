@@ -312,6 +312,25 @@ describe("embedded run detached session metadata", () => {
     });
   });
 
+  it("does not suspend a chat after a rate-limited progress refresh", async () => {
+    const { params, scope, seed, run } = await createRun("durable");
+    await seed();
+    failAttempt("prompt", params.sessionId);
+    await expect(
+      runWithModelFallback({
+        cfg: params.config,
+        provider: params.provider,
+        model: params.model,
+        sessionId: params.sessionId,
+        firstModelOnly: true,
+        skipAuthProfileRuntime: true,
+        run: (provider, model) => run({ provider, model }),
+      }),
+    ).rejects.toMatchObject({ reason: "rate_limit" });
+    await joinSuspensionWrites();
+    expect(loadSessionEntry(scope)?.quotaSuspension).toBeUndefined();
+  });
+
   it.each(["detached", "durable"] as const)(
     "preserves %s persistence when the outer fallback exhausts after deferral",
     async (persistence) => {
@@ -630,20 +649,6 @@ describe("embedded run detached session metadata", () => {
       await expectNoAgent();
     },
   );
-
-  it("suspends a durable chat after a rate limit but not a progress refresh", async () => {
-    const { params, scope, seed, run } = await createRun("durable");
-    await seed();
-    failAttempt("prompt", params.sessionId);
-    await expect(
-      run({ inputProvenance: { kind: "internal_system", sourceTool: "progress_card_refresh" } }),
-    ).rejects.toMatchObject({ reason: "rate_limit" });
-    await joinSuspensionWrites();
-    expect(loadSessionEntry(scope)?.quotaSuspension).toBeUndefined();
-    await expect(run({ runId: "ordinary-chat" })).rejects.toMatchObject({ reason: "rate_limit" });
-    await joinSuspensionWrites();
-    expect(loadSessionEntry(scope)?.quotaSuspension?.state).toBe("suspended");
-  });
 
   it("does not spend the candidate deferral on a detached run before durable runs", async () => {
     const { params, scope, database, seed, run } = await createRun("detached");

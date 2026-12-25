@@ -11,7 +11,6 @@ import {
 } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
-import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { modelKey } from "../../shared/model-key.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
@@ -134,9 +133,6 @@ export async function runEmbeddedAgentEntry<T extends EmbeddedAgentRunResult>(
 async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   params: EmbeddedAgentRunEntryParams<T>,
 ): Promise<EmbeddedAgentRunEntryResult<T>> {
-  const progressRefresh = isProgressCardRefreshInputProvenance(
-    params.modelResolve?.context?.inputProvenance,
-  );
   const operatorAuthority = readPreparedRunOperatorAuthority(params.preparedRunAdmission);
   const lifecycleGeneration = captureAgentRunLifecycleGeneration(params.identity.runId);
   const runContext = getAgentRunContext(params.identity.runId);
@@ -148,7 +144,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
   };
   assertCurrent();
-  if (!progressRefresh && params.selection.sessionEntry?.liveModelSwitchPending) {
+  if (params.selection.sessionEntry?.liveModelSwitchPending) {
     const { sessionEntry, provider, model, userLockedAuthProfileId } = params.selection;
     const autoProfileId =
       resolveCollapsedSessionAuthPinSource(sessionEntry) === "auto"
@@ -176,7 +172,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   });
   const hookOwnsFallbacks = hookSelection?.fallbacksOverride !== undefined;
   const stickySessionFallback =
-    !progressRefresh &&
     params.behavior.kind !== "maintenance" &&
     !hookOwnsFallbacks &&
     (!hookSelection ||
@@ -189,7 +184,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           ...params.selection,
           provider: hookSelection.provider,
           model: hookSelection.modelId,
-          fallbacksOverride: hookSelection.fallbacksOverride,
+          fallbacksOverride: params.selection.firstModelOnly ? [] : hookSelection.fallbacksOverride,
           requestedRouteResolution:
             hookSelection.provider !== params.selection.provider ||
             hookSelection.modelId !== params.selection.model
@@ -381,7 +376,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       return runWithModelFallback<RunEntryCandidate<T>>({
         ...selection,
         ...params.identity,
-        sessionId: progressRefresh ? undefined : params.identity.sessionId,
         operatorAuthority,
         stickyRefusalFallback: cyberFailover.mode === "auto",
         stickySessionFallback,
@@ -634,7 +628,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                   }
                 },
                 resolvedModelSelection,
-                modelFallbacksOverride: selection.fallbacksOverride,
+                modelFallbacksOverride: selection.firstModelOnly ? [] : selection.fallbacksOverride,
                 agentHarnessRuntimeOverride,
                 plan,
                 route,
@@ -724,7 +718,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           } finally {
             clearObservedModel();
             if (attempted?.provider && attempted.model) {
-              if (!progressRefresh && attempted.cyberAccessProgramFallback) {
+              if (attempted.cyberAccessProgramFallback) {
                 await persistAccessProgramTranscriptNotice(
                   params,
                   {
@@ -737,7 +731,11 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               }
               const actual = modelKey(attempted.provider, attempted.model);
               const route = options.modelRoutingProvenance;
-              if (route.stage === "fallback" && !runOptions.forceFallbackRetry) {
+              if (
+                route.stage === "fallback" &&
+                !runOptions.forceFallbackRetry &&
+                !selection.firstModelOnly
+              ) {
                 const from =
                   previousModel ??
                   (!hookSelection || hookOwnsFallbacks
@@ -775,10 +773,9 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       });
     };
 
-    const originalFallbackResult = await runFallbackSearch(
-      progressRefresh ? { ...runSelection, fallbacksOverride: [] } : runSelection,
-      { captureCyberRefusal: !progressRefresh },
-    );
+    const originalFallbackResult = await runFallbackSearch(runSelection, {
+      captureCyberRefusal: true,
+    });
     let fallbackResult = originalFallbackResult;
     let policyEscalated = false;
     if (
@@ -936,6 +933,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     candidateResult.meta.modelFallbackTranscriptToModel = recordedFallbackTarget;
     if (
       stickySessionFallback &&
+      !params.selection.firstModelOnly &&
       (candidateResult.meta.agentMeta?.providerRefusal ||
         candidateResult.meta.error ||
         candidateResult.meta.aborted === true)
@@ -951,7 +949,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           }
         : undefined;
     if (
-      !progressRefresh &&
       candidateResult.meta.aborted !== true &&
       (ultrafastFallback || params.selection.sessionEntry?.ultrafastFallbackNotice)
     ) {
