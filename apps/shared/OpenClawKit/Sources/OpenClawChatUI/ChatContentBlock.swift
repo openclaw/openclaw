@@ -131,7 +131,6 @@ struct ChatContentBlockScroller<Content: View>: View {
 }
 
 struct ChatHorizontalOverflowFade: ViewModifier {
-    /// Also darkens the edge itself, for content that can leave blank space there.
     var shadesEdges = false
     @Environment(\.colorScheme) private var colorScheme
     @State private var fadesLeading = false

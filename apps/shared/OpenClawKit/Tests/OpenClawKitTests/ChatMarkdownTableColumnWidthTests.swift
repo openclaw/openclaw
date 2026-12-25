@@ -61,7 +61,6 @@ struct ChatMarkdownTableColumnWidthTests {
         #expect(width >= ChatMarkdownTableView.minimumScrollingColumnWidth)
         let shown = (cardWidth - ChatMarkdownTableView.cardPadding)
             .truncatingRemainder(dividingBy: width + ChatMarkdownTableView.columnSpacing)
-        // Short text leaves the rest of its column blank, so the edge stays by the side the text is on.
         let expected: ClosedRange<CGFloat> = switch alignment {
         case .trailing: 0.85...0.95
         case .center: 0.5...0.7

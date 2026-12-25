@@ -245,7 +245,6 @@ struct ChatMarkdownTableView: View {
     let table: ChatMarkdownTable
     let typography: ChatMarkdownRenderer.Typography
     let alwaysScrolls: Bool
-    /// The reading column's width, or 0 where only layout can report it.
     var replyWidth: CGFloat = 0
 
     static let cardPadding = ChatContentBlockMetrics.inset
@@ -308,8 +307,6 @@ struct ChatMarkdownTableView: View {
         return width < readableMinimum
     }
 
-    /// Column width that leaves the card's trailing edge inside a column's text, so a scrolling table
-    /// never ends in a gap that reads as its last column.
     static func scrollingColumnWidth(cardWidth: CGFloat, alignments: [HorizontalAlignment]) -> CGFloat {
         let visible = cardWidth - Self.cardPadding
         for cut in alignments.indices.dropFirst().reversed() {
@@ -348,7 +345,6 @@ struct ChatMarkdownTableView: View {
     private var tableLayout: some View {
         if self.scrollsHorizontally {
             #if os(iOS)
-            // Short cells can leave the card's edge blank, where a fade alone wouldn't show.
             ChatContentBlockScroller(shadesEdges: true) {
                 self.tableGrid
                     .padding(.vertical, Self.cardPadding)
