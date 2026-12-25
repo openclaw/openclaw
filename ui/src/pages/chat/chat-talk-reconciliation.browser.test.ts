@@ -1379,7 +1379,7 @@ it.each([
   [1280, false],
   [1280, true],
 ] as const)(
-  "does not scroll backwards as a Talk preamble folds at %i px (batched %s)",
+  "keeps Talk anchored through progress and saved history at %i px (batched %s)",
   async (width, batched) => {
     await page.viewport(width, 844);
     fixture = createComposerContainer();
@@ -1387,7 +1387,7 @@ it.each([
     document.body.append(fixture);
     const runId = "talk-realtime-consult-42";
     const transcript = createChatTranscript(() => "fold", { canFollowEnd: () => true });
-    const messages = Array.from({ length: 20 }, (_, i) => ({
+    const messages = Array.from({ length: 19 }, (_, i) => ({
       role: i % 2 ? "assistant" : "user",
       content: "Earlier message " + i,
       __openclaw: { id: "past-" + i },
@@ -1461,5 +1461,47 @@ it.each([
       await frame();
       expect(thread.scrollTop).toBeGreaterThanOrEqual(before - 1);
     }
+
+    const answer = "A detailed news report with links and related headlines. ".repeat(60);
+    props.stream = answer;
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => fixture!.textContent).toContain("A detailed news report");
+    for (let i = 0; i < 6; i++) {
+      await frame();
+    }
+    transcript.scrollToEnd();
+    await frame();
+    const answered = thread.scrollTop;
+    expect(answered).toBeGreaterThan(before + 512);
+    Object.assign(props, {
+      stream: null,
+      runActive: false,
+      runId: null,
+      realtimeTalkConsultRunId: undefined,
+      messages: [
+        ...props.messages,
+        {
+          role: "assistant",
+          content: answer,
+          stopReason: "stop",
+          __openclaw: { id: "answer", runId, runTerminal: true },
+        },
+      ],
+    });
+    renderChatPropsInto(fixture, props);
+    for (let i = 0; i < 6; i++) {
+      await frame();
+    }
+    // Refreshing history replaces the voice input ID anchoring the saved answer.
+    props.messages = props.messages.map((m, i) =>
+      i === messages.length - 1 ? { ...messages[i], __openclaw: { id: "voice:call:1" } } : m,
+    );
+    renderChatPropsInto(fixture, props);
+    const positions: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      await frame();
+      positions.push(thread.scrollTop);
+    }
+    expect(Math.min(...positions)).toBeGreaterThanOrEqual(positions.at(-1)! - 1);
   },
 );
