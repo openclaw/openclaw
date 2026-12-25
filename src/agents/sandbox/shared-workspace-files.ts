@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +11,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { withFileLock } from "../../infra/file-lock.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
+import { tryResolvePathCaseInsensitive } from "../../infra/path-case.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -160,7 +162,15 @@ export async function sharedWorkspaceFilesReady(params: {
 }
 
 export function createSharedWorkspaceOriginalPathCheck(migration: SharedWorkspaceFilesMigration) {
-  const key = (value: string) => getSandboxHostPathPolicyKey(value).normalize("NFC").toLowerCase();
+  const key = (value: string) =>
+    getSandboxHostPathPolicyKey(value)
+      .normalize("NFD")
+      .toLowerCase()
+      .toUpperCase()
+      .toLowerCase()
+      .normalize("NFC");
+  const parts = (value: string) =>
+    path.relative(migration.rootDir, value).split(path.sep).filter(Boolean);
   const excluded = [
     migration.workspaceDir,
     path.join(migration.rootDir, LEGACY_WORKSPACE_STATE_CURRENT_FILENAME),
@@ -170,10 +180,63 @@ export function createSharedWorkspaceOriginalPathCheck(migration: SharedWorkspac
     ),
     ...(migration.protectedPaths ?? []),
     ...migration.skipped.map((relative) => path.resolve(migration.rootDir, relative)),
-  ].map(key);
+  ].map((value) => ({ parts: parts(value), key: key(value) }));
   return (relative: string) => {
-    const original = key(path.resolve(migration.rootDir, relative));
-    return !excluded.some((value) => isPathInside(value, original));
+    const original = path.resolve(migration.rootDir, relative);
+    const originalKey = key(original);
+    const requested = parts(original);
+    return !excluded.some(({ parts: retained, key: excludedKey }) => {
+      if (!isPathInside(excludedKey, originalKey)) {
+        return false;
+      }
+      if (retained[0] === ".." || retained.every((part, index) => part === requested[index])) {
+        return true;
+      }
+      try {
+        let left = migration.rootDir;
+        let right = migration.rootDir;
+        for (const [index, firstName] of retained.entries()) {
+          const secondName = requested[index];
+          if (secondName === undefined) {
+            return true;
+          }
+          left = path.join(left, firstName);
+          right = path.join(right, secondName);
+          const first = fsSync.lstatSync(left, { bigint: true, throwIfNoEntry: false });
+          const second =
+            left === right
+              ? first
+              : fsSync.lstatSync(right, { bigint: true, throwIfNoEntry: false });
+          if (!first || !second) {
+            if (first || second) {
+              return false;
+            }
+            const asciiCase =
+              firstName !== secondName &&
+              /^[ -~]+$/u.test(firstName + secondName) &&
+              firstName.toLowerCase() === secondName.toLowerCase();
+            return (
+              !asciiCase ||
+              tryResolvePathCaseInsensitive(left, { allowTemporaryProbe: false }) !== false
+            );
+          }
+          if (
+            first.ino !== 0n &&
+            second.ino !== 0n &&
+            (process.platform !== "win32" || (first.dev !== 0n && second.dev !== 0n)) &&
+            getSandboxHostIdentityKey(first) !== getSandboxHostIdentityKey(second)
+          ) {
+            return false;
+          }
+          if (!first.isDirectory() || !second.isDirectory()) {
+            return true;
+          }
+        }
+        return true;
+      } catch {
+        return true;
+      }
+    });
   };
 }
 

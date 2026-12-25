@@ -13,6 +13,7 @@ import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.j
 import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createMcpAppWorkspaceUploadProvider } from "../mcp-app-form-resources.js";
 import { prepareMcpAppHostFile } from "../mcp-app-host-files.js";
@@ -300,6 +301,17 @@ it("preserves released historical file links without reopening the shared parent
     await fs.writeFile(path.join(projectRoot, "notes.txt"), "current project work");
     await fs.writeFile(path.join(workspaceRoot, "collision.css"), "original {}");
     await fs.writeFile(path.join(sharedRoot, "collision.css"), "other {}");
+    const caseVariant = await fs
+      .writeFile(path.join(workspaceRoot, "Collision.css"), "moved {}", { flag: "wx" })
+      .then(
+        () => true,
+        (error: unknown) => {
+          if (hasErrnoCode(error, "EEXIST")) {
+            return false;
+          }
+          throw error;
+        },
+      );
     const cfg: OpenClawConfig = {
       agents: {
         defaults: {
@@ -387,6 +399,11 @@ it("preserves released historical file links without reopening the shared parent
         }),
       ).toMatchObject([false, undefined, { details: { reason: "outside_session_boundary" } }]);
     }
+    expect(await read("Collision.css", earlier)).toMatchObject(
+      caseVariant
+        ? [true, { file: { content: "moved {}" } }]
+        : [false, undefined, { details: { reason: "outside_session_boundary" } }],
+    );
     expect(
       await request("assets", {
         path: "notes.txt",
@@ -417,6 +434,12 @@ it("preserves released historical file links without reopening the shared parent
       "original {}",
     );
     expect(await fs.readFile(path.join(sharedRoot, "collision.css"), "utf8")).toBe("other {}");
+    await fs.unlink(path.join(workspaceRoot, "collision.css"));
+    expect(await read("Collision.css", earlier)).toMatchObject(
+      caseVariant
+        ? [true, { file: { content: "moved {}" } }]
+        : [false, undefined, { details: { reason: "outside_session_boundary" } }],
+    );
     const denied = await read("agent-private-12345678/secret.txt", earlier);
     expect(denied[1]?.file?.content).not.toBe("private work");
     await expect(
