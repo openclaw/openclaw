@@ -1236,6 +1236,7 @@ it.skipIf(!connection).for(["table", "schema"])(
         expect(warn).toHaveBeenCalledWith(
           staged,
           expect.objectContaining({ message: expect.stringContaining(publication) }),
+          "retirement",
         );
       } finally {
         try {
