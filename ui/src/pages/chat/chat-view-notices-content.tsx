@@ -27,10 +27,10 @@ import type {
 import { ChatComposerDisabledBanner } from "./components/chat-composer-disabled-banner.tsx";
 import { ChatSendStatus } from "./components/chat-message-send-status-view.tsx";
 import {
+  RemainingConflictPaths,
   WorkspaceConflictPathActions,
   workspaceConflictGitCommands,
 } from "./components/chat-workspace-conflict-actions.tsx";
-import { RemainingConflictPaths } from "./components/chat-workspace-conflict.tsx";
 import { isProviderPolicyError, type ProviderPolicyNotice } from "./tool-stream-contract.ts";
 import {
   visibleWorkspaceConflictPaths,
