@@ -13,7 +13,10 @@ import type {
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexInferenceThreadQualification } from "./inference-qualification.js";
 import type { NativeSubagentAssignment } from "./native-subagent-assignment.js";
-import type { CodexNativeSubagentDeliveryReceipts } from "./native-subagent-delivery-receipts.js";
+import type {
+  CodexNativeSubagentDeliveryReceipts,
+  NativeWaitGroup,
+} from "./native-subagent-delivery-receipts.js";
 import type { CodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import type { CodexNativeSubagentCompletion } from "./native-subagent-notification.js";
 import type { CodexNativeSubagentAssignmentStore } from "./native-subagent-pending-assignments.js";
@@ -94,6 +97,14 @@ export type NativeModelToolInputRequest = Omit<NativeModelInputRequest, "targetT
   assertCurrent: () => void;
 };
 
+export type CaptureNativeWaitDecisions = (
+  threadId: string,
+  turnId: string,
+  waitCallId: string | undefined,
+) =>
+  | ((tracker: CodexNativeSubagentDeliveryReceipts, refresh: () => void) => NativeWaitGroup)
+  | undefined;
+
 export type ParentOwner = {
   requestCustody?: NativeRequestCustody;
   cancelChildProcesses?: (
@@ -120,6 +131,7 @@ export type ParentOwner = {
   modelExecutionCancelled?: true;
   modelExecutionSettled?: true;
   isTurnYielded?: () => boolean;
+  captureNativeWaitDecisions?: CaptureNativeWaitDecisions;
   nativeReviewRequirement?: { required: boolean };
   claimDirectChild?: (threadId: string) => (() => void) | undefined;
   rejectPendingDirectChild?: (threadId: string, reason: string) => void;

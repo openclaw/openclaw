@@ -332,6 +332,37 @@ describe("model fallback transcript dividers", () => {
       ]);
     });
 
+    it("marks a prepared summary applied on return like any other idle compaction", () => {
+      const compaction = (idle?: true) => ({
+        role: "system",
+        content: [{ type: "text", text: "Compaction" }],
+        timestamp: 2500,
+        __openclaw: {
+          kind: "compaction",
+          id: "summary",
+          runId: "run-1",
+          itemId: "summary",
+          tokensBefore: 263_291,
+          tokensAfter: 55_188,
+          ...(idle ? { idle } : {}),
+        },
+      });
+      const rows = (idle?: true) => [
+        reply("a", 1000),
+        userTurn(2000),
+        compaction(idle),
+        reply("a", 3000),
+      ];
+      expect(transitions(rows(true))).toEqual([
+        expect.objectContaining({
+          kind: "notice",
+          icon: "arrowLeftRight",
+          label: "Idle compacted · 263.3k → 55.2k tokens",
+        }),
+      ]);
+      expect(transitions(rows())).toEqual([]);
+    });
+
     it("shows no sizes for a cold return recorded without them", () => {
       const items = transitions([
         prompt(reply("a", 1000), 182_400),

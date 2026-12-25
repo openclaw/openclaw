@@ -4,7 +4,7 @@ import {
   type RunFailureNotice,
 } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { ChatQueueItem, ChatRunError } from "../../lib/chat/chat-types.ts";
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import {
   readRetiredOutboxFailureRuns,
@@ -17,7 +17,7 @@ import {
   forgetEmptyChatFailureEvidence,
 } from "./chat-failure-evidence.ts";
 import { readCapabilityDependentInlineTitle } from "./components/chat-failure-text.ts";
-import { chatFailureRunId, type ChatRunError } from "./run-lifecycle.ts";
+import { chatFailureRunId } from "./run-lifecycle.ts";
 
 type FailureRetirementInput = {
   historyState?: ChatComposerScope;

@@ -5,7 +5,6 @@ import {
   hasCommittedSourceReplyDeliveryEvidence,
   hasCompletedSourceReplyDeliveryEvidence,
   hasVisibleCommittedMessagingToolDeliveryEvidence,
-  resolveExplicitFinalSourceReplyDeliveryEvidence,
   resolveSourceReplyDelivery,
 } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import {
@@ -44,6 +43,7 @@ import {
 import type { AccountedAgentTurn } from "./agent-runner-result-accounting.js";
 import { appendUsageLine, resolveResponseUsageLine } from "./agent-runner-usage-line.js";
 import {
+  canCompleteMessagingToolDuplicate,
   resolveAutomationReplyState,
   retainAutomationReasoningWithFinal,
 } from "./automation-reply-payloads.js";
@@ -62,6 +62,7 @@ import { canOfferLogs, prepareProviderFailurePayload } from "./provider-failure-
 import { enqueueFollowupRun, resolveQueueSettings, type FollowupRun } from "./queue.js";
 import { resolveFollowupSourceMessageId } from "./queue/delivery-context.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
+import { omitRewrittenSentMedia } from "./reply-payloads-dedupe.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
 import {
@@ -238,28 +239,30 @@ export async function resolveFollowupDeliveryDecision(params: {
     return { kind: "suppress" as const, reason: "silent" as const };
   }
   const completedSourceDelivery = hasCompletedSourceReplyDeliveryEvidence(result);
-  const canCompleteFromMessagingToolDuplicate =
-    result.sourceReplyDeliveryState === undefined &&
-    (resolveExplicitFinalSourceReplyDeliveryEvidence(result) === undefined ||
-      (successfulTerminal &&
-        !pendingContinuation &&
-        sourcePolicy.sourceReplyDeliveryMode !== "message_tool_only"));
   const assistantFinalText = normalizeAssistantFinalDeliveryText(
     result.meta?.finalAssistantVisibleText ?? "",
   );
+  const unchangedSent = await omitRewrittenSentMedia(result);
   let payloads = preparePayloads(sourcePayloads, {
     reasoningPayloadsEnabled,
     commentaryPayloadsEnabled: opts?.commentaryPayloadsEnabled === true,
-    sentMediaUrls: result.messagingToolSentMediaUrls,
-    sentTargets: result.messagingToolSentTargets,
+    sentMediaUrls: unchangedSent.sentMediaUrls,
+    sentTargets: unchangedSent.messagingToolSentTargets,
     sentTexts: result.messagingToolSentTexts,
-    onDeliveredTerminalDuplicate: canCompleteFromMessagingToolDuplicate
-      ? () => {
-          if (completion.outcome !== "blocked") {
-            completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
-          }
-        }
-      : undefined,
+    onDeliveredTerminalDuplicate: () => {
+      if (
+        canCompleteMessagingToolDuplicate({
+          result,
+          completion,
+          successfulTerminal,
+          pendingContinuation,
+          sourceReplyDeliveryMode: sourcePolicy.sourceReplyDeliveryMode,
+          steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
+        })
+      ) {
+        completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
+      }
+    },
   });
   if (successfulTerminal && !completedSourceDelivery && completion.outcome === "delivered") {
     await opts?.onObservedReplyDelivery?.();

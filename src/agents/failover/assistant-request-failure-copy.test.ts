@@ -647,6 +647,15 @@ it("strips account identifiers from the provider's reason", () => {
   );
 });
 
+it("keeps only the public Claude usage address in billing details", () => {
+  const raw =
+    "API Error: 400 Third-party apps now draw from your extra usage, not your plan limits. Add more at claude.ai/settings/usage and keep going.";
+  const detail = `${raw} See claude.ai/settings/usage?account=private`;
+  expect(appendProviderErrorDetail("Failed.", detail, "billing")).toBe(
+    `Failed.\n\nError details: ${raw} See [host][path]`,
+  );
+});
+
 it("strips IPv6, bracketed hosts, host ports and single-segment private paths", () => {
   for (const identifier of [
     "::1",

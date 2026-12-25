@@ -31,6 +31,7 @@ export const DiagnosticsConfigSchema = z
         flushIntervalMs: z.number().int().nonnegative().optional(),
         captureContent: z.boolean().optional(),
         controlUi: z.boolean().optional(),
+        postgresTraceComment: z.boolean().optional(),
       })
       .optional(),
     cacheTrace: z

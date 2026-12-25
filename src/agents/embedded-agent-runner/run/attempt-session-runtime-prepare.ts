@@ -186,7 +186,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
     model: attempt.modelId,
-    wireModel: attempt.model.id,
+    wireModel: attempt.model.wireModelId ?? attempt.model.id,
     api: attempt.model.api,
     baseUrl: attempt.model.baseUrl,
     personalProfile: attempt.sessionUserProfileId,

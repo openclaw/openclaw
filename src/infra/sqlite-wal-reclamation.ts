@@ -72,11 +72,15 @@ export function reclaimSqliteWalFreePages(
   database: DatabaseSync,
   runCheckpoint: (mode: SqliteWalCheckpointMode) => boolean,
   options: SqliteWalReclamationOptions,
+  beforeCheckpoint?: () => void,
 ): SqliteWalReclamationResult {
   const result = createSqliteWalReclamationResult();
   const checkpoint = () => {
     let elapsed = 0;
     const runTimedCheckpoint = (checkpointMode: SqliteWalCheckpointMode) => {
+      // Give fallback its own admission and inspection, outside SQL timing.
+      options.beforeMutation?.();
+      beforeCheckpoint?.();
       const startedAt = performance.now();
       try {
         return runCheckpoint(checkpointMode);
@@ -84,14 +88,12 @@ export function reclaimSqliteWalFreePages(
         elapsed += performance.now() - startedAt;
       }
     };
-    options.beforeMutation?.();
     try {
       const mode = options.checkpointMode ?? "TRUNCATE";
       let completed = runTimedCheckpoint(mode);
       result.checkpointCalls++;
       result.checkpointIncomplete += Number(!completed);
       if (!completed && mode === "TRUNCATE") {
-        options.beforeMutation?.();
         completed = runTimedCheckpoint("PASSIVE");
         result.checkpointCalls++;
         result.checkpointIncomplete += Number(!completed);

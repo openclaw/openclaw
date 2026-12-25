@@ -134,6 +134,26 @@ export function evaluatePluginSdkShippedSurface(
   return failures;
 }
 
+// One release-branch divergence (#225963), not a general removal policy. Retire
+// this exception on the next inventory refresh; never carry it to a new tag.
+export function matchesWorkspaceCutover(
+  inventory: PluginSdkShippedSurface,
+  failure: PluginSdkShippedSurfaceFailure,
+): boolean {
+  return (
+    inventory.release === "v2026.12.19" &&
+    inventory.commit === "52db31dfe20cd9f0021df2f2d87cd6956f94a407" &&
+    failure.subpath === "agent-workspace-runtime" &&
+    !failure.missingSubpath &&
+    failure.names.length === 5 &&
+    failure.names.includes("AgentWorkspaceMemoryCopyV1") &&
+    failure.names.includes("admitAgentWorkspaceMemoryResource") &&
+    failure.names.includes("listAgentWorkspaceMemoryResourceIds") &&
+    failure.names.includes("normalizeMemoryArtifactRelativePath") &&
+    failure.names.includes("withAgentWorkspaceMemoryCopy")
+  );
+}
+
 export function formatPluginSdkShippedSurfaceFailures(
   inventory: PluginSdkShippedSurface,
   failures: readonly PluginSdkShippedSurfaceFailure[],

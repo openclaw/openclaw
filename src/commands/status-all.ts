@@ -198,7 +198,10 @@ async function resolveStatusAllLocalDiagnosis(params: {
         ]);
 
   params.progress.setLabel("Checking local state…");
-  const sentinel = await readRestartSentinelReadOnly().catch(() => null);
+  let sentinelUnavailable = false;
+  const sentinel = await readRestartSentinelReadOnly(process.env, () => {
+    sentinelUnavailable = true;
+  }).catch(() => undefined);
   const lastErr = await readLastGatewayErrorLine(process.env).catch(() => null);
   const port = resolveGatewayPort(overview.cfg);
   const bindHost = await resolveGatewayBindHost(
@@ -245,6 +248,7 @@ async function resolveStatusAllLocalDiagnosis(params: {
       snap,
       remoteUrlMissing: overview.gatewaySnapshot.remoteUrlMissing,
       sentinel,
+      sentinelUnavailable: sentinelUnavailable || sentinel === undefined,
       lastErr,
       port,
       portUsage,
@@ -494,6 +498,8 @@ export async function statusAllCommand(
       for (const line of formatUpdateRestartActionLines(diagnosis.sentinel.payload, diagnosis)) {
         emitDetail(line);
       }
+    } else if (diagnosis.sentinelUnavailable) {
+      emitCheck("Restart sentinel: unknown (could not read restart state)", "warn");
     } else {
       emitCheck("Restart sentinel: none", "ok");
     }
