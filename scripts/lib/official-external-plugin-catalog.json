@@ -487,6 +487,32 @@
       }
     },
     {
+      "name": "@openclaw/plivo-stt",
+      "description": "OpenClaw Plivo (Mayna) speech-to-text plugin.",
+      "source": "official",
+      "kind": "plugin",
+      "openclaw": {
+        "plugin": {
+          "id": "plivo-stt",
+          "label": "Plivo"
+        },
+        "contracts": {
+          "mediaUnderstandingProviders": [
+            "plivo"
+          ],
+          "realtimeTranscriptionProviders": [
+            "plivo"
+          ]
+        },
+        "install": {
+          "clawhubSpec": "clawhub:@openclaw/plivo-stt",
+          "npmSpec": "@openclaw/plivo-stt",
+          "defaultChoice": "npm",
+          "minHostVersion": ">=2026.6.8"
+        }
+      }
+    },
+    {
       "name": "@openclaw/inworld-speech",
       "description": "OpenClaw Inworld speech plugin.",
       "source": "official",

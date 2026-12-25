@@ -76,6 +76,7 @@ export default {
   parallel: "Parallel",
   particle: "Particle",
   "perplexity-decisions": "Perplexity",
+  plivo: "Plivo",
   qianfan: "Qianfan",
   qwen: "Qwen Cloud",
   "qwen-token-plan": "Qwen Token Plan",
