@@ -8,8 +8,12 @@ import {
   detectInterpreterInlineEvalArgv,
   resolveProgramFile,
 } from "./command-analysis/inline-eval.js";
-import { detectInlineEvalArgv, PYTHON_EXECUTABLE } from "./command-analysis/risks.js";
-import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
+import {
+  detectInlineEvalArgv,
+  inspectEnvLauncher,
+  PYTHON_EXECUTABLE,
+} from "./command-analysis/risks.js";
+import { isEnvAssignmentToken } from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import {
   isDispatchWrapperExecutable,
@@ -127,13 +131,14 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
   const launchers: string[] = [];
   for (let depth = 0; ; depth++) {
     let next: string[] | null;
-    if (normalizeExecutableToken(current[0] ?? "") === "env") {
-      const invocation = inspectEnvInvocation(current);
+    const invocation = inspectEnvLauncher(current);
+    if (invocation) {
       uncertainCwd ||= invocation.uncertainCwd;
       const { prelude } = invocation;
       if (!prelude) {
         break;
       }
+      ambiguousUtility ||= prelude.uncertainSplit === true;
       next = prelude.splitArgv ?? current.slice(prelude.commandIndex);
       if (prelude.usesModifiers) {
         unboundLauncher ||=

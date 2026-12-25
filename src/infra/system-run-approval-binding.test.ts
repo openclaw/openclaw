@@ -1456,6 +1456,29 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32").each(["env", "genv"])(
+    "refuses uncertain %s split operands even when the neighboring file exists",
+    async (launcher) => {
+      await withTempDir("split-operand-", async (dir) => {
+        const cwd = await fsp.realpath(dir);
+        const file = path.join(cwd, "job.mjs");
+        await fsp.writeFile(file, "original");
+        await fsp.writeFile(file + "_blue", "neighbor");
+        const command = (text: string) => ({ kind: "argv" as const, argv: [launcher, "-S", text] });
+        await expect(
+          prepareSystemRunMutableFileBinding({
+            cwd,
+            command: command("node ./job.mjs\\_blue"),
+          }),
+        ).resolves.toMatchObject({ ok: false });
+        const binding = await bind(command("node ./job.mjs blue"), cwd);
+        expect(scriptPaths(binding)).toEqual([file]);
+        await fsp.writeFile(file, "changed");
+        await expectRevalidation(binding, cwd, false);
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32")(
     "refuses positional code-loading builtins even with same-name programs on PATH",
     async () => {
@@ -1466,14 +1489,14 @@ describe("mutable file operand binding", () => {
           prepareSystemRunMutableFileBinding({
             command: {
               kind: "argv",
-              argv: ["/bin/bash", "-c", shellCommand, program, "./job.sh"],
+              argv: ["/bin/bash", "-c", shellCommand, program, "./job.sh", "EXIT"],
               shellCommand,
             },
             cwd,
             env: { PATH: cwd },
           });
         await expect(prepare(".")).resolves.toMatchObject({ ok: false });
-        for (const name of ["source", "eval"]) {
+        for (const name of ["source", "eval", "trap"]) {
           const file = path.join(cwd, name);
           await fsp.writeFile(file, "external", { mode: 0o755 });
           await expect(prepare(name)).resolves.toMatchObject({ ok: false });
@@ -1630,6 +1653,23 @@ describe("mutable file operand binding", () => {
       for (const flags of [
         ["--stack-size=8192"],
         ["--stack_size=8192"],
+        ["--initial-old-space-size=16"],
+        [
+          "--secure-heap=4096",
+          "--secure-heap-min=32",
+          "--use-largepages=off",
+          "--watch-kill-signal=SIGTERM",
+        ],
+        [
+          "--secure-heap",
+          "4096",
+          "--secure-heap-min",
+          "32",
+          "--use-largepages",
+          "off",
+          "--watch-kill-signal",
+          "SIGTERM",
+        ],
         [
           "--tls-cipher-list=DEFAULT",
           "--inspect-publish-uid",
@@ -1702,6 +1742,11 @@ describe("mutable file operand binding", () => {
       for (const tail of [
         [],
         ["--stack-size", "8192", "./one.test.mjs"],
+        ["--initial-old-space-size", "16", "./one.test.mjs"],
+        ["--secure-heap", "./one.test.mjs"],
+        ["--secure-heap-min=32", "--require", "./other.mjs", "./one.test.mjs"],
+        ["--use-largepages=off", "--experimental-config-file=other.json", "./one.test.mjs"],
+        ["--watch-path=.", "./one.test.mjs"],
         ["--tls-cipher-list", "./one.test.mjs"],
         ["--inspect-publish-uid=stderr", "--require", "./other.mjs", "./one.test.mjs"],
         ["--network-family-autoselection-attempt-timeout", "--import", "./one.test.mjs"],

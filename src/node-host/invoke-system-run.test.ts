@@ -2587,6 +2587,28 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "requires strict approval for forwarded shell options and transparent env",
+    async () => {
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+      approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
+      const cwd = fixtureDir("forwarded-options-");
+      fs.symlinkSync("/bin/echo", path.join(cwd, "runner"));
+      fs.symlinkSync(process.execPath, path.join(cwd, "run'ner"));
+      fs.symlinkSync(process.execPath, path.join(cwd, "linked"));
+      const shell = ["/bin/sh", "-c", '"$0" "$@"'];
+      for (const command of [
+        [...shell, "/bin/bash", "-kc", "/usr/bin/env echo -p 42 PATH=sub"],
+        [...shell, "/bin/zsh", "-f", "-o", "RC_QUOTES", "-c", "'./run''ner' -p 42"],
+        ["/usr/bin/env", "./linked", "-p", "42"],
+      ]) {
+        const invoke = await runLocal({ cwd, command });
+        expect(invoke.runCommand).not.toHaveBeenCalled();
+        expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "requires strict approval when a forwarded child changes directory",
     async () => {
       setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });

@@ -193,6 +193,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     fs.symlinkSync("/bin/echo", path.join(cwd, "runner"));
     fs.symlinkSync(process.execPath, path.join(cwd, "sub", "runner"));
     fs.symlinkSync(process.execPath, path.join(cwd, "command"));
+    fs.symlinkSync(process.execPath, path.join(cwd, "run'ner"));
     const inspect = async (tail: string, prefix = "") => {
       const result = await evaluate(`/bin/bash -c '${prefix}"$0" "$@"' ${tail}`, {
         cwd,
@@ -212,6 +213,24 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await inspect("/bin/sh -c 'COLOR=blue PATH=sub runner -p 42'")).toBeTruthy();
     expect(await inspect("/bin/sh -c 'PATH=sub ./runner blue'")).toBeNull();
     expect(await inspect("/bin/sh -c 'COLOR=blue runner blue'")).toBeNull();
+    const child = "'/usr/bin/env runner -p 42 PATH=sub'";
+    expect(await inspect("/bin/bash -kc " + child)).toBeTruthy();
+    expect(await inspect("/bin/bash -o keyword -c " + child)).toBeTruthy();
+    expect(await inspect("/bin/bash -c " + child)).toBeNull();
+    expect(await inspect("/bin/bash -kc '/usr/bin/env /bin/echo blue PATH=sub'")).toBeNull();
+    const quoted = `-c "'./run''ner' -p 42"`;
+    expect(await inspect("/bin/zsh -f -o RC_QUOTES " + quoted)).toBeTruthy();
+    expect(await inspect("/bin/zsh -f " + quoted)).toBeNull();
+  });
+
+  it("checks the physical child of transparent env launchers", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    fs.symlinkSync(process.execPath, path.join(cwd, "linked"));
+    const inspect = async (command: string) =>
+      detectInlineEvalInSegments((await evaluate(command, { cwd, env: shellEnv(cwd) })).segments);
+    expect(await inspect("/usr/bin/env ./linked -p 42")).toMatchObject({ flag: "-p" });
+    expect(await inspect("/usr/bin/env -- ./linked -p 42")).toMatchObject({ flag: "-p" });
+    expect(await inspect("/usr/bin/env ./linked --version")).toBeNull();
   });
 
   it("keeps strict review for uncertain env split strings", async () => {
@@ -225,7 +244,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await inspect(prefix + "-S '/bin/echo \"two words\"'")).toBeNull();
   });
 
-  it.each(["source", "eval"])(
+  it.each(["source", "eval", "trap"])(
     "keeps a positional %s builtin separate from a same-name program grant",
     async (name) => {
       const cwd = fs.realpathSync(makeExecApprovalsTempDir());

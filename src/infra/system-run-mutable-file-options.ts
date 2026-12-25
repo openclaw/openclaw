@@ -134,7 +134,11 @@ const NODE_VALUE_OPTIONS = new Set([
   "--inspect-port",
   "--inspect-publish-uid",
   "--network-family-autoselection-attempt-timeout",
+  "--secure-heap",
+  "--secure-heap-min",
   "--tls-cipher-list",
+  "--use-largepages",
+  "--watch-kill-signal",
   "--debug-port",
   "--unhandled-rejections",
   "--stack-trace-limit",
@@ -237,7 +241,11 @@ export function resolveNodeEntry(
       continue;
     }
     const value = parsed.hasInlineValue ? parsed.inlineValue : argv[i + 1];
-    if (option === "--stack-size" && parsed.hasInlineValue && /^\d+$/u.test(parsed.inlineValue)) {
+    if (
+      (option === "--stack-size" || option === "--initial-old-space-size") &&
+      parsed.hasInlineValue &&
+      /^\d+$/u.test(parsed.inlineValue)
+    ) {
       continue;
     }
     const kind = runtimeOptionKind(option, false, value);

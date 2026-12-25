@@ -23,7 +23,7 @@ import {
   POSIX_SHELLS_WITH_PLUS_OPTIONS,
 } from "./shell-wrapper-resolution.js";
 
-const POSITIONAL_CODE_BUILTINS = new Set([...SOURCE_EXECUTABLES, "eval"]);
+const POSITIONAL_CODE_BUILTINS = new Set([...SOURCE_EXECUTABLES, "eval", "trap"]);
 const POSIX_SHELL_CODE_LOADING_OPTIONS = new Set([
   "--init-file",
   "--rcfile",
