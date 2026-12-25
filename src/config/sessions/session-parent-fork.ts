@@ -322,7 +322,10 @@ export async function forkParentEntryInWorker(
       if (!skipExisting) {
         const { sessionId } = prepared.parentEntry;
         await owner.restore(sessionId);
-        if (planned.contextOnly) {
+        const tail = planned.contextOnly
+          ? await owner.readSource({ sessionId, decideFor: prepared.parentEntry })
+          : undefined;
+        if (planned.contextOnly && !(tail && "status" in tail && tail.status === "skip")) {
           const timeout = AbortSignal.timeout(PROJECTION_WAIT_TIMEOUT_MS);
           await waitForPreparedSessionTranscriptProjection(
             sessionId,

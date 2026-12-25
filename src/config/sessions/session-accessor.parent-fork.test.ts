@@ -7,7 +7,10 @@ import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-su
 import { rewriteTranscriptEntriesInSessionManager } from "../../agents/embedded-agent-runner/transcript-rewrite.js";
 import { sanitizeToolUseResultPairingForModel } from "../../agents/session-transcript-repair.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
-import { createZeroUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
+import {
+  createUsageFixture,
+  createZeroUsageFixture,
+} from "../../agents/test-helpers/usage-fixtures.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -31,7 +34,7 @@ import { withTranscriptWriteSequence } from "./session-accessor.sqlite-transcrip
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import * as storeTargetRuntime from "./session-store-target-runtime.js";
-import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import * as reconcile from "./session-transcript-reconcile.js";
 import { messageEvent as createMessageEvent } from "./transcript-message.test-support.js";
 import {
   scanSessionTranscriptTree,
@@ -732,7 +735,7 @@ async function prepareContext(
   return describeCopy(fork.events);
 }
 
-async function forkHelperContext(storePath: string, sessionId: string, signal?: AbortSignal) {
+async function forkHelperContext(storePath: string, sessionId: string) {
   const parentKey = "agent:main:main";
   const childKey = "agent:main:child";
   if (!loadSessionEntry({ sessionKey: parentKey, storePath })) {
@@ -740,7 +743,6 @@ async function forkHelperContext(storePath: string, sessionId: string, signal?: 
   }
   const fork = await forkWithPatch({
     contextOnly: true,
-    signal,
     storePath,
     parentTarget: { canonicalKey: parentKey, storeKeys: [parentKey] },
     sessionTarget: { canonicalKey: childKey, storeKeys: [childKey] },
@@ -938,7 +940,6 @@ it.each<{
   index?: "rebuilding" | "stale";
   checkpoint?: string;
   short?: boolean;
-  cancelled?: boolean;
 }>([
   {
     name: "its native checkpoint is kept",
@@ -948,75 +949,116 @@ it.each<{
   { name: "the chat has no compaction or reset", events: turn("later") },
   { name: "the transcript index is being rebuilt", index: "rebuilding", short: true },
   { name: "the transcript index is stale and nothing rebuilds it", index: "stale" },
-  { name: "it is cancelled while the index is rebuilt", index: "rebuilding", cancelled: true },
   { name: "its native checkpoint came before the compaction", checkpoint: "retired" },
-])(
-  "chooses how much a helper copies when $name",
-  async ({ events, index, checkpoint, short, cancelled }) => {
-    const { root, storePath } = await createStore();
-    const sessionId = "parent-helper";
-    const parent: Record<string, unknown>[] = [header(sessionId, root)];
-    let parentId: unknown = null;
-    for (const entry of [
-      ...beforeWindow,
-      ...(events ?? [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")]),
-    ]) {
-      parent.push({ timestamp: "2026-06-15T00:00:01.000Z", ...entry, parentId });
-      parentId = entry.id;
-    }
-    if (checkpoint) {
-      const reply = parent.find((entry) => entry.id === `${checkpoint}-reply`);
-      assert(reply);
-      reply.message = {
-        ...(reply.message as object),
-        provider: "claude-cli",
-        __openclaw: {
-          importedFrom: "claude-cli",
-          cliSessionId: "native-parent",
-          externalId: "checkpoint",
-        },
-      };
-      cliBackendsTesting.setDepsForTest({
-        resolveRuntimeCliBackends: () => [forkableClaudeCliBackend],
-        resolvePluginSetupCliBackend: () => undefined,
-      });
-      await replaceSessionEntry(
-        { sessionKey: "agent:main:main", storePath },
-        {
-          sessionId,
-          updatedAt: 1,
-          cliSessionBindings: { "claude-cli": cliBinding("native-parent", "checkpoint") },
-        },
-      );
-    }
-    await seedParentTranscript(storePath, sessionId, parent);
-    const full = await prepareContext(storePath, sessionId, false);
-    expect(full.ids).toEqual(expect.arrayContaining(["retired-user", "retired-reply"]));
-    if (index) {
-      const database = toDatabaseOptions(resolveSqliteStoreScope(storePath));
-      openOpenClawAgentDatabase(database)
-        .db.prepare(
-          "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
-        )
-        .run(sessionId);
-      if (index === "rebuilding") {
-        startSessionTranscriptIndexReconcile(database);
-      }
-    }
-    if (cancelled) {
-      await expect(
-        forkHelperContext(storePath, sessionId, AbortSignal.abort()),
-      ).rejects.toMatchObject({ name: "AbortError" });
-      expect(loadSessionEntry({ sessionKey: "agent:main:child", storePath })).toBeUndefined();
-      return;
-    }
-    const helper = await forkHelperContext(storePath, sessionId);
-    expect(helper.ids).toEqual(
-      short
-        ? [...carried, "pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"]
-        : full.ids,
+])("chooses how much a helper copies when $name", async ({ events, index, checkpoint, short }) => {
+  const { root, storePath } = await createStore();
+  const sessionId = "parent-helper";
+  const parent: Record<string, unknown>[] = [header(sessionId, root)];
+  let parentId: unknown = null;
+  for (const entry of [
+    ...beforeWindow,
+    ...(events ?? [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")]),
+  ]) {
+    parent.push({ timestamp: "2026-06-15T00:00:01.000Z", ...entry, parentId });
+    parentId = entry.id;
+  }
+  if (checkpoint) {
+    const reply = parent.find((entry) => entry.id === `${checkpoint}-reply`);
+    assert(reply);
+    reply.message = {
+      ...(reply.message as object),
+      provider: "claude-cli",
+      __openclaw: {
+        importedFrom: "claude-cli",
+        cliSessionId: "native-parent",
+        externalId: "checkpoint",
+      },
+    };
+    cliBackendsTesting.setDepsForTest({
+      resolveRuntimeCliBackends: () => [forkableClaudeCliBackend],
+      resolvePluginSetupCliBackend: () => undefined,
+    });
+    await replaceSessionEntry(
+      { sessionKey: "agent:main:main", storePath },
+      {
+        sessionId,
+        updatedAt: 1,
+        cliSessionBindings: { "claude-cli": cliBinding("native-parent", "checkpoint") },
+      },
     );
-    expect(helper.context).toEqual(full.context);
+  }
+  await seedParentTranscript(storePath, sessionId, parent);
+  const full = await prepareContext(storePath, sessionId, false);
+  expect(full.ids).toEqual(expect.arrayContaining(["retired-user", "retired-reply"]));
+  if (index) {
+    const database = toDatabaseOptions(resolveSqliteStoreScope(storePath));
+    openOpenClawAgentDatabase(database)
+      .db.prepare(
+        "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
+      )
+      .run(sessionId);
+    if (index === "rebuilding") {
+      reconcile.startSessionTranscriptIndexReconcile(database);
+    }
+  }
+  const helper = await forkHelperContext(storePath, sessionId);
+  expect(helper.ids).toEqual(
+    short
+      ? [...carried, "pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"]
+      : full.ids,
+  );
+  expect(helper.context).toEqual(full.context);
+});
+
+it.each(["cancelled", "too large"] as const)(
+  "stops a helper waiting for the index rebuild when %s",
+  async (stop) => {
+    const { root, storePath } = await createStore();
+    const sessionId = "parent-waiting";
+    const usage = createUsageFixture(stop === "too large" ? 150_000 : 10, 10, 0);
+    await seedParentTranscript(storePath, sessionId, [
+      header(sessionId, root),
+      messageEvent("only-user", null, "user", "only question"),
+      event("message", "only-reply", {
+        parentId: "only-user",
+        message: { role: "assistant", content: [{ type: "text", text: "only answer" }], usage },
+      }),
+    ]);
+    await replaceSessionEntry(
+      { sessionKey: "agent:main:main", storePath },
+      { sessionId, updatedAt: 1 },
+    );
+    const waiting = Promise.withResolvers<void>();
+    const wait = vi
+      .spyOn(reconcile, "waitForPreparedSessionTranscriptProjection")
+      .mockImplementation((_id, _options, signal) => {
+        waiting.resolve();
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      });
+    const controller = new AbortController();
+    try {
+      const fork = forkWithPatch({
+        contextOnly: true,
+        signal: controller.signal,
+        storePath,
+        parentTarget: { canonicalKey: "agent:main:main", storeKeys: ["agent:main:main"] },
+        sessionTarget: { canonicalKey: "agent:main:child", storeKeys: ["agent:main:child"] },
+        fallbackEntry: { sessionId: "", updatedAt: 1 },
+      });
+      if (stop === "too large") {
+        await expect(fork).resolves.toMatchObject({ status: "skipped", reason: "decision-skip" });
+        expect(wait).not.toHaveBeenCalled();
+        return;
+      }
+      await waiting.promise;
+      controller.abort();
+      await expect(fork).rejects.toMatchObject({ name: "AbortError" });
+      expect(loadSessionEntry({ sessionKey: "agent:main:child", storePath })).toBeUndefined();
+    } finally {
+      wait.mockRestore();
+    }
   },
 );
 
