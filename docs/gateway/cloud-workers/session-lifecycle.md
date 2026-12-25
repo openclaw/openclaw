@@ -77,7 +77,7 @@ If a file changed in both places, the Gateway's version is kept. A notice in the
 
 - `git show <ref>:<path>` shows the worker's version. If the path does not exist, the worker deleted the file.
 - `git checkout <ref> -- <path>` takes the worker's version.
-- The worker's version is kept for at least 30 days, also after later messages. If the ref is gone, that time is over. Do not change the file.
+- After a later message, the worker's version is kept for at least 30 more days. If the ref is gone, do not change the file.
 
 A message you send while files are still saving is queued. Do not send it again.
 

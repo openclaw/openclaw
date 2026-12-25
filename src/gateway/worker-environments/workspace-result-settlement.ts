@@ -184,6 +184,18 @@ export async function finalizeWorkspaceResultConflicts(params: {
       params.priorConflict.stagedResultRef !== params.stagedResultRef)
       ? params.priorConflict
       : undefined;
+  if (
+    params.workspace.kind === "local" &&
+    supersededConflict &&
+    supersededConflict.stagedResultRef !== params.stagedResultRef
+  ) {
+    await markWorkerWorkspaceResultReplaced({
+      root: sessionWorkspaceRoot(params.workspace),
+      stagedResultRef: supersededConflict.stagedResultRef,
+      assertCurrent: params.assertCurrent,
+    });
+  }
+
   let conflict: Required<WorkerWorkspaceResultConflict> | undefined;
   if (params.conflictPaths.length > 0) {
     if (!params.stagedResultRef) {
@@ -200,17 +212,6 @@ export async function finalizeWorkspaceResultConflicts(params: {
     params.assertCurrent();
     params.placements.recordWorkspaceResultConflict(params.turnClaim, undefined);
     await params.report({ cleared: true });
-  }
-  if (
-    params.workspace.kind === "local" &&
-    supersededConflict &&
-    supersededConflict.stagedResultRef !== params.stagedResultRef
-  ) {
-    await markWorkerWorkspaceResultReplaced({
-      root: sessionWorkspaceRoot(params.workspace),
-      stagedResultRef: supersededConflict.stagedResultRef,
-      assertCurrent: params.assertCurrent,
-    });
   }
 
   return conflict !== undefined;

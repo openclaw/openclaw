@@ -573,26 +573,24 @@ export async function deleteExpiredReplacedWorkspaceResults(params: {
   assertCurrent?: SessionSourceAssertion;
 }): Promise<void> {
   const root = await fs.realpath(params.root);
-  await updateWorkspaceResultRefs(
-    root,
-    async () => {
-      const output = await requireGit(root, [
-        "for-each-ref",
-        "--format=%(refname)",
-        `${WORKER_RESULT_REPLACED_REF_PREFIX}/`,
-      ]);
-      const expired = output.split("\n").flatMap((marker) => {
-        const [replacedAt, id] = marker
-          .slice(WORKER_RESULT_REPLACED_REF_PREFIX.length + 1)
-          .split("/");
-        return id && Number(replacedAt) < params.expiresBefore
-          ? [marker, workerWorkspaceResultRef(id)]
-          : [];
-      });
-      return [...new Set(expired)].map((ref) => ({ ref }));
-    },
-    params.assertCurrent,
-  );
+  const output = await requireGit(root, [
+    "for-each-ref",
+    "--format=%(refname)",
+    `${WORKER_RESULT_REPLACED_REF_PREFIX}/`,
+  ]);
+  const expired = output.split("\n").flatMap((marker) => {
+    const [replacedAt, id] = marker.slice(WORKER_RESULT_REPLACED_REF_PREFIX.length + 1).split("/");
+    return id && Number(replacedAt) < params.expiresBefore
+      ? [marker, workerWorkspaceResultRef(id)]
+      : [];
+  });
+  if (expired.length > 0) {
+    await updateWorkspaceResultRefs(
+      root,
+      [...new Set(expired)].map((ref) => ({ ref })),
+      params.assertCurrent,
+    );
+  }
 }
 
 export async function deleteWorkerWorkspaceResultCleanupRefs(params: {
