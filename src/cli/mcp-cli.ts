@@ -811,8 +811,8 @@ export function registerMcpCli(program: Command) {
         name,
         replace: opts.clear,
         tools: {
-          include: parseCsvList(opts.include),
-          exclude: parseCsvList(opts.exclude),
+          include: parseCsvList(opts.include, "--include"),
+          exclude: parseCsvList(opts.exclude, "--exclude"),
         },
       });
       if (!result.ok) {
