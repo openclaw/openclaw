@@ -37,7 +37,7 @@ export function createBtwPresenter(deps: {
   return {
     clear,
     isRunId: runs.has,
-    noteRunId(runId: string) {
+    noteRunId: (runId: string) => {
       runs.note(runId, "waiting");
       if (deps.screenReader && !waiting) {
         deps.chatLog.addSystem("Asking side question");
@@ -49,7 +49,7 @@ export function createBtwPresenter(deps: {
         waiting.unref();
       }
     },
-    forgetRunId(runId: string, outcome?: "empty") {
+    forgetRunId: (runId: string, outcome?: "empty") => {
       if (deps.screenReader && outcome === "empty" && runs.get(runId) === "waiting") {
         deps.chatLog.addSystem("btw ended without an answer.");
       }
@@ -62,7 +62,7 @@ export function createBtwPresenter(deps: {
         });
       }
     },
-    clearRunIds() {
+    clearRunIds: () => {
       runs.clear();
       stopWaiting();
     },

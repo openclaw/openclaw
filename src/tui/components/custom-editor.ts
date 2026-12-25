@@ -260,7 +260,7 @@ export class CustomEditor extends Editor {
       const padding = Math.max(0, Math.min(2, Math.floor((width - 1) / 2)));
       const prefix = " ".repeat(padding) + "→ ";
       const index = rows.findIndex(
-        (line, index) => index >= rows.length - suggestionCount && line.startsWith(prefix),
+        (line, rowIndex) => rowIndex >= rows.length - suggestionCount && line.startsWith(prefix),
       );
       if (index >= 0) {
         const plain = rows.map((line) => line.split(CURSOR_MARKER).join(""));
