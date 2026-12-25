@@ -646,16 +646,6 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
       }
       port.postMessage({ type: "done", results: [] }, []);
       port.close();
-    } else if (operation === "flush-wal") {
-      const { openNodeSqliteDatabase, resolveExistingSqliteFileUri } =
-        await import("../../infra/node-sqlite.js");
-      const { flushSqliteWal } = await import("../../infra/sqlite-wal-checkpoint.js");
-      {
-        using database = openNodeSqliteDatabase(resolveExistingSqliteFileUri(data.databasePath));
-        flushSqliteWal(database);
-      }
-      port.postMessage({ type: "done", results: [] }, []);
-      port.close();
     } else if (operation === "maintenance-size") {
       const { readSessionTranscriptJsonlBytesInDatabase } =
         await import("./session-accessor.sqlite-maintenance-store.js");

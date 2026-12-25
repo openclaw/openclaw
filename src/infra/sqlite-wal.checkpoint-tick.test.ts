@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { disposeNodeSqliteDependents } from "./kysely-sync-cache-state.js";
 import {
   sqliteMaintenanceFixture,
   sqliteSchedulerClock,
@@ -103,6 +104,33 @@ describe("sqlite WAL checkpoint tick", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(closed).toHaveBeenCalledOnce();
     expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it("waits for a large log flush before checkpointing and before a native close", async () => {
+    const clock = sqliteSchedulerClock();
+    const { db, dbPath } = createDatabase();
+    const gate = createEnteredGate();
+    resources.retain(gate.release);
+    const maintenance = resources.maintain(db, {
+      checkpointIntervalMs: 60_000,
+      databasePath: dbPath,
+      flushLargeWal: () => gate.wait(),
+    });
+    db.exec("CREATE TABLE payload (value BLOB NOT NULL);");
+
+    const tick = clock.advanceBy(10_000);
+    await gate.entered;
+    expect(maintenance.health).toBeUndefined();
+    expect(() => disposeNodeSqliteDependents(db)).toThrow("await maintenance.stop() before close");
+    const stopped = vi.fn();
+    const stopping = maintenance.stop().then(stopped);
+    await Promise.resolve();
+    expect(stopped).not.toHaveBeenCalled();
+
+    gate.release();
+    await Promise.all([tick, stopping]);
+    expect(maintenance.health).toBeUndefined();
+    expect(() => disposeNodeSqliteDependents(db)).not.toThrow();
   });
 
   it("checkpoints on the maintenance tick and vacuums only on the periodic pass", async () => {

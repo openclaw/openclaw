@@ -1,4 +1,3 @@
-import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { isMainThread, threadId, type Worker } from "node:worker_threads";
@@ -8,7 +7,6 @@ import {
   getDatabaseEngineInput,
   getDatabaseEngineSelection,
 } from "../../infra/database-engine/context.js";
-import { hasErrnoCode } from "../../infra/errno.js";
 import { captureStateDatabaseAccess } from "../../infra/gateway-state-owner.js";
 import {
   createPostgresPoolEndpoints,
@@ -67,8 +65,6 @@ import type { SessionColdWorkerData } from "./session-cold-storage-worker.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 
 export { runExclusiveSqliteTranscriptArchiveWorker };
-
-const SQLITE_WAL_FLUSH_MIN_BYTES = 4 * 1024 * 1024;
 
 export function createSqliteTranscriptArchiveWorker(
   workerData: object,
@@ -318,31 +314,6 @@ export function runSqliteTranscriptArchiveWorkerOperation<Result>(
     params.assertCurrent?.();
     return spawnSqliteTranscriptArchiveWorkerOperation<Result>(params);
   }, params.signal);
-}
-
-export async function flushSqliteSessionWalInWorker(databasePath: string): Promise<void> {
-  try {
-    const physicalPath = await realpath(databasePath);
-    const { size } = await stat(`${physicalPath}-wal`);
-    if (size < SQLITE_WAL_FLUSH_MIN_BYTES) {
-      return;
-    }
-    await spawnSqliteTranscriptArchiveWorkerOperation<void>({
-      expectedMessageType: "done",
-      nativeLocations: [physicalPath],
-      workerData: {
-        type: "sqlite-transcript-archive-v2",
-        operation: "flush-wal",
-        databasePath: physicalPath,
-      } satisfies SqliteArchiveOneShotWorkerData,
-    });
-  } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      createSubsystemLogger("session-sqlite").warn(
-        `SQLite log flush before page cleanup failed: ${toStringifiedError(error).message}`,
-      );
-    }
-  }
 }
 
 export function prepareSqliteColdArchiveBatch(

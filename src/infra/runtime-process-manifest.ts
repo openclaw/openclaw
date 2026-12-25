@@ -174,6 +174,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     sqliteReadOnlyNativeResource: runtimeProcessEntrypoint("infra/sqlite-readonly-native-resource"),
     sqliteSourceRevision: runtimeProcessEntrypoint("infra/sqlite-source-revision.worker"),
     sqliteIntegrity: runtimeProcessEntrypoint("infra/sqlite-integrity.worker"),
+    sqliteWalFlush: runtimeProcessEntrypoint("infra/sqlite-wal-flush.worker"),
     sqliteCloseProbe: runtimeProcessEntrypoint("infra/bun-sqlite-close-probe.worker"),
     preparedModelCatalog: runtimeProcessEntrypoint("agents/prepared-model-catalog.worker"),
     providerPromptState: runtimeProcessEntrypoint(

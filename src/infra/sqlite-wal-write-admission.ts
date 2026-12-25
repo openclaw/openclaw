@@ -74,6 +74,7 @@ export function createSqliteWalMaintenanceScheduler(
   onError: (error: unknown) => void,
   pageBudget: () => number,
   stopCheckpointTick: () => void,
+  flushLargeWal: () => Promise<void> | undefined,
 ): () => Promise<void> {
   const existingAdmission = admissions.get(database);
   admissions.set(database, { ...existingAdmission, stopCheckpointTick });
@@ -81,6 +82,10 @@ export function createSqliteWalMaintenanceScheduler(
   return () => {
     if (!pending) {
       const run = async () => {
+        const flushing = prepare(0) && flushLargeWal();
+        if (flushing) {
+          await flushing;
+        }
         let remaining = pageBudget();
         let continuation = false;
         while (true) {

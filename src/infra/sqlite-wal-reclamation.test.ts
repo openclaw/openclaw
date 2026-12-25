@@ -1,12 +1,10 @@
 import fs from "node:fs";
-import { performance } from "node:perf_hooks";
 import { expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   sqliteMaintenanceFixture,
   sqliteSchedulerClock,
 } from "./sqlite-maintenance-fixture.test-support.js";
-import { reclaimSqliteWalFreePages } from "./sqlite-wal-reclamation.js";
 import { configureSqlitePreSchemaPragmas, configureSqliteWalMaintenance } from "./sqlite-wal.js";
 
 const resources = sqliteMaintenanceFixture();
@@ -192,26 +190,4 @@ it("reports bounded page progress and retains the native checkpoint outcome", ()
   });
   expect(before - freePages()).toBeGreaterThan(0);
   expect(before - freePages()).toBeLessThanOrEqual(5);
-});
-
-it.each([
-  { flushMs: 20, requested: [8, 16, 32, 64, 128, 256] },
-  { flushMs: 400, requested: [8, 16, 32, 64, 128, 128] },
-])("sizes vacuum units by the $flushMs ms flush that follows them", ({ flushMs, requested }) => {
-  const { writer } = fixture({}, true);
-  writer.exec(`CREATE TABLE payload (data BLOB);
-      INSERT INTO payload VALUES (zeroblob(4194304));
-      DELETE FROM payload;`);
-  let now = 0;
-  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
-  const flush = () => {
-    now += flushMs;
-    return true;
-  };
-  try {
-    const units = requested.map(() => reclaimSqliteWalFreePages(writer, flush, {}));
-    expect(units.map((unit) => unit.vacuumPagesRequested)).toEqual(requested);
-  } finally {
-    clock.mockRestore();
-  }
 });

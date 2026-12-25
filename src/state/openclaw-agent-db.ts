@@ -29,6 +29,7 @@ import {
   readSqliteWriterAppVersion,
 } from "../infra/sqlite-user-version.js";
 import { prepareSqliteDatabaseDirectory } from "../infra/sqlite-wal-filesystem.js";
+import { flushLargeSqliteWal } from "../infra/sqlite-wal-flush.js";
 import { createSqliteWalReclamationResult } from "../infra/sqlite-wal-reclamation.js";
 import {
   configureSqliteConnectionPragmas,
@@ -433,6 +434,7 @@ function* openOpenClawAgentDatabaseSteps(
         walMaintenance = configureSqliteConnectionPragmas(db, {
           busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
           autoCheckpointPages: 0,
+          flushLargeWal: flushLargeSqliteWal,
           databaseLabel: `openclaw-agent:${agentId}`,
           databasePath: pathname,
           foreignKeys: true,

@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sqliteSchedulerClock } from "../infra/sqlite-maintenance-fixture.test-support.js";
+import { flushLargeSqliteWal } from "../infra/sqlite-wal-flush.js";
 import * as walWriteAdmission from "../infra/sqlite-wal-write-admission.js";
 import { EMERGENCY_SQLITE_WAL_BYTES } from "../infra/sqlite-wal.js";
 import { agentDatabaseBorrowers } from "./openclaw-agent-db-borrower.js";
@@ -14,6 +16,34 @@ import * as writeAdmission from "./openclaw-agent-write-admission.js";
 
 const roots = useAgentDatabaseDirectories(() => {
   vi.restoreAllMocks();
+});
+
+it("copies a large log off the writer before its checkpoint tick, once per log", async () => {
+  const clock = sqliteSchedulerClock();
+  const env = { OPENCLAW_STATE_DIR: roots.make("agent-wal-flush-") };
+  const { db, path, walMaintenance } = openOpenClawAgentDatabase({ agentId: "main", env });
+  expect(walMaintenance.checkpoint()).toBe(true);
+  const bytes = 8 * 1024 * 1024;
+  const insert = db.prepare(
+    "INSERT INTO cache_entries(scope, key, blob, updated_at) VALUES ('flush', ?, zeroblob(?), 1)",
+  );
+  insert.run("large", bytes);
+  const copiedBeforeCheckpoint: number[] = [];
+  const prepare = db.prepare.bind(db);
+  vi.spyOn(db, "prepare").mockImplementation((sql, ...options) => {
+    if (sql.includes("wal_checkpoint")) {
+      copiedBeforeCheckpoint.push(fs.statSync(path).size);
+    }
+    return prepare(sql, ...options);
+  });
+
+  await clock.advanceBy(10_000);
+  expect(copiedBeforeCheckpoint[0]).toBeGreaterThan(bytes);
+
+  insert.run("small", 1);
+  expect(fs.statSync(`${path}-wal`).size).toBeGreaterThan(bytes);
+  expect(flushLargeSqliteWal(path)).toBeUndefined();
+  await walMaintenance.stop();
 });
 
 describe("openclaw agent WAL maintenance priority", () => {
