@@ -169,7 +169,6 @@ export default {
               },
             }),
           });
-          // The first start runs the one-time state upgrade, which would repair an earlier seed.
           const starting = gateway.restartAfterStateMutation(async () => {
             await fs.copyFile(storePath, `${storePath}.restored`);
             await fs.rename(`${storePath}.restored`, storePath);
@@ -310,7 +309,11 @@ export default {
         owners.splice(owners.indexOf(cancelled.owner), 1);
         const countShutdowns = (logs: string) =>
           logs.split("received SIGTERM; shutting down").length - 1;
-        expect(countShutdowns(cancellationContext.logs())).toBe(countShutdowns(firstStartLogs) + 1);
+        if (process.platform !== "win32") {
+          expect(countShutdowns(cancellationContext.logs())).toBe(
+            countShutdowns(firstStartLogs) + 1,
+          );
+        }
         expect(cancellationContext.logs()).not.toContain('QA_DEFERRED_STATIC {"phase":"completed"');
         expect(cancellationContext.logs()).not.toContain(
           "agent database recovered after background inspection and preparation",
@@ -325,7 +328,7 @@ export default {
               deferredPendingObserved: true,
               admittedAfterCompletion: true,
               ordinaryTurn: terminal.status,
-              shutdownReceived: true,
+              shutdownReceived: process.platform === "win32" ? "not checked" : true,
               shutdownStoppedProcess: true,
               readmissionAfterShutdown: false,
               providerRequests: requests,

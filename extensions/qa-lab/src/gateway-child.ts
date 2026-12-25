@@ -317,7 +317,7 @@ async function startOwnedGatewayChild(
           );
           output.push("internal", retryBuffer);
           stdoutLog.write(retryBuffer);
-          await launchReady(false, 1, onListening);
+          await launchReady(false, 2, onListening);
         }
       });
     },
