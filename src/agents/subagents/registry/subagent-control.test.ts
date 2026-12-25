@@ -2017,6 +2017,43 @@ describe("killSubagentRunAdmin", () => {
     }
   });
 
+  it("leaves a result the chat already picked up when Stop loses its access", async () => {
+    const { run, storePath } = await storedRun("claim-after-access-lost", {
+      ...adminOwner,
+      ...pendingCompletion(Date.now() - 1_000, "retained result"),
+    });
+    const input = reserveCompletionNotice(run, storePath, "requester-session");
+    const claim = tryClaimSessionControllerTask(input);
+    expect(claim).toBeDefined();
+    let allowed = true;
+    try {
+      const stopping = killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+        assertCurrent: () => {
+          if (!allowed) {
+            throw new Error("Stop lost its access");
+          }
+        },
+        beforeKill: () => {
+          allowed = false;
+          return true;
+        },
+      });
+      const refusal = await stopping.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(input.abortSignal.aborted).toBe(false);
+      expect(input.claim).toBe(claim);
+      expect(refusal).toEqual(new Error("Stop lost its access"));
+    } finally {
+      releaseSessionControllerClaim(claim!);
+      retireSessionControllerInput(input);
+    }
+  });
+
   it.each(["waiting", "waking the parent"])(
     "reports a result %s it could not drop",
     async (state) => {

@@ -94,6 +94,7 @@ export function holdWaitingSubagentResults(params: {
       );
       const claimed = listWaiting().filter(hasSubagentControllerInput);
       if (claimed.length > 0) {
+        params.assertCurrent?.();
         await cancelClaimedSubagentControllerInputs(claimed);
         for (const entry of claimed.filter(hasSubagentControllerInput)) {
           params.unstoppable.add(entry.runId);
