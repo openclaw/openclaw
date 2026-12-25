@@ -73,8 +73,6 @@ export function getPluginSetupModuleLoader(
   source: string,
   rootDir: string,
   options: SetupOptions & {
-    // null means a bundled scan found no operation files. Bind without a
-    // second scan, but keep the caller's state-operations policy in the cache key.
     preparedArtifact?: PreparedPluginGenerationArtifact | null;
   } = {},
 ) {
@@ -188,8 +186,6 @@ type PendingSetupModule = {
   failure?: Error;
 };
 
-// A registry can lose its caller between captures. Keep the whole cold set private
-// until registration so cancellation never has to evict another reader's loader.
 export class PluginSetupModuleBatch {
   readonly #pending = new Map<string, PendingSetupModule>();
 
@@ -270,8 +266,6 @@ export class PluginSetupModuleBatch {
   publish(): void {
     this.#assertCurrent();
     for (const [key, entry] of this.#pending) {
-      // A concurrent reader may have finished while we were capturing. Its
-      // loader wins and the unused copy stays in this batch for disposal.
       if (this.#cache.setupModules.has(key)) {
         continue;
       }

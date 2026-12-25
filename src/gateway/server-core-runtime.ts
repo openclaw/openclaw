@@ -492,8 +492,6 @@ export async function startGatewayCoreRuntime(input: {
     readPreparedGatewayModelCatalog,
     readPreparedGatewayModelCatalogBatch,
     getPluginMetadataSnapshot,
-    // Reload publishes a new inventory on this runtime. Later config edits must prepare
-    // against that generation, even when the original startup cache has already retired.
     prepareReloadCandidate: (params: Parameters<typeof runtime.prepareReloadCandidate>[0]) =>
       runtime.prepareReloadCandidate(params, getPluginMetadataSnapshot()),
   };

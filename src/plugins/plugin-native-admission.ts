@@ -244,8 +244,6 @@ export function createPluginNativeAdmission(
     owner && !state.artifactPreservingReadOnly ? getPluginSourceAdmissionPublisher() : undefined;
   const prepared = recovery?.receipt ?? state.receipts.get(key);
   const selected = new Map<string, PluginNativeNamespaceFact>();
-  // A receipt can feed the next alias before finish. Index names, not member
-  // objects: the first write to a restored namespace clones its members.
   const pendingHashes = new Map<PluginNativeNamespaceFact, Map<string, Set<string>>>();
   const priorNamespaces = new Set<PluginNativeNamespaceFact>();
   const files = new Map<string, PluginNativeArtifactFact>();

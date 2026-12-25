@@ -65,8 +65,6 @@ it("shares native hashes with aliases before finish without scanning every file 
           }
           expect(new Set(files.map((file) => file.fact.contentHash)).size).toBe(names.length);
           expect(scans).toBeLessThanOrEqual(1);
-          // Each name can appear under its canonical source and its captured inode.
-          // Revisiting all resolved aliases for each result grows quadratically.
           expect(reads).toBeLessThanOrEqual(8 * files.length);
         } finally {
           namespace.members = members;

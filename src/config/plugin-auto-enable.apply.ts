@@ -163,8 +163,6 @@ export async function applyPluginAutoEnableAsync(
       const config = params.runtimePreparation?.capturedConfig ?? params.config;
       const plan = planPluginAutoEnableCandidates({ ...params, config });
       if (plan.setup) {
-        // A turn or inventory may end while the worker prepares the remaining probes.
-        // Check the inventory and reacquire the result cache before publication.
         const plugins = plan.manifestRegistry?.plugins;
         const candidates = params.discovery?.candidates;
         const assertPlanCurrent = () => {

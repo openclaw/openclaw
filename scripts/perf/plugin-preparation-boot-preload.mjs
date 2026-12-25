@@ -10,8 +10,6 @@ if (!output) {
 }
 workerThreads.setEnvironmentData(key, output);
 
-// Count enumerated entries only in the selected fixture directory. Workers may exit
-// before readiness, so publish their counts through one shared pair of counters.
 const counterKey = key + ".entries";
 const directory = new URL(import.meta.url).searchParams.get("directory");
 const census =
@@ -19,8 +17,6 @@ const census =
   (directory ? { directory, entries: new Int32Array(new SharedArrayBuffer(8)) } : undefined);
 const mainFileChecks = { total: 0, largestBatch: 0 };
 if (census && workerThreads.isMainThread) {
-  // The host can still walk the same tree after worker capture. A pending immediate
-  // separates uninterrupted file checks from batches that let the event loop run.
   const prefix = census.directory + path.sep;
   let batch = 0;
   fs.lstatSync = new Proxy(fs.lstatSync, {
