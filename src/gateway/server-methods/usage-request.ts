@@ -75,6 +75,8 @@ export function resolveUsageDateRangeOrRespond(
   return { interpretation: interpretation.value, range: range.value };
 }
 
+const COST_BUDGET_HINT =
+  "Usage cost request exceeded its 15-second budget; retry later or request a shorter date range.";
 const RETAINED_COST_HINT =
   "Usage cost request exceeded its 15-second budget; these are retained totals and may be incomplete. Retry later.";
 
@@ -148,7 +150,7 @@ export const usageCostHandler = withUsageRequestBudget(
       respondError(
         respond,
         ErrorCodes.UNAVAILABLE,
-        budget.hint,
+        COST_BUDGET_HINT,
         summary && { details: { partialSummary: summary } },
       );
       return;

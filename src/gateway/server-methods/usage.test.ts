@@ -352,7 +352,8 @@ it.each(["main", "all"])(
         undefined,
         {
           code: "UNAVAILABLE",
-          message: expect.stringContaining("15-second budget"),
+          message:
+            "Usage cost request exceeded its 15-second budget; retry later or request a shorter date range.",
           details: {
             partialSummary: expect.objectContaining({
               totals: expect.objectContaining({ totalTokens: 10, totalCost: 1 }),
