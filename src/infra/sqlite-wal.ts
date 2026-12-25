@@ -313,6 +313,14 @@ function refuseUnsupportedFilesystem(options: SqliteWalMaintenanceOptions): neve
 
 type SqliteWalInspection = "periodic" | "writeback";
 
+function isDatabaseFileMissing(databasePath: string): boolean {
+  try {
+    return fs.statSync(databasePath, { throwIfNoEntry: false }) === undefined;
+  } catch {
+    return false;
+  }
+}
+
 export function guardSqliteWalWriteback(
   db: DatabaseSync,
   options: Pick<SqliteWalMaintenanceOptions, "databasePath" | "databaseLabel">,
@@ -348,7 +356,7 @@ export function guardSqliteWalWriteback(
       terminateForSqliteWalSplitBrain(event, options.databaseLabel);
     }
   };
-  const check = (onBlocked?: (error: unknown) => void) => {
+  const check = (onBlocked?: (error: unknown) => void, closing = false) => {
     // A denied periodic scan cannot tell us whether procfs is readable at close.
     if (inspection === "periodic" || !databasePath || invalidated || !db.isOpen) {
       return true;
@@ -368,6 +376,11 @@ export function guardSqliteWalWriteback(
       }
       handleScanFailure(error, "sync");
     }
+    // SQLite neither checkpoints nor deletes sidecars when it closes a database
+    // whose main file has left its path, so this close cannot write stale pages.
+    if (closing && event && isDatabaseFileMissing(databasePath)) {
+      return false;
+    }
     contain(event);
     return true;
   };
@@ -382,12 +395,13 @@ export function guardSqliteWalWriteback(
     registerNodeSqliteDisposeGuard(db, (phase) => {
       requireSettled();
       if (phase === "native") {
-        check();
+        check(undefined, true);
       }
     });
   }
   return {
     check,
+    checkBeforeClose: () => check(undefined, true),
     get scheduledScanEnabled() {
       return scheduledScanEnabled;
     },
@@ -978,7 +992,11 @@ function configureSqliteWalMaintenanceInternal(
       ) {
         return false;
       }
-      return runMaintenance(() => runCheckpoint(closeOptions?.checkpointMode ?? checkpointMode));
+      return runMaintenance(
+        () =>
+          sidecars.checkBeforeClose() &&
+          runInspectedCheckpoint(closeOptions?.checkpointMode ?? checkpointMode),
+      );
     },
   };
 }

@@ -842,6 +842,68 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
+  it.runIf(process.platform === "linux").each(["retire", "dispose"])(
+    "lets %s close a removed database without touching one created later at its path",
+    (method) => {
+      const { writer, maintenance, databasePath } = resources.wal();
+      writer.exec("CREATE TABLE events (value TEXT); INSERT INTO events VALUES ('removed');");
+      const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+      vi.spyOn(process, "abort").mockImplementation(() => {
+        throw new Error("process abort intercepted");
+      });
+      const family = [databasePath, `${databasePath}-wal`, `${databasePath}-shm`];
+      for (const file of family) {
+        fs.unlinkSync(file);
+      }
+      const snapshot = () => family.map((file) => fs.readFileSync(file).toString("base64"));
+      let created: string[] | undefined;
+      registerNodeSqliteDisposeGuard(writer, (phase) => {
+        if (phase === "native") {
+          const later = resources.open(databasePath);
+          later.exec(
+            "PRAGMA journal_mode=WAL; CREATE TABLE events (value TEXT); INSERT INTO events VALUES ('later');",
+          );
+          created = snapshot();
+        }
+      });
+
+      if (method === "retire") {
+        expect(maintenance.close()).toBe(false);
+        writer.close();
+      } else {
+        writer[Symbol.dispose]();
+      }
+
+      expect(kill).not.toHaveBeenCalled();
+      expect(writer.isOpen).toBe(false);
+      expect(created).toBeDefined();
+      expect(snapshot()).toEqual(created);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "stops before native close when a removed database returns without its sidecars",
+    () => {
+      const { writer, maintenance, databasePath } = resources.wal();
+      writer.exec("CREATE TABLE events (value TEXT); INSERT INTO events VALUES ('stale');");
+      const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+      vi.spyOn(process, "abort").mockImplementation(() => {
+        throw new Error("process abort intercepted");
+      });
+      fs.renameSync(databasePath, `${databasePath}.moved`);
+      fs.unlinkSync(`${databasePath}-wal`);
+      fs.unlinkSync(`${databasePath}-shm`);
+
+      expect(maintenance.close()).toBe(false);
+      expect(kill).not.toHaveBeenCalled();
+      fs.renameSync(`${databasePath}.moved`, databasePath);
+
+      expect(() => writer.close()).toThrow("process abort intercepted");
+      expect(kill).toHaveBeenCalledWith(process.pid, "SIGKILL");
+      expect(writer.isOpen).toBe(true);
+    },
+  );
+
   it.runIf(process.platform === "linux").each([
     { tracked: true, method: "retire" },
     { tracked: false, method: "dispose" },
