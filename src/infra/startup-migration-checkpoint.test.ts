@@ -1,7 +1,6 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { seedNativeVersionZeroState } from "../state/native-version-zero.test-support.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import {
@@ -13,6 +12,7 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { claimOpenClawStateOwnership } from "../state/openclaw-state-ownership-operations.js";
 import { withStateMigrationBackupForTest } from "../state/openclaw-state-schema.test-support.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { runClientCredentialOperation } from "./client-credential-store.js";
 import { generateStoredDeviceIdentity } from "./device-identity-material.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
@@ -22,12 +22,7 @@ import {
   STARTUP_MIGRATION_LEASE_TTL_MS,
 } from "./startup-migration-checkpoint.js";
 
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
-  vi.restoreAllMocks();
-});
-
-const startupMigrationTempDirs = useAutoCleanupTempDirTracker(afterEach);
+const startupMigrationTempDirs = useStateDatabaseTempDirs();
 
 const { DatabaseSync } = requireNodeSqlite();
 let env: NodeJS.ProcessEnv;

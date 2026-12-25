@@ -390,6 +390,10 @@ async function runVideoGeneration(
           generationRequest[SUPPORTED_DURATIONS_HINT] = supportedDurations;
         }
         const result: VideoGenerationResult = await provider.generateVideo(generationRequest);
+        const appliedSize = result.metadata?.normalizedSize;
+        if (params.size && typeof appliedSize === "string") {
+          normalization.size = { requested: params.size, applied: appliedSize };
+        }
         const appliedDurationSeconds =
           asFiniteNumber(result.metadata?.normalizedDurationSeconds) ?? durationSeconds;
         if (

@@ -44,6 +44,7 @@ import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
 const MAX_VERIFIED_PREFIXES = 512;
+const RESET_REPLY_LOOKUP_BATCHES = [1, 4, 16, 64, 256];
 
 type VerifiedPrefix = {
   token: string;
@@ -136,12 +137,15 @@ export function readCompactedModelContextNavigation(
       }
       const beforeSeq = fence?.beforeRawSeq ?? (through && through.rawSeq + 1);
       const boundary = readLatestActiveBoundaryMetadata(projection, "context", beforeSeq);
-      if (boundary?.event_type !== "compaction") {
+      if (!boundary) {
         return undefined;
       }
       const { active_position: pivot, seq } = boundary;
       const [boundaryRow] = readRows(seq - 1, seq);
-      if (boundaryRow?.entry.type !== "compaction") {
+      if (
+        boundaryRow?.entry.type !== boundary.event_type ||
+        (boundaryRow.entry.type !== "compaction" && boundaryRow.entry.type !== "reset")
+      ) {
         return undefined;
       }
       const sessionId = resolved.sessionId;
@@ -207,6 +211,46 @@ export function readCompactedModelContextNavigation(
         ])
         .where("active.session_id", "=", sessionId)
         .orderBy("active.active_position", "asc");
+      const recent = new Map<number, ModelContextNavigationRow>();
+      const hasRecentModel = (candidates: typeof activeRows) => {
+        let offset = 0;
+        for (const size of RESET_REPLY_LOOKUP_BATCHES) {
+          const batch = candidates
+            .where("identity.event_type", "is not", null)
+            .clearOrderBy()
+            .orderBy("active.active_position", "desc")
+            .limit(size)
+            .offset(offset);
+          const sequences = Array.from(
+            iterateSqliteQuerySync(database.db, batch),
+            (row) => row.event_seq,
+          );
+          let found = false;
+          for (const row of readRows(-1, lastSeq, sequences)) {
+            const { entry } = row;
+            recent.set(entry.seq, row);
+            found ||= isModelContextSource(entry) && (kind !== "fork" || entry.type === "message");
+          }
+          if (found || sequences.length < size) {
+            return found;
+          }
+          offset += size;
+        }
+        return false;
+      };
+      // Before any other work, leave a reset without a nearby model reply to the full read.
+      if (
+        boundary.event_type === "reset" &&
+        !hasRecentModel(
+          activeRows
+            .where("active.active_position", ">=", start)
+            .where("active.active_position", "<=", end)
+            .where("active.event_seq", "<", fence?.beforeRawSeq ?? lastSeq + 1),
+        ) &&
+        !hasRecentModel(activeRows.where("active.active_position", "<", start))
+      ) {
+        return undefined;
+      }
       const window = Array.from(
         iterateSqliteQuerySync(
           database.db,
@@ -219,17 +263,17 @@ export function readCompactedModelContextNavigation(
       if (!fence && window.length !== end - start + 1) {
         return undefined;
       }
+      if (
+        window.some(
+          (row, index) =>
+            row.active_position !== start + index ||
+            (row.active_position > pivot &&
+              (row.event_type === "compaction" || row.event_type === "reset")),
+        )
+      ) {
+        return undefined;
+      }
       if (fence) {
-        if (
-          window.some(
-            (row, index) =>
-              row.active_position !== start + index ||
-              (row.active_position > boundary.active_position &&
-                (row.event_type === "compaction" || row.event_type === "reset")),
-          )
-        ) {
-          return undefined;
-        }
         const admitted = window.pop();
         const parent = window.at(-1);
         if (
@@ -415,7 +459,14 @@ export function readCompactedModelContextNavigation(
       }
       const rows = new Map([[seq, boundaryRow]]);
       const loadRows = (identities: typeof window) => {
-        for (const batch of chunkItems(identities, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
+        const missing = identities.filter(({ event_seq }) => {
+          const row = recent.get(event_seq);
+          if (row) {
+            rows.set(event_seq, row);
+          }
+          return !row;
+        });
+        for (const batch of chunkItems(missing, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
           const sequences = batch.map((row) => row.event_seq);
           for (const row of readRows(-1, lastSeq, sequences)) {
             rows.set(row.entry.seq, row);
@@ -423,11 +474,20 @@ export function readCompactedModelContextNavigation(
         }
       };
       loadRows(window.filter((row) => row.event_seq !== seq));
-      // No reply since the compaction: carry the earlier model, and for forks all rows after it.
+      // No reply since the boundary: carry the earlier model, and for forks all rows after it.
       const tail = thinking ? new Map(pending).set(thinking.event_id, thinking) : new Map(pending);
       const isMessage = (entry: ContextEntry) => entry.type === "message";
       const loaded = [...rows.values()].map(({ entry }) => entry);
-      const forkTail = kind === "fork" && !loaded.some(isMessage);
+      // After a reset, forks skip delivery rows to find the last reply and its tool results.
+      const forkTail =
+        kind === "fork" &&
+        !loaded.some(
+          (entry) =>
+            entry.type === "message" &&
+            (boundary.event_type !== "reset" ||
+              entry.message.role !== "assistant" ||
+              isModelContextSource(entry)),
+        );
       if (forkTail || !loaded.some(isModelContextSource)) {
         const candidates = activeRows
           .where("active.active_position", "<", start)
@@ -435,7 +495,9 @@ export function readCompactedModelContextNavigation(
           .clearOrderBy()
           .orderBy("active.active_position", "desc");
         for (const row of iterateSqliteQuerySync(database.db, candidates)) {
-          const [candidate] = readRows(row.event_seq - 1, row.event_seq);
+          const [candidate] = recent.has(row.event_seq)
+            ? [recent.get(row.event_seq)]
+            : readRows(row.event_seq - 1, row.event_seq);
           const isSource = candidate !== undefined && isModelContextSource(candidate.entry);
           if (forkTail || isSource) {
             tail.set(row.event_id!, row);
@@ -493,6 +555,7 @@ export function readCompactedModelContextNavigation(
       return {
         rows,
         entries,
+        appendParentId: fence || through ? undefined : projection.state.leafEventId,
         observedSeqs:
           kind === "messages"
             ? []

@@ -226,7 +226,11 @@ it("reads and writes older v42 databases whose user_profile_identities lacks ver
 
   const raw = new DatabaseSync(options.path);
   try {
-    raw.exec("ALTER TABLE user_profile_identities DROP COLUMN verified_email_json");
+    raw.exec(`ALTER TABLE user_profile_identities DROP COLUMN verified_email_json;
+      CREATE INDEX idx_meeting_transcript_sessions_id ON meeting_transcript_sessions(session_id, started_at DESC);
+      PRAGMA user_version = 42;
+      UPDATE schema_meta SET schema_version = 42 WHERE meta_key = 'primary';
+      UPDATE config_machine_state SET value_json = '42' WHERE state_key = 'state.schema.contentVersion';`);
     expect(raw.prepare("PRAGMA user_version").get()).toEqual({ user_version: 42 });
     expect(tableHasColumn(raw, "user_profile_identities", "verified_email_json")).toBe(false);
   } finally {

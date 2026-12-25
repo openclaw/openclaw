@@ -1,13 +1,10 @@
 import { finalizeEvent, getPublicKey, type Event } from "nostr-tools";
 import { encrypt } from "nostr-tools/nip04";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, expect, it, vi } from "vitest";
 import { startNostrBus } from "./nostr-bus.js";
 import { createNostrRelayFixture } from "./nostr-relay.test-harness.js";
@@ -18,25 +15,29 @@ const recipient = getPublicKey(TEST_HEX_PRIVATE_KEY_BYTES);
 
 export function useNostrAdmissionFixture() {
   const stops: Array<() => Promise<void>> = [];
-  const dirs = useAutoCleanupTempDirTracker((cleanup) =>
-    afterEach(async () => {
-      try {
+  const dirs = useSessionStoreTempDirs(
+    (cleanup) =>
+      afterEach(async () => {
         const pending = stops
           .splice(0)
           .toReversed()
           .map((stop) => stop());
         const results = await Promise.allSettled(pending);
-        const failures = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
+        const failures = results.flatMap((result) =>
+          result.status === "rejected" ? [result.reason] : [],
+        );
+        try {
+          await cleanup();
+        } catch (error) {
+          failures.push(error);
+        }
         if (failures.length) {
           throw new AggregateError(failures, "Nostr fixture cleanup failed");
         }
-      } finally {
-        closeOpenClawStateDatabaseForTest();
-        cleanup();
-      }
-    }),
+      }),
+    "nostr-admission-",
   );
-  const directory = () => dirs.make("nostr-admission-");
+  const directory = () => dirs.make();
   async function create(stateDir = directory()) {
     const relay = await createNostrRelayFixture();
     const ids: string[] = [],

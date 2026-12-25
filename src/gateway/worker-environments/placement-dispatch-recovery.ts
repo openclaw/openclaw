@@ -34,6 +34,7 @@ import type {
 import {
   isCurrentActiveWorkerEnvironment,
   isExactAttachedEnvironment,
+  matchesWorkerPlacementTarget,
 } from "./placement-target.js";
 import { WorkerRuntimeRefreshPendingError } from "./provider-runtime-refresh.js";
 import {
@@ -75,28 +76,36 @@ export function createPlacementRecoveryActions(
   initialPlacements: readonly WorkerDispatchPlacement[],
 ) {
   const { environments, failure, placements } = deps;
-  const startupClaims = new Map(
-    initialPlacements.map((placement) => [placement.sessionId, placement.turnClaim]),
+  const startupPlacements = new Map(
+    initialPlacements.map((placement) => [placement.sessionId, placement]),
   );
   let orphanCleanupPending: PendingWorkspaceResultOrphanCleanup | undefined;
 
-  const retainDrainingWorkspace = async (
-    placement: Extract<WorkerDispatchPlacement, { state: "draining" }>,
+  const retainInterruptedWorkspace = async (
+    placement: Extract<WorkerDispatchPlacement, { state: "draining" | "failed" }>,
   ): Promise<boolean> => {
-    if (!isExactAttachedEnvironment(environments.get(placement.environmentId), placement)) {
+    const { environmentId, activeOwnerEpoch } = placement;
+    if (
+      !environmentId ||
+      activeOwnerEpoch === null ||
+      (placement.state === "failed" &&
+        (placement.turnClaim ||
+          !matchesWorkerPlacementTarget(startupPlacements.get(placement.sessionId), placement))) ||
+      !isExactAttachedEnvironment(environments.get(environmentId), placement)
+    ) {
       return false;
     }
     const assertCurrent = () => {
       if (
         deps.isShuttingDown?.() ||
-        !isExactAttachedEnvironment(environments.get(placement.environmentId), placement)
+        !isExactAttachedEnvironment(environments.get(environmentId), placement)
       ) {
         throw new Error("Interrupted worker file handoff lost its attachment owner");
       }
     };
     const claimId = `reclaim-${randomUUID()}`;
     const claim =
-      projectPlacementTurnClaim(placement) ??
+      (placement.state === "draining" ? projectPlacementTurnClaim(placement) : undefined) ??
       (await placements.claimReclaimWorkspaceResult(
         {
           sessionId: placement.sessionId,
@@ -104,12 +113,15 @@ export function createPlacementRecoveryActions(
           agentId: placement.agentId,
           claimId,
           runId: claimId,
-          owner: placementTurnOwner(placement),
+          owner: placementTurnOwner({ ...placement, environmentId, activeOwnerEpoch }),
         },
         (cleanupClaim) => environments.fenceWorkerTurnForRecovery(cleanupClaim),
         assertCurrent,
+        placement.state === "failed" ? placement.generation : undefined,
       ));
-    await placements.retainInterruptedTurnWorkspace(claim, assertCurrent);
+    if (placement.state === "draining") {
+      await placements.retainInterruptedTurnWorkspace(claim, assertCurrent);
+    }
     return true;
   };
 
@@ -123,7 +135,7 @@ export function createPlacementRecoveryActions(
       return;
     }
     log.warn(`Saving device files before cleanup: ${boundedWorkerError(error)}`);
-    await retainDrainingWorkspace(await failure.startDrain(placement));
+    await retainInterruptedWorkspace(await failure.startDrain(placement));
   };
 
   const reconcileActivePlacement = async (
@@ -145,7 +157,7 @@ export function createPlacementRecoveryActions(
     }
     if (mode === "restart" && placement.turnClaim) {
       const current = placement.turnClaim;
-      const interrupted = startupClaims.get(placement.sessionId);
+      const interrupted = startupPlacements.get(placement.sessionId)?.turnClaim;
       if (
         !interrupted ||
         current.claimId !== interrupted.claimId ||
@@ -315,10 +327,19 @@ export function createPlacementRecoveryActions(
       if (environmentId !== undefined && placement.environmentId !== environmentId) {
         continue;
       }
-      if (mode === "runtime") {
-        if (placement.state === "failed") {
+      if (placement.state === "failed") {
+        if (await retainInterruptedWorkspace(placement)) {
+          await recoverPendingWorkspaceResults(
+            deps,
+            await placements.readProjection([sessionId], { current: true }),
+          );
+        } else if (mode !== "startup") {
           await failure.retryFailedTeardown(placement);
-        } else if (placement.state === "active") {
+        }
+        continue;
+      }
+      if (mode === "runtime") {
+        if (placement.state === "active") {
           await reconcileActivePlacement(placement, "runtime", diskAuthority);
         } else if (
           placement.state === "draining" &&
@@ -335,7 +356,7 @@ export function createPlacementRecoveryActions(
               ),
             );
           } else if (isExactAttachedEnvironment(environment, placement)) {
-            await retainDrainingWorkspace(placement);
+            await retainInterruptedWorkspace(placement);
           }
         }
         continue;
@@ -360,15 +381,9 @@ export function createPlacementRecoveryActions(
         await reconcileActivePlacement(placement, "restart", diskAuthority);
         continue;
       }
-      if (placement.state === "failed") {
-        if (mode !== "startup") {
-          await failure.retryFailedTeardown(placement);
-        }
-        continue;
-      }
       const error = new Error(`Worker dispatch interrupted in ${placement.state}`);
       if (placement.state === "draining") {
-        if (await retainDrainingWorkspace(placement)) {
+        if (await retainInterruptedWorkspace(placement)) {
           await recoverPendingWorkspaceResults(
             deps,
             await placements.readProjection([sessionId], { current: true }),
@@ -446,7 +461,7 @@ export function createPlacementRecoveryActions(
             return;
           }
           if (placement.state === "draining" && !facts.pendingResults.has(sessionId)) {
-            await retainDrainingWorkspace(placement);
+            await retainInterruptedWorkspace(placement);
           }
         });
         const environmentId = abandonedEnvironmentId;

@@ -199,6 +199,7 @@ describe("Telegram supergroup ingress with a stalled Bot API response body", () 
       }),
     ]);
 
+    const pendingTimers = vi.getTimerCount();
     await bot.handleUpdate({
       update_id: 2,
       message: {
@@ -210,6 +211,7 @@ describe("Telegram supergroup ingress with a stalled Bot API response body", () 
       },
     });
     expect(dispatched).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(pendingTimers);
     expect(dispatched.mock.calls[0]?.[0].msg.chat.id).toBe(222);
     expect(authorizeInboundMessage.mock.calls[0]?.[0]).toMatchObject({
       chatId: 222,

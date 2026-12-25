@@ -180,6 +180,7 @@ try {
       startDrain: unexpected,
       teardownEnvironment: unexpected,
     },
+    runnerAvailability: { read: unexpected },
     workspaceOperations: createWorkerWorkspaceOperationCoordinator(),
     resolveWorkspace: unexpected,
     withPreparedRecovery: unexpected,
