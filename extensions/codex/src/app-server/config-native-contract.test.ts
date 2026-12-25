@@ -29,12 +29,12 @@ it.each([
       applyDefaults: true,
     });
     if (!result.ok) {
-      throw new Error(result.errors.join(", "));
+      throw new Error(result.errors.map((error) => error.text).join(", "));
     }
     const config = readCodexPluginConfig(result.value);
     expect(resolveCodexComputerUseConfig({ pluginConfig: config, env: {} })).toMatchObject({
       enabled,
-      autoInstall: "autoInstall" in computerUse && computerUse.autoInstall === true,
+      autoInstall: "autoInstall" in computerUse && computerUse.autoInstall,
     });
   },
 );
