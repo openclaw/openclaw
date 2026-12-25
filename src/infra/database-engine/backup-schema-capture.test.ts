@@ -24,6 +24,7 @@ import * as doctor from "../../flows/doctor-health.js";
 import { defaultRuntime } from "../../runtime.js";
 import {
   capturePostgresSchema,
+  fingerprintPostgresDatabase,
   pruneOrphanedPostgresCaptures,
 } from "../../snapshot/database-backup-core.worker.js";
 import {
@@ -936,11 +937,19 @@ function expectedRetirementPath(directory: string, schema: string) {
 }
 
 async function markRetiring(client: Client, schema: string) {
-  const { rows } = await client.query<{ note: string }>(
-    "SELECT jsonb_set(obj_description(to_regnamespace($1), 'pg_namespace')::jsonb, '{openclawCapture,retiring}', 'true')::text AS note",
-    [schema],
+  const { rows } = await client.query<{ store_id: string }>(
+    `SELECT store_id FROM "${schema}".openclaw_schema_meta`,
   );
-  await client.query(`COMMENT ON SCHEMA "${schema}" IS ${client.escapeLiteral(rows[0]!.note)}`);
+  const anchor = { engine: "postgres" as const, namespace: schema, storeId: rows[0]!.store_id };
+  const generation = await fingerprintPostgresDatabase({ client, anchor });
+  const { rows: notes } = await client.query<{ note: string }>(
+    "SELECT jsonb_set(obj_description(to_regnamespace($1), 'pg_namespace')::jsonb, '{openclawCapture}', (obj_description(to_regnamespace($1), 'pg_namespace')::jsonb -> 'openclawCapture') || $2::jsonb)::text AS note",
+    [
+      schema,
+      JSON.stringify({ retiring: true, storeId: anchor.storeId, retirementGeneration: generation }),
+    ],
+  );
+  await client.query(`COMMENT ON SCHEMA "${schema}" IS ${client.escapeLiteral(notes[0]!.note)}`);
 }
 
 it
@@ -1049,8 +1058,34 @@ it.skipIf(!connection)(
       expect(saved.cleanupWarnings).toEqual([expect.stringContaining(staged)]);
       expect((await fs.readdir(staged)).toSorted()).toEqual(["anchor.sqlite", "manifest.json"]);
       expect((await run()).cleanupWarnings).toEqual([expect.stringContaining(staged)]);
+      await fs.unlink(path.join(staged, "anchor.sqlite"));
+      expect((await run()).cleanupWarnings).toEqual([expect.stringContaining(staged)]);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(true);
       await seeded.client.query(`UPDATE ${table} SET title = 'Captured'`);
       expect((await run()).cleanupWarnings).toEqual([]);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(false);
+    }),
+);
+
+it.skipIf(!connection)(
+  "preserves legacy Doctor copies with unknown update origin until manual removal",
+  () =>
+    withSeededWorkboard(async (seeded) => {
+      const old = await captureDoctorServer(seeded);
+      await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
+      const { rows } = await seeded.client.query<{ note: string }>(
+        "SELECT (obj_description(to_regnamespace($1), 'pg_namespace')::jsonb #- '{openclawCapture,update}')::text AS note",
+        [old.schema],
+      );
+      await seeded.client.query(
+        `COMMENT ON SCHEMA "${old.schema}" IS ${seeded.client.escapeLiteral(rows[0]!.note)}`,
+      );
+      const saved = await withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
+      expect(saved.cleanupWarnings).toEqual([]);
+      expect(await present(old.directory)).toBe(true);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+      await fs.rm(old.directory, { recursive: true });
+      expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
       expect(await schemaExists(seeded.client, old.schema)).toBe(false);
     }),
 );
@@ -2148,7 +2183,7 @@ it.skipIf(!connection)(
           },
         });
         await admin.query(`CREATE SCHEMA "${schema}" AUTHORIZATION "${owner}";
-        CREATE TABLE "${schema}".openclaw_schema_meta (store_id text);
+        CREATE TABLE "${schema}".openclaw_schema_meta (store_id text, store text DEFAULT 'workboard', version bigint DEFAULT 1);
         ALTER TABLE "${schema}".openclaw_schema_meta OWNER TO "${owner}";
         INSERT INTO "${schema}".openclaw_schema_meta VALUES ('${kind === "predecessor" ? predecessorStore : storeId}');
         COMMENT ON SCHEMA "${schema}" IS '${marker}'`);
@@ -2169,6 +2204,9 @@ it.skipIf(!connection)(
           { ...prune, signal, warn, manualOnly },
         );
       await client.connect();
+      for (const schema of [schemas.staged, schemas.marked, schemas.predecessor]) {
+        await markRetiring(client, schema);
+      }
       await expect(reclaim(new AbortController().signal)).rejects.toMatchObject({ code: "53300" });
       expect(await schemaExists(admin, schemas.manual)).toBe(true);
       await client.end();

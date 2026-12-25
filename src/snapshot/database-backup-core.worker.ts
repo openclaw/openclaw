@@ -189,7 +189,7 @@ export async function capturePostgresSchema(params: {
         openclawCapture: {
           prefixHash: createHash("sha256").update(params.prune.directoryPrefix).digest("hex"),
           captureId: params.prune.captureId,
-          ...(params.prune.update ? { update: true } : {}),
+          update: params.prune.update,
         },
       })
     : undefined;
@@ -330,7 +330,6 @@ export async function verifyPostgresCaptureOnConnection(
   manifest: PostgresExportEnvelope,
   config?: OpenClawConfig,
   signal?: AbortSignal,
-  transaction?: "locked-postgres",
 ) {
   signal?.throwIfAborted();
   const { schema, source, verification } = manifest;
@@ -356,7 +355,6 @@ export async function verifyPostgresCaptureOnConnection(
     source.storeId,
     true,
     !verification.digest,
-    transaction,
   );
   if (!isDeepStrictEqual(actual, verification)) {
     throw new Error("PostgreSQL capture data differs from its manifest.");
@@ -514,7 +512,7 @@ export async function pruneOrphanedPostgresCaptures(
     selected?: ReadonlyMap<string, string>;
     dropped?: string[];
     retired?: string[];
-    retained?: Map<string, { schema: string; update: boolean }>;
+    retained?: Map<string, { schema: string; excluded: boolean }>;
     protectedSchemas?: readonly string[];
     warn?: (directory: string, error: unknown) => void;
   },
@@ -589,9 +587,9 @@ export async function pruneOrphanedPostgresCaptures(
         cleanupTarget = retired;
       }
       const automatic = Boolean(params.selected || pending) || capture.retiring === true;
-      if (capture.update === true && (existing || automatic)) {
+      if ((existing && capture.update !== false) || (automatic && capture.update === true)) {
         if (existing) {
-          params.retained?.set(directory, { schema, update: true });
+          params.retained?.set(directory, { schema, excluded: true });
         }
         continue;
       }
@@ -625,7 +623,7 @@ export async function pruneOrphanedPostgresCaptures(
         });
       if (meta?.rows.length === 1 && meta.rows[0]!.store_id === params.storeId) {
         if (existing && params.retained) {
-          params.retained.set(directory, { schema, update: false });
+          params.retained.set(directory, { schema, excluded: false });
           continue;
         }
         if (
@@ -642,41 +640,35 @@ export async function pruneOrphanedPostgresCaptures(
           await fs.rename(directory, retired);
           cleanupTarget = retired;
         }
-        const verifyStaged = async (transaction?: "locked-postgres") => {
-          if (!params.selected && !pending) {
-            return;
-          }
-          const files = await fs.readdir(retired);
-          if (
-            capture.retiring === true &&
-            (!files.includes("manifest.json") || !files.includes("anchor.sqlite"))
-          ) {
-            return;
-          }
-          const manifest = await matchedCaptureManifest(retired, directory, schema, params.storeId);
-          if (!manifest || files.includes(".pending")) {
-            throw new Error("Staged PostgreSQL recovery files do not match the marked capture");
-          }
-          await verifyPostgresCaptureOnConnection(
-            client,
-            manifest,
-            config,
-            params.signal,
-            transaction,
-          );
-        };
+        const anchor = { engine: "postgres" as const, namespace: schema, storeId: params.storeId };
+        let generation = capture.retirementGeneration;
         if (params.selected || pending) {
           if (pending && !pending.isDirectory()) {
             throw new Error(`Unexpected PostgreSQL retirement path: ${retired}`);
           }
-          if (pending && capture.retiring !== true) {
-            await verifyStaged();
+          if (capture.retiring !== true) {
+            const manifest = await matchedCaptureManifest(
+              retired,
+              directory,
+              schema,
+              params.storeId,
+            );
+            if (!manifest || (await fs.readdir(retired)).includes(".pending")) {
+              throw new Error("Staged PostgreSQL recovery files do not match the marked capture");
+            }
+            generation = await fingerprintPostgresDatabase({ client, anchor });
+            await verifyPostgresCaptureOnConnection(client, manifest, config, params.signal);
           }
           await syncPostgresCaptureParent(parent);
           if (capture.retiring !== true) {
             const retirementNote = JSON.stringify({
               ...marker,
-              openclawCapture: { ...capture, retiring: true, storeId: params.storeId },
+              openclawCapture: {
+                ...capture,
+                retiring: true,
+                storeId: params.storeId,
+                retirementGeneration: generation,
+              },
             });
             await commit(automatic, () =>
               client.query(
@@ -690,9 +682,30 @@ export async function pruneOrphanedPostgresCaptures(
             await discardPostgresNamespace(client, schema);
             return;
           }
-          await dropRetiredCapture(client, schema, assertCurrent, () =>
-            verifyStaged("locked-postgres"),
-          );
+          await dropRetiredCapture(client, schema, assertCurrent, async () => {
+            if (
+              typeof generation !== "string" ||
+              generation !==
+                fingerprintPostgresGeneration(
+                  anchor,
+                  await inspectPostgresGeneration(client, anchor),
+                )
+            ) {
+              throw new Error(
+                "Cannot verify the retiring PostgreSQL capture against its saved generation",
+              );
+            }
+            if (params.selected || pending) {
+              const files = await fs.readdir(retired);
+              if (
+                files.includes("manifest.json") &&
+                files.includes("anchor.sqlite") &&
+                !(await matchedCaptureManifest(retired, directory, schema, params.storeId))
+              ) {
+                throw new Error("Staged PostgreSQL recovery files do not match the marked capture");
+              }
+            }
+          });
           if (params.selected || pending) {
             const files = ["manifest.json", "anchor.sqlite"];
             const entries = await fs.readdir(retired, { withFileTypes: true });

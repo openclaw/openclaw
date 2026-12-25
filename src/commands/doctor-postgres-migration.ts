@@ -44,7 +44,7 @@ async function selectExpiredServerCaptures(params: {
   newest: string;
   config: Parameters<typeof verifyPostgresCaptureRows>[0];
   storeId: string;
-  retained: Map<string, { schema: string; update: boolean }>;
+  retained: Map<string, { schema: string; excluded: boolean }>;
   retention: DoctorPostgresRetention;
   signal?: AbortSignal;
   warn: (target: string, error: unknown) => void;
@@ -76,7 +76,7 @@ async function selectExpiredServerCaptures(params: {
     const directory = path.join(folder, entry.name);
     if (
       protectedNames.has(entry.name) ||
-      params.retained.get(directory)?.update ||
+      params.retained.get(directory)?.excluded ||
       classifyDoctorMigrationBackupPath(sourcePath, directory) !== "postgres"
     ) {
       continue;
@@ -217,7 +217,7 @@ export async function backupDoctorPostgresMigration(
   };
   const retained =
     retention && limits && (limits.maxEntries !== undefined || limits.maxAgeDays !== undefined)
-      ? new Map<string, { schema: string; update: boolean }>()
+      ? new Map<string, { schema: string; excluded: boolean }>()
       : undefined;
   const prune = async (selected?: ReadonlyMap<string, string>) => {
     const protectedCopies = retention?.protectedCopies.get(anchor.storeId);
