@@ -126,6 +126,57 @@ it("prepares one display clock per event and reuses unchanged rows across stream
   });
 });
 
+it("stops compact goal reads at the first owed child without invalidating the full count", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const query = { key: "agent:main:compact-goal", agentId: "main" };
+    seedRow(query, {
+      sessionId: "compact-goal",
+      updatedAt: Date.now(),
+      goal: createSessionGoalFixture("goal", "Finish"),
+    });
+    using projection = await createTestProjection({ cfg: rolePolicyConfig(), modelCatalog: [] });
+    await projection.ensureMaterialized();
+    const record = projection.describe(query)!;
+    const children = ["a", "b", "c"].map((runId) =>
+      createSubagentRunRecord({
+        runId,
+        childAgentId: "main",
+        childSessionKey: "agent:main:subagent:" + runId,
+        requesterSessionKey: query.key,
+        requesterStorePath: record.storeTarget.storePath,
+        completionRequesterSessionId: record.entry.sessionId,
+        completionRequesterLifecycleRevision: record.entry.lifecycleRevision,
+        expectsCompletionMessage: true,
+        startedAt: Date.now(),
+      }),
+    );
+    children.forEach((child) => subagentRuns.set(child.runId, child));
+    try {
+      const presentation = prepareSessionRowPublication(
+        projection,
+        Date.now(),
+      )(undefined).getPresentation();
+      const full = presentation.present(record);
+      expect(full).toMatchObject({ goalRunState: "waiting", goalWaitingChildren: 3 });
+      using visited = vi.spyOn(subagentRuns, "isCompletionAuthorityRetired");
+      for (const rowMode of ["sidebar", "dashboard"] as const) {
+        visited.mockClear();
+        const compact = presentation.present(record, { rowMode });
+        expect.soft(visited, rowMode).toHaveBeenCalledOnce();
+        expect(compact?.goalWaitingChildren).toBeUndefined();
+        expect(presentation.present(record)).toBe(full);
+      }
+      subagentRuns.retireCompletionAuthority(children[0]!);
+      expect(presentation.present(record)).toMatchObject({
+        goalRunState: "waiting",
+        goalWaitingChildren: 2,
+      });
+    } finally {
+      children.forEach((child) => subagentRuns.delete(child.runId));
+    }
+  });
+});
+
 it("counts distinct owed children on reads and live publications through settlement", async () => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     const cfg = rolePolicyConfig();

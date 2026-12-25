@@ -537,11 +537,13 @@ export function prepareProjectedSessionPresentation(
       return null;
     }
     const run = active(record);
+    const fullRow = options.rowMode !== "sidebar" && options.rowMode !== "dashboard";
     const yieldWait = readSessionRowYieldWait(
       record.materialized,
       readBackgroundActivity(record.materialized.source.backgroundProcessScope),
       now,
       run?.active,
+      fullRow,
     );
     const preparedFacts = record.facts?.present();
     const childOwnerSessionKeys = resolveSessionChildOwners({
@@ -551,7 +553,6 @@ export function prepareProjectedSessionPresentation(
       now,
       subagentRuns,
     });
-    const fullRow = options.rowMode !== "sidebar" && options.rowMode !== "dashboard";
     const sourceSwarm = fullRow ? record.materialized.row.swarm : undefined;
     const visibility =
       !options.excludedChildKeys && entryFilter
@@ -664,8 +665,7 @@ export function prepareProjectedSessionPresentation(
       facts[24] = yieldWait.background.waiting;
       facts[25] = yieldWait.subagent;
       facts[26] = yieldWait.goalRunState;
-      facts[27] = yieldWait.goalWaitingChildren;
-      facts.length = 28;
+      facts.length = 27;
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);
@@ -809,7 +809,8 @@ export function prepareProjectedSessionPresentation(
       added?.length || removed?.length ? { added: added ?? [], removed: removed ?? [] } : undefined;
     recipientFacts[12] = hideParent;
     recipientFacts[13] = moves && JSON.stringify(moves);
-    recipientFacts.length = 14;
+    recipientFacts[14] = yieldWait.goalWaitingChildren;
+    recipientFacts.length = 15;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {

@@ -616,6 +616,7 @@ export function readSessionRowYieldWait(
   background = readBackgroundProcessActivity(source.backgroundProcessScope),
   now = Date.now(),
   active = false,
+  includeChildCount = true,
 ) {
   const { entry, storePath, agentId, goalTarget } = source;
   const target = { sessionKey: row.key, agentId, storePath, entry, goalTarget };
@@ -629,11 +630,16 @@ export function readSessionRowYieldWait(
       (goalTarget && hasQueuedSessionControllerTurn(row.key, goalTarget))
     ) {
       goalRunState = "continuing";
-    } else {
+    } else if (includeChildCount) {
       const children = new Set<string>();
       hasLiveRequesterChildWait(target, { now }, children);
       goalWaitingChildren = children.size || undefined;
       goalRunState = background.waiting || subagent || goalWaitingChildren ? "waiting" : "idle";
+    } else {
+      goalRunState =
+        background.waiting || subagent || hasLiveRequesterChildWait(target, { now })
+          ? "waiting"
+          : "idle";
     }
   }
   return { background, subagent, goalRunState, goalWaitingChildren };
