@@ -5967,14 +5967,15 @@ it.skipIf(!localExecHistoryModel)(
 );
 
 describeLive("gateway live (dev agent, profile keys)", () => {
+  let sourceConfig: OpenClawConfig;
   let leaveDiscoveryState: (() => Promise<void>) | undefined;
   let proxyHandle: ProxyHandle | null = null;
 
   beforeEach(async () => {
-    const config = await readLiveTestConfig();
-    proxyHandle = await startProxy(config.proxy);
+    sourceConfig = await readLiveTestConfig();
+    proxyHandle = await startProxy(sourceConfig.proxy);
     leaveDiscoveryState = await enterIsolatedGatewayLiveDiscoveryState({
-      config,
+      config: sourceConfig,
       providers: PROVIDERS ?? undefined,
       logProgress,
     });
@@ -6340,7 +6341,7 @@ describeLive("gateway live (dev agent, profile keys)", () => {
     GATEWAY_LIVE_SUITE_TIMEOUT_MS,
   );
 
-  it("z.ai fallback handles anthropic tool history", async () => {
+  it("z.ai fallback recalls Anthropic tool-only history", async () => {
     if (!ZAI_FALLBACK) {
       return;
     }
@@ -6363,7 +6364,7 @@ describeLive("gateway live (dev agent, profile keys)", () => {
     let tempDir: string | undefined;
     let tempStateDir: string | undefined;
     try {
-      const cfg = await readLiveTestConfig();
+      const cfg = sourceConfig;
       await ensureOpenClawModelsJson(cfg);
 
       const agentDir = resolveDefaultAgentDir(cfg);
@@ -6376,31 +6377,27 @@ describeLive("gateway live (dev agent, profile keys)", () => {
       const zai = modelRegistry.find("zai", "glm-5.1") as Model | null;
 
       if (!anthropic || !zai) {
-        return;
+        throw new Error(
+          "z.ai fallback requires anthropic/claude-opus-4-6 and zai/glm-5.1 in the live model registry",
+        );
       }
-      let anthropicAuth: ResolvedProviderAuth;
-      let zaiAuth: ResolvedProviderAuth;
-      try {
-        anthropicAuth = await getApiKeyForModelCore({
-          model: anthropic,
-          cfg,
-          store: hostStore,
-          agentDir,
-          credentialPrecedence: resolveLiveCredentialPrecedence(
-            anthropic.provider,
-            REQUIRE_PROFILE_KEYS,
-          ),
-        });
-        zaiAuth = await getApiKeyForModelCore({
-          model: zai,
-          cfg,
-          store: hostStore,
-          agentDir,
-          credentialPrecedence: resolveLiveCredentialPrecedence(zai.provider, REQUIRE_PROFILE_KEYS),
-        });
-      } catch {
-        return;
-      }
+      const anthropicAuth = await getApiKeyForModelCore({
+        model: anthropic,
+        cfg,
+        store: hostStore,
+        agentDir,
+        credentialPrecedence: resolveLiveCredentialPrecedence(
+          anthropic.provider,
+          REQUIRE_PROFILE_KEYS,
+        ),
+      });
+      const zaiAuth = await getApiKeyForModelCore({
+        model: zai,
+        cfg,
+        store: hostStore,
+        agentDir,
+        credentialPrecedence: resolveLiveCredentialPrecedence(zai.provider, REQUIRE_PROFILE_KEYS),
+      });
 
       const agentId = GATEWAY_LIVE_AGENT_ID;
       tempStateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-live-zai-state-"));
@@ -6504,10 +6501,12 @@ describeLive("gateway live (dev agent, profile keys)", () => {
         idempotencyKey: `idem-${randomUUID()}-tool`,
         modelKey: "anthropic/claude-opus-4-6",
         message:
-          `Call the tool named \`read\` (or \`Read\` if \`read\` is unavailable) with JSON arguments {"path":"${toolProbePath}"}. ` +
-          `Then reply with exactly: ${nonceA} ${nonceB}. No extra text.`,
+          `Read ${JSON.stringify(toolProbePath)} with the advertised file-reading tool. ` +
+          "If using Code Mode, await the read and return its result from the code cell so it appears in the tool response. " +
+          `Once the tool returns the contents, reply in chat with exactly ${SILENT_REPLY_TOKEN}, not the file contents.`,
         thinkingLevel: THINKING_LEVEL,
         context: "zai-fallback: tool-probe",
+        toolOnlyReadMarkers: [nonceA, nonceB],
       });
       assertNoReasoningTags({
         text: toolText,
@@ -6515,9 +6514,12 @@ describeLive("gateway live (dev agent, profile keys)", () => {
         phase: "zai-fallback-tool",
         label: "zai-fallback",
       });
-      if (!toolText.includes(nonceA) || !toolText.includes(nonceB)) {
-        throw new Error(`anthropic tool probe missing nonce: ${toolText}`);
-      }
+      await assertGatewayLiveTranscriptModelIdentity({
+        sessionKey,
+        expectedProvider: "anthropic",
+        expectedModelId: "claude-opus-4-6",
+      });
+      await fs.rm(toolProbePath);
 
       await withGatewayLiveSessionControlTimeout(
         client.request("sessions.patch", {
@@ -6533,8 +6535,8 @@ describeLive("gateway live (dev agent, profile keys)", () => {
         idempotencyKey: `idem-${randomUUID()}-followup`,
         modelKey: "zai/glm-5.1",
         message:
-          `What are the values of nonceA and nonceB in "${toolProbePath}"? ` +
-          `Reply with exactly: ${nonceA} ${nonceB}.`,
+          "Use the file contents returned by the previous turn, without calling another tool. " +
+          "Reply with only the complete values of nonceA then nonceB, separated by one space.",
         thinkingLevel: THINKING_LEVEL,
         context: "zai-fallback: followup",
       });
@@ -6544,9 +6546,12 @@ describeLive("gateway live (dev agent, profile keys)", () => {
         phase: "zai-fallback-followup",
         label: "zai-fallback",
       });
-      if (!followupText.includes(nonceA) || !followupText.includes(nonceB)) {
-        throw new Error(`zai followup missing nonce: ${followupText}`);
-      }
+      expect(followupText.trim()).toBe(`${nonceA} ${nonceB}`);
+      await assertGatewayLiveTranscriptModelIdentity({
+        sessionKey,
+        expectedProvider: "zai",
+        expectedModelId: "glm-5.1",
+      });
     } finally {
       clearRuntimeConfigSnapshot();
       restoreProductionEnvForLiveRun(runtimeEnv);
