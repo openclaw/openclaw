@@ -51,11 +51,11 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
         XCTAssertEqual(failures, 1)
     }
 
-    func testReplyOnItsOwnEngineEndsWhenAnInterruptionStopsIt() async {
-        let ended = self.expectation(description: "the reply ends")
-        ended.assertForOverFulfill = false
+    func testReplyOnItsOwnEngineIsSilentOnlyWhileInterrupted() async throws {
         var speaking = false
         var statuses: [String] = []
+        let capture = try self.startCaptureWithoutHardware()
+        defer { capture.stop() }
         let relay = RealtimeTalkRelaySession(
             transport: RealtimeTalkRelayTransport(
                 subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
@@ -64,22 +64,20 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
             audioCapture: IOSRealtimeTalkAudioCapture(voiceProcessing: false),
             pcmPlayer: RealtimePCMStreamingAudioPlayer(),
             onStatus: { statuses.append($0) },
-            onSpeakingChanged: {
-                speaking = $0
-                if !$0 { ended.fulfill() }
-            })
+            onSpeakingChanged: { speaking = $0 })
         defer { relay.stop() }
         relay._test_setRelaySessionId("relay-1")
+        capture.onInterruptionChanged = { relay.setOutputInterrupted(capture.isInterrupted) }
 
-        await relay._test_handleGatewayEvent(self.replyAudio(turnId: "interrupted"))
+        await relay._test_handleGatewayEvent(self.replyAudio(turnId: "turn-1"))
         XCTAssertTrue(speaking)
         self.postInterruption(.began)
-        await self.fulfillment(of: [ended], timeout: 5)
+        XCTAssertFalse(speaking)
+        await relay._test_handleGatewayEvent(self.replyAudio(turnId: "turn-1"))
         XCTAssertFalse(speaking)
 
-        await relay._test_handleGatewayEvent(self.replyAudio(turnId: "interrupted"))
-        XCTAssertFalse(speaking)
-        await relay._test_handleGatewayEvent(self.replyAudio(turnId: "next"))
+        self.postInterruption(.ended)
+        await relay._test_handleGatewayEvent(self.replyAudio(turnId: "turn-1"))
         XCTAssertTrue(speaking)
         XCTAssertEqual(statuses, [])
     }

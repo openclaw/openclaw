@@ -2805,7 +2805,11 @@ final class TalkModeManager {
         self.isRealtimeRelaySpeaking = false
         audioCapture.onInterruptionChanged = { [weak self] in
             guard let self, self.realtimeRelayGeneration == relayGeneration else { return }
-            self.handleRealtimeRelayInterruption(self.isRealtimeRelayInterrupted)
+            let interrupted = self.isRealtimeRelayInterrupted
+            if !voiceProcessing {
+                self.realtimeRelaySession?.setOutputInterrupted(interrupted)
+            }
+            self.handleRealtimeRelayInterruption(interrupted)
         }
         let pcmPlayer: RealtimePCMStreamingAudioPlayer
         if voiceProcessing {

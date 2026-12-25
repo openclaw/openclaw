@@ -76,6 +76,7 @@ final class RealtimeRelayProductionFixture {
     let levels = RealtimeRelayTestSignal<Double?>(timeoutSeconds: 5)
     let terminated = RealtimeRelayTestSignal<RealtimeTalkRelayTermination>(timeoutSeconds: 5)
     var session: RealtimeTalkRelaySession!
+    private(set) var statuses: [String] = []
 
     init(
         device: RealtimeRelayDevice = RealtimeRelayDevice(),
@@ -110,7 +111,9 @@ final class RealtimeRelayProductionFixture {
                     }
                 }),
             options: .init(sessionKey: "main", provider: nil, model: nil, voice: nil),
-            audioCapture: self.capture, pcmPlayer: self.player, onStatus: { _ in },
+            audioCapture: self.capture,
+            pcmPlayer: self.player,
+            onStatus: { [weak self] in self?.statuses.append($0) },
             onTermination: { [terminated] in terminated.send($0) },
             onSpeakingChanged: { [speaking] in speaking.send($0)
                 onSpeaking($0)
@@ -215,6 +218,14 @@ extension RealtimeTalkRelaySessionCancellationTests {
         f.send(outputAudioEvent(turnId: "a", data: Data(repeating: 1, count: 960)))
         try await f.device.waitForFrames(1)
         if reason == "barge-in" {
+            await f.session._test_handleGatewayEvent(EventFrame(
+                type: "event",
+                event: "talk.event",
+                payload: AnyCodable([
+                    "relaySessionId": "relay-1", "type": "transcript",
+                    "role": "user", "text": "Question", "final": true,
+                ] as [String: Any])))
+            #expect(f.statuses.last == "Thinking…")
             f.capture.emit(RealtimeTalkAudioFrame(
                 data: Data([1, 2]),
                 timestampMs: ProcessInfo.processInfo.systemUptime * 1000 + 1000,
@@ -225,6 +236,7 @@ extension RealtimeTalkRelaySessionCancellationTests {
         #expect(cancel.method == "talk.session.cancelOutput")
         #expect(cancel.params?["turnId"]?.stringValue == "a")
         #expect(cancel.params?["reason"]?.stringValue == reason)
+        #expect(reason != "barge-in" || f.statuses.last == "Listening (Realtime)")
         let task = f.session._test_outputCancellationTask()
         await task?.value
         f.send(outputAudioEvent(turnId: "a", data: Data(repeating: 3, count: 960)))

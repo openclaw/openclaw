@@ -575,6 +575,17 @@ public final class RealtimeTalkRelaySession {
         }
     }
 
+    public func setOutputInterrupted(_ interrupted: Bool) {
+        self.output.withLock { output in
+            output.isOutputPaused = interrupted
+            guard interrupted, output.isOutputPlaying else { return }
+            let marks = output.takePendingPlaybackMarks()
+            output.stopOutputPlayback()
+            output.acknowledgePlaybackMarks(marks)
+        }
+        self.drainOutputEffects()
+    }
+
     private func createRelaySession() async throws -> TalkSessionCreateResult {
         var payload: [String: AnyCodable] = [
             "sessionKey": AnyCodable(self.options.sessionKey),
@@ -896,7 +907,9 @@ extension RealtimeTalkRelaySession {
         }
         guard shouldCancel else { return }
         self.lastBargeInAtMs = timestampMs
-        self.cancelOutput(reason: "barge-in")
+        if self.cancelOutput(reason: "barge-in") {
+            self.onStatus("Listening (Realtime)")
+        }
     }
 
     private func handleTranscriptEvent(_ payload: [String: AnyCodable]) {
