@@ -110,6 +110,27 @@ test("authenticated session readers can preview only accessible sessions and los
     const broad = await rpcReq(administrator.ws, "tools.effective", { sessionKey: ownKey });
     expect(broad.ok, JSON.stringify(broad.error)).toBe(true);
     expect(broad.payload).toHaveProperty("toolAccess");
+    const mainKey = "agent:main:main";
+    const readMain = () =>
+      rpcReq<ToolsEffectiveResult>(administrator.ws, "tools.effective", { sessionKey: mainKey });
+    const unusedMain = await readMain();
+    expect(unusedMain.ok, JSON.stringify(unusedMain.error)).toBe(true);
+    expect(await rpcReq(guest.ws, "tools.effective", { sessionKey: mainKey })).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: expect.stringContaining("not found") },
+    });
+    expect(
+      await rpcReq(administrator.ws, "tools.effective", {
+        sessionKey: "agent:main:missing-preview",
+      }),
+    ).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: mainKey },
+      { sessionId: "started-main", updatedAt: 1 },
+    );
+    const startedMain = await readMain();
+    expect(startedMain.ok, JSON.stringify(startedMain.error)).toBe(true);
+    expect(unusedMain.payload?.groups).toEqual(startedMain.payload?.groups);
     for (const [ws, sessionKey] of [
       [guest.ws, sharedKey],
       [reader.ws, ownKey],

@@ -60,7 +60,7 @@ import { withGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.
 import { resolveSessionModelRef, type GatewaySessionEntryRead } from "../session-utils.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import { retainSessionScopedRead } from "./session-scoped-read.js";
+import { isStartableMainSession, retainSessionScopedRead } from "./session-scoped-read.js";
 import { projectSessionToolPreview } from "./tools-effective.projection.js";
 import type { GatewayRequestContext, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
@@ -312,7 +312,7 @@ async function resolveReadOnlyToolsEffectiveInventory(
   const harness = context.agentHarnessId
     ? getRegisteredAgentHarness(context.agentHarnessId)?.harness
     : undefined;
-  if (harness?.loadMcpToolCatalog) {
+  if (harness?.loadMcpToolCatalog && context.sessionId) {
     const mcpConfig = resolveCachedSessionMcpConfigSummary({
       context,
       workspaceDir: context.workspaceDir,
@@ -471,12 +471,14 @@ async function resolveTrustedToolsEffectiveContext(
     sessionKey: string;
     requestedAgentId?: string;
     localEmbedded?: boolean;
+    startableMain: boolean;
     respond: RespondFn;
     context: GatewayRequestContext;
   },
   loaded: Pick<GatewaySessionEntryRead, "entry" | "canonicalKey" | "cfg">,
 ) {
-  if (!loaded.entry) {
+  const { entry } = loaded;
+  if (!entry && !params.startableMain) {
     respondError(
       params.respond,
       ErrorCodes.INVALID_REQUEST,
@@ -500,9 +502,9 @@ async function resolveTrustedToolsEffectiveContext(
     return null;
   }
 
-  const delivery = deliveryContextFromSession(loaded.entry);
-  const origin = sessionDeliveryOrigin(loaded.entry);
-  const resolvedModel = resolveSessionModelRef(loaded.cfg, loaded.entry, sessionAgentId);
+  const delivery = deliveryContextFromSession(entry);
+  const origin = sessionDeliveryOrigin(entry);
+  const resolvedModel = resolveSessionModelRef(loaded.cfg, entry, sessionAgentId);
   const agentRuntime =
     resolvedModel &&
     resolveEffectiveAgentRuntime({
@@ -511,7 +513,7 @@ async function resolveTrustedToolsEffectiveContext(
       modelId: resolvedModel.model,
       agentScope: { kind: "prepared", agentId: sessionAgentId },
       sessionKey: canonicalKey,
-      sessionEntry: loaded.entry,
+      sessionEntry: entry,
     });
   const githubPublicationAvailable =
     !params.localEmbedded &&
@@ -521,18 +523,18 @@ async function resolveTrustedToolsEffectiveContext(
       cfg: loaded.cfg,
       sessionKey: canonicalKey,
       agentId: sessionAgentId,
-      entry: loaded.entry,
+      entry,
     }))
       ? true
       : undefined;
   const workspaceDir =
-    normalizeOptionalString(loaded.entry.spawnedWorkspaceDir) ??
+    normalizeOptionalString(entry?.spawnedWorkspaceDir) ??
     resolveAgentWorkspaceDir(loaded.cfg, sessionAgentId);
   const context = {
     cfg: loaded.cfg,
     agentId: sessionAgentId,
     sessionKey: params.sessionKey,
-    sessionId: loaded.entry.sessionId,
+    sessionId: entry?.sessionId,
     workspaceDir,
     runtimeConfigCacheKey: resolveRuntimeConfigCacheKey(loaded.cfg),
     pluginRegistryVersion: getActivePluginRegistryVersion(),
@@ -550,24 +552,24 @@ async function resolveTrustedToolsEffectiveContext(
         : origin?.threadId != null
           ? stringifyRouteThreadId(origin.threadId)
           : undefined,
-    groupId: loaded.entry.groupId,
-    groupChannel: loaded.entry.groupChannel,
-    groupSpace: loaded.entry.space,
-    spawnedBy: normalizeOptionalString(loaded.entry.spawnedBy),
-    agentHarnessId: normalizeOptionalString(loaded.entry.agentHarnessId),
+    groupId: entry?.groupId,
+    groupChannel: entry?.groupChannel,
+    groupSpace: entry?.space,
+    spawnedBy: normalizeOptionalString(entry?.spawnedBy),
+    agentHarnessId: normalizeOptionalString(entry?.agentHarnessId),
     githubPublicationAvailable,
     sessionProjectMoveEligible: isSessionProjectMoveEligible(
       loaded.cfg,
       sessionAgentId,
-      loaded.entry,
-      normalizeOptionalString(loaded.entry.spawnedCwd) ?? workspaceDir,
+      entry ?? {},
+      normalizeOptionalString(entry?.spawnedCwd) ?? workspaceDir,
     ),
-    toolOverrides: loaded.entry.toolOverrides,
+    toolOverrides: entry?.toolOverrides,
     replyToMode: resolveReplyToMode(
       loaded.cfg,
       delivery?.channel ?? origin?.provider,
       delivery?.accountId ?? origin?.accountId,
-      loaded.entry.chatType ?? origin?.chatType,
+      entry?.chatType ?? origin?.chatType,
     ),
   };
   return {
@@ -576,12 +578,12 @@ async function resolveTrustedToolsEffectiveContext(
       config: context.cfg,
       workspaceDir,
       sessionKey: context.sessionKey,
-      preparedSessionEntry: { sessionKey: canonicalKey, entry: loaded.entry },
+      preparedSessionEntry: { sessionKey: canonicalKey, entry: entry ?? {} },
       sandboxToolPolicy: await resolveSessionToolPreviewSandboxPolicy({
         cfg: context.cfg,
         agentId: context.agentId,
         sessionKey: canonicalKey,
-        sessionEntry: loaded.entry,
+        sessionEntry: entry,
         context: params.context,
         agentRuntime: context.agentRuntime,
       }),
@@ -627,6 +629,14 @@ export const toolsEffectiveHandlers: GatewayRequestHandlers = {
             sessionKey: params.sessionKey,
             requestedAgentId: sessionOwner.agentId,
             localEmbedded: context.localEmbedded,
+            startableMain:
+              !loaded.entry &&
+              isStartableMainSession({
+                cfg,
+                client: options.client,
+                sessionKey: params.sessionKey,
+                agentId: sessionOwner.agentId,
+              }),
             respond,
             context,
           },
@@ -649,7 +659,7 @@ export const toolsEffectiveHandlers: GatewayRequestHandlers = {
           options,
           params.sessionKey,
           sessionOwner.agentId,
-          { requireMaterialized: true },
+          { requireMaterialized: true, allowStartableMain: true },
         );
         if (scopedRead) {
           await consume(scopedRead.prepared, scopedRead.assertCurrent);
