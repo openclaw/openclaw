@@ -12,6 +12,7 @@ import {
   readCliImageTurnContext,
   stripCliImageTurnContext,
 } from "../agents/cli-image-turn-correlation.js";
+import { projectClaudeProgressUpdates } from "../agents/cli-output-claude-content.js";
 import { hashCliReseedPrompt, parseCliReseedPrompt } from "../agents/cli-runner/reseed-envelope.js";
 import { stripCliSessionDriftNote } from "../agents/cli-session-drift.js";
 import { resolveClaudeCliProjectsDir } from "../agents/command/claude-cli-project-dir.js";
@@ -289,7 +290,7 @@ function resolveClaudeCliInternalSourceTool(text: string): string | undefined {
 }
 
 export function parseClaudeCliHistoryEntry(
-  entry: ClaudeCliProjectEntry,
+  row: ClaudeCliProjectEntry,
   cliSessionId: string,
   sourceLineNumber: number,
   toolNameRegistry: ToolNameRegistry,
@@ -298,6 +299,7 @@ export function parseClaudeCliHistoryEntry(
     reseedState?: ReseedImportState;
   },
 ): TranscriptLikeMessage | null {
+  const entry = projectClaudeProgressUpdates(row);
   if (
     entry.isSidechain === true ||
     entry.isMeta === true ||

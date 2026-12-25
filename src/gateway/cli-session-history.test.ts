@@ -140,6 +140,32 @@ describe("cli session history", () => {
     },
   );
 
+  it("imports Claude progress updates as text and keeps reasoning as thinking", async () => {
+    const row = (uuid: string, signature: string, fields = {}) => ({
+      type: "assistant",
+      uuid,
+      message: {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: `${uuid} body`, signature }],
+      },
+      ...fields,
+    });
+    const reasoningSignature = "EgwKCkIIdGhpbmtpbmc=";
+    const { messages } = await readImportedHistory([
+      row("signed-note", "Eg0KC0IJbmFycmF0aW9u"),
+      row("labeled-note", reasoningSignature, { thinkingDisplay: "updates" }),
+      row("summary", reasoningSignature, { thinkingDisplay: "summarized" }),
+      row("unlabeled", "not a signature"),
+    ]);
+
+    expect(messages.map((message) => readRecord(message).content)).toEqual([
+      [{ type: "text", text: "signed-note body" }],
+      [{ type: "text", text: "labeled-note body" }],
+      [{ type: "thinking", thinking: "summary body", signature: reasoningSignature }],
+      [{ type: "thinking", thinking: "unlabeled body", signature: "not a signature" }],
+    ]);
+  });
+
   it("omits isMeta rows and records internal Claude context provenance", async () => {
     const notification =
       "<task-notification>\n<task-id>task-1</task-id>\n<status>completed</status>\n<summary>Background review finished.</summary>\n</task-notification>";

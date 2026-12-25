@@ -406,6 +406,144 @@ describe("createCliJsonlStreamingParser reasoning", () => {
     expect(thinking).toEqual(expected);
   });
 
+  describe("Claude progress updates", () => {
+    const note = "Yes, the videos are included.";
+    const narration = "Eg0KC0IJbmFycmF0aW9u";
+    const thinkingSignature = "EgwKCkIIdGhpbmtpbmc=";
+
+    function runToolTurn(
+      labels: Record<string, unknown>,
+      signature: string,
+      commentaryLane = true,
+    ) {
+      const commentary: string[] = [];
+      const replies = new Map<string, { text: string; phase?: string }>();
+      const row = (uuid: string, id: string, content: unknown[], fields = {}) => ({
+        type: "assistant",
+        uuid,
+        session_id: "native",
+        message: { id, stop_reason: null, content },
+        ...fields,
+      });
+      const { assistant, parser, thinking } = createClaudeTaggedReasoningHarness({
+        backend: { ...localBackend, command: "claude" },
+        providerId: "claude-cli",
+        ...(commentaryLane ? { onCommentaryText: (text) => commentary.push(text) } : {}),
+        onNativeReply: ({ externalId, text, phase }) => replies.set(externalId, { text, phase }),
+        onNativeReplyPhase: (ids, phase) => {
+          for (const id of ids) {
+            replies.set(id, { ...replies.get(id)!, phase });
+          }
+        },
+      });
+      const tool = { type: "tool_use", id: "tool-1", name: "Read", input: {} };
+      finishCliFrames(
+        parser,
+        claudeMessageStart("msg-1"),
+        claudeBlockStart({ type: "thinking", thinking: "" }, 0),
+        { ...claudeThinkingDelta("", 0), ...labels },
+        row("reasoning", "msg-1", [thought("", thinkingSignature)], labels),
+        claudeBlockStop(0),
+        claudeBlockStart({ type: "thinking", thinking: "" }, 1),
+        ...["Yes,", " ", "the videos are included."].map((part) =>
+          Object.assign(claudeThinkingDelta(part, 1), labels),
+        ),
+        row("note", "msg-1", [thought(note, signature)], labels),
+        claudeBlockStop(1),
+        claudeBlockStart(tool, 2),
+        row("tool", "msg-1", [tool]),
+        claudeBlockStop(2),
+        claudeMessageStart("msg-2"),
+        claudeBlockStart({ type: "text", text: "" }, 0),
+        claudeTextDelta("The backup is complete.", 0),
+        row("answer", "msg-2", [{ type: "text", text: "The backup is complete." }]),
+        { type: "result", subtype: "success", result: "The backup is complete." },
+      );
+      return {
+        assistant: assistant.map(({ delta }) => delta),
+        commentary,
+        replies: Object.fromEntries(replies),
+        thinking: thinking.at(-1)?.text,
+      };
+    }
+
+    const finalReply = { text: "The backup is complete.", phase: undefined };
+    const noteReply = { text: note, phase: "commentary" };
+
+    it("shows a labeled note once, live and in the saved reply", () => {
+      const labels = { thinking_display: "updates" };
+      expect(runToolTurn(labels, narration)).toEqual({
+        assistant: ["The backup is complete."],
+        commentary: [note],
+        replies: { note: noteReply, answer: finalReply },
+        thinking: undefined,
+      });
+      expect(runToolTurn(labels, narration, false)).toEqual({
+        assistant: ["Yes,", " ", "the videos are included.", "\n\nThe backup is complete."],
+        commentary: [],
+        replies: { note: noteReply, answer: finalReply },
+        thinking: undefined,
+      });
+    });
+
+    it("shows a summarized-display note once its signature names it", () => {
+      expect(runToolTurn({ thinking_display: "summarized" }, narration)).toMatchObject({
+        assistant: ["The backup is complete."],
+        commentary: [note],
+        replies: { note: noteReply, answer: finalReply },
+      });
+    });
+
+    it("shows every summarized note of a message that calls several tools", () => {
+      const commentary: string[] = [];
+      const { parser } = createClaudeTaggedReasoningHarness({
+        onCommentaryText: (text) => commentary.push(text),
+      });
+      const step = (index: number, text: string) => {
+        const tool = { type: "tool_use", id: `tool-${index}`, name: "Read", input: {} };
+        return [
+          claudeBlockStart({ type: "thinking", thinking: "" }, index),
+          { ...claudeThinkingDelta(text, index), thinking_display: "summarized" },
+          {
+            type: "assistant",
+            message: { id: "msg-1", stop_reason: null, content: [thought(text, narration)] },
+            thinking_display: "summarized",
+          },
+          claudeBlockStop(index),
+          claudeBlockStart(tool, index + 1),
+          claudeBlockStop(index + 1),
+        ];
+      };
+      finishCliFrames(
+        parser,
+        claudeMessageStart("msg-1"),
+        ...step(0, "First note."),
+        ...step(2, "Second note."),
+      );
+      expect(commentary).toEqual(["First note.", "Second note."]);
+    });
+
+    it.each([
+      { name: "summarized display", labels: { thinking_display: "summarized" } },
+      { name: "no display label", labels: {} },
+      { name: "an unknown display", labels: { thinking_display: "updates-v2" } },
+      {
+        name: "a subagent",
+        labels: { thinking_display: "updates", parent_tool_use_id: "agent-1" },
+        signature: narration,
+        reasoning: undefined,
+      },
+    ])("keeps thinking text private with $name", (testCase) => {
+      const { labels, signature = thinkingSignature } = testCase;
+      expect(runToolTurn(labels, signature)).toEqual({
+        assistant: ["The backup is complete."],
+        commentary: [],
+        replies: { answer: finalReply },
+        thinking: "reasoning" in testCase ? testCase.reasoning : note,
+      });
+    });
+  });
+
   it("emits token progress for Claude CLI 2.1 empty thinking deltas", () => {
     const progress: CliThinkingProgress[] = [];
     const { parser, thinking } = createClaudeTaggedReasoningHarness({

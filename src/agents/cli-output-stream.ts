@@ -5,6 +5,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { CliBackendParsedJsonlEvent } from "../plugins/cli-backend.types.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
+import { projectClaudeProgressUpdates } from "./cli-output-claude-content.js";
 import type {
   CliJsonlStreamingParserOptions,
   CliOutput,
@@ -334,10 +335,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     previousMessageHadToolUse = false;
   };
 
-  const handleParsedRecord = (parsed: Record<string, unknown>) => {
+  const handleParsedRecord = (record: Record<string, unknown>) => {
     if (parseErrorText) {
       return;
     }
+    const parsed = claudeStreamJson ? projectClaudeProgressUpdates(record) : record;
     const attributedParentToolUseId = readClaudeAttributedSubagentProgressId(parsed);
     if (attributedParentToolUseId) {
       params.onAttributedSubagentProgress?.(attributedParentToolUseId);
@@ -594,11 +596,16 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       });
     }
 
+    const isUnstreamedNote =
+      parsed !== record &&
+      record.thinking_display !== "updates" &&
+      Array.isArray(assistant?.content) &&
+      assistant.content.length === 1;
     const delta = parseClaudeCliStreamingDelta({
       backend,
       providerId,
       parsed,
-      previousText: currentClaudeMessageText,
+      previousText: isUnstreamedNote ? "" : currentClaudeMessageText,
     });
     if (delta) {
       currentClaudeMessageText += delta;
