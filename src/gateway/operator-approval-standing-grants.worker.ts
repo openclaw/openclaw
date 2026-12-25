@@ -4,7 +4,9 @@ import type { Selectable } from "kysely";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronJobGrantDefinitionRevision } from "../cron/store/job-config-codec.js";
 import {
+  hashCronJobConfig,
   loadedCronStoreFromRows,
+  readJobWithSavedLogin,
   resolveCronJobGrantDefinitionGenerationFloor,
 } from "../cron/store/row-codec.js";
 import { readCronRunReceiptCurrentFactsInDatabase } from "../cron/store/run-receipt-read.js";
@@ -125,7 +127,9 @@ export function mintCronStandingGrantLocked(
   ) {
     return;
   }
-  const grantDefinitionRevision = resolveCronJobGrantDefinitionRevision(job);
+  const grantDefinitionRevision = resolveCronJobGrantDefinitionRevision(
+    readJobWithSavedLogin(jobRow) ?? job,
+  );
   let jobDefinitionGeneration = decodeDefinitionGeneration(jobRow.grant_definition_generation);
   const projectionStale =
     jobRow.grant_definition_revision !== grantDefinitionRevision ||
@@ -235,9 +239,6 @@ export function lookupCronStandingGrantInDatabase(
     if (grant.expires_at_ms !== null && grant.expires_at_ms <= nowMs) {
       return { outcome: "expired" };
     }
-    if (grant.job_config_revision !== params.jobConfigRevision) {
-      return { outcome: "job-revision-changed" };
-    }
     const jobRows = executeSqliteQuerySync(
       db,
       stateDb.selectFrom("cron_jobs").selectAll().where("job_id", "=", params.cronJobId).limit(2),
@@ -250,14 +251,17 @@ export function lookupCronStandingGrantInDatabase(
     if (!job) {
       return { outcome: "job-missing" };
     }
+    const jobRow = jobRows[0]!;
+    const saved = readJobWithSavedLogin(jobRow);
     if (
       job.openClawIdSuspension ||
-      resolveCronJobConfigRevision(job) !== grant.job_config_revision
+      resolveCronJobConfigRevision(job) !== params.jobConfigRevision ||
+      (grant.job_config_revision !== params.jobConfigRevision &&
+        (!saved || grant.job_config_revision !== hashCronJobConfig(saved)))
     ) {
       return { outcome: "job-revision-changed" };
     }
-    const jobRow = jobRows[0]!;
-    if (jobRow.grant_definition_revision !== resolveCronJobGrantDefinitionRevision(job)) {
+    if (jobRow.grant_definition_revision !== resolveCronJobGrantDefinitionRevision(saved ?? job)) {
       return { outcome: "job-revision-changed" };
     }
     if (jobRow.grant_definition_updated_at !== jobRow.updated_at) {

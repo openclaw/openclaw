@@ -114,11 +114,14 @@ export function decodeStoredCronJobConfig(
   };
 }
 
-export function decodeRuntimeCronJobConfig(jobJson: Record<string, unknown>): {
+export function decodeRuntimeCronJobConfig(
+  jobJson: Record<string, unknown>,
+  retire: typeof retireSavedCronLogin = retireSavedCronLogin,
+): {
   config: Record<string, unknown>;
   disabledError?: string;
 } {
-  const { config: retired, disabledError } = retireSavedCronLogin(jobJson);
+  const { config: retired, disabledError } = retire(jobJson);
   const config = decodeStoredCronJobConfig(retired);
   const actor = isRecord(config.createdActor) ? config.createdActor : undefined;
   if (
