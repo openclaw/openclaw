@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClawdbotConfig } from "../runtime-api.js";
-import { resolveFeishuReplyAnchorMessageId } from "./send.js";
+import { resolveFeishuReplyAnchorMessageId } from "./topic-anchors.js";
 
 const { mockListMessages } = vi.hoisted(() => ({ mockListMessages: vi.fn() }));
 
@@ -14,34 +14,30 @@ vi.mock("./configured-client.js", () => ({
 const cfg = {} as ClawdbotConfig;
 
 describe("resolveFeishuReplyAnchorMessageId", () => {
-  // Successful lookups are cached per topic, so each case uses its own topic id.
+  const target = { cfg, to: "chat:oc_group", accountId: "work", threadId: "omt_topic" };
+  const item = { message_id: "om_topic_root", thread_id: "omt_topic", chat_id: "oc_group" };
+
   beforeEach(() => {
     mockListMessages.mockReset();
   });
 
-  it("passes a message id through without a lookup", async () => {
+  it("passes message and document identifiers through without a lookup", async () => {
     await expect(
-      resolveFeishuReplyAnchorMessageId({ cfg, threadId: " om_reply_target " }),
+      resolveFeishuReplyAnchorMessageId({ ...target, threadId: " om_reply_target " }),
     ).resolves.toBe("om_reply_target");
-    await expect(resolveFeishuReplyAnchorMessageId({ cfg })).resolves.toBeUndefined();
-
+    await expect(
+      resolveFeishuReplyAnchorMessageId({ ...target, to: "comment:docx:file:comment" }),
+    ).resolves.toBe("omt_topic");
     expect(mockListMessages).not.toHaveBeenCalled();
   });
 
-  it("resolves a topic id to the topic's oldest message and reuses it", async () => {
-    mockListMessages.mockResolvedValue({
-      code: 0,
-      data: { items: [{ message_id: "om_topic_root" }] },
-    });
-
+  it("verifies the oldest message on each send, including changes of destination", async () => {
+    mockListMessages.mockResolvedValue({ code: 0, data: { items: [item] } });
+    await expect(resolveFeishuReplyAnchorMessageId(target)).resolves.toBe("om_topic_root");
     await expect(
-      resolveFeishuReplyAnchorMessageId({ cfg, threadId: "omt_topic", accountId: "work" }),
-    ).resolves.toBe("om_topic_root");
-    await expect(
-      resolveFeishuReplyAnchorMessageId({ cfg, threadId: "omt_topic", accountId: "work" }),
-    ).resolves.toBe("om_topic_root");
-
-    expect(mockListMessages).toHaveBeenCalledTimes(1);
+      resolveFeishuReplyAnchorMessageId({ ...target, to: "chat:oc_other" }),
+    ).rejects.toThrow("requested chat and topic");
+    expect(mockListMessages).toHaveBeenCalledTimes(2);
     expect(mockListMessages).toHaveBeenCalledWith({
       params: {
         container_id_type: "thread",
@@ -52,20 +48,26 @@ describe("resolveFeishuReplyAnchorMessageId", () => {
     });
   });
 
-  it("keeps the topic id when the lookup fails so the send owner still refuses a top-level post", async () => {
-    mockListMessages.mockResolvedValue({ code: 99_991, msg: "invalid container" });
-    await expect(
-      resolveFeishuReplyAnchorMessageId({ cfg, threadId: "omt_unresolved" }),
-    ).resolves.toBe("omt_unresolved");
-
-    mockListMessages.mockRejectedValue(new Error("network down"));
-    await expect(
-      resolveFeishuReplyAnchorMessageId({ cfg, threadId: "omt_unreachable" }),
-    ).resolves.toBe("omt_unreachable");
-
-    mockListMessages.mockResolvedValue({ code: 0, data: { items: [] } });
-    await expect(resolveFeishuReplyAnchorMessageId({ cfg, threadId: "omt_empty" })).resolves.toBe(
-      "omt_empty",
+  it.each(
+    [
+      [],
+      [{ ...item, thread_id: "omt_other" }],
+      [{ ...item, deleted: true }],
+      [{ ...item, message_id: "omt_topic" }],
+      [{ ...item, message_id: "om_" }],
+      [{ message_id: "om_unverified" }],
+    ].map((items) => ({ items })),
+  )("rejects an unusable topic response %o", async ({ items }) => {
+    mockListMessages.mockResolvedValueOnce({ code: 0, data: { items } });
+    await expect(resolveFeishuReplyAnchorMessageId(target)).rejects.toThrow(
+      "requested chat and topic",
     );
+  });
+
+  it("propagates provider and transport errors", async () => {
+    mockListMessages.mockResolvedValueOnce({ code: 42, msg: "provider refused" });
+    await expect(resolveFeishuReplyAnchorMessageId(target)).rejects.toThrow("provider refused");
+    mockListMessages.mockRejectedValueOnce(new Error("offline"));
+    await expect(resolveFeishuReplyAnchorMessageId(target)).rejects.toThrow("offline");
   });
 });

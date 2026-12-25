@@ -1,8 +1,13 @@
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { parseFeishuCommentTarget } from "./comment-target.js";
 import { resolveFeishuReplyMode } from "./outbound.js";
 import { withFeishuSendContext } from "./send-context.js";
-import { resolveFeishuTopicAutoThreadAnchor } from "./topic-anchors.js";
+import { normalizeFeishuNativeMessageId } from "./threading-reply.js";
+import {
+  resolveFeishuReplyAnchorMessageId,
+  resolveFeishuTopicAutoThreadAnchor,
+} from "./topic-anchors.js";
 
 export function readFirstString(
   params: Record<string, unknown>,
@@ -34,22 +39,10 @@ type FeishuActionReplyAnchor = {
   replyInThread: boolean;
 };
 
-type FeishuSendActionContext = Pick<
-  ChannelMessageActionContext,
-  | "action"
-  | "cfg"
-  | "params"
-  | "sessionKey"
-  | "toolContext"
-  | "requesterAccountId"
-  | "reply"
-  | "assertDirectAdapterHandoff"
-  | "onPlatformSendDispatch"
->;
-
-async function buildFeishuSendReplyAnchor(
-  ctx: FeishuSendActionContext,
+export async function resolveFeishuActionAnchor(
+  ctx: ChannelMessageActionContext,
   accountId: string,
+  to: string,
 ): Promise<FeishuActionReplyAnchor> {
   if (ctx.action === "thread-reply") {
     return {
@@ -59,31 +52,25 @@ async function buildFeishuSendReplyAnchor(
   }
   const threadId =
     readFirstString(ctx.params, ["threadId"]) ??
-    (await resolveFeishuTopicAutoThreadAnchor(ctx, accountId, resolveFeishuActionTarget(ctx)));
-  // Core also writes implicit reply IDs into params; they must not override
-  // native topic delivery. Only an explicit reply can choose normal reply mode.
+    resolveFeishuTopicAutoThreadAnchor(ctx, accountId, to);
   const replyToId = ctx.reply
     ? ctx.reply.source === "implicit" && threadId
       ? undefined
       : ctx.reply.replyToId
     : readFirstString(ctx.params, ["replyTo", "reply_to"]);
-  return resolveFeishuReplyMode({ replyToId, threadId });
-}
-
-/**
- * Resolves an action's reply anchor inside the sender scope: mapping a topic to its root
- * message is a credentialed provider read, so the transport must be able to fence it on
- * cancellation before the request dispatches.
- */
-export async function resolveFeishuActionAnchor(
-  ctx: FeishuSendActionContext,
-  accountId: string,
-): Promise<FeishuActionReplyAnchor> {
-  return await withFeishuSendContext(
-    {
-      assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
-      onPlatformSendDispatch: ctx.onPlatformSendDispatch,
-    },
-    () => buildFeishuSendReplyAnchor(ctx, accountId),
+  if (parseFeishuCommentTarget(to)) {
+    return resolveFeishuReplyMode({ replyToId, threadId });
+  }
+  const nativeReply = normalizeFeishuNativeMessageId(replyToId);
+  if (nativeReply) {
+    return resolveFeishuReplyMode({ replyToId: nativeReply });
+  }
+  const anchor = await withFeishuSendContext(
+    { signal: ctx.abortSignal, assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff },
+    () => resolveFeishuReplyAnchorMessageId({ cfg: ctx.cfg, accountId, to, threadId }),
   );
+  if (replyToId?.trim() && !normalizeFeishuNativeMessageId(anchor)) {
+    throw new Error("Feishu replies require a native om_ message ID or topic root.");
+  }
+  return resolveFeishuReplyMode({ threadId: anchor });
 }

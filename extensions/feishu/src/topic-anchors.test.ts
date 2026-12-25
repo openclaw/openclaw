@@ -1,96 +1,52 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClawdbotConfig } from "../runtime-api.js";
+import { describe, expect, it } from "vitest";
 import { resolveFeishuTopicAutoThreadAnchor } from "./topic-anchors.js";
 
-const { mockResolveAnchor, mockLoadRuntime } = vi.hoisted(() => {
-  const resolveAnchor = vi.fn();
-  return {
-    mockResolveAnchor: resolveAnchor,
-    mockLoadRuntime: vi.fn(async () => ({
-      resolveFeishuReplyAnchorMessageId: resolveAnchor,
-    })),
-  };
-});
+describe("Feishu topic action routing", () => {
+  const sessionKey = "feishu:group:oc_group:topic:omt_topic";
+  const toolContext = { currentChannelProvider: "feishu", currentChannelId: "oc_group" };
+  const ctx = { sessionKey, toolContext, params: {} };
 
-// mock-isolation: the lazy runtime barrel is stubbed so the anchor decision stays unit-scoped.
-vi.mock("./channel-runtime-loader.js", () => ({
-  loadFeishuChannelRuntime: mockLoadRuntime,
-}));
-
-const cfg = {} as ClawdbotConfig;
-
-function topicContext(
-  overrides: {
-    sessionKey?: string;
-    currentChannelId?: string;
-    messageId?: string;
-    params?: Record<string, unknown>;
-  } = {},
-) {
-  return {
-    cfg,
-    params: overrides.params ?? {},
-    sessionKey: overrides.sessionKey ?? "feishu:group:oc_group:topic:omt_topic",
-    toolContext: {
-      currentChannelId: overrides.currentChannelId ?? "oc_group",
-      currentChannelProvider: "feishu",
-      currentMessageId: overrides.messageId,
-    },
-  };
-}
-
-describe("resolveFeishuTopicAutoThreadAnchor", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+  it.each([
+    sessionKey,
+    `agent:main:${sessionKey}:sender:ou_member`,
+    "agent:main:feishu:channel:oc_group:topic:omt_topic",
+  ])("keeps the topic for a proactive send from %s", (key) => {
+    expect(
+      resolveFeishuTopicAutoThreadAnchor({ ...ctx, sessionKey: key }, "work", "chat:oc_group"),
+    ).toBe("omt_topic");
   });
 
-  it("keeps a native inbound message id without a lookup", async () => {
-    await expect(
+  it("keeps the current native message in preference to both thread and topic", () => {
+    expect(
       resolveFeishuTopicAutoThreadAnchor(
-        topicContext({ messageId: "om_inbound" }),
+        {
+          ...ctx,
+          toolContext: {
+            ...toolContext,
+            currentMessageId: "om_reply",
+            currentThreadTs: "om_thread",
+          },
+        },
         "work",
         "chat:oc_group",
       ),
-    ).resolves.toBe("om_inbound");
-
-    expect(mockLoadRuntime).not.toHaveBeenCalled();
+    ).toBe("om_reply");
   });
 
-  it("resolves the session topic to its reply anchor for agent-initiated sends", async () => {
-    mockResolveAnchor.mockResolvedValueOnce("om_topic_root");
-
-    await expect(
-      resolveFeishuTopicAutoThreadAnchor(topicContext(), "work", "chat:oc_group"),
-    ).resolves.toBe("om_topic_root");
-
-    expect(mockResolveAnchor).toHaveBeenCalledWith({
-      cfg,
-      threadId: "omt_topic",
-      accountId: "work",
-    });
-  });
-
-  it("refuses to infer an anchor from a session in another chat", async () => {
-    await expect(
-      resolveFeishuTopicAutoThreadAnchor(
-        topicContext({ sessionKey: "feishu:group:oc_source:topic:omt_source_topic" }),
-        "work",
-        "chat:oc_destination",
-      ),
-    ).resolves.toBeUndefined();
-
-    expect(mockLoadRuntime).not.toHaveBeenCalled();
-  });
-
-  it("honors explicit top-level sends", async () => {
-    await expect(
-      resolveFeishuTopicAutoThreadAnchor(
-        topicContext({ params: { topLevel: true } }),
-        "work",
-        "chat:oc_group",
-      ),
-    ).resolves.toBeUndefined();
-
-    expect(mockLoadRuntime).not.toHaveBeenCalled();
+  it.each([
+    { params: { topLevel: true } },
+    { params: { threadId: null } },
+    { requesterAccountId: "other" },
+    { sessionKey: "feishu:group:oc_other:topic:omt_topic" },
+    { sessionKey: "feishu:group:oc_group" },
+    { sessionKey: "other:group:oc_group:topic:omt_topic" },
+    { sessionKey: "agent:main:feishu:group:oc_group:topic:omt_topic:run:other" },
+    { toolContext: { ...toolContext, currentChannelProvider: "other" } },
+    { toolContext: { ...toolContext, currentMessagingTarget: "chat:oc_other" } },
+    { toolContext: {} },
+  ])("does not restore a rejected source topic for %o", (override) => {
+    expect(
+      resolveFeishuTopicAutoThreadAnchor({ ...ctx, ...override }, "work", "chat:oc_group"),
+    ).toBeUndefined();
   });
 });

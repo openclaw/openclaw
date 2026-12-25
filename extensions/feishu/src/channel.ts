@@ -28,6 +28,7 @@ import {
 } from "openclaw/plugin-sdk/directory-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { resolveLegacyInteractiveTextFallback } from "openclaw/plugin-sdk/interactive-runtime";
+import { createLazyRuntimeNamedExport } from "openclaw/plugin-sdk/lazy-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { patchTopLevelChannelConfigSection } from "openclaw/plugin-sdk/setup";
 import {
@@ -57,7 +58,6 @@ import {
 import { buildFeishuMessageToolHints } from "./agent-prompt.js";
 import { feishuApprovalAuth } from "./approval-auth.js";
 import { FEISHU_CARD_INTERACTION_VERSION } from "./card-interaction.js";
-import { loadFeishuChannelRuntime } from "./channel-runtime-loader.js";
 import { normalizeFeishuChatType, resolveFeishuChatType } from "./chat-type.js";
 import { FeishuChannelConfigSchema } from "./config-schema.js";
 import {
@@ -265,6 +265,11 @@ const meta: ChannelMeta = {
   order: 70,
   preferSessionLookupForAnnounceTarget: true,
 };
+
+const loadFeishuChannelRuntime = createLazyRuntimeNamedExport(
+  () => import("./channel.runtime.js"),
+  "feishuChannelRuntime",
+);
 
 const feishuOutboundAdapter: ChannelOutboundAdapter = {
   deliveryMode: "direct",
@@ -758,6 +763,7 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
         handleAction: async (ctx) => {
           const { assertDirectAdapterHandoff } = ctx;
           const sendContext = {
+            signal: ctx.abortSignal,
             assertDirectAdapterHandoff,
             onPlatformSendDispatch: ctx.onPlatformSendDispatch,
           };
@@ -799,16 +805,18 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
                 "Feishu sticker requires fileId (or first stickerId): use the file_key of a sticker this bot previously received.",
               );
             }
-            const anchor = await resolveFeishuActionAnchor(ctx, account.accountId);
+            const anchor = await resolveFeishuActionAnchor(ctx, account.accountId, to);
             const runtime = await loadFeishuChannelRuntime();
-            const result = await runtime.sendStickerFeishu({
-              cfg: ctx.cfg,
-              to,
-              fileKey,
-              accountId: ctx.accountId ?? undefined,
-              replyToMessageId: anchor.replyToMessageId,
-              replyInThread: anchor.replyInThread,
-            });
+            const result = await withFeishuSendContext(sendContext, () =>
+              runtime.sendStickerFeishu({
+                cfg: ctx.cfg,
+                to,
+                fileKey,
+                accountId: ctx.accountId ?? undefined,
+                replyToMessageId: anchor.replyToMessageId,
+                replyInThread: anchor.replyInThread,
+              }),
+            );
             return jsonActionResult({ ok: true, channel: "feishu", action: "sticker", ...result });
           }
           if (ctx.action === "send" || ctx.action === "thread-reply") {
@@ -819,6 +827,7 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
             const { replyToMessageId, replyInThread } = await resolveFeishuActionAnchor(
               ctx,
               account.accountId,
+              to,
             );
             if (ctx.action === "thread-reply" && !replyToMessageId) {
               throw new Error("Feishu thread-reply requires messageId.");
@@ -1379,7 +1388,6 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
           resolveReceiveIdType(to) === "chat_id" ? "group" : "direct",
         // A heartbeat for a group session must reply into the session's topic instead of
         // starting a new top-level topic, so core may reuse the recorded route thread id.
-        preserveHeartbeatThreadIdForGroupRoute: true,
         resolveDeliveryTarget: ({ conversationId, parentConversationId }) => {
           const directId = parseFeishuDirectConversationId(conversationId);
           if (directId) {
