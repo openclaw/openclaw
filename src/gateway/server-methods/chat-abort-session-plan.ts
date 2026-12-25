@@ -405,6 +405,7 @@ export function prepareChatSessionAbort(
       }).aborted;
     };
     const afterParent = () => {
+      params.onSessionQueueClearApplied?.();
       if (!result.unauthorized && !result.error) {
         params.assertCurrent?.();
         if (

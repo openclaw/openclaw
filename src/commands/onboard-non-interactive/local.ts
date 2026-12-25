@@ -39,7 +39,7 @@ import {
   waitForGatewayReachable,
 } from "../onboard-helpers.js";
 import { enableDefaultOnboardingInternalHooks } from "../onboard-hooks.js";
-import { rejectOnboardingOption } from "../onboard-options.js";
+import { existingRosterMessage, rejectOnboardingOption } from "../onboard-options.js";
 import type { OnboardOptions } from "../onboard-types.js";
 import { commitNonInteractiveOnboardConfig } from "./config-write.js";
 import { applyNonInteractiveGatewayConfig } from "./local/gateway-config.js";
@@ -343,11 +343,7 @@ export async function commitNonInteractiveLocalSetup(params: {
   );
   const hasAuthoredRoster = listAgentEntries(sourceConfigBeforeMigrations).length > 0;
   if (opts.team && hasAuthoredRoster) {
-    rejectOnboardingOption(
-      opts,
-      runtime,
-      "An agent roster already exists. Use `openclaw agents team create` to add a team.",
-    );
+    rejectOnboardingOption(opts, runtime, existingRosterMessage(opts));
     return undefined;
   }
   const firstAgentName = opts.agentName ?? (opts.team ? "coordinator" : "main");

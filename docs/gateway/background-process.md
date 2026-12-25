@@ -57,7 +57,7 @@ Commands sent to a remote node (`host=node`) run to completion and never create 
 
 ### Output retention
 
-- Each session keeps up to 200,000 characters of output.
+- Each session keeps up to 200,000 characters of output. A [long-running MCP job](/cli/mcp/transports#long-running-jobs) keeps its result on top of that, up to 800,000 characters.
 - Finished sessions expire after `tools.exec.cleanupMs`. OpenClaw keeps at most 50 finished sessions and 2,000,000 characters in total, and drops the oldest first.
 
 ### Completion wakes
@@ -153,7 +153,7 @@ To run managed background work on a paired device, enable [session hosting](/nod
 
 ## Control UI
 
-Open **Processes** from the chat side panel's **+** menu or the header's **Panels** menu. It shows this conversation's running and recently finished commands with their status, duration, and output. **Stop** ends one process.
+Open **Processes** from the chat side panel's **+** menu or the header's **Panels** menu. It shows this conversation's running and recently finished commands with their status, duration, and output. **Stop** ends one process. An automation's chat also shows commands from its runs, including after you turn the automation off, except from runs you can't open.
 
 ## Process cleanup
 

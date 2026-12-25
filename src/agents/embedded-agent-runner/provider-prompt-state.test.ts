@@ -18,9 +18,12 @@ import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import {
+  beginThinkingAttempt,
+  checkpointSummaryRequest,
   clearProviderPromptState,
   getProviderPromptState,
   markLastProviderPromptContextRejected,
+  markRejectedThinkingRequest,
   preparePromptCacheHistory,
   readSessionForkContext,
   readSettledTurnRequest,
@@ -428,6 +431,119 @@ describe("provider prompt state", () => {
     await expect(wrapped(model, context)).rejects.toThrow("byte-identical provider payload");
     expect(transport).toHaveBeenCalledTimes(3);
   });
+
+  it.each([
+    ["identical body", {}, true],
+    ["new switch", { enable_thinking: false }, false],
+    ["new budget", { thinking: { budget_tokens: 256 } }, false],
+    ["tool change", { tools: [{ type: "web_search" }] }, false],
+    ["explicit none", { reasoning: { effort: "none" } }, false],
+    ["explicit off", { reasoning_effort: "off" }, false],
+  ] as const)("checks the finalized reasoning retry for %s", async (_label, patch, duplicate) => {
+    const runId = crypto.randomUUID();
+    const active = getProviderPromptState(runId);
+    const send = vi.fn();
+    const attempts = new Set<"high" | "low" | "medium">();
+    const request = (thinkLevel: "low" | "high" | "medium", final: object, route = model) => {
+      beginThinkingAttempt(runId, attempts, thinkLevel);
+      return wrapStreamFnWithProviderPromptState({
+        state: active,
+        effectiveContextTokenBudget: 128_000,
+        streamFn: async (target, _context, options) => {
+          const encode = prepareModelRequestBody(options, () => final);
+          const raw = { reasoning_effort: thinkLevel };
+          await options?.onPayload?.(raw, target);
+          await encode(raw);
+          send();
+        },
+      })(route, context);
+    };
+    const reject = (level: "low" | "medium" = "low") =>
+      markRejectedThinkingRequest({
+        runId,
+        route: attempts,
+        responseApi: model.api,
+        level,
+        message: "Unsupported reasoning effort",
+      });
+    try {
+      await request("high", {});
+      reject();
+      const retry = request("low", patch);
+      if (duplicate) {
+        await expect(retry).rejects.toThrow("Unsupported reasoning effort");
+        reject("medium");
+        await expect(request("medium", patch)).rejects.toThrow("Unsupported reasoning effort");
+        reject();
+        await request("low", { reasoning_effort: "low" });
+      } else {
+        await retry;
+      }
+      expect(send).toHaveBeenCalledTimes(2);
+      // An independent call at the same level has no pending rejection.
+      await request("low", {});
+      reject("medium");
+      await request("medium", {}, { ...model, baseUrl: "https://second.example.test" });
+      expect(send).toHaveBeenCalledTimes(4);
+    } finally {
+      clearProviderPromptState(runId);
+    }
+  });
+
+  it.each([200, 400])(
+    "uses the chat response (%i) for prompt failures even after a summary",
+    async (status) => {
+      const runId = crypto.randomUUID();
+      const active = getProviderPromptState(runId);
+      const route = new Set<"high" | "low" | "medium">();
+      const send = vi.fn();
+      const request = (code: number, body: string) =>
+        wrapStreamFnWithProviderPromptState({
+          state: active,
+          effectiveContextTokenBudget: 128_000,
+          streamFn: async (target, _context, options) => {
+            const encode = prepareModelRequestBody(options);
+            const payload = { input: body };
+            await options?.onPayload?.(payload, target);
+            await encode(payload);
+            send();
+            await options?.onResponse?.({ status: code, headers: {} }, target);
+          },
+        })(model, context);
+      const reject = (level: "low" | "medium" = "low") =>
+        markRejectedThinkingRequest({
+          runId,
+          route,
+          level,
+          message: "Unsupported reasoning effort",
+        });
+      try {
+        beginThinkingAttempt(runId, route, "high");
+        await request(status, "chat");
+        await checkpointSummaryRequest.run(true, () =>
+          request(status === 400 ? 200 : 400, "summary"),
+        );
+        reject();
+        beginThinkingAttempt(runId, route, "low");
+        if (status === 400) {
+          await expect(request(200, "chat")).rejects.toThrow("Unsupported reasoning effort");
+          reject("medium");
+          beginThinkingAttempt(runId, route, "medium");
+          await expect(request(200, "chat")).rejects.toThrow("Unsupported reasoning effort");
+        } else {
+          await request(200, "chat");
+        }
+        expect(send).toHaveBeenCalledTimes(status === 400 ? 2 : 3);
+        beginThinkingAttempt(runId, route, "high");
+        reject();
+        beginThinkingAttempt(runId, route, "low");
+        await request(200, "chat");
+        expect(send).toHaveBeenCalledTimes(status === 400 ? 3 : 4);
+      } finally {
+        clearProviderPromptState(runId);
+      }
+    },
+  );
 
   it("does not invent an identity for a custom transport without onPayload", async () => {
     const observed = observe(state, async (_model, _context, options) => {

@@ -59,7 +59,7 @@ suite.define(() => {
     { height: 844, name: "mobile", width: 390, routeKey: sessionKey },
     { height: 900, name: "bare-route", width: 1440, routeKey: "progress-dashboard" },
     { height: 900, name: "expanded-side", width: 1440, routeKey: sessionKey },
-  ])("keeps unowned progress paused on $name", async (viewport) => {
+  ])("keeps saved progress active during current work on $name", async (viewport) => {
     await suite.withPage({ locale: "en-US", viewport }, async ({ page }) => {
       const now = Date.now();
       const activeSession = {
@@ -152,10 +152,12 @@ suite.define(() => {
       await expectText(card.locator(".session-progress-card__heading"), "1/3");
       await expect.poll(() => gateway.getRequests("progressCard.get")).toHaveLength(1);
 
-      expect(await card.locator(".session-run-spinner").count()).toBe(0);
-      const paused = card.locator(".session-progress-card__step--paused");
-      expect(await paused.count()).toBe(1);
-      expect(await paused.getAttribute("aria-label")).toBe("Archive the earlier checklist, paused");
+      expect(await card.locator(".session-run-spinner").count()).toBe(1);
+      const active = card.locator(".session-progress-card__step--in_progress");
+      expect(await active.count()).toBe(1);
+      expect(await active.getAttribute("aria-label")).toBe(
+        "Archive the earlier checklist, in progress",
+      );
 
       const visibility = await card
         .locator(".session-progress-card__heading")

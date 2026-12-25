@@ -40,7 +40,7 @@ import { rememberSessionGroup, type SessionGroupActionHost } from "./session-org
 import { patchSession } from "./session-organizer-patch.runtime.ts";
 import type { SessionOrganizerDependencies } from "./session-organizer.ts";
 import {
-  formatBatchSessionRemovalError,
+  formatBatchSessionDeleteErrors,
   withSessionWorkspaceRecovery,
 } from "./session-workspace-recovery.runtime.ts";
 
@@ -177,7 +177,7 @@ export async function deleteSessionsBatch(
     if (result.errors.length > 0) {
       deps.sessionData.publishSessionMutationError(
         scope,
-        result.errors.map(({ error }) => formatBatchSessionRemovalError(error)).join("; "),
+        formatBatchSessionDeleteErrors(rows, result.errors),
       );
     }
   } catch (error) {
