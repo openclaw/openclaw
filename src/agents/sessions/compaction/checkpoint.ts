@@ -400,6 +400,20 @@ function renderCheckpointSummary(params: {
       ? QUOTES_MAX_TOKENS
       : params.summaryContentBudget - estimateTokens(params.checkpoint);
   const allowance = { tokens: Math.max(0, Math.min(QUOTES_MAX_TOKENS, room)) };
+  const recentQuoteLines = (message: CheckpointMessage) => (text: string) =>
+    `[m:${message.ref} ${message.origin}] ${text.replaceAll("\n", `\n${CONTINUATION}`)}`;
+  const opening = params.index.find((message) => message.origin === "User");
+  const openingCited =
+    opening !== undefined &&
+    [...params.checkpoint.matchAll(REF_PATTERN)].some((match) => Number(match[1]) === opening.ref);
+  const openingQuote =
+    opening &&
+    renderQuote(
+      opening,
+      historyTools,
+      allowance,
+      openingCited ? citedQuoteLines(opening) : recentQuoteLines(opening),
+    );
   let omitted = 0;
   const quoted = new Set<number>();
   const lines: string[] = [];
@@ -410,7 +424,10 @@ function renderCheckpointSummary(params: {
       const message = params.messages.get(ref);
       if (message && !quoted.has(ref)) {
         quoted.add(ref);
-        const quote = renderQuote(message, historyTools, allowance, citedQuoteLines(message));
+        const quote =
+          message === opening
+            ? openingQuote
+            : renderQuote(message, historyTools, allowance, citedQuoteLines(message));
         if (quote === undefined) {
           omitted += 1;
         } else {
@@ -420,23 +437,24 @@ function renderCheckpointSummary(params: {
     }
   }
   const rendered = new Set([...quoted].map((ref) => params.messages.get(ref)!.text));
+  const recentOpening = openingCited ? undefined : openingQuote;
+  if (opening && recentOpening !== undefined) {
+    rendered.add(opening.text);
+  }
   const recent: string[] = [];
   for (const message of params.index.toReversed()) {
     if (message.origin === "User" && !rendered.has(message.text)) {
       rendered.add(message.text);
-      const quote = renderQuote(
-        message,
-        historyTools,
-        allowance,
-        (text) =>
-          `[m:${message.ref} ${message.origin}] ${text.replaceAll("\n", `\n${CONTINUATION}`)}`,
-      );
+      const quote = renderQuote(message, historyTools, allowance, recentQuoteLines(message));
       if (quote === undefined) {
         omitted += 1;
       } else {
         recent.push(quote);
       }
     }
+  }
+  if (recentOpening !== undefined) {
+    recent.push(recentOpening);
   }
   if (omitted > 0) {
     recent.push(omittedQuotesLine(omitted));
@@ -753,6 +771,7 @@ export function createColdCheckpointRequest(params: {
   options: SimpleStreamOptions;
   getDeferredToolNames?: () => ReadonlySet<string> | undefined;
   promptTokens: number;
+  largerReply?: { maxTokens: number; promptTokens: number };
   onResponse?: (response: AssistantMessage) => void;
   rejectedRequests?: ReadonlyMap<string, Error>;
 }): CheckpointRequest {
@@ -764,6 +783,7 @@ export function createColdCheckpointRequest(params: {
         : [];
     },
   );
+  let { largerReply } = params;
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
   let refusedReasoning: ReadonlySet<unknown> | undefined;
   return async (instruction, signal, onProgress) => {
@@ -778,10 +798,17 @@ export function createColdCheckpointRequest(params: {
       params.getDeferredToolNames?.();
     const isNative = nativeToolNames(params.model, params.tools, deferred);
     const paired = isNative ? dropSupersededPlaceholders(history, isNative) : history;
-    const { messages: fitted, dropped } = fitColdHistory(
-      paired,
-      Math.min(retryHistoryLimit, params.promptTokens - estimateMessageTokenPressure(request)),
-    );
+    const requestTokens = estimateMessageTokenPressure(request);
+    const fitBeside = (promptTokens: number) => {
+      const fit = fitColdHistory(paired, Math.min(retryHistoryLimit, promptTokens - requestTokens));
+      const kept = fit.messages.slice(-paired.length);
+      return { ...fit, complete: paired.every(({ message }, index) => kept[index] === message) };
+    };
+    const original = fitBeside(params.promptTokens);
+    const larger = largerReply && { ...largerReply, ...fitBeside(largerReply.promptTokens) };
+    const useLarger =
+      larger && (larger.complete || (!original.complete && larger.messages.length > 0));
+    const { messages: fitted, dropped } = useLarger ? larger : original;
     const shortened = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
     const messages = refusedReasoning
       ? shortenSentReasoning(shortened, refusedReasoning)
@@ -793,6 +820,7 @@ export function createColdCheckpointRequest(params: {
     }
     const options = {
       ...params.options,
+      ...(useLarger ? { maxTokens: larger.maxTokens } : {}),
       signal,
       toolChoice: "none" as const,
       ...(deferred ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferred } : {}),
@@ -842,15 +870,17 @@ export function createColdCheckpointRequest(params: {
       !isRateLimitErrorMessage(response.errorMessage ?? "") &&
       (isContextOverflow(response) ||
         isContextOverflowErrorFromTables(response.errorMessage) ||
-        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large")) &&
-      extractObservedOverflowTokenCount(response.errorMessage) === undefined
+        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large"))
     ) {
-      const sentHistory = messages.reduce(
-        (sum, message) => sum + estimateMessageTokenPressure(message),
-        0,
-      );
-      retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
-      refusedReasoning = sentReasoning;
+      largerReply = undefined;
+      if (extractObservedOverflowTokenCount(response.errorMessage) === undefined) {
+        const sentHistory = messages.reduce(
+          (sum, message) => sum + estimateMessageTokenPressure(message),
+          0,
+        );
+        retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
+        refusedReasoning = sentReasoning;
+      }
     }
     const reply = dropped ? { ...response, historyDropped: true } : response;
     return requestKey && response.stopReason === "error" && response.api === requestApi
