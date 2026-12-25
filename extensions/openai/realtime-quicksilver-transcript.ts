@@ -50,6 +50,10 @@ export class OpenAIQuicksilverTranscript {
       if (!target.canAppend()) {
         return;
       }
+      // Only actual speech interrupts a readback. Once it starts, keep spaces between words.
+      if (this.publicReadback && event.role === "user" && !text.trim()) {
+        continue;
+      }
       const bytes = Buffer.byteLength(text, "utf8");
       if (
         this.publicReadback
@@ -61,7 +65,10 @@ export class OpenAIQuicksilverTranscript {
           return;
         }
       }
-      this.appendPublicContext({ ...event, text });
+      // A bound answer is already in session history. Publish its speech to Chat only.
+      if (!this.publicReadback) {
+        this.appendPublicContext({ ...event, text });
+      }
       const aggregate = this.publication.find((entry) => entry.role === event.role);
       if (aggregate) {
         if (!this.publicReadback || aggregate.text.length <= PUBLIC_READBACK_MAX_CHARS) {

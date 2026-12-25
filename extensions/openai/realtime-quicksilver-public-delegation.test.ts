@@ -129,7 +129,7 @@ it.each([
   },
 );
 
-it("separates the buffered acknowledgement from a browser readback without dropping context", async () => {
+it("publishes the bound readback but keeps only surrounding speech in the next prompt", async () => {
   const onDelegationConsultDelivery = vi.fn();
   const h = createDelegationHarness({ onDelegationConsultDelivery });
   h.transcript("input", "Check the forecast.", 0, 100);
@@ -150,7 +150,46 @@ it("separates the buffered acknowledgement from a browser readback without dropp
     ["assistant", "It's sunny.", true],
     ["assistant", "Checking tomorrow.", true],
   ]);
-  expect(h.runAgentConsult.mock.calls[1]?.[0].prompt).toContain("Let me check.");
+  expect(h.runAgentConsult.mock.calls[1]?.[0].prompt).toBe(
+    "<realtime_delegation>\n  <input>Tomorrow?</input>\n  <transcript_delta>assistant: Let me check.\nuser: Tomorrow?\nassistant: Checking tomorrow.</transcript_delta>\n</realtime_delegation>",
+  );
+});
+
+it("keeps a readback across blank microphone fragments and preserves spaces within speech", async () => {
+  const onDelegationConsultDelivery = vi.fn();
+  const h = createDelegationHarness({ onDelegationConsultDelivery });
+  h.transcript("input", "What are the hours?", 0, 100);
+  h.delegate("hours", 100);
+  await nextEventLoopTurn();
+  expect(onDelegationConsultDelivery).toHaveBeenCalledOnce();
+  h.transcript("output", "Open", 100, 200);
+  h.transcript("input", " ", 200, 210);
+  h.transcript("output", " on Sundays.", 210, 300);
+  expect(h.finals("assistant")).toEqual([]);
+  h.transcript("input", "What about", 300, 400);
+  expect(h.finals("assistant")).toEqual([["assistant", "Open on Sundays.", true]]);
+  h.transcript("input", " ", 400, 420);
+  h.transcript("input", "Monday?", 420, 500);
+  h.delegate("monday", 500);
+  expect(h.finals("user").at(-1)).toEqual(["user", "What about Monday?", true]);
+  expect(h.runAgentConsult.mock.calls[1]?.[0].prompt).toContain(
+    "<input>What about Monday?</input>",
+  );
+});
+
+it("retains identical spoken words without a saved answer binding", async () => {
+  const onDelegationConsultDelivery = vi.fn();
+  const h = createDelegationHarness({ onDelegationConsultDelivery });
+  h.runAgentConsult.mockResolvedValueOnce({ text: "It's sunny.", runId: "unsaved" });
+  h.transcript("input", "Check the forecast.", 0, 100);
+  h.delegate("weather", 100);
+  await nextEventLoopTurn();
+  expect(onDelegationConsultDelivery).not.toHaveBeenCalled();
+  h.transcript("output", "It's sunny.", 200, 300);
+  h.transcript("input", "Tomorrow?", 300, 400);
+  h.delegate("tomorrow", 400);
+  expect(h.finals("assistant")).toEqual([["assistant", "It's sunny.", true]]);
+  expect(h.runAgentConsult.mock.calls[1]?.[0].prompt).toContain("assistant: It's sunny.");
 });
 
 it.each(["abort", "drain-abort", "overflow"] as const)(
