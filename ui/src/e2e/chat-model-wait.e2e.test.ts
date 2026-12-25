@@ -15,6 +15,7 @@ suite.define(() => {
   it("keeps bubble waits quiet and reveals real work without duplicate indicators", async () => {
     const context = await suite.newBrowserContext({
       locale: "en-US",
+      reducedMotion: "reduce",
       serviceWorkers: "block",
       viewport: { width: 1280, height: 900 },
     });
@@ -148,7 +149,7 @@ suite.define(() => {
         data: { ...activity, phase: "start", status: "running" },
       });
       const workBubble = page.locator(".chat-activity-group--working");
-      await expect.poll(() => workBubble.textContent()).toContain("pnpm test");
+      await expect.poll(() => workBubble.textContent()).toContain("Checking the tests");
       expect(await bubble.count()).toBe(0);
       expect(await page.locator(".chat-bubble-dots--working").count()).toBe(1);
       await writeFile(

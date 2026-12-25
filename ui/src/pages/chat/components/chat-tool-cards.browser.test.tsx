@@ -62,7 +62,8 @@ describe("tool activity layout", () => {
     display.mockClear();
     setCard({ ...direct, args: { command: "printf titled", title: "Inspect the result" } });
     flush();
-    expect(command()).toBe("printf titled");
+    expect(command()).toBeUndefined();
+    expect(row.textContent).toContain("Inspect the result");
     expect(container.querySelector(".chat-tool-row")).toBe(row);
     expect.soft(display.mock.calls.length, "unused titled command detail derivation").toBe(0);
 

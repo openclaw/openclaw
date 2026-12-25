@@ -8,7 +8,7 @@ import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import { agentEvent, createHost } from "../tool-stream.test-helpers.ts";
 import { handleAgentEvent } from "../tool-stream.ts";
 import { mountCard } from "./chat-tool-cards.test-support.tsx";
-import { catalogToolOperation } from "./chat-tool-operation-copy.ts";
+import { catalogToolOperation, resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
 
 const text = (container: ParentNode, selector: string) =>
   container.querySelector(selector)?.textContent;
@@ -534,6 +534,22 @@ it("keeps the execution target visible beside a named command", async () => {
   );
   expect(text(container, ".chat-tool-row__target")).toBe("Local");
   expect(text(container, ".chat-tool-row__title")).toBe("Identify the host");
+});
+
+it("falls back to the command when a title contains only terminal formatting", async () => {
+  const card = {
+    id: "formatting-only-title",
+    name: "exec",
+    args: { command: "printf ready", title: "\u001b[31m\u001b[0m" },
+    live: true,
+  };
+  const container = await mountCard(card, {
+    messageKey: card.id,
+    expanded: false,
+    runActive: true,
+  });
+  expect(text(container, ".chat-tool-row__cmd")).toBe("printf ready");
+  expect(resolveToolOperationLabel(card, "running")).toContain("printf ready");
 });
 
 it("does not treat business title arguments as activity descriptions", async () => {
