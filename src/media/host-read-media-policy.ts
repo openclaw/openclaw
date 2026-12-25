@@ -89,7 +89,7 @@ function decodeHostReadCsv(buffer: Buffer, filePath?: string): string | undefine
   } catch {
     return undefined;
   }
-  if (textPrintableRatio(text) !== 1 || hasHtmlDocumentShape(text)) {
+  if (textPrintableRatio(text) !== 1) {
     return undefined;
   }
   let state: "start" | "plain" | "quoted" | "closed" = "start";
