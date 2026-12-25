@@ -163,19 +163,8 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       }
       return;
     }
-    const resume =
-      next &&
-      offline?.target &&
-      sameMentionScope(offline, next) &&
-      latestInput instanceof HTMLTextAreaElement &&
-      composerInputHasFocus(latestInput) &&
-      latestInput.selectionStart === latestInput.selectionEnd &&
-      latestInput.value === offline.target.value &&
-      latestInput.selectionEnd <= offline.target.end &&
-      findMentionTarget(latestInput.value, latestInput.selectionStart)?.start ===
-        offline.target.start
-        ? latestInput
-        : undefined;
+    const input = latestInput;
+    const pending = next && offline && sameMentionScope(offline, next) ? offline.target : undefined;
     setState(close);
     offline =
       !connected && directory
@@ -185,8 +174,13 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     engine?.clear();
     selectedAvatars.clear();
     selectedInviteOptions.clear();
-    if (resume) {
-      setState((draft) => update(draft, resume, "trigger"));
+    if (
+      pending &&
+      input instanceof HTMLTextAreaElement &&
+      composerInputHasFocus(input) &&
+      input.selectionStart === input.selectionEnd
+    ) {
+      setState((draft) => update(draft, input, "selection", pending));
     }
   }
 
@@ -228,10 +222,12 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     draft: MentionMenuState,
     input: MentionInput,
     intent: MentionIntent = "selection",
+    pending?: MentionTarget,
   ) {
     latestInput = input;
     const { value, selectionStart: caret, selectionEnd } = input;
-    const previous = offline?.target ?? draft.target;
+    const visible = draft.target;
+    const previous = pending ?? offline?.target ?? visible;
     if (
       intent === "input" &&
       previous &&
@@ -270,14 +266,14 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       offline.target = target;
       return;
     }
-    if (previous?.start !== target.start) {
+    if (visible?.start !== target.start) {
       draft.selectedProfileId = undefined;
     }
     draft.target = target;
-    if (previous?.start !== target.start || previous.query !== target.query) {
+    if (visible?.start !== target.start || visible.query !== target.query) {
       searchPeople(draft);
     }
-    if (!previous) {
+    if (!visible) {
       onOpenChange?.(true);
     }
   }

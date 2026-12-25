@@ -57,10 +57,10 @@ function withMentions(
 }
 
 suite.define(() => {
-  it.each(["active", "refocused", "past the mention"] as const)(
+  it.each(["active", "inside a name", "refocused", "past the mention"] as const)(
     "restores only an active mention after reconnecting: %s",
     async (mode) => {
-      await withMentions({}, async ({ page, input, menu, gateway }) => {
+      await withMentions({}, async ({ page, input, rawValue, menu, gateway }) => {
         await input.waitFor();
         await gateway.setOnline(false);
         await page.waitForFunction(
@@ -71,7 +71,12 @@ suite.define(() => {
           await input.press(process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home");
         }
         await input.pressSequentially("@");
-        if (mode === "refocused") {
+        if (mode === "inside a name") {
+          await input.pressSequentially("ha name");
+          for (const key of Array.from("a name", () => "ArrowLeft")) {
+            await input.press(key);
+          }
+        } else if (mode === "refocused") {
           await input.blur();
           await input.focus();
         } else if (mode === "past the mention") {
@@ -81,9 +86,11 @@ suite.define(() => {
         await page.waitForFunction(
           () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
         );
-        if (mode === "active") {
+        if (mode === "active" || mode === "inside a name") {
           await expect.poll(() => menu.getByRole("option").count()).toBe(2);
           expect(await gateway.getRequests("users.mentionable")).toHaveLength(1);
+          await menu.getByRole("option").first().click();
+          expect(await rawValue.inputValue()).toBe("@Harper ");
         } else {
           await expectRequestCountStable(gateway, "users.mentionable", 0);
           expect(await menu.isVisible()).toBe(false);
