@@ -1111,6 +1111,16 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
   });
 
+  async function mountAlias(storage: string, alias: string) {
+    await fs.symlink(storage, alias, process.platform === "win32" ? "junction" : "dir");
+    const realpath = fs.realpath;
+    return vi
+      .spyOn(fs, "realpath")
+      .mockImplementation((target) =>
+        target === alias ? Promise.resolve(alias) : realpath(target),
+      );
+  }
+
   it("counts a mounted alias once when the storage paths have different realpaths", async ({
     onTestFinished,
   }) => {
@@ -1124,7 +1134,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     const storage = path.join(stateDir, "worktrees");
     const retired = await leaveRetirement(storage);
     const worktreeRoot = path.join(root, "mount");
-    await fs.symlink(storage, worktreeRoot, process.platform === "win32" ? "junction" : "dir");
+    using _ = await mountAlias(storage, worktreeRoot);
     await insertRegistryWorktree(
       env,
       makeWorktreeRecord(repo, "neighbor", {
@@ -1132,12 +1142,6 @@ describe("ManagedWorktreeService garbage collection", () => {
         removedAt: now,
       }),
     );
-    const realpath = fs.realpath;
-    using _ = vi
-      .spyOn(fs, "realpath")
-      .mockImplementation((target) =>
-        target === worktreeRoot ? Promise.resolve(worktreeRoot) : realpath(target),
-      );
     const result = await new ManagedWorktreeService({
       env,
       getConfig: () => ({ worktreeRoot }),
@@ -1156,8 +1160,35 @@ describe("ManagedWorktreeService garbage collection", () => {
     );
   });
 
+  it("reports the current path when deletion defers after renaming an aliased retirement", async () => {
+    const record = await materializeRegisteredFixture("deferred-alias");
+    const marker = await fs.readFile(path.join(record.path, ".git"));
+    await removeForExpiry(service, record);
+    const parent = path.dirname(record.path);
+    const original = path.join(
+      parent,
+      `.openclaw-removing-${record.id}.01234567-89ab-4def-8abc-0123456789ab`,
+    );
+    await fs.mkdir(original, { recursive: true });
+    await fs.writeFile(path.join(original, ".git"), marker);
+    const worktreeRoot = path.join(root, "z-mount");
+    using _ = await mountAlias(path.dirname(parent), worktreeRoot);
+    using worker = vi
+      .spyOn(retiredCleanup, "deleteRetiredCheckout")
+      .mockRejectedValueOnce(new RetiredCheckoutInUseError("in use"));
+    const result = await new ManagedWorktreeService({
+      env,
+      getConfig: () => ({ worktreeRoot }),
+    }).gc();
+    const held = worker.mock.calls[0]![0];
+    expect(result.retiredCheckoutPaths).toEqual([held]);
+    expect(result.issues).toEqual([expect.objectContaining({ id: held, reason: "in use" })]);
+    expect((await fs.stat(held)).isDirectory()).toBe(true);
+  });
+
   it.each([
     ["moved", "parent"],
+    ["previous", "Git marker"],
     ["markerless", "Git marker"],
   ])("reports a %s custom retirement without removing it", async (layout, reason) => {
     const worktreeRoot = path.join(root, "custom");
@@ -1175,7 +1206,9 @@ describe("ManagedWorktreeService garbage collection", () => {
     );
     const result = await new ManagedWorktreeService({
       env,
-      getConfig: () => ({ worktreeRoot }),
+      getConfig: () => ({
+        worktreeRoot: layout === "previous" ? path.join(root, "new") : worktreeRoot,
+      }),
     }).gc({ retryDeferred: true });
     expect(result.retiredCheckoutPaths).toEqual([retired]);
     expect(result.issues).toContainEqual(
