@@ -14,6 +14,7 @@ const enTerminal = {
     paste: "Paste",
     returnKey: "Return",
     pasteRequiresHttps: "Paste requires a secure connection. Open the Control UI over HTTPS.",
+    pasteUnsafe: "Paste blocked. Remove terminal control characters and copy the text again.",
     pasteFailed: "Couldn’t read the clipboard. Check clipboard access and try again.",
     closeSessionTitle: "Close this terminal session?",
     closeSessionMessage: "Its running process will end.",

@@ -112,6 +112,10 @@ function UploadLayer(props: { state: TerminalPanelViewState }) {
   );
 }
 
+const UNSAFE_PASTE_CONTROLS = Array.from(
+  "\x00\x03\x04\x05\x08\x0f\x11\x12\x13\x15\x16\x17\x1a\x1b\x1c\x7f",
+);
+
 function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
   const [readingClipboard, setReadingClipboard] = createSignal(false);
 
@@ -139,6 +143,8 @@ function TerminalTouchControls(props: { state: TerminalPanelViewState }) {
           ? t("terminal.pasteFailed")
           : t("terminal.pasteRequiresHttps"),
       });
+    } else if (UNSAFE_PASTE_CONTROLS.some((control) => text.includes(control))) {
+      showToast({ severity: "warning", message: t("terminal.pasteUnsafe") });
     } else if (text) {
       terminal.paste(text);
     }

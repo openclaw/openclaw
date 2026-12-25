@@ -42,7 +42,7 @@ suite.define(() => {
         const returnKey = page.getByRole("button", { name: "Return", exact: true });
         await page.locator(".tp-host textarea").evaluate((input) => input.blur());
         const paste = page.getByRole("button", { name: "Paste", exact: true });
-        const block = "echo one\n\necho two\n";
+        const block = "echo\tone\n\necho two\n";
         await page.evaluate((text) => navigator.clipboard.writeText(text), block);
         await paste.tap();
         await gateway.waitForRequest("terminal.input");
@@ -72,6 +72,9 @@ suite.define(() => {
           await control.tap();
           expect(await page.locator(".tp-host textarea:focus").count()).toBe(1);
         }
+        await page.evaluate(() => navigator.clipboard.writeText("before\x03after"));
+        await paste.tap();
+        await page.getByText(/Paste blocked/).waitFor();
         await page.evaluate(() => {
           Object.defineProperty(navigator, "clipboard", { value: undefined });
         });
