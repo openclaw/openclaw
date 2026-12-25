@@ -99,6 +99,7 @@ import { runCronSessionTurn } from "./session-run.js";
 import { resolveCronSessionTargetSessionKey } from "./session-target.js";
 import { loadCronJobsStore, saveCronJobsStore } from "./store.js";
 import { createCronScriptRuntime } from "./trigger-script.js";
+import type { CronJob } from "./types.js";
 
 const sessionRunner = vi.hoisted(() => ({
   runEmbedded: vi.fn<typeof import("../agents/embedded-agent-runner/run.js").runEmbeddedAgent>(),
@@ -192,7 +193,7 @@ export function readRecipeTarget(prompt: string) {
 export async function createFixture(
   option: CiAutomationOption,
   authenticated = true,
-  legacy = false,
+  legacy: boolean | Pick<CronJob, "sessionTarget" | "enabled"> = false,
   direct = false,
   messageOverride?: string,
   triggerScript?: string,
@@ -442,6 +443,9 @@ export async function createFixture(
     const store = await loadCronJobsStore(creator.context.cronStorePath);
     for (const job of store.jobs) {
       delete job.operatorSource;
+      if (typeof legacy === "object" && job.id === selected.id) {
+        Object.assign(job, legacy);
+      }
     }
     await saveCronJobsStore(creator.context.cronStorePath, store);
   }

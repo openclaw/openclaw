@@ -26,7 +26,7 @@ it.each(["save", "enable"])(
     await using fixture = await createFixture(
       "autoMerge",
       true,
-      true,
+      { sessionTarget: "current", enabled: authorization === "save" },
       true,
       "Maintain the published change",
       undefined,
@@ -38,10 +38,6 @@ it.each(["save", "enable"])(
     client.connect.client.mode = "cli";
     client.connect.scopes = ["operator.write"];
     delete client.internal?.authenticatedControlUi;
-    await fixture.execution.update(fixture.selected.id, {
-      sessionTarget: "current",
-      ...(authorization === "save" ? { enabled: true } : {}),
-    });
     expect(fixture.execution.getJob(fixture.selected.id)?.operatorSource).toBeUndefined();
     expect(
       await fixture.requestFromUi("cron.update", {
