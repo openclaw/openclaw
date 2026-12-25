@@ -112,6 +112,9 @@ async function refreshUsageCostCardInBackground(options: UsageCostRefreshOptions
       if (remaining <= 0) {
         return;
       }
+      if (!options.isCurrent()) {
+        return;
+      }
       const controller = new AbortController();
       const abortTimer = setTimeout(() => controller.abort(), remaining);
       let refreshed;

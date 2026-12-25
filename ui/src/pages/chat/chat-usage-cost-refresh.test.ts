@@ -207,6 +207,28 @@ describe("runUsageCostCardRefresh", () => {
     expect(listeners.size).toBe(0);
   });
 
+  it("does not start a refresh read after the connection retired while waiting", async () => {
+    const { client, request, dispatch, listeners } = makeClient(() =>
+      usageWindow(freshCacheStatus),
+    );
+    let current = true;
+    const pending = runUsageCostCardRefresh({
+      host: cardHost("card-1"),
+      client,
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      cardMessageId: "card-1",
+      refreshCard: refreshUsageCostCard,
+      isCurrent: () => current,
+    });
+    current = false;
+    dispatch(usagePublication("main", 1));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pending;
+    expect(request).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(0);
+  });
+
   it("ignores usage publications for other agents", async () => {
     const { client, request, dispatch } = makeClient(() => usageWindow(freshCacheStatus));
     const pending = runUsageCostCardRefresh({
