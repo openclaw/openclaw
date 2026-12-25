@@ -2080,7 +2080,7 @@ describe("killSubagentRunAdmin", () => {
         requesterTurnRunId: "run-own-chat",
       }),
     );
-    publishSystemEventStoreResolver(() => storePath);
+    publishSystemEventStoreResolver(() => run.requesterStorePath ?? storePath);
     onTestFinished(() => publishSystemEventStoreResolver(undefined));
     const elsewhere = await nested("reused-subagent-other-store", run.runId, "/other/store.sqlite");
     const earlierStore = await addRun(
