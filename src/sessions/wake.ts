@@ -1,0 +1,313 @@
+/**
+ * The one owner that wakes a chat for results it is owed.
+ *
+ * A result is a stored row (see owed.ts). This file only decides when to start a turn for it.
+ * Each chat has one loop: take what is waiting, start one turn, look at the row again.
+ * A turn that fails before it reads the row changes nothing; the loop tries again later.
+ * Nothing here is saved. After a restart, startup hands the stored rows back to wakeForOwed.
+ */
+import type {
+  SessionEventOptions,
+  SessionEventOutcome,
+  SessionEventTarget,
+} from "../auto-reply/reply/session-event-contract.js";
+import {
+  combineSessionEventTargetsForHost,
+  enqueueSessionEventForHost,
+} from "../auto-reply/reply/session-event-handoff.js";
+import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
+import { sleepWithAbort } from "../infra/backoff.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
+import {
+  bindGatewayContextResolver,
+  getSharedGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver,
+} from "../plugins/runtime/gateway-request-scope.js";
+import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
+import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { fold, readPendingOwed, withhold, type Owed } from "./owed.js";
+import { resolvePendingInputEndCause } from "./user-turn-transcript-processing.js";
+
+/** Results that finish close together share one turn. */
+const SETTLE_MS = 1_000;
+const MAX_RETRY_MS = 60_000;
+const MAX_TURN_CHARS = 8_000;
+
+type Admission = { target: SessionEventTarget; release?: () => void };
+
+export type OwedWake = {
+  owed: Owed;
+  /**
+   * Checks permission and returns where the turn may run. Called again for every attempt.
+   * Results that pass the same function share one check.
+   */
+  admit: () => Promise<Admission>;
+  options?: Pick<SessionEventOptions, "deliveryContext">;
+};
+
+type OwedWakeReceipt = {
+  /** Takes the result back, for example because the agent already read it. */
+  withdraw: () => boolean;
+  /** True once a turn has read the result; false if it was withheld or is left for a restart. */
+  settled: Promise<boolean>;
+};
+
+/** One producer's claim on a waiting result. Folded results carry the claims of all their parts. */
+type Part = { withdrawn: boolean; settled: Deferred<boolean> };
+type Waiting = OwedWake & {
+  parts: Part[];
+  /** The loop is working on it, so only the loop may end it: its row may already hold others. */
+  taken?: boolean;
+  cancelTurn?: () => boolean;
+};
+
+const log = createSubsystemLogger("sessions/wake");
+const chats = new Map<string, Waiting[]>();
+
+export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
+  const key = JSON.stringify([
+    wake.owed.to.storePath,
+    wake.owed.to.agentId,
+    wake.owed.to.sessionKey,
+  ]);
+  const part: Part = { withdrawn: false, settled: createDeferredCore() };
+  const waiting = chats.get(key) ?? [];
+  waiting.push({ ...wake, parts: [part] });
+  if (!chats.has(key)) {
+    chats.set(key, waiting);
+    void runInDetachedAsyncContext(() => wakeUntilEmpty(key, waiting));
+  }
+  return { withdraw: () => withdraw(waiting, part), settled: part.settled.promise };
+}
+
+async function wakeUntilEmpty(key: string, waiting: Waiting[]) {
+  let delayMs = SETTLE_MS;
+  while (waiting.length > 0) {
+    await sleepWithAbort(delayMs, undefined, { ref: delayMs === SETTLE_MS });
+    const head = waiting[0];
+    if (!head || isGatewayRestartDraining()) {
+      break;
+    }
+    try {
+      head.taken = true;
+      await wakeOnce(waiting, head);
+      delayMs = SETTLE_MS;
+    } catch (error) {
+      for (const item of waiting) {
+        item.taken = false;
+      }
+      delayMs = Math.min(delayMs * 2, MAX_RETRY_MS);
+      log.warn(
+        `result ${head.owed.id} is still waiting (${formatErrorMessage(error)}); trying again in ${delayMs / 1_000}s`,
+      );
+      // Another requester's result must not wait behind one that cannot start.
+      if (waiting[0] === head) {
+        waiting.push(waiting.shift()!);
+      }
+    }
+  }
+  chats.delete(key);
+  for (const item of waiting) {
+    finish(waiting, item, false);
+  }
+}
+
+/** Returns when the head result is read or withheld. Throws when it should stay owed. */
+async function wakeOnce(waiting: Waiting[], head: Waiting): Promise<void> {
+  const admissions: Admission[] = [];
+  try {
+    if (!(await refresh(waiting, head))) {
+      return;
+    }
+    const target = await gather(waiting, head, admissions);
+    if (isStopped(head)) {
+      return await end(waiting, head, "user-stop");
+    }
+    const outcome = await runTurn(head, target);
+    const unread = isGatewayRestartDraining() ? undefined : await readPendingOwed(head.owed);
+    if (!unread) {
+      return finish(waiting, head, outcome.status === "completed");
+    }
+    if (outcome.status === "completed") {
+      // The turn ran and refused the result. Asking again would only repeat that turn.
+      return await end(waiting, head, "failed", "interrupted");
+    }
+    if (outcome.status === "cancelled" && !outcome.admissionDeferred) {
+      return await end(waiting, head, "user-stop");
+    }
+    throw new Error(outcome.error ?? "the turn did not start");
+  } catch (error) {
+    const cause = resolvePendingInputEndCause(undefined, error);
+    if (cause === undefined || cause === "failed") {
+      throw error;
+    }
+    await end(waiting, head, cause);
+  } finally {
+    for (const admission of admissions) {
+      admission.release?.();
+    }
+  }
+}
+
+/** Reads the row again: it may have been read, withdrawn or stopped while it waited. */
+async function refresh(waiting: Waiting[], item: Waiting): Promise<boolean> {
+  if (isStopped(item)) {
+    await end(waiting, item, "user-stop");
+    return false;
+  }
+  const stored = await readPendingOwed(item.owed);
+  if (!stored) {
+    finish(waiting, item, false);
+    return false;
+  }
+  item.owed = stored;
+  return true;
+}
+
+/** Checks permission, then folds the results that may share this turn into the first one. */
+async function gather(waiting: Waiting[], head: Waiting, admissions: Admission[]) {
+  const admit = async (item: Waiting) => {
+    const admission = await item.admit();
+    admissions.push(admission);
+    return admission.target;
+  };
+  let target = await admit(head);
+  const targets = [target];
+  const others: Waiting[] = [];
+  let text = head.owed.text;
+  for (const item of waiting.filter((candidate) => candidate !== head)) {
+    if (!sharesTurn(head, item)) {
+      break;
+    }
+    if (!(await refresh(waiting, item))) {
+      continue;
+    }
+    if (text.length + 1 + item.owed.text.length > MAX_TURN_CHARS) {
+      break;
+    }
+    if (item.admit !== head.admit) {
+      try {
+        const next = await admit(item);
+        target = combineSessionEventTargetsForHost([...targets, next]);
+        targets.push(next);
+      } catch {
+        // It gets its own turn, which reports what is wrong with it.
+        break;
+      }
+    }
+    if (isStopped(item)) {
+      continue;
+    }
+    item.taken = true;
+    text = `${text}\n${item.owed.text}`;
+    others.push(item);
+  }
+  if (others.length > 0) {
+    await fold(
+      { ...head.owed, text },
+      others.map((item) => item.owed),
+    );
+    head.owed = { ...head.owed, text };
+    for (const item of others) {
+      head.parts.push(...item.parts);
+      waiting.splice(waiting.indexOf(item), 1);
+    }
+    bindGatewayContextResolver(target, getSharedGatewayContextResolver(targets));
+  }
+  return target;
+}
+
+function sharesTurn(first: Waiting, next: Waiting): boolean {
+  const owners = new Set(readExecRequestOwners(first.options ?? {}));
+  const nextOwners = new Set(readExecRequestOwners(next.options ?? {}));
+  return (
+    first.owed.kind === next.owed.kind &&
+    first.owed.originFacts?.sourceRunId === next.owed.originFacts?.sourceRunId &&
+    first.owed.originFacts?.mcpTask === next.owed.originFacts?.mcpTask &&
+    owners.size === nextOwners.size &&
+    [...nextOwners].every((owner) => owners.has(owner)) &&
+    channelRouteDedupeKey(first.options?.deliveryContext) ===
+      channelRouteDedupeKey(next.options?.deliveryContext)
+  );
+}
+
+async function runTurn(item: Waiting, target: SessionEventTarget): Promise<SessionEventOutcome> {
+  const { owed } = item;
+  const receipt = withPluginRuntimeGatewayContextResolver(
+    getSharedGatewayContextResolver([target]),
+    () =>
+      enqueueSessionEventForHost(
+        owed.text,
+        withExecRequestOwners(
+          {
+            ...item.options,
+            agentId: owed.to.agentId,
+            sessionKey: owed.to.sessionKey,
+            source: owed.kind,
+            sourceRunId: owed.originFacts?.sourceRunId,
+            mcpTask: owed.originFacts?.mcpTask,
+            execResultStored: true,
+            contextKey: owed.id,
+            sourceTurnId: owed.id,
+            expectedTarget: target,
+          },
+          readExecRequestOwners(item.options ?? {}),
+        ),
+      ),
+    { inheritRequestScope: false },
+  );
+  item.cancelTurn = receipt.cancel;
+  try {
+    return await receipt.settled;
+  } finally {
+    item.cancelTurn = undefined;
+  }
+}
+
+function withdraw(waiting: Waiting[], part: Part): boolean {
+  const item = waiting.find((candidate) => candidate.parts.includes(part));
+  if (!item || part.withdrawn) {
+    return false;
+  }
+  part.withdrawn = true;
+  // A shared turn still has the other results to report.
+  if (!item.parts.every((other) => other.withdrawn)) {
+    return false;
+  }
+  if (item.taken) {
+    return item.cancelTurn?.() ?? true;
+  }
+  void end(waiting, item, "user-stop").catch((error: unknown) => {
+    log.warn(`result ${item.owed.id} could not be withdrawn yet (${formatErrorMessage(error)})`);
+  });
+  return true;
+}
+
+const isStopped = (item: Waiting) =>
+  item.parts.every((part) => part.withdrawn) ||
+  readExecRequestOwners(item.options ?? {})?.some((owner) => owner.signal.aborted) === true;
+
+async function end(
+  waiting: Waiting[],
+  item: Waiting,
+  cause: SessionPendingInputEndCause,
+  disposition?: "interrupted",
+) {
+  await withhold(item.owed, cause, disposition);
+  log.info(`result ${item.owed.id} was withheld (${cause})`);
+  finish(waiting, item, false);
+}
+
+function finish(waiting: Waiting[], item: Waiting, read: boolean) {
+  const index = waiting.indexOf(item);
+  if (index !== -1) {
+    waiting.splice(index, 1);
+  }
+  for (const part of item.parts) {
+    part.settled.resolve(read);
+  }
+}

@@ -1,11 +1,12 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { enqueueBatchedSessionEventForHost as enqueueSessionEvent } from "../auto-reply/reply/session-event-batch.js";
 import type {
   SessionEventOptions,
-  SessionEventOutcome,
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-contract.js";
-import { captureSessionEventTargetForHost as captureSessionEventTarget } from "../auto-reply/reply/session-event-handoff.js";
+import {
+  captureSessionEventTargetForHost as captureSessionEventTarget,
+  enqueueSessionEventForHost as enqueueSessionEvent,
+} from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
@@ -20,27 +21,22 @@ import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.
 import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
-import {
-  resolveSystemEventQueueKey,
-  withSystemEventOwner,
-} from "../infra/system-event-ownership.js";
+import { withSystemEventOwner } from "../infra/system-event-ownership.js";
 import {
   enqueueSystemEventWithReceipt,
   SystemEventQueueFullError,
-  waitForSystemEventWakeCapacity,
 } from "../infra/system-events.js";
 import { logInfo, logWarn } from "../logger.js";
 import {
   bindGatewayContextResolver,
   getInProcessGatewayRequestContext,
 } from "../plugins/runtime/gateway-request-scope.js";
-import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { wrapExternalContent } from "../security/external-content.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
-import { owe, readPendingOwed, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
+import { owe, retireOwedOutput, type Owed } from "../sessions/owed.js";
 import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
-import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
+import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   beginNotifyOnExit,
@@ -219,7 +215,6 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
             },
             notificationOwners(session),
           ),
-          "individual",
         );
         session.stallNotice = notice;
         void notice.settled.then((outcome) => {
@@ -408,178 +403,31 @@ export async function captureOwedRequesterTarget(
   return { target, release: authorized.release };
 }
 
-// Saved results whose wake queue is full, oldest first. Each queue has one capacity wait.
-// Results resumed together share the batch lane, so the batch can fold them into one wake.
-// A resume settles once its admission attempt has run, not when its wake is delivered.
-type ParkedResume = () => Promise<unknown>;
-const parkedForCapacity = new Map<string, Set<ParkedResume>>();
-
-function awaitWakeQueueRoom(queueKey: string, waiting: Set<ParkedResume>) {
-  parkedForCapacity.set(queueKey, waiting);
-  // No wait means the queue has room again; retry one after a short delay, never in a loop.
-  const room =
-    waitForSystemEventWakeCapacity(queueKey) ??
-    new Promise<number>((resolve) => {
-      setTimeout(() => resolve(1), 1_000).unref?.();
-    });
-  void room.then(async (slots) => {
-    // Resume only as many as can fit; the rest stay parked without re-reading their rows.
-    const resumed = [...waiting].slice(0, slots).map((resume) => {
-      waiting.delete(resume);
-      return resume();
-    });
-    // Check again only after the resumed results took their slots, so the next check sees the
-    // queue they filled and later results keep their place. Accepted edge case: another event
-    // that takes the slot during the row read sends that one result to the back.
-    await Promise.allSettled(resumed);
-    if (waiting.size > 0) {
-      awaitWakeQueueRoom(queueKey, waiting);
-    } else {
-      parkedForCapacity.delete(queueKey);
-    }
+/** The result could not be saved, so this is one attempt and nothing survives a restart. */
+async function deliverUnsaved({ owed, admit, options }: OwedWake) {
+  const { target, release } = await admit();
+  const receipt = enqueueSessionEvent(owed.text, {
+    ...options,
+    agentId: owed.to.agentId,
+    sessionKey: owed.to.sessionKey,
+    source: "exec",
+    sourceRunId: owed.originFacts?.sourceRunId,
+    mcpTask: owed.originFacts?.mcpTask,
+    contextKey: owed.id,
+    sourceTurnId: owed.id,
+    expectedTarget: target,
   });
-}
-
-function retryWhenWakeQueueHasRoom(queueKey: string, retry: ParkedResume): () => boolean {
-  let waiting = parkedForCapacity.get(queueKey);
-  if (!waiting) {
-    waiting = new Set();
-    awaitWakeQueueRoom(queueKey, waiting);
-  }
-  waiting.add(retry);
-  const parked = waiting;
-  return () => parked.delete(retry);
-}
-
-export function wakeOwedExec(
-  owed: Owed,
-  options: Omit<SessionEventOptions, "agentId" | "sessionKey" | "source"> = {},
-  onWake?: (cancel: () => boolean) => void,
-  storedRetries?: 0 | 1,
-  onCompleted?: () => void,
-): Promise<void> {
-  const wakeAgain =
-    storedRetries === 1
-      ? (stored: Owed) => wakeOwedExec(stored, options, onWake, 0, onCompleted)
-      : undefined;
-  let receipt: ReturnType<typeof enqueueSessionEvent>;
-  try {
-    receipt = enqueueSessionEvent(
-      owed.text,
-      {
-        ...options,
-        execResultStored: storedRetries !== undefined,
-        agentId: owed.to.agentId,
-        sessionKey: owed.to.sessionKey,
-        source: "exec",
-        sourceRunId: owed.originFacts?.sourceRunId,
-        mcpTask: owed.originFacts?.mcpTask,
-        contextKey: owed.id,
-        sourceTurnId: owed.id,
-      },
-      storedRetries === 0 ? "retry" : "shared",
-    );
-  } catch (error) {
-    const failure: SessionEventOutcome = {
-      status: "failed",
-      executionStarted: false,
-      delivered: false,
-      error: formatErrorMessage(error),
-    };
-    if (storedRetries !== undefined && error instanceof SystemEventQueueFullError) {
-      // The result is saved, so a full queue only delays its wake. Never give up the row here.
-      const keepOwed = (cause: unknown) =>
+  const settled = receipt.settled
+    .then((outcome) => {
+      if (outcome.status === "failed") {
         logWarn(
-          `exec: completion ${owed.id} stays owed (${sessionKind(owed.to.sessionKey)} session; ${formatErrorMessage(cause)}).`,
+          `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
         );
-      return new Promise<void>((resolve) => {
-        const unpark = retryWhenWakeQueueHasRoom(
-          resolveSystemEventQueueKey(owed.to.sessionKey, owed.to.agentId),
-          () => {
-            if (isGatewayRestartDraining()) {
-              resolve();
-              return Promise.resolve();
-            }
-            // Wrapped so the admission attempt settles before the wake is delivered.
-            const admitted = readPendingOwed(owed).then(
-              (stored) =>
-                stored && {
-                  delivered: wakeOwedExec(stored, options, onWake, storedRetries, onCompleted),
-                },
-              keepOwed,
-            );
-            resolve(admitted.then((attempt) => attempt?.delivered));
-            return admitted;
-          },
-        );
-        onWake?.(() => {
-          if (!unpark()) {
-            return false;
-          }
-          resolve(withhold(owed, "user-stop").catch(keepOwed));
-          return true;
-        });
-      });
-    }
-    return settleOwedExecWake(owed, failure, wakeAgain);
-  }
-  onWake?.(receipt.cancel);
-  return receipt.settled.then((outcome) => {
-    if (outcome.status === "completed") {
-      onCompleted?.();
-    } else if (outcome.status === "failed") {
-      const shared = receipt.retryFolded?.(async (target, bind) => {
-        let completed = false;
-        const retry = (stored: Owed) =>
-          wakeOwedExec(stored, { ...options, expectedTarget: target }, bind, 0, () => {
-            completed = true;
-          });
-        await settleOwedExecWake(owed, outcome, wakeAgain ? retry : undefined);
-        return completed;
-      });
-      if (shared) {
-        return shared.then((completed) => {
-          if (completed) {
-            onCompleted?.();
-          }
-        });
       }
-    }
-    return settleOwedExecWake(owed, outcome, wakeAgain);
-  });
-}
-
-async function settleOwedExecWake(
-  owed: Owed,
-  outcome: SessionEventOutcome,
-  wakeAgain?: (stored: Owed) => Promise<void>,
-) {
-  if (outcome.status === "failed") {
-    logWarn(
-      `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
-    );
-  } else if (outcome.status === "cancelled") {
-    logInfo(
-      `exec: completion ${owed.id} wake cancelled (${sessionKind(owed.to.sessionKey)} session; turn ${outcome.executionStarted ? "started" : "not started"}).`,
-    );
-  }
-  try {
-    const stored = isGatewayRestartDraining() ? undefined : await readPendingOwed(owed);
-    if (!stored) {
-      return;
-    }
-    if (outcome.status === "completed") {
-      await withhold(owed, "failed", "interrupted");
-    } else if (outcome.status === "failed" && wakeAgain) {
-      await wakeAgain(stored);
-    } else {
-      await withhold(owed, outcome.status === "cancelled" ? "user-stop" : "failed");
-    }
-  } catch (error) {
-    logWarn(
-      `exec: completion ${owed.id} stays owed (${sessionKind(owed.to.sessionKey)} session; ${formatErrorMessage(error)}).`,
-    );
-  }
+      return outcome.status === "completed";
+    })
+    .finally(() => release?.());
+  return { withdraw: receipt.cancel, settled };
 }
 
 async function notifyOnExit(
@@ -651,46 +499,44 @@ async function notifyOnExit(
             await retireOwedOutput(owed, target.sessionId, () => target.assertCurrent?.());
             return;
           }
-          let admitted: { target: SessionEventTarget; release: () => void } | undefined;
-          if (session.operatorSource) {
-            try {
-              admitted = await captureOwedRequesterTarget(
-                owed.to,
-                session.operatorSource,
-                resolveGatewayContext(),
-                () => target.assertCurrent?.(),
-              );
-            } catch (error) {
-              if (!stored) {
-                throw error;
-              }
-              await withhold(owed, resolvePendingInputEndCause(undefined, error) ?? "failed");
-              return;
-            }
-          }
-          const release =
-            admitted?.release ??
-            (stored ? readSessionEventTargetOperatorAuthority(target)?.retain?.() : undefined);
           if (session.resumesYieldedRun) {
             logInfo(
               `exec: delivering exit wake ${owed.id} for ${session.id} (${sessionKind(eventSessionKey)} session; yielded run ${session.yieldWaiterRunId ?? "none"}).`,
             );
           }
+          const { operatorSource: savedSource } = session;
+          const context = savedSource && resolveGatewayContext();
+          const wake: OwedWake = {
+            owed,
+            admit: savedSource
+              ? () =>
+                  captureOwedRequesterTarget(owed.to, savedSource, context, () =>
+                    target.assertCurrent?.(),
+                  )
+              : async () => ({ target }),
+            options: eventOptions,
+          };
+          const release = readSessionEventTargetOperatorAuthority(target)?.retain?.();
           session.exitNoticeStored = stored;
           beginNotifyOnExit(session);
-          void wakeOwedExec(
-            owed,
-            {
-              ...eventOptions,
-              expectedTarget: admitted?.target ?? target,
-            },
-            (cancel) => recordNotifyOnExitRemoval(session, cancel),
-            stored ? 1 : undefined,
-            () => markExitNoticeAdopted(session),
-          ).finally(() => {
+          const settle = () => {
             settleNotifyOnExit(session);
             release?.();
-          });
+          };
+          try {
+            const { withdraw, settled } = stored ? wakeForOwed(wake) : await deliverUnsaved(wake);
+            recordNotifyOnExitRemoval(session, withdraw);
+            void settled
+              .then((read) => {
+                if (read) {
+                  markExitNoticeAdopted(session);
+                }
+              })
+              .finally(settle);
+          } catch (error) {
+            settle();
+            throw error;
+          }
         }),
       );
     } catch (error) {

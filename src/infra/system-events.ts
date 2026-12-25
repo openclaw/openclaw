@@ -65,7 +65,6 @@ type SessionQueue = {
   saturation?: SystemEventCapacity;
   queue: SystemEvent[];
   lastContextKey: string | null;
-  capacityWaiters?: Array<(slots: number) => void>;
 };
 
 const SYSTEM_EVENT_QUEUES_KEY = Symbol.for("openclaw.systemEvents.queues");
@@ -150,7 +149,6 @@ function retireSystemEvents(
 function clearSystemEventQueues(value: Map<string, SessionQueue>) {
   const removed = [...value.values()].flatMap((entry) => {
     const events = entry.queue.splice(0);
-    resumeCapacityWaiters(entry);
     recordSystemEventDeparture(entry.saturation, events, wakeEvents, "cancelled");
     return events;
   });
@@ -253,32 +251,6 @@ export function enqueueDeferredSystemEventEntry(
 ): SystemEvent | null {
   const event = enqueueOwnedSystemEventEntry(text, options, { deferWhenFull: true });
   return event ? cloneSystemEvent(event) : null;
-}
-
-function wakeSlots(entry: SessionQueue) {
-  return MAX_EVENTS - entry.queue.filter((event) => wakeEvents.has(event)).length;
-}
-
-function resumeCapacityWaiters(entry: SessionQueue) {
-  const waiters = entry.capacityWaiters;
-  const slots = wakeSlots(entry);
-  if (waiters && slots > 0) {
-    delete entry.capacityWaiters;
-    for (const resume of waiters) {
-      resume(slots);
-    }
-  }
-}
-
-// Resolves with the free wake slots once the session's queue has room. Undefined means it has room now.
-export function waitForSystemEventWakeCapacity(sessionKey: string): Promise<number> | undefined {
-  const entry = getSessionQueue(sessionKey);
-  if (!entry || wakeSlots(entry) > 0) {
-    return undefined;
-  }
-  return new Promise((resolve) => {
-    (entry.capacityWaiters ??= []).push(resolve);
-  });
 }
 
 export function enqueueRequiredSystemEventEntry(
@@ -421,10 +393,6 @@ function enqueueOwnedSystemEventEntry(
     trace.pending++;
   }
   retireSystemEvents(replaced, entry, "replaced");
-  if (replaced.length > 0) {
-    // A passive replacement can free a wake slot.
-    resumeCapacityWaiters(entry);
-  }
   return event;
 }
 
@@ -493,21 +461,6 @@ export function claimSystemEventTurn(
       adopt(current);
     },
     settleStarted: () => adopt(currentEvents()),
-    rekeyForBatch(text: string) {
-      const [event] = currentEvents();
-      if (
-        events.length !== 1 ||
-        !event ||
-        !wakeEvents.has(event) ||
-        receiptSettlements.has(event)
-      ) {
-        return undefined;
-      }
-      // Reuse one occupied slot so waiters only see the capacity the batch actually frees.
-      event.id = generateSecureUuid();
-      event.text = text;
-      return cloneSystemEvent(event);
-    },
     cancel: () =>
       consumeSelectedSystemEventEntriesCore(key, currentEvents(), undefined, "cancelled").length >
       0,
@@ -814,7 +767,6 @@ function drainSystemEventsWith<T>(sessionKey: string, project: (event: SystemEve
     return [];
   }
   const removed = entry.queue.splice(0);
-  resumeCapacityWaiters(entry);
   entry.lastContextKey = null;
   queues.delete(key);
   retireSystemEvents(removed, entry, "drained");
@@ -844,7 +796,6 @@ function matchesConsumedSystemEvent(queued: SystemEvent, consumed: SystemEvent):
 }
 
 function resetQueueState(key: string, entry: SessionQueue) {
-  resumeCapacityWaiters(entry);
   if (entry.queue.length === 0) {
     entry.lastContextKey = null;
     queues.delete(key);
