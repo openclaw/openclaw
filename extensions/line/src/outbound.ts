@@ -31,7 +31,6 @@ const loadLineOutboundRuntime = createLazyRuntimeModule(() => import("./outbound
 
 export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>["outbound"]> = {
   deliveryMode: "direct",
-  // Keep source Markdown intact for the LINE renderer; only rendered text is chunked.
   textChunkLimit: LINE_TEXT_LIMIT,
   resolveEffectiveTextChunkLimit: resolveLineTextLimit,
   sanitizeText: ({ text }) => sanitizeAssistantVisibleText(text),
