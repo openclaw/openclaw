@@ -17,6 +17,8 @@ export type AgentDatabaseWriteTiming = StoreWriterTiming & {
   holderAtEnqueue?: { operation: string; threadId?: number; heldMs: number };
 };
 
+export const postgresWriterIndices = [0, 1, 2] as const;
+
 export const agentDatabaseWriteAdmissionState = resolveGlobalSingleton(
   Symbol.for("openclaw.agentDatabaseWriteAdmission"),
   (): {
@@ -33,7 +35,7 @@ export const agentDatabaseWriteAdmissionState = resolveGlobalSingleton(
   } => ({
     queues: new Map(),
     writer: new AsyncLocalStorage(),
-    available: [0, 1, 2],
+    available: [...postgresWriterIndices],
     waiting: [],
   }),
 );

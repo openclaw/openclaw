@@ -61,25 +61,81 @@ import {
   createSharedAgentDatabasePreparation,
   receiveAgentDatabaseSharedOwnerReceipt,
 } from "./openclaw-agent-execution-preparation.js";
-import { agentDatabaseWriteAdmissionState } from "./openclaw-agent-write-admission-state.js";
+import {
+  agentDatabaseWriteAdmissionState,
+  postgresWriterIndices,
+} from "./openclaw-agent-write-admission-state.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 
+type WriterArgs = [
+  agentId: string,
+  pathname: string,
+  context: OpenClawStateWorkerContext,
+  processOwner: ReturnType<typeof captureGatewayStateOwner>,
+  logicalLifetime: Int32Array<SharedArrayBuffer>,
+  assertLogicalCurrent: () => void,
+  assertCleanupOwned: () => void,
+  originalExpectedIdentity: AgentDatabaseExecutionFileIdentity | undefined,
+  acceptFileIdentity: (identity: AgentDatabaseExecutionFileIdentity) => void,
+  onTerminal: (reason: Error) => void,
+  originalCreatingIdentity?: DatabasePathIdentity,
+  creationClaim?: AgentDatabaseFileExecutionOpen["creationClaim"],
+  purpose?: "startup" | "shutdown-checkpoint",
+  initialIdentity?: DatabasePathIdentity,
+  acceptedIdentity?: () => AgentDatabaseExecutionFileIdentity | undefined,
+];
+
 export function createAgentDatabaseNativeGeneration(
-  ...args: Parameters<typeof createWriter>
+  ...args: WriterArgs
 ): AgentDatabaseNativeGeneration {
   if (!getDatabaseEngineInput("agent")) {
-    return createWriter(...args);
+    return createWriter(undefined, args);
   }
   const writers = new Map<number, AgentDatabaseNativeGeneration>();
-  function current() {
-    const index = currentWriterIndex();
+  const expectedIdentity = args[7];
+  const purpose = args[12];
+  const acceptedIdentity = args[14];
+  let prepared = purpose === "shutdown-checkpoint";
+  let opening: Promise<boolean> | undefined;
+  function current(index = currentWriterIndex()) {
     let writer = writers.get(index);
     if (!writer) {
-      writer = createWriter(...args);
+      writer = createWriter(index, args);
       writers.set(index, writer);
     }
     return writer;
+  }
+  async function openWriters(
+    source: AgentDatabaseRequestExecutionSource,
+    check?: (identity?: AgentDatabaseExecutionFileIdentity) => void,
+    create?: boolean,
+    signal?: AbortSignal,
+  ) {
+    const admit = async () => true;
+    if (!expectedIdentity && !acceptedIdentity?.()) {
+      if (!(await current().run(source, admit, check, create, signal))) {
+        return false;
+      }
+    }
+    const results = await Promise.allSettled(
+      postgresWriterIndices.map((index) => {
+        const writer = current(index);
+        return writer.isPrepared()
+          ? Promise.resolve(true)
+          : writer.run(source, admit, check, false, signal);
+      }),
+    );
+    for (const result of results) {
+      if (result.status === "rejected") {
+        throw result.reason;
+      }
+      if (!result.value) {
+        throw new Error("PostgreSQL writer lost the admitted database during preparation");
+      }
+    }
+    prepared = true;
+    return true;
   }
   return {
     failure() {
@@ -91,9 +147,10 @@ export function createAgentDatabaseNativeGeneration(
       }
       return undefined;
     },
-    isPrepared: () => current().isPrepared(),
-    getPendingNativeOpen: () => current().getPendingNativeOpen(),
-    getPendingPreparation: () => current().getPendingPreparation(),
+    isPrepared: () => prepared && current().isPrepared(),
+    getPendingNativeOpen: () => writers.get(currentWriterIndex())?.getPendingNativeOpen(),
+    getPendingPreparation: () =>
+      opening?.then(() => {}) ?? writers.get(currentWriterIndex())?.getPendingPreparation(),
     captureClaim(assertBorrowed, previous) {
       if (previous?.postgresWriter === undefined) {
         return current().captureClaim(assertBorrowed);
@@ -105,8 +162,17 @@ export function createAgentDatabaseNativeGeneration(
       }
       return claim;
     },
-    run: (source, operation, check, create, signal) =>
-      current().run(source, operation, check, create, signal),
+    async run(source, operation, check, create, signal) {
+      if (!prepared) {
+        opening ??= openWriters(source, check, create, signal).finally(() => {
+          opening = undefined;
+        });
+        if (!(await opening)) {
+          return undefined;
+        }
+      }
+      return current().run(source, operation, check, create, signal);
+    },
     async close(onClose) {
       let incomplete: AgentDatabaseExecutionFileIdentity | undefined;
       const results = await Promise.allSettled(
@@ -133,23 +199,25 @@ function currentWriterIndex() {
 }
 
 function createWriter(
-  agentId: string,
-  pathname: string,
-  context: OpenClawStateWorkerContext,
-  processOwner: ReturnType<typeof captureGatewayStateOwner>,
-  logicalLifetime: Int32Array<SharedArrayBuffer>,
-  assertLogicalCurrent: () => void,
-  assertCleanupOwned: () => void,
-  originalExpectedIdentity: AgentDatabaseExecutionFileIdentity | undefined,
-  acceptFileIdentity: (identity: AgentDatabaseExecutionFileIdentity) => void,
-  onTerminal: (reason: Error) => void,
-  originalCreatingIdentity?: DatabasePathIdentity,
-  creationClaim?: AgentDatabaseFileExecutionOpen["creationClaim"],
-  purpose?: "startup" | "shutdown-checkpoint",
-  initialIdentity?: DatabasePathIdentity,
-  acceptedIdentity?: () => AgentDatabaseExecutionFileIdentity | undefined,
+  postgresWriter: number | undefined,
+  [
+    agentId,
+    pathname,
+    context,
+    processOwner,
+    logicalLifetime,
+    assertLogicalCurrent,
+    assertCleanupOwned,
+    originalExpectedIdentity,
+    acceptFileIdentity,
+    onTerminal,
+    originalCreatingIdentity,
+    creationClaim,
+    purpose,
+    initialIdentity,
+    acceptedIdentity,
+  ]: WriterArgs,
 ): AgentDatabaseNativeGeneration {
-  const postgresWriter = getDatabaseEngineInput("agent") ? currentWriterIndex() : undefined;
   const accepted = postgresWriter === undefined ? undefined : acceptedIdentity?.();
   const expectedIdentity = originalExpectedIdentity ?? accepted;
   const creatingIdentity = accepted ? undefined : originalCreatingIdentity;
