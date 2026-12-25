@@ -36,7 +36,6 @@ export const declarationInputs = [
 export function createDeclarationTest() {
   const test = createCommandTest();
   test.beforeAll(() => {
-    // Each writer can own multiple native compilers, including on small Windows runners.
     vi.setConfig({ maxConcurrency: Math.min(2, availableParallelism()) });
     return () => vi.resetConfig();
   });
@@ -55,9 +54,7 @@ function fixtureOptions(root: string, privateQa = false, env: NodeJS.ProcessEnv 
       ...env,
       OPENCLAW_BUILD_PRIVATE_QA: privateQa ? "1" : "0",
       OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "0",
-      // This synthetic graph fits a small heap; the full-repository floor does not apply.
       OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: "1024",
-      // Use the build owner's existing direct-tool path, without a fixture pnpm shim.
       OPENCLAW_BUILD_ALL_NO_PNPM: "1",
     },
   };
@@ -87,17 +84,11 @@ type ConfigEntries = {
   selected: Record<string, string>;
   declarations: Record<string, string[]>;
 };
-// Share canonical input metadata; every case still compiles in a fresh fixture tree.
 const configEntries = new Map<string, { production: ConfigEntries; qa: ConfigEntries }>();
 
-// Real source bytes come from the import-closure owners at run time, so new relative
-// imports are copied without a list edit. Owner edits still add no static import edges
-// that would select these suites in product PRs (see "Declaration-fixture owner
-// selection" in .agents/skills/openclaw-ci-limits).
 const fixtureSources = new Map<string, Set<string>>();
 
 function resolveFixtureSources(extraEntrypoints: readonly string[]) {
-  // The generator input owner returns paths under this physical root.
   const root = fs.realpathSync(sourceRoot);
   const key = JSON.stringify([root, [...extraEntrypoints].toSorted()]);
   let sources = fixtureSources.get(key);
@@ -123,12 +114,9 @@ function resolveFixtureSources(extraEntrypoints: readonly string[]) {
       ...generatorInputs,
       ...relativeInputs(
         collectRuntimeImportClosure(root, [
-          // Compiler sources are generator bytes the owner does not traverse.
           ...generatorInputs.filter((file) => /\.[cm]?[jt]s$/.test(file)),
-          // runUnifiedBuild loads these modules from the fixture by URL.
           "scripts/build-all.mts",
           "scripts/lib/dist-artifact-ownership.mts",
-          // The Windows job owner selects this worker by URL, without an import edge.
           "scripts/lib/managed-windows-job-launcher.mts",
           ...extraEntrypoints,
         ]),
@@ -204,10 +192,9 @@ export function createFixture(
 ) {
   fs.mkdirSync(root, { recursive: true });
   fs.mkdirSync(path.join(root, ".artifacts"));
-  // Link the selected graph's real toolchain and runtime packages: each writer
-  // validates the fixture's entire dependency topology before and after emit.
   for (const name of [
     ".bin",
+    "@babel/parser",
     "@openclaw/fs-safe",
     "@openclaw/proc-safe",
     "@silvia-odwyer/photon-node",
@@ -229,6 +216,13 @@ export function createFixture(
       "junction",
     );
   }
+  fs.symlinkSync(
+    fs.realpathSync(
+      path.join(sourceRoot, "extensions/code-mode-quickjs/node_modules/quickjs-wasi"),
+    ),
+    path.join(root, "node_modules/quickjs-wasi"),
+    "junction",
+  );
   materializeDeclarationPackages(root, groups === TSDOWN_UNIFIED_DTS_CONFIG_GROUPS);
   const write = createDeclarationFixtureWriter(root);
   write(
@@ -237,26 +231,32 @@ export function createFixture(
   );
   write("pnpm-workspace.yaml", "packages: []\n");
   write("pnpm-lock.yaml", fs.readFileSync(path.join(sourceRoot, "pnpm-lock.yaml"), "utf8"));
-  // tsdown.config.ts passes this path to package declaration builds as compiler configuration, not an import edge.
   write(
     "tsconfig.packages.json",
     fs.readFileSync(path.join(sourceRoot, "tsconfig.packages.json"), "utf8"),
   );
   fs.mkdirSync(path.join(root, "extensions"));
+  write(
+    "extensions/code-mode-quickjs/openclaw.plugin.json",
+    fs.readFileSync(
+      path.join(sourceRoot, "extensions/code-mode-quickjs/openclaw.plugin.json"),
+      "utf8",
+    ),
+  );
   const sources = resolveFixtureSources(extraEntrypoints);
   for (const source of sources) {
     write(source, fs.readFileSync(path.join(sourceRoot, source), "utf8"));
   }
-  // The unmodified config reads workspace export metadata before selecting its SDK groups.
   for (const entry of fs.readdirSync(path.join(sourceRoot, "packages"), { withFileTypes: true })) {
     const metadata = path.join(sourceRoot, "packages", entry.name, "package.json");
     if (entry.isDirectory() && fs.existsSync(metadata)) {
       write(`packages/${entry.name}/package.json`, fs.readFileSync(metadata, "utf8"));
     }
   }
-  // The full config resolves these runtime inputs before selecting declaration groups.
   for (const source of [
     "src/worker/worker-deploy-browser-runtime.ts",
+    "src/plugins/code-mode-executor.ts",
+    "extensions/code-mode-quickjs/src/executor.ts",
     "src/agents/utils/syntax-highlight.ts",
     "src/plugin-sdk/facade-runtime.ts",
     "extensions/browser/src/browser/playwright-core.runtime.ts",
@@ -275,7 +275,6 @@ export function createFixture(
     }
   }
   if (groups === TSDOWN_UNIFIED_DTS_CONFIG_GROUPS) {
-    // Exercise shared contracts across multiple plugin entries.
     for (const id of ["fixture-a", "fixture-b"]) {
       write(`extensions/${id}/openclaw.plugin.json`, JSON.stringify({ id }));
       write(
@@ -298,11 +297,8 @@ export function createFixture(
   const selectedSources = new Set(
     Object.values(qa.selected).map((source) => source.replaceAll(path.sep, "/")),
   );
-  // Rolldown resolves the complete canonical entry graph even for declaration-only groups.
-  // Only unselected inputs need placeholders; selected sources receive their final contracts below.
   for (const source of new Set(qa.inputs)) {
     const relative = path.relative(root, path.resolve(root, source)).replaceAll(path.sep, "/");
-    // Installed entrypoints belong to the linked dependency, never the placeholder graph.
     if (relative.split("/").includes("node_modules")) {
       continue;
     }
@@ -342,7 +338,6 @@ export function createFixture(
   write("test/unrelated.test.ts", "export const test = 1;\n");
   write("ui/unrelated.ts", "export const view = 1;\n");
   write(".github/workflows/unrelated.yml", "name: unrelated before\n");
-  // Cache tests edit these bytes; creating the file instead would change the namespace.
   write("scripts/lib/ci-node-test-plan.mts", "export {};\n");
   write("src/schema.d.ts", 'declare module "*.sql" { const text: string; export default text; }');
   write("src/schema.sql", "CREATE TABLE fixture (value TEXT NOT NULL);");

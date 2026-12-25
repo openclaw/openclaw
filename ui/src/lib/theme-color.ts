@@ -12,7 +12,6 @@ export function resolveThemeColor(styles: CSSStyleDeclaration, property: string)
   if (!color) {
     return value;
   }
-  // Terminal OSC colors and Mermaid require concrete #rrggbb values.
   return `#${color.rgb
     .map((channel) =>
       Math.round(channel * 255)
@@ -22,11 +21,10 @@ export function resolveThemeColor(styles: CSSStyleDeclaration, property: string)
     .join("")}`;
 }
 
-/** Resolve a palette in one canvas, retaining alpha for CSS surface compositing. */
 export function resolveThemeColors(values: readonly string[]): ThemeColor[] | undefined {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 1;
-  const context = canvas.getContext("2d");
+  const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context) {
     return undefined;
   }

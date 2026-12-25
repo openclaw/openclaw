@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @vitest-environment node
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
@@ -11,10 +12,16 @@ import {
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
 import type { SessionGateway } from "../lib/sessions/session-capability.ts";
+import { SwarmRosterHydrator } from "../lib/sessions/swarm-roster.ts";
+import * as toast from "../lib/toast.ts";
 import { createFrameClock } from "../test-helpers/animation-frame-clock.ts";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
+import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { createSessionDataHost } from "./session-data-controller.test-support.ts";
+import { loadSidebarPagination } from "./session-data-events.ts";
 import { SessionDataOwner } from "./session-data.ts";
 
+const { pageSidebarSessions } = await loadSidebarPagination();
 const cleanups: Array<() => void> = [];
 const pageSize = SIDEBAR_SESSION_ROSTER_LIMIT;
 type ListOptions = Parameters<SessionCapability["list"]>[0];
@@ -37,6 +44,7 @@ function createFilteredSessionController(
   statusFilter: "active" | "archived" | "all",
   rowCount = 1,
   includeActiveRows = false,
+  capabilities = [SESSION_LIST_EXCLUDE_SUBAGENT_KEYS],
 ) {
   vi.stubGlobal("document", {
     addEventListener: vi.fn(),
@@ -66,6 +74,7 @@ function createFilteredSessionController(
       hasMore,
     };
   });
+  const chipRows = vi.fn(() => sessionsResult([]));
   const client = {
     request: <T>(method: string, params?: unknown): Promise<T> => {
       if (method === "sessions.groups.list") {
@@ -73,6 +82,9 @@ function createFilteredSessionController(
       }
       if (method === "sessions.subscribe") {
         return Promise.resolve({ subscribed: true } as T);
+      }
+      if ((params as { source?: string } | undefined)?.source === "agent-roster") {
+        return Promise.resolve(chipRows() as T);
       }
       const { archived, ...options } = (params ?? {}) as NonNullable<
         Parameters<SessionCapability["list"]>[0]
@@ -87,6 +99,9 @@ function createFilteredSessionController(
     },
   } as GatewayBrowserClient;
   const { gateway, update, emitEvent } = createGatewayHarness(client);
+  update({
+    hello: { ...gatewayHelloForMethods([], ["operator.read"]), features: { capabilities } },
+  });
   let selectedAgentId = "main";
   const agentSelection = {
     get state() {
@@ -112,6 +127,7 @@ function createFilteredSessionController(
     client,
     agentsList: {
       defaultId: "main",
+      mainKey: "main",
       agents: [{ id: "main" }, { id: "research" }],
     } as ApplicationContext["agents"]["state"]["agentsList"],
   };
@@ -122,12 +138,14 @@ function createFilteredSessionController(
     sessions,
     agents: {
       state: agentsState,
+      ensureList: async () => agentsState.agentsList,
       subscribe(listener: (state: ApplicationContext["agents"]["state"]) => void) {
         agentListeners.add(listener);
         return () => agentListeners.delete(listener);
       },
     },
     agentSelection,
+    agentIdentity: { get: () => null, subscribe: () => () => undefined, ensure: async () => {} },
   } as unknown as ApplicationContext;
   const host = createSessionDataHost(context, {
     connected: true,
@@ -141,7 +159,9 @@ function createFilteredSessionController(
   cleanups.unshift(() => controller.disconnect());
 
   return {
+    rows,
     notify,
+    chipRows,
     client,
     context,
     host,
@@ -152,11 +172,7 @@ function createFilteredSessionController(
     controller,
     list,
     publishPresence: (instanceId: string) =>
-      emitEvent({
-        type: "event",
-        event: "presence",
-        payload: { presence: [{ instanceId, ts: 1 }] },
-      }),
+      emitEvent(gatewayEventFrame("presence", { presence: [{ instanceId, ts: 1 }] })),
     expectRows: (count: number) => expect(controller.sessionsResult?.sessions).toHaveLength(count),
     expectQuery: (query: ListOptions) =>
       expect(list).toHaveBeenLastCalledWith(expect.objectContaining(query)),
@@ -165,7 +181,7 @@ function createFilteredSessionController(
         list.mockRejectedValueOnce(new Error(failure));
       }
       await controller.refreshSidebarSessions();
-      expect(controller.sessionMutationError).toBe(expected);
+      expect(controller.sessionListError).toBe(expected);
     },
     reconnect: () => {
       for (const phase of ["reconnecting", "connected"] as const) {
@@ -185,16 +201,14 @@ function createFilteredSessionController(
       controller.resetSessionList();
     },
     publishSessionChanged: (payload: Record<string, unknown> = {}) =>
-      emitEvent({
-        type: "event" as const,
-        event: "sessions.changed",
-        payload: {
+      emitEvent(
+        gatewayEventFrame("sessions.changed", {
           sessionKey: "agent:main:remote-change",
           agentId: "main",
           reason: "archive",
           ...payload,
-        },
-      }),
+        }),
+      ),
     publishAgentRoster: (agentIds: string[] | null) => {
       agentsState.agentsList = agentIds
         ? {
@@ -220,6 +234,76 @@ async function readyController(...args: Parameters<typeof createFilteredSessionC
 }
 
 describe("filtered sidebar session event refresh", () => {
+  it("only wakes unread chips when their inputs change", async () => {
+    const { controller, context, chipRows, notify } = createFilteredSessionController("active");
+    let unread = false;
+    chipRows.mockImplementation(() => ({
+      ...sessionsResult([]),
+      unreadAgentIds: unread ? ["research"] : [],
+    }));
+    const listen = vi.spyOn(context.sessions, "subscribeList");
+    controller.connect();
+    await controller.refreshSidebarSessions();
+    const query = listen.mock.calls.find(([scope]) => scope.source === "agent-roster")![0];
+    const refresh = () => context.sessions.refreshList({ ...query, force: true });
+    await refresh();
+    notify.mockClear();
+    await refresh();
+    expect(notify).not.toHaveBeenCalled();
+    unread = true;
+    await refresh();
+    expect(notify).toHaveBeenCalledOnce();
+    expect(controller.chipUnreadAgentIds).toEqual(["research"]);
+  });
+
+  it("keeps the next chat reachable after a worker archive on an unfiltered Gateway", async () => {
+    vi.useFakeTimers();
+    const { controller, rows, publishSessionChanged } = await readyController(
+      "active",
+      pageSize * 2 + 2,
+      true,
+      [],
+    );
+    const worker = rows[pageSize]!;
+    worker.key = "agent:main:subagent:background";
+    const target = rows[pageSize * 2]!.key;
+    await pageSidebarSessions(controller);
+    expect(controller.sessionsResult?.sessions.some((row) => row.key === target)).toBe(false);
+    rows.splice(pageSize, 1);
+    publishSessionChanged({
+      reason: "patch",
+      sessionKey: worker.key,
+      session: { ...worker, archived: true, updatedAt: 10_000 },
+      ancestorSessions: [],
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pageSidebarSessions(controller);
+    expect(controller.sessionsResult?.sessions.map((row) => row.key)).toContain(target);
+  });
+
+  it("restores the Active window once with fresh rows after visiting All", async () => {
+    const { controller, list, rows, selectStatusFilter } = await readyController(
+      "active",
+      pageSize * 2 + 1,
+      true,
+    );
+    list.mockClear();
+    await pageSidebarSessions(controller);
+    expect(list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ offset: pageSize }));
+    const keys = () => controller.sessionsResult?.sessions.map((row) => row.key);
+    const stale = rows[pageSize]!.key;
+    expect(keys()).toContain(stale);
+    selectStatusFilter("all");
+    await controller.refreshSidebarSessions();
+    rows[pageSize] = { ...rows[pageSize]!, key: "agent:main:replacement" };
+    list.mockClear();
+    selectStatusFilter("active");
+    await controller.refreshSidebarSessions();
+    expect(keys()).toContain("agent:main:replacement");
+    expect(keys()).not.toContain(stale);
+    expect(list.mock.calls.filter(([q]) => q?.excludeSubagentKeys)).toHaveLength(1);
+  });
+
   it.each(["active", "all"] as const)(
     "coalesces %s session and presence publications while preserving immediate state",
     async (statusFilter) => {
@@ -301,31 +385,53 @@ describe("filtered sidebar session event refresh", () => {
     expect(bootstrap.foregroundReady).toBe(false);
   });
 
-  it("keeps an owner-filtered refresh pending when the catalog agent changes", async () => {
+  it("keeps the owner-filtered refresh pending for the selected agent when the previous agent settles", async () => {
     const { controller, context, list, selectMembership, selectAgent } =
       createFilteredSessionController("archived", 4, true);
     controller.connect();
-    const release = Promise.withResolvers<void>();
-    cleanups.unshift(() => release.resolve());
+    const main = Promise.withResolvers<void>();
+    const research = Promise.withResolvers<void>();
+    cleanups.unshift(() => {
+      main.resolve();
+      research.resolve();
+    });
     await selectMembership({ ownerId: "profile-ada", involvingMe: false });
-    const query = controller.sessionListQuery("main");
+    const mainQuery = controller.sessionListQuery("main");
+    const researchQuery = controller.sessionListQuery("research");
     const listRows = list.getMockImplementation()!;
-    list.mockImplementationOnce(async (options) => {
-      await release.promise;
+    const researchKey = "agent:research:owner-session";
+    list.mockImplementation(async (options) => {
+      if (options?.ownerId === "profile-ada") {
+        if (options.agentId === "research") {
+          await research.promise;
+          return { ...sessionPage([researchKey]), totalCount: 1, nextOffset: null, hasMore: false };
+        }
+        await main.promise;
+      }
       return listRows(options);
     });
-    const refreshing = controller.refreshSidebarSessions();
-    expect(context.sessions.listSnapshot(query).loading).toBe(true);
+    const refreshingMain = controller.refreshSidebarSessions();
+    expect(context.sessions.listSnapshot(mainQuery).loading).toBe(true);
     expect(controller.sessionsLoading).toBe(true);
 
     selectAgent("research");
-
-    expect(controller.sessionListQuery("research")).toEqual(query);
-    expect(context.sessions.listSnapshot(query).loading).toBe(true);
+    const refreshingResearch = controller.refreshSidebarSessions();
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "research", ownerId: "profile-ada" }),
+    );
+    expect(context.sessions.listSnapshot(mainQuery).loading).toBe(true);
+    expect(context.sessions.listSnapshot(researchQuery).loading).toBe(true);
     expect(controller.sessionsLoading).toBe(true);
-    release.resolve();
-    await refreshing;
+
+    main.resolve();
+    await refreshingMain;
+    expect(controller.sessionsLoading).toBe(true);
+    expect(controller.sessionsResult).toBeNull();
+
+    research.resolve();
+    await refreshingResearch;
     expect(controller.sessionsLoading).toBe(false);
+    expect(controller.sessionsResult?.sessions.map((row) => row.key)).toEqual([researchKey]);
   });
 
   it.each(["archived", "all"] as const)(
@@ -369,7 +475,9 @@ describe("filtered sidebar session event refresh", () => {
         true,
       );
 
-      await controller.loadMoreSidebarSessions();
+      list.mockClear();
+      await pageSidebarSessions(controller);
+      expect(list).toHaveBeenCalledOnce();
       expectRows(pageSize * 2);
       expectQuery({ involvingMe: true, offset: pageSize });
       await controller.refreshSidebarSessions();
@@ -397,7 +505,6 @@ describe("filtered sidebar session event refresh", () => {
       expectQuery({ agentId: "research", involvingMe: true });
       expectRows(pageSize);
 
-      // A mutation of the previous agent can settle after this selection.
       const outcome = await context.sessions.reconcileMutation("main");
       expect(outcome.status).toBe("refreshed");
       expectQuery({ agentId: "main" });
@@ -406,7 +513,9 @@ describe("filtered sidebar session event refresh", () => {
       controller.refreshPresentation();
       expect(list).toHaveBeenCalledTimes(readsAfterMutation);
       expect(controller.sessionsAgentId).toBe("research");
-      await controller.loadMoreSidebarSessions();
+      list.mockClear();
+      await pageSidebarSessions(controller);
+      expect(list).toHaveBeenCalledOnce();
       expectQuery({ agentId: "research", involvingMe: true, offset: pageSize });
       expectRows(pageSize * 2);
 
@@ -430,12 +539,12 @@ describe("filtered sidebar session event refresh", () => {
     list.mockRejectedValueOnce(new Error("Hidden primary list failed"));
     await context.sessions.refresh({ agentId: "main", force: true });
     expect(context.sessions.state.error).toBe("Hidden primary list failed");
-    expect(controller.sessionMutationError).toBeNull();
+    expect(controller.sessionListError).toBeNull();
 
     selectStatusFilter("active");
     context.sessions.patchRowLocal("agent:main:remote-change", { label: "Current title" });
 
-    expect(controller.sessionMutationError).toBeNull();
+    expect(controller.sessionListError).toBeNull();
   });
 
   it("keeps a failed session mutation with its caller instead of the sidebar list", async () => {
@@ -453,12 +562,13 @@ describe("filtered sidebar session event refresh", () => {
     ).rejects.toThrow("Duplicate session name");
 
     expect(context.sessions.state.error).toBe("Duplicate session name");
-    expect(controller.sessionMutationError).toBeNull();
+    expect(controller.sessionListError).toBeNull();
   });
 
   it.each(["active", "archived", "all"] as const)(
-    "clears a recovered %s list failure without erasing a same-text action failure",
+    "keeps %s list recovery separate from current-scope action toasts",
     async (statusFilter) => {
+      const showToast = vi.spyOn(toast, "showToast");
       const { controller, selectStatusFilter, refreshError, expectRows } = await readyController(
         statusFilter,
         1,
@@ -471,13 +581,21 @@ describe("filtered sidebar session event refresh", () => {
       const mutation = controller.beginSessionMutation();
       expect(mutation).not.toBeNull();
       controller.publishSessionMutationError(mutation!, new Error("Session request failed"));
-      await refreshError("Background session list failed", "Session request failed");
-      await refreshError(undefined, "Session request failed");
+      expect(showToast).toHaveBeenCalledExactlyOnceWith({
+        severity: "error",
+        placement: "top-right",
+        message: "Session request failed",
+      });
+      await refreshError("Background session list failed");
+      await refreshError();
       selectStatusFilter(statusFilter === "archived" ? "all" : "archived");
+      expect(controller.sessionListError).toBeNull();
       expect(controller.sessionMutationError).toBe("Session request failed");
 
       controller.disconnect();
       expect(controller.sessionMutationError).toBeNull();
+      controller.publishSessionMutationError(mutation!, new Error("Late rejection"));
+      expect(showToast).toHaveBeenCalledOnce();
     },
   );
 
@@ -490,7 +608,7 @@ describe("filtered sidebar session event refresh", () => {
       await refreshError("Retired session list failed");
       selectStatusFilter("active");
 
-      expect(controller.sessionMutationError).toBeNull();
+      expect(controller.sessionListError).toBeNull();
       controller.disconnect();
     },
   );
@@ -499,8 +617,8 @@ describe("filtered sidebar session event refresh", () => {
     const { controller, refreshError } = createFilteredSessionController("archived");
     controller.connect();
     await refreshError("Dismissed session list failed");
-    controller.dismissSessionMutationError();
-    expect(controller.sessionMutationError).toBeNull();
+    controller.dismissSessionListError();
+    expect(controller.sessionListError).toBeNull();
 
     await refreshError();
   });
@@ -516,7 +634,7 @@ describe("filtered sidebar session event refresh", () => {
     delayedList.reject(new Error("Retired archived request failed"));
     await retiredRefresh;
 
-    expect(controller.sessionMutationError).toBeNull();
+    expect(controller.sessionListError).toBeNull();
   });
 
   it("evicts removed-agent caches while retaining current results owned by the roster", () => {
@@ -566,6 +684,136 @@ describe("filtered sidebar session event refresh", () => {
       expect(list).not.toHaveBeenCalled();
     },
   );
+
+  it("shares connection slots between child lists and other work as parents change", async () => {
+    const { controller, context, host, list } = await readyController("active", 1, true);
+    const first = "agent:main:first";
+    const collapsed = "agent:main:collapsed";
+    const last = "agent:main:last";
+    const parents = new Set([first, collapsed, last]);
+    vi.spyOn(host, "childSessionParents").mockImplementation(() => parents);
+    const otherWork = createDeferred();
+    const firstReply = createDeferred();
+    const requested: string[] = [];
+    const listRows = list.getMockImplementation()!;
+    list.mockImplementation(async (options) => {
+      if (options?.includeOwnerSessionCounts) {
+        requested.push("owner counts");
+      }
+      const parent = options?.spawnedBy;
+      if (!parent) {
+        return listRows(options);
+      }
+      requested.push(parent);
+      if (parent === first) {
+        await firstReply.promise;
+      }
+      return { ...sessionPage([]), totalCount: 0, nextOffset: null, hasMore: false };
+    });
+    const occupied = context.connectionBootstrap.run(otherWork, () => otherWork.promise);
+    try {
+      controller.refreshPresentation();
+      await vi.waitFor(() => expect(requested).toContain(first));
+      expect(requested).toEqual([first]);
+
+      parents.delete(collapsed);
+      controller.refreshPresentation();
+      const readCounts = () =>
+        context.sessions.list({ source: "sidebar", includeOwnerSessionCounts: true, limit: 1 });
+      const counts = context.connectionBootstrap.run(readCounts, readCounts);
+      otherWork.resolve();
+      await counts;
+      expect(requested).toEqual([first, "owner counts"]);
+
+      firstReply.resolve();
+      await vi.waitFor(() => expect(requested).toEqual([first, "owner counts", last]));
+    } finally {
+      firstReply.resolve();
+      otherWork.resolve();
+      await occupied;
+      await controller.loadChildSessions(first);
+    }
+  });
+
+  it.each([
+    { count: 50, pageLimit: 10_000, first: "sidebar" },
+    { count: 50, pageLimit: 10_000, first: "swarm" },
+    { count: 101, pageLimit: 100, first: "sidebar" },
+    { count: 101, pageLimit: 100, first: "swarm" },
+    { count: 10_001, pageLimit: 10_000, first: "swarm" },
+  ])("shares $count children when $first starts first", async ({ count, pageLimit, first }) => {
+    vi.useFakeTimers();
+    const { controller, context, host, list } = await readyController("active");
+    const parentKey = "agent:main:parent";
+    const children = Array.from({ length: count }, (_, index) => ({
+      key: `agent:worker:subagent:shared-${index}`,
+      sessionId: `shared-child-${index}`,
+      kind: "direct" as const,
+      spawnedBy: parentKey,
+      updatedAt: index + 1,
+    }));
+    const parent = {
+      key: parentKey,
+      sessionId: "shared-parent",
+      kind: "direct" as const,
+      childSessions: children.map(({ key }) => key),
+    };
+    vi.spyOn(host, "childSessionParents").mockReturnValue(new Set([parentKey]));
+    const firstReply = createDeferred();
+    const previousList = list.getMockImplementation()!;
+    list.mockImplementation(async (options) => {
+      if (options?.spawnedBy !== parentKey) {
+        return previousList(options);
+      }
+      const offset = options.offset ?? 0;
+      const page = children.slice(offset, offset + Math.min(options.limit ?? 100, pageLimit));
+      const nextOffset = offset + page.length;
+      if (offset === 0) {
+        await firstReply.promise;
+      }
+      return {
+        ...sessionsResult(page),
+        totalCount: count,
+        offset,
+        nextOffset: nextOffset < count ? nextOffset : null,
+        hasMore: nextOffset < count,
+      };
+    });
+    const swarm = new SwarmRosterHydrator();
+    cleanups.unshift(() => swarm.dispose());
+    const startSwarm = async () => {
+      swarm.update({
+        sessions: context.sessions,
+        readParent: async () => parent,
+        parentKey,
+        sourceEpoch: 1,
+        currentRows: () => [],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    let sidebar: Promise<void>;
+    if (first === "sidebar") {
+      sidebar = controller.loadChildSessions(parentKey);
+      await startSwarm();
+    } else {
+      await startSwarm();
+      sidebar = controller.loadChildSessions(parentKey);
+    }
+    const childReads = () =>
+      list.mock.calls.filter(([options]) => options?.spawnedBy === parentKey);
+    expect(childReads()).toHaveLength(1);
+    firstReply.resolve();
+    await sidebar;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.childSessionRowsByParent[parentKey]?.map(({ key }) => key)).toEqual(
+      children.map(({ key }) => key),
+    );
+    expect(swarm.hydrated).toBe(true);
+    expect(swarm.rows.filter(({ key }) => key !== parentKey).map(({ key }) => key)).toEqual(
+      children.map(({ key }) => key),
+    );
+    expect(childReads()).toHaveLength(count > pageLimit ? 2 : 1);
+  });
 
   it("retires an in-flight child snapshot when the status filter changes", async () => {
     const { controller, host, list, selectStatusFilter } = await readyController("archived");

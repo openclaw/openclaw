@@ -6,6 +6,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import {
   consumeSelectedSystemEventEntries,
   enqueueSystemEventEntry,
@@ -19,6 +20,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { processSessionInstanceId } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { startDeferredNotifyRun } from "./bash-tools.notify-on-exit-ack.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
@@ -27,7 +29,10 @@ const supervisorSpawnMock = vi.hoisted(() => vi.fn());
 vi.mock("../auto-reply/reply/session-event-handoff.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../auto-reply/reply/session-event-handoff.js")>();
-  return { ...actual, enqueueSessionEventForHost: vi.fn(actual.enqueueSessionEventForHost) };
+  return {
+    ...actual,
+    enqueueSessionEventForHost: vi.fn(actual.enqueueSessionEventForHost),
+  };
 });
 // mock-isolation: Force deferred dispatch to test occurrence acknowledgment without model turns.
 vi.mock("../auto-reply/dispatch.js", async () => {
@@ -45,25 +50,49 @@ vi.mock("../process/supervisor/index.js", () => ({
 
 const QUEUE_KEY = "agent:main:notify-ack";
 const startNotifyRun = async (
-  options: Partial<Parameters<typeof startDeferredNotifyRun>[0]> = {},
+  options: Partial<Parameters<typeof startDeferredNotifyRun>[0]> & { behindAnother?: true } = {},
 ) => {
+  const { behindAnother, ...runOptions } = options;
+  const turns = vi.mocked(enqueueSessionEvent).mock.results;
+  const turnsBefore = turns.length;
   const process = await startDeferredNotifyRun({
     spawn: supervisorSpawnMock,
     sessionKey: QUEUE_KEY,
+    agentId: "main",
     notifyDeliveryContext: { channel: "telegram", to: "-100123", threadId: 42 },
-    ...options,
+    ...runOptions,
   });
   await process.finish();
-  const result = vi.mocked(enqueueSessionEvent).mock.results.at(-1);
+  const run = {
+    id: process.run.session.id,
+    context: `exec:${processSessionInstanceId(process.run.session)}`,
+  };
+  if (behindAnother) {
+    return { ...run, receipt: undefined };
+  }
+  await vi.waitFor(() => expect(turns.length).toBeGreaterThan(turnsBefore), { timeout: 10_000 });
+  const result = turns.at(-1);
   if (result?.type !== "return") {
     throw new Error("Expected an exec completion receipt");
   }
   await expect(result.value.accepted).resolves.toEqual({ ok: true });
-  return { id: process.run.session.id, receipt: result.value };
+  return { ...run, receipt: result.value };
 };
-const processTool = createProcessTool();
+const processTool = createProcessTool({
+  agentId: "main",
+  scopeKey: QUEUE_KEY,
+  sessionKey: QUEUE_KEY,
+});
 const execute = (action: "poll" | "log" | "clear", sessionId: string) =>
   processTool.execute(`${action}-${sessionId}`, { action, sessionId });
+const owedStates = async () =>
+  (
+    await listSessionPendingInputs({
+      agentId: "main",
+      sessionKey: QUEUE_KEY,
+      sessionId: "main-origin",
+    })
+  ).items.map((row) => row.state);
 const contexts = () => peekSystemEventEntries(QUEUE_KEY).map((event) => event.contextKey);
 
 async function pollAndAcknowledge(sessionId: string, queued = peekSystemEventEntries(QUEUE_KEY)) {
@@ -122,18 +151,20 @@ it("isolates identical completions across exact full-slug reuse", async () => {
   const first = await startNotifyRun();
   await execute("clear", first.id);
   enqueueSystemEventEntry("unrelated", { sessionKey: QUEUE_KEY, contextKey: "marker" });
-  const second = await startNotifyRun();
+  const second = await startNotifyRun({ behindAnother: true });
 
   expect(second.id).toBe(first.id);
-  const context = `exec:${first.id}`;
-  expect(contexts()).toEqual([context, "marker", context]);
-  const queued = peekSystemEventEntries(QUEUE_KEY);
-  expect(queued[0]?.id).not.toBe(queued[2]?.id);
+  expect(second.context).not.toBe(first.context);
+  // The second result waits for the turn that is reading the first.
+  expect(contexts()).toEqual([first.context, "marker"]);
+  expect(await owedStates()).toEqual(["queued", "queued"]);
 
-  await pollAndAcknowledge(second.id, queued);
-  expect(contexts()).toEqual([context, "marker"]);
+  await pollAndAcknowledge(second.id);
+  await vi.waitFor(async () => expect(await owedStates()).toEqual(["queued", "cancelled"]));
+  expect(contexts()).toEqual([first.context, "marker"]);
   acknowledgeInternalToolResult(await execute("poll", second.id));
-  expect(contexts()).toEqual([context, "marker"]);
+  expect(await owedStates()).toEqual(["queued", "cancelled"]);
+  expect(contexts()).toEqual([first.context, "marker"]);
 });
 
 it("keeps an identical successor queued when an earlier consumer settles", async () => {
@@ -143,7 +174,7 @@ it("keeps an identical successor queued when an earlier consumer settles", async
   await execute("clear", first.id);
   const successor = await startNotifyRun();
   expect(successor.id).toBe(first.id);
-  await expect(first.receipt.settled).resolves.toMatchObject({
+  await expect(first.receipt?.settled).resolves.toMatchObject({
     status: "cancelled",
     executionStarted: false,
   });
@@ -155,16 +186,32 @@ it("keeps an identical successor queued when an earlier consumer settles", async
   expect(peekSystemEventEntries(QUEUE_KEY)).toEqual([]);
 });
 
-it("consumes a finished completion that the model reads with process log", async () => {
+it("keeps a finished completion through child reads until its own chat reads the log", async () => {
   const { id } = await startNotifyRun();
   const queued = peekSystemEventEntries(QUEUE_KEY);
   expect(queued).toHaveLength(1);
+
+  const sessionKey = "agent:main:subagent:reader";
+  writeSessionEntry(openOpenClawAgentDatabase({ agentId: "main", env: state.env }), sessionKey, {
+    sessionId: "child-reader",
+    updatedAt: Date.now(),
+    parentSessionKey: QUEUE_KEY,
+  });
+  for (const [action, scopeKey] of [
+    ["log", sessionKey],
+    ["poll", QUEUE_KEY],
+  ] as const) {
+    const child = createProcessTool({ agentId: "main", scopeKey, sessionKey });
+    const result = await child.execute(action, { action, sessionId: id });
+    expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+    acknowledgeInternalToolResult(result);
+    expect(peekSystemEventEntries(QUEUE_KEY)).toEqual(queued);
+  }
 
   const log = await execute("log", id);
   expect(peekSystemEventEntries(QUEUE_KEY)).toEqual(queued);
   acknowledgeInternalToolResult(log);
   expect(peekSystemEventEntries(QUEUE_KEY)).toEqual([]);
-  // The read retires the completion only because it shows how the process ended.
   expect(log.content).toEqual([
     {
       type: "text",

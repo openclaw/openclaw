@@ -2,7 +2,12 @@ import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
-import { deferOpenClawAgentPostCommitPublication } from "../../state/openclaw-agent-db.js";
+import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
+import {
+  deferOpenClawAgentPostCommitPublication,
+  type OpenClawAgentDatabase,
+} from "../../state/openclaw-agent-db.js";
+import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
 import {
   captureOpenClawAgentDatabaseExecution,
   supportsOpenClawAgentDatabaseExecution,
@@ -62,7 +67,6 @@ export { purgeDeletedAgentSessionEntries } from "./session-agent-purge.js";
 
 export { applySessionEntryExactReplacements as applySessionEntryReplacements } from "./session-accessor.sqlite-replacement-projection.js";
 
-/** Applies exact lifecycle removals/upserts through the selected session owner. */
 export async function applySessionEntryLifecycleMutation(
   params: SessionEntryLifecycleMutationParams,
   resolved = captureLifecycleDatabaseScope(
@@ -94,6 +98,19 @@ export async function applySessionEntryLifecycleMutation(
   const execution = reclamationOptions
     ? captureOpenClawAgentDatabaseExecution(reclamationOptions)
     : undefined;
+  const notifyNativeCommit = (database: OpenClawAgentDatabase) => {
+    if (!params.onLifecycleCommitted) {
+      return;
+    }
+    const identity = readOpenClawAgentDatabaseIdentity(database);
+    const source: AgentDatabaseExecutionFileIdentity = {
+      kind: "file",
+      physicalIdentity: identity.identity,
+      birthtime: identity.birthtime,
+      nativeLocation: identity.canonicalPath,
+    };
+    deferOpenClawAgentPostCommitPublication(database, () => params.onLifecycleCommitted?.(source));
+  };
   try {
     let artifactCleanupError: unknown;
     const captureArtifactCleanupError = (error: unknown): void => {
@@ -248,9 +265,10 @@ export async function applySessionEntryLifecycleMutation(
                     assertPreservationCurrent(undefined, operation);
                     params.beforeCommitInTransaction?.();
                   },
-                  onWorkerResult: (completed) => {
+                  onInProcessCommit: notifyNativeCommit,
+                  onWorkerResult: (completed, _identity, fileIdentity) => {
                     if (completed.kind === "lifecycle-projection-commit") {
-                      params.onLifecycleCommitted?.();
+                      params.onLifecycleCommitted?.(fileIdentity);
                     }
                   },
                   plan: {
@@ -322,9 +340,7 @@ export async function applySessionEntryLifecycleMutation(
           params.commitGuard?.();
           params.beforeCommitInTransaction?.();
           assertSourceCurrent?.();
-          if (params.onLifecycleCommitted) {
-            deferOpenClawAgentPostCommitPublication(transactionDb, params.onLifecycleCommitted);
-          }
+          notifyNativeCommit(transactionDb);
           const result = commitProjectedSessionEntryLifecycleMutationInDatabase(transactionDb, {
             projected,
             removalPlans,
@@ -364,21 +380,18 @@ export async function applySessionEntryLifecycleMutation(
     }
 
     function withArchivePublication(commitResult: ProjectedLifecycleCommitResult) {
+      const adoptingExistingSession =
+        params.creation !== undefined &&
+        projected.upsertedEntries.some(({ expectedEntry }) => expectedEntry !== undefined);
       return {
         ...commitResult,
-        // Fresh upserts do not own unrelated archive recovery. Removal retries and
-        // Doctor transfers still publish when this commit produced no new archive.
         publishArchives:
           commitResult.archivedTranscripts.length > 0 ||
           params.allowCanonicalRepair === true ||
-          params.afterUpsertsInTransaction !== undefined ||
           removals.length > 0 ||
-          ((commitResult.pendingArchives ||
-            params.withCommit !== undefined ||
-            projected.upsertedEntries.some(({ resetBoundary }) => resetBoundary !== undefined)) &&
-            (params.skipMaintenance !== true ||
-              projected.upsertedEntries.length === 0 ||
-              projected.upsertedEntries.some(({ expectedEntry }) => expectedEntry !== undefined))),
+          projected.upsertedEntries.some(({ resetBoundary }) => resetBoundary !== undefined) ||
+          ((commitResult.pendingArchives || params.withCommit !== undefined) &&
+            (params.skipMaintenance !== true || upserts.length === 0 || adoptingExistingSession)),
       };
     }
 
@@ -400,8 +413,6 @@ export async function applySessionEntryLifecycleMutation(
       captureArtifactCleanupError(error);
     }
     const archivedTranscripts = [...publishedRemovalTranscripts, ...maintenanceArchivedTranscripts];
-    // The result describes this lifecycle commit and its acknowledged retention work.
-    // Unrelated writes after COMMIT belong to their own operation's receipt.
     const afterCount =
       committed.afterCount -
       maintenance.modelRunPruned -
@@ -415,6 +426,7 @@ export async function applySessionEntryLifecycleMutation(
       beforeCount: committed.beforeCount,
       removedEntries: committed.removedSessionKeys.length,
       removedSessionKeys: committed.removedSessionKeys,
+      publicShareRevokedKeys: committed.publicShareRevokedKeys,
       ...maintenance,
       archivedTranscriptDirectories,
       afterCount,

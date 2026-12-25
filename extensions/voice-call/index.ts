@@ -21,6 +21,7 @@ import {
 } from "./api.js";
 import { VOICE_CALL_CLI_DESCRIPTOR } from "./cli-output-mode.js";
 import { createVoiceCallRuntime, type VoiceCallRuntime } from "./runtime-entry.js";
+import { resolveCallSessionCreation } from "./src/call-session-creation.js";
 import {
   createVoiceCallCommandService,
   VoiceCallCommandInputError,
@@ -32,8 +33,11 @@ import {
   type VoiceCallConfig,
 } from "./src/config.js";
 import { TELEPHONY_DEFAULT_TTS_TIMEOUT_MS } from "./src/telephony-tts.js";
-import { VoiceCallToolSchema } from "./src/tool-schema.js";
+import { voiceCallOperationFields, VoiceCallToolSchema } from "./src/tool-schema.js";
 
+const VOICE_CALL_TOOL_ACTIONS = VoiceCallToolSchema.anyOf
+  .flatMap(({ properties }) => ("action" in properties ? [properties.action.const] : []))
+  .join(", ");
 const VOICE_CALL_WRITE_METHOD_SCOPE = { scope: "operator.write" as const };
 const VOICE_CALL_READ_METHOD_SCOPE = { scope: "operator.read" as const };
 
@@ -139,6 +143,18 @@ export default definePluginEntry({
     const continueCoreConfig = api.config;
     const ensureRuntime = () => (runtimeCoordinator.current ?? runtimeRegistration).ensureRuntime();
     const commands = createVoiceCallCommandService(ensureRuntime);
+    const resolveCreation = (params: {
+      client?: GatewayRequestHandlerOptions["client"];
+      requesterSessionKey?: string;
+      agentId?: string;
+    }) =>
+      resolveCallSessionCreation({
+        cfg: api.runtime.config.current({ clone: true }),
+        agentRuntime: api.runtime.agent,
+        agentId: params.agentId ?? normalizeAgentId(config.agentId),
+        client: params.client ?? undefined,
+        requesterSessionKey: params.requesterSessionKey,
+      });
     const registerGatewayCommand = (
       method: string,
       handler: (options: GatewayRequestHandlerOptions) => unknown,
@@ -163,18 +179,20 @@ export default definePluginEntry({
 
     registerGatewayCommand(
       "voicecall.initiate",
-      async ({ params }) => {
+      async ({ params, client }) => {
         const message = normalizeOptionalString(params?.message);
         if (!message) {
           throw new VoiceCallCommandInputError("message required");
         }
+        const requesterSessionKey = normalizeOptionalString(params?.requesterSessionKey);
         return await commands.initiate({
           to: normalizeOptionalString(params?.to),
           message,
           mode:
             params?.mode === "notify" || params?.mode === "conversation" ? params.mode : undefined,
           sessionKey: normalizeOptionalString(params?.sessionKey),
-          requesterSessionKey: normalizeOptionalString(params?.requesterSessionKey),
+          requesterSessionKey,
+          sessionCreation: await resolveCreation({ client, requesterSessionKey }),
           brief: params?.brief,
         });
       },
@@ -239,7 +257,6 @@ export default definePluginEntry({
           pollTimeoutMs,
         };
         continueOperations.set(operationId, operation);
-        // Speech/TTS/transcript work continues while the caller polls this registration.
         void request
           .run()
           .then((result) => {
@@ -257,8 +274,7 @@ export default definePluginEntry({
             });
           })
           .finally(() => {
-            const timer = setTimeout(() => continueOperations.delete(operationId), 5 * 60 * 1000);
-            timer.unref?.();
+            setTimeout(() => continueOperations.delete(operationId), 5 * 60 * 1000).unref();
           });
         return operation;
       },
@@ -338,6 +354,7 @@ export default definePluginEntry({
         if (!to) {
           throw new VoiceCallCommandInputError("to required");
         }
+        const requesterSessionKey = normalizeOptionalString(params?.requesterSessionKey);
         return await commands.initiate({
           to,
           message: normalizeOptionalString(params?.message),
@@ -345,7 +362,12 @@ export default definePluginEntry({
             params?.mode === "notify" || params?.mode === "conversation" ? params.mode : undefined,
           dtmfSequence: normalizeOptionalString(params?.dtmfSequence),
           sessionKey: normalizeOptionalString(params?.sessionKey),
-          requesterSessionKey: normalizeOptionalString(params?.requesterSessionKey),
+          requesterSessionKey,
+          sessionCreation: await resolveCreation({
+            client,
+            requesterSessionKey,
+            agentId: normalizedAgentId,
+          }),
           brief: params?.brief,
           agentId: normalizedAgentId,
         });
@@ -374,19 +396,17 @@ export default definePluginEntry({
       return {
         name: "voice_call",
         label: "Voice Call",
-        description: "Make phone calls and have voice conversations via the voice-call plugin.",
+        description:
+          "Use initiate_call with a message to dial, or get_status with a callId to check a call. Without an action, dialing requires mode 'call' or an explicit to. Legacy status requires mode 'status' and sid.",
         parameters: VoiceCallToolSchema,
         async execute(_toolCallId, params, signal) {
           const rawParams = asParamRecord(params);
           const requesterSessionKey = normalizeOptionalString(toolContext.sessionKey);
-          // Agent ownership and requester lineage come from trusted tool context.
-          // Some harnesses omit agentId but retain its canonical session key.
           const contextAgentId =
             normalizeOptionalString(toolContext.agentId) ??
             parseAgentSessionKey(requesterSessionKey)?.agentId;
           const agentId = contextAgentId ? normalizeAgentId(contextAgentId) : undefined;
           try {
-            // Preserve tool error precedence: runtime availability is checked before model input.
             const rt = await ensureRuntime();
             const callScope = await (async () => {
               const binding = toolContext.toolBindings?.voice_call;
@@ -406,8 +426,6 @@ export default definePluginEntry({
                   `This realtime consult is bound to call ${callId}.`,
                 );
               }
-              // Admit call control before awaiting lookup. The service owns accepted actions;
-              // cancelling the consult must not interrupt their delivery or settlement.
               assertActiveCallAuthority();
               signal?.throwIfAborted();
               const activeCall = await rt.manager.getCallForStream(callId);
@@ -421,45 +439,54 @@ export default definePluginEntry({
                 execution: { runtime: rt, assertAuthority: assertActiveCallAuthority },
               };
             })();
+            const callTurnBinding = asOptionalRecord(toolContext.toolBindings?.voice_call);
+            const placingCallId =
+              callTurnBinding?.kind === "call-turn"
+                ? normalizeOptionalString(callTurnBinding.callId)
+                : undefined;
             const initiateParams = {
               to: normalizeOptionalString(rawParams.to),
               message: normalizeOptionalString(rawParams.message),
               dtmfSequence: normalizeOptionalString(rawParams.dtmfSequence),
-              sessionKey: normalizeOptionalString(rawParams.sessionKey),
               agentId,
               requesterSessionKey,
+              placingCallId,
+              senderIsOwner: toolContext.senderIsOwner,
               brief: rawParams.brief,
             };
-            if (typeof rawParams.action === "string") {
+            const placeCall = async () => {
+              if (rawParams.to !== undefined && !initiateParams.to) {
+                throw new VoiceCallCommandInputError("to must be a non-empty string");
+              }
+              return {
+                ...initiateParams,
+                sessionCreation: await resolveCreation({ requesterSessionKey, agentId }),
+              };
+            };
+            const { mode } = rawParams;
+            if ("action" in rawParams) {
+              if (typeof rawParams.action !== "string") {
+                throw new VoiceCallCommandInputError("action must be a string");
+              }
               switch (rawParams.action) {
                 case "initiate_call": {
-                  const message = initiateParams.message;
-                  if (!message) {
+                  if (!initiateParams.message) {
                     throw new VoiceCallCommandInputError("message required");
                   }
-                  return json(
-                    await commands.initiate({
-                      ...initiateParams,
-                      mode:
-                        rawParams.mode === "notify" || rawParams.mode === "conversation"
-                          ? rawParams.mode
-                          : undefined,
-                    }),
-                  );
+                  if (mode !== undefined && mode !== "notify" && mode !== "conversation") {
+                    throw new VoiceCallCommandInputError("mode must be notify or conversation");
+                  }
+                  return json(await commands.initiate({ ...(await placeCall()), mode }));
                 }
                 case "steer_call":
-                  if (
-                    rawParams.mode !== undefined &&
-                    rawParams.mode !== "say" &&
-                    rawParams.mode !== "guidance"
-                  ) {
+                  if (mode !== undefined && mode !== "say" && mode !== "guidance") {
                     throw new VoiceCallCommandInputError("mode must be say or guidance");
                   }
                   return json(
                     await commands.steer({
                       callId: normalizeOptionalString(rawParams.callId),
                       message: initiateParams.message,
-                      mode: rawParams.mode,
+                      mode,
                       requesterSessionKey,
                       assertCurrent: () => signal?.throwIfAborted(),
                     }),
@@ -502,10 +529,13 @@ export default definePluginEntry({
                   }
                   return json(await commands.status(callId));
                 }
+                default:
+                  throw new VoiceCallCommandInputError(
+                    `Unknown action: ${JSON.stringify(rawParams.action)}. Valid actions: ${VOICE_CALL_TOOL_ACTIONS}`,
+                  );
               }
             }
 
-            const mode = rawParams.mode ?? "call";
             if (mode === "status") {
               const sid = normalizeOptionalString(rawParams.sid) ?? "";
               if (!sid) {
@@ -514,7 +544,21 @@ export default definePluginEntry({
               return json(await commands.status(sid));
             }
 
-            return json(await commands.initiate(initiateParams, "to required for call"));
+            if (mode !== undefined && mode !== "call") {
+              throw new VoiceCallCommandInputError(
+                "Without an action, mode must be call or status",
+              );
+            }
+            if (
+              mode === undefined &&
+              (!initiateParams.to || voiceCallOperationFields.some((key) => key in rawParams))
+            ) {
+              throw new VoiceCallCommandInputError(
+                `action required. Valid actions: ${VOICE_CALL_TOOL_ACTIONS}`,
+              );
+            }
+
+            return json(await commands.initiate(await placeCall(), "to required for call"));
           } catch (err) {
             return json({
               error: formatErrorMessage(err),

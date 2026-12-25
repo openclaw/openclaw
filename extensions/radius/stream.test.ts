@@ -32,7 +32,6 @@ function response(events: readonly unknown[], open = false) {
   const bytes = new TextEncoder().encode(": keepalive\r\n\r\n" + sse(events));
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      // Split CRLF delimiters, UTF-8 code points, and JSON across transport chunks.
       for (let i = 0; i < bytes.length; i += 7) {
         controller.enqueue(bytes.slice(i, i + 7));
       }
@@ -205,8 +204,27 @@ it("does not dispatch after cancellation during payload preparation", async () =
   const controller = new AbortController();
   const result = await run({
     signal: controller.signal,
-    onPayload: async () => controller.abort(),
+    onPayload: () => {
+      queueMicrotask(() => controller.abort());
+      return Promise.withResolvers<undefined>().promise;
+    },
   }).result();
   expect(result.stopReason).toBe("aborted");
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it.each([
+  [{ state: "unavailable" }, { state: "unavailable" }],
+  [
+    { state: "available", promptTokens: 30, totalTokens: 33 },
+    { state: "available", promptTokens: 30, totalTokens: 33 },
+  ],
+  [undefined, { state: "available", promptTokens: 64, totalTokens: 76 }],
+])("keeps an upstream context snapshot %j over its counters", async (upstream, expected) => {
+  mockEvents([
+    { type: "start" },
+    { type: "done", reason: "stop", usage: { ...usage, contextUsage: upstream } },
+  ]);
+  const result = await run().result();
+  expect(result.usage.contextUsage).toEqual(expected);
 });

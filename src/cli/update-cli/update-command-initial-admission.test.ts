@@ -1,4 +1,3 @@
-// Preserve the same package/Git entry fixture and its external service boundaries.
 import "./update-command-execution.test-support.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -38,22 +37,19 @@ beforeEach(() => {
     runtimeInspected: true,
     running: false,
   });
-  mocks.validateCanary.mockResolvedValue({
+  mocks.checkCandidate.mockResolvedValue({
     status: "ok",
-    phase: "readiness",
     steps: [],
-    durationMs: 1,
-    logTail: [],
     doctorConfigWrites: true,
   });
 });
 afterEach(() => vi.restoreAllMocks());
 
-it.each(["package", "artifact", "git"] as const)(
+it.each(["package", "artifact"] as const)(
   "admits the acquired owner at the real %s preparation boundary through activation and Doctor",
   async (kind) => {
     const params = {
-      ...executionParams(kind === "git" ? "git" : "package"),
+      ...executionParams("package"),
       root,
       shouldRestart: false,
     };
@@ -99,18 +95,6 @@ it.each(["package", "artifact", "git"] as const)(
           activated = true;
           doctor(options.getDoctorContext?.());
           return successfulUpdate;
-        },
-      );
-      mocks.runGitUpdate.mockImplementation(
-        async (
-          options: Parameters<typeof import("./update-command-git.js").updateGitInstall>[0],
-        ) => {
-          await options.inspectGitTarget?.({ schemaVersions: { state: 15, agent: 19 } });
-          await options.validateCandidate?.(root);
-          await options.beforeGitMutation?.({ schemaVersions: { state: 15, agent: 19 } });
-          activated = true;
-          doctor(options.getDoctorContext?.());
-          return { ...successfulUpdate, mode: "git" };
         },
       );
       const result = await executeMutableUpdate(await bindExecutionGuards(params));

@@ -4,7 +4,7 @@ import type {
   AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { isLiveTestEnabled } from "openclaw/plugin-sdk/test-live";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createNativeCopilotPolicyHarnessFixtureForTest,
   makeUserTurnRecorder,
@@ -19,7 +19,7 @@ import { clearAgentHarnesses, registerAgentHarness } from "../src/agents/harness
 import { runAgentHarnessAttempt } from "../src/agents/harness/selection.js";
 import { AuthStorage, ModelRegistry } from "../src/agents/sessions/index.js";
 import { replaceSessionEntry } from "../src/config/sessions/session-accessor.js";
-import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
+import { useAgentDatabaseDirectories } from "../src/state/openclaw-agent-db-lifecycle.test-support.js";
 
 const gatewayFixture = vi.hoisted(() => {
   const calls: Array<{ method: string; params: unknown }> = [];
@@ -65,11 +65,10 @@ type CopilotLiveAttemptParams = EmbeddedRunAttemptParams &
     profileVersion: string;
   };
 
-afterEach(async () => {
+const tempDirs = useAgentDatabaseDirectories(async () => {
   clearAgentHarnesses();
   await Promise.all(harnesses.splice(0).map((fixture) => fixture.dispose()));
 });
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function createHostCapabilities(): AgentHarnessAttemptParamsV2["hostCapabilities"] {
   return Object.freeze({
@@ -91,7 +90,6 @@ async function runLiveCopilotTurn(params: {
   prompt: string;
   runId: string;
   sessionId: string;
-  toolAuthorityFingerprint: string;
   workspaceDir: string;
 }) {
   const admission = prepareAgentRunAdmission({
@@ -161,7 +159,6 @@ async function runLiveCopilotTurn(params: {
       },
       thinkLevel: "low" as const,
       timeoutMs: 90_000,
-      toolAuthorityFingerprint: params.toolAuthorityFingerprint,
       userTurnTranscriptRecorder: makeUserTurnRecorder(message),
       workspaceDir: params.workspaceDir,
       ...params.policy,
@@ -179,7 +176,6 @@ describeLive("Copilot tool policy live handoff", () => {
     const workspaceDir = tempDirs.make("openclaw-copilot-policy-live-");
     const sessionId = "copilot-policy-live-session";
     const sessionKey = `agent:copilot-policy-live-proof:${sessionId}`;
-    const toolAuthorityFingerprint = "copilot-policy-live-authority";
     const bindings = new Map<string, CopilotSessionBindingForTest>();
     const sessionStore = {
       async delete(key: string) {
@@ -216,7 +212,6 @@ describeLive("Copilot tool policy live handoff", () => {
         "Call ask_user exactly once. Ask 'Select the live proof mode' with choices Alpha and Beta and no freeform. After the answer, reply briefly. Do not use any other tool.",
       runId: "copilot-policy-live-allowed",
       sessionId,
-      toolAuthorityFingerprint,
       workspaceDir,
     });
     const allowedResult = await allowedTurn;
@@ -256,7 +251,6 @@ describeLive("Copilot tool policy live handoff", () => {
         "Call ask_user exactly once and ask 'This question must be blocked'. If no such tool is available, reply exactly RESTRICTED-NO-ASK-USER.",
       runId: "copilot-policy-live-disabled-create",
       sessionId: disabledCreateSessionId,
-      toolAuthorityFingerprint,
       workspaceDir,
     });
     expect(disabledCreateResult.terminal).toEqual({ kind: "ok" });
@@ -281,7 +275,6 @@ describeLive("Copilot tool policy live handoff", () => {
         "Call ask_user exactly once and ask 'This question must be blocked'. If no such tool is available, reply exactly RESTRICTED-NO-ASK-USER.",
       runId: "copilot-policy-live-restricted-resume",
       sessionId,
-      toolAuthorityFingerprint,
       workspaceDir,
     });
     expect(restrictedResult.terminal).toEqual({ kind: "ok" });

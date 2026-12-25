@@ -3,6 +3,9 @@
   "categories": ["voice"],
   "name": "Slack huddles",
   "description": "Join Slack huddles through a dedicated Slack user in Chrome.",
+  "homepage": "https://slack.com/features/huddles",
+  "privacyPolicyUrl": "https://slack.com/trust/privacy/privacy-policy",
+  "termsOfServiceUrl": "https://slack.com/terms-of-service/user",
   "cliCommands": [
     {
       "name": "slackhuddles",
@@ -137,5 +140,9 @@
         }
       }
     }
-  }
+  },
+  "recommendedPrompts": [
+    "Check whether Slack huddle participation is ready with a dedicated user account.",
+    "Help me plan notes for an active Slack huddle with participant consent before joining."
+  ]
 }

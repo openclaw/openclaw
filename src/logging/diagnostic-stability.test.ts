@@ -62,7 +62,7 @@ const tool = {
   toolName: "poll",
   level: "warning",
   action: "warn",
-  detector: "known_poll_no_progress",
+  detector: "tool_repeat",
   count: 3,
 } as const;
 const talk = {
@@ -534,6 +534,31 @@ describe("diagnostic stability recorder", () => {
   });
 
   it("excludes internal-only event families from the snapshot", async () => {
+    emitInternalDiagnosticEvent({
+      type: "audit.health",
+      writers: 1,
+      pendingRequests: 0,
+      pendingRows: 0,
+      inFlightRows: 0,
+      retryingWriters: 0,
+      oldestPendingMs: 0,
+      bufferedRunStarts: 2,
+      pendingRunTerminals: 0,
+      oldestBufferedStartMs: 50,
+      rows: {
+        accepted: 0,
+        rejected_full: 0,
+        rejected_stopped: 0,
+        rejected_invalid: 0,
+        acknowledged: 0,
+        failed: 0,
+        unconfirmed: 0,
+        shutdown: 0,
+      },
+      retrySchedules: 0,
+      unknownOutcomes: 0,
+      maintenanceErrors: 0,
+    });
     emitInternalDiagnosticEvent({
       type: "diagnostic.child_process.spawn",
       family: "node",

@@ -3,12 +3,9 @@ import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { readBackgroundResultPlacement } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
-import {
-  advanceCliHistoryBoundary,
-  cliHistoryOwnerHolds,
-  getCliHistoryWriter,
-} from "./cli-history-boundary.js";
+import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import type { TranscriptEventAppendOptions } from "./session-accessor.sqlite-contract.js";
+import { createSessionActorMemoryHistoryNavigation } from "./session-actor-memory-history-navigation.js";
 import { pruneSessionActorMemoryReactions } from "./session-actor-memory-reactions.js";
 import type { SessionActorMemoryState } from "./session-actor-memory-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
@@ -55,6 +52,13 @@ export function createSessionActorMemoryEvents(options: {
     const navigation = tree();
     const active = selectSessionTranscriptTreePathNodes(navigation, navigation.leafId);
     let messagePosition = 0;
+    const displaySeqs = navigation.hasInvalidLeafControl
+      ? undefined
+      : new Map(
+          createSessionActorMemoryHistoryNavigation(state, navigation).visibleHistory.map(
+            (row, index) => [row.rawSeq, index + 1],
+          ),
+        );
     const generation = state.hot.transcript.version.generation;
     state.hot.transcript.anchorsState = "resident";
     state.hot.transcript.anchors = active.flatMap((node) => {
@@ -66,9 +70,25 @@ export function createSessionActorMemoryEvents(options: {
         return [];
       }
       const record = state.events[node.index]!;
+      const displaySeq = displaySeqs?.get(record.rawSeq);
       const idempotencyKey = isRecord(node.entry)
         ? readMessageIdempotencyKey(node.entry.message)
         : null;
+      const recordTimestampMs =
+        isRecord(node.entry) && typeof node.entry.timestamp === "string"
+          ? Date.parse(node.entry.timestamp)
+          : Number.NaN;
+      const activity = readNestedToolActivity(
+        isRecord(node.entry) ? node.entry.message : undefined,
+      )?.details;
+      const afterNode =
+        activity?.afterEntryId != null ? navigation.byId.get(activity.afterEntryId) : undefined;
+      const activityAfterRawSeq =
+        activity === undefined
+          ? undefined
+          : activity.afterEntryId === null
+            ? null
+            : afterNode && state.events[afterNode.index]?.rawSeq;
       return [
         {
           agentId,
@@ -83,7 +103,10 @@ export function createSessionActorMemoryEvents(options: {
               ? node.entry.parentId
               : null,
           activeMessagePosition: messagePosition++,
+          ...(displaySeq !== undefined ? { displaySeq } : {}),
           ...(idempotencyKey ? { idempotencyKey } : {}),
+          ...(Number.isFinite(recordTimestampMs) ? { recordTimestampMs } : {}),
+          ...(activityAfterRawSeq !== undefined ? { activityAfterRawSeq } : {}),
         },
       ];
     });
@@ -126,27 +149,6 @@ export function createSessionActorMemoryEvents(options: {
       updatedAt: Math.max(Date.now(), (state.hot.transcript.version.updatedAt ?? -1) + 1),
     };
     state.hot.transcript.watermark = { generation, maxSeq: rawSeq };
-    const writer = getCliHistoryWriter({
-      agentId,
-      storePath: path,
-      sessionId: requireEntry().sessionId,
-      sessionKey: state.hot.target.sessionKey,
-    });
-    if (writer) {
-      const next = advanceCliHistoryBoundary(
-        state.hot.entry,
-        requireEntry().sessionId,
-        generation,
-        { first: rawSeq, last: rawSeq },
-        writer,
-      );
-      if (next) {
-        writer.assertCurrent();
-        if (cliHistoryOwnerHolds(writer, writer.confirmsOwner)) {
-          state.hot.entry = next;
-        }
-      }
-    }
     if (isRecord(event) && typeof event.id === "string" && event.type === "message") {
       const key = readMessageIdempotencyKey(event.message);
       if (
@@ -185,7 +187,7 @@ export function createSessionActorMemoryEvents(options: {
   const parent = (input: { parentId?: string | null; appendIntent?: "active-branch" }) =>
     resolveTranscriptAppendParent({
       ...input,
-      tailId: tree().appendParentId,
+      readTailId: () => tree().appendParentId,
       parentId: input.parentId,
       isAncestor,
     });
@@ -236,6 +238,7 @@ export function createSessionActorMemoryEvents(options: {
             message_role: message.role,
             context_free_command:
               message.excludeFromContext === true && internal?.contextFreeCommand === true ? 1 : 0,
+            human_addressed: internal?.humanAddressed === true ? 1 : 0,
             provenance_kind: provenance?.kind,
             provenance_source_channel: provenance?.sourceChannel,
           },
@@ -267,6 +270,13 @@ export function createSessionActorMemoryEvents(options: {
             : {}),
         }
       : { appended: false as const };
+  };
+  const appendNavigationControl = (event: unknown) => {
+    state.hot.transcript.version = {
+      ...state.hot.transcript.version,
+      generation: randomUUID(),
+    };
+    return appendRaw(event);
   };
   const replaceRows = (
     rows: SessionActorMemoryState["events"],
@@ -325,6 +335,7 @@ export function createSessionActorMemoryEvents(options: {
     checkMutation,
     rebasePrepared,
     appendRaw,
+    appendNavigationControl,
     replaceRows,
   };
 }

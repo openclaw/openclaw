@@ -1,9 +1,7 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import {
@@ -14,6 +12,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import type { TtsProviderAttempt, TtsResult, TtsStatusEntry } from "../../tts/tts-runtime-types.js";
 
 const ttsMocks = vi.hoisted(() => ({
@@ -55,7 +54,7 @@ type TtsCommandResult = Awaited<ReturnType<typeof handleTtsCommands>>;
 type TtsCommandParams = Parameters<typeof handleTtsCommands>[0];
 
 afterEach(() => memorySessionActorOwners.reset());
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-tts-");
 
 function buildTtsParams(
   commandBodyNormalized: string,
@@ -108,7 +107,7 @@ function attempt(
 }
 
 async function transcriptFixture(agentId = "main", sessionKey = "session-key", sessionId = "s1") {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-tts-latest-"));
+  const tempDir = tempDirs.make();
   const storePath = path.join(tempDir, "sessions.json");
   const sessionEntry: SessionEntry = { sessionId, updatedAt: 1 };
   const scope = {
@@ -157,7 +156,7 @@ describe("handleTtsCommands status fallback reporting", () => {
   });
 
   it("replies with repair guidance without overwriting malformed preferences", async () => {
-    const prefsPath = path.join(tempDirs.make("openclaw-tts-command-prefs-"), "tts.json");
+    const prefsPath = path.join(tempDirs.make(), "tts.json");
     const malformed = '{"tts":{"provider":"custom",';
     fs.writeFileSync(prefsPath, malformed);
     ttsMocks.resolveTtsPrefsPathAsync.mockResolvedValue(prefsPath);
@@ -308,6 +307,28 @@ describe("handleTtsCommands status fallback reporting", () => {
       expect(sessionEntry.lastTtsReadLatestAt).toBeGreaterThanOrEqual(beforeTtsRead);
     },
   );
+
+  it("explains a latest reply over the speech limit instead of failing to synthesize it", async () => {
+    const { scope, ...fixture } = await transcriptFixture("main", "agent:main:tts-long");
+    const longReply = "Quarterly growth held steady in every region. ".repeat(5).trim();
+    appendTranscriptMessageSync(scope, {
+      message: { role: "assistant", content: [{ type: "text", text: longReply }] },
+    });
+    Object.assign(fixture.sessionEntry, loadSessionEntry(scope));
+    ttsMocks.resolveTtsConfig.mockReturnValue({ maxTextLength: 60 });
+
+    const result = await reply("/tts latest", {
+      ...fixture,
+      agentId: "main",
+      initialSessionEntry: structuredClone(fixture.sessionEntry),
+    });
+
+    expect(result.text).toBe(
+      `🎤 The latest reply is ${longReply.length} characters, over the 60-character limit for reading aloud. Ask for a short summary, then run /tts latest to hear it.`,
+    );
+    expect(ttsMocks.textToSpeech).not.toHaveBeenCalled();
+    expect(fixture.sessionEntry.lastTtsReadLatestHash).toBeUndefined();
+  });
 
   it("reads the latest assistant reply from the incognito transcript store", async () => {
     const { scope, ...fixture } = await transcriptFixture(

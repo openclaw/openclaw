@@ -1,22 +1,9 @@
-/**
- * `oc://` path syntax — universal addressing for the OpenClaw workspace.
- *
- *     oc://{file}[/{section}[/{item}[/{field}]]][?session={id}]
- *
- * Canonical round-trip contract: `formatOcPath(parseOcPath(s)) === s`
- * for canonical paths. Extra query parameters are ignored except for
- * the first non-empty `session=` value.
- *
- * @module @openclaw/oc-path/oc-path
- */
-
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { containsAsciiControlCharacter as hasControlChar } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { OcEmitSentinelError, REDACTED_SENTINEL } from "./sentinel.js";
 
 const OC_SCHEME = "oc://";
 
-// Hard caps bound resource use under pathological / hostile input.
 const MAX_PATH_LENGTH = 4096;
 export const MAX_SUB_SEGMENTS_PER_SLOT = 64;
 export const MAX_TRAVERSAL_DEPTH = 256;
@@ -26,7 +13,6 @@ const BOM = "﻿";
 const RESERVED_CHARS_RE = /[?&%]/;
 const SPECIAL_SEGMENT_RE = /^(?:\$first|\$last|\*\*?|#\d+|\+.*)$/;
 
-/** Render with `\xNN` escapes so error output is readable for invisible chars. */
 function printable(s: string): string {
   let out = "";
   for (let i = 0; i < s.length; i++) {
@@ -40,14 +26,6 @@ function printable(s: string): string {
   return out;
 }
 
-/**
- * Parsed `oc://` path. Components nest strictly: `item` implies
- * `section`, `field` implies `item`. `field` directly under file
- * addresses a frontmatter key; under item it addresses the value of a
- * `- key: value` bullet. `session` is an opaque raw scope string; it is
- * not percent-decoded and cannot contain control characters or reserved
- * query delimiters (`?`, `&`, `%`).
- */
 export interface OcPath {
   readonly file: string;
   readonly section?: string;
@@ -56,7 +34,6 @@ export interface OcPath {
   readonly session?: string;
 }
 
-/** `code` is the stable machine-readable tag; consumers match on `code`, not `message`. */
 export class OcPathError extends Error {
   readonly code: string;
 
@@ -71,8 +48,6 @@ function fail(message: string, code: string): never {
   throw new OcPathError(message, code);
 }
 
-// Reject absolute paths, parent-dir escapes, and control chars at every
-// entry point so a hostile struct can't smuggle a filesystem traversal.
 function validateFileSlot(file: string, contextInput: string): void {
   if (file.startsWith("/") || file.startsWith("\\") || /^[a-zA-Z]:/.test(file)) {
     fail(
@@ -128,7 +103,6 @@ export function parseOcPath(input: string): OcPath {
   }
 
   const afterScheme = withoutBom.slice(OC_SCHEME.length);
-  // Top-level split skips quoted keys so `"foo?bar"` isn't broken.
   const queryIndex = indexOfTopLevel(afterScheme, "?");
   const pathPart = queryIndex === -1 ? afterScheme : afterScheme.slice(0, queryIndex);
   const queryPart = queryIndex === -1 ? "" : afterScheme.slice(queryIndex + 1);
@@ -152,7 +126,7 @@ export function parseOcPath(input: string): OcPath {
     fail(`Too many segments in oc:// path (max 4): ${printable(input)}`, "OC_PATH_TOO_DEEP");
   }
 
-  for (const seg of segments) {
+  for (const [slotIndex, seg] of segments.entries()) {
     const subs = splitRespectingBrackets(seg, ".", input);
     if (subs.length > MAX_SUB_SEGMENTS_PER_SLOT) {
       fail(
@@ -161,6 +135,9 @@ export function parseOcPath(input: string): OcPath {
       );
     }
     for (const sub of subs) {
+      if (slotIndex === 0 && sub.length === 0 && file !== ".") {
+        continue;
+      }
       validateSubSegment(sub, input);
     }
   }
@@ -218,10 +195,6 @@ export function formatOcPath(path: OcPath): string {
     fail("Structural nesting violation: field requires item", "OC_PATH_NESTING");
   }
 
-  // Round-trip requires raw sub-segments to be quoted before
-  // concatenation, OR passed through if already in structural form
-  // (quoted, predicate, union, sentinel). Plain concatenation would
-  // silently split a raw `foo/bar` slot into two segments at parse.
   const formatSubSegment = (sub: string): string => {
     if (
       isQuotedSeg(sub) ||
@@ -252,9 +225,6 @@ export function formatOcPath(path: OcPath): string {
     return subs.map(formatSubSegment).join(".");
   };
 
-  // File slot uses lighter quoting than section/item/field: dots are
-  // normal in filenames (`AGENTS.md`); only quote when the file
-  // contains chars that would parse as structure (primarily `/`).
   const fileNeedsQuote = /[/[\]{}?&%"\\\s]/.test(path.file);
   const formattedFile = fileNeedsQuote ? quoteSeg(path.file) : path.file;
   let out = OC_SCHEME + formattedFile;
@@ -279,19 +249,12 @@ export function formatOcPath(path: OcPath): string {
       "OC_PATH_TOO_LONG",
     );
   }
-  // Path strings flow into telemetry / audit / error messages — refuse
-  // the redaction sentinel here so it can't slip past consumers.
   if (out.includes(REDACTED_SENTINEL)) {
     throw new OcEmitSentinelError(out);
   }
   return out;
 }
 
-/**
- * Positional tokens: `$first` / `$last` resolve to the first / last
- * index or declared key. They pick exactly one element, so they don't
- * trigger wildcard guards.
- */
 export const POS_FIRST = "$first";
 export const POS_LAST = "$last";
 
@@ -299,11 +262,6 @@ export function isPositionalSeg(seg: string): boolean {
   return seg === POS_FIRST || seg === POS_LAST;
 }
 
-/**
- * Ordinal addressing — `#N` targets the Nth item by document order.
- * Earns its keep on slug-addressed kinds (md items can share a slug
- * via `- foo: a` / `- foo: b`); `#0`/`#1` distinguish them.
- */
 export function isOrdinalSeg(seg: string): boolean {
   return /^#\d+$/.test(seg);
 }
@@ -321,7 +279,6 @@ export function parseArrayIndexSegment(seg: string, length: number): number | nu
   return Number.isSafeInteger(index) && index >= 0 && index < length ? index : null;
 }
 
-/** Indexable containers provide `size`; keyed containers provide ordered `keys`. */
 interface PositionalContainer {
   readonly indexable: boolean;
   readonly size: number;
@@ -347,26 +304,14 @@ export function resolvePositionalSeg(seg: string, container: PositionalContainer
   return null;
 }
 
-/**
- * Wildcard tokens permitted in `findOcPaths` patterns.
- * `*` matches one sub-segment; `**` matches zero or more (recursive).
- * Reject in resolve/set via `isPattern`.
- */
 export const WILDCARD_SINGLE = "*";
 export const WILDCARD_RECURSIVE = "**";
 
-/**
- * True iff any sub-segment is a multi-match pattern (`*`, `**`,
- * union `{a,b,c}`, or predicate `[k=v]`). Single-match verbs reject
- * these; only `findOcPaths` consumes them.
- */
 export function isPattern(path: OcPath): boolean {
   for (const slot of [path.section, path.item, path.field]) {
     if (slot === undefined) {
       continue;
     }
-    // Quote-aware split — `slot.split('.')` would shred quoted keys
-    // containing literal `*` and falsely flag them as wildcards.
     for (const sub of splitRespectingBrackets(slot, ".")) {
       if (
         sub === WILDCARD_SINGLE ||
@@ -381,7 +326,6 @@ export function isPattern(path: OcPath): boolean {
   return false;
 }
 
-/** Union segment `{a,b,c}` matches each comma-separated alternative. */
 export function isUnionSeg(seg: string): boolean {
   return seg.length >= 2 && seg.startsWith("{") && seg.endsWith("}");
 }
@@ -401,10 +345,6 @@ export function parseUnionSeg(seg: string): readonly string[] | null {
   return alts;
 }
 
-/**
- * Value predicate `[key<op>value]`. Operators: `=` `!=` (string),
- * `<` `<=` `>` `>=` (numeric). Multi-char tried before single-char.
- */
 type PredicateOp = "=" | "!=" | "<" | "<=" | ">" | ">=";
 
 const PREDICATE_OPS: readonly PredicateOp[] = ["!=", "<=", ">=", "<", ">", "="];
@@ -428,23 +368,20 @@ export function parsePredicateSeg(seg: string): PredicateSpec | null {
     return null;
   }
   const inner = seg.slice(1, -1);
-  // Leftmost operator wins; at each position, multi-char beats single
-  // (so `[a<=b]` parses as op=`<=`, not op=`<`).
   for (let i = 1; i < inner.length; i++) {
     for (const op of PREDICATE_OPS) {
       if (!inner.startsWith(op, i)) {
         continue;
       }
       if (i + op.length >= inner.length) {
-        continue;
-      } // empty value
+        return null;
+      }
       return { key: inner.slice(0, i), op, value: inner.slice(i + op.length) };
     }
   }
   return null;
 }
 
-// Numeric ops require both sides to coerce to finite numbers.
 export function evaluatePredicate(actual: string | null, pred: PredicateSpec): boolean {
   if (actual === null) {
     return false;
@@ -497,9 +434,6 @@ function extractSession(queryPart: string, input: string): string | undefined {
   return undefined;
 }
 
-// Walk `s` respecting `[...]`/`{...}`/`"..."` regions and quoted escapes.
-// `onChar` returns "stop" to short-circuit;
-// `onUnbalanced` (must throw) fires on bracket/brace/quote imbalance.
 type ScanCallback = (c: string, i: number, atTop: boolean) => "stop" | void;
 function scanBracketAware(s: string, onChar: ScanCallback, onUnbalanced: () => never): void {
   let depthBracket = 0;
@@ -582,7 +516,6 @@ export function splitRespectingBrackets(
   return out;
 }
 
-/** Flatten path slots without losing the distinction between quoted keys and selectors. */
 export function splitOcPathSlots(...slots: readonly (string | undefined)[]): string[] {
   return slots.flatMap((slot) => (slot === undefined ? [] : splitRespectingBrackets(slot, ".")));
 }
@@ -591,7 +524,6 @@ function isQuotedSeg(seg: string): boolean {
   return seg.length >= 2 && seg.startsWith('"') && seg.endsWith('"');
 }
 
-/** Decode a literal segment after selector dispatch has inspected its raw spelling. */
 export function unquoteSeg(seg: string): string {
   return isQuotedSeg(seg) ? seg.slice(1, -1).replace(/\\(["\\])/g, "$1") : seg;
 }
@@ -625,8 +557,6 @@ function validateSubSegment(sub: string, input: string): void {
     return;
   }
 
-  // Reserved characters used by the path grammar itself (`?`/`&`/`%`).
-  // Allowed inside predicate / union segments — those are content.
   if (!sub.startsWith("[") && !sub.startsWith("{")) {
     if (RESERVED_CHARS_RE.test(sub)) {
       fail(
@@ -638,8 +568,6 @@ function validateSubSegment(sub: string, input: string): void {
       fail(`Whitespace in oc:// segment "${sub}": ${printable(input)}`, "OC_PATH_WHITESPACE");
     }
   }
-  // `[...]` is either a predicate `[k<op>v]` or a literal sentinel
-  // (e.g. `[frontmatter]`). Mismatched brackets are rejected.
   const startsBracket = sub.startsWith("[");
   const endsBracket = sub.endsWith("]");
   if (startsBracket !== endsBracket) {
@@ -663,7 +591,6 @@ function validateSubSegment(sub: string, input: string): void {
         );
       }
     }
-    // Op-less brackets are literal sentinel segments (back-compat).
   }
   const startsBrace = sub.startsWith("{");
   const endsBrace = sub.endsWith("}");
@@ -683,7 +610,7 @@ function validateSubSegment(sub: string, input: string): void {
       fail(`Empty alternative in union "${sub}": ${printable(input)}`, "OC_PATH_MALFORMED_UNION");
     }
     for (const alternative of alternatives) {
-      if (isUnionSeg(alternative)) {
+      if (isUnionSeg(alternative) || isPredicateSeg(alternative)) {
         validateSubSegment(alternative, input);
       }
     }

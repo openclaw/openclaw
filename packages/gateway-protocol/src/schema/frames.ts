@@ -28,9 +28,23 @@ export const TickEventSchema = closedObject({
 export const ShutdownEventSchema = closedObject({
   reason: NonEmptyString,
   restartExpectedMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  updateRunId: Type.Optional(NonEmptyString),
 });
 
-/** Initial client hello/connect payload sent before the gateway accepts frames. */
+export const ModelCatalogRevisionSchema = Type.String({ pattern: "^[A-Za-z0-9_-]{43}$" });
+
+export const ModelCatalogTargetSchema = Type.Union([
+  closedObject({
+    agentId: Type.Optional(NonEmptyString),
+    sessionKey: Type.Optional(NonEmptyString),
+  }),
+  closedObject({
+    agentId: Type.Optional(NonEmptyString),
+    shortId: NonEmptyString,
+    slugHint: Type.Optional(NonEmptyString),
+  }),
+]);
+
 export const ConnectParamsSchema = closedObject({
   minProtocol: Type.Integer({ minimum: 1 }),
   maxProtocol: Type.Integer({ minimum: 1 }),
@@ -42,16 +56,13 @@ export const ConnectParamsSchema = closedObject({
     platform: NonEmptyString,
     deviceFamily: Type.Optional(NonEmptyString),
     modelIdentifier: Type.Optional(NonEmptyString),
-    /** Self-reported IANA zone. Bounded because the longest real name is well under this cap. */
     timeZone: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
     mode: GatewayClientModeSchema,
     instanceId: Type.Optional(NonEmptyString),
   }),
   caps: Type.Optional(Type.Array(NonEmptyString, { default: [] })),
-  /** Initial roster-body preference; exact subscriptions always receive complete messages. */
   includeSessionMessageBodies: Type.Optional(Type.Boolean()),
   commands: Type.Optional(Type.Array(NonEmptyString)),
-  /** Additive Computer Use declaration; the owning core contract validates its bounded shape. */
   computerUse: Type.Optional(Type.Unknown()),
   /** @deprecated Accepted for the shipped v1 node-host envelope; current hosts use runner inventory. */
   workerRuns: Type.Optional(WorkerAdmissionHandshakeSchema),
@@ -59,19 +70,9 @@ export const ConnectParamsSchema = closedObject({
   pathEnv: Type.Optional(Type.String()),
   role: Type.Optional(NonEmptyString),
   scopes: Type.Optional(Type.Array(NonEmptyString)),
-  /** Initial catalog read scope; method authorization still owns access. */
-  modelCatalog: Type.Optional(
-    Type.Union([
-      closedObject({
-        agentId: Type.Optional(NonEmptyString),
-        sessionKey: Type.Optional(NonEmptyString),
-      }),
-      closedObject({
-        agentId: Type.Optional(NonEmptyString),
-        shortId: NonEmptyString,
-        slugHint: Type.Optional(NonEmptyString),
-      }),
-    ]),
+  modelCatalog: Type.Optional(ModelCatalogTargetSchema),
+  knownModelCatalogRevision: Type.Optional(
+    Type.Union([Type.Literal(""), ModelCatalogRevisionSchema]),
   ),
   device: Type.Optional(
     closedObject({
@@ -96,6 +97,8 @@ export const ConnectParamsSchema = closedObject({
   userAgent: Type.Optional(Type.String()),
 });
 
+const HelloFeatureCatalogRevisionSchema = Type.String({ pattern: "^[A-Za-z0-9_-]{43}$" });
+
 export const HelloOkSchema = closedObject({
   type: Type.Literal("hello-ok"),
   protocol: Type.Integer({ minimum: 1 }),
@@ -108,19 +111,42 @@ export const HelloOkSchema = closedObject({
     controlUiBuildSource: Type.Optional(stringLiteralUnion(["bundled", "configured"])),
     connId: NonEmptyString,
   }),
-  features: closedObject({
-    methods: Type.Array(NonEmptyString),
-    events: Type.Array(NonEmptyString),
-    capabilities: Type.Optional(Type.Array(NonEmptyString)),
-  }),
+  // Keep an object for native codegen; retain the compact wire constraints.
+  features: Type.Object(
+    {
+      catalogRevision: Type.Optional(HelloFeatureCatalogRevisionSchema),
+      catalogUnchanged: Type.Optional(Type.Literal(true)),
+      methods: Type.Array(NonEmptyString),
+      events: Type.Array(NonEmptyString),
+      capabilities: Type.Optional(Type.Array(NonEmptyString)),
+    },
+    {
+      additionalProperties: false,
+      allOf: [
+        Type.Union([
+          closedObject({
+            catalogRevision: Type.Optional(HelloFeatureCatalogRevisionSchema),
+            catalogUnchanged: Type.Optional(Type.Never()),
+            methods: Type.Array(NonEmptyString),
+            events: Type.Array(NonEmptyString),
+            capabilities: Type.Optional(Type.Array(NonEmptyString)),
+          }),
+          closedObject({
+            catalogRevision: HelloFeatureCatalogRevisionSchema,
+            catalogUnchanged: Type.Literal(true),
+            methods: Type.Array(NonEmptyString, { maxItems: 0 }),
+            events: Type.Array(NonEmptyString, { maxItems: 0 }),
+            capabilities: Type.Optional(Type.Never()),
+          }),
+        ]),
+      ],
+    },
+  ),
   snapshot: SnapshotSchema,
-  // Public Control UI origin and mount path, independent of local SSH tunnels.
   controlUiUrl: Type.Optional(NonEmptyString),
-  // Additive: Control UI mount path on this listener, for clients that reach it by host and port.
+  controlUiClawUrl: Type.Optional(NonEmptyString),
   controlUiBasePath: Type.Optional(NonEmptyString),
-  // Additive: plugin-declared Control UI tabs (surface "tab" descriptors).
   controlUiTabs: Type.Optional(Type.Array(ControlUiPluginTabSchema)),
-  // Additive: active plugin widget kinds whose renderers ship in the trusted UI bundle.
   controlUiWidgetKinds: Type.Optional(Type.Array(ControlUiPluginWidgetKindSchema)),
   controlUiLinkReaders: Type.Optional(Type.Array(ControlUiLinkReaderDescriptorSchema)),
   pluginSurfaceUrls: Type.Optional(Type.Record(NonEmptyString, NonEmptyString)),
@@ -141,8 +167,8 @@ export const HelloOkSchema = closedObject({
     recoveryScope: Type.Optional(NonEmptyString),
     role: NonEmptyString,
     scopes: Type.Array(NonEmptyString),
-    // Presentation only: device approval cannot exceed this authenticated role ceiling.
     roleAllowsAdmin: Type.Optional(Type.Boolean()),
+    profileActivityViewerId: Type.Optional(Type.Union([UserProfileIdSchema, Type.Null()])),
     sessionCap: Type.Optional(stringLiteralUnion(["write", "suggest", "view", "invited", "none"])),
     issuedAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
     deviceTokens: Type.Optional(
@@ -160,15 +186,11 @@ export const HelloOkSchema = closedObject({
     maxPayload: Type.Integer({ minimum: 1 }),
     maxBufferedBytes: Type.Integer({ minimum: 1 }),
     tickIntervalMs: Type.Integer({ minimum: 1 }),
-    // Additive: unconditional decoded-size ceilings for chat attachments, so
-    // clients can validate a file before sending instead of hardcoding guesses.
-    // Per attachment, not per frame: the encoded request must still fit
-    // `maxPayload`. MIME acceptance and per-message counts stay server-side
-    // because they depend on the entrypoint, resolved model, and payload sniffing.
     attachments: Type.Optional(
       closedObject({
         maxBytes: Type.Integer({ minimum: 1 }),
         maxImageBytes: Type.Integer({ minimum: 1 }),
+        maxVideoUploadBytes: Type.Optional(Type.Integer({ minimum: 1 })),
       }),
     ),
     allowedSessionVisibilities: Type.Optional(Type.Array(SessionVisibilitySchema)),
@@ -176,7 +198,6 @@ export const HelloOkSchema = closedObject({
   }),
 });
 
-/** Client request frame envelope; `method` selects the payload validator. */
 export const RequestFrameSchema = closedObject({
   type: Type.Literal("req"),
   id: NonEmptyString,
@@ -194,7 +215,6 @@ export const ResponseFrameSchema = closedObject({
   error: Type.Optional(ErrorShapeSchema),
 });
 
-/** Server event frame envelope; `event` selects the payload validator. */
 export const EventFrameSchema = closedObject({
   type: Type.Literal("event"),
   event: NonEmptyString,
@@ -204,16 +224,11 @@ export const EventFrameSchema = closedObject({
   recipientProfileId: Type.Optional(UserProfileIdSchema),
 });
 
-// Discriminated union of all top-level frames. Using a discriminator makes
-// downstream codegen (quicktype) produce tighter types instead of all-optional
-// blobs.
 export const GatewayFrameSchema = Type.Union(
   [RequestFrameSchema, ResponseFrameSchema, EventFrameSchema],
   { discriminator: "type" },
 );
 
-// Frame types are owner-local because they cross the public client/plugin SDK.
-// Keeping them off the aggregate registry avoids retaining every RPC schema.
 export type ConnectParams = Static<typeof ConnectParamsSchema>;
 export type HelloOk = Static<typeof HelloOkSchema>;
 export type RequestFrame = Static<typeof RequestFrameSchema>;
@@ -221,7 +236,5 @@ export type ResponseFrame = Static<typeof ResponseFrameSchema>;
 export type EventFrame = Static<typeof EventFrameSchema>;
 export type GatewayFrame = Static<typeof GatewayFrameSchema>;
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type TickEvent = Static<typeof TickEventSchema>;
 export type ShutdownEvent = Static<typeof ShutdownEventSchema>;

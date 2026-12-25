@@ -30,7 +30,7 @@ vi.mock("./pw-session.js", () => session);
 const pw = await import("./pw-tools-core.interactions.actions.js");
 const { waitForViaPlaywright } = await import("./pw-tools-core.interactions.content.js");
 
-const target = { cdpUrl: "http://127.0.0.1:18792", targetId: "tab-1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", targetId: "tab-1" };
 const strict = { ...target, ssrfPolicy: { allowPrivateNetwork: false } };
 const proxied = { ...strict, browserProxyMode: "explicit-browser-proxy" } as const;
 
@@ -91,7 +91,8 @@ function policyFailure(message = "browser navigation blocked by policy") {
 
 function expectQuarantined() {
   expect(session.quarantineBlockedNavigationTarget).toHaveBeenCalledWith({
-    ...target,
+    cdpUrl: target.cdpUrl,
+    targetId: target.targetId,
     page: pageState.page,
   });
 }
@@ -154,6 +155,7 @@ describe("pw-tools-core browser SSRF guards", () => {
           expect(poll()).toBe(true);
         }
         currentUrl = "https://93.184.216.34/target";
+        return { dispose: async () => {} };
       });
       const { documentHandle } = documentPage(waitForFunction, {
         url: () => currentUrl,
@@ -483,7 +485,7 @@ describe("pw-tools-core browser SSRF guards", () => {
       );
     } else {
       expect(session.forceDisconnectPlaywrightForTarget).toHaveBeenCalledWith({
-        ...strict,
+        ...target,
         page: pageState.page,
       });
     }

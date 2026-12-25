@@ -43,7 +43,6 @@ function validateGatewayUrl(gatewayUrl: string): void {
 }
 
 function validateResumeHandoffFields(sessionKey: string, gatewayUrl: string): void {
-  // The handoff contract counts graphemes, independently of JSON Schema maxLength.
   if (
     sessionKey.length === 0 ||
     Guard.GraphemeCount(sessionKey) > CHAT_SEND_SESSION_KEY_MAX_LENGTH ||
@@ -60,7 +59,7 @@ function encodeBase64Url(bytes: Uint8Array): string {
   for (const byte of bytes) {
     binary += String.fromCharCode(byte);
   }
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/[=]+$/u, "");
 }
 
 function decodeBase64Url(encoded: string): Uint8Array {

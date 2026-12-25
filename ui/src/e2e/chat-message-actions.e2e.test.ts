@@ -11,7 +11,6 @@ const suite = createControlUiE2eSuite({
   unavailableMessage: (executablePath) => `Playwright Chromium is unavailable at ${executablePath}`,
 });
 
-// Pad past the transport preview limit while retaining representative Markdown.
 const FULL_ASSISTANT_CONTENT_FILLER_LINE =
   "Repeat neutral filler text to exceed the transport preview limit while staying deterministic and readable.\n";
 
@@ -268,6 +267,7 @@ suite.define(() => {
         has: page.getByRole("button", { name: "Cancel reply" }),
       });
       await replyText(preview).toBe(fileName);
+      const author = await preview.locator(".chat-reply-attribution__name").textContent();
       await preview.getByRole("button", { name: "Cancel reply" }).click();
       await bubble.click({ button: "right", position: { x: 2, y: 2 } });
       await page
@@ -281,7 +281,7 @@ suite.define(() => {
       const sent = await gateway.waitForRequest("chat.send");
       expect(sent.params).toMatchObject({ message: text, replyToId: sourceId });
       const sentPreview = page.locator(".chat-reply-attribution--inline");
-      await pollCount(sentPreview.getByRole("button")).toBe(1);
+      await pollCount(sentPreview.getByRole("button", { name: `Replying to ${author}` })).toBe(1);
       await sentPreview.getByRole("button").click();
       await expect
         .poll(() =>
@@ -562,7 +562,6 @@ suite.define(() => {
       const groupedToolBubble = page.locator('.chat-bubble[data-entry-id="oversized-tool-1"]');
       await groupedToolBubble.waitFor({ state: "visible" });
       expect(await groupedToolBubble.getAttribute("data-message-text")).toBe(oversizedNotice);
-      // A late scroll-to-latest affordance can cover the press before contextmenu fires.
       await groupedToolBubble.evaluate((element) => {
         element.addEventListener(
           "mousedown",

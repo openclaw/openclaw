@@ -1,7 +1,4 @@
-// Skill authoring for the calling plugin's own per-agent skills root (its manifest
-// `agentSkillsDir`). The host resolves that root from the plugin invocation scope, keeps path
-// confinement, limits, frontmatter rules and the security scan, refreshes discovery, and
-// dispatches `skill_changed`; plugins keep their own naming, versioning and messages.
+import path from "node:path";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { captureCurrentPluginInstanceAuthority } from "../plugins/plugin-instance-scope.js";
 import * as authoring from "../skills/lifecycle/skill-authoring.js";
@@ -18,11 +15,6 @@ export {
   type SkillAuthoringFinding,
 } from "../skills/lifecycle/skill-authoring.js";
 
-/**
- * Validates one file's next content against the same rules `writeSkillFile` enforces: the path
- * must be `SKILL.md` or an allowed support path, then frontmatter, limits, and the security scan.
- * Returns the SKILL.md description. Throws SkillAuthoringError.
- */
 export function validateSkillFile(
   params: Parameters<typeof authoring.validateSkillFileContent>[0],
 ): { description?: string } {
@@ -32,14 +24,8 @@ export function validateSkillFile(
   });
 }
 
-/** The agent whose skills the calling plugin reads or changes. */
 export type SkillAuthoringTarget = { config: OpenClawConfig; agentId: string };
 
-/**
- * Resolves the calling plugin's skills root and live authority from the host runtime scope.
- * A replaced, disabled, or unloaded plugin, or one whose manifest declares no
- * `agentSkillsDir`, is refused.
- */
 function captureSkillsRoot(operation: string, target: SkillAuthoringTarget) {
   const authority = captureCurrentPluginInstanceAuthority();
   if (!authority) {
@@ -63,12 +49,10 @@ function captureSkillsRoot(operation: string, target: SkillAuthoringTarget) {
   return { skillsRoot, pluginId: record.id, assertCurrent };
 }
 
-/** The calling plugin's skills root for one agent, for listing its skills. */
 export function resolveSkillsRoot(target: SkillAuthoringTarget): string {
   return captureSkillsRoot("resolveSkillsRoot", target).skillsRoot;
 }
 
-/** Bounded read of one skill file that refuses links; null when it does not exist. */
 export async function readSkillFile(
   params: SkillAuthoringTarget & { skillName: string; filePath: string },
 ): Promise<string | null> {
@@ -80,7 +64,6 @@ export async function readSkillFile(
   );
 }
 
-/** Regular files of one skill, SKILL.md first; links and dot entries are skipped. */
 export async function listSkillFiles(
   params: SkillAuthoringTarget & { skillName: string },
 ): Promise<{ files: string[]; sizeBytes: number; updatedAtMs: number }> {
@@ -88,33 +71,84 @@ export async function listSkillFiles(
   return await authoring.listSkillDirFiles(authoring.resolveSkillDir(skillsRoot, params.skillName));
 }
 
-/** Validates, then writes one file of one skill. */
+function resolveSkillCopyDir(skillsRoot: string, copyDir: string): string {
+  if (path.isAbsolute(copyDir)) {
+    throw new authoring.SkillAuthoringError(
+      "path_escape",
+      `Skill copy "${copyDir}" must be relative.`,
+    );
+  }
+  let dir = skillsRoot;
+  for (const segment of copyDir.split(/[\\/]/u)) {
+    dir = authoring.resolveSkillDir(dir, segment);
+  }
+  return dir;
+}
+
+export async function readSkillCopyFile(
+  params: SkillAuthoringTarget & { copyDir: string; filePath: string },
+): Promise<string | null> {
+  const { skillsRoot } = captureSkillsRoot("readSkillCopyFile", params);
+  return await authoring.readSkillDirFile(
+    resolveSkillCopyDir(skillsRoot, params.copyDir),
+    authoring.normalizeSkillFilePath(params.filePath),
+  );
+}
+
+export async function listSkillCopyFiles(
+  params: SkillAuthoringTarget & { copyDir: string },
+): Promise<{ files: string[]; sizeBytes: number; updatedAtMs: number }> {
+  const { skillsRoot } = captureSkillsRoot("listSkillCopyFiles", params);
+  return await authoring.listSkillDirFiles(resolveSkillCopyDir(skillsRoot, params.copyDir));
+}
+
+function composeAssertCurrent(host: () => void, caller?: () => void): () => void {
+  return caller
+    ? () => {
+        host();
+        caller();
+      }
+    : host;
+}
+
 export async function writeSkillFile(
   params: SkillAuthoringTarget & {
     skillName: string;
     filePath: string;
     content: string;
     maxSkillBytes?: number;
+    assertCurrent?: () => void;
   },
 ): Promise<{ description?: string }> {
   const { skillsRoot, assertCurrent } = captureSkillsRoot("writeSkillFile", params);
-  return await authoring.writeSkillRootFile({ ...params, skillsRoot, assertCurrent });
+  return await authoring.writeSkillRootFile({
+    ...params,
+    skillsRoot,
+    assertCurrent: composeAssertCurrent(assertCurrent, params.assertCurrent),
+  });
 }
 
-/** Removes one support file; SKILL.md goes only with the whole skill. */
 export async function removeSkillFile(
-  params: SkillAuthoringTarget & { skillName: string; filePath: string },
+  params: SkillAuthoringTarget & {
+    skillName: string;
+    filePath: string;
+    assertCurrent?: () => void;
+  },
 ): Promise<void> {
   const { skillsRoot, assertCurrent } = captureSkillsRoot("removeSkillFile", params);
-  await authoring.removeSkillRootFile({ ...params, skillsRoot, assertCurrent });
+  await authoring.removeSkillRootFile({
+    ...params,
+    skillsRoot,
+    assertCurrent: composeAssertCurrent(assertCurrent, params.assertCurrent),
+  });
 }
 
-/**
- * Runs one skill change, then refreshes discovery and dispatches `skill_changed` once with
- * `source: "plugin"` and the calling plugin's id. Serialize overlapping changes in the plugin.
- */
 export async function commitSkillChange<T>(
-  params: SkillAuthoringTarget & { skillName: string; apply: () => Promise<T> },
+  params: SkillAuthoringTarget & {
+    skillName: string;
+    apply: () => Promise<T>;
+    beforeDispatch?: (result: T) => Promise<void>;
+  },
 ): Promise<T> {
   const { skillsRoot, pluginId, assertCurrent } = captureSkillsRoot("commitSkillChange", params);
   return await authoring.commitSkillRootChange({

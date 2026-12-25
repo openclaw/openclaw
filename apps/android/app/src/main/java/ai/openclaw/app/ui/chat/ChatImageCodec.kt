@@ -3,19 +3,21 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.SharedAttachment
 import ai.openclaw.app.SharedAttachmentKind
 import ai.openclaw.app.UnsupportedSharedAttachmentException
-import ai.openclaw.app.canonicalSharedAttachmentMimeType
 import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.CHAT_IMAGE_MAX_BASE64_CHARS
+import ai.openclaw.app.chat.runCatchingCancellable
 import ai.openclaw.app.node.JpegSizeLimiter
 import ai.openclaw.app.sharedAttachmentDisplayName
 import ai.openclaw.app.sharedAttachmentKindForMimeType
 import ai.openclaw.app.sharedAttachmentMimeTypeForAdmission
+import ai.openclaw.app.takeUtf16Safe
 import ai.openclaw.app.ui.image.imageSampleSize
 import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.LruCache
 import androidx.core.graphics.scale
@@ -43,45 +45,35 @@ private val decodedBitmapCache =
 internal fun loadPickedMediaOrDocumentAttachment(
   resolver: ContentResolver,
   uri: Uri,
-): PendingAttachment {
-  val mimeType =
-    sharedAttachmentMimeTypeForAdmission(resolver.getType(uri)) { sharedAttachmentDisplayName(resolver, uri) }
-  val kind = sharedAttachmentKindForMimeType(mimeType) ?: throw UnsupportedSharedAttachmentException()
-  return loadSharedAttachment(resolver, SharedAttachment(uri = uri, kind = kind, mimeType = requireNotNull(mimeType)))
-}
+): PendingAttachment = loadProviderAttachment(resolver, uri, shared = null)
 
 /** Revalidates provider MIME metadata while the sender grant is live, then loads bounded bytes. */
 internal fun loadSharedAttachment(
   resolver: ContentResolver,
   attachment: SharedAttachment,
+): PendingAttachment = loadProviderAttachment(resolver, attachment.uri, shared = attachment)
+
+private fun loadProviderAttachment(
+  resolver: ContentResolver,
+  uri: Uri,
+  shared: SharedAttachment?,
 ): PendingAttachment {
-  val providerMimeType = canonicalSharedAttachmentMimeType(resolver.getType(attachment.uri))
-  // A generic provider type must not undo an extension that already matched the allowlist.
   val mimeType =
-    if (providerMimeType == null || providerMimeType == "application/octet-stream") {
-      attachment.mimeType
-    } else {
-      providerMimeType
-    }
+    sharedAttachmentMimeTypeForAdmission(resolver.getType(uri), shared?.mimeType) { sharedAttachmentDisplayName(resolver, uri) }
+      ?: throw UnsupportedSharedAttachmentException()
   val kind = sharedAttachmentKindForMimeType(mimeType) ?: throw UnsupportedSharedAttachmentException()
-  if (
-    providerMimeType != null &&
-    providerMimeType != "application/octet-stream" &&
-    (kind != attachment.kind || mimeType != attachment.mimeType)
-  ) {
-    throw IllegalStateException("attachment type changed")
-  }
-  if (kind == SharedAttachmentKind.Image) return loadSizedImageAttachment(resolver, attachment.uri)
+  check(shared == null || (kind == shared.kind && mimeType == shared.mimeType)) { "attachment type changed" }
+  if (kind == SharedAttachmentKind.Image) return loadSizedImageAttachment(resolver, uri)
 
   val maxBytes = chatComposerAttachmentDecodedByteLimit(mimeType)
-  val bytes = readBoundedAttachmentBytes(resolver, attachment.uri, maxBytes)
+  val bytes = readBoundedAttachmentBytes(resolver, uri, maxBytes)
   return PendingAttachment(
-    id = attachment.uri.toString() + "#" + System.currentTimeMillis(),
-    fileName = sharedAttachmentFileName(resolver, attachment.uri),
+    id = uri.toString() + "#" + System.currentTimeMillis(),
+    fileName = sharedAttachmentFileName(resolver, uri),
     mimeType = mimeType,
     base64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
     videoThumbnailBase64 =
-      if (kind == SharedAttachmentKind.Video) loadVideoThumbnailBase64(resolver, attachment.uri) else null,
+      if (kind == SharedAttachmentKind.Video) loadVideoThumbnailBase64(resolver, uri) else null,
   )
 }
 
@@ -123,6 +115,14 @@ private fun readBoundedAttachmentBytes(
   uri: Uri,
   maxBytes: Long,
 ): ByteArray {
+  val declaredSize =
+    runCatchingCancellable {
+      resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+        val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+        if (index >= 0 && cursor.moveToFirst() && !cursor.isNull(index)) cursor.getLong(index) else null
+      }
+    }.getOrNull()
+  if (declaredSize != null && declaredSize > maxBytes) throw IllegalStateException("attachment too large")
   val output = ByteArrayOutputStream()
   resolver.openInputStream(uri).use { input ->
     requireNotNull(input) { "attachment unavailable" }
@@ -147,7 +147,7 @@ private fun sharedAttachmentFileName(
   return raw
     .replace(Regex("[\\p{Cc}/\\\\]"), "_")
     .trim()
-    .take(128)
+    .takeUtf16Safe(128)
     .ifEmpty { "attachment" }
 }
 

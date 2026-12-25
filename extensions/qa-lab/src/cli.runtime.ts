@@ -26,14 +26,21 @@ import {
   type QaGatewayChildCommand,
 } from "./gateway-child-command.js";
 import type { QaCliBackendAuthMode } from "./gateway-child.js";
-import { renderJsonlReplayMarkdownReport, runJsonlReplay } from "./jsonl-replay.js";
+import { selectsGoogleUltraLiveQa } from "./google-ultra-admission.js";
+import {
+  JSONL_REPLAY_NOT_RUN,
+  inspectJsonlReplayFixtures,
+  renderJsonlReplayMarkdownReport,
+} from "./jsonl-replay.js";
 import { startQaLabServer } from "./lab-server.js";
 import { runQaManualLane } from "./manual-lane.runtime.js";
 import { resolveQaRuntimeModelPair } from "./model-selection.runtime.js";
 import { runQaMultipass } from "./multipass.runtime.js";
 import { resolveQaChannelDriverSelection } from "./profile-channel-selection.runtime.js";
 import { qaProfileEvidencePlan } from "./profile-evidence-plan.js";
+import { matchesQaProfileEvidenceShard } from "./profile-evidence-sharding.js";
 import {
+  defaultQaProfileProviderMode,
   resolveQaRunProfileExecutionSelection,
   resolveQaRunProfileMembership,
 } from "./profile-planning.js";
@@ -76,7 +83,12 @@ import {
 } from "./scorecard-taxonomy.js";
 import { isQaSelfCheckSuccessful } from "./self-check.js";
 import { runQaSuiteWithInfraRetry } from "./suite-infra-retry.js";
-import { runQaFlowSuiteFromRuntime, runQaSuite } from "./suite-launch.runtime.js";
+import {
+  runQaFlowSuiteFromRuntime,
+  runQaSuite,
+  runQaSuiteFromLocalCli,
+} from "./suite-launch.runtime.js";
+import { resolveQaEfficiencyBenchmarkModels } from "./suite-model-selection.js";
 import {
   resolveQaSuiteScenarioChannel,
   resolveQaSuiteScenarioChannels,
@@ -142,6 +154,7 @@ export type QaSuiteCommandOptions = QaScenarioRunCommandOptions & {
   preflight?: boolean;
   runtimePair?: string;
   runtimePairLane?: string[];
+  tokenEfficiency?: boolean;
   sutAccountId?: string;
   credentialFile?: string;
   credentialSource?: string;
@@ -330,8 +343,6 @@ async function resolveExternalQaCandidateCommand(
     fs.realpath(harnessRepoRoot),
     fs.realpath(repoRoot),
   ]);
-  // An explicit path may be "." or a symlink back to this harness checkout.
-  // Only a different checkout needs candidate-owned CLI setup and state writes.
   if (targetRepoRoot === realHarnessRepoRoot) {
     return undefined;
   }
@@ -554,7 +565,6 @@ export async function runQaProfileCommand(opts: QaProfileCommandOptions) {
   if (!scorecardReport.taxonomy) {
     throw new Error("QA profile evidence requires a taxonomy identity.");
   }
-  // Capture before the suite runs so later taxonomy reads cannot rebind its evidence.
   const taxonomyIdentity = { ...scorecardReport.taxonomy.identity };
   const proofRequirements = profileReport.proofRequirements;
   const evidenceMode = opts.evidenceMode ?? profileReport.evidenceMode;
@@ -580,7 +590,7 @@ export async function runQaProfileCommand(opts: QaProfileCommandOptions) {
   const taxonomyScenarios = membership.selectedScenarios;
   const missingScenarioIds = membership.excludedScenarioIds;
   const providerMode =
-    opts.providerMode ?? (profile === "smoke-ci" ? "mock-openai" : DEFAULT_QA_LIVE_PROVIDER_MODE);
+    opts.providerMode ?? defaultQaProfileProviderMode(profileReport.channelDriver);
   const normalizedProviderMode = normalizeQaProviderMode(providerMode);
   const primaryModel = opts.primaryModel?.trim() || defaultQaModelForMode(normalizedProviderMode);
   const missingScenarioIdSet = new Set(missingScenarioIds);
@@ -595,6 +605,7 @@ export async function runQaProfileCommand(opts: QaProfileCommandOptions) {
     resolveQaChannelDriverSelection(profileReport.channelDriver);
   const executionSelection = resolveQaRunProfileExecutionSelection({
     scenarios: executionScenarios,
+    explicitScenarioSelection: requestedScenarioIds.length > 0,
     providerMode: normalizedProviderMode,
     primaryModel,
     channelDriver: profileReport.channelDriver,
@@ -708,9 +719,18 @@ async function setQaSuiteCommandExitCode(
   opts: Pick<QaSuiteCommandOptions, "allowFailures" | "explicitScenarioSelection">,
 ) {
   const allowFailures = opts.allowFailures === true;
+  // Actions partitions implicit profile membership with repeated --scenario flags.
+  // Only an exact planned shard inherits the profile's report-only skip policy.
+  const { QA_PROFILE: profile, QA_SHARD_ID: shardId } = process.env;
+  const plannedShard =
+    process.env.GITHUB_ACTIONS === "true" &&
+    profile &&
+    profile === process.env.OPENCLAW_QA_PROFILE &&
+    shardId &&
+    matchesQaProfileEvidenceShard(profile, shardId, scenarioIds);
   const blockingScenarioCount = await readQaSuiteFailedOrSkippedScenarioCountFromFile(summaryPath, {
     optionalScenarioNames:
-      (opts.explicitScenarioSelection ?? scenarioIds.length > 0)
+      (opts.explicitScenarioSelection ?? scenarioIds.length > 0) && !plannedShard
         ? undefined
         : resolveQaReportOnlyOptionalScenarioNames(readQaScenarioPack().scenarios),
     requireExecutedScenario: allowFailures,
@@ -724,7 +744,12 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
   const repoRoot = path.resolve(opts.repoRoot ?? process.cwd());
   const transportId = normalizeQaTransportId(opts.transportId);
   const runner = (opts.runner ?? "host").trim().toLowerCase();
-  const runtimePair = parseQaRuntimePair(opts.runtimePair);
+  if (opts.tokenEfficiency && opts.preflight) {
+    throw new Error("--token-efficiency requires a suite run, not a bootstrap preflight.");
+  }
+  const runtimePair = parseQaRuntimePair(
+    opts.runtimePair?.trim() || (opts.tokenEfficiency ? "openclaw,codex" : undefined),
+  );
   const providerMode = normalizeQaProviderMode(opts.providerMode);
   const claudeCliAuthMode = parseQaCliBackendAuthMode(opts.cliAuthMode);
   const primaryModel = opts.primaryModel?.trim() || undefined;
@@ -787,8 +812,6 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
           providerMode,
           primaryModel: primaryModel ?? defaultQaModelForMode(providerMode),
           channelDriver,
-          // Without an override, discover every declared channel here; the host suite launcher
-          // owns partitioning mixed Crabline runs, while explicit scenario IDs bypass this filter.
           channel: opts.channel,
           claudeCliAuthMode,
         })
@@ -831,6 +854,17 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
   if (runner === "multipass" && liveChannelId) {
     throw new Error("--channel-driver live with --channel requires --runner host.");
   }
+  const benchmarkModels = opts.tokenEfficiency
+    ? await resolveQaEfficiencyBenchmarkModels({
+        providerMode: opts.providerMode === undefined ? undefined : providerMode,
+        primaryModel,
+        alternateModel,
+        scenarioIds,
+        scenarios: opts.scenarioDefinitions ?? readQaScenarioPack().scenarios,
+      })
+    : undefined;
+  const suiteProviderMode =
+    benchmarkModels?.providerMode ?? (opts.providerMode !== undefined ? providerMode : undefined);
   if (runner === "multipass") {
     rejectNonFlowScenarioIds({ option: "--runner multipass", scenarioIds });
     const thinkingDefault = parseQaThinkingLevel("--thinking", opts.thinking);
@@ -838,9 +872,9 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
       repoRoot,
       outputDir: resolveRepoRelativeOutputDir(repoRoot, opts.outputDir),
       transportId,
-      ...(opts.providerMode !== undefined ? { providerMode } : {}),
-      primaryModel,
-      alternateModel,
+      ...(suiteProviderMode !== undefined ? { providerMode: suiteProviderMode } : {}),
+      primaryModel: benchmarkModels?.primaryModel ?? primaryModel,
+      alternateModel: benchmarkModels?.alternateModel ?? alternateModel,
       fastMode: opts.fastMode,
       ...(thinkingDefault ? { thinkingDefault } : {}),
       allowFailures: true,
@@ -850,6 +884,7 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
         ? { concurrency: parseQaPositiveIntegerOption("--concurrency", opts.concurrency) }
         : {}),
       ...(runtimePair ? { runtimePair } : {}),
+      tokenEfficiency: opts.tokenEfficiency,
       ...(channelDriver && channelId ? { channelDriver, channelId } : {}),
       ...(opts.enabledPluginIds !== undefined ? { enabledPluginIds: opts.enabledPluginIds } : {}),
       image: opts.image,
@@ -903,13 +938,11 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
     return undefined;
   }
   const thinkingDefault = parseQaThinkingLevel("--thinking", opts.thinking);
-  // Only isolated live adapters may share the host budget; keep disposable
-  // servers bounded even when a caller requests a larger suite concurrency.
   const liveConcurrencyLimit =
     liveAdapterFactory?.isolatesInstances === true
       ? QA_CHANNEL_DEFAULT_SUITE_CONCURRENCY
       : undefined;
-  const runtimeResult = await runQaSuite({
+  const runParams: Parameters<typeof runQaSuite>[0] = {
     repoRoot,
     outputDir: resolveRepoRelativeOutputDir(repoRoot, opts.outputDir),
     evidenceMode: opts.evidenceMode,
@@ -932,9 +965,9 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
         }
       : {}),
     ...(channelId ? { channelId } : {}),
-    ...(opts.providerMode !== undefined ? { providerMode } : {}),
-    primaryModel,
-    alternateModel,
+    ...(suiteProviderMode !== undefined ? { providerMode: suiteProviderMode } : {}),
+    primaryModel: benchmarkModels?.primaryModel ?? primaryModel,
+    alternateModel: benchmarkModels?.alternateModel ?? alternateModel,
     fastMode: opts.fastMode,
     failFast: opts.failFast,
     ...(thinkingDefault ? { thinkingDefault } : {}),
@@ -957,8 +990,15 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
         ? { concurrency: parseQaPositiveIntegerOption("--concurrency", opts.concurrency) }
         : {}),
     ...(runtimePair ? { runtimePair } : {}),
+    ...(opts.tokenEfficiency ? { runtimeSelection: "configured" } : {}),
     ...(sutOpenClawCommand ? { sutOpenClawCommand } : {}),
-  });
+  };
+  const runtimeResult = selectsGoogleUltraLiveQa(runParams.providerMode, runParams.scenarioIds)
+    ? await runQaSuiteFromLocalCli(
+        runParams,
+        opts.explicitScenarioSelection === false ? [] : (opts.scenarioIds ?? []),
+      )
+    : await runQaSuite(runParams);
   const result = runtimeResult.result;
   if (runtimeResult.executionKind === "flow") {
     process.stdout.write(`QA suite watch: ${runtimeResult.result.watchUrl}\n`);
@@ -1034,18 +1074,18 @@ export async function runQaJsonlReplayCommand(opts: {
   const transcriptDir = path.resolve(repoRoot, opts.transcripts ?? "qa/scenarios/jsonl-replay");
   const outputDir = resolveQaCommandOutputDir(repoRoot, opts.outputDir, "jsonl-replay");
   await fs.mkdir(outputDir, { recursive: true });
-  const result = await runJsonlReplay(transcriptDir);
+  const result = await inspectJsonlReplayFixtures(transcriptDir);
   await writeQaCliReport(
     outputDir,
     "qa-jsonl-replay",
     renderJsonlReplayMarkdownReport({
       generatedAt: new Date().toISOString(),
-      providerMode,
-      runtimePair: [runtimePair[0], runtimePair[1]],
       transcripts: result.transcripts,
     }),
     result,
   );
+  process.stderr.write(`${JSONL_REPLAY_NOT_RUN}\n`);
+  process.exitCode = 1;
 }
 
 export async function runQaCharacterEvalCommand(opts: {
@@ -1109,7 +1149,6 @@ export async function runQaManualLaneCommand(
     opts.providerMode === undefined
       ? DEFAULT_QA_LIVE_PROVIDER_MODE
       : normalizeQaProviderMode(opts.providerMode);
-  // `--model` is a one-model probe unless the operator also supplies `--alt-model`.
   const primaryModel = opts.primaryModel?.trim();
   const models = resolveQaRuntimeModelPair({
     providerMode,
@@ -1293,5 +1332,3 @@ export async function runQaDockerUpCommand(opts: Parameters<typeof runQaDockerUp
   process.stdout.write(`Gateway UI: ${result.gatewayUrl}\n`);
   process.stdout.write(`Stop: ${result.stopCommand}\n`);
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

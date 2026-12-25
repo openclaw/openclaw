@@ -114,12 +114,19 @@ describe.each(["acme", "openai"])("%s session account readiness", (provider) => 
     });
   });
 
-  it.each(["expired-token", "missing", "wrong-provider", "unresolved-oauth"])(
+  it.each(["expired-token", "missing", "drifted-provider", "unresolved-oauth"])(
     "rejects an invalid %s pin before considering shared credentials",
     (state) => {
       const pin = `${provider}:selected`;
       const shared = `${provider}:shared`;
-      const config: OpenClawConfig = { auth: { order: { [provider]: [shared] } } };
+      const config: OpenClawConfig = {
+        auth: {
+          profiles: {
+            [pin]: { provider, mode: state === "unresolved-oauth" ? "oauth" : "token" },
+          },
+          order: { [provider]: [shared] },
+        },
+      };
       const store: AuthProfileStore = {
         version: 1,
         profiles: {
@@ -131,7 +138,7 @@ describe.each(["acme", "openai"])("%s session account readiness", (provider) => 
                     ? unresolvedOAuth(provider)
                     : {
                         type: "token" as const,
-                        provider: state === "wrong-provider" ? "other" : provider,
+                        provider: state === "drifted-provider" ? "other" : provider,
                         token: "synthetic-invalid",
                         expires: state === "expired-token" ? 1 : Date.now() + 600_000,
                       },
@@ -150,7 +157,7 @@ describe.each(["acme", "openai"])("%s session account readiness", (provider) => 
           sessionAuthProfileSource: "user",
         }),
       ).toThrow(
-        state === "missing"
+        state !== "drifted-provider"
           ? expect.objectContaining({
               code: "selected_auth_profile_unavailable",
               message: `Selected auth profile "${pin}" is unavailable.`,
@@ -380,6 +387,51 @@ describe("session account pin admission", () => {
     ).toMatchObject({ availability: true, selectedProfileId: pin });
   });
 });
+
+it.each(["ready", "expired"])(
+  "distinguishes a pinned Gemini API key from a remembered key when the plan is %s",
+  (state) => {
+    const provider = "google";
+    const modelId = "gemini-4-neon";
+    const pin = "google:key";
+    const env = { GEMINI_API_KEY: "fixture-env-key" };
+    const store = authStore({
+      "google:plan": subscription({
+        provider,
+        ...(state === "expired" ? { refreshExpiresAt: Date.now() - 1 } : {}),
+      }),
+      [pin]: apiKey(provider, "fixture-key"),
+    });
+    const resolver = createModelAuthAvailabilityResolver({ cfg: {}, env, authStore: store });
+    const ref = { modelId, preferredProfileId: pin };
+    const prepare = (source: "auto" | "user") =>
+      prepareAgentRuntimeAuth({
+        provider,
+        modelId,
+        env,
+        config: {},
+        authProfileStore: store,
+        sessionAuthProfileId: pin,
+        sessionAuthProfileSource: source,
+      }).attempts.map(({ profileId, plan }) => [profileId, plan.modelRoute?.authRequirement]);
+
+    expect(resolver.evaluateModelAuth(provider, ref)).toMatchObject({
+      availability: state === "ready",
+      selectedRoute: { authRequirement: "subscription" },
+    });
+    if (state === "expired") {
+      expect(() => prepare("auto")).toThrow(/expired.*Sign in again/);
+    } else {
+      expect(prepare("auto")).toEqual([["google:plan", "subscription"]]);
+    }
+    expect(resolver.evaluateModelAuth(provider, { ...ref, pinnedProfileId: pin })).toMatchObject({
+      availability: true,
+      selectedProfileId: pin,
+      selectedRoute: { authRequirement: "api-key" },
+    });
+    expect(prepare("user")).toEqual([[pin, "api-key"]]);
+  },
+);
 
 describe("OpenAI materialized route readiness", () => {
   it.each(["automatic", "pinned", "unavailable", "no-preference"] as const)(

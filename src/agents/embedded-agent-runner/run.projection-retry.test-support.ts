@@ -2,7 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { makeAttemptResult, makeCompactionSuccess } from "./run.overflow-compaction.fixture.js";
+import {
+  makeAttemptResult,
+  makeCompactionSuccess,
+  makeOverflowError,
+} from "./run.overflow-compaction.fixture.js";
 import {
   createOverflowRunParams,
   mockedCompactDirect,
@@ -80,7 +84,6 @@ describe("runEmbeddedAgent transcript projection retry", () => {
       .spyOn(reconcile, "waitForSessionTranscriptProjection")
       .mockImplementation(async (scope, abortSignal) => {
         await originalWaitForProjection(scope, abortSignal);
-        // The foreground startup barrier cannot settle a later compaction.
         if (!compactionFinished) {
           return;
         }
@@ -100,9 +103,9 @@ describe("runEmbeddedAgent transcript projection retry", () => {
       mockedRunEmbeddedAttempt
         .mockResolvedValueOnce(
           makeAttemptResult({
-            timedOut: true,
+            promptError: makeOverflowError(),
             sessionIdUsed: sessionId,
-            lastAssistant: { usage: { input: 160_000 } } as never,
+            assistantTexts: [],
           }),
         )
         .mockImplementationOnce(async () => {

@@ -3,13 +3,22 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { receiveMessageOnPort, threadId } from "node:worker_threads";
 import { assertEngineStoreExecutionAllowed } from "../database-engine/admission-scope.js";
 import { observeDatabaseOperation } from "../database-engine/observation.js";
-import type { PostgresSqlConnection, SqlStatement } from "../sql-connection.js";
+import {
+  POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
+  POSTGRES_STATEMENT_TIMEOUT_MS,
+} from "../database-engine/policy.js";
+import type {
+  PostgresSqlConnection,
+  PostgresTransactionOptions,
+  SqlStatement,
+} from "../sql-connection.js";
 import { sqlPublicationAnchor } from "../sql-connection.js";
 import {
   beginSqliteDatabaseWrite,
   finishSqliteDatabaseWrite,
 } from "../sqlite-database-admission.js";
 import { withSqlitePostCommitPublications } from "../sqlite-post-commit.js";
+import { currentSqliteOperationTiming } from "../sqlite-reader-lifecycle.js";
 import { SqliteWorkerError } from "../sqlite-worker-contract.js";
 import { recordWorkerMessage } from "../worker-message-metrics.js";
 import {
@@ -17,7 +26,11 @@ import {
   postgresBridgeReuseKey,
   takePreparedPostgresBridge,
 } from "./bridge-prestart.js";
-import { takeIdlePostgresBridge, retainIdlePostgresBridge } from "./idle-bridges.js";
+import {
+  takeIdlePostgresBridge,
+  retainIdlePostgresBridge,
+  POSTGRES_IDLE_VALIDATION_MS,
+} from "./idle-bridges.js";
 import { recordPostgresPoolFailure } from "./pool-state.js";
 import {
   decodePostgresError,
@@ -32,6 +45,16 @@ import {
 } from "./protocol.js";
 import { runPostgresTransactionSync } from "./transaction.js";
 
+const MAX_TRACED_STATEMENTS_PER_REQUEST = 1024;
+
+function tracePostgresOperation() {
+  const postgres = currentSqliteOperationTiming()?.transactions.postgres;
+  if (postgres) {
+    postgres.used = true;
+  }
+  return postgres;
+}
+
 export class PostgresSyncConnection implements PostgresSqlConnection {
   isOpen = true;
   isTransaction = false;
@@ -39,14 +62,16 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   readonly advisoryLockKey: bigint;
   private bridge?: PostgresBridge;
   private idleCheckout?: "reconnect" | "validate";
+  private lastResponseAt = Date.now();
   private readonly bridgeParameters: Parameters<typeof createPostgresBridge>[0];
   private failure: Error | undefined;
   private outcomeUnknown = true;
   private readOnlyTransaction = false;
-  // Read handles can share an anchor, but only its writing handle may settle the receipt.
   private pendingWrite = false;
   private readonly mainThread = threadId === 0;
   private readonly reuseKey?: string;
+  private readonly admissionReadOnly: boolean;
+  private maintenance = false;
 
   constructor(
     url: string,
@@ -57,9 +82,11 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       lockTimeoutMs?: number;
       statementTimeoutMs?: number;
       reuse?: boolean;
+      readOnly?: boolean;
     },
   ) {
     assertEngineStoreExecutionAllowed();
+    this.admissionReadOnly = options?.readOnly === true;
     Object.defineProperty(this, Symbol.for("openclaw.postgres-sync-connection"), { value: true });
     this.advisoryLockKey = createHash("sha256").update(storeId).digest().readBigInt64BE();
     this.bridgeParameters = { url, schema, storeId, ...options };
@@ -68,6 +95,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   }
 
   private connect(): PostgresBridge {
+    tracePostgresOperation();
     const idle = this.reuseKey ? takeIdlePostgresBridge(this.reuseKey) : undefined;
     const bridge =
       idle?.bridge ??
@@ -93,10 +121,22 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
 
   runTransaction<T>(
     operation: () => T,
-    options?: { withCommit?: (commit: () => void) => void },
+    options?: PostgresTransactionOptions,
     ...modes: [readOnly?: boolean, reserved?: boolean]
   ): T {
-    return runPostgresTransactionSync(this, operation, options, ...modes);
+    const previous = this.maintenance;
+    this.maintenance = previous || options?.maintenance === true;
+    try {
+      return runPostgresTransactionSync(
+        this,
+        operation,
+        options,
+        this.admissionReadOnly || modes[0],
+        modes[1],
+      );
+    } finally {
+      this.maintenance = previous;
+    }
   }
 
   readRecoveryGeneration(lock = false): string {
@@ -108,7 +148,6 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
 
   private loseConnection(): Error {
     if (!this.failure && this.outcomeUnknown) {
-      // The write may have committed, so invalidate anchor caches before reconnecting.
       this.pendingWrite = true;
       beginSqliteDatabaseWrite(sqlPublicationAnchor(this), true);
     }
@@ -162,6 +201,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (this.mainThread && request.operation !== "close" && request.operation !== "release") {
       assertEngineStoreExecutionAllowed();
     }
+    const postgres = request.operation === "connect" ? undefined : tracePostgresOperation();
     this.assertOpen();
     const bridge = this.bridge ?? this.connect();
     this.outcomeUnknown = outcomeUnknown;
@@ -169,25 +209,38 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (id > 2_147_483_647) {
       throw this.loseConnection();
     }
-    const deadline = performance.now() + 120_000;
-    // A failed or unsettled request cannot reuse an earlier idle observation.
-    bridge.inTransaction = undefined;
+    const deadlineMs =
+      (this.maintenance
+        ? POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS
+        : (this.bridgeParameters.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS)) + 30_000;
+    const deadline = performance.now() + deadlineMs;
+    const retainedIdle = bridge.inTransaction === false;
     const reconnectIfIdle =
-      this.idleCheckout !== undefined &&
+      (this.idleCheckout !== undefined || retainedIdle) &&
       (request.operation === "query" || request.operation === "recovery-generation");
-    const validateIfIdle = reconnectIfIdle && this.idleCheckout === "validate";
+    const validateIfIdle =
+      reconnectIfIdle &&
+      (this.idleCheckout === "validate" ||
+        (retainedIdle && Date.now() - this.lastResponseAt >= POSTGRES_IDLE_VALIDATION_MS));
+    bridge.inTransaction = undefined;
     this.idleCheckout = undefined;
+    if (postgres && request.operation === "query") {
+      request.trace = {
+        ...postgres.trace,
+        remaining: MAX_TRACED_STATEMENTS_PER_REQUEST - postgres.batch.statements.length,
+      };
+    }
     bridge.port.postMessage(
       {
         ...request,
         ...(reconnectIfIdle ? { reconnectIfIdle } : {}),
         ...(validateIfIdle ? { validateIfIdle } : {}),
         id,
+        deadlineMs,
       },
       [],
     );
     recordWorkerMessage("sqlite_request", "to_worker");
-    // Reply notifications belong to this connection; peer death is checked between slices.
     for (
       let observed = Atomics.load(bridge.control, 0);
       observed !== id;
@@ -211,6 +264,10 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (!reply || reply.id !== id) {
       throw this.loseConnection();
     }
+    if (postgres && reply.batch) {
+      postgres.batch.statements.push(...reply.batch.statements);
+      postgres.batch.dropped += reply.batch.dropped;
+    }
     if ("error" in reply) {
       if (request.operation === "connect") {
         throw decodePostgresError(reply.error);
@@ -224,6 +281,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       }
       throw decodePostgresError(reply.error);
     }
+    this.lastResponseAt = Date.now();
     if ("reusable" in reply) {
       bridge.inTransaction = !reply.reusable;
       return reply.reusable;
@@ -245,7 +303,6 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   ) {
     validatePostgresBindings(parameters);
     const wasTransaction = this.isTransaction;
-    // A later statement in a combined BEGIN request can fail after BEGIN succeeded.
     if (/^\s*BEGIN\b/i.test(sql)) {
       this.isTransaction = true;
     }
@@ -253,10 +310,11 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       { operation: "query", schema: this.schema, sql, parameters },
       !wasTransaction || /^\s*COMMIT\b/i.test(sql),
     );
-    const readOnly = this.readOnlyTransaction;
+    const wasReadOnlyTransaction = this.readOnlyTransaction;
     this.isTransaction = result.inTransaction;
     this.readOnlyTransaction =
-      this.isTransaction && (readOnly || /^\s*BEGIN\b[^;]*\bREAD\s+ONLY\b/i.test(sql));
+      this.isTransaction &&
+      (wasReadOnlyTransaction || /^\s*BEGIN\b[^;]*\bREAD\s+ONLY\b/i.test(sql));
     if (/^\s*COMMIT\s*;?\s*$/i.test(sql) && result.command !== "COMMIT") {
       this.finishWrite();
       throw new Error("PostgreSQL transaction rolled back instead of committing");
@@ -267,19 +325,15 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         : (result.mutation ?? hintedMutation);
     const mutated = mutation !== undefined;
     if (mutated) {
-      if (readOnly || this.readOnlyTransaction) {
-        // A snapshot must never publish another handle's pending receipt on the shared anchor.
+      if (wasReadOnlyTransaction || this.readOnlyTransaction) {
         throw new Error("PostgreSQL read snapshot cannot execute a mutation");
       }
-      // Like SQLite's mutation witness, rollback does not rewind local cache invalidation.
       this.mutationRevision++;
-      // Typed DML borrows its owner's scopes; schema and raw writes fence every reader.
       this.pendingWrite = true;
       beginSqliteDatabaseWrite(sqlPublicationAnchor(this), mutation === "unscoped");
     }
     if (!this.isTransaction && (mutated || wasTransaction)) {
       withSqlitePostCommitPublications(sqlPublicationAnchor(this), () => {
-        // No pending mutation means no receipt, including empty writable transactions.
         this.finishWrite();
       });
     }
@@ -310,10 +364,8 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     return {
       get: (...parameters) => execute(parameters).rows[0],
       all: (...parameters) => execute(parameters).rows,
-      // This pilot buffers results; server-side cursors are outside its scope.
       iterate: (...parameters) => execute(parameters).rows[Symbol.iterator](),
       run: (...parameters) => ({ changes: execute(parameters).rowCount, lastInsertRowid: 0 }),
-      // pg only supplies column metadata with a result, so it appears after execution.
       columns: () => columns,
       setReadBigInts: (enabled) => {
         readBigInts = enabled;
@@ -321,7 +373,6 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     };
   }
 
-  /** Release only the idle backend; the logical reader keeps its admitted facts and anchor. */
   releaseIdleTransport(): void {
     const bridge = this.bridge;
     if (!this.isOpen || !bridge || !this.reuseKey || this.isTransaction) {

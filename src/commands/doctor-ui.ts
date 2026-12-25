@@ -17,7 +17,9 @@ import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { resolveRuntimeServiceBuildId } from "../version.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
+import { shouldAutoApproveDoctorFix, type DoctorRepairMode } from "./doctor-repair-mode.js";
 
 type UiProtocolFreshnessIssue = {
   readonly root: string;
@@ -42,7 +44,6 @@ export async function detectUiProtocolFreshnessIssues(): Promise<
   }
   const installOwner = await readInstallOwner(root);
 
-  // Doctor checks its loaded install; updater callers may inspect a newer target build.
   const uiHealth = await resolveControlUiAssetHealth({
     root,
     expectedBuildId: resolveRuntimeServiceBuildId(),
@@ -142,6 +143,25 @@ function formatUiProtocolFreshnessIssue(issue: UiProtocolFreshnessIssue): string
         ? `- Run: ${formatControlUiSourceCommand(issue.root, "build")}`
         : "- Reinstall OpenClaw to restore bundled Control UI assets.",
   ].join("\n");
+}
+
+export async function checkUiProtocolFreshnessPending(
+  repairMode: DoctorRepairMode,
+): Promise<DoctorMaintenancePending> {
+  let pending: DoctorMaintenancePending = "none";
+  for (const issue of await detectUiProtocolFreshnessIssues()) {
+    if (issue.installOwner || !issue.canBuild) {
+      continue;
+    }
+    const requiresForce = issue.kind === "stale-assets";
+    if (shouldAutoApproveDoctorFix(repairMode, { requiresForce })) {
+      return "work";
+    }
+    if (repairMode.canPrompt && !(repairMode.shouldRepair && requiresForce)) {
+      pending = "undecidable";
+    }
+  }
+  return pending;
 }
 
 export async function maybeRepairUiProtocolFreshness(

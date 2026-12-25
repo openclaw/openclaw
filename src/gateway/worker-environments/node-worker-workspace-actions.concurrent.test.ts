@@ -1,9 +1,6 @@
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { observeSettlement } from "../../infra/sqlite-readonly.test-support.js";
 import { workspaceCommandResult, workspaceTransfer } from "./node-worker-tunnel.test-support.js";
 import { createNodeWorkerWorkspaceActions } from "./node-worker-workspace-actions.js";
@@ -15,7 +12,7 @@ it.for(["journal", "upload", "both", "authority"] as const)(
     const journal = createDeferred<undefined>();
     const upload = createDeferred();
     const settlements = [journal, upload].map(({ promise }) => observeSettlement(promise));
-    const uploadStarted = createDeferred();
+    const uploadStarted = createTestCheckpoint();
     const authority = new AbortController();
     const failure = new Error(`${failedSide} failed`);
     const takeUpload = vi.fn((): never => {
@@ -64,10 +61,7 @@ it.for(["journal", "upload", "both", "authority"] as const)(
       } else if (failedSide === "authority") {
         journal.resolve(undefined);
       }
-      await withinTest(
-        awaitGateBeforeSettlement(uploadStarted.promise, operation, "upload never started"),
-        signal,
-      );
+      await uploadStarted.waitBefore(operation, "upload never started", signal);
       if (failedSide === "authority") {
         authority.abort(failure);
       }

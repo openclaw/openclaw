@@ -4,11 +4,11 @@ import type { OpenClawConfig } from "../config/types.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import { mediaModels } from "./media-config.test-support.js";
+import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { runMediaFixture } from "./runner-case.test-support.js";
 import { createMediaAttachmentCache, normalizeMediaAttachments } from "./runner.attachments.js";
 import { runCapability } from "./runner.js";
 import { withVideoFixture } from "./runner.test-utils.js";
-import type { MediaUnderstandingProvider } from "./types.js";
 
 const nativeModel = { provider: "lmstudio", model: "video-model" };
 const handoff = "handed-to-native-vision";
@@ -129,6 +129,35 @@ describe("runCapability video", () => {
       0: { kind: "failed", reason: "remote-url video is not natively deliverable" },
     });
   });
+
+  it.each([
+    ["request", "entry", "section", "request"],
+    [undefined, "entry", "section", "entry Respond in at most 80 characters."],
+    [undefined, undefined, "section", "section Respond in at most 80 characters."],
+    [undefined, undefined, undefined, "Describe the video. Respond in at most 80 characters."],
+  ])(
+    "resolves video prompts in request, entry, section order: %#",
+    async (request, entry, section, expected) => {
+      const cfg = videoConfig(
+        entry ? [{ provider: "moonshot", model: "kimi-k2.5", prompt: entry }] : undefined,
+      );
+      const describeVideo = vi.fn(async () => ({ text: "v".repeat(81), model: "kimi-k2.5" }));
+      const provider: MediaUnderstandingProvider = {
+        id: "moonshot",
+        capabilities: ["video"],
+        describeVideo,
+      };
+      const result = await runMediaFixture("video", "video-prompt", {
+        cfg,
+        config: { enabled: true, prompt: section, maxChars: 80 },
+        providerRegistry: new Map([[provider.id, provider]]),
+        activeModel: { provider: "moonshot" },
+        request: { prompt: request },
+      });
+      expect(describeVideo).toHaveBeenCalledWith(expect.objectContaining({ prompt: expected }));
+      expect(result.outputs[0]?.text).toBe("v".repeat(80));
+    },
+  );
 
   const prefix = "v".repeat(79);
   const text = `${prefix}${String.fromCodePoint(0x1f600)}tail`;

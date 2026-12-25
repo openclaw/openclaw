@@ -1,9 +1,8 @@
-// Codex tests cover shared client plugin behavior.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { withTempDir } from "openclaw/plugin-sdk/test-env";
+import { expectCollected, withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { createCodexAppServerAgentHarness } from "../../harness.js";
@@ -20,6 +19,7 @@ import { registerSharedClientInferenceTests } from "./shared-client-inference.te
 import { retireSharedCodexAppServerClientsBeforeDesktopGeneration } from "./shared-client-lifecycle.js";
 import { registerSharedClientLifetimeTests } from "./shared-client-lifetime.test-support.js";
 import { registerSharedClientManagedFallbackTests } from "./shared-client-managed-fallback.test-support.js";
+import { registerSharedClientStartIdentityTests } from "./shared-client-start-identity.test-support.js";
 import {
   createInitializingClientHarness,
   createStartOptions,
@@ -317,6 +317,8 @@ describe("shared Codex app-server client", () => {
     mocks.resolveDefaultAgentDir.mockClear();
   });
 
+  registerSharedClientStartIdentityTests();
+
   registerSharedClientWebSocketStartupTests({
     createStartOptions,
     createInitializingClientHarness,
@@ -331,36 +333,6 @@ describe("shared Codex app-server client", () => {
         : options,
     );
   }, sendInitializeResult);
-
-  it.each(["websocket", "unix"] as const)(
-    "preserves explicit start options over the plugin endpoint for $0",
-    async (transport) => {
-      const harness = createInitializingClientHarness();
-      const startSpy = vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
-
-      const client = await getSharedCodexAppServerClient({
-        pluginConfig: {
-          appServer: {
-            transport,
-            url: transport === "unix" ? "unix://" : "ws://127.0.0.1:39175",
-          },
-        },
-        startOptions: createStartOptions({
-          transport: "websocket",
-          args: [],
-          url: "ws://127.0.0.1:39176",
-        }),
-        timeoutMs: 1_000,
-      });
-
-      expect(client).toBe(harness.client);
-      expect(startSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ transport: "websocket", url: "ws://127.0.0.1:39176" }),
-        expect.anything(),
-      );
-      await client.closeAndWait();
-    },
-  );
 
   it.each(["shared", "isolated"] as const)(
     "opens a native %s catalog client without selecting an OpenClaw agent",
@@ -403,8 +375,6 @@ describe("shared Codex app-server client", () => {
     const harness = createClientHarness();
     const startSpy = vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
 
-    // Model discovery uses the shared-client path, which owns child teardown
-    // when initialize discovers an unsupported app-server.
     const listPromise = listCodexAppServerModels({ timeoutMs: 1000 });
     await sendInitializeResult(harness, "openclaw/0.117.9 (macOS; test)");
 
@@ -429,6 +399,22 @@ describe("shared Codex app-server client", () => {
 
     expect(mocks.resolveManagedCodexAppServerStartOptions).not.toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it("releases the caller's startup observer while the shared client stays open", async () => {
+    const transport = createClientHarness();
+    vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(transport.client);
+    async function acquire() {
+      const onStartedClient = () => {};
+      const pending = getLeasedSharedCodexAppServerClient({ onStartedClient });
+      await sendInitializeResult(transport, "codex-cli/0.175.0");
+      expect(await pending).toBe(transport.client);
+      return new WeakRef(onStartedClient);
+    }
+    const observer = await acquire();
+    vi.clearAllMocks();
+    await expectCollected(observer);
+    releaseLeasedSharedCodexAppServerClient(transport.client);
   });
 
   it.each(["implicit", "explicit"] as const)(
@@ -554,9 +540,6 @@ describe("shared Codex app-server client", () => {
       }),
     },
   ])("does not adopt shared client state from published $version", async ({ create }) => {
-    // A plugin update inside a container restarts the gateway in-process, so the
-    // new plugin build starts with the previous build's globalThis. This is the
-    // slot name and record shape every build before the keyed slot wrote.
     const legacySlot = Symbol.for("openclaw.codexAppServerClientState");
     const legacyState = create();
     const globalState = globalThis as Record<symbol, unknown>;
@@ -723,43 +706,51 @@ describe("shared Codex app-server client", () => {
     expect(fallback.process.stdin.destroyed).toBe(false);
   });
 
-  it("keeps capture clients separate from ordinary shared clients", async () => {
-    await withTempDir("openclaw-codex-capture-client-", async (root) => {
-      const command = path.join(root, "codex");
-      await fs.writeFile(command, "native-v1");
-      const normal = createInitializingClientHarness("openclaw/0.149.0 (Linux; test)");
-      const captured = createInitializingClientHarness("openclaw/0.149.0 (Linux; test)");
-      const startSpy = vi
-        .spyOn(CodexAppServerClient, "start")
-        .mockResolvedValueOnce(normal.client)
-        .mockResolvedValueOnce(captured.client);
-      const startOptions: CodexAppServerStartOptions = createStartOptions({
-        command,
-        commandSource: "config",
+  it.each(["native", ...(process.platform !== "win32" ? ["standalone"] : [])])(
+    "keeps %s capture clients separate from ordinary shared clients",
+    async (layout) => {
+      await withTempDir("openclaw-codex-capture-client-", async (root) => {
+        const command = path.join(root, layout === "standalone" ? "bin/codex" : "codex");
+        await fs.mkdir(path.dirname(command), { recursive: true });
+        await fs.writeFile(command, "native-v1");
+        if (layout === "standalone") {
+          await fs.writeFile(path.join(root, "codex-package.json"), "{}\n");
+          await fs.symlink("bin/codex", path.join(root, "codex"));
+        }
+        const normal = createInitializingClientHarness("openclaw/0.149.0 (Linux; test)");
+        const captured = createInitializingClientHarness("openclaw/0.149.0 (Linux; test)");
+        const startSpy = vi
+          .spyOn(CodexAppServerClient, "start")
+          .mockResolvedValueOnce(normal.client)
+          .mockResolvedValueOnce(captured.client);
+        const startOptions: CodexAppServerStartOptions = createStartOptions({
+          command,
+          commandSource: "config",
+        });
+
+        try {
+          const normalClient = await getLeasedSharedCodexAppServerClient({ startOptions });
+          const capturedClient = await getLeasedSharedCodexAppServerClient({
+            startOptions,
+            runtimeArtifactMode: "capture",
+          });
+
+          expect(capturedClient).not.toBe(normalClient);
+          expect(startSpy).toHaveBeenCalledTimes(2);
+          const { readCodexAppServerClientRuntimeArtifact } = await import("./runtime-artifact.js");
+          expect(readCodexAppServerClientRuntimeArtifact(normalClient)).toBeUndefined();
+          expect(readCodexAppServerClientRuntimeArtifact(capturedClient)).toEqual({
+            id: expect.stringMatching(/^codex-app-server:v1:/u),
+            fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
+          });
+          expect(releaseLeasedSharedCodexAppServerClient(normalClient)).toBe(true);
+          expect(releaseLeasedSharedCodexAppServerClient(capturedClient)).toBe(true);
+        } finally {
+          await Promise.all([normal.client.closeAndWait(), captured.client.closeAndWait()]);
+        }
       });
-
-      try {
-        const normalClient = await getLeasedSharedCodexAppServerClient({ startOptions });
-        const capturedClient = await getLeasedSharedCodexAppServerClient({
-          startOptions,
-          runtimeArtifactMode: "capture",
-        });
-
-        expect(capturedClient).not.toBe(normalClient);
-        expect(startSpy).toHaveBeenCalledTimes(2);
-        const { readCodexAppServerClientRuntimeArtifact } = await import("./runtime-artifact.js");
-        expect(readCodexAppServerClientRuntimeArtifact(normalClient)).toBeUndefined();
-        expect(readCodexAppServerClientRuntimeArtifact(capturedClient)).toEqual({
-          id: expect.stringMatching(/^codex-app-server:v1:/u),
-          fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
-        });
-        expect(releaseLeasedSharedCodexAppServerClient(normalClient)).toBe(true);
-        expect(releaseLeasedSharedCodexAppServerClient(capturedClient)).toBe(true);
-      } finally {
-        await Promise.all([normal.client.closeAndWait(), captured.client.closeAndWait()]);
-      }
-    });
-  });
+    },
+  );
 
   it("binds the managed fallback candidate that actually initialized", async () => {
     await withTempDir("openclaw-codex-capture-fallback-", async (root) => {
@@ -977,8 +968,6 @@ describe("shared Codex app-server client", () => {
       expect(harness.stdinDestroyed).toBe(false);
       expect(discoveryRun).not.toHaveBeenCalled();
 
-      // There are no waiters between discovery and the later user turn.
-      // Neither its deadline nor the ready-client idle grace owns cold startup.
       await vi.advanceTimersByTimeAsync(30_001);
       const result = withCodexAppServerJsonClient({ timeoutMs: 1_000 }, (request) =>
         request({ method: "turn/start", requestParams: { threadId: "cold-thread", input: [] } }),
@@ -1684,6 +1673,72 @@ describe("shared Codex app-server client", () => {
     expect(second.process.stdin.destroyed).toBe(true);
   });
 
+  it("replaces a warm bounded client when its Node launcher changes in place", async () => {
+    await withTempDir("codex-bounded-launcher-", async (dir) => {
+      const launcher = path.join(dir, "launcher.mjs");
+      await fs.writeFile(launcher, "export {};");
+      const first = createClientHarness();
+      const next = createClientHarness();
+      const start = vi
+        .spyOn(CodexAppServerClient, "start")
+        .mockResolvedValueOnce(first.client)
+        .mockResolvedValueOnce(next.client);
+      const options = {
+        privateWorkspaceScope: ["fixture"],
+        startOptions: createStartOptions({ command: "node", args: [launcher, "app-server"] }),
+      };
+      const initial = getLeasedSharedCodexAppServerClient(options);
+      await sendInitializeResult(first, "openclaw/0.149.0 (macOS; test)");
+      expect(await initial).toBe(first.client);
+      releaseLeasedSharedCodexAppServerClient(first.client);
+      expect(await getLeasedSharedCodexAppServerClient(options)).toBe(first.client);
+      releaseLeasedSharedCodexAppServerClient(first.client);
+      await fs.appendFile(launcher, "\n");
+      const replacement = getLeasedSharedCodexAppServerClient(options);
+      await sendInitializeResult(next, "openclaw/0.149.0 (macOS; test)");
+      expect(await replacement).toBe(next.client);
+      releaseLeasedSharedCodexAppServerClient(next.client);
+      expect(start).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it.each([false, true])(
+    "authorizes private startup after its first acquirer aborts only when a peer remains (%s)",
+    async (keepPeer) => {
+      const fixture = createClientHarness();
+      const start = vi.spyOn(CodexAppServerClient, "start").mockResolvedValueOnce(fixture.client);
+      const controller = new AbortController();
+      const options = { privateWorkspaceScope: ["fixture"], startOptions: createStartOptions() };
+      const first = getLeasedSharedCodexAppServerClient({
+        ...options,
+        abandonSignal: controller.signal,
+      });
+      const firstResult = first.catch((error: unknown) => error);
+      await Promise.race([fixture.waitForWrite(0), first]);
+      const joined = createDeferred<void>();
+      const peer = keepPeer
+        ? getLeasedSharedCodexAppServerClient({
+            ...options,
+            onStartedClient: () => joined.resolve(),
+          })
+        : undefined;
+      if (peer) {
+        await joined.promise;
+      }
+      controller.abort();
+      expect(await firstResult).toMatchObject({ message: expect.stringContaining("aborted") });
+      await sendInitializeResult(fixture, "openclaw/0.149.0 (macOS; test)");
+      if (peer) {
+        expect(await peer).toBe(fixture.client);
+        releaseLeasedSharedCodexAppServerClient(fixture.client);
+      } else {
+        await vi.waitFor(() => expect(fixture.process.stdin.destroyed).toBe(true));
+      }
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(mocks.applyCodexAppServerAuthProfile).toHaveBeenCalledTimes(keepPeer ? 1 : 0);
+    },
+  );
+
   it("leases shared app-server clients before returning concurrent acquirers", async () => {
     const first = createClientHarness();
     vi.spyOn(CodexAppServerClient, "start").mockResolvedValueOnce(first.client);
@@ -2201,7 +2256,6 @@ describe("shared Codex app-server client", () => {
         disposal = Promise.resolve(harness.dispose!()).then(() => {
           disposed = true;
         });
-        // Observe a whole event-loop turn while the admitted startup is still parked.
         await new Promise<void>((resolve) => {
           setImmediate(resolve);
         });
@@ -2417,5 +2471,3 @@ describe("shared Codex app-server client", () => {
     }
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

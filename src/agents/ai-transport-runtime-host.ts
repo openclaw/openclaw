@@ -4,7 +4,7 @@ import {
   type AiProviderRequestCapabilities,
 } from "@openclaw/ai";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import "../llm/ai-transport-host.js";
+import { configureAiTransportBaseHost } from "../llm/ai-transport-host.js";
 import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
@@ -19,8 +19,12 @@ import {
 import { createAnthropicVertexStreamFnForModel } from "./anthropic-vertex-stream.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./copilot-dynamic-headers.js";
 import { ensureCustomApiRegistered } from "./custom-api-registry.js";
-import { resolveModelExtraParamSources } from "./model-extra-params.js";
-import { createOpenAICompletionsPayloadPolicyWrapper } from "./openai-completions-payload-policy.js";
+import { resolveAliasedParamValue, resolveModelExtraParamSources } from "./model-extra-params.js";
+import {
+  CHAT_TEMPLATE_KWARGS_KEYS,
+  createOpenAICompletionsPayloadPolicyWrapper,
+  EXTRA_BODY_KEYS,
+} from "./openai-completions-payload-policy.js";
 import { resolveProviderRequestCapabilities } from "./provider-attribution.js";
 import {
   attachModelProviderLocalServiceReconciler,
@@ -39,11 +43,9 @@ import {
 } from "./provider-request-config.js";
 import { transformTransportMessages } from "./transport-message-transform.js";
 
-let configured = false;
-
-/** Installs the agent and plugin ports only on paths that execute provider runtime. */
 export function configureAiTransportRuntimeHost(): void {
-  if (configured) {
+  const installation = configureAiTransportBaseHost();
+  if (installation.runtime) {
     return;
   }
   const host = getDefaultAiTransportHost();
@@ -81,6 +83,17 @@ export function configureAiTransportRuntimeHost(): void {
             modelId: params.context.modelId,
             agentId: params.context.agentId,
           });
+        const sources = [defaultParams, modelParams, agentModelParams, agentParams];
+        const completions =
+          (params.context.sourceApi ?? params.context.model.api) === "openai-completions";
+        // A provider that validates the final payload needs to distinguish
+        // the same configured override the outer policy applies from a generated value.
+        const extraBody = completions
+          ? resolveAliasedParamValue(sources, EXTRA_BODY_KEYS)
+          : undefined;
+        const template = completions
+          ? resolveAliasedParamValue(sources, CHAT_TEMPLATE_KWARGS_KEYS)
+          : undefined;
         const providerStreamFn = wrapProviderSimpleCompletionStreamFn({
           ...params,
           config,
@@ -90,19 +103,17 @@ export function configureAiTransportRuntimeHost(): void {
             config: params.context.config as OpenClawConfig | undefined,
             model: params.context.model as ProviderRuntimeModel,
             modelParams: { ...modelParams, ...agentModelParams },
+            ...(extraBody !== undefined || template !== undefined
+              ? { extraParams: { extra_body: extraBody, chat_template_kwargs: template } }
+              : {}),
             modelCallUrgency: "background",
           },
         });
         const baseStreamFn = providerStreamFn ?? params.context.streamFn;
-        if ((params.context.sourceApi ?? params.context.model.api) !== "openai-completions") {
+        if (!completions) {
           return providerStreamFn;
         }
-        return createOpenAICompletionsPayloadPolicyWrapper(baseStreamFn, [
-          defaultParams,
-          modelParams,
-          agentModelParams,
-          agentParams,
-        ]);
+        return createOpenAICompletionsPayloadPolicyWrapper(baseStreamFn, sources);
       },
       createAnthropicVertexStream: createAnthropicVertexStreamFnForModel,
     },
@@ -135,7 +146,7 @@ export function configureAiTransportRuntimeHost(): void {
     transformTransportMessages,
     registerCustomApi: ensureCustomApiRegistered,
   });
-  configured = true;
+  installation.runtime = true;
 }
 
 configureAiTransportRuntimeHost();

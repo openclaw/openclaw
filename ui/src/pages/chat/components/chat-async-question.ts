@@ -2,12 +2,12 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveAssistantMessagePhase } from "../../../../../src/shared/chat-message-content.js";
 import { t } from "../../../i18n/index.ts";
-import { registerChatQuestionsEnglish } from "../../../i18n/locales/en-chat-questions.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import type { ChatQueueItem } from "../../../lib/chat/chat-types.ts";
 import type { DurableComposerDraftScope } from "../../../lib/chat/composer-draft-store.runtime.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../../lib/chat/heartbeat-display.ts";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
+import { formatUiError } from "../../../lib/format-error.ts";
 import { showToast } from "../../../lib/toast.ts";
 import {
   isKeyedAssistantStreamFallbackMessage,
@@ -36,8 +36,6 @@ import type {
 } from "./chat-async-question.types.ts";
 import { questionDraftValues } from "./chat-question-answer-controls.ts";
 import type { QuestionPanelOptions, QuestionPanelProps } from "./chat-question-card.ts";
-
-registerChatQuestionsEnglish();
 
 registerChatSessionEnglish();
 
@@ -72,7 +70,6 @@ function terminalOutcome(message: unknown): "successful" | "settled" | null {
   return null;
 }
 
-/** Reminders age out of the dock, not out of the conversation or the user's authority. */
 function readQuestionHistory(messages: readonly unknown[]) {
   const runs = new Map<string, { first: number; last: number; settled?: number }>();
   const userTurns = new Map<string, number>();
@@ -122,8 +119,6 @@ function readQuestionHistory(messages: readonly unknown[]) {
     ) {
       const text = extractTextCached(message);
       if (text) {
-        // A canonical reply identifies the question even when edited text or quoted
-        // headings prevent splitting its answers. Unlinked duplicate titles stay ambiguous.
         const rawReplyToId = asNullableRecord(record?.["__openclaw"])?.replyToId;
         const replyToId = typeof rawReplyToId === "string" ? rawReplyToId.trim() : "";
         const matches = [...questions.values()]
@@ -160,9 +155,6 @@ function readQuestionHistory(messages: readonly unknown[]) {
       });
     }
   }
-  // Index each successful completion against its own start, never the newest
-  // user input. Known runs must have settled before a successor starts; a last
-  // observed row alone does not prove an overlapping run has stopped.
   const laterRun = new Map<number, (typeof terminals)[number]>();
   const laterTurn = new Map<number, (typeof terminals)[number]>();
   for (const terminal of terminals) {
@@ -196,8 +188,6 @@ function readQuestionHistory(messages: readonly unknown[]) {
   return { history, resolved };
 }
 
-// History arrays are replaced, never mutated, but live terminal outcomes land
-// beside them. Rescan only for a new array or terminal outcome, not per render.
 const questionHistories = new WeakMap<
   readonly unknown[],
   { revision: number; history: ReturnType<typeof readQuestionHistory> }
@@ -259,9 +249,6 @@ export function createAsyncQuestionPresentation(
   const storageKey = storageScope
     ? JSON.stringify([storageScope.gatewayOwner, storageScope.recoveryScope, storageScope.scopeKey])
     : undefined;
-  // Session navigation/reconnect can reuse drafts only within the same authenticated
-  // owner. A direct non-null owner replacement must also retire old callbacks and
-  // force a fresh read on return, so a cached map cannot bypass a deletion tombstone.
   for (const [key, cached] of state.asyncQuestionSessions ?? []) {
     if (
       storageScope &&
@@ -311,8 +298,6 @@ export function createAsyncQuestionPresentation(
     state.asyncQuestionGeneration === generation &&
     state.asyncQuestionDrafts === drafts;
   const { history: questions, resolved } = questionHistory(props.messages ?? []);
-  // This is a projection, never another sender: a recovered outbox row retains
-  // the question association and is the only owner of retry and delivery state.
   const delivery = new Map(
     (props.queue ?? []).flatMap((item) =>
       item.asyncQuestionItemId ? [[item.asyncQuestionItemId, item] as const] : [],
@@ -333,7 +318,6 @@ export function createAsyncQuestionPresentation(
       getQuestionDraft(question, drafts);
     }
     restoreAsyncQuestionDrafts(session);
-    // Resolving an answer from authoritative history retires its recoverable draft.
     if (session.loaded && resolved.size) {
       persistAsyncQuestionDrafts(session);
     }
@@ -342,9 +326,6 @@ export function createAsyncQuestionPresentation(
   const pending = questions.flatMap(({ question, boundary }) => {
     const queued = delivery.get(question.itemId);
     if (queued && !resolved.has(question.itemId)) {
-      // A recovered outbox already owns this answer. Remember its admission in
-      // the local presentation even if ACK retires the row before history arrives.
-      // This prevents reopening a second submit form; only history confirms Sent.
       const admitted = getQuestionDraft(question, drafts);
       admitted.status = "submitted";
       admitted.admittedQueueId = queued.id;
@@ -355,7 +336,6 @@ export function createAsyncQuestionPresentation(
       return [];
     }
     if (draft?.status === "skipped" || draft?.status === "reopening") {
-      // Keep the current completion boundary available while a durable Undo waits.
       if (boundary) {
         archived.set(question.itemId, boundary);
       }
@@ -406,8 +386,6 @@ export function createAsyncQuestionPresentation(
       current.error = undefined;
       current.reopenedAfterBoundary = entry.boundary;
       if (durableDismissal) {
-        // Do not present Undo/Answer as restored while reload still reads dismissed.
-        // The existing writer serializes this intent behind any dismissal in flight.
         onChange();
         await durableDismissal.write;
         if (drafts.get(itemId) !== current || current.status !== "reopening") {
@@ -418,11 +396,8 @@ export function createAsyncQuestionPresentation(
           durableDismissal.onChange();
           return;
         }
-        // A completion arriving during this save may archive the reminder again;
-        // its Answer action can reopen it against that newer boundary.
         current.status = undefined;
       }
-      // Failed storage still permits answering, with the existing unsaved notice.
       props.onReopen?.(itemId, scope);
       onChange();
     }
@@ -464,8 +439,6 @@ export function createAsyncQuestionPresentation(
       if (!itemId || draft?.admittedQueueId !== item.id || resolved.has(itemId)) {
         return;
       }
-      // Only the outbox owner's successful explicit removal retires admission.
-      // Replace the draft so a late completion cannot mark it submitted again.
       drafts.set(itemId, {
         ...draft,
         status: undefined,
@@ -508,10 +481,9 @@ export function createAsyncQuestionPresentation(
         !current.resolved.has(itemId)
       ) {
         showToast({
+          severity: storageError() ? "error" : "success",
           message: storageError() ?? t("chat.asyncQuestions.dismissedNotice"),
           actionLabel: t("common.undo"),
-          // History can advance while the toast remains visible. The latest
-          // projection owns both canonical resolution and the reopen boundary.
           onAction: () => {
             if (isCurrent()) {
               void state.asyncQuestionPresentation?.reopen(itemId);
@@ -621,7 +593,7 @@ export function createAsyncQuestionPanelProps(
         draft.status = "submitted";
       } catch (error) {
         draft.status = undefined;
-        draft.error = error instanceof Error ? error.message : String(error);
+        draft.error = formatUiError(error);
         throw error;
       } finally {
         presentation.onChange();

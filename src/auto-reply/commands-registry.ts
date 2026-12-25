@@ -1,8 +1,8 @@
-/** Command-registry facade for native specs, text aliases, argument parsing, and menus. */
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentConfig } from "../agents/agent-scope-config.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { resolveFastModeState } from "../agents/fast-mode.js";
 import { resolveConfiguredModelRef } from "../agents/model-selection.js";
 import { buildThinkingCatalog } from "../agents/model-thinking-default-core.js";
 import { getChannelPlugin, getLoadedChannelPlugin } from "../channels/plugins/index.js";
@@ -10,6 +10,7 @@ import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { isActiveRunSafePluginCommand } from "../plugins/plugin-command-runtime.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import type { CommandTurnContext } from "./command-turn-context.js";
@@ -52,7 +53,6 @@ function createNativeCommandNameMapper(
   provider?: string,
   options?: NativeCommandProviderLookupOptions,
 ): (command: ChatCommandDefinition) => string[] {
-  // Registry state is lifecycle-owned, so resolve the adapter once per list or lookup operation.
   const resolveNativeCommandName = !provider
     ? undefined
     : (options?.includeBundledChannelFallback === false
@@ -103,7 +103,6 @@ function listNativeSpecsFromCommands(
           description: command.description,
           acceptsArgs: Boolean(command.acceptsArgs),
         };
-        // Native aliases carry the same payload shape but are marked for channel registration.
         if (index > 0) {
           nativeSpec.isAlias = true;
         }
@@ -118,7 +117,6 @@ function listNativeSpecsFromCommands(
     );
 }
 
-/** Lists native command specs registered for a provider, including skill commands. */
 export function listNativeCommandSpecs(
   params?: {
     skillCommands?: SkillCommandSpec[];
@@ -132,7 +130,6 @@ export function listNativeCommandSpecs(
   );
 }
 
-/** Lists native command specs that are enabled for the provided config. */
 export function listNativeCommandSpecsForConfig(
   cfg: OpenClawConfig,
   params?: {
@@ -150,6 +147,7 @@ export function listNativeCommandSpecsForConfig(
 export function mergeNativeCommandSpecs(params: {
   primary: readonly NativeCommandSpec[];
   secondary: readonly NativeCommandSpec[];
+  reservedSecondaryNames?: ReadonlySet<string>;
   onCollision?: (normalizedName: string) => void;
 }): NativeCommandSpec[] {
   const merged: NativeCommandSpec[] = [];
@@ -163,7 +161,10 @@ export function mergeNativeCommandSpecs(params: {
       if (!normalizedName) {
         continue;
       }
-      if (names.has(normalizedName)) {
+      if (
+        names.has(normalizedName) ||
+        (reportCollision && params.reservedSecondaryNames?.has(normalizedName))
+      ) {
         if (reportCollision) {
           params.onCollision?.(normalizedName);
         }
@@ -176,7 +177,6 @@ export function mergeNativeCommandSpecs(params: {
   return merged;
 }
 
-/** Finds a command definition by provider-native command name or native alias. */
 export function findCommandByNativeName(
   name: string,
   provider?: string,
@@ -197,7 +197,6 @@ export function findCommandByNativeName(
   );
 }
 
-/** Returns true only when the command owner permits handler work beside an active run. */
 export function isActiveRunSafeCommandTurn(params: {
   commandTurn: CommandTurnContext;
   cfg: OpenClawConfig;
@@ -223,13 +222,22 @@ export function isActiveRunSafeCommandTurn(params: {
             ? resolveTextCommand(`/${commandTurn.commandName}`, params.cfg)
             : null)
         )?.command;
-  return (
-    command?.activeRunSafe === true ||
-    (command?.key === "login" && /^\/login\s+cancel$/iu.test(commandTurn.body?.trim() ?? ""))
-  );
+  if (!command) {
+    return isActiveRunSafePluginCommand(commandTurn.body ?? `/${commandTurn.commandName ?? ""}`, {
+      channel: params.provider ?? "",
+    });
+  }
+  const policy = command.activeRunSafe;
+  if (policy === undefined) {
+    return false;
+  }
+  if (policy === true) {
+    return true;
+  }
+  const typed = resolveTextCommand(commandTurn.body ?? "", params.cfg);
+  return typed?.command.key === command.key && policy(typed.args ?? "");
 }
 
-/** Parses raw command arguments according to the command definition. */
 export function parseCommandArgs(
   command: ChatCommandDefinition,
   raw?: string,
@@ -248,7 +256,6 @@ export function parseCommandArgs(
       break;
     }
     if (definition.captureRemaining) {
-      // CaptureRemaining keeps freeform prompts intact after the fixed leading args.
       values[definition.name] = tokens.slice(index).join(" ");
       break;
     }
@@ -257,7 +264,6 @@ export function parseCommandArgs(
   return { raw: trimmed, values };
 }
 
-/** Serializes parsed command arguments back into a raw argument string. */
 export function serializeCommandArgs(
   command: ChatCommandDefinition,
   args?: CommandArgs,
@@ -294,7 +300,6 @@ export function serializeCommandArgs(
   return parts.length > 0 ? parts.join(" ") : undefined;
 }
 
-/** Builds slash-command text from a command definition and parsed args. */
 export function buildCommandTextFromArgs(
   command: ChatCommandDefinition,
   args?: CommandArgs,
@@ -306,9 +311,8 @@ export function buildCommandTextFromArgs(
 
 type ResolvedCommandArgChoice = { value: string; label: string };
 
-/** Resolves static or context-aware choices for one command argument. */
 export function resolveCommandArgChoices(
-  params: CommandArgChoiceContext,
+  params: CommandArgChoiceContext & { agentId?: string },
 ): ResolvedCommandArgChoice[] {
   const { arg, cfg } = params;
   let choices = arg.choices;
@@ -316,21 +320,32 @@ export function resolveCommandArgChoices(
     return [];
   }
   if (typeof choices === "function") {
-    const defaults = resolveConfiguredModelRef({
-      cfg: cfg ?? {},
-      defaultProvider: DEFAULT_PROVIDER,
-      defaultModel: DEFAULT_MODEL,
-    });
-    const provider = params.provider ?? defaults.provider ?? DEFAULT_PROVIDER;
-    const model = params.model ?? defaults.model ?? DEFAULT_MODEL;
+    const defaults =
+      params.provider && params.model
+        ? undefined
+        : resolveConfiguredModelRef({
+            cfg: cfg ?? {},
+            agentId: params.agentId,
+            defaultProvider: DEFAULT_PROVIDER,
+          });
+    const provider = params.provider ?? defaults?.provider;
+    const model = params.model ?? defaults?.model;
     choices = choices({
       cfg,
       command: params.command,
       arg,
       provider,
       model,
+      fastAutoOnSeconds:
+        params.fastAutoOnSeconds ??
+        (params.command.key === "fast" && params.agentId && provider && model
+          ? resolveFastModeState({ cfg, provider, model, agentId: params.agentId })
+              .fastAutoOnSeconds
+          : undefined),
       agentRuntime: params.agentRuntime,
-      catalog: params.catalog ?? (cfg ? buildThinkingCatalog({ cfg, provider, model }) : undefined),
+      catalog:
+        params.catalog ??
+        (cfg && provider && model ? buildThinkingCatalog({ cfg, provider, model }) : undefined),
     });
   }
   return choices.map((choice) =>
@@ -338,7 +353,6 @@ export function resolveCommandArgChoices(
   );
 }
 
-/** Argument-only check for whether a command can still offer an argument menu. */
 export function canResolveCommandArgMenu<
   T extends { command: ChatCommandDefinition; args?: CommandArgs },
 >(
@@ -389,7 +403,6 @@ export function resolveCommandArgMenu(params: CommandArgMenuParams): ResolvedCom
   return menu;
 }
 
-/** Resolves menu choices and session-owned status through the asynchronous read owner. */
 export async function resolveCommandArgMenuAsync(
   params: CommandArgMenuParams,
 ): Promise<ResolvedCommandArgMenu | null> {
@@ -422,38 +435,34 @@ function resolveCommandArgMenuChoices(params: CommandArgMenuParams): ResolvedCom
     return null;
   }
   const { command, args, cfg, provider, model, agentRuntime, catalog } = params;
-  // Without an explicit model, resolveCommandArgChoices resolves the default first and builds
-  // the catalog for it.
   const resolvedCatalog =
     catalog ??
     (cfg && provider && model ? buildThinkingCatalog({ cfg, provider, model }) : undefined);
-  const resolveChoices = (arg: CommandArgDefinition) =>
-    resolveCommandArgChoices({
+  const argSpec = command.argsMenu;
+  for (const arg of command.args) {
+    if (argSpec !== "auto" && arg.name !== argSpec.arg) {
+      continue;
+    }
+    const choices = resolveCommandArgChoices({
       command,
       arg,
       cfg,
       provider,
       model,
+      agentId: params.session?.agentId,
+      fastAutoOnSeconds: params.fastAutoOnSeconds,
       agentRuntime,
       catalog: resolvedCatalog,
     });
-  const argSpec = command.argsMenu;
-  const argName =
-    argSpec === "auto"
-      ? command.args.find((arg) => resolveChoices(arg).length > 0)?.name
-      : argSpec.arg;
-  const arg = command.args.find((entry) => entry.name === argName);
-  if (!argName || !arg || args?.values?.[argName] != null) {
-    return null;
+    if (choices.length > 0) {
+      return args?.values?.[arg.name] == null
+        ? { arg, choices, title: argSpec !== "auto" ? argSpec.title : undefined }
+        : null;
+    }
   }
-  const choices = resolveChoices(arg);
-  if (choices.length === 0) {
-    return null;
-  }
-  return { arg, choices, title: argSpec !== "auto" ? argSpec.title : undefined };
+  return null;
 }
 
-/** Formats the prompt title shown before an argument-choice menu. */
 export function formatCommandArgMenuTitle(params: {
   command: ChatCommandDefinition;
   menu: ResolvedCommandArgMenu;

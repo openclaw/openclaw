@@ -577,6 +577,9 @@
       "source": "official",
       "kind": "plugin",
       "openclaw": {
+        "build": {
+          "bundledDist": true
+        },
         "plugin": {
           "id": "llama-cpp",
           "label": "llama.cpp Provider"
@@ -715,10 +718,20 @@
           "id": "perplexity",
           "label": "Perplexity"
         },
+        "providers": [
+          {
+            "id": "perplexity-decisions",
+            "name": "Perplexity Decisions",
+            "docs": "/providers/perplexity-provider",
+            "categories": ["cloud", "llm"],
+            "envVars": ["PERPLEXITY_API_KEY"]
+          }
+        ],
         "contracts": {
           "webSearchProviders": [
             "perplexity"
-          ]
+          ],
+          "decisionProviders": ["perplexity-decisions"]
         },
         "webSearchProviders": [
           {
@@ -735,7 +748,7 @@
             ],
             "placeholder": "pplx-...",
             "signupUrl": "https://www.perplexity.ai/settings/api",
-            "docsUrl": "https://docs.openclaw.ai/perplexity",
+            "docsUrl": "https://docs.openclaw.ai/tools/perplexity-search",
             "credentialPath": "plugins.entries.perplexity.config.webSearch.apiKey",
             "autoDetectOrder": 50
           }

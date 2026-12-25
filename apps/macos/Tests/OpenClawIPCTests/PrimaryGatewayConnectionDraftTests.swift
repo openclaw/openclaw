@@ -118,6 +118,24 @@ struct PrimaryGatewayConnectionDraftTests {
         }
     }
 
+    @Test func editingSSHDetailsPreservesRemotePasswordReference() async throws {
+        let reference = ["source": "exec", "provider": "vault", "id": "gateway-password"]
+        try await self.withSavedConnection(remote: [
+            "transport": "ssh", "sshTarget": "user@saved.example.test",
+            "url": "ws://127.0.0.1:29876", "password": reference,
+        ]) { state, _ in
+            let draft = PrimaryGatewayConnectionDraft(state: state)
+            draft.identity = "/tmp/test-identity"
+            draft.password = "discarded-edit"
+            draft.password = ""
+            try draft.save()
+            let gateway = OpenClawConfigFile.loadDict()["gateway"] as? [String: Any]
+            let remote = gateway?["remote"] as? [String: Any]
+            #expect(remote?["sshIdentity"] as? String == draft.identity)
+            #expect(remote?["password"] as? [String: String] == reference)
+        }
+    }
+
     @Test(arguments: ["token", "password"])
     func `another plaintext credential does not silently replace an untouched credential reference`(
         referenceField: String) async throws
@@ -199,7 +217,7 @@ struct PrimaryGatewayConnectionDraftTests {
 
             let root = OpenClawConfigFile.loadDict()
             #expect(GatewayRemoteConfig.resolveTransport(root: root) == .direct)
-            #expect(GatewayRemoteConfig.resolveUrlString(root: root) == "wss://new.example.test:443")
+            #expect(GatewayRemoteConfig.resolveUrlString(root: root) == "wss://new.example.test")
             #expect(GatewayRemoteConfig.resolveTokenString(root: root) == "new-test-token")
         }
     }

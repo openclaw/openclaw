@@ -13,52 +13,46 @@ import { formatUserProfileAvatarEtag, UserProfileNotFoundError } from "../state/
 import { parseControlUiUserAvatarPath } from "./control-ui-contract.js";
 import { setControlUiImageCorsHeaders } from "./control-ui-image-cors.js";
 import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
-import {
-  sendJson,
-  sendMethodNotAllowed,
-  sendMissingScopeForbidden,
-  watchClientDisconnect,
-} from "./http-common.js";
+import { sendJson, sendMethodNotAllowed, watchClientDisconnect } from "./http-common.js";
 import { matchesHttpIfNoneMatch } from "./http-conditional.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
-import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
 
 const GRAVATAR_BASE_URL = "https://www.gravatar.com/avatar";
-const GRAVATAR_FETCH_TIMEOUT_MS = 5_000;
-// Bound the total wait across sequential linked-email lookups, not each lookup alone.
-const GRAVATAR_TOTAL_TIMEOUT_MS = 6_000;
-const GRAVATAR_CACHE_MAX_ENTRIES = 256;
-const GRAVATAR_CACHE_MAX_BYTES = 16 * 1024 * 1024;
-const GRAVATAR_HIT_TTL_MS = 24 * 60 * 60_000;
-const GRAVATAR_MISS_TTL_MS = 15 * 60_000;
-const MAX_GRAVATAR_BYTES = 1_000_000;
-// Bound upstream disclosure when every earlier linked email misses.
+const REMOTE_AVATAR_FETCH_TIMEOUT_MS = 5_000;
+const REMOTE_AVATAR_TOTAL_TIMEOUT_MS = 6_000;
+const REMOTE_AVATAR_CACHE_MAX_ENTRIES = 256;
+const REMOTE_AVATAR_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const REMOTE_AVATAR_HIT_TTL_MS = 24 * 60 * 60_000;
+const REMOTE_AVATAR_MISS_TTL_MS = 15 * 60_000;
+const MAX_REMOTE_AVATAR_BYTES = 1_000_000;
 const MAX_GRAVATAR_EMAIL_LOOKUPS = 8;
-const GRAVATAR_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
+const REMOTE_AVATAR_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 
-type GravatarHit = {
+type RemoteAvatarHit = {
   kind: "hit";
   bytes: Uint8Array;
   mime: string;
   etag: string;
 };
 
-type GravatarResult = GravatarHit | { kind: "miss" } | { kind: "error" };
-type CachedGravatarResult = Exclude<GravatarResult, { kind: "error" }> & { expiresAtMs: number };
+type RemoteAvatarResult = RemoteAvatarHit | { kind: "miss" } | { kind: "error" };
+type CachedRemoteAvatarResult = Exclude<RemoteAvatarResult, { kind: "error" }> & {
+  expiresAtMs: number;
+};
 
-const gravatarCache = new LruCache<CachedGravatarResult>(GRAVATAR_CACHE_MAX_ENTRIES, {
-  maxBytes: GRAVATAR_CACHE_MAX_BYTES,
+const remoteAvatarCache = new LruCache<CachedRemoteAvatarResult>(REMOTE_AVATAR_CACHE_MAX_ENTRIES, {
+  maxBytes: REMOTE_AVATAR_CACHE_MAX_BYTES,
   sizeOf: (result) => (result.kind === "hit" ? result.bytes.byteLength : 0),
 });
-const gravatarRequests = new Map<string, Promise<GravatarResult>>();
+const remoteAvatarRequests = new Map<string, Promise<RemoteAvatarResult>>();
 
-function getCachedGravatar(hash: string, nowMs: number): GravatarResult | undefined {
-  const cached = gravatarCache.get(hash);
+function getCachedRemoteAvatar(url: string, nowMs: number): RemoteAvatarResult | undefined {
+  const cached = remoteAvatarCache.get(url);
   if (!cached) {
     return undefined;
   }
   if (cached.expiresAtMs <= nowMs) {
-    gravatarCache.delete(hash);
+    remoteAvatarCache.delete(url);
     return undefined;
   }
   return cached.kind === "hit"
@@ -66,47 +60,46 @@ function getCachedGravatar(hash: string, nowMs: number): GravatarResult | undefi
     : { kind: "miss" };
 }
 
-function cacheGravatar(
-  hash: string,
-  result: Exclude<GravatarResult, { kind: "error" }>,
+function cacheRemoteAvatar(
+  url: string,
+  result: Exclude<RemoteAvatarResult, { kind: "error" }>,
   nowMs: number,
 ) {
-  const ttlMs = result.kind === "hit" ? GRAVATAR_HIT_TTL_MS : GRAVATAR_MISS_TTL_MS;
-  gravatarCache.set(hash, { ...result, expiresAtMs: nowMs + ttlMs });
+  const ttlMs = result.kind === "hit" ? REMOTE_AVATAR_HIT_TTL_MS : REMOTE_AVATAR_MISS_TTL_MS;
+  remoteAvatarCache.set(url, { ...result, expiresAtMs: nowMs + ttlMs });
 }
 
-async function cancelGravatarBody(body: ReadableStream<Uint8Array> | null): Promise<void> {
+async function cancelRemoteAvatarBody(body: ReadableStream<Uint8Array> | null): Promise<void> {
   try {
     await body?.cancel();
-  } catch {
-    // The response is already unusable; cancellation is only best-effort cleanup.
-  }
+  } catch {}
 }
 
-async function fetchGravatar(hash: string): Promise<GravatarResult> {
+async function fetchRemoteAvatar(url: string): Promise<RemoteAvatarResult> {
   try {
-    const response = await fetch(`${GRAVATAR_BASE_URL}/${hash}?s=256&d=404`, {
+    const response = await fetch(url, {
       headers: { Accept: "image/webp,image/png,image/jpeg,image/gif" },
-      signal: AbortSignal.timeout(GRAVATAR_FETCH_TIMEOUT_MS),
+      signal: AbortSignal.timeout(REMOTE_AVATAR_FETCH_TIMEOUT_MS),
+      redirect: url.startsWith(GRAVATAR_BASE_URL + "/") ? "follow" : "error",
     });
     if (response.status === 404) {
-      await cancelGravatarBody(response.body);
+      await cancelRemoteAvatarBody(response.body);
       return { kind: "miss" };
     }
     if (!response.ok) {
-      await cancelGravatarBody(response.body);
+      await cancelRemoteAvatarBody(response.body);
       return { kind: "error" };
     }
     const mime = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
     const declaredLength = Number(response.headers.get("content-length"));
     if (
-      !GRAVATAR_MIME_TYPES.has(mime) ||
-      (Number.isFinite(declaredLength) && declaredLength > MAX_GRAVATAR_BYTES)
+      !REMOTE_AVATAR_MIME_TYPES.has(mime) ||
+      (Number.isFinite(declaredLength) && declaredLength > MAX_REMOTE_AVATAR_BYTES)
     ) {
-      await cancelGravatarBody(response.body);
+      await cancelRemoteAvatarBody(response.body);
       return { kind: "error" };
     }
-    const buffer = await readResponseWithLimit(response, MAX_GRAVATAR_BYTES);
+    const buffer = await readResponseWithLimit(response, MAX_REMOTE_AVATAR_BYTES);
     if (buffer.byteLength === 0) {
       return { kind: "error" };
     }
@@ -118,18 +111,18 @@ async function fetchGravatar(hash: string): Promise<GravatarResult> {
   }
 }
 
-async function resolveGravatar(hash: string): Promise<GravatarResult> {
-  const cached = getCachedGravatar(hash, Date.now());
+async function resolveRemoteAvatar(url: string): Promise<RemoteAvatarResult> {
+  const cached = getCachedRemoteAvatar(url, Date.now());
   if (cached) {
     return cached;
   }
   return await getOrCreatePromise(
-    gravatarRequests,
-    hash,
+    remoteAvatarRequests,
+    url,
     async () => {
-      const result = await fetchGravatar(hash);
+      const result = await fetchRemoteAvatar(url);
       if (result.kind !== "error") {
-        cacheGravatar(hash, result, Date.now());
+        cacheRemoteAvatar(url, result, Date.now());
       }
       return result;
     },
@@ -148,8 +141,6 @@ function sendAvatar(
       ? "private, max-age=31536000, immutable"
       : "private, max-age=0, must-revalidate";
   if (matchesHttpIfNoneMatch(req.headers["if-none-match"], avatar.etag)) {
-    // Carry the success cache policy so a 304 does not inherit the miss-path
-    // no-store and force the client to re-download an unchanged avatar.
     res.writeHead(304, { ETag: avatar.etag, "Cache-Control": cacheControl });
     res.end();
     return;
@@ -163,7 +154,6 @@ function sendAvatar(
   res.end(req.method === "HEAD" ? undefined : avatar.bytes);
 }
 
-/** Serves a profile avatar to authenticated Control UI readers. */
 export async function handleUserProfileAvatarHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -185,7 +175,10 @@ export async function handleUserProfileAvatarHttpRequest(
       return true;
     }
     res.setHeader("Access-Control-Allow-Methods", "GET, HEAD");
-    res.setHeader("Access-Control-Allow-Headers", "Authorization");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Authorization, X-OpenClaw-Gateway-Authorization",
+    );
     res.setHeader("Access-Control-Max-Age", "600");
     res.writeHead(204);
     res.end();
@@ -195,8 +188,6 @@ export async function handleUserProfileAvatarHttpRequest(
     sendMethodNotAllowed(res, "GET, HEAD");
     return true;
   }
-  // Personal avatars share the Control UI read boundary: paired device tokens
-  // must retain their approved scopes rather than be treated as shared secrets.
   const authResult = await authorizeControlUiReadRequestOrReply({
     ...opts,
     req,
@@ -209,29 +200,19 @@ export async function handleUserProfileAvatarHttpRequest(
   if (!authResult) {
     return true;
   }
-  authResult.assertCurrent();
-  // Cached misses would hide a later uploaded image behind the unversioned route.
   res.setHeader("Cache-Control", "no-store");
   const profileId = parsed.value;
-  const directoryAccess = authorizeOperatorScopesForMethod("users.list", authResult.operatorScopes);
-  if (
-    !directoryAccess.allowed &&
-    (!profileId || profileId !== authResult.authenticatedUserProfile?.profileId)
-  ) {
-    sendMissingScopeForbidden(res, directoryAccess.missingScope);
-    return true;
-  }
   if (!profileId) {
     sendJson(res, 404, { ok: false, error: { type: "not_found" } });
     return true;
   }
   let emails: string[];
+  let githubAvatarUrl: string | undefined;
   let revision: string;
   try {
     const reader = createProfileAvatarReader(profileId);
     for (;;) {
       const prepared = await reader.inspect();
-      authResult.assertCurrent();
       const profile = prepared.profile;
       if (!profile) {
         throw new UserProfileNotFoundError(profileId);
@@ -242,19 +223,16 @@ export async function handleUserProfileAvatarHttpRequest(
         const needsBytes =
           method !== "HEAD" && !matchesHttpIfNoneMatch(req.headers["if-none-match"], etag);
         const bytes = needsBytes ? await prepared.loadBytes() : undefined;
-        authResult.assertCurrent();
         if (!prepared.isCurrent() || (needsBytes && !bytes)) {
           continue;
         }
         sendAvatar(req, res, { ...uploaded, bytes: bytes?.bytes, etag }, etag.slice(1, -1));
         return true;
       }
-      // A legacy owner tombstone must never borrow the host photo after a merge.
       const hostAvatar =
         profileId === GATEWAY_OWNER_PROFILE_ID && profile.id === profileId && !profile.mergedInto
           ? await resolveHostAccountAvatar()
           : null;
-      authResult.assertCurrent();
       if (!prepared.isCurrent()) {
         continue;
       }
@@ -268,10 +246,10 @@ export async function handleUserProfileAvatarHttpRequest(
       }
       revision = String(profile.updatedAt);
       emails = prepared.emails;
+      githubAvatarUrl = prepared.githubAvatarUrl;
       break;
     }
   } catch (error) {
-    authResult.assertCurrent();
     if (error instanceof UserProfileNotFoundError) {
       sendJson(res, 404, { ok: false, error: { type: "not_found" } });
       return true;
@@ -288,26 +266,25 @@ export async function handleUserProfileAvatarHttpRequest(
     return true;
   }
 
-  // Resolve linked emails sequentially and stop at the first hit: the primary
-  // email keeps precedence, and a secondary email's hash is disclosed to
-  // Gravatar only once the earlier one is a definite miss. Shared fetches own
-  // their upstream timeout; each HTTP waiter owns its deadline and disconnect.
   const hashes = emails
     .slice(0, MAX_GRAVATAR_EMAIL_LOOKUPS)
     .map((email) => createHash("sha256").update(email.trim().toLowerCase()).digest("hex"));
+  const urls = [
+    ...(githubAvatarUrl ? [githubAvatarUrl] : []),
+    ...hashes.map((hash) => `${GRAVATAR_BASE_URL}/${hash}?s=256&d=404`),
+  ];
   const clientAbort = new AbortController();
   const stopWatchingDisconnect = watchClientDisconnect(req, res, clientAbort);
   const waiterSignal = AbortSignal.any([
     clientAbort.signal,
-    AbortSignal.timeout(GRAVATAR_TOTAL_TIMEOUT_MS),
+    AbortSignal.timeout(REMOTE_AVATAR_TOTAL_TIMEOUT_MS),
   ]);
   let transientFailure = false;
   try {
-    for (const hash of hashes) {
+    for (const url of urls) {
       waiterSignal.throwIfAborted();
-      const result = await racePromiseWithAbortSignal(resolveGravatar(hash), waiterSignal);
+      const result = await racePromiseWithAbortSignal(resolveRemoteAvatar(url), waiterSignal);
       waiterSignal.throwIfAborted();
-      authResult.assertCurrent();
       if (result.kind === "hit") {
         sendAvatar(req, res, { ...result, byteLength: result.bytes.byteLength });
         return true;
@@ -328,7 +305,6 @@ export async function handleUserProfileAvatarHttpRequest(
   if (clientAbort.signal.aborted) {
     return true;
   }
-  authResult.assertCurrent();
   if (
     !transientFailure &&
     new URL(req.url ?? "/", "http://localhost").searchParams.get("v") === revision

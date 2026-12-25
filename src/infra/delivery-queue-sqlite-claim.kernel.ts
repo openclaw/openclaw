@@ -5,6 +5,7 @@ import {
   hasLiveDeliveryQueueClaim,
   type DeliveryQueueEntryState,
 } from "./delivery-queue-sqlite.types.js";
+import { FINAL_TEXT_RECOVERY_MAX_ATTEMPTS } from "./outbound/delivery-queue-types.js";
 import { generateSecureUuid } from "./secure-random.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
@@ -19,7 +20,6 @@ type PlatformClaimParams = {
 
 export const PLATFORM_SEND_OWNER_LEASE_MS = 60_000;
 
-/** Creates the owner published atomically with an immediate live delivery. */
 export function createInitialDeliveryProducerClaim(now = Date.now()) {
   return {
     requiresProducerClaim: true,
@@ -31,17 +31,14 @@ export function createInitialDeliveryProducerClaim(now = Date.now()) {
 
 export type InitialDeliveryProducerClaim = ReturnType<typeof createInitialDeliveryProducerClaim>;
 
-/** Runs an existing queue mutation only while its exact platform owner survives. */
 export function transitionOwnedDeliveryQueueEntryInDatabase(
   database: OpenClawStateDatabase,
   params: {
     queueName: string;
     id: string;
     platformSendAttemptId: string | null;
-    /** A caller with no owner of its own treats an already-settled row as a no-op. */
     allowMissingEntry?: boolean;
   },
-  // Unlike void, undefined rejects async callbacks before they can escape the transaction.
   transition: (entry: DeliveryQueueEntryState, database: OpenClawStateDatabase) => undefined,
 ): boolean {
   return runSqliteImmediateTransactionSync(
@@ -121,7 +118,6 @@ function transitionDeliveryQueueEntryPlatformSendInDatabase(
   );
 }
 
-/** Claim a recoverable producer lease before any provider invocation. */
 export function claimDeliveryQueueEntryPlatformSendInDatabase(
   database: OpenClawStateDatabase,
   params: PlatformClaimParams,
@@ -157,6 +153,9 @@ export function claimDeliveryQueueEntryPlatformSendInDatabase(
         platformSendAttemptId: undefined,
         platformSendStartedAt: undefined,
         recoveryState: "producer_claimed",
+        ...(reconciledForReplay && params.allowUnknownSendReplay === true
+          ? { maxRetries: Math.min(entry.maxRetries ?? Infinity, FINAL_TEXT_RECOVERY_MAX_ATTEMPTS) }
+          : {}),
       };
     },
   )
@@ -164,7 +163,6 @@ export function claimDeliveryQueueEntryPlatformSendInDatabase(
     : undefined;
 }
 
-/** Renew only the exact unexpired producer that already owns the row. */
 export function renewDeliveryQueueEntryPlatformSendLeaseInDatabase(
   database: OpenClawStateDatabase,
   params: Pick<PlatformClaimParams, "queueName" | "id"> & {
@@ -212,8 +210,6 @@ function platformSendTransition(operation: "promote" | "dispatch") {
         }
         return {
           ...entry,
-          // Exact reconciliation can skip pre-send promotion, so publish attempt identity
-          // atomically; later batch dispatches retain stronger unknown-after-send evidence.
           availableAt:
             entry.requiresProducerClaim === true
               ? entry.recoveryState === "producer_claimed"
@@ -236,6 +232,5 @@ function platformSendTransition(operation: "promote" | "dispatch") {
   };
 }
 
-/** Atomically fence the exact unexpired owner at the real provider boundary. */
 export const promoteDeliveryQueueEntryPlatformSendInDatabase = platformSendTransition("promote");
 export const dispatchDeliveryQueueEntryPlatformSendInDatabase = platformSendTransition("dispatch");

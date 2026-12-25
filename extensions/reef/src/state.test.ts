@@ -417,7 +417,7 @@ describe("Reef SQLite state", () => {
 
     await expectReefStateOperationError(
       reviews.request(next),
-      "Reef pending review capacity is exhausted",
+      "Reef’s review list is full.",
       "ReefReviewCapacityError",
     );
     await expect(reviews.list()).resolves.toEqual([first]);
@@ -465,10 +465,10 @@ describe("Reef SQLite state", () => {
     },
   );
 
-  it("invalidates approval receipts immediately and orders review mutations across handles", async () => {
+  it("invalidates inbound approval receipts and orders review mutations across handles", async () => {
     const reviews = new ReviewApprovalStore(runtime);
     const sibling = new ReviewApprovalStore(runtime);
-    const review = reviewRequest();
+    const review = { ...reviewRequest(), direction: "inbound" as const };
     await reviews.request(review);
     await reviews.decide(review.approvalDigest, true);
     const receipt = await reviews.observeDecision(review.approvalDigest);
@@ -560,9 +560,9 @@ describe("Reef SQLite state", () => {
     );
   });
 
-  it("deduplicates concurrent pending reviews and evicts only completed decisions at capacity", async () => {
+  it("deduplicates concurrent reviews and keeps the newest half of decisions at capacity", async () => {
     const sql = observeHostDataSql();
-    const store = new ReviewApprovalStore(runtime, 1);
+    const store = new ReviewApprovalStore(runtime, 2);
 
     const first = reviewRequest("first", "1".repeat(64));
     const second = reviewRequest("second", "2".repeat(64));
@@ -574,13 +574,15 @@ describe("Reef SQLite state", () => {
     ]);
     await store.decide(first.approvalDigest, false);
     await store.request(second);
+    await store.decide(second.approvalDigest, true);
+    await store.request(third);
     await expectReefStateOperationError(
-      store.request(third),
-      "Reef pending review capacity is exhausted",
+      store.request(first),
+      "Reef’s review list is full.",
       "ReefReviewCapacityError",
     );
 
-    await expect(store.list()).resolves.toEqual([second]);
+    await expect(store.list()).resolves.toEqual([third]);
     assertNoHostSql(sql.calls);
   });
 });
@@ -604,9 +606,7 @@ describe("Reef delivered markers", () => {
     const stores = await openStores(reopen(), reefKeys(), {
       deliveredMaxEntries: 1,
     });
-    await stores.delivered.confirm("first"); // delivered namespace full
-    // Confirming into a full delivered namespace fails closed. No marker is
-    // retained, so the re-poll re-ingresses before retrying confirmation.
+    await stores.delivered.confirm("first");
     await expect(stores.delivered.confirm("second")).rejects.toMatchObject({
       code: "PLUGIN_STATE_LIMIT_EXCEEDED",
     });

@@ -1,4 +1,3 @@
-// Discord plugin module owns raw gateway-message durable ingress and replay draining.
 import type { GatewayMessageCreateDispatchData } from "discord-api-types/v10";
 import { prepareChannelIngressEvent } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import {
@@ -104,6 +103,7 @@ export function createDiscordIngressMonitor(params: {
   botUserId?: string;
   client: Client;
   runtime: Pick<RuntimeEnv, "error" | "log">;
+  abortSignal?: AbortSignal;
   dispatch: DiscordIngressDispatch;
   onDeadLetter?: (event: DiscordMessageEvent, signal: AbortSignal) => Promise<void>;
   queue?: ChannelIngressQueue<DiscordIngressPayload>;
@@ -119,6 +119,7 @@ export function createDiscordIngressMonitor(params: {
     DiscordIngressPayload
   >({
     queue,
+    abortSignal: params.abortSignal,
     inspect: inspectDiscordMessage,
     prepareAdmission: async (rawMessage, { receivedAt, signal }) => {
       const prepared = await prepareChannelIngressEvent(rawMessage, {
@@ -129,8 +130,6 @@ export function createDiscordIngressMonitor(params: {
       if (!prepared) {
         return undefined;
       }
-      // The existing provider decoder admits transformed values under the same
-      // identity contract as replayed transport payloads.
       const decoded = decodeDiscordIngressPayload(
         { version: DISCORD_INGRESS_PAYLOAD_VERSION, receivedAt, rawMessage: prepared.event },
         rawMessage.id,
@@ -150,22 +149,18 @@ export function createDiscordIngressMonitor(params: {
             : "Discord message identity changed after durable admission",
         ),
     },
-    // Gateway mapping is intentionally delayed until after the durable claim.
     deliver: async (rawMessage, lifecycle) => {
       const event = createMessageDispatchData(params.client, rawMessage);
       return await params.dispatch(event, lifecycle);
     },
     pollIntervalMs: DISCORD_INGRESS_DRAIN_INTERVAL_MS,
     retention: {
-      // Discord previously pruned before every enqueue rather than on a timed cadence.
       pruneIntervalMs: 0,
       completedMaxEntries: 5_000,
       failedMaxEntries: 5_000,
     },
     appendRetryDelaysMs: [0],
     drain: {
-      // Native mentions can overtake recovery chatter; canonical preflight still
-      // decides access and retains every ambient message for pending history.
       prioritizePending: ({ payload }) => {
         const raw = payload?.rawMessage;
         return Boolean(

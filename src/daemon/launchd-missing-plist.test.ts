@@ -1,19 +1,21 @@
 await vi.hoisted(() => import("./launchd-ancestry.test-support.js"));
 import "./launchd-fs.mocks.test-support.js";
 import { expect, it, vi } from "vitest";
-import { ENV, SERVICE_ID, installLaunchAgent } from "./launchd-ancestry.test-support.js";
+import {
+  ENV,
+  SERVICE_ID,
+  installLaunchAgent,
+  setRemovalLaunchAgent,
+} from "./launchd-ancestry.test-support.js";
 import * as launchdExec from "./launchd-exec.js";
 import {
   defaultLaunchAgentFixture,
   launchAgentControlFixture,
   defaultProgramArguments,
 } from "./launchd-install.test-support.js";
+import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import { launchdTestState as state } from "./launchd-state.test-support.js";
-import {
-  readLaunchAgentProgramArguments,
-  resolveLaunchAgentPlistPath,
-  uninstallLaunchAgent,
-} from "./launchd.js";
+import { readLaunchAgentProgramArguments, uninstallLaunchAgent } from "./launchd.js";
 
 const PLIST = resolveLaunchAgentPlistPath(ENV);
 const control = () => launchAgentControlFixture(ENV);
@@ -21,6 +23,8 @@ const install = (overrides: Parameters<typeof defaultLaunchAgentFixture>[1]) =>
   installLaunchAgent(defaultLaunchAgentFixture(ENV, overrides));
 
 it("unloads a registered service even after its plist is deleted", async () => {
+  setRemovalLaunchAgent();
+  state.files.delete(PLIST);
   const execute = launchdExec.execLaunchctl;
   using launchctl = vi.spyOn(launchdExec, "execLaunchctl");
   launchctl.mockImplementation(async (args, ...rest) =>

@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import {
   CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
   SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
@@ -63,20 +63,140 @@ const pullRequest = (number: number) => ({
   url: `https://github.com/synthetic/layout-demo/pull/${number}`,
 });
 
-async function capture(page: Page, details: Locator, content: Locator, stage: string) {
+async function capture(
+  page: Page,
+  details: Locator,
+  content: Locator,
+  stage: string,
+  directory?: string,
+) {
   if (!process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
     return;
   }
-  const directory = createControlUiE2eArtifactDir(`details-${stage}`);
+  const output = directory ?? createControlUiE2eArtifactDir(`details-${stage}`);
+  const prefix = directory ? `${stage}-` : "";
   const frame = await takeControlUiScreenshotFrame(page, details, [content], {
     animations: "disabled",
     elements: [details],
   });
-  await writeFile(path.join(directory, "page.png"), frame.png);
-  await writeFile(path.join(directory, "details.png"), frame.elements[0]!.png);
+  await writeFile(path.join(output, `${prefix}page.png`), frame.png);
+  await writeFile(path.join(output, `${prefix}details.png`), frame.elements[0]!.png);
 }
 
 suite.define(() => {
+  it.each([
+    { cpuRate: 1, reducedMotion: "no-preference" },
+    { cpuRate: 4, reducedMotion: "no-preference" },
+    { cpuRate: 1, reducedMotion: "reduce" },
+  ] as const)(
+    "keeps the first Details load quiet and continuous ($cpuRate× CPU; $reducedMotion)",
+    async ({ cpuRate, reducedMotion }) => {
+      await suite.withPage({ ...options, reducedMotion }, async ({ page }) => {
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
+        const artifacts = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR
+          ? createControlUiE2eArtifactDir(`details-first-load-${cpuRate}x-${reducedMotion}`)
+          : undefined;
+        const module = await holdModuleResponse(
+          page,
+          controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-details-session.tsx"),
+        );
+        onTestFinished(module.release);
+        await installMockGateway(page, scenario);
+        await page.goto(suite.server.baseUrl + "chat");
+        const details = await openChatDetails(page);
+        await module.request;
+        const loading = details.getByRole("status", { name: "Loading…", exact: true });
+        await loading.waitFor({ state: "attached" });
+        expect(await loading.getAttribute("aria-busy")).toBe("true");
+        await expect.poll(() => details.evaluate((panel) => panel.getAnimations().length)).toBe(0);
+        const before = (await details.boundingBox())!;
+        expect(before.height).toBe(48);
+        expect(await details.evaluate((panel) => getComputedStyle(panel).boxShadow)).not.toBe(
+          "none",
+        );
+
+        module.release();
+        await loading.waitFor({ state: "hidden" });
+        await details.locator(".chat-environment__branch").waitFor();
+        await expect
+          .poll(() => details.evaluate((panel) => panel.getAnimations({ subtree: true }).length))
+          .toBe(0);
+        const after = (await details.boundingBox())!;
+        expect(after.height).toBeGreaterThan(before.height);
+        if (artifacts) {
+          await capture(
+            page,
+            details,
+            details.locator(".chat-environment__branch"),
+            "loaded",
+            artifacts,
+          );
+          await writeFile(
+            path.join(artifacts, "measurements.json"),
+            JSON.stringify({ cpuRate, reducedMotion, before, after }, null, 2),
+          );
+        }
+        expect(after.x).toBe(before.x);
+        expect(after.y).toBe(before.y);
+        expect(
+          await details.locator(".chat-details-desktop-body").evaluate((body) => body.style.height),
+        ).toBe("");
+        if (cpuRate === 4) {
+          expect(
+            await details.locator(".chat-details-desktop-body").evaluate(async (body) => {
+              const content = body.querySelector<HTMLElement>(
+                ".chat-details-desktop-body__content",
+              )!;
+              const bodyRect = body.getBoundingClientRect.bind(body);
+              const contentRect = content.getBoundingClientRect.bind(content);
+              const offsetWidth = Object.getOwnPropertyDescriptor(
+                HTMLElement.prototype,
+                "offsetWidth",
+              )!;
+              const clientWidth = Object.getOwnPropertyDescriptor(
+                Element.prototype,
+                "clientWidth",
+              )!;
+              let reads = 0;
+              const read = <T>(value: () => T) => {
+                reads++;
+                return value();
+              };
+              Object.defineProperties(body, {
+                getBoundingClientRect: { configurable: true, value: () => read(bodyRect) },
+                offsetWidth: {
+                  configurable: true,
+                  get: () => read(() => offsetWidth.get!.call(body)),
+                },
+                clientWidth: {
+                  configurable: true,
+                  get: () => read(() => clientWidth.get!.call(body)),
+                },
+              });
+              Object.defineProperty(content, "getBoundingClientRect", {
+                configurable: true,
+                value: () => read(contentRect),
+              });
+              try {
+                body.dispatchEvent(new Event("scroll"));
+                await new Promise<void>((resolve) => {
+                  requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                });
+                return reads;
+              } finally {
+                for (const key of ["getBoundingClientRect", "offsetWidth", "clientWidth"]) {
+                  Reflect.deleteProperty(body, key);
+                }
+                Reflect.deleteProperty(content, "getBoundingClientRect");
+              }
+            }),
+          ).toBe(0);
+        }
+      });
+    },
+  );
+
   it.each([false, true])(
     "keeps PR loading geometry and sibling controls stable (recovered receipt=%s)",
     async (receipt) => {
@@ -159,7 +279,8 @@ suite.define(() => {
   it.each([false, true])(
     "reads Outputs after startup settles and releases hidden demand (history error=%s)",
     async (historyError) => {
-      await suite.withPage(options, async ({ page }) => {
+      const outputsOptions = { ...options, viewport: { width: 1280, height: 1000 } };
+      await suite.withPage(outputsOptions, async ({ page }) => {
         const gateway = await installMockGateway(page, {
           ...scenario,
           authMethod: "trusted-proxy",
@@ -197,6 +318,7 @@ suite.define(() => {
           const pane = document.querySelector(".chat-pane-cache__pane--active");
           await Reflect.get(pane!, "sessionSnapshotStore").flush();
         });
+        await page.locator('aside.sidebar[data-snapshot-saved="true"]').waitFor();
         const module = await holdModuleResponse(
           page,
           controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-details-session.tsx"),
@@ -204,10 +326,12 @@ suite.define(() => {
         await page.reload();
         await gateway.waitForRequest("connect");
         await transcript.waitFor();
+        await openChatDetails(page);
         await module.request;
         await page
-          .locator(".chat-details[data-desktop] > openclaw-panel-loading-skeleton")
-          .waitFor();
+          .locator(".chat-details[data-desktop]")
+          .getByRole("status", { name: "Loading…", exact: true })
+          .waitFor({ state: "attached" });
         await nextPaint(page);
         expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
         await gateway.resolveDeferred("connect");
@@ -222,6 +346,7 @@ suite.define(() => {
             message: "History is temporarily unavailable",
           });
         } else {
+          await gateway.deferNext("artifacts.list", { messageRole: "assistant" });
           await gateway.resolveDeferred("chat.startup");
         }
         await gateway.waitForRequest("artifacts.list", { match: { messageRole: "assistant" } });
@@ -239,6 +364,9 @@ suite.define(() => {
           .getByRole("paragraph")
           .filter({ hasText: "The review notes were updated." })
           .waitFor();
+        if (!historyError) {
+          await gateway.resolveDeferred("artifacts.list");
+        }
         await nextPaint(page);
         expect(
           await gateway.getRequests("artifacts.list", { messageRole: "assistant" }),

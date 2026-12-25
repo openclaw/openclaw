@@ -132,6 +132,10 @@ openclaw-chat-camera-capture {
   .primary:hover:not(:disabled) {
     background: var(--primary-hover);
   }
+
+  .primary:active:not(:disabled) {
+    background: var(--primary-active);
+  }
   .icon-button {
     width: 32px;
     min-height: 32px;

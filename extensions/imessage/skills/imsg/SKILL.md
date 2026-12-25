@@ -66,9 +66,9 @@ Target rules:
 - DM to a phone/email: use `imsg send --to` when the user gave an exact handle, or after a single unambiguous chat match.
 - Existing DM thread: `imsg send --chat-id <id>` is safer than re-resolving a name.
 - Existing group: inspect with `imsg group --chat-id <id> --json`; send with `--chat-id`, bridge with the chat GUID from `group`.
-- New group: use `chat-create` only when the user explicitly asked to create a group or no existing group matches.
+- New group: use `chat-create` only when the user explicitly asks to create a group. If a requested existing group cannot be identified, clarify the destination.
 - Ambiguous group names: confirm participants, not just display name.
-- SMS: use `--service sms` only when requested or when iMessage fallback is not desired. SMS relay requires Text Message Forwarding.
+- SMS: use `--service sms` for a requested SMS (requires Text Message Forwarding). For iMessage-only delivery, use `--service imessage --no-sms-fallback`.
 
 Do not make `jq` a hard prerequisite for the skill; it is only a convenient formatter for examples.
 

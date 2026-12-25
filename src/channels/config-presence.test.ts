@@ -72,6 +72,25 @@ it("detects official external channel env vars", () => {
   expect(presence({}, env, configAndEnvOnly)).toEqual([{ channelId: "mattermost", source: "env" }]);
 });
 
+it("reads only matching env values and preserves signal order across env edits", () => {
+  let unmatchedReads = 0;
+  const env = {
+    get UNRELATED_KEY() {
+      unmatchedReads++;
+      return "unrelated";
+    },
+    MATTERMOST_BOT_TOKEN: "token",
+    DISCORD_BOT_TOKEN: "  ",
+    TELEGRAM_BOT_TOKEN: "token",
+  };
+  const options = { ...configAndEnvOnly, channelIds: ["discord", "telegram", "mattermost"] };
+
+  expect(channelIds({}, env, options)).toEqual(["mattermost", "telegram"]);
+  env.DISCORD_BOT_TOKEN = "changed";
+  expect(channelIds({}, env, options)).toEqual(["mattermost", "discord", "telegram"]);
+  expect(unmatchedReads).toBe(0);
+});
+
 it.each([false, true])("suppresses ambient discovery (auth: %s)", async (includeAuth) => {
   const catalog = vi.spyOn(channelCatalog, "listChannelCatalogEntries");
   const externalEnv = vi.spyOn(externalCatalog, "listOfficialExternalChannelEnvVars");

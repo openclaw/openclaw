@@ -33,7 +33,53 @@ import { installConnectedControlUiServerSuite } from "./test-with-server.js";
 const runtime = vi.hoisted(() => ({
   runTurn: vi.fn(),
   rejectTranscript: false,
+  terminalBarrier: undefined as
+    | {
+        runId: string;
+        entered: ReturnType<typeof createDeferred<void>>;
+        joined: ReturnType<typeof createDeferred<void>>;
+        release: ReturnType<typeof createDeferred<void>>;
+      }
+    | undefined,
 }));
+
+vi.mock("./session-lifecycle-state.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./session-lifecycle-state.js")>();
+  return {
+    ...actual,
+    prepareGatewaySessionLifecycleEvent: (
+      params: Parameters<typeof actual.prepareGatewaySessionLifecycleEvent>[0],
+    ) => {
+      const persist = actual.prepareGatewaySessionLifecycleEvent(params);
+      const barrier = runtime.terminalBarrier;
+      if (
+        !barrier ||
+        barrier.runId !== params.event.runId ||
+        !["end", "error"].includes(String(params.event.data?.phase))
+      ) {
+        return persist;
+      }
+      return async () => {
+        barrier.entered.resolve();
+        await barrier.release.promise;
+        await persist();
+      };
+    },
+  };
+});
+
+vi.mock("./chat-abort-lifecycle-internal.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./chat-abort-lifecycle-internal.js")>();
+  return {
+    ...actual,
+    waitForChatAbortTerminalPersistence: (
+      entry: Parameters<typeof actual.waitForChatAbortTerminalPersistence>[0],
+    ) => {
+      runtime.terminalBarrier?.joined.resolve();
+      return actual.waitForChatAbortTerminalPersistence(entry);
+    },
+  };
+});
 
 vi.mock("../auto-reply/reply/dispatch-acp-transcript.runtime.js", async (importOriginal) => {
   const { persistAcpDispatchTranscript } =
@@ -93,6 +139,7 @@ describe("Gateway ACP completion ownership", () => {
     dispatchInboundMessageMock.mockReset();
     runtime.runTurn.mockReset();
     runtime.rejectTranscript = false;
+    runtime.terminalBarrier = undefined;
     testState.sessionStorePath = undefined;
     vi.restoreAllMocks();
   });
@@ -218,7 +265,6 @@ describe("Gateway ACP completion ownership", () => {
       // SAFETY: The Gateway mock adapter forwards the real dispatchInboundMessage parameters.
       const params = input as Parameters<typeof dispatchInboundMessage>[0];
       const { ctx, cfg, dispatcher } = params;
-      // Gateway admission outlives ACP dispatch and owns source transcript finalization.
       const release = captureSessionControllerSettlement({
         scope: storePath,
         identities: [ctx.SessionKey],
@@ -310,8 +356,6 @@ describe("Gateway ACP completion ownership", () => {
     };
     ws.on("message", capture);
     try {
-      // Preserve the observed order: one cold turn, then the same session and
-      // reply through the now-loaded lifecycle subscriber.
       for (const [index, temperature] of ["cold", "warm"].entries()) {
         const check = (value: unknown) => expect.soft(value, temperature);
         const runId = `acp-completion-${suffix}-${temperature}`;
@@ -341,11 +385,18 @@ describe("Gateway ACP completion ownership", () => {
           message: `request ${temperature}`,
           idempotencyKey: runId,
         };
+        runtime.terminalBarrier = scenario.rpcAbort
+          ? undefined
+          : {
+              runId,
+              entered: createDeferred(),
+              joined: createDeferred(),
+              release: createDeferred(),
+            };
         const accepted = await rpcReq(ws, "chat.send", sendParameters);
         expect(accepted.ok, JSON.stringify(accepted)).toBe(true);
         if (scenario.rpcAbort) {
           await turnStarted.promise;
-          // Stop suppresses a start still awaiting publication; this case aborts after start.
           await withinTest(lifecycleStarted.promise, signal);
           const aborted = await rpcReq(ws, "chat.abort", { sessionKey, runId });
           expect(aborted.payload).toMatchObject({ aborted: true, runIds: [runId] });
@@ -353,7 +404,16 @@ describe("Gateway ACP completion ownership", () => {
         }
         const admitted = await admissionCapture.promise;
         expect(admitted.release).toBeDefined();
-        // Notifications coalesce; the captured owner releases only after post-dispatch cleanup.
+        const barrier = runtime.terminalBarrier;
+        if (barrier) {
+          await withinTest(Promise.all([barrier.entered.promise, barrier.joined.promise]), signal);
+          const pendingReplay = await rpcReq(ws, "chat.send", sendParameters);
+          expect.soft(pendingReplay.payload).toMatchObject({ runId, status: "in_flight" });
+          const pendingWait = await rpcReq(ws, "agent.wait", { runId, timeoutMs: 0 });
+          expect.soft(pendingWait.payload).toMatchObject({ status: "timeout" });
+          expect.soft(asOptionalRecord(pendingWait.payload)?.endedAt).toBeUndefined();
+          barrier.release.resolve();
+        }
         await admitted.release;
         let replayPayload: unknown;
         await vi.waitFor(
@@ -379,7 +439,6 @@ describe("Gateway ACP completion ownership", () => {
         check(waited.payload).toMatchObject({
           status: scenario.cancel ? "error" : expectedStatus,
         });
-        // Run settlement does not join the asynchronous lifecycle subscriber.
         await withinTest(lifecycleDelivered.promise, signal);
         const runFrames = frames.filter((frame) => frame.payload?.runId === runId);
         const finals = runFrames.filter(
@@ -409,8 +468,6 @@ describe("Gateway ACP completion ownership", () => {
           if (scenario.suppressed) {
             check(content).toBeUndefined();
           } else {
-            // Widget schema/metadata is asserted by server-chat.agent-events.test.ts;
-            // this boundary owns inclusion of this run's widget in the final reply.
             check(content).toMatchObject([
               { type: "text", text: "same accepted reply" },
               {
@@ -434,7 +491,6 @@ describe("Gateway ACP completion ownership", () => {
             aborted: true,
             stopReason: "rpc",
           });
-          // This terminal-only reply was never shown; there is no visible partial to save.
           check(
             runFrames.filter(
               (frame) => frame.payload?.stream === "assistant" || frame.payload?.state === "delta",
@@ -471,7 +527,6 @@ describe("Gateway ACP completion ownership", () => {
           });
         }
         if (scenario.bound) {
-          // The bound target owns ACP history; the dashboard retains each delivered reply too.
           const sourceMessages = readTranscript(sessionKey, `source-${sessionId}`);
           check(sourceMessages).toMatchObject(
             ["cold", "warm"].slice(0, index + 1).flatMap((turn) => [
@@ -491,7 +546,6 @@ describe("Gateway ACP completion ownership", () => {
             [sourceMessages, sessionKey],
             [messages, targetSessionKey],
           ] as const) {
-            // Media is copied into each transcript owner's namespace, not shared by URL.
             const mediaPrefix = `/api/chat/media/outgoing/${encodeURIComponent(ownerKey)}/`;
             check(
               readAssistantDisplayContent(
@@ -509,6 +563,7 @@ describe("Gateway ACP completion ownership", () => {
         }
       }
     } finally {
+      runtime.terminalBarrier?.release.resolve();
       releaseTurn.resolve();
       await Promise.all(admittedReleases);
       ws.off("message", capture);

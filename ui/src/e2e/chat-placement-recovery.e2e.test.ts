@@ -8,6 +8,7 @@ import {
   createChatFlowE2eSuite,
   installMockGateway,
 } from "./chat-flow.test-support.ts";
+import { expectTranscriptFailure } from "./chat-presentation.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 
@@ -28,15 +29,15 @@ function recoverySession(id: string, label: string) {
   };
 }
 async function openFailure(page: Page, message: string) {
-  const failure = page.locator(".chat-error").filter({ hasText: message });
-  await failure
-    .locator("summary strong")
-    .getByText("Couldn't finish this reply. Check the conversation before trying again.")
-    .waitFor();
-  await failure.locator("summary").click();
-  const details = failure.getByLabel("Error details", { exact: true });
-  await details.waitFor();
-  expect(await details.textContent()).toBe(`Runner failed: ${message}`);
+  const failure = await expectTranscriptFailure(page, message);
+  await failure.getByRole("alert").waitFor();
+  expect(
+    await failure
+      .locator(
+        ".chat-run-failure__description, .chat-run-failure__details, details, [aria-expanded], .lazy-view-error__detail",
+      )
+      .count(),
+  ).toBe(0);
   return failure;
 }
 function expectSameSession(page: Page, key: string) {
@@ -177,25 +178,28 @@ suite.define(() => {
         },
       },
     });
-    await page.getByText("Repository worker required", { exact: true }).waitFor();
+    const banner = page.locator(".agent-chat__disabled-banner");
+    await banner.getByText("This session needs a device", { exact: true }).waitFor();
+    await banner
+      .getByText("Choose a device before sending another message in this repository session.", {
+        exact: true,
+      })
+      .waitFor();
     expect(await composer.isEnabled()).toBe(false);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
-    await page
-      .locator(".agent-chat__disabled-banner")
-      .getByRole("button", { name: "Choose worker…", exact: true })
-      .click();
+    await banner.getByRole("button", { name: "Choose device…", exact: true }).click();
     await page.locator('[data-value="device:runner"]').click();
     expect(await page.locator('[data-value="gateway"]').count()).toBe(0);
     await gateway.deferNext("sessions.dispatch");
-    await page.getByRole("button", { name: "Continue on worker", exact: true }).click();
+    await page.getByRole("button", { name: "Continue on device", exact: true }).click();
     const request = await gateway.waitForRequest("sessions.dispatch");
     expect(request.params).toEqual({
       key: session.key,
       agentId: "main",
       deviceId: "runner",
     });
-    await page.getByText("Starting worker…", { exact: true }).first().waitFor();
+    await page.getByText("Preparing device…", { exact: true }).first().waitFor();
 
     const recovered = {
       ...session,

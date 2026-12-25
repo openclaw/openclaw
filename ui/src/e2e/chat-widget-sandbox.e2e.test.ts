@@ -1,5 +1,4 @@
 import { once } from "node:events";
-// Real Chromium, HTTP authentication, and sandbox isolation around mocked Gateway data.
 import { createServer, type Server } from "node:http";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { FrameLocator, Route } from "playwright";
@@ -48,6 +47,7 @@ function widgetDocument(): string {
     <label>Local note<input aria-label="Local note" placeholder="State stays in this widget"></label>
     <button id="refresh">Refresh via chat</button><button id="details">Toggle details</button>
     <button id="data">Try dashboard data</button><button id="record">Record state</button>
+    <button id="query">Query approved runs</button>
     <button id="popup">Try native popup</button>
     <output id="popup-result" aria-label="Popup result"></output>
     <output id="result" aria-label="Widget result">Ready</output>
@@ -71,6 +71,8 @@ function widgetDocument(): string {
         catch{document.querySelector('#result').textContent='Dashboard data is unavailable in chat';}};
       document.querySelector('#record').onclick=async()=>{await window.openclaw.state.emit({clicked:true});
         document.querySelector('#result').textContent='State recorded';};
+      document.querySelector('#query').onclick=async()=>{const data=await window.openclaw.data.query('main-ci');
+        document.querySelector('#result').textContent='Approved query returned '+data.workflow_runs.length+' run';};
     </script>`,
   );
 }
@@ -183,6 +185,25 @@ suite.define(() => {
         title: "Community pulse",
         sizeW: 12,
         sizeH: 5,
+        grantState: "granted",
+        declared: {
+          queries: [
+            {
+              name: "main-ci",
+              bindingId: "github.actions.runs",
+              params: {
+                repository: "owner/repo",
+                workflow: "ci.yml",
+                branch: "main",
+                status: null,
+                created: null,
+                perPage: 5,
+                excludePullRequests: true,
+              },
+              fields: ["status"],
+            },
+          ],
+        },
         frameUrl: `${new URL(proxy.baseUrl).origin}${boardPath}?bt=ticket`,
         viewTicket: "ticket",
         viewTicketTtlMs: 1_200_000,
@@ -227,6 +248,7 @@ suite.define(() => {
               ...defaultControlUiFeatureMethods,
               "board.get",
               "board.event",
+              "board.data.read",
               "canvas.document.view",
             ],
             historyMessages: [
@@ -239,6 +261,7 @@ suite.define(() => {
               "canvas.document.view": { html, sandboxUrl, sandboxPort },
               "board.get": snapshot,
               "board.event": { ok: true, appended: true },
+              "board.data.read": { workflow_runs: [{ status: "completed" }] },
             },
           });
           const outer = page.locator(".chat-tool-card__preview-frame");
@@ -252,7 +275,6 @@ suite.define(() => {
           try {
             await page.goto(controlUiSessionUrl(proxy.baseUrl, sessionKey, "dashboard"));
             await outer.waitFor();
-            // Chat can render before bootstrap resolves; strict mode must still authenticate.
             const strict = outer.contentFrame();
             await strict.getByRole("heading", { name: "Community pulse" }).waitFor();
             await expect
@@ -340,6 +362,11 @@ suite.define(() => {
           await inline.getByRole("button", { name: "Try dashboard data" }).click();
           await inline.getByText("Dashboard data is unavailable in chat").waitFor();
           expect(await gateway.getRequests("board.data.read")).toEqual([]);
+          await click(board, "Query approved runs");
+          await board.getByText("Approved query returned 1 run", { exact: true }).waitFor();
+          expect(
+            (await gateway.getRequests("board.data.read")).map((request) => request.params),
+          ).toEqual([{ ticket: "ticket", queryName: "main-ci" }]);
 
           const retainedFrame = await outer.elementHandle();
           const retainedBoardFrame = await boardOuter.elementHandle();
@@ -401,7 +428,6 @@ suite.define(() => {
             payload: { clicked: true },
           });
           await page.emulateMedia({ colorScheme: "dark" });
-          // A light proxy between dark documents paints an opaque UA canvas.
           for (const frame of [inline, outer.contentFrame(), board]) {
             await expect
               .poll(() =>
@@ -410,7 +436,6 @@ suite.define(() => {
               .toBe("dark");
           }
           expect(await note.inputValue()).toBe("State survives rerenders");
-          // Saved HTML has no generated wrapper; the sandbox runtime owns shortcuts.
           await page.route(`${new URL(boardPath, proxy.baseUrl).href}?*`, (route) =>
             route.fulfill({
               contentType: "text/html",

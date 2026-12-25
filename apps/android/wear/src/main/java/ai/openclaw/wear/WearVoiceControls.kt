@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,7 +94,7 @@ internal data class WearVoiceState(
   val realtimeCapturing: Boolean,
   val realtimePlaying: Boolean,
   val realtimeMouthLevel: Float,
-  val realtimePlaybackFailed: Boolean,
+  val realtimePlaybackFailure: WearTalkAudioFailure?,
   val realtimeThinkingOverride: Boolean,
   val realtimeElapsedSeconds: Long,
   val actionBusy: Boolean,
@@ -144,6 +145,7 @@ internal fun VoiceHomeMode(
       }
     }
   }
+  val audioError = if (voice.realtimePlaybackFailure == WearTalkAudioFailure.INTERRUPTED) R.string.live_interrupted else R.string.real_time_audio_failed
   val label =
     when (state) {
       RealtimeVoiceButtonState.IDLE -> null
@@ -151,7 +153,7 @@ internal fun VoiceHomeMode(
       RealtimeVoiceButtonState.LISTENING -> stringResource(R.string.listening)
       RealtimeVoiceButtonState.THINKING -> stringResource(R.string.thinking)
       RealtimeVoiceButtonState.SPEAKING -> stringResource(R.string.speaking)
-      RealtimeVoiceButtonState.ERROR -> stringResource(R.string.real_time_audio_failed)
+      RealtimeVoiceButtonState.ERROR -> stringResource(audioError)
     }
   val statusText =
     when {
@@ -259,6 +261,12 @@ internal fun VoiceHomeMode(
             fitsLabel(threadLabel, (maxWidth - 56.dp).roundToPx(), width / 2f, thread = true) && statusFits && recoveryFits
         }
       }
+
+    LaunchedEffect(voice.realtimePlaybackFailure, compactFits) {
+      if (!compactFits && voice.realtimePlaybackFailure != null) {
+        list.scrollToItem(0)
+      }
+    }
 
     fun revealVoiceControl(action: () -> Unit) {
       if (!compactFits) {
@@ -468,7 +476,7 @@ private fun VoiceGestureLabel(
 
 private fun WearVoiceState.realtimeVoiceButtonState(ttsOnly: Boolean): RealtimeVoiceButtonState =
   when {
-    realtimePlaybackFailed || realtimeTalk.status == WearRealtimeTalkStatus.ERROR -> RealtimeVoiceButtonState.ERROR
+    realtimePlaybackFailure != null || realtimeTalk.status == WearRealtimeTalkStatus.ERROR -> RealtimeVoiceButtonState.ERROR
 
     realtimeThinkingOverride && !realtimeStopping -> RealtimeVoiceButtonState.THINKING
 

@@ -98,6 +98,14 @@ export const validateNodeRenameParams = createProtocolValidator(
   S.NodeRenameParamsSchema,
   Checks.isNodeRenameParams,
 );
+export const validateNodeUpdateParams = createProtocolValidator(
+  S.NodeUpdateParamsSchema,
+  Checks.isNodeUpdateParams,
+);
+export const validateNodeUpdateStatus = createProtocolValidator(
+  S.NodeUpdateStatusSchema,
+  Checks.isNodeUpdateStatus,
+);
 export const validateNodeListParams = createProtocolValidator(
   S.NodeListParamsSchema,
   Checks.isNodeListParams,
@@ -181,6 +189,10 @@ export const validateDevicePairRejectParams = createProtocolValidator(
 export const validateDevicePairRemoveParams = createProtocolValidator(
   S.DevicePairRemoveParamsSchema,
   Checks.isDevicePairRemoveParams,
+);
+export const validateDevicePairCodeParams = createProtocolValidator(
+  S.DevicePairCodeParamsSchema,
+  Checks.isDevicePairCodeParams,
 );
 export const validateDevicePairSetupCodeParams = createProtocolValidator(
   S.DevicePairSetupCodeParamsSchema,

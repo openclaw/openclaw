@@ -1,9 +1,11 @@
 import type { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { compareValidSemver } from "../../infra/semver.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withCurrentProjectionSnapshot } from "./session-accessor.sqlite-active-projection.js";
+import { clearHistoryNavigation } from "./session-accessor.sqlite-history.test-support.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
 import { createSessionCompoundWorkerFixture } from "./session-compound-worker.test-support.js";
@@ -87,20 +89,12 @@ it.each([
             { scheduleProjectionReconcile: false },
           );
           if (legacy) {
-            // Imported prefixes can have a canonical header without an auxiliary identity.
             database.db
               .prepare("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq = 0")
               .run(scope.sessionId);
           }
           if (analyzed) {
-            // The same type-index seek must cover transcripts admitted without a backfill.
-            database.db
-              .prepare(`UPDATE transcript_events
-              SET navigation_type = NULL, navigation_custom_type = NULL,
-                  navigation_display = 0, message_role = NULL, navigation_last_type = NULL,
-                  navigation_last_custom_type = NULL, navigation_valid = 1
-              WHERE session_id = ?`)
-              .run(scope.sessionId);
+            clearHistoryNavigation(database, scope.sessionId);
           }
         },
         { agentId: database.agentId, path: database.path },
@@ -124,7 +118,6 @@ it.each([
             observed[method] = new Proxy(observed[method], {
               apply(invoke, receiver: StatementSync, args) {
                 const result = Reflect.apply(invoke, receiver, args);
-                // Capture bindings before the executor releases the statement.
                 statements.set(statement, observed.expandedSQL);
                 return result;
               },
@@ -164,7 +157,7 @@ it.each([
   },
 );
 
-it("decodes only the live cache-TTL prefix after sorting obsolete checkpoints", async () => {
+it("reads the live cache-TTL prefix without decoding obsolete checkpoints", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const { database, scope } = createSessionCompoundWorkerFixture();
     const data = frozenData("synthetic cached result ".repeat(256));
@@ -193,10 +186,34 @@ it("decodes only the live cache-TTL prefix after sorting obsolete checkpoints", 
       anchor,
     ]);
     expectCompressed({ database, scope }, obsolete.length + 1);
+    const db = database.db;
+    const { version } = db.prepare("SELECT sqlite_version() AS version").get()!;
+    const visited = new Set<number>();
+    db.function("observe_cache_ttl_event", (seq) => {
+      visited.add(Number(seq));
+      return 1;
+    });
     const decompress = vi.spyOn(resolveZstdCodec(), "decompress");
     try {
-      expect(prefixAt(scope, anchor)).toEqual({ anchorIds: [anchor.id], entries: [marker, delta] });
+      const prefix = withCurrentProjectionSnapshot(scope, (projection) => {
+        db.exec(`CREATE TEMP VIEW transcript_events AS
+          SELECT * FROM main.transcript_events WHERE observe_cache_ttl_event(seq)`);
+        try {
+          return readCacheTtlProjectionPrefix(projection, {
+            activePosition: projection.state.activeEventCount - 1,
+            id: anchor.id,
+            entry: anchor,
+          });
+        } finally {
+          db.exec("DROP VIEW temp.transcript_events");
+        }
+      });
+      expect(prefix).toEqual({ anchorIds: [anchor.id], entries: [marker, delta] });
       expect(decompress).toHaveBeenCalledTimes(1);
+      if ((compareValidSemver(String(version), "3.47.0") ?? -1) >= 0) {
+        expect(visited.has(obsolete.length + 1)).toBe(true);
+        expect(visited.has(1)).toBe(false);
+      }
     } finally {
       decompress.mockRestore();
     }
@@ -219,8 +236,6 @@ it("hydrates a checkpoint-heavy transcript within the native worker heap limit",
       { database, scope },
       (function* () {
         yield { type: "session", id: scope.sessionId, version: 3 };
-        // The append owner flushes each MiB; neither fixture memory nor disk
-        // contains a materialized GiB of obsolete checkpoint text.
         for (let index = 0; index < obsoleteCount; index++) {
           yield checkpoint(`obsolete-${index}`, index === 0 ? null : `obsolete-${index - 1}`, data);
         }
@@ -237,8 +252,6 @@ it("hydrates a checkpoint-heavy transcript within the native worker heap limit",
       signal,
     });
 
-    // The production owner launches its real transcript worker with unchanged
-    // resourceLimits; only the newest checkpoint belongs in this small read.
     const result = await withSessionHistoryWorkerDatabase(
       { agentId: scope.agentId, path: database.path, env: state.env },
       (owner) =>

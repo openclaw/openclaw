@@ -6,13 +6,12 @@ import { moduleResolve } from "import-meta-resolve";
 import { walkDirectorySync } from "../infra/fs-safe.js";
 import { hasNodeErrorCode, isPathInside } from "../infra/path-guards.js";
 import { createJiti } from "./jiti-factory.js";
-import { capturePluginGenerationArtifactInScope } from "./plugin-generation-capture.js";
+import { createPluginGenerationArtifact } from "./plugin-generation-capture.js";
 import { visitPluginSourceReferences } from "./plugin-source-references.js";
 
-/** Acquire the same literal module inputs as execution, without evaluating plugin code. */
 export function inspectPluginSourceDependencies(
   entries: readonly { rootDir: string; entryFile: string }[],
-  dependencyLookupBoundary?: Parameters<typeof capturePluginGenerationArtifactInScope>[5],
+  dependencyLookupBoundary?: Parameters<typeof createPluginGenerationArtifact>[5],
 ) {
   const files = new Set<string>();
   const packageRoots = new Set<string>();
@@ -26,8 +25,7 @@ export function inspectPluginSourceDependencies(
     }
     seenEntries.add(source);
     const root = fs.realpathSync(entry.rootDir);
-    // This scope grants source acquisition only. No module evaluation or registration runs here.
-    const artifact = capturePluginGenerationArtifactInScope(
+    const artifact = createPluginGenerationArtifact(
       root,
       source,
       (run) => run(),
@@ -48,15 +46,15 @@ export function inspectPluginSourceDependencies(
           continue;
         }
         artifact.prepareModule(captured);
-        const resolver = createJiti(original, {
-          fsCache: false,
-          moduleCache: false,
-          tryNative: false,
-        });
         visitPluginSourceReferences(
           original,
           fs.readFileSync(captured, "utf8"),
-          resolver,
+          () =>
+            createJiti(original, {
+              fsCache: false,
+              moduleCache: false,
+              tryNative: false,
+            }),
           (specifier, kind) => {
             if (kind === "asset" || isBuiltin(specifier)) {
               return;
@@ -97,7 +95,6 @@ export function inspectPluginSourceDependencies(
                   "ERR_UNSUPPORTED_DIR_IMPORT",
                 ].some((code) => hasNodeErrorCode(error, code))
               ) {
-                // Optional imports can deliberately fall back; execution owns their outcome.
                 unresolved.push({ source: original, specifier });
                 return;
               }
@@ -136,7 +133,6 @@ export function inspectPluginSourceDependencies(
   };
 }
 
-/** Inspect the same source graph the module owner will capture, without evaluating it. */
 export function inspectPluginGenerationSources(
   entries: readonly { pluginId: string; rootDir: string; entryFile?: string }[],
 ) {
@@ -149,7 +145,7 @@ export function inspectPluginGenerationSources(
     const key = `${entry.rootDir}\0${entry.entryFile ?? ""}`;
     let digest = bySource.get(key);
     if (digest === undefined) {
-      const artifact = capturePluginGenerationArtifactInScope(entry.rootDir, entry.entryFile);
+      const artifact = createPluginGenerationArtifact(entry.rootDir, entry.entryFile);
       try {
         digest = artifact.sourceDigest;
         bySource.set(key, digest);

@@ -37,9 +37,11 @@ type PromptDecisionParams = ProfileDecisionParams & {
 
 type AssistantDecisionParams = ProfileDecisionParams & {
   stage: "assistant";
+  failoverCode?: string;
   terminal: AgentRunAttemptTerminal;
   signalOwnedInterruption?: boolean;
   errorMessage?: string;
+  listedModelRejected?: boolean;
 };
 
 type RunFailoverDecisionParams =
@@ -84,7 +86,6 @@ function shouldRotateAssistant(params: AssistantDecisionParams): boolean {
   return (!aborted && params.failoverFailure) || timeoutFailure;
 }
 
-/** Preserves an existing retry reason unless the current attempt produced a stronger signal. */
 export function mergeRetryFailoverReason(params: {
   previous: FailoverReason | null;
   failoverReason: FailoverReason | null;
@@ -100,11 +101,6 @@ export function resolveRunFailoverDecision(params: PromptDecisionParams): Prompt
 export function resolveRunFailoverDecision(
   params: AssistantDecisionParams,
 ): AssistantFailoverDecision;
-/**
- * Chooses whether a run should rotate auth profile, switch model fallback,
- * surface the error, continue normally, or return an error payload. Prompt,
- * assistant, and retry-limit stages intentionally use different action sets.
- */
 export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): RunFailoverDecision {
   if (params.stage === "retry_limit") {
     const reason = params.failoverReason;
@@ -125,8 +121,6 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
   let fallbackReason: FailoverReason = params.failoverReason ?? "unknown";
 
   if (params.stage === "prompt") {
-    // Plugin harnesses can forward CLI terminal codes through failover normalization;
-    // normal CLI paths enforce the same stop in model-fallback-runner.
     if (
       isCliTerminalStopCode(params.failoverCode) ||
       params.externalAbort ||
@@ -135,8 +129,6 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
       return surfaceError;
     }
     if (params.harnessOwnsTransport && params.failoverReason === "timeout") {
-      // Plugin harness lifecycle timeouts must stay inside the harness boundary;
-      // only prompt request timeouts proven replay-safe may enter model fallback.
       if (params.promptTimeoutFallbackSafe === true && params.fallbackConfigured) {
         return {
           action: "fallback_model",
@@ -149,33 +141,45 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
     shouldRotate =
       shouldFallback &&
       params.failoverReason !== "timeout" &&
+      params.failoverReason !== "route_unavailable" &&
       params.failoverReason !== "tls_certificate";
   } else {
     if (
       params.signalOwnedInterruption ||
       ((params.terminal.kind === "aborted" || params.terminal.kind === "timeout") &&
-        params.terminal.source === "external") ||
-      isTerminalFormatFailure(params)
+        params.terminal.source === "external")
     ) {
       return surfaceError;
     }
+    if (
+      params.listedModelRejected ||
+      (params.failoverReason === "format" && params.failoverCode === "unsupported_service_tier")
+    ) {
+      return params.fallbackConfigured
+        ? { action: "fallback_model", reason: "format" }
+        : { action: "surface_error", reason: "format" };
+    }
+    if (isTerminalFormatFailure(params)) {
+      return surfaceError;
+    }
     if (params.terminal.kind === "timeout" && params.terminal.source === "run_budget") {
-      // This attempt spent its budget; only a replay-safe prompt can move to
-      // the next configured model. The caller owns replay and settlement checks.
       return params.terminal.phase === "prompt" &&
         !params.harnessOwnsTransport &&
         params.fallbackConfigured
         ? { action: "fallback_model", reason: "timeout" }
         : { action: "continue_normal" };
     }
-    // Model absence is shared by credentials; account and plan denials still rotate.
     if (
       params.failoverFailure &&
       (params.failoverReason === "tls_certificate" ||
+        params.failoverReason === "route_unavailable" ||
         (params.failoverReason === "model_not_found" &&
-          /\b(?:unknown model|invalid model|model[_\-\s]?not[_\-\s]?found|is not a valid model id|models?[/\s:].{0,120}?(?:not found|does not exist|retired|deprecated|no longer available)|[\w./:@-]+ was retired at \d{4}-\d{2}-\d{2}|no endpoints found for)\b/i.test(
+          (/\b(?:unknown model|invalid model|model[_\-\s]?not[_\-\s]?found|is not a valid model id|models?[/\s:].{0,120}?(?:not found|does not exist|retired|deprecated|no longer available)|no endpoints found for)\b/i.test(
             params.errorMessage ?? "",
-          ) &&
+          ) ||
+            /(?= was retired at \d{4}-\d{2}-\d{2}\b)(?<=\b[\w./:@-]+)/i.test(
+              params.errorMessage ?? "",
+            )) &&
           !/\b(?:access|permissions?|accounts?|plans?|tiers?|subscriptions?|memberships?|entitlements?|unauthorized|forbidden)\b/i.test(
             params.errorMessage ?? "",
           )))

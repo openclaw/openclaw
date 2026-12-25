@@ -28,24 +28,131 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
-it.each(["keep", "close", "replace"] as const)(
-  "admits one bounded periodic pass on the published agent handle (%s)",
-  async (retirement) => {
+it("maintains missing and growth-stale agent statistics only on periodic worker passes", async () => {
+  const root = tempDirs.make("openclaw-agent-planner-");
+  await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
+    openOpenClawStateDatabase();
+    const scheduled = observeSqliteWalPeriodicWork();
+    const register = walAdmission.registerSqliteWalWorkerMaintenance;
+    let deferNext = false;
+    let deferred = false;
+    const registration = vi
+      .spyOn(walAdmission, "registerSqliteWalWorkerMaintenance")
+      .mockImplementation((database, execute, cancel) =>
+        register(
+          database,
+          async (request) => {
+            if (deferNext) {
+              deferNext = false;
+              deferred = true;
+              return { reclaimedPages: 0, deferred: true };
+            }
+            const result = await execute(request);
+            deferred = result?.deferred === true;
+            return result;
+          },
+          cancel,
+        ),
+      );
+    let database: ReturnType<typeof openOpenClawAgentDatabase>;
+    try {
+      database = openOpenClawAgentDatabase({ agentId: "main" });
+    } finally {
+      registration.mockRestore();
+      scheduled.restore();
+    }
+    const maintain = async () => {
+      // Slow checkpoints defer planner work to a later periodic pass.
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        deferred = false;
+        await scheduled.periodic();
+        if (!deferred) {
+          return;
+        }
+      }
+      throw new Error("SQLite statistics maintenance deferred for five periodic passes");
+    };
+    const db = database.db;
+    const stats = () =>
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'").get()
+        ? db
+            .prepare("SELECT stat FROM sqlite_stat1 WHERE idx='sqlite_autoindex_cache_entries_1'")
+            .get()?.stat
+        : undefined;
+    const grow = (start: number, end: number) =>
+      db.exec(`
+      WITH RECURSIVE rows(n) AS (VALUES(${start}) UNION ALL SELECT n+1 FROM rows WHERE n<${end})
+      INSERT INTO cache_entries(scope,key,value_json,updated_at)
+      SELECT 'planner',printf('%08d',n),'{}',1 FROM rows;
+    `);
+    grow(1, 32);
+    expect(stats()).toBeUndefined();
+    const exec = vi.spyOn(db, "exec");
+    try {
+      await maintain();
+      const small = stats();
+      expect(small).toBe("32 32 1");
+      grow(33, 8192);
+      expect(stats()).toBe(small);
+      deferNext = true;
+      await maintain();
+      expect(Number(String(stats()).split(" ")[0])).toBeGreaterThan(1000);
+      expect(
+        db.prepare("SELECT COUNT(*) AS n FROM cache_entries WHERE scope='planner'").get(),
+      ).toEqual({ n: 8192 });
+      expect(exec.mock.calls.filter(([sql]) => /ANALYZE|optimize/i.test(sql))).toEqual([]);
+    } finally {
+      exec.mockRestore();
+    }
+  });
+});
+
+it.each([
+  { retirement: "keep", defer: false },
+  { retirement: "keep", defer: true },
+  { retirement: "close", defer: false },
+  { retirement: "replace", defer: false },
+] as const)(
+  "admits one bounded periodic pass on the published agent handle ($retirement, deferred: $defer)",
+  async ({ retirement, defer }) => {
     const root = tempDirs.make("openclaw-agent-wal-admission-");
     await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
       openOpenClawStateDatabase();
       const scheduled = observeSqliteWalPeriodicWork();
       const queued = createDeferredCore();
+      let completedRequests = 0;
+      let reclamationChunks = 0;
+      let needsContinuation = false;
+      let stoppedEarly = false;
       const register = walAdmission.registerSqliteWalWorkerMaintenance;
       const registration = vi
         .spyOn(walAdmission, "registerSqliteWalWorkerMaintenance")
         .mockImplementation((database, execute, cancel) =>
           register(
             database,
-            (request) => {
+            async (request) => {
               const work = execute(request);
               queued.resolve();
-              return work;
+              const result = await work;
+              completedRequests += 1;
+              // Add an early yield without clearing a real worker's backoff signal.
+              const reported =
+                defer && result && result.reclaimedPages > 0
+                  ? { ...result, deferred: true }
+                  : result;
+              stoppedEarly =
+                reported === undefined ||
+                reported.deferred === true ||
+                reported.reclaimedPages <= 0;
+              if (reported && reported.reclaimedPages > 0) {
+                reclamationChunks += 1;
+              }
+              needsContinuation =
+                reported !== undefined &&
+                !reported.deferred &&
+                reported.reclaimedPages > 0 &&
+                reported.reclaimedPages < request.maxPages;
+              return reported;
             },
             cancel,
           ),
@@ -58,6 +165,7 @@ it.each(["keep", "close", "replace"] as const)(
         scheduled.restore();
       }
       const periodic = scheduled.periodic;
+      database.db.exec("ANALYZE");
       database.db
         .prepare(
           "INSERT INTO cache_entries(scope, key, value_json, blob, updated_at) VALUES ('wal-proof', 'pages', '{}', randomblob(4194304), 1)",
@@ -68,7 +176,6 @@ it.each(["keep", "close", "replace"] as const)(
         Number(database.db.prepare("PRAGMA freelist_count").get()?.freelist_count);
       const before = freePages();
       expect(before).toBeGreaterThan(512);
-      const tickReclaimed = createDeferredCore();
       let foreground: Promise<void> | undefined;
       let foregroundFreePages = 0;
       const exec = vi.spyOn(database.db, "exec");
@@ -83,15 +190,10 @@ it.each(["keep", "close", "replace"] as const)(
           return;
         }
         if (observation.health.state === "error") {
-          tickReclaimed.reject(
-            new Error(observation.health.error ?? "Periodic WAL maintenance failed"),
-          );
           return;
         }
         const remaining = freePages();
-        if (remaining <= before - 512) {
-          tickReclaimed.resolve();
-        } else if (remaining < before && !foreground) {
+        if (remaining < before && !foreground) {
           foreground = runOpenClawAgentWriteAdmission(options, () => {
             foregroundFreePages = freePages();
           });
@@ -108,7 +210,6 @@ it.each(["keep", "close", "replace"] as const)(
         let initialPeriodicWork: Promise<unknown> | undefined;
         try {
           initialPeriodicWork = Promise.resolve(periodic());
-          // Retire queued maintenance only after sidecar inspection has released its guard.
           await queued.promise;
           expect(vacuumCalls()).toHaveLength(0);
           expect(checkpointCalls()).toHaveLength(0);
@@ -125,9 +226,8 @@ it.each(["keep", "close", "replace"] as const)(
           release.resolve();
           try {
             await reservation;
-            if (retirement === "keep") {
-              await tickReclaimed.promise;
-            }
+            // Settlement can precede the page limit when maintenance defers.
+            await initialPeriodicWork;
             await runOpenClawAgentWriteAdmission(options, () => undefined);
             await foreground;
           } finally {
@@ -141,10 +241,26 @@ it.each(["keep", "close", "replace"] as const)(
             state: "complete",
             warning: false,
           });
+          expect(completedRequests).toBeGreaterThan(0);
+          expect(needsContinuation).toBe(false);
+          if (defer) {
+            expect(completedRequests).toBe(1);
+          }
           const reclaimed = before - freePages();
-          expect(reclaimed).toBe(512);
+          expect(reclaimed).toBeGreaterThan(0);
+          expect(reclaimed).toBeLessThanOrEqual(512);
+          if (!stoppedEarly) {
+            expect(reclaimed).toBe(512);
+          }
+          if (defer) {
+            expect(reclaimed).toBeLessThan(512);
+          }
+          expect(foreground).toBeDefined();
           expect(foregroundFreePages).toBeGreaterThan(before - 512);
           expect(foregroundFreePages).toBeLessThan(before);
+          if (reclamationChunks > 1) {
+            expect(foregroundFreePages).toBeGreaterThan(freePages());
+          }
           const reader = openNodeSqliteDatabase(database.path, { readOnly: true });
           try {
             reader.exec("BEGIN");
@@ -159,16 +275,17 @@ it.each(["keep", "close", "replace"] as const)(
               if (expectedState === "complete") {
                 reader.exec("ROLLBACK");
               }
-              const observed = createDeferredCore();
+              let observed = false;
               const stop = onSqliteWalCheckpoint((event) => {
                 if (event.databasePath === database.path) {
-                  observed.resolve();
+                  observed = true;
                 }
               });
               let periodicWork: Promise<unknown> | undefined;
               try {
                 periodicWork = Promise.resolve(periodic());
-                await observed.promise;
+                await periodicWork;
+                expect(observed).toBe(true);
                 expect(database.walMaintenance.health?.state).toBe(expectedState);
                 if (expectedState === "blocked") {
                   expect(freePages()).toBe(heldFreePages);
@@ -177,7 +294,6 @@ it.each(["keep", "close", "replace"] as const)(
                 stop();
                 await periodicWork;
               }
-              // Let the original scheduler settle before triggering the next interval.
               await runOpenClawAgentWriteAdmission(options, () => undefined);
             }
             expect(checkpointCalls()).toEqual([]);

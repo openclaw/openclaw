@@ -137,7 +137,7 @@ it("skips async preparation on replay and rejects a stale fresh preparation", as
           return value;
         }),
       }),
-    ).rejects.toThrow("SQLite transcript changed while preparing rewrite");
+    ).rejects.toThrow("Transcript changed while preparing rewrite");
     const ids = loadTranscriptEventsSync(scope)
       .filter(isRecord)
       .map((event) => event.id);

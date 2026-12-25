@@ -1,8 +1,24 @@
 import { expect, it } from "vitest";
 import {
+  collectReferenceFiles,
   createPluginBoundaryReport,
   isPluginCompatEligibleForRemoval,
 } from "../../scripts/plugin-boundary-report.js";
+
+it("distinguishes dotted sync references from longer method names", () => {
+  const service = "context.workerSessionPlacementService";
+  const file = (name: string, source: string) => ({ file: name, relativeFile: name, source });
+  const result = collectReferenceFiles(
+    [
+      file("async.ts", `${service}.getAsync(id); ${service}.listAsync()`),
+      file("sync.ts", `${service}.listAsync(); ${service}.list()`),
+      file("near.ts", `other${service}.list(); ${service}.get$alternate(id)`),
+      file("docs/read.md", `Use ${service}.get for a cached read.`),
+    ],
+    [`${service}.get`, `${service}.list`],
+  );
+  expect(result).toEqual({ codeReferenceFiles: ["sync.ts"], docReferenceFiles: ["docs/read.md"] });
+});
 
 type CompatRecord = {
   readerSample: string[];
@@ -16,6 +32,18 @@ it("emits compact CI-safe summary JSON", () => {
 
   expect(summaryResult).toMatchObject({ exitCode: 0, stderr: "" });
   expect(summary.compat.removalPendingCount).toBe(summary.compat.removalPending.length);
+  expect(summary.compat.removalPending).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        code: "plugin-sdk-session-agent-resolution-aliases",
+        removeAfter: "2026-11-29",
+      }),
+      expect.objectContaining({
+        code: "agent-harness-credential-prompt-string-argument",
+        removeAfter: "2026-11-30",
+      }),
+    ]),
+  );
   for (const record of summary.compat.removalPending) {
     expect(record.readerSample.length).toBeLessThanOrEqual(5);
   }

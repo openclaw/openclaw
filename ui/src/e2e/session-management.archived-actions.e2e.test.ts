@@ -1,20 +1,29 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Locator } from "playwright";
 import { it, expect } from "vitest";
 import {
   CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
   SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
 } from "../../../src/gateway/control-ui-contract.js";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import {
   closeChatDetails,
   openChatDetails,
   openChatPublication,
 } from "./chat-details.test-support.ts";
-import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  createControlUiE2eContextOptions,
+  createControlUiE2eSuite,
+} from "./control-ui-e2e-suite.test-support.ts";
 import * as ui from "./session-management.compact.test-support.ts";
 import * as support from "./session-management.test-support.ts";
 
-const suite = support.createSessionManagementE2eSuite();
+const suite = createControlUiE2eSuite({
+  name: "Control UI archived session actions",
+  browserLaunchOptions: { headless: true },
+});
 const options = createControlUiE2eContextOptions();
 const baseTime = Date.parse("2026-07-01T16:00:00.000Z");
 
@@ -26,13 +35,47 @@ const branches = (current: string, other: string) => ({
 });
 
 async function expectVersionAuthority(activePane: Locator, mobile: boolean, disabled: boolean) {
+  const capture = async (state: "entry" | "outcome", region: Locator) => {
+    if (disabled && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+      const frame = await takeControlUiScreenshotFrame(activePane.page(), region, [region], {
+        elements: [region],
+        animations: "disabled",
+      });
+      const name = `versions-archived-${mobile ? "mobile" : "desktop"}-${state}`;
+      await writeFile(path.join(suite.artifactDir, `${name}.png`), frame.png);
+      await writeFile(
+        path.join(suite.artifactDir, `${name}-bounds.json`),
+        JSON.stringify(frame.elements.map(({ bounds }) => bounds)),
+      );
+    }
+  };
   if (!mobile) {
-    const trigger = activePane.locator(".chat-pane__branches-trigger");
+    const trigger = activePane.locator(".chat-header-session-menu__trigger");
     await ui.visible(trigger, 10_000);
-    await expect.poll(() => trigger.isDisabled()).toBe(disabled);
+    await trigger.click();
+    const versions = activePane.locator('button[data-value="submenu:versions"]');
+    await ui.visible(versions, 10_000);
+    expect(await versions.isDisabled()).toBe(false);
+    await capture("entry", versions.locator("xpath=ancestor::*[@role='menu'][1]"));
+    await versions.click();
+    const other = activePane
+      .locator('button[data-value^="version:"]')
+      .filter({ hasText: "Other branch" });
+    await ui.visible(other, 10_000);
+    await expect.poll(() => other.isDisabled()).toBe(disabled);
+    if (disabled) {
+      // Disabled native buttons cannot take focus; target the row instead of sending keys elsewhere.
+      const box = await ui.bounds(other);
+      await other.page().mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      expect(await other.isDisabled()).toBe(true);
+    }
+    await capture("outcome", other.locator("xpath=ancestor::*[@role='menu'][1]"));
+    await trigger.click();
+    await expect.poll(() => versions.isVisible()).toBe(false);
     return;
   }
   const details = await openChatDetails(activePane);
+  await capture("entry", details);
   await details.locator('[data-details-destination="versions"]').click();
   const versions = details.locator('.chat-mobile-details-page[data-details-page="versions"]');
   const other = versions.getByRole("radio", { name: /^Other branch/u });
@@ -42,6 +85,7 @@ async function expectVersionAuthority(activePane: Locator, mobile: boolean, disa
     await other.press("Enter");
     await expect.poll(() => other.getAttribute("aria-checked")).toBe("false");
   }
+  await capture("outcome", versions);
   await closeChatDetails(activePane);
 }
 
@@ -283,9 +327,7 @@ suite.define(() => {
       await ui.visible(archivedNotice, 10_000);
       await ui.expectText(archivedNotice, "This session is archived.");
       await ui.expectCount(activePane.locator(".agent-chat__input"), 0);
-      await expect
-        .poll(() => activePane.locator(".chat-pane__branches-trigger").isDisabled())
-        .toBe(true);
+      await expectVersionAuthority(activePane, false, true);
       expect(await gateway.getRequests("sessions.branches.switch")).toHaveLength(0);
 
       await support.activateSelfRemovingControl(ui.button(archivedNotice, "Unarchive", false));

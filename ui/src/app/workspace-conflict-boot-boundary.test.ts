@@ -14,6 +14,7 @@ it("keeps composer conflict recovery outside the durable transcript entry", asyn
   const owners = new Set([
     ...Object.values(entries),
     path.join(root, "pages/chat/components/chat-workspace-conflict.tsx"),
+    path.join(root, "pages/chat/components/chat-workspace-conflict-actions.tsx"),
     path.join(root, "pages/chat/workspace-conflict.ts"),
     path.join(root, "i18n/locales/en-chat-session.ts"),
     path.join(root, "i18n/locales/en-chat-session-optional.ts"),
@@ -31,8 +32,6 @@ it("keeps composer conflict recovery outside the durable transcript entry", asyn
         enforce: "pre",
         resolveId(source, importer) {
           const resolved = importer && path.resolve(path.dirname(importer), source);
-          // Keep both real entries and the complete conflict/copy catalog boundary.
-          // Unrelated shell, rendering, and Gateway owners do not affect this split.
           if (resolved && !owners.has(resolved) && !owners.has(resolved.replace(/\.js$/, ".ts"))) {
             return { id: source, external: true };
           }
@@ -76,14 +75,14 @@ it("keeps composer conflict recovery outside the durable transcript entry", asyn
     };
   };
   const hot = closure("transcript", "GroupedMessage");
-  const cold = closure("notices", "ChatComposerNoticesContent");
+  const cold = closure("notices", "ChatConversationNoticesContent");
   expect(hot.modules).toContain(normalizePath(entries.transcript));
   expect(hot.code).toContain("chat-workspace-conflict-event");
-  expect(hot.code).toContain("Local versions were kept for these paths");
+  expect(hot.code).toContain("OpenClaw kept the local versions where changes conflicted.");
   for (const marker of [
     "chat-workspace-conflict-notice",
     "git show ",
-    "Local versions kept; inspect or take the cloud version.",
+    "Expand to see affected paths.",
   ]) {
     expect(hot.code).not.toContain(marker);
     expect(cold.code).toContain(marker);

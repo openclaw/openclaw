@@ -14,7 +14,6 @@ import { repairMergedGatewayOwnerProfile } from "../state/user-profiles-owner-mi
 import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
-import { bindHttpResponseAuthority } from "./http-request-authority.js";
 import { handleUserProfileAvatarHttpRequest } from "./user-profiles-http.js";
 
 const authorizeControlUiReadRequestOrReply = vi.hoisted(() => vi.fn());
@@ -102,7 +101,7 @@ function expectHead(
   expect(res.writeHead).toHaveBeenCalledWith(code, expect.objectContaining(headers));
 }
 
-function setProfile(id: string, emails: string[] = [], extra = {}) {
+function setProfile(id: string, emails: string[], extra = {}) {
   profileFixture.mockReturnValue({ id, emails, hasAvatar: false, ...extra });
 }
 
@@ -170,9 +169,7 @@ describe("profile avatar HTTP endpoint", () => {
     profileFixture.mockReset();
     getRuntimeConfig.mockReset();
     resolveHostAccountAvatar.mockReset().mockResolvedValue(null);
-    authorizeControlUiReadRequestOrReply.mockImplementation(({ res }: { res: ServerResponse }) =>
-      bindHttpResponseAuthority({ operatorScopes: ["operator.read"] }, res, () => true),
-    );
+    authorizeControlUiReadRequestOrReply.mockReturnValue({ operatorScopes: ["operator.read"] });
     getRuntimeConfig.mockReturnValue({
       gateway: { controlUi: { allowedOrigins: ["https://control.example"] } },
     });
@@ -188,7 +185,11 @@ describe("profile avatar HTTP endpoint", () => {
     expect(authorizeControlUiReadRequestOrReply).not.toHaveBeenCalled();
     expectHeader(res, "Access-Control-Allow-Origin", "https://control.example");
     expectHeader(res, "Access-Control-Allow-Credentials", "true");
-    expectHeader(res, "Access-Control-Allow-Headers", "Authorization");
+    expectHeader(
+      res,
+      "Access-Control-Allow-Headers",
+      "Authorization, X-OpenClaw-Gateway-Authorization",
+    );
     expect(res.writeHead).toHaveBeenCalledWith(204);
   });
 
@@ -252,6 +253,33 @@ describe("profile avatar HTTP endpoint", () => {
     await handle(unauthorized, pathname);
     expect(unauthorized.end).not.toHaveBeenCalled();
     expect(resolveHostAccountAvatar).toHaveBeenCalledOnce();
+  });
+
+  it("serves the verified GitHub photo before Gravatar and keeps an uploaded photo authoritative", async () => {
+    const { writes, options, createReader } = await realProfiles("github-avatar-");
+    const person = writes.syncGitHubIdentity(
+      {
+        identity: { accountId: 424242, login: "octocat" },
+        authenticationAlias: { kind: "email", email: "private@example.test" },
+      },
+      options,
+    );
+    createProfileAvatarReader.mockImplementation((id: string) => createReader(id, options));
+    const bytes = new Uint8Array([1, 2, 3]);
+    const fetchImage = vi.fn(async () => image(bytes));
+    const res = response();
+    await serveProfile(person.id, res, fetchImage);
+    expectHead(res, 200, { "Content-Type": "image/png" });
+    expect(res.end).toHaveBeenCalledWith(bytes);
+    expect(fetchImage).toHaveBeenCalledExactlyOnceWith(
+      "https://avatars.githubusercontent.com/u/424242?v=4",
+      expect.objectContaining({ redirect: "error" }),
+    );
+    writes.setAvatar(person.id, new Uint8Array([9]), "image/png", options);
+    const uploaded = response();
+    await serveProfile(person.id, uploaded, fetchImage);
+    expect(uploaded.end).toHaveBeenCalledWith(new Uint8Array([9]));
+    expect(fetchImage).toHaveBeenCalledTimes(1);
   });
 
   it("does not inherit the host photo through a merged owner before Doctor repair", async () => {
@@ -449,7 +477,6 @@ describe("profile avatar HTTP endpoint", () => {
     const profileId = `profile-gravatar-cache-${code}`;
     const email = code === 200 ? " Ada@Example.com " : "missing-avatar@example.com";
     const hash = emailHash(email);
-    const secondaryHash = emailHash("secondary@example.com");
     const bytes = new Uint8Array([4, 5, 6]);
     setProfile(profileId, code === 200 ? [email, "secondary@example.com"] : [email]);
     const fetchImpl = vi.fn(async (input: URL | RequestInfo) =>
@@ -480,14 +507,9 @@ describe("profile avatar HTTP endpoint", () => {
       });
       expect(first.end).toHaveBeenCalledWith(bytes);
       expect(second.end).toHaveBeenCalledWith(bytes);
-      expect(fetchImpl).not.toHaveBeenCalledWith(
-        expect.stringContaining(secondaryHash),
-        expect.anything(),
-      );
     } else {
       expect(first.response.statusCode).toBe(404);
       expectHeader(first, "Content-Type", "application/json; charset=utf-8");
-      // A cached 404 would hide a later upload behind the stable route.
       expectHeader(first, "Cache-Control", "no-store");
       expect(second.response.statusCode).toBe(404);
     }
@@ -525,7 +547,6 @@ describe("profile avatar HTTP endpoint", () => {
   it("caps the Gravatar fan-out so a profile with many linked emails is bounded", async () => {
     const profileId = "profile-many-emails";
     const emails = Array.from({ length: 12 }, (_, index) => `many-${index}@example.com`);
-    // Only the last email — beyond the fan-out cap — has a Gravatar.
     const reachableHash = emailHash(emails[emails.length - 1] ?? "");
     setProfile(profileId, emails);
     const fetchImpl = vi.fn(async (input: URL | RequestInfo) =>

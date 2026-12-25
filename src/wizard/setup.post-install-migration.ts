@@ -13,7 +13,6 @@ type PostInstallMigrationOptions = {
   config: OpenClawConfig;
   runtime: RuntimeEnv;
   prompter?: WizardPrompter;
-  // Only newly installed plugins may trigger migration offers.
   installedPluginIds: readonly string[];
   nonInteractive?: boolean;
 };
@@ -53,7 +52,6 @@ function applyMigrationConfigPatches(
   return nextConfig;
 }
 
-/** Offers migration for newly installed plugins; the migrate command owns import consent. */
 export async function offerPostInstallMigrations(
   params: PostInstallMigrationOptions,
 ): Promise<{ config: OpenClawConfig }> {
@@ -141,8 +139,6 @@ export async function offerPostInstallMigrations(
             initialValue: false,
           });
         } catch (error) {
-          // Prompt cancellations / non-TTY refusals fall back to the hint path so
-          // onboarding never aborts on an optional offer.
           params.runtime.log(
             `Skipping ${candidate.provider.label} migration prompt: ${formatErrorMessage(error)}`,
           );
@@ -187,6 +183,7 @@ export async function offerPostInstallMigrations(
                   configOverride: nextConfig,
                   configPatchMode: "return",
                   suppressPlanLog: true,
+                  preferHomeBackupOutput: true,
                 },
                 provider,
               );
@@ -207,7 +204,6 @@ export async function offerPostInstallMigrations(
             await withMigrationProvider(candidate.provider.id, nextConfig, runCommand);
           }
         } catch (error) {
-          // Preparation cleanup failures must still abort the caller, not become optional-offer hints.
           if (disposingPreparation) {
             throw error;
           }

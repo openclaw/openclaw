@@ -80,7 +80,7 @@ it("keeps every configured pin available and ignores unavailable saved agents", 
   ).toEqual(agents.agents.filter((agent) => agent.id !== "system").map((agent) => agent.id));
   expect(
     sidebar.querySelector('[data-pinned-agent="main"] [slot="content"]')?.textContent,
-  ).toContain("No assistant reply yet");
+  ).toContain("No agent reply yet");
   expect(context.navigation.snapshot.pinnedAgentIds).toContain("missing");
 });
 
@@ -165,6 +165,7 @@ it("offers Create Template from the pinned agent menu", async () => {
   rightClick(pinned(sidebar)!);
   await vi.waitFor(() => expect(menuItem(sidebar, "create-template")).not.toBeNull());
   menuItem(sidebar, "create-template").click();
+  await vi.dynamicImportSettled();
   await vi.waitFor(() =>
     expect(request).toHaveBeenCalledWith("templates.drafts.create", { agentId: "main" }),
   );

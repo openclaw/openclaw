@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isPathInside } from "../infra/path-guards.js";
 import type { createPluginCaptureResolver } from "./plugin-capture-resolution.js";
 import type { createPluginSourceLinkCapture } from "./plugin-generation-file-capture.js";
+import type { PluginInspectedModule } from "./plugin-generation-source-lookup.js";
 import type { createPluginNativeAdmission } from "./plugin-native-admission.js";
 import {
   type createPluginDependencyResolver,
@@ -13,9 +14,11 @@ import {
   packageName,
 } from "./plugin-package-metadata-capture.js";
 import { realpathPluginSource } from "./plugin-source-file.js";
-import type { createPluginPackageMapReferences } from "./plugin-source-references.js";
+import {
+  type createPluginPackageMapReferences,
+  visitPluginSourceReferences,
+} from "./plugin-source-references.js";
 
-/** Resolve one captured source's references without transferring its package or lifetime owners. */
 export function createPluginGenerationReferenceCapture({
   source,
   rootDir,
@@ -31,14 +34,16 @@ export function createPluginGenerationReferenceCapture({
   nativeAdmission,
   resolution,
   references,
+  inspected,
   scope,
   packageMap,
   capturedPaths,
   resolveDependency,
-  captureFile,
+  captureFile: acquireFile,
   captureExecutableFile,
   owner,
   sourceLinks,
+  linkSharedModule,
 }: {
   source: string;
   rootDir: string;
@@ -57,6 +62,7 @@ export function createPluginGenerationReferenceCapture({
   >;
   resolution: ReturnType<typeof createPluginCaptureResolver>;
   references: Map<string, Set<string>>;
+  inspected?: PluginInspectedModule;
   scope?: { source: string; manifest: Record<string, unknown>; aliases: ReadonlySet<string> };
   packageMap: ReturnType<typeof createPluginPackageMapReferences>;
   capturedPaths: Map<string, string>;
@@ -65,8 +71,20 @@ export function createPluginGenerationReferenceCapture({
   captureExecutableFile: (filename: string) => string | undefined;
   owner: Pick<PluginPackageCapture, "state">;
   sourceLinks: Pick<ReturnType<typeof createPluginSourceLinkCapture>, "contains">;
+  linkSharedModule?: (source: string, local: string, value: string) => boolean;
 }) {
-  return (
+  let acquisitions: Array<PluginInspectedModule["acquisitions"][number]> | undefined;
+  const captureFile = (filename: string) => {
+    acquisitions?.push({ kind: "file", source: filename });
+    acquireFile(filename);
+  };
+  const recordDependency = (importer: string, name: string) => {
+    acquisitions?.push({ kind: "dependency", importer, name });
+    const imports = references.get(importer) ?? new Set<string>();
+    imports.add(name);
+    references.set(importer, imports);
+  };
+  const capture = (
     reference: string,
     kind: "asset" | "import" | "require",
     conditions?: readonly string[],
@@ -93,7 +111,6 @@ export function createPluginGenerationReferenceCapture({
       if (!resolved?.startsWith("file:")) {
         return resolved;
       }
-      // Native resolution may return this generation's compiler output, not a new input.
       const url = new URL(resolved);
       const filename = fileURLToPath(url);
       const captured = moduleSource?.(filename) ?? filename;
@@ -102,11 +119,7 @@ export function createPluginGenerationReferenceCapture({
       ).pathname;
       return url.href;
     };
-    const addDependency = (name: string, importer = source) => {
-      const imports = references.get(importer) ?? new Set<string>();
-      imports.add(name);
-      references.set(importer, imports);
-    };
+    const addDependency = (name: string, importer = source) => recordDependency(importer, name);
     if (module && !value.startsWith(".") && !path.isAbsolute(value)) {
       if (isBuiltin(value)) {
         return undefined;
@@ -149,12 +162,9 @@ export function createPluginGenerationReferenceCapture({
       }
       let external = false;
       if (!self && scope) {
-        // Package-map resolution selects the target; string leaves identify lookup aliases only;
-        // preserve every matching alias when several names share one physical package.
         for (const alias of scope.aliases) {
           const dependency = resolveDependency(alias, scope.source);
           if (dependency && isPathInside(dependency.root, input)) {
-            // Package aliases retain metadata now; execution captures the selected body.
             if (conditions || !execute) {
               addDependency(alias, scope.source);
             }
@@ -173,6 +183,9 @@ export function createPluginGenerationReferenceCapture({
       module && path.isAbsolute(value) && isPathInside(lexicalBoundary, requested)
         ? path.join(boundary, path.relative(lexicalBoundary, requested))
         : requested;
+    if (module && linkSharedModule?.(source, local, value)) {
+      return undefined;
+    }
     if (module && !isPathInside(boundary, local)) {
       if (!conditions || !execute) {
         return null;
@@ -191,7 +204,6 @@ export function createPluginGenerationReferenceCapture({
     ) {
       return undefined;
     }
-    // Dependency files retain their package owner, rather than becoming public source inputs.
     if (
       module &&
       path.isAbsolute(value) &&
@@ -199,7 +211,6 @@ export function createPluginGenerationReferenceCapture({
     ) {
       return undefined;
     }
-    // Captured local peers survive edits; deferred links enter only on executable demand.
     const fromCopy = owner.state === "body" && !sourceLinks.contains(local);
     const moduleRequest =
       nativeAdmission.resolvePreparedSource(local)?.path ??
@@ -228,5 +239,48 @@ export function createPluginGenerationReferenceCapture({
       return input;
     }
     return undefined;
+  };
+  const observed = new Map<string, string | null | undefined>(inspected?.observed);
+  const captureObserved = (
+    reference: string,
+    kind: "asset" | "import" | "require",
+    conditions?: readonly string[],
+  ) => {
+    const key = `${kind}\0${reference}`;
+    if (!observed.has(key) || (conditions && execute && observed.get(key) === null)) {
+      observed.set(key, capture(reference, kind, conditions));
+    }
+    return observed.get(key) ?? undefined;
+  };
+  return {
+    observed,
+    capture: captureObserved,
+    *inspect(
+      readSource: () => string,
+      captureFileSteps: (filename: string) => Generator<void, void, void>,
+    ): Generator<void, PluginInspectedModule, void> {
+      if (inspected) {
+        for (const acquisition of inspected.acquisitions) {
+          if (acquisition.kind === "file") {
+            yield* captureFileSteps(acquisition.source);
+          } else {
+            recordDependency(acquisition.importer, acquisition.name);
+          }
+        }
+        return inspected;
+      }
+      acquisitions = [];
+      const staticImports = visitPluginSourceReferences(
+        source,
+        readSource(),
+        () => resolution.get(source),
+        entry && !executableEntry
+          ? captureObserved
+          : (reference, kind) => observed.set(`${kind}\0${reference}`, null),
+      );
+      const result = { staticImports, observed: new Map(observed), acquisitions };
+      acquisitions = undefined;
+      return result;
+    },
   };
 }

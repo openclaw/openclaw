@@ -1,5 +1,8 @@
 import type { ChannelBotLoopProtectionFacts } from "openclaw/plugin-sdk/channel-inbound";
-import { resolveChannelProgressDraftConfig } from "openclaw/plugin-sdk/channel-outbound";
+import {
+  resolveChannelProgressDraftConfig,
+  resolveChannelProgressDraftMaxLines,
+} from "openclaw/plugin-sdk/channel-outbound";
 import type { SlackAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { mergePairLoopGuardConfig } from "openclaw/plugin-sdk/pair-loop-guard-runtime";
@@ -11,6 +14,7 @@ import {
   resolveSlackReplyBlocks,
   type PreparedSlackReply,
 } from "../../reply-blocks.js";
+import { SLACK_STREAM_MESSAGE_TASK_BUDGET } from "../../stream-size.js";
 import { getOrCreateWeakOwnerMap, readLruMapEntry, writeLruMapEntry } from "../lru-map-cache.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
 import type { PreparedSlackMessage } from "./types.js";
@@ -72,12 +76,21 @@ export function resolveExplicitSlackProgressTitle(
   return trimmed && trimmed.toLowerCase() !== "auto" ? trimmed : undefined;
 }
 
+export function resolveSlackNativeMessageRowLimit(
+  entry: Parameters<typeof resolveChannelProgressDraftConfig>[0],
+): number {
+  if (resolveChannelProgressDraftConfig(entry).maxLines === undefined) {
+    return SLACK_STREAM_MESSAGE_TASK_BUDGET;
+  }
+  const maxLines = resolveChannelProgressDraftMaxLines(entry, SLACK_STREAM_MESSAGE_TASK_BUDGET);
+  return Math.max(2, Math.min(maxLines, SLACK_STREAM_MESSAGE_TASK_BUDGET));
+}
+
 export function resolveSlackProgressStyle(
   entry: SlackProgressConfigEntry,
   hasReplyThread: boolean,
 ): "card" | "compact" | "none" {
   const progress = entry?.streaming?.progress;
-  // Native task cards only affect threads; every other own setting opts into a preview.
   if (
     !hasReplyThread &&
     !Object.entries(progress ?? {}).some(
@@ -86,18 +99,13 @@ export function resolveSlackProgressStyle(
   ) {
     return "none";
   }
-  // DO NOT REMOVE OR CHANGE THE COMPACT STYLE WITHOUT APPROVAL FROM SJF OR PASHPASHPASH.
   return progress?.style ?? (progress?.toolProgress === false ? "compact" : "card");
 }
 
-// Slack's native agent card is the default progress surface; operators opt out
-// with an explicit `false`, which falls back to the Block Kit progress card.
 export function resolveSlackNativeProgressTaskCards(
   entry: SlackProgressConfigEntry,
   style: ReturnType<typeof resolveSlackProgressStyle>,
 ): boolean {
-  // THIS BEHAVIOR IS INTENTIONAL AND MUST NOT BE CASUALLY ADJUSTED.
-  // DO NOT CHANGE THIS WITHOUT APPROVAL FROM SJF OR PASHPASHPASH.
   if (style !== "card") {
     return false;
   }

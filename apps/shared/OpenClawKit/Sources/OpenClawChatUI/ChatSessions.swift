@@ -150,12 +150,16 @@ public struct OpenClawChatFastModeProfile: Sendable, Equatable {
         self.supportsFastMode || self.override != nil
     }
 
+    private static func supportsFastMode(_ model: OpenClawChatModelChoice) -> Bool {
+        model.supportsFastMode ?? ["anthropic", "openai", "xai"].contains(model.provider.lowercased())
+    }
+
     public static func resolve(
         session: OpenClawChatSessionEntry?,
         model: OpenClawChatModelChoice?) -> Self
     {
         Self(
-            supportsFastMode: model?.supportsFastMode == true,
+            supportsFastMode: model.map(self.supportsFastMode) ?? false,
             override: session?.fastMode,
             effective: session?.effectiveFastMode ?? session?.fastMode ?? model?.effectiveFastMode)
     }
@@ -181,6 +185,10 @@ public struct OpenClawChatModelChoice: Identifiable, Codable, Sendable, Hashable
     public let thinkingDefault: String?
     public let input: [String]?
     public let agentRuntime: OpenClawChatAgentRuntime?
+    /// The name an operator configured for the provider, when there is one.
+    public let providerName: String?
+    /// Service tiers the selected account advertises; nil means unknown.
+    public let serviceTiers: [String]?
 
     public init(
         modelID: String,
@@ -197,7 +205,9 @@ public struct OpenClawChatModelChoice: Identifiable, Codable, Sendable, Hashable
         thinkingLevels: [OpenClawChatThinkingLevelOption]? = nil,
         thinkingDefault: String? = nil,
         input: [String]? = nil,
-        agentRuntime: OpenClawChatAgentRuntime? = nil)
+        agentRuntime: OpenClawChatAgentRuntime? = nil,
+        providerName: String? = nil,
+        serviceTiers: [String]? = nil)
     {
         self.modelID = modelID
         self.name = name
@@ -214,6 +224,8 @@ public struct OpenClawChatModelChoice: Identifiable, Codable, Sendable, Hashable
         self.thinkingDefault = thinkingDefault
         self.input = input
         self.agentRuntime = agentRuntime
+        self.providerName = providerName
+        self.serviceTiers = serviceTiers
     }
 
     /// Provider-qualified model ref used for picker identity and selection tags.
@@ -273,8 +285,13 @@ public enum OpenClawChatModelUnavailableReason: Sendable, Equatable, Hashable {
     public var pickerDescription: String {
         switch self {
         case .missingAuth: String(localized: "Sign-in needed")
+        #if os(iOS)
+        case .authFailed: String(localized: "Sign-in failed")
+        case .cooldown: String(localized: "Temporarily unavailable")
+        #else
         case .authFailed: String(localized: "Authentication failed")
         case .cooldown: String(localized: "Cooling down")
+        #endif
         case .unknown: String(localized: "Unavailable")
         }
     }
@@ -369,6 +386,10 @@ public struct OpenClawChatSendTarget: Hashable, Sendable {
     public let expectedSessionRoutingContract: String?
     public let expectedSessionSettings: OpenClawChatSessionSettingsExpectation?
     public let queueMode: OpenClawChatQueueMode?
+    /// The recorded message this one replies to.
+    public internal(set) var replyToId: String?
+    /// People the message names, picked in the composer; only a live send carries them.
+    public internal(set) var mentions: [OpenClawChatHumanMention] = []
 
     public init(
         agentID: String?,
@@ -587,7 +608,24 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var participantCount: Int?
     public var visibility: SessionVisibility?
     public var sharingRole: SessionSharingRole?
+    public var invitedAccess: OpenClawChatSessionAccess?
+
+    var usesSuggestionComposer: Bool {
+        guard self.sharingRole == .member || self.sharingRole == .viewer else { return false }
+        if let invitedAccess { return invitedAccess == .suggest }
+        return self.sharingRole == .viewer && self.visibility == .suggest
+    }
+
     public var hiddenFromInvolvingMe: Bool?
+    public var isIncognitoSession: Bool {
+        if self.incognito == true { return true }
+        // packages/session-url-contract/src/session-key.ts: partial rows can omit the incognito flag.
+        let space = #"\p{Z}\t-\r\uFEFF"# // ECMAScript whitespace
+        let surface = "(?:dashboard|subagent|internal-session-effects)"
+        let pattern = #"^[\#(space)]*agent:[^:]+:\#(surface):incognito-[\#(space)]*[^:\#(space)][^:]*\z"#
+        return self.key.lowercased().range(of: pattern, options: .regularExpression) != nil
+    }
+
     public var incognito: Bool?
     public var archivedBy: CreatedActor?
     public var archiveReason: String?
@@ -612,6 +650,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     /// Non-sensitive facts derived by the Gateway from the canonical session route.
     public var classification: String?
     public var boardFace: String?
+    public var hasBoard: Bool?
     public var agentId: String?
     public var accountId: String?
     public var peerKind: String?
@@ -638,12 +677,16 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var createdAt: Double?
     public var createdActor: CreatedActor?
     public var createdVia: String?
+    public var createdSurface: String?
     public var updatedAt: Double?
     public var lastReadAt: Double?
     public var markedUnreadAt: Double?
     public var lastInteractionAt: Double?
     public var lastActivityAt: Double?
     public var sessionId: String?
+    #if os(iOS)
+    var lifecycleRevision: String?
+    #endif
 
     public var parentSessionKey: String?
     public var spawnedBy: String?
@@ -652,6 +695,8 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var lastRunError: String?
     public var hasActiveRun: Bool?
     public var activeRunIds: [String]?
+    var lastRunId: String?
+    var yieldWaitReasons: [String]?
     public var hasActiveSubagentRun: Bool?
     public var subagentRunState: String?
     public var swarmGroupId: String?
@@ -659,10 +704,14 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var swarmPhaseRank: Int?
     public var swarmLog: String?
     public var worktree: OpenClawChatSessionWorktree?
+    /// `ready`, or why the conversation's workspace is gone: `removed-snapshot`, `removed-fresh` or `unavailable`.
+    public var worktreeState: String?
     public var startedAt: Double?
     public var endedAt: Double?
     public var runtimeMs: Double?
     public var agentRuntime: OpenClawChatAgentRuntime?
+    /// The chat's Goal; an explicit null in a change clears it.
+    public var goal: OpenClawChatSessionGoal?
 
     public var systemSent: Bool?
     public var abortedLastRun: Bool?
@@ -682,6 +731,8 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
 
     public var modelProvider: String?
     public var model: String?
+    public var activeModelProvider: String?
+    public var activeModel: String?
     public var contextTokens: Int?
     public var thinkingLevels: [OpenClawChatThinkingLevelOption]?
     public var thinkingOptions: [String]?
@@ -848,12 +899,18 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     }
 }
 
-/// Client-side session list policy shared by every session list surface.
-/// Ordering mirrors the gateway (`pinnedAt` desc, `updatedAt` desc, key) so
-/// cached/offline lists render in the same order as server responses.
+/// Legacy pins use their timestamp; personal pins carry their order in the list itself.
 public enum OpenClawChatSessionListOrganizer {
-    public static func organize(_ sessions: [OpenClawChatSessionEntry]) -> [OpenClawChatSessionEntry] {
+    public static func organize(
+        _ sessions: [OpenClawChatSessionEntry], preservingPersonalPinOrder: Bool = false) -> [OpenClawChatSessionEntry]
+    {
         sessions.sorted { lhs, rhs in
+            if preservingPersonalPinOrder {
+                let left = lhs.isPinned && lhs.pinnedAt == nil
+                let right = rhs.isPinned && rhs.pinnedAt == nil
+                // Swift's stable sort retains the Gateway's relative order within this group.
+                if left || right { return left && !right }
+            }
             let lhsPinnedAt = lhs.pinnedAt ?? (lhs.isPinned ? .greatestFiniteMagnitude : 0)
             let rhsPinnedAt = rhs.pinnedAt ?? (rhs.isPinned ? .greatestFiniteMagnitude : 0)
             if lhsPinnedAt != rhsPinnedAt {
@@ -932,6 +989,7 @@ public enum OpenClawChatChildSessionPager {
 
 public struct OpenClawChatSessionsListResponse: Codable, Sendable {
     public let ts: Double?
+    public let activityExpiresAt: Double?
     public let path: String?
     public var count: Int?
     public var totalCount: Int?
@@ -950,6 +1008,7 @@ public struct OpenClawChatSessionsListResponse: Codable, Sendable {
 
     public init(
         ts: Double?,
+        activityExpiresAt: Double? = nil,
         path: String?,
         count: Int?,
         totalCount: Int? = nil,
@@ -967,6 +1026,7 @@ public struct OpenClawChatSessionsListResponse: Codable, Sendable {
         sessions: [OpenClawChatSessionEntry])
     {
         self.ts = ts
+        self.activityExpiresAt = activityExpiresAt
         self.path = path
         self.count = count
         self.totalCount = totalCount
@@ -985,7 +1045,7 @@ public struct OpenClawChatSessionsListResponse: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case ts, path, count, totalCount, offset, nextOffset, hasMore, defaults, sessions
+        case ts, activityExpiresAt, path, count, totalCount, offset, nextOffset, hasMore, defaults, sessions
         case owners, ownerSessionCounts, people, peopleIncomplete, peopleSessionCount, involvingProfileId
     }
 
@@ -993,6 +1053,7 @@ public struct OpenClawChatSessionsListResponse: Codable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
             ts: container.decodeIfPresent(Double.self, forKey: .ts),
+            activityExpiresAt: container.decodeIfPresent(Double.self, forKey: .activityExpiresAt),
             path: container.decodeIfPresent(String.self, forKey: .path),
             count: container.decodeIfPresent(Int.self, forKey: .count),
             totalCount: container.decodeIfPresent(Int.self, forKey: .totalCount),
@@ -1007,6 +1068,6 @@ public struct OpenClawChatSessionsListResponse: Codable, Sendable {
             peopleSessionCount: container.decodeIfPresent(Int.self, forKey: .peopleSessionCount),
             involvingProfileId: container.decodeIfPresent(String.self, forKey: .involvingProfileId),
             defaults: container.decodeIfPresent(OpenClawChatSessionsDefaults.self, forKey: .defaults),
-            sessions: container.decode([OpenClawChatSessionEntry].self, forKey: .sessions))
+            sessions: ChatSessionSharedFacts.decodeRows(from: decoder))
     }
 }

@@ -110,6 +110,7 @@ final class StatusMenuRenderer: NSObject {
     private let approvalQueue: ExecApprovalQueueStore
     private var testNotificationPending = false
     var isSleeping = false
+    private var openClawIDIssue: MacOpenClawIDConnectionIssue?
     var onInstallUpdate: (@MainActor () -> Void)?
 
     init(
@@ -212,6 +213,14 @@ final class StatusMenuRenderer: NSObject {
             item.isEnabled = false
         case let .action(action):
             self.configureAction(item, action: action)
+        case let .openClawID(issue):
+            self.openClawIDIssue = issue
+            self.configureNative(
+                item,
+                title: issue.label(issue.action),
+                symbol: "person.crop.circle.badge.exclamationmark",
+                action: #selector(self.performOpenClawID(_:)))
+            item.keyEquivalent = ""
         case let .summary(summary):
             switch summary {
             case .automations: StatusMenuSummaries.shared.configureAutomations(item)
@@ -259,8 +268,12 @@ final class StatusMenuRenderer: NSObject {
 
     private func configureAction(_ item: NSMenuItem, action: StatusMenuDescriptor.Action) {
         let (title, symbol) = switch action {
+        case .openClawIDSignIn:
+            (String(localized: "Sign in with OpenClaw ID…"), "person.crop.circle")
+        case .openClawIDSignInAgain:
+            (String(localized: "Sign In to Reconnect…"), "person.crop.circle.badge.exclamationmark")
         case .dashboard:
-            (String(localized: "Open Dashboard"), "gauge")
+            (String(localized: "Open OpenClaw"), "gauge")
         case .quickChat:
             (String(localized: "Quick Chat"), "text.bubble")
         case .talkMode:
@@ -273,6 +286,8 @@ final class StatusMenuRenderer: NSObject {
             (String(localized: "Settings…"), "gearshape")
         case .connection:
             (String(localized: "Connection…"), "point.3.connected.trianglepath.dotted")
+        case .localGatewayCredentialHelp:
+            (ControlChannel.tokenHelpTitle, "questionmark.circle")
         case .debug:
             (String(localized: "Debug"), "ladybug")
         case .about:
@@ -283,6 +298,10 @@ final class StatusMenuRenderer: NSObject {
 
         self.configureNative(item, title: title, symbol: symbol, action: #selector(self.performAction(_:)))
         item.keyEquivalent = ""
+        if action == .dashboard {
+            item.isEnabled = self.state.connectionMode != .unconfigured ||
+                !DashboardManager.shared.gatewayEntries.isEmpty
+        }
 
         switch action {
         case .settings, .quit:
@@ -310,12 +329,32 @@ final class StatusMenuRenderer: NSObject {
         item.isEnabled = true
     }
 
+    @objc private func performOpenClawID(_: NSMenuItem) {
+        guard let issue = self.openClawIDIssue else { return }
+        MacOpenClawIDIssueActions.perform(issue.action)
+    }
+
     @objc private func performAction(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String,
               let action = StatusMenuDescriptor.Action(rawValue: String(id.dropFirst("action.".count)))
         else { return }
 
         switch action {
+        case .openClawIDSignIn:
+            MacOpenClawIDSignInPresenter.shared.present()
+        case .openClawIDSignInAgain:
+            Task { @MainActor in
+                do {
+                    try await MacOpenClawIDDeviceStore.shared.signInAgain()
+                } catch {
+                    guard let message = MacOpenClawIDConnectionIssue.signInFailure(error) else { return }
+                    let alert = NSAlert()
+                    alert.messageText = String(localized: "Couldn’t Sign In")
+                    alert.informativeText = message
+                    alert.alertStyle = .warning
+                    AppActivation.shared.presentAlert(alert)
+                }
+            }
         case .dashboard:
             AppNavigationActions.openDashboard()
         case .quickChat:
@@ -328,6 +367,8 @@ final class StatusMenuRenderer: NSObject {
             AppNavigationActions.openSettings()
         case .connection:
             AppNavigationActions.openConnection()
+        case .localGatewayCredentialHelp:
+            AppActivation.shared.open(ControlChannel.tokenHelpURL)
         case .about:
             AppNavigationActions.openAbout()
         case .quit:
@@ -549,8 +590,8 @@ final class StatusMenuRenderer: NSObject {
         case .sent:
             alert.informativeText = String(localized: "The notification request was queued.")
             alert.alertStyle = .informational
-        case let .error(message):
-            alert.informativeText = message
+        case let .error(failure):
+            alert.informativeText = failure.message
             alert.alertStyle = .warning
         }
         AppActivation.shared.presentAlert(alert)

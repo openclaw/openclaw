@@ -14,6 +14,7 @@ import {
 } from "../../infra/diagnostic-events.js";
 import * as logging from "../../logging/logger.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import * as writerQueue from "../../shared/store-writer-queue.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type {
   SqliteSessionArtifactPreparationDiagnostics,
@@ -302,6 +303,59 @@ test("captures fast writer failure without error payloads or identities", async 
   });
 });
 
+test.each(["completed", "cancelled"] as const)(
+  "reports only this cleanup's background deferral (%s)",
+  async (outcome) => {
+    const { record } = await withFileLog(async (env) => {
+      let clock = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => clock);
+      const drain = vi.spyOn(writerQueue, "waitForStoreWriterDrain");
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      const controller = new AbortController();
+      const first = writer(env)(async () => {
+        entered.resolve();
+        await release.promise;
+      });
+      await Promise.race([entered.promise, first]);
+      const cleanup = runExclusiveSqliteSessionWrite(
+        { agentId: "main", env },
+        async () => {
+          clock += 600;
+        },
+        "session.history.free-pages",
+        undefined,
+        { deferredMs: 2_000 },
+        controller.signal,
+      );
+      try {
+        await vi.waitFor(() => expect(drain).toHaveBeenCalled());
+        clock += 500;
+        if (outcome === "cancelled") {
+          const failure = new Error("cleanup cancelled");
+          controller.abort(failure);
+          await expect(cleanup).rejects.toBe(failure);
+        }
+      } finally {
+        release.resolve();
+        await Promise.allSettled([first, cleanup]);
+      }
+      await first;
+      if (outcome === "completed") {
+        await cleanup;
+      }
+    });
+    expect(record["1"]).toHaveProperty("backgroundDeferralMs", 500);
+    if (outcome === "cancelled") {
+      expect(record["1"]).toHaveProperty("elapsedMs", 500);
+      expect(record["1"]).not.toHaveProperty("queueWaitMs");
+      expect(record["1"]).not.toHaveProperty("writerExecutionMs");
+    } else {
+      expect(record["1"]).toMatchObject(timing(1_100, 500, 600));
+    }
+  },
+);
+
 test("slow writer failure separates waiting and execution", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     let clock = 0;
@@ -398,6 +452,7 @@ test("slow writer failure separates waiting and execution", async () => {
         },
         error: failure.message,
       });
+      expect(record).not.toHaveProperty("backgroundDeferralMs");
       expect(record).not.toHaveProperty("reclamationKind");
       expect(record).not.toHaveProperty("workerThreadId");
       const warningCount = records.length;

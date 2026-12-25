@@ -1,4 +1,3 @@
-// Covers CLI turn compaction lifecycle and external CLI resume-state cleanup.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -252,6 +251,7 @@ describe("runCliTurnCompactionLifecycle", () => {
     const scenario = await prepareScenario("no-compactable-entries", {
       provider: "test-provider",
       model: "test-model",
+      sessionEntry: { totalTokens: 1_200 },
       compact: async () => result,
       deps: {
         openSessionManager: async () =>
@@ -271,6 +271,20 @@ describe("runCliTurnCompactionLifecycle", () => {
     await expect(run(false, "contradictory result", true)).rejects.toThrow(
       "CLI transcript compaction failed for test-provider/test-model: contradictory result",
     );
+    const soft = await prepareScenario("no-compactable-entries-soft", {
+      provider: "test-provider",
+      model: "test-model",
+      compact: async () => ({
+        ok: false,
+        compacted: false,
+        reason: "no real conversation messages",
+      }),
+      deps: {
+        openSessionManager: async () =>
+          ({ getBranch: () => [], buildSessionContext: () => ({ messages: [] }) }) as never,
+      },
+    });
+    await expect(soft.run()).resolves.toBe(soft.sessionEntry);
   });
 
   it.each(["admitted", "current"] as const)(
@@ -509,7 +523,6 @@ describe("runCliTurnCompactionLifecycle", () => {
         expect(options?.pluginGeneration).toBe(pluginGeneration);
         return lease;
       });
-      const guard = vi.fn(() => ({ supported: true, disabled: false }));
       const record = vi.fn(async () => ({
         sessionId: `session-${suffix}`,
         updatedAt: Date.now(),
@@ -534,7 +547,6 @@ describe("runCliTurnCompactionLifecycle", () => {
         deps: {
           resolveContextEngine,
           acquirePreparedModelRuntime,
-          applyAgentAutoCompactionGuard: guard,
           resolveCliBackendConfig: () =>
             ownsNative
               ? {
@@ -553,9 +565,6 @@ describe("runCliTurnCompactionLifecycle", () => {
       });
       expect(resolveContextEngine).toHaveBeenCalledTimes(1);
       expect(acquirePreparedModelRuntime).toHaveBeenCalledOnce();
-      expect(guard.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
-        nativeCompact.mock.invocationCallOrder[0] ?? 0,
-      );
       expect(nativeCompact).toHaveBeenCalledTimes(1);
       const [nativeInput, nativeOptions] = nativeCompact.mock.calls[0] ?? [];
       expect(nativeInput?.contextEngine).toBe(contextEngine);
@@ -649,8 +658,6 @@ describe("runCliTurnCompactionLifecycle", () => {
     const { nativeCompact, calls, record, sessionEntry, sessionKey, sessionStore } = scenario;
     const result = await scenario.run();
 
-    // Codex owns automatic compaction; the ownership skip must not fall back to
-    // context-engine compaction (OAuth-only sessions have no direct API key).
     expect(nativeCompact).toHaveBeenCalledTimes(1);
     expect(calls).toHaveLength(0);
     expect(record).not.toHaveBeenCalled();
@@ -678,7 +685,9 @@ describe("runCliTurnCompactionLifecycle", () => {
   });
 
   it("does not fall back when native harness compaction returns no result", async () => {
-    const scenario = await prepareHarness("codex-native-empty", async () => undefined);
+    const scenario = await prepareHarness("codex-native-empty", async () => undefined, {
+      sessionEntry: { totalTokens: 1_200 },
+    });
 
     await expect(scenario.run()).rejects.toThrow(
       "CLI native harness compaction failed for codex/gpt-5.5: native harness compaction did not reduce context",
@@ -761,7 +770,10 @@ describe("runCliTurnCompactionLifecycle", () => {
     const disposed = createDeferred();
     const scenario = await prepareScenario("cli-timeout", {
       cfg: { agents: { defaults: { compaction: { timeoutSeconds: 1 } } } } as OpenClawConfig,
-      sessionEntry: resumeState({ "claude-cli": "claude-session" }, "claude-session"),
+      sessionEntry: {
+        ...resumeState({ "claude-cli": "claude-session" }, "claude-session"),
+        totalTokens: 1_200,
+      },
       contextEngine: (calls) => ({
         ...buildContextEngine({ compactCalls: calls }),
         async compact(compactParams) {

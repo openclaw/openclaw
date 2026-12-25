@@ -18,20 +18,17 @@ export type MarkdownContentValue =
       deferFormatting?: boolean;
     };
 
-/** Bind a sanitized Markdown island without letting Solid render inside it. */
 export function createMarkdownRef(
   read: () => {
     content: MarkdownContentValue;
     media?: MarkdownDomMedia;
     incremental?: boolean;
-    /** Finish a layout-dependent sanitized projection in the same DOM commit. */
     prepareContent?: (content: MarkdownContent) => MarkdownContent;
     connected?: boolean;
     onUpdate?: () => void;
   },
   display?: (() => ChatRowDisplay | undefined) | null,
 ): (element: ParentNode) => void {
-  // Fragment consumers attach during construction; ordinary element refs run unowned.
   const [owner, setOwner] = createSignal<MarkdownDomReconciler | undefined>(undefined, {
     ownedWrite: true,
   });
@@ -40,7 +37,9 @@ export function createMarkdownRef(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pendingPreview = false;
   const cancel = () => {
-    clearTimeout(timer);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
     timer = undefined;
     pendingPreview = false;
   };
@@ -59,7 +58,6 @@ export function createMarkdownRef(
         timer !== undefined &&
         reconciler.canPreview(content.messageKey, content.source),
       );
-      // Formatting stays in the tracked phase: late code highlighting must still invalidate it.
       const parts =
         reconciler && !preview && typeof content !== "string" && !("fragment" in content)
           ? typeof content.parts === "function"
@@ -95,7 +93,6 @@ export function createMarkdownRef(
         content.deferFormatting &&
         !value.media
       ) {
-        // Text stays immediate; a burst shares one bounded formatting window.
         timer = setTimeout(() => {
           timer = undefined;
           if (pendingPreview) {
@@ -114,7 +111,6 @@ export function createMarkdownRef(
   return (element) => {
     cancel();
     current?.dispose();
-    // Create the boundary synchronously so a fragment caller can return its markers.
     current = new MarkdownDomReconciler(
       element,
       display

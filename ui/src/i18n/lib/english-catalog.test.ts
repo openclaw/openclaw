@@ -26,8 +26,8 @@ it("registers shared session copy before optional copy while preserving namespac
     expect(t("chat.activityPills.label")).toBe("chat.activityPills.label");
 
     registerEnglishCatalog(registerChatSessionEnglish);
-    expect(t("chat.savedConversation", { status: "Reconnecting…" })).toBe(
-      "Saved conversation · Reconnecting…",
+    expect(t("chat.sessionAutomation.everyDuration", { duration: "5 minutes" })).toBe(
+      "Every 5 minutes",
     );
     expect(en).toMatchObject(registerChatSessionEnglish.catalog);
     expect(t("chat.activityPills.label")).toBe("chat.activityPills.label");
@@ -60,7 +60,7 @@ it.each([
     activeKey: "websiteOpen",
     activeText: "Webseite öffnen",
     fallbackKey: "websiteEmbedHint",
-    fallbackText: "If this site does not load here, open it in a new tab.",
+    fallbackText: "If this site doesn’t load here, open it in a new tab.",
   },
   {
     register: registerBoardEnglish,

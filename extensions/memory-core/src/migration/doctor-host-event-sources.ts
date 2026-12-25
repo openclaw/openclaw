@@ -2,14 +2,13 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { root } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
-import { normalizeMemoryCoreWorkspaceKey } from "../dreaming-state.js";
-// Doctor enumeration cold-loads this closure; memory-host-events pulls the
-// event-store/kysely graph, so the path resolver loads lazily in async bodies.
+import { normalizeMemoryCoreWorkspaceKey } from "../memory-core-state.js";
 import { resolveConfiguredWorkspaces } from "./doctor-workspaces.js";
 
 export type LegacyMemoryHostEventSource =
   | {
       kind: "ready";
+      configuredWorkspaceDir: string;
       workspaceDir: string;
       filePath: string;
       relativePath: string;
@@ -38,6 +37,29 @@ function legacyMemoryHostEventPatterns(relativePath: string) {
   };
 }
 
+export function memoryHostGenerationKey(generation: bigint) {
+  return generation.toString().padStart(20, "0");
+}
+
+export function legacyMemoryHostEventParser(relativePath: string) {
+  const active = path.basename(relativePath);
+  const { archivePattern, claimPattern } = legacyMemoryHostEventPatterns(relativePath);
+  return (entry: string) => {
+    if (entry === active) {
+      return { storage: "active", generation: undefined } as const;
+    }
+    const claim = claimPattern.exec(entry);
+    const match = claim ?? archivePattern.exec(entry);
+    if (!match) {
+      return undefined;
+    }
+    return {
+      storage: claim ? "claim" : "archive",
+      generation: BigInt(match[1] ?? "1"),
+    } as const;
+  };
+}
+
 export function memoryHostWorkspacePrefix(workspaceDir: string): string {
   return crypto
     .createHash("sha256")
@@ -59,7 +81,6 @@ export async function collectLegacyMemoryHostEventSources(
     try {
       const workspaceRoot = await root(workspaceDir, {
         hardlinks: "reject",
-        // Legacy doctor import previously read the complete JSONL source.
         maxBytes: Number.MAX_SAFE_INTEGER,
         mkdir: false,
         symlinks: "reject",
@@ -72,9 +93,7 @@ export async function collectLegacyMemoryHostEventSources(
       filePath = resolveMemoryHostEventLogPath(canonicalWorkspaceDir);
       const relativePath = path.relative(canonicalWorkspaceDir, filePath);
       const directoryRelativePath = path.dirname(relativePath);
-      const { archivePattern, claimPattern } = legacyMemoryHostEventPatterns(relativePath);
-      // Discover names before containment checks: shared notes without legacy
-      // events need no repair. Each actual source still goes through guarded stat/read.
+      const parse = legacyMemoryHostEventParser(relativePath);
       const entries = await fs.readdir(path.join(workspaceRoot.rootReal, directoryRelativePath));
       const candidates: Array<{
         entry: string;
@@ -82,18 +101,9 @@ export async function collectLegacyMemoryHostEventSources(
         generation: bigint | undefined;
       }> = [];
       for (const entry of entries) {
-        if (entry === path.basename(relativePath)) {
-          candidates.push({ entry, storage: "active", generation: undefined });
-          continue;
-        }
-        const claim = claimPattern.exec(entry);
-        const match = claim ?? archivePattern.exec(entry);
-        if (match) {
-          candidates.push({
-            entry,
-            storage: claim ? "claim" : "archive",
-            generation: BigInt(match[1] ?? "1"),
-          });
+        const source = parse(entry);
+        if (source) {
+          candidates.push({ entry, ...source });
         }
       }
       candidates.sort((left, right) => {
@@ -112,20 +122,19 @@ export async function collectLegacyMemoryHostEventSources(
         if (!stat.isFile) {
           continue;
         }
-        const generationText = candidate.generation?.toString();
-        const generationKey = generationText?.padStart(20, "0");
         sources.push({
           kind: "ready",
+          configuredWorkspaceDir: workspaceDir,
           workspaceDir: canonicalWorkspaceDir,
           filePath,
           relativePath: candidateRelativePath,
           root: workspaceRoot,
           storage: candidate.storage,
-          ...(candidate.storage === "active"
+          ...(candidate.generation === undefined
             ? {}
             : {
                 archiveRelativePath: `${relativePath}.migrated${candidate.generation === 1n ? "" : `.${candidate.generation}`}`,
-                generationKey,
+                generationKey: memoryHostGenerationKey(candidate.generation),
               }),
         });
       }
@@ -155,15 +164,11 @@ export async function resolveMemoryHostEventArchivePath(
     resolveMemoryHostEventLogPath(source.workspaceDir),
   );
   const directoryPath = path.join(source.root.rootReal, path.dirname(activeRelativePath));
-  const { archivePattern, claimPattern } = legacyMemoryHostEventPatterns(activeRelativePath);
+  const parse = legacyMemoryHostEventParser(activeRelativePath);
   let latestGeneration = 0n;
   for (const entry of await fs.readdir(directoryPath)) {
-    const match = archivePattern.exec(entry) ?? claimPattern.exec(entry);
-    if (!match) {
-      continue;
-    }
-    const generation = BigInt(match[1] ?? "1");
-    if (generation > latestGeneration) {
+    const generation = parse(entry)?.generation;
+    if (generation !== undefined && generation > latestGeneration) {
       latestGeneration = generation;
     }
   }
@@ -179,7 +184,6 @@ export async function resolveMemoryHostEventArchivePath(
       path.dirname(activeRelativePath),
       `.${path.basename(activeRelativePath)}.doctor-importing${generationSuffix}`,
     ),
-    // Fixed-width decimal order keeps key-range reads chronological across archives.
-    generationKey: generationText.padStart(20, "0"),
+    generationKey: memoryHostGenerationKey(generation),
   };
 }

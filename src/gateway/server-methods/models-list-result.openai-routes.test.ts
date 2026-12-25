@@ -17,6 +17,7 @@ import {
   providerCatalogEntry,
   createModelsListTestContext,
 } from "./models-list-result.openai-routes.test-support.js";
+import * as runtimeChoices from "./models-list-runtime-choices.js";
 
 const IMPLICIT_CODEX_RUNTIME = {
   id: "codex",
@@ -27,13 +28,41 @@ const IMPLICIT_CODEX_RUNTIME = {
 const IMPLICIT_OPENCLAW_RUNTIME = {
   id: "openclaw",
   cloudPlacementSupported: true,
-  cloudPlacementExecutionMode: "worker-turn",
-  devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+  cloudPlacementExecutionMode: "remote-exec",
+  devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
   devicePlacementSupported: true,
   source: "implicit",
 } as const;
 
 describe("models.list OpenAI routes", () => {
+  it("only prepares the requested provider's rows in a full catalog refresh", async () => {
+    const context = createModelsListTestContext({
+      catalog: [
+        catalogEntry("shared", "openai-responses"),
+        providerCatalogEntry("local", "shared"),
+        providerCatalogEntry("local", "other"),
+      ],
+      catalogComplete: true,
+      preparedAuthStore: { version: 1, profiles: {} },
+      catalogDiagnostics: { providerOutcomes: [{ provider: "local", status: "ready" }] },
+    });
+    const read = (provider?: string) =>
+      buildModelsListResult({
+        source: { kind: "gateway", context },
+        params: { view: "all", refresh: true, provider, includeDefaultModels: false },
+      });
+    using prepare = vi.spyOn(runtimeChoices, "prepareModelPickerRuntimeProjection");
+    const all = await read();
+    expect(prepare.mock.calls.map(([{ entry }]) => entry.provider)).toContain("local");
+    prepare.mockClear();
+
+    const scoped = await read("openai");
+    const expected = all.models.filter((row) => row.provider === "openai");
+    expect(expected.map((row) => row.id)).toEqual(["shared"]);
+    expect(scoped).toEqual({ ...all, models: expected });
+    expect(prepare.mock.calls.map(([{ entry }]) => entry.provider)).toEqual(["openai"]);
+  });
+
   it("uses the system-agent owner when no request agent is given", async () => {
     const config: OpenClawConfig = {
       agents: {
@@ -135,7 +164,7 @@ describe("models.list OpenAI routes", () => {
       reasoning: true,
     } as ModelCatalogEntry;
 
-    await expect(listModels({ catalog: [row], routeResolverFactory })).resolves.toEqual({
+    await expect(listModels({ catalog: [row], routeResolverFactory })).resolves.toStrictEqual({
       models: [
         {
           id: "gpt-5.6",
@@ -143,7 +172,6 @@ describe("models.list OpenAI routes", () => {
           provider: "openai",
           agentRuntime: IMPLICIT_CODEX_RUNTIME,
           cyberAccessProgramDefault: "standard",
-          available: false,
         },
       ],
     });

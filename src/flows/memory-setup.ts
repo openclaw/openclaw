@@ -11,7 +11,6 @@ import {
   type WizardPrompter,
 } from "../wizard/prompts.js";
 
-// Local HTTP providers may load an already-downloaded model before embedding.
 const PROBE_TIMEOUT_MS = 150_000;
 const CLOSE_TIMEOUT_MS = 1_000;
 
@@ -24,12 +23,9 @@ async function closeProvider(provider: EmbeddingProvider): Promise<void> {
       Promise.resolve().then(() => provider.close?.()),
       CLOSE_TIMEOUT_MS,
     );
-  } catch {
-    // Cleanup cannot turn a failed readiness check into a surfaced provider error.
-  }
+  } catch {}
 }
 
-/** Optional, non-indexing embedding setup. The caller owns persistence. */
 export async function runMemorySetupFlow(
   config: OpenClawConfig,
   prompter: WizardPrompter,
@@ -213,6 +209,7 @@ export async function runMemorySetupFlow(
     ...config,
     memory: { ...config.memory, search: candidateSearch },
   };
+  let skippedMedia: string[];
   try {
     const { resolveMemorySearchConfig } = await import("../agents/memory-search.js");
     if (!sameProvider && config.agents?.entries) {
@@ -232,7 +229,6 @@ export async function runMemorySetupFlow(
         if (!search || (!ownsRemote && !inheritsRemote)) {
           continue;
         }
-        // Include disabled agents: enabling one later must not reroute its saved credential.
         const effective = resolveMemorySearchConfig(
           {
             ...config,
@@ -261,7 +257,6 @@ export async function runMemorySetupFlow(
               ...search,
               provider: effective.provider,
               model: effective.model,
-              // Empty overrides retain absence after JSON persistence instead of inheriting new auth.
               remote: {
                 ...search.remote,
                 baseUrl: baseUrl ?? "",
@@ -274,11 +269,15 @@ export async function runMemorySetupFlow(
       }
       candidateConfig = { ...candidateConfig, agents: { ...config.agents, entries } };
     }
-    // Validate shared defaults without letting a per-agent override mask incompatibility.
-    resolveMemorySearchConfig({ ...candidateConfig, agents: undefined }, "main");
-    for (const agentId of Object.keys(config.agents?.entries ?? {})) {
-      resolveMemorySearchConfig(candidateConfig, agentId);
-    }
+    const resolvedSearches = [
+      resolveMemorySearchConfig({ ...candidateConfig, agents: undefined }, "main"),
+      ...Object.keys(config.agents?.entries ?? {}).map((agentId) =>
+        resolveMemorySearchConfig(candidateConfig, agentId),
+      ),
+    ];
+    skippedMedia = [
+      ...new Set(resolvedSearches.flatMap((search) => search?.multimodal.skippedModalities ?? [])),
+    ];
   } catch {
     await prompter.note(
       "The selected provider, model, or fallback is not compatible with the retained memory settings. Check the memory search configuration and try again.",
@@ -364,7 +363,6 @@ export async function runMemorySetupFlow(
       ...createOptions,
       model: probeAdapter.normalizeModel?.(createOptions) ?? createOptions.model,
     });
-    // Creation has no abort contract; release a late result without embedding.
     if (controller.signal.aborted) {
       if (result.provider) {
         await closeProvider(result.provider);
@@ -401,7 +399,11 @@ export async function runMemorySetupFlow(
     return config;
   }
   await prompter.note(
-    "Embedding readiness passed in this CLI session. The Gateway daemon must also be able to resolve any environment-based SecretRef. This changes shared memory defaults. On a provider change, agents with remote overrides retain their previous embedding destination and model. If the provider or model changes, rebuild the index explicitly with `openclaw memory index --force` before vector search resumes.",
+    `Embedding readiness passed in this CLI session. The Gateway daemon must also be able to resolve any environment-based SecretRef. This changes shared memory defaults. On a provider change, agents with remote overrides retain their previous embedding destination and model. If the provider or model changes, rebuild the index explicitly with \`openclaw memory index --force\` before vector search resumes.${
+      skippedMedia.length
+        ? ` For agents whose embedding model does not support ${skippedMedia.join(" or ")} files, memory will skip those files. See each agent’s memory status for details.`
+        : ""
+    }`,
     "Ready to save",
   );
   if (

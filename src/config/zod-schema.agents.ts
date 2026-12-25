@@ -7,6 +7,31 @@ import { AgentEntrySchema } from "./zod-schema.agent-runtime.js";
 
 export { BroadcastSchema } from "./zod-schema.messages.js";
 
+export const AgentIdKeySchema = z
+  .string()
+  .regex(/^[a-z0-9_][a-z0-9_-]{0,63}$/i, "Invalid agent id");
+
+export function addDuplicateAgentIdKeyIssues(
+  keys: readonly string[],
+  ctx: z.RefinementCtx,
+  params: { label: string; path: readonly string[] },
+): void {
+  const firstKeyByAgentId = new Map<string, string>();
+  for (const key of keys) {
+    const agentId = normalizeAgentId(key);
+    const firstKey = firstKeyByAgentId.get(agentId);
+    if (!firstKey) {
+      firstKeyByAgentId.set(agentId, key);
+      continue;
+    }
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: [...params.path, key],
+      message: `${params.label} keys "${firstKey}" and "${key}" resolve to the same agent id "${agentId}"; rename one key so each agent has a unique id`,
+    });
+  }
+}
+
 const AgentEntryConfigSchema = z.preprocess(
   (value, ctx) => {
     if (value && typeof value === "object" && !Array.isArray(value)) {
@@ -31,12 +56,7 @@ export const AgentsSchema = z
   .strictObject({
     ownership: z.literal("explicit").optional(),
     defaults: z.lazy(() => AgentDefaultsSchema).optional(),
-    entries: z
-      .record(
-        z.string().regex(/^[a-z0-9_][a-z0-9_-]{0,63}$/i, "Invalid agent id"),
-        AgentEntryConfigSchema,
-      )
-      .optional(),
+    entries: z.record(AgentIdKeySchema, AgentEntryConfigSchema).optional(),
   })
   .superRefine((value, ctx) => {
     const entries = Object.entries(value.entries ?? {});
@@ -47,20 +67,11 @@ export const AgentsSchema = z
         message: "agents.entries must contain at least one configured agent",
       });
     }
-    const firstKeyByAgentId = new Map<string, string>();
-    for (const [key] of entries) {
-      const agentId = normalizeAgentId(key);
-      const firstKey = firstKeyByAgentId.get(agentId);
-      if (!firstKey) {
-        firstKeyByAgentId.set(agentId, key);
-        continue;
-      }
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["entries", key],
-        message: `agents.entries keys "${firstKey}" and "${key}" resolve to the same agent id "${agentId}"; rename one key so each agent has a unique id`,
-      });
-    }
+    addDuplicateAgentIdKeyIssues(
+      entries.map(([key]) => key),
+      ctx,
+      { label: "agents.entries", path: ["entries"] },
+    );
     const marked = entries.filter(([, entry]) => entry.default === true);
     if (marked.length > 1) {
       ctx.addIssue({
@@ -89,12 +100,6 @@ export const AgentsSchema = z
 
 const BindingMatchSchema = z.strictObject({
   channel: z.string(),
-  /**
-   * Channel account to match.
-   * - Omitted/empty: matches only the channel default account.
-   * - "*": matches every account on the channel.
-   * - Any other string: matches that specific account id.
-   */
   accountId: z.string().optional(),
   peer: z
     .strictObject({
@@ -104,18 +109,15 @@ const BindingMatchSchema = z.strictObject({
     .optional(),
   guildId: z.string().optional(),
   teamId: z.string().optional(),
-  /** Discord role IDs used for role-based routing. */
   roles: z.array(z.string()).optional(),
 });
 
 const BindingSessionSchema = z.strictObject({
-  /** Optional session scoping override for conversations matched by this binding. */
   dmScope: z.enum(["main", "per-peer", "per-channel-peer", "per-account-channel-peer"]).optional(),
   groupScope: z.enum(["main", "per-group"]).optional(),
 });
 
 const RouteBindingSchema = z.strictObject({
-  /** Missing type is interpreted as route for backward compatibility. */
   type: z.literal("route").optional(),
   agentId: z.string(),
   comment: z.string().optional(),

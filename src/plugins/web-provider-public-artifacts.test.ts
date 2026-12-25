@@ -1,4 +1,3 @@
-// Covers web provider public artifact extraction from plugin metadata.
 import { describe, expect, it } from "vitest";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import {
@@ -33,7 +32,7 @@ describe("web provider public artifacts", () => {
         onlyPluginIds: [pluginId],
         manifestRecords: registry.plugins,
       }),
-    ).not.toBeNull();
+    ).toEqual(expect.arrayContaining([expect.objectContaining({ pluginId })]));
   });
 
   it.each(webFetchPluginIds)("loads public web-fetch artifacts for %s", (pluginId) => {
@@ -42,6 +41,6 @@ describe("web provider public artifacts", () => {
         onlyPluginIds: [pluginId],
         manifestRecords: registry.plugins,
       }),
-    ).not.toBeNull();
+    ).toEqual(expect.arrayContaining([expect.objectContaining({ pluginId })]));
   });
 });

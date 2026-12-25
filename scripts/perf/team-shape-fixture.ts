@@ -1,4 +1,3 @@
-// Offline synthetic state only. Run with node --import ./scripts/tsx.mjs.
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,7 +91,6 @@ export function parseTeamShapeOptions(argv: string[]) {
   if (chatStartupSessions > sessions) {
     throw new Error("--chat-startup-sessions must not exceed --sessions");
   }
-  // Includes text, signatures and envelope headroom; keep opt-in stress writes bounded.
   if (
     longTranscriptEntries > 0 &&
     transcriptBytes + longTranscriptEntries * longTranscriptSessions * 18 * 1024 > 1024 ** 3
@@ -165,7 +163,6 @@ export async function generateTeamShapeFixture(
   const startedAt = performance.now();
   const { stateDir } = options;
   mkdirSync(path.dirname(stateDir), { recursive: true });
-  // Exclusive creation refuses existing state, including empty directories and symlinks.
   mkdirSync(stateDir, { mode: 0o700 });
   const configPath = path.join(stateDir, "openclaw.json");
   for (const directory of ["home", "tmp", "workspace"]) {
@@ -180,14 +177,12 @@ export async function generateTeamShapeFixture(
     TEMP: path.join(stateDir, "tmp"),
     USERPROFILE: path.join(stateDir, "home"),
     OPENCLAW_SKIP_CHANNELS: "1",
-    // Dev builds inspect service ownership; never select the host's default Gateway.
     OPENCLAW_PROFILE: profile,
     OPENCLAW_LAUNCHD_LABEL: resolveGatewayLaunchAgentLabel(profile),
     OPENCLAW_SYSTEMD_UNIT: resolveGatewaySystemdServiceName(profile),
     OPENCLAW_WINDOWS_TASK_NAME: resolveGatewayWindowsTaskName(profile),
     ...(process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {}),
   };
-  // Git and source resolvers inherit this process: routing variables must not escape the fixture.
   const previousEnv = process.env;
   try {
     process.env = { ...env };
@@ -234,18 +229,26 @@ export async function generateTeamShapeFixture(
     }
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
 
-    // Resolvers capture environment on import; bind the fixture before loading storage owners.
-    const [{ seedTeamShapeSessions }, { seedTeamShapeExtras }, agentDb, stateDb] =
-      await Promise.all([
-        import("./team-shape-sessions.ts"),
-        import("./team-shape-extras.ts"),
-        import("../../src/state/openclaw-agent-db.js"),
-        import("../../src/state/openclaw-state-db.js"),
-      ]);
+    const [
+      { seedTeamShapeSessions },
+      { seedTeamShapeExtras },
+      agentDb,
+      stateDb,
+      { retainOpenClawStateDatabaseForIdle },
+    ] = await Promise.all([
+      import("./team-shape-sessions.ts"),
+      import("./team-shape-extras.ts"),
+      import("../../src/state/openclaw-agent-db.js"),
+      import("../../src/state/openclaw-state-db.js"),
+      import("../../src/state/openclaw-state-db-cache.js"),
+    ]);
     const agent = agentDb.openOpenClawAgentDatabase({ agentId: options.agentId ?? "main" });
     const state = stateDb.openOpenClawStateDatabase();
+    const releaseState = retainOpenClawStateDatabaseForIdle(state);
     let summary;
     try {
+      await agent.walMaintenance.stop();
+      await state.walMaintenance.stop();
       if (options.authAvailabilityStorm) {
         const { upsertAuthProfileAsync } =
           await import("../../src/agents/auth-profiles/profiles.js");
@@ -275,6 +278,7 @@ export async function generateTeamShapeFixture(
         node: process.version,
       };
     } finally {
+      releaseState();
       await agentDb.closeOpenClawAgentDatabasesAsync();
       await stateDb.closeOpenClawStateDatabaseAsync();
     }

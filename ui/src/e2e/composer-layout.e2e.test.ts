@@ -25,7 +25,9 @@ suite.define(() => {
           await installMockGateway(page);
           await page.goto(`${suite.server.baseUrl}new`);
           const shell = page.locator(".agent-chat__composer-shell");
-          const triggers = page.locator(".new-session-page__triggers");
+          const triggers = page.locator(
+            ".new-session-page__context-tray .new-session-page__triggers",
+          );
           const edge = page.getByRole("separator", { name: "Resize message width", exact: true });
           await shell.hover();
           await edge.waitFor();
@@ -67,11 +69,19 @@ suite.define(() => {
             await page
               .locator(".new-session-page")
               .evaluate((element) => element.style.getPropertyValue("--chat-thread-max-width")),
-          ).toBe("480px");
+          ).toBe("600px");
           expect
             .soft(await alignment(), "active 480px drag placement alignment")
             .toBeLessThanOrEqual(1);
           await page.mouse.up();
+
+          await expect
+            .poll(() =>
+              page
+                .locator(".new-session-page")
+                .evaluate((element) => element.style.getPropertyValue("--chat-thread-max-width")),
+            )
+            .toBe("480px");
 
           await page.setViewportSize({ width: 390, height: 844 });
           await page.locator(".shell--mobile-nav").waitFor();
@@ -81,7 +91,7 @@ suite.define(() => {
             const box = await trigger.boundingBox();
             expect(box!.x).toBeGreaterThanOrEqual(0);
             expect(box!.x + box!.width).toBeLessThanOrEqual(390);
-            expect(box!.height).toBeGreaterThanOrEqual(44);
+            expect(box!.height).toBe(36);
             await trigger.click({ trial: true });
           }
         },
@@ -170,6 +180,17 @@ suite.define(() => {
           const sessionKey = "agent:main:composer-width-panels";
           await installMockGateway(page, {
             sessionKey,
+            sessions: [
+              {
+                key: sessionKey,
+                kind: "direct",
+                worktree: {
+                  id: "composer-width",
+                  branch: "feature/composer-width",
+                  repoRoot: "/workspace/openclaw",
+                },
+              },
+            ],
             historyMessages: [{ role: "assistant", content: "Panels keep their space." }],
             workspace: "/workspace/openclaw",
             workspaceGit: true,
@@ -213,8 +234,6 @@ suite.define(() => {
                   width: rect.width,
                 };
               });
-          // The actual reading column excludes Details, scrollbars, and transcript gutters.
-          // Comparing against .chat or even .chat-main__conversation misses all three.
           await expect
             .poll(async () => {
               const transcript = await bounds(".chat-thread-inner");
@@ -229,8 +248,6 @@ suite.define(() => {
               composer.right,
             );
           } else if (panel === "floating") {
-            // Opening the floating inspector after resizing keeps the real outside-click
-            // dismissal behavior, while proving its existing footer reservation still fits.
             const details = await openChatDetails(page);
             expect(await details.getAttribute("class")).not.toContain("chat-details--docked");
             await expect
@@ -316,7 +333,6 @@ suite.define(() => {
         });
       }
       expect(saved.column).toBeGreaterThan(unsaved.column + 200);
-      // Agent content still fills the widened column; the user bubble keeps its default share.
       expect(saved.assistant).toBeGreaterThan(980);
       expect(saved.assistant).toBeCloseTo(saved.column, 0);
       expect(saved.share).toBeCloseTo(1, 2);
@@ -328,7 +344,10 @@ suite.define(() => {
     async (route) => {
       await suite.withPage({ viewport: { width: 1600, height: 900 } }, async ({ page }) => {
         const sessionKey = "agent:main:composer-width-reload";
-        await seedChatSettings(page, suite.server.baseUrl, { chatMessageMaxWidth: "1000px" });
+        const savedWidth = 1000;
+        await seedChatSettings(page, suite.server.baseUrl, {
+          chatMessageMaxWidth: `${savedWidth}px`,
+        });
         await installMockGateway(page, {
           sessionKey,
           historyMessages: [{ role: "assistant", content: "Reload keeps the composer still." }],
@@ -338,13 +357,14 @@ suite.define(() => {
             ? controlUiSessionUrl(suite.server.baseUrl, sessionKey)
             : suite.server.baseUrl + "new",
         );
-        await page.locator(".agent-chat__composer-shell").waitFor();
+        const composer = page.locator(".agent-chat__composer-shell");
+        const composerWidth = () =>
+          composer.evaluate((element) => Math.round(element.getBoundingClientRect().width));
+        await composer.waitFor();
         await waitForLayoutSettled(page, ".agent-chat__composer-shell");
-        const expectedWidth = await page
-          .locator(".agent-chat__composer-shell")
-          .evaluate((element) => Math.round(element.getBoundingClientRect().width));
+        const expectedWidth = await composerWidth();
         expect(expectedWidth).toBeGreaterThan(0);
-        expect(expectedWidth).toBeLessThanOrEqual(1000);
+        expect(expectedWidth).toBeLessThanOrEqual(savedWidth);
         await page.addInitScript(() => {
           window.composerWidthFrames = [];
           const tick = () => {
@@ -363,6 +383,8 @@ suite.define(() => {
         await expect.poll(() => page.evaluate(() => window.composerWidthFrames.length)).toBe(30);
         const frames = await page.evaluate(() => window.composerWidthFrames);
         expect(new Set(frames), frames.join(", ")).toEqual(new Set([expectedWidth]));
+        await page.setViewportSize({ width: 1900, height: 900 });
+        await expect.poll(composerWidth).toBe(savedWidth);
       });
     },
   );

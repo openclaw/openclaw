@@ -9,8 +9,9 @@ import {
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
+import { withinTest } from "../../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../../agents/entered-gate.test-support.js";
 import {
   loadSessionEntry,
   replaceSessionEntry,
@@ -29,12 +30,8 @@ import * as voiceWriters from "../../../talk/client-voice-session-write.js";
 import * as voiceSessions from "../../../talk/client-voice-session.js";
 import { clientVoiceSessionTesting } from "../../../talk/client-voice-session.test-support.js";
 import { captureGatewayDeviceRevocation } from "../../device-revocation.js";
-import {
-  bindGatewayRequestHandlerMutationAuthority,
-  bindWebSocketRequestMutationAuthority,
-} from "../../server-methods/session-mutation-guards.js";
+import { bindGatewayRequestHandlerMutationAuthority } from "../../server-methods/session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions } from "../../server-methods/types.js";
-import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
 import { resolveSessionMutationAuthorizationAsync } from "../../session-sharing-authorization-async.js";
 import * as sharingGrants from "../../session-sharing-worker-grant.js";
 import { rolePolicyConfig, sharingPolicyClient } from "../../session-sharing.test-utils.js";
@@ -78,21 +75,14 @@ export async function authorizeBrowserCreate(
   };
 }
 
-export function browserAuthority(
-  context: object,
-  client: Parameters<typeof bindWebSocketRequestMutationAuthority>[1],
-) {
+export function browserAuthority(context: object) {
   const lifetime = captureGatewayDeviceRevocation(context, {}, () => true);
-  const generation = new SharedGatewaySessionGenerationState({
-    current: undefined,
-    required: undefined,
-  });
   return {
     ...lifetime,
     [Symbol.dispose]: lifetime.release,
     bind(options: GatewayRequestHandlerOptions) {
       options.hasCurrentClientAuthority = lifetime.isCurrent;
-      return bindWebSocketRequestMutationAuthority(options, client, generation.reader);
+      return options;
     },
   };
 }
@@ -243,8 +233,7 @@ export function registerClientCreateEnsureTests(harness: EnsureHarness) {
         }
         changed = true;
       };
-      const prepared = createDeferred();
-      const resume = createDeferred();
+      const preparedGate = createEnteredGate();
       const prepare = sharingGrants.prepareSessionSharingWorkerGrant;
       const ensure = voiceWriters.ensureClientVoiceAgentSessionEntry;
       const interception =
@@ -267,8 +256,7 @@ export function registerClientCreateEnsureTests(harness: EnsureHarness) {
                   const grant = await prepare(params);
                   if (entryChange) {
                     if (params.transactionSource) {
-                      prepared.resolve();
-                      await resume.promise;
+                      await preparedGate.hold();
                     }
                   } else {
                     mutate();
@@ -282,7 +270,7 @@ export function registerClientCreateEnsureTests(harness: EnsureHarness) {
         if (entryChange) {
           await withinTest(
             Promise.race([
-              prepared.promise,
+              preparedGate.entered,
               pending.then(() => {
                 throw new Error(
                   "Creation finished before its authority wait: " +
@@ -293,7 +281,7 @@ export function registerClientCreateEnsureTests(harness: EnsureHarness) {
             signal,
           );
           mutate();
-          resume.resolve();
+          preparedGate.release();
         }
         await pending;
         if (fixture.reply?.[0]) {
@@ -316,7 +304,7 @@ export function registerClientCreateEnsureTests(harness: EnsureHarness) {
         expect(fixture.reply?.[0], fixture.reply?.[2]?.message).toBe(change === "display");
         expect(fixture.cancelBrowserSession).toHaveBeenCalledTimes(change === "display" ? 0 : 1);
       } finally {
-        resume.resolve();
+        preparedGate.release();
         try {
           await pending;
         } finally {

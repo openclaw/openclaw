@@ -31,7 +31,6 @@ import {
 installGatewayTestHooks({ scope: "suite" });
 
 const testLifetime = createFixtureLifetime();
-// Register after Gateway hooks so this join precedes their shared-state reset.
 afterEach(() => testLifetime.cleanup());
 
 type GatewayHarness = Awaited<ReturnType<typeof createGatewaySuiteHarness>>;
@@ -122,7 +121,6 @@ describe("MCP App request shutdown", () => {
       const releaseFailingCandidate = () => {
         emergencyUsed = true;
         emergencyCleanup ??= runtime?.dispose();
-        // Keep the original promise for finally; prevent an unobserved timer rejection.
         void emergencyCleanup?.catch(() => undefined);
       };
       signal.addEventListener("abort", releaseFailingCandidate, { once: true });
@@ -145,7 +143,6 @@ describe("MCP App request shutdown", () => {
           shutdown: {
             ...server,
             codex: { defaultToolsApprovalMode: "approve" },
-            // Shutdown must cancel before this supported operator deadline.
             requestTimeoutMs: 600_000,
           },
         });
@@ -172,7 +169,6 @@ describe("MCP App request shutdown", () => {
           try {
             return await callTool(...args);
           } finally {
-            // The watchdog covers MCP cancellation, not unrelated Gateway teardown.
             clearTimeout(emergencyTimer);
             callSettled = true;
             callFinished.resolve();
@@ -186,8 +182,6 @@ describe("MCP App request shutdown", () => {
           viewId: view.viewId,
           toolName: "blocked_tool",
         });
-        // Receipt delivery is independent of the MCP transport. If the call settles
-        // first, its durable marker decides whether the upstream operation entered.
         await withinTest(
           Promise.race([
             receipts.waitFor(enteredPath, "entered"),
@@ -205,8 +199,6 @@ describe("MCP App request shutdown", () => {
         expect(callStarted).toBe(true);
         expect(callSettled).toBe(false);
 
-        // The failure escape disposes through the real owner. It cannot make a broken
-        // candidate pass, and it releases the native child before fixture restoration.
         emergencyTimer = setTimeout(releaseFailingCandidate, 5_000);
         closing = gateway.server.close({ reason: "MCP cancellation ordering", drainTimeoutMs: 0 });
         await closing;
@@ -279,10 +271,11 @@ async function callStandaloneTool(port: number, ticket: string, label: string): 
 }
 
 describe("MCP App standalone ticket authority", () => {
-  it("binds paired operator scope, separates ticket strength, and revalidates live grants", () =>
+  it("binds paired operator scope, separates ticket strength, and revalidates live grants and policy", () =>
     testLifetime.run(async () => {
       let gateway: GatewayHarness | undefined;
       let runtime: SessionMcpRuntime | undefined;
+      let admin: WebSocket | undefined;
       let writer: WebSocket | undefined;
       let reader: WebSocket | undefined;
       try {
@@ -306,13 +299,27 @@ describe("MCP App standalone ticket authority", () => {
           `const markerPath = ${JSON.stringify(markerPath)};`,
         );
 
-        const sessionId = `mcp-app-authority-${randomUUID()}`;
-        const sessionKey = `agent:main:${sessionId}`;
+        const cfg: OpenClawConfig = {
+          ...mcpConfig({
+            authority: { ...server, codex: { defaultToolsApprovalMode: "approve" } },
+          }),
+          tools: { profile: "coding" },
+        };
+        await writeConfigFile(cfg);
+        admin = await gateway.openWs();
+        await connectOk(admin, { scopes: ["operator.admin"] });
+        const sessionKey = `agent:main:mcp-app-authority-${randomUUID()}`;
+        const created = await rpcReq<{ sessionId: string }>(admin, "sessions.create", {
+          agentId: "main",
+          key: sessionKey,
+        });
+        expect(created, JSON.stringify(created.error)).toMatchObject({ ok: true });
+        const sessionId = expectDefined(created.payload, "created authority session").sessionId;
         runtime = await getOrCreateSessionMcpRuntime({
           sessionId,
           sessionKey,
           workspaceDir: root,
-          cfg: mcpConfig({ authority: server }),
+          cfg,
         });
         const prepared = await prepareView(runtime, "authority", "mutate");
 
@@ -349,10 +356,25 @@ describe("MCP App standalone ticket authority", () => {
           getMcpAppViewLease(prepared.viewId, runtime),
           "live MCP App view",
         );
+        const authorizeAppInteraction = liveView.authorizeAppInteraction;
         liveView.authorizeAppInteraction = async () => false;
         await standalone(writerTicket, "revoked-writer", 403);
         await expectCalls('{"label":"standalone-writer"}\n');
+        liveView.authorizeAppInteraction = authorizeAppInteraction;
+
+        const denied = await rpcReq(admin, "sessions.patch", {
+          key: sessionKey,
+          toolOverrides: { mcpToolsDeny: { authority: ["mutate"] } },
+        });
+        expect(denied, JSON.stringify(denied.error)).toMatchObject({ ok: true });
+        const deniedCall = await standalone(writerTicket, "denied-writer", 403);
+        expect(await deniedCall.json()).toEqual({
+          ok: false,
+          error: "MCP App tool is denied by current policy",
+        });
+        await expectCalls('{"label":"standalone-writer"}\n');
       } finally {
+        admin?.terminate();
         writer?.terminate();
         reader?.terminate();
         await runtime?.dispose();

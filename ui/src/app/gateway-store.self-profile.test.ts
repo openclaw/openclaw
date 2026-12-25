@@ -7,6 +7,7 @@ import { makeChatHost } from "../pages/chat/chat-host.test-support.ts";
 import { handleSendChat } from "../pages/chat/chat-send-submit.ts";
 import { installOutboxBrowserStorage } from "../pages/chat/outbox-browser.test-support.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import {
   createGatewayEvent,
   createGatewayStoreTestStore as createStore,
@@ -64,6 +65,27 @@ afterEach(() => {
 });
 
 describe("Gateway self-profile ownership", () => {
+  it("keeps verified GitHub names consistent after loading the editable self profile", async () => {
+    const person: UserProfile = {
+      ...profile,
+      displayName: null,
+      githubIdentity: {
+        login: "octocat",
+        profileUrl: "https://github.com/octocat",
+        avatarUrl: "https://avatars.githubusercontent.com/u/42?v=4",
+      },
+    };
+    gateway.start();
+    current().request.mockResolvedValue({ profile: person });
+    current().testOptions.onHello?.(hello());
+    expect(await gateway.loadSelfProfile()).toEqual(person);
+    expect(gateway.snapshot.selfUser).toMatchObject({
+      name: "octocat",
+      identity: { type: "profile", id: person.id },
+    });
+    expect(person.displayName).toBeNull();
+  });
+
   it.each([false, true])(
     "retains only resolved profileless identity through same-connection drops (retry: %s)",
     async (willRetry) => {
@@ -192,6 +214,30 @@ describe("Gateway self-profile ownership", () => {
     },
   );
 
+  it("retries a timed-out profile read in the same connection without a user action", async () => {
+    gateway.start();
+    current()
+      .request.mockRejectedValueOnce(
+        gatewayRequestError("UNAVAILABLE", "Request start timed out", {
+          retryable: true,
+          retryAfterMs: 45_000,
+        }),
+      )
+      .mockResolvedValue({ profile });
+    current().testOptions.onHello?.(hello());
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(current().request.mock.calls.filter(([method]) => method === "users.self")).toHaveLength(
+      1,
+    );
+    expect(gateway.snapshot.selfUser).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(gateway.snapshot.selfUser?.id).toBe(profile.id);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(current().request.mock.calls.filter(([method]) => method === "users.self")).toHaveLength(
+      2,
+    );
+  });
+
   it.each(["FORBIDDEN", "UNAVAILABLE"])(
     "keeps self reads unidentified on %s and permits retry",
     async (code) => {
@@ -291,6 +337,7 @@ describe("Gateway self-profile ownership", () => {
     current().request.mockResolvedValue({ profile });
     current().testOptions.onHello?.(hello(["operator.read"]));
     await gateway.loadSelfProfile();
+    gateway.invalidateSelfProfile?.();
     const pending = createDeferred<{ profile: UserProfile }>();
     current().request.mockReturnValueOnce(pending.promise);
     const read = gateway.loadSelfProfile();
@@ -302,6 +349,7 @@ describe("Gateway self-profile ownership", () => {
     publishPresence(user);
     pending.resolve({ profile });
     await read;
+    expect(gateway.readSelfProfile?.()).toBeNull();
     expect(gateway.snapshot.selfUser).toMatchObject({
       ...user,
       email: profile.emails[0],
@@ -327,5 +375,58 @@ describe("Gateway self-profile ownership", () => {
     current().testOptions.onHello?.(hello());
     expect(await gateway.loadSelfProfile()).toBeNull();
     expect(gateway.snapshot.selfUser).toBeUndefined();
+  });
+
+  it("retains self profile per connection and user, isolates interleaved stores, and invalidates on reconnect, user change, and write", async () => {
+    const storeB = createStore();
+    onTestFinished(() => storeB.gateway.stop());
+    const alice: UserProfile = { ...profile, id: "alice", displayName: "Alice" };
+    const bob: UserProfile = { ...profile, id: "bob", displayName: "Bob" };
+    const carol: UserProfile = { ...profile, id: "carol", displayName: "Carol" };
+
+    gateway.start();
+    storeB.gateway.start();
+    current().request.mockResolvedValue({ profile: alice });
+    storeB.current().request.mockResolvedValue({ profile: bob });
+
+    current().testOptions.onHello?.(hello(["operator.read"]));
+    storeB.current().testOptions.onHello?.(hello(["operator.read"]));
+
+    expect(await gateway.loadSelfProfile()).toEqual(alice);
+    expect(await storeB.gateway.loadSelfProfile()).toEqual(bob);
+    expect(current().request).toHaveBeenCalledTimes(1);
+    expect(storeB.current().request).toHaveBeenCalledTimes(1);
+
+    // Repeated reads on both interleaved connections hit cache with 0 extra RPCs.
+    expect(gateway.readSelfProfile?.()).toEqual(alice);
+    expect(storeB.gateway.readSelfProfile?.()).toEqual(bob);
+    expect(await gateway.loadSelfProfile()).toEqual(alice);
+    expect(await storeB.gateway.loadSelfProfile()).toEqual(bob);
+    expect(current().request).toHaveBeenCalledTimes(1);
+    expect(storeB.current().request).toHaveBeenCalledTimes(1);
+
+    // Profile write invalidates store A without disturbing store B.
+    const aliceRenamed: UserProfile = { ...alice, displayName: "Alice Updated", updatedAt: 3 };
+    current().request.mockResolvedValue({ profile: aliceRenamed });
+    gateway.invalidateSelfProfile?.();
+    expect(gateway.readSelfProfile?.()).toBeNull();
+    expect(storeB.gateway.readSelfProfile?.()).toEqual(bob);
+    expect(await gateway.loadSelfProfile()).toEqual(aliceRenamed);
+    expect(current().request).toHaveBeenCalledTimes(2);
+    expect(storeB.current().request).toHaveBeenCalledTimes(1);
+
+    // Identity change invalidates cached profile and fetches the new user.
+    current().request.mockResolvedValue({ profile: carol });
+    publishPresence({ id: carol.id, identity: { type: "profile", id: carol.id }, name: "Carol" });
+    expect(gateway.readSelfProfile?.()).toBeNull();
+    expect(await gateway.loadSelfProfile()).toEqual(carol);
+    expect(current().request).toHaveBeenCalledTimes(3);
+
+    // Reconnect invalidates cached profile and fetches on the new hello.
+    current().testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
+    expect(gateway.readSelfProfile?.()).toBeNull();
+    current().testOptions.onHello?.(hello(["operator.read"]));
+    expect(await gateway.loadSelfProfile()).toEqual(carol);
+    expect(current().request).toHaveBeenCalledTimes(4);
   });
 });

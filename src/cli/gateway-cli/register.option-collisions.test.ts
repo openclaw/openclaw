@@ -1,6 +1,8 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { Command } from "commander";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { stripAnsi } from "../../../packages/terminal-core/src/ansi.js";
+import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { runRegisteredCli } from "../../test-utils/command-runner.js";
 import { registerGatewayCli } from "./register.js";
 import { expectCallCount } from "./run-loop-cleanup.test-support.js";
@@ -41,20 +43,6 @@ vi.mock("../../infra/restart-handoff.js", async (importOriginal) => ({
 const { callGatewayCli, emitReachableGatewayAuthDiagnostic, gatewayStatusCommand, defaultRuntime } =
   mocks;
 
-vi.mock("../cli-utils.js", () => ({
-  runCommandWithRuntime: async (
-    _runtime: unknown,
-    action: () => Promise<void>,
-    onError: (err: unknown) => void,
-  ) => {
-    try {
-      await action();
-    } catch (err) {
-      onError(err);
-    }
-  },
-}));
-
 vi.mock("../../runtime.js", async () => ({
   ...(await vi.importActual<typeof import("../../runtime.js")>("../../runtime.js")),
   defaultRuntime: mocks.defaultRuntime,
@@ -74,18 +62,6 @@ vi.mock("../gateway-rpc.js", async () => ({
   callGatewayFromCliWithTransport: mocks.callGatewayCli,
 }));
 
-vi.mock("./run-command.js", () => ({
-  addGatewayRunCommand: (cmd: Command) =>
-    cmd
-      .option("--port <port>", "Port for the gateway WebSocket")
-      .option("--token <token>", "Gateway token")
-      .option("--password <password>", "Gateway password"),
-}));
-
-vi.mock("../daemon-cli/register-service-commands.js", () => ({
-  addGatewayServiceCommands: () => undefined,
-}));
-
 // mock-isolation: Control health presentation without probing live services.
 vi.mock("../../commands/health.js", () => ({
   emitReachableGatewayAuthDiagnostic: mocks.emitReachableGatewayAuthDiagnostic,
@@ -96,44 +72,6 @@ vi.mock("../../commands/health.js", () => ({
 vi.mock("../../config/read-best-effort-config.runtime.js", () => ({
   readBestEffortConfig: async () => ({}),
   readSourceConfigBestEffort: async () => ({}),
-}));
-
-// mock-isolation: Prevent network discovery in CLI option tests.
-vi.mock("../../infra/bonjour-discovery.js", () => ({ discoverGatewayBeacons: async () => [] }));
-// mock-isolation: Prevent DNS discovery in CLI option tests.
-vi.mock("../../infra/widearea-dns.js", () => ({ resolveWideAreaDiscoveryDomain: () => undefined }));
-vi.mock("../../../packages/terminal-core/src/health-style.js", () => ({
-  styleHealthChannelLine: (line: string) => line,
-}));
-vi.mock("../../../packages/terminal-core/src/links.js", () => ({
-  formatDocsLink: () => "docs.openclaw.ai/cli/gateway",
-}));
-
-vi.mock("../../../packages/terminal-core/src/theme.js", () => ({
-  colorize: (_rich: boolean, _fn: (value: string) => string, value: string) => value,
-  isRich: () => false,
-  theme: {
-    heading: (value: string) => value,
-    muted: (value: string) => value,
-    success: (value: string) => value,
-  },
-}));
-
-vi.mock("../../utils/usage-format.js", () => ({
-  formatTokenCount: () => "0",
-  formatUsd: () => "$0.00",
-}));
-
-// mock-isolation: Keep help rendering out of the CLI routing fixture.
-vi.mock("../help-format.js", () => ({ formatHelpExamples: () => "" }));
-
-vi.mock("../progress.js", () => ({
-  withProgress: async (_opts: unknown, fn: () => Promise<unknown>) => await fn(),
-}));
-
-vi.mock("./discover.js", () => ({
-  dedupeBeacons: (beacons: unknown[]) => beacons,
-  renderBeaconLines: () => [],
 }));
 
 function expectCliError(message: unknown) {
@@ -158,6 +96,12 @@ const sharedProgram = createProgram();
 describe("gateway register option collisions", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it("keeps confirmed lock recovery available without advertising it", () => {
+    const gateway = sharedProgram.commands.find((command) => command.name() === "gateway");
+    expect(gateway?.commands.some((command) => command.name() === "recover-lock")).toBe(true);
+    expect(gateway?.helpInformation()).not.toContain("recover-lock");
+  });
+
   it("requires explicit confirmation before revealing the Gateway token", async () => {
     await parse("auth-token");
 
@@ -173,6 +117,17 @@ describe("gateway register option collisions", () => {
 
     expect(mocks.gatewayAuthTokenCommand).toHaveBeenCalledWith(defaultRuntime);
     expect(defaultRuntime.error).not.toHaveBeenCalled();
+  });
+
+  it("does not print a gateway call reply that lands after Ctrl+C aborts the read", async () => {
+    const work = new AsyncWorkScope();
+    mocks.callGatewayCli.mockImplementationOnce(async () => {
+      work.beginClose();
+      throw new Error("gateway request aborted");
+    });
+    await work.run(() => parse("call", "system-presence", "--json"));
+    expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+    expect(defaultRuntime.exit).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -270,6 +225,14 @@ describe("gateway register option collisions", () => {
     expectCliError("Use either --url or --port, not both.");
   });
 
+  it("keeps --url for text gateway health auth diagnostics", async () => {
+    const url = "ws://127.0.0.1:19084";
+    callGatewayCli.mockRejectedValueOnce(new Error("gateway auth required"));
+    emitReachableGatewayAuthDiagnostic.mockResolvedValueOnce(true);
+    await parse("health", "--url", url);
+    expect(emitReachableGatewayAuthDiagnostic.mock.calls[0]?.[0]).toMatchObject({ url });
+  });
+
   it("uses the effective local port and timeout for gateway health auth diagnostics", async () => {
     const authError = new Error("gateway auth required");
     callGatewayCli.mockRejectedValueOnce(authError);
@@ -319,7 +282,11 @@ describe("gateway register option collisions", () => {
     await textProgram.parseAsync(["node", "openclaw", "gateway", "health"]);
 
     expectCallCount(1, loadGatewayHealthModule, loadHealthStyleModule);
-    expect(defaultRuntime.log).toHaveBeenCalledWith("Gateway Health");
+    expect(defaultRuntime.log).toHaveBeenCalledWith(
+      expect.toSatisfy(
+        (line: unknown) => typeof line === "string" && stripAnsi(line) === "Gateway Health",
+      ),
+    );
   });
 });
 

@@ -1,0 +1,12 @@
+{"source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"ar"}
+["channels.nostr.hideAdvanced","Hide advanced","إخفاء الخيارات المتقدمة","2026-11-29T03:06:41.608Z"]
+["channels.nostr.importFromRelays","Import from relays","استيراد من خوادم الترحيل","2026-11-29T03:06:41.608Z"]
+["channels.nostr.nip05","NIP-05","NIP-05","2026-11-29T03:06:41.608Z"]
+["channels.nostr.notices.importTimedOut","Couldn’t confirm whether OpenClaw imported the profile.","تعذّر التأكد مما إذا كان OpenClaw قد استورد الملف الشخصي.","2026-11-29T03:06:41.608Z"]
+["channels.nostr.notices.rateLimited","Too many profile updates. Wait a minute before you try again.","تحديثات الملف الشخصي كثيرة جدًا. انتظر دقيقة قبل المحاولة مجددًا.","2026-11-29T03:06:41.608Z"]
+["channels.nostr.notices.saveTimedOut","Couldn’t confirm whether OpenClaw saved the profile.","تعذّر التأكد مما إذا كان OpenClaw قد حفظ الملف الشخصي.","2026-11-29T03:06:41.608Z"]
+["channels.nostr.notices.validationFailed","Couldn’t save the profile. Check the profile fields.","تعذّر حفظ الملف الشخصي. تحقّق من حقول الملف الشخصي.","2026-11-29T03:06:41.608Z"]
+["channels.nostr.publicKey","Public key","المفتاح العام","2026-11-29T03:06:41.608Z"]
+["channels.nostr.saveAndPublish","Save and publish","حفظ ونشر","2026-11-29T03:06:41.608Z"]
+["channels.nostr.setupProfile","Set up Nostr to add or edit a profile.","قم بإعداد Nostr لإضافة ملف شخصي أو تعديله.","2026-11-15T22:12:16.706Z"]
+["channels.nostr.showAdvanced","Show advanced","إظهار الخيارات المتقدمة","2026-11-29T03:06:41.608Z"]

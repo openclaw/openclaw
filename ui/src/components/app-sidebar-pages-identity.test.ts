@@ -63,7 +63,6 @@ async function fixture() {
   const abort = new AbortController();
   onTestFinished(() => abort.abort());
   const openPage = vi.fn();
-  // This external registry fixture exposes only navigation, the host service used by these links.
   const host = {
     navigation: { pageHref: () => "/plugin/fleet/overview", openPage },
   } as unknown as ControlUiHost;
@@ -84,6 +83,7 @@ async function fixture() {
     accessories: [],
     widgets: [],
     inlineViews: [],
+    noticeViews: [],
     replacements: [],
   };
   const plugins = Object.assign(context.plugins, {
@@ -183,13 +183,13 @@ describe("Pages navigation identity", () => {
     onTestFinished(() => i18n.setLocale("en"));
     await i18n.setLocale("de");
     await vi.waitFor(() => expect(usage.label.textContent).toBe("Nutzung"));
-    sidebar.enabledRouteIds = ["templates"];
+    sidebar.enabledRouteIds = ["meetings"];
     await settleLitElement(sidebar);
     expect(pageRow(sidebar, "route:usage")).toBeNull();
-    const templates = pageEntry(sidebar, "route:templates");
-    sidebar.enabledRouteIds = ["templates", "usage"];
+    const meetings = pageEntry(sidebar, "route:meetings");
+    sidebar.enabledRouteIds = ["meetings", "usage"];
     await settleLitElement(sidebar);
-    expect(pageEntry(sidebar, "route:templates").row).toBe(templates.row);
+    expect(pageEntry(sidebar, "route:meetings").row).toBe(meetings.row);
     expect(pageEntry(sidebar, "route:usage").link.getAttribute("aria-current")).toBe("page");
   });
 
@@ -210,7 +210,11 @@ describe("Pages navigation identity", () => {
       expect(entry.link.getAttribute("href")).toBe(`/${route}`);
       expect(entry.label.textContent).toBe(label);
       entry.link.click();
-      expect(navigate).toHaveBeenLastCalledWith(route, undefined);
+      if (route === "workboard") {
+        expect(navigate).toHaveBeenLastCalledWith(route, undefined, "sidebar-section");
+      } else {
+        expect(navigate).toHaveBeenLastCalledWith(route, undefined);
+      }
     }
   });
 

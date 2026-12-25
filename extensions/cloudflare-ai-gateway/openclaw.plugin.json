@@ -1,11 +1,17 @@
 {
   "id": "cloudflare-ai-gateway",
   "categories": ["models"],
+  "homepage": "https://www.cloudflare.com/products/ai-gateway/",
+  "privacyPolicyUrl": "https://www.cloudflare.com/privacypolicy/",
+  "termsOfServiceUrl": "https://www.cloudflare.com/service-specific-terms-developer-platform/#cloudflare-workers-ai-ai-gateway",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["cloudflare-ai-gateway"],
+  "providerNames": {
+    "cloudflare-ai-gateway": "Cloudflare AI Gateway"
+  },
   "modelPricing": {
     "providers": {
       "cloudflare-ai-gateway": {

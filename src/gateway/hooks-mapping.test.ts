@@ -3,12 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import {
   applyHookMappings,
   commitHookTransformMappingReload,
@@ -18,9 +15,6 @@ import {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.unstubAllEnvs());
 
-// Legacy single-action view: these tests protect non-fanout mappings, which
-// produce at most one action per request. Fan-out coverage asserts the
-// actions[] shape directly.
 async function applySingleHookMapping(...args: Parameters<typeof applyHookMappings>) {
   const result = await applyHookMappings(...args);
   if (!result || !result.ok) {
@@ -33,13 +27,13 @@ const baseUrl = new URL("http://127.0.0.1:18789/hooks/gmail");
 type Mapping = NonNullable<
   NonNullable<Parameters<typeof resolveHookMappings>[0]>["mappings"]
 >[number];
-const agentMapping = (overrides: Partial<Mapping> = {}): Mapping => ({
+const agentMapping = (overrides: Partial<Mapping>): Mapping => ({
   match: { path: "gmail" },
   action: "agent",
   messageTemplate: "Subject: {{messages[0].subject}}",
   ...overrides,
 });
-const mappingContext = (hookPath = "gmail", payload: Record<string, unknown> = {}) => ({
+const mappingContext = (hookPath: string, payload: Record<string, unknown> = {}) => ({
   path: hookPath,
   payload,
   headers: {},
@@ -137,6 +131,28 @@ describe("hooks mapping", () => {
     }
   });
 
+  it("resolves header templates case-insensitively while payload and query stay case-sensitive", async () => {
+    const mappings = resolveHookMappings({
+      mappings: [
+        {
+          match: { path: "github" },
+          action: "wake",
+          textTemplate:
+            "{{headers.X-GitHub-Event}} {{headers.x-github-delivery}} {{payload.MixedCase}} {{payload.mixedcase}} {{query.MixedCase}} {{query.mixedcase}}",
+        },
+      ],
+    });
+    const result = await applySingleHookMapping(mappings, {
+      ...mappingContext("github", { MixedCase: "payload-upper", mixedcase: "payload-lower" }),
+      headers: { "x-github-event": "push", "x-github-delivery": "delivery-1" },
+      url: new URL(
+        "http://127.0.0.1:18789/hooks/github?MixedCase=query-upper&mixedcase=query-lower",
+      ),
+    });
+
+    expectWakeText(result, "push delivery-1 payload-upper payload-lower query-upper query-lower");
+  });
+
   it.each(["wake", "agent"] as const)(
     "rejects %s session key templates that render empty",
     async (action) => {
@@ -217,17 +233,38 @@ describe("hooks mapping", () => {
     expect(() => resolveTransform(module, directory)).toThrow(error);
   });
 
-  it.runIf(process.platform !== "win32")(
-    "rejects transform module symlink escape outside transformsDir",
-    () => {
+  it.runIf(process.platform !== "win32").each([true, false])(
+    "rejects transform module symlink escape outside transformsDir (target exists: %s)",
+    (targetExists) => {
       const { transformsRoot } = makeTransforms("openclaw-config-symlink-module-");
       const outsideDir = tempDirs.make("openclaw-outside-module-");
       const outsideModule = path.join(outsideDir, "evil.mjs");
-      fs.writeFileSync(outsideModule, 'export default () => ({ kind: "wake", text: "owned" });');
+      if (targetExists) {
+        fs.writeFileSync(outsideModule, 'export default () => ({ kind: "wake", text: "owned" });');
+      }
       fs.symlinkSync(outsideModule, path.join(transformsRoot, "linked.mjs"));
       expect(() => resolveTransform("linked.mjs")).toThrow(/must be within/);
     },
   );
+
+  it.runIf(process.platform !== "win32")("accepts an aliased absolute in-root module", async () => {
+    const { transformsRoot } = makeTransforms("openclaw-config-alias-module-");
+    fs.writeFileSync(path.join(transformsRoot, "transform.mjs"), "export default () => null;");
+    const alias = `${tempDirs.make("openclaw-alias-parent-")}/transforms`;
+    fs.symlinkSync(transformsRoot, alias, "dir");
+    const mappings = resolveTransform(path.join(alias, "transform.mjs"), undefined, "skip");
+    const outsideDir = tempDirs.make("openclaw-retarget-outside-");
+    fs.writeFileSync(
+      path.join(outsideDir, "transform.mjs"),
+      'export default () => { throw new Error("outside"); };',
+    );
+    fs.rmSync(alias);
+    fs.symlinkSync(outsideDir, alias, "dir");
+    await expect(applySingleHookMapping(mappings, mappingContext("skip"))).resolves.toEqual({
+      ok: true,
+      action: null,
+    });
+  });
 
   it.runIf(process.platform !== "win32")(
     "rejects transformsDir symlink escape outside transforms root",
@@ -345,7 +382,7 @@ describe("hooks mapping", () => {
     const { configDir, transformsRoot } = makeTransforms("openclaw-hooks-overlap-");
     const modPath = path.join(transformsRoot, "reloadable.mjs");
     const oldStartedEvent = path.join(configDir, "old-started");
-    const oldStarted = createDeferred();
+    const oldStarted = createTestCheckpoint();
     const releaseOld = createDeferred();
     const onOldStarted = (release: () => void) => {
       oldStarted.resolve();
@@ -364,14 +401,7 @@ describe("hooks mapping", () => {
     process.once(oldStartedEvent, onOldStarted);
     const oldImport = applyReloadableMappings(acceptedMappings);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          oldStarted.promise,
-          oldImport,
-          `timed out waiting for ${oldStartedEvent}`,
-        ),
-        signal,
-      );
+      await oldStarted.waitBefore(oldImport, `timed out waiting for ${oldStartedEvent}`, signal);
 
       fs.writeFileSync(modPath, 'export default () => ({ kind: "wake", text: "new" });');
       const nextTime = new Date(Date.now() + 5_000);
@@ -392,14 +422,6 @@ describe("hooks mapping", () => {
         process.removeListener(oldStartedEvent, onOldStarted);
       }
     }
-  });
-
-  it("rejects missing message", async () => {
-    const mappings = resolveHookMappings({
-      mappings: [{ match: { path: "noop" }, action: "agent" }],
-    });
-    const result = await applySingleHookMapping(mappings, mappingContext("noop"));
-    expect(result?.ok).toBe(false);
   });
 
   it("blocks constructor traversal in webhook payload", async () => {

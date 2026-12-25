@@ -88,7 +88,6 @@ describe("agents_list tool", () => {
   ])(
     "reports canonical model and runtime for $selection",
     async ({ primary, model, agentRuntime }) => {
-      // Alias expansion must not redirect an explicitly named registered provider.
       configureAgents({
         model: { primary },
         models: {
@@ -104,6 +103,22 @@ describe("agents_list tool", () => {
     },
   );
 
+  it("returns all configured agents and advertises a wildcard allowlist", async () => {
+    configureAgents(
+      { subagents: { allowAgents: ["*"] } },
+      { main: {}, research: { name: "Research" }, coder: { name: "Coder" } },
+    );
+    const result = await createAgentsListTool({ agentSessionKey: "agent:main:main" }).execute(
+      "call",
+      {},
+    );
+    expect(result.details).toMatchObject({
+      requester: "main",
+      allowAny: true,
+      agents: [{ id: "main" }, { id: "coder" }, { id: "research" }],
+    });
+  });
+
   it("does not advertise stale allowlist-only targets as spawnable agents", async () => {
     loadConfigMock.mockReturnValue({
       agents: {
@@ -114,8 +129,26 @@ describe("agents_list tool", () => {
     await expectAgents([]);
   });
 
+  it("lists short descriptions alongside configured or identity names", async () => {
+    configureAgents(
+      { model: "openai/gpt-5.6-sol", subagents: { allowAgents: ["*"] } },
+      {
+        main: { identity: { name: "Nova" }, description: "  Reviews\n  code  " },
+        codex: { name: "Codex", identity: { name: "Ignored" }, description: "x".repeat(181) },
+      },
+    );
+
+    const tool = createAgentsListTool({ agentSessionKey: "agent:main:main" });
+    expect((await tool.execute("call", {})).details).toMatchObject({
+      agents: [
+        { id: "main", name: "Nova", description: "Reviews code" },
+        { id: "codex", name: "Codex", description: `${"x".repeat(179)}…` },
+      ],
+    });
+  });
+
   it("returns requester as the only target when no subagent allowlist is configured", async () => {
-    configureAgents({ model: "openai/gpt-5.6-sol" }, { main: {}, codex: {} });
+    configureAgents({ model: "openai/gpt-5.6-sol" }, { main: { description: " " }, codex: {} });
 
     await expectAgents([expectedAgent("openai/gpt-5.6-sol", { id: "codex", source: "implicit" })]);
   });

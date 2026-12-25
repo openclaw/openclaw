@@ -5,7 +5,6 @@ import { isCurrentRuntimeSupported, isSupportedNodeVersion } from "./runtime-gua
 
 const SQLITE_LIBRARY_HEADER = "// openclaw-package-recovery-sqlite: ";
 
-/** The existing helper digest binds this recovery hint without changing the v1 journal. */
 export function sealPackageActivationSqliteLibrary(helper: Buffer, library?: string): Buffer {
   return library
     ? Buffer.concat([Buffer.from(`${SQLITE_LIBRARY_HEADER}${JSON.stringify(library)}\n`), helper])

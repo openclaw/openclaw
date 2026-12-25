@@ -1,4 +1,3 @@
-// Amazon Bedrock tests cover lazy import plugin behavior.
 import {
   createCapturedPluginRegistration,
   registerSingleProviderPlugin,

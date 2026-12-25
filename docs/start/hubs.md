@@ -16,7 +16,6 @@ Use these hubs to discover more of the documentation, including deep dives and r
 - [Index](/)
 - [Getting Started](/start/getting-started)
 - [Onboarding](/start/onboarding)
-- [Onboarding (CLI)](/start/wizard)
 - [Setup](/start/setup)
 - [Dashboard](/web/dashboard) - on the Gateway host it opens at `http://127.0.0.1:18789/`
 - [Help](/help)
@@ -29,7 +28,7 @@ Use these hubs to discover more of the documentation, including deep dives and r
 ## Installation + updates
 
 - [Install overview](/install)
-- [Installer internals](/install/installer)
+- [Installer](/install/installer)
 - [Docker](/install/docker)
 - [Nix](/install/nix)
 - [Updating / rollback](/install/updating)
@@ -116,7 +115,7 @@ Use these hubs to discover more of the documentation, including deep dives and r
 - [Agent send CLI](/tools/agent-send)
 - [Terminal UI](/web/tui)
 - [Browser control](/tools/browser)
-- [Browser (Linux troubleshooting)](/tools/browser-linux-troubleshooting)
+- [Browser (Linux troubleshooting)](/tools/browser/troubleshooting#linux)
 - [Polls](/cli/message)
 
 ## Nodes, media, voice
@@ -141,7 +140,7 @@ Use these hubs to discover more of the documentation, including deep dives and r
 
 ## macOS companion app (advanced)
 
-- [macOS dev setup](/platforms/mac/dev-setup)
+- [macOS dev setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md)
 - [macOS menu bar](/platforms/mac/menu-bar)
 - [macOS voice wake](/platforms/mac/voicewake)
 - [macOS voice overlay](/platforms/mac/voice-overlay)
@@ -174,15 +173,12 @@ Use these hubs to discover more of the documentation, including deep dives and r
 ## Workspace + templates
 
 - [Skills](/tools/skills)
-- [ClawHub](/clawhub)
 - [Skills config](/tools/skills-config)
 - [Default AGENTS](/reference/AGENTS.default)
 - [Templates: AGENTS](/reference/templates/AGENTS)
 - [Templates: BOOTSTRAP](/reference/templates/BOOTSTRAP)
-- [Retired HEARTBEAT.md workspace file](/reference/templates/HEARTBEAT)
 - [Templates: IDENTITY](/reference/templates/IDENTITY)
 - [Templates: SOUL](/reference/templates/SOUL)
-- [Templates: AGENTS](/reference/templates/AGENTS)
 - [Templates: USER](/reference/templates/USER)
 
 ## Project
@@ -191,8 +187,8 @@ Use these hubs to discover more of the documentation, including deep dives and r
 
 ## Testing + release
 
-- [Testing](/reference/test)
-- [Release policy](/reference/RELEASING)
+- [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test.md)
+- [Release policy](https://github.com/openclaw/openclaw/blob/main/contributing/reference/RELEASING.md)
 - [Device models](/reference/device-models)
 
 ## Related

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import {
   createPackageIntegrityReader,
@@ -13,7 +14,6 @@ import {
 } from "./package-update-integrity.js";
 import { readCurrentGitUpdateRecovery } from "./update-runner-git-recovery.js";
 
-/** The retained package link owns this baseline; its checkout remains operator-owned. */
 async function captureNpmLinkedGitRecovery(
   packageRoot: string,
   link: Extract<PackageRootIntegrityFingerprint, { kind: "link" }>,
@@ -78,36 +78,65 @@ export async function createNpmPackageRootLinkLifecycle(params: {
     async acquire(): Promise<{ acquired: true } | { acquired: false; error: string }> {
       await fs.rename(params.liveRoot, params.backupRoot);
       try {
-        // Only the moved entry can establish ownership of the retained link.
         await assertUnchanged(params.backupRoot);
         return { acquired: true };
       } catch (error) {
-        // A mismatch already disproves ownership. Do not compensate into a
-        // live path where another package publisher may now be writing.
         return {
           acquired: false,
           error: `Npm package link backup refused: ${formatErrorMessage(error)}; moved entry retained at ${params.backupRoot}; inspect it before manual recovery`,
         };
       }
     },
-    async retire(assertCurrent = () => {}): Promise<string | null> {
+    async retire(assertCurrent = () => {}): Promise<{ message: string; obsolete: boolean } | null> {
+      let removalAttempted = false;
       try {
         assertCurrent();
         await assertUnchanged(params.backupRoot);
-        // This observation does not exclude concurrent writers. Non-recursive
-        // removal protects a substituted directory and the external checkout.
         assertCurrent();
+        removalAttempted = true;
         await fs.unlink(params.backupRoot);
         return null;
       } catch (error) {
         assertCurrent();
-        return `Could not retire retained npm package link: ${formatErrorMessage(error)}; backup retained at ${params.backupRoot}`;
+        const obsolete =
+          removalAttempted &&
+          (await assertUnchanged(params.backupRoot).then(
+            () => true,
+            () => false,
+          ));
+        assertCurrent();
+        return {
+          message: `Could not retire retained npm package link: ${formatErrorMessage(error)}; backup retained at ${params.backupRoot}`,
+          obsolete,
+        };
       }
     },
   };
 }
 
-/** Verify retained recovery material before replacing the candidate. */
+export async function restoreInterruptedNpmPackageRootLink(
+  globalRoot: string,
+  liveRoot: string,
+  checkout: string,
+  dryRun: boolean,
+): Promise<string | undefined> {
+  const names = await fs.readdir(globalRoot).catch((error: unknown) => ignoreMissingPath(error));
+  const owner = await fs.realpath(checkout);
+  for (const name of (names ?? []).filter((entry) =>
+    /^\.openclaw\.package-backup-\d+-\d+$/u.test(entry),
+  )) {
+    const backup = path.join(globalRoot, name);
+    const entry = await fs.lstat(backup).catch((error: unknown) => ignoreMissingPath(error));
+    if (entry?.isSymbolicLink() && (await fs.realpath(backup).catch(() => null)) === owner) {
+      if (!dryRun) {
+        await fs.rename(backup, liveRoot);
+      }
+      return backup;
+    }
+  }
+  return undefined;
+}
+
 export async function verifyRetainedNpmRootRecovery(
   params: {
     root: string;

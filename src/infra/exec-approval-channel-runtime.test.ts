@@ -1,9 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { GatewayClient } from "../gateway/client.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { withGatewayNativeApprovalRuntime } from "./approval-gateway-runtime-context.js";
 import type { GatewayNativeApprovalRuntime } from "./approval-gateway-runtime.types.js";
-// Covers gateway-backed approval channel runtime behavior.
 import {
   createExecRequest,
   createSystemAgentChangeRequest,
@@ -68,7 +68,7 @@ function lastGatewayEventClientParams(): GatewayEventClientParams | undefined {
 function emitPluginApprovalRequested(clientParams = lastGatewayEventClientParams()) {
   clientParams?.onEvent?.({
     event: "plugin.approval.requested",
-    payload: createPluginReplayRequest("plugin:abc"),
+    payload: createPluginReplayRequest(),
   });
 }
 
@@ -76,9 +76,9 @@ function createExecReplayRequest(id = "abc"): ExecApprovalRequest {
   return createExecRequest(id, "echo abc", 1000, 2000);
 }
 
-function createPluginReplayRequest(id = "plugin:abc"): PluginApprovalRequest {
+function createPluginReplayRequest(): PluginApprovalRequest {
   return {
-    id,
+    id: "plugin:abc",
     request: {
       title: "Plugin approval",
       description: "Let plugin proceed",
@@ -112,6 +112,7 @@ function expectStartGatewayClientCall(preauthHandshakeTimeoutMs?: number) {
   expect(typeof (client as { start?: unknown } | undefined)?.start).toBe("function");
   expect(options).toEqual({
     clientOptions: { preauthHandshakeTimeoutMs },
+    signal: expect.any(AbortSignal),
   });
 }
 
@@ -178,10 +179,7 @@ beforeEach(() => {
   }));
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 beforeAll(async () => {
   ({ createExecApprovalChannelRuntime, ExecApprovalChannelRuntimeTerminalStartError } =
@@ -286,7 +284,7 @@ describe("createExecApprovalChannelRuntime", () => {
       finalizeResolved,
     });
 
-    const requestPromise = runtime.handleRequested(createPluginReplayRequest("plugin:abc"));
+    const requestPromise = runtime.handleRequested(createPluginReplayRequest());
     await runtime.handleResolved({
       id: "plugin:abc",
       decision: "allow-once",
@@ -526,6 +524,70 @@ describe("createExecApprovalChannelRuntime", () => {
       "gateway client not connected",
     );
   });
+
+  it.each(["readiness", "hello"] as const)(
+    "cancels startup during %s and permits a later restart",
+    async (phase) => {
+      vi.useFakeTimers();
+      const readiness = await vi.importActual<
+        typeof import("../../packages/gateway-client/src/readiness.js")
+      >("../../packages/gateway-client/src/readiness.js");
+      const readinessEntered = createDeferred();
+      mockStartGatewayClientWhenEventLoopReady.mockImplementation((client, options) => {
+        const waiting = readiness.startGatewayClientWhenEventLoopReady(client, options);
+        readinessEntered.resolve();
+        return waiting;
+      });
+      let releaseHello = () => {};
+      mockCreateOperatorApprovalsGatewayClient.mockImplementationOnce(async (params) => {
+        let connecting = false;
+        releaseHello = () => params.onHelloOk?.({ type: "hello-ok" });
+        return {
+          start: () => {
+            connecting = true;
+            mockGatewayClientStarts();
+          },
+          stop: () => {
+            mockGatewayClientStops();
+            if (connecting) {
+              params.onConnectError?.(new Error("gateway client stopped"));
+            }
+          },
+          request: mockGatewayClientRequests,
+        };
+      });
+      const runtime = createRuntime();
+      const starting = runtime.start();
+      await readinessEntered.promise;
+      if (phase === "hello") {
+        await vi.advanceTimersByTimeAsync(2);
+        expect(mockGatewayClientStarts).toHaveBeenCalledOnce();
+      }
+      let stopped = false;
+      const stopping = runtime.stop().then(() => {
+        stopped = true;
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(2);
+        if (phase === "readiness") {
+          expect(mockGatewayClientStarts).not.toHaveBeenCalled();
+        }
+        expect(stopped).toBe(true);
+        await starting;
+        expect(mockGatewayClientRequests).not.toHaveBeenCalled();
+      } finally {
+        releaseHello();
+        await vi.runAllTimersAsync();
+        await Promise.allSettled([starting, stopping]);
+      }
+      const restarting = runtime.start();
+      await vi.runAllTimersAsync();
+      await restarting;
+      expect(mockGatewayClientStarts).toHaveBeenCalledTimes(phase === "readiness" ? 1 : 2);
+      expect(mockGatewayClientRequests).toHaveBeenCalledWith("exec.approval.list", {});
+      await runtime.stop();
+    },
+  );
 
   it("logs async request handling failures from gateway events", async () => {
     const runtime = createRuntime<PluginApprovalRequest, PluginApprovalResolved>({

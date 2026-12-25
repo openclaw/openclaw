@@ -24,12 +24,6 @@ import { prepareModelsListResult } from "./models-list-result.js";
 import { projectRequesterModelCatalog } from "./requester-model-catalog-projection.js";
 import type { GatewayRequestContext } from "./types.js";
 
-/**
- * Read-only adapter over the models.list owners, without a Gateway client or refresh authority.
- * Keep preparation here: models.list also supports draft/account selectors, discovery and refresh,
- * whereas this capability may consume only published facts for its admitted saved session.
- * Session auth projection and policy presentation remain shared with models.list.
- */
 export async function readRequesterModelCatalog(params: {
   config: OpenClawConfig;
   agentId: string;
@@ -164,6 +158,7 @@ export async function readRequesterModelCatalog(params: {
           cfg: config,
           policy,
           rolePolicy: authority.rolePolicy,
+          scopes: authority.scopes,
           metadataSnapshot: owner.metadataSnapshot,
         })
           ?.forAgent(params.agentId, models)

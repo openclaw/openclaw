@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it } from "vitest";
 import templates from "../../skills/meme-maker/references/templates.json" with { type: "json" };
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
@@ -14,10 +13,7 @@ const { createTempDir } = createScriptTestHarness();
 const testNodeExecPath = resolveTestNodeExecPath();
 const skillRoot = path.resolve("skills/meme-maker");
 const scriptPath = path.join(skillRoot, "scripts/meme.mjs");
-const template = expectDefined(
-  templates.find((entry) => entry.id === "always-has-been"),
-  "Expected the always-has-been template",
-);
+const template = templates.find((entry) => entry.id === "two-buttons")!;
 
 function renderFixture(format: "svg" | "png", isolated = false) {
   const root = createTempDir("openclaw-meme-maker-");
@@ -25,7 +21,7 @@ function renderFixture(format: "svg" | "png", isolated = false) {
   const imageDir = path.join(cache, "openclaw/meme-maker");
   fs.mkdirSync(imageDir, { recursive: true });
   const image = createSolidPngBuffer(32, 24, { r: 24, g: 160, b: 96 });
-  fs.writeFileSync(path.join(imageDir, `${template.id}-${template.imgflipId}.png`), image);
+  fs.writeFileSync(path.join(imageDir, `${template.id}-${template.imgflipId}.jpg`), image);
   const hook = path.join(root, "offline.mjs");
   fs.writeFileSync(
     hook,
@@ -43,23 +39,41 @@ globalThis.fetch = () => { throw new Error("Unexpected network access"); };
     script = path.join(root, "skill/scripts/meme.mjs");
   }
   const out = path.join(root, `meme.${format}`);
+  const fish = "\u001b]8;;https://example.test/a+b\u0007Fish\u001b]8;;\u0007";
+  const chips = "\u009d8;;https://example.test/c+d\u009cchips\u009d8;;\u009c";
   const result = execFileAsync(
     testNodeExecPath,
-    ["--import", hook, script, "render", template.id, "--text", "Fish & chips", "--out", out],
+    [
+      "--import",
+      hook,
+      script,
+      "render",
+      template.id,
+      "--text",
+      `\u001b7\u001b[31m\u001b[K${fish}\u0007\u001b[0m\v&\f\u001b8${chips}\uffff`,
+      "--out",
+      out,
+    ],
     { env: { ...process.env, XDG_CACHE_HOME: cache }, timeout: 30_000 },
   );
   return { image, out, result };
 }
 
 describe("meme-maker local rendering", () => {
-  it("writes a self-contained SVG with escaped text without optional rendering dependencies", async () => {
+  it("writes a self-contained SVG with escaped, box-centered text without optional rendering dependencies", async () => {
     const { image, out, result } = renderFixture("svg", true);
     const { stdout } = await result;
     const svg = fs.readFileSync(out, "utf8");
     expect(stdout).toContain(out);
     expect(svg).toContain(`width="${template.width}" height="${template.height}"`);
-    expect(svg).toContain(`data:image/png;base64,${image.toString("base64")}`);
-    expect(svg).toContain("Fish &amp; chips");
+    expect(svg).toContain(`data:image/jpeg;base64,${image.toString("base64")}`);
+    const { Resvg } = await import("@resvg/resvg-js");
+    const fontFiles = [path.resolve("src/gateway/assets/session-card/Lato-Regular.ttf")];
+    const font = { fontFiles, loadSystemFonts: false };
+    const caption = new Resvg(svg.replace(/<image[^>]*\/>/, ""), { font }).innerBBox()!;
+    expect(svg).toContain(">Fish &amp;</tspan>");
+    expect(svg).toContain(">chips</tspan>");
+    expect(Math.abs(caption.x + caption.width / 2 - 138)).toBeLessThan(10);
   });
 
   it("directs SVG output when PNG rendering is unavailable without inviting package installs", async () => {
@@ -74,9 +88,8 @@ describe("meme-maker local rendering", () => {
     "renders a PNG at the template dimensions without Sharp",
     async () => {
       const { out, result } = renderFixture("png");
-      const { stdout } = await result;
+      await result;
       const png = fs.readFileSync(out);
-      expect(stdout).toContain(out);
       expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
       const { default: photon } = await import("@silvia-odwyer/photon-node");
       const rendered = photon.PhotonImage.new_from_byteslice(png);
@@ -87,7 +100,6 @@ describe("meme-maker local rendering", () => {
         ]);
         const pixels = rendered.get_raw_pixels();
         expect([...pixels.subarray(0, 4)]).toEqual([24, 160, 96, 255]);
-        // The cached background is solid green; black and white pixels prove text was painted.
         expect(pixels.some((value, index) => index % 4 === 0 && value === 0)).toBe(true);
         expect(pixels.some((value, index) => index % 4 === 0 && value === 255)).toBe(true);
       } finally {

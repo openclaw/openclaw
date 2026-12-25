@@ -4,7 +4,7 @@ import type { OpenClawConfig } from "../config/config.js";
 import { resolveGatewaySshRemotePort } from "../gateway/connection-details.js";
 import type { GatewayBonjourBeacon } from "../infra/bonjour-discovery.js";
 import { captureEnv } from "../test-utils/env.js";
-import type { WizardPrompter } from "../wizard/prompts.js";
+import type { WizardPrompter, WizardSelectParams } from "../wizard/prompts.js";
 import { promptRemoteGatewayConfig } from "./onboard-remote.js";
 
 const discoverGatewayBeacons = vi.hoisted(() => vi.fn<() => Promise<GatewayBonjourBeacon[]>>());
@@ -13,7 +13,6 @@ const detectBinary = vi.hoisted(() => vi.fn<(name: string) => Promise<boolean>>(
 const savedUrl = "wss://gateway.example/rpc";
 const replacementUrl = "wss://other.example/rpc";
 const remoteUrl = "wss://remote.example.com:18789";
-const discoveredUrl = "wss://gateway.tailnet.ts.net:18789";
 const INSECURE_WS_URL_MESSAGE =
   "Use wss:// for remote hosts, or ws://127.0.0.1/localhost via SSH tunnel. " +
   "Break-glass: OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1 for trusted private networks.";
@@ -37,12 +36,16 @@ function remoteConfig(
   return { gateway: { remote } };
 }
 
-function createSelectPrompter(
-  responses: Partial<Record<string, string>>,
-): WizardPrompter["select"] {
-  return vi.fn(async (params) => {
-    return (responses[params.message] ?? params.options[0]?.value ?? "") as never;
-  });
+function createSelectPrompter(...responses: string[]): WizardPrompter["select"] {
+  return vi.fn(async <T>({ options }: WizardSelectParams<T>) => {
+    const response = responses.shift();
+    const choice =
+      response === undefined ? options[0] : options.find(({ value }) => value === response);
+    if (!choice) {
+      throw new Error(`Unexpected remote setup choices for ${response}`);
+    }
+    return choice.value;
+  }) as WizardPrompter["select"];
 }
 
 function createGatewayDiscoveryBeacon(
@@ -63,13 +66,7 @@ function urlText(
   secret = "",
 ): WizardPrompter["text"] {
   return vi.fn(async (params) =>
-    params.message === "Gateway WebSocket URL"
-      ? typeof answer === "string"
-        ? answer
-        : answer(params)
-      : params.message === "Gateway secret"
-        ? secret
-        : "",
+    params.sensitive ? secret : typeof answer === "string" ? answer : answer(params),
   );
 }
 
@@ -92,10 +89,9 @@ describe("promptRemoteGatewayConfig", () => {
     const cfg = params.cfg ?? {};
     const prompter = createPrompter({
       confirm: vi.fn(async () => params.confirm ?? true),
-      select: createSelectPrompter({
-        "Select gateway": "0",
-        "Connection method": params.connection ?? "direct",
-      }),
+      select: params.beacons
+        ? createSelectPrompter("0", params.connection ?? "direct")
+        : createSelectPrompter(),
       text: params.text,
       ...params.overrides,
     });
@@ -173,11 +169,9 @@ describe("promptRemoteGatewayConfig", () => {
       };
       detectBinary.mockResolvedValue(true);
       const prompter = createPrompter({
-        confirm: vi.fn(async ({ message }) => message === "Continue without a Gateway secret?"),
-        select: createSelectPrompter({}),
-        text: vi.fn(async ({ message }) =>
-          message === "Gateway WebSocket URL" ? url : "entered-secret",
-        ),
+        confirm: vi.fn(async ({ initialValue }) => initialValue === false),
+        select: createSelectPrompter(),
+        text: urlText(url, "entered-secret"),
       });
 
       const next = await promptRemoteGatewayConfig(cfg, prompter, {
@@ -197,11 +191,15 @@ describe("promptRemoteGatewayConfig", () => {
     },
   );
 
-  it("pins a trusted discovery endpoint with a previously saved URL", async () => {
+  it.each([
+    ["gateway.tailnet.ts.net", "wss://gateway.tailnet.ts.net:18789"],
+    ["192.0.2.1", "wss://192.0.2.1:18789"],
+    ["2001:db8::1", "wss://[2001:db8::1]:18789"],
+  ])("pins a trusted discovery endpoint at %s with a previously saved URL", async (host, url) => {
     const { next } = await runRemotePrompt({
-      beacons: [createGatewayDiscoveryBeacon()],
+      beacons: [createGatewayDiscoveryBeacon({ host })],
       cfg: remoteConfig({
-        url: discoveredUrl,
+        url,
         transport: "ssh",
         sshTarget: "operator@old.example",
         tlsFingerprint: "sha256:old-pin",
@@ -211,23 +209,19 @@ describe("promptRemoteGatewayConfig", () => {
 
     expect(next.gateway).toMatchObject({
       mode: "remote",
-      remote: {
-        url: discoveredUrl,
-        transport: "direct",
-        token: "token-123",
-        tlsFingerprint: "sha256:abc123",
-      },
+      remote: { url, transport: "direct", token: "token-123", tlsFingerprint: "sha256:abc123" },
     });
   });
 
   it.each([
-    { port: 18789, sshPort: undefined, url: "ws://127.0.0.1:18789" },
-    { port: 29443, sshPort: 2222, url: "ws://127.0.0.1:18789/" },
+    { host: "gateway.tailnet.ts.net", port: 18789, url: "ws://127.0.0.1:18789" },
+    { host: "gateway.tailnet.ts.net", port: 29443, sshPort: 2222, url: "ws://127.0.0.1:18789/" },
+    { host: "2001:db8::1", port: 18789, sshPort: 2222, url: "ws://127.0.0.1:18789" },
   ])(
-    "uses discovered Gateway port $port and SSH port $sshPort without retaining an old route",
-    async ({ port, sshPort, url }) => {
+    "uses discovered host $host, Gateway port $port and SSH port $sshPort without retaining an old route",
+    async ({ host, port, sshPort, url }) => {
       const { next, prompter } = await runRemotePrompt({
-        beacons: [createGatewayDiscoveryBeacon({ port, gatewayPort: 41111, sshPort })],
+        beacons: [createGatewayDiscoveryBeacon({ host, port, gatewayPort: 41111, sshPort })],
         connection: "ssh",
         cfg: remoteConfig({
           url: "ws://127.0.0.1:18789",
@@ -244,7 +238,7 @@ describe("promptRemoteGatewayConfig", () => {
       expect(next.gateway?.remote).toEqual({ url });
       expect(prompter.note).toHaveBeenCalledWith(
         expect.stringContaining(
-          `ssh -N -L 18789:127.0.0.1:${port} <user>@gateway.tailnet.ts.net${sshPort ? ` -p ${sshPort}` : ""}`,
+          `ssh -N -L 18789:127.0.0.1:${port} <user>@${host}${sshPort ? ` -p ${sshPort}` : ""}`,
         ),
         "SSH tunnel",
       );
@@ -257,15 +251,11 @@ describe("promptRemoteGatewayConfig", () => {
       expect(params.initialValue).toBe("ws://127.0.0.1:18789");
       return manualUrl;
     });
-    const confirm: WizardPrompter["confirm"] = vi.fn(async (params) => {
-      if (params.message.startsWith("Discover gateway")) {
-        return true;
-      }
-      if (params.message.startsWith("Trust this gateway")) {
-        return false;
-      }
-      return params.message === "Continue without a Gateway secret?";
-    });
+    const confirm = vi
+      .fn<WizardPrompter["confirm"]>()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
 
     const { next } = await runRemotePrompt({
       beacons: [
@@ -280,6 +270,7 @@ describe("promptRemoteGatewayConfig", () => {
     });
     expect(next.gateway).toMatchObject({ mode: "remote", remote: { url: manualUrl } });
     expect(next.gateway?.remote?.tlsFingerprint).toBeUndefined();
+    expect(confirm.mock.calls.map(([params]) => params.initialValue)).toEqual([true, false, false]);
   });
 
   it.each([undefined, "sha256:existing-pin"])(
@@ -329,7 +320,7 @@ describe("promptRemoteGatewayConfig", () => {
       },
     ]);
 
-    const select = createSelectPrompter({ "Select gateway": "0" });
+    const select = createSelectPrompter("0");
     const text = urlText((params) => {
       expect(params.initialValue).toBe("ws://127.0.0.1:18789");
       return String(params.initialValue);
@@ -337,9 +328,14 @@ describe("promptRemoteGatewayConfig", () => {
     const { next } = await runRemotePrompt({ text, overrides: { select } });
 
     expect(next.gateway?.remote?.url).toBe("ws://127.0.0.1:18789");
-    expect(vi.mocked(select).mock.calls.map(([params]) => params.message)).not.toContain(
-      "Connection method",
-    );
+    expect(discoverGatewayBeacons).toHaveBeenCalledOnce();
+    expect(
+      vi
+        .mocked(select)
+        .mock.calls.some(([{ options }]) =>
+          options.some(({ value }) => value === "direct" || value === "ssh"),
+        ),
+    ).toBe(false);
   });
 
   it.each([
@@ -368,29 +364,19 @@ describe("promptRemoteGatewayConfig", () => {
       options: { secretInputMode: "ref" },
     });
     expect(next.gateway?.remote).toMatchObject({ token: undefined, password: undefined });
-    expect(prompter.confirm).toHaveBeenCalledWith({
-      message: "Continue without a Gateway secret?",
-      initialValue: false,
-    });
+    expect(prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ initialValue: false }),
+    );
     expect(prompter.select).not.toHaveBeenCalled();
   });
 
   it("supports storing remote auth as an external env secret ref", async () => {
     process.env.OPENCLAW_GATEWAY_TOKEN = "remote-token-value";
-    const text: WizardPrompter["text"] = vi.fn(async (params) => {
-      if (params.message === "Gateway WebSocket URL") {
-        return remoteUrl;
-      }
-      if (params.message === "Environment variable name") {
-        return "OPENCLAW_GATEWAY_TOKEN";
-      }
-      return "";
-    }) as WizardPrompter["text"];
-
-    const select = createSelectPrompter({
-      "How do you want to provide this Gateway secret?": "ref",
-      "Where is this Gateway secret stored?": "env",
-    });
+    const text = vi
+      .fn<WizardPrompter["text"]>()
+      .mockResolvedValueOnce(remoteUrl)
+      .mockResolvedValueOnce("OPENCLAW_GATEWAY_TOKEN");
+    const select = createSelectPrompter("ref", "env");
 
     const { next } = await runRemotePrompt({ text, confirm: false, overrides: { select } });
     expect(next.gateway?.mode).toBe("remote");
@@ -415,37 +401,23 @@ describe("promptRemoteGatewayConfig", () => {
         token: "existing-password",
         password: undefined,
       });
-      expect(prompter.confirm).toHaveBeenCalledExactlyOnceWith({
-        message: "Keep the existing Gateway secret?",
-        initialValue: true,
-      });
-      expect(text).toHaveBeenCalledWith(
-        expect.objectContaining({ message: "Gateway secret", sensitive: true }),
+      expect(prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ initialValue: true }),
       );
+      expect(text).toHaveBeenCalledWith(expect.objectContaining({ sensitive: true }));
     },
   );
 
   it("requires explicit no-auth confirmation after declining to keep an existing credential", async () => {
     const remote = { url: remoteUrl, token: "old-secret" };
-    const confirm = vi.fn(
-      async ({ message }: Parameters<WizardPrompter["confirm"]>[0]) =>
-        message === "Continue without a Gateway secret?",
-    );
+    const confirm = vi.fn<WizardPrompter["confirm"]>(async ({ initialValue }) => !initialValue);
     const { next } = await runRemotePrompt({
       cfg: remoteConfig(remote),
       text: urlText(remote.url),
       overrides: { confirm },
     });
     expect(next.gateway?.remote).toMatchObject({ token: undefined, password: undefined });
-    expect(confirm).toHaveBeenCalledWith({
-      message: "Continue without a Gateway secret?",
-      initialValue: false,
-    });
-    const confirmationMessages = confirm.mock.calls.map(([params]) => params.message);
-    expect(confirmationMessages).toEqual([
-      "Keep the existing Gateway secret?",
-      "Continue without a Gateway secret?",
-    ]);
+    expect(confirm.mock.calls.map(([params]) => params.initialValue)).toEqual([true, false]);
   });
 
   it("asks for the secret again when the operator declines to continue without one", async () => {
@@ -460,14 +432,9 @@ describe("promptRemoteGatewayConfig", () => {
     });
 
     expect(next.gateway?.remote?.token).toBe("replacement-secret");
-    expect(prompter.confirm).toHaveBeenCalledExactlyOnceWith({
-      message: "Continue without a Gateway secret?",
-      initialValue: false,
-    });
-    expect(text.mock.calls.map(([params]) => params.message)).toEqual([
-      "Gateway WebSocket URL",
-      "Gateway secret",
-      "Gateway secret",
-    ]);
+    expect(prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ initialValue: false }),
+    );
+    expect(text.mock.calls.map(([params]) => params.sensitive)).toEqual([undefined, true, true]);
   });
 });

@@ -223,7 +223,6 @@ export function createHostRegistrars(state: PluginRegistryState) {
       );
       return;
     }
-    // Metadata ownership is scoped to plugin + tool, preventing cross-plugin decoration.
     const existing = registry.toolMetadata.find(
       (entry) => entry.pluginId === record.id && entry.metadata.toolName === toolName,
     );
@@ -284,6 +283,17 @@ export function createHostRegistrars(state: PluginRegistryState) {
       reportRegistrationError(record, `runtime lifecycle cleanup must be a function: ${id}`);
       return;
     }
+    if (lifecycle.retireBuild !== undefined && typeof lifecycle.retireBuild !== "function") {
+      reportRegistrationError(record, `runtime lifecycle retireBuild must be a function: ${id}`);
+      return;
+    }
+    if (lifecycle.retireBuild && record.generationOverlap) {
+      reportRegistrationError(
+        record,
+        `runtime lifecycle retireBuild requires serialized replacement: ${id}`,
+      );
+      return;
+    }
     const inspection = getPluginRegistryInspectionResources(registry);
     const dispose = inspection ? lifecycle.dispose : undefined;
     if (dispose !== undefined && typeof dispose !== "function") {
@@ -291,7 +301,6 @@ export function createHostRegistrars(state: PluginRegistryState) {
       return;
     }
     if (inspection && dispose) {
-      // A disposer may be inherited and require the original registration as its receiver.
       const instance = getPluginInstance(record);
       inspection.register(record.id, {
         id,
@@ -352,16 +361,18 @@ export function createHostRegistrars(state: PluginRegistryState) {
       reportRegistrationError(record, `agent event subscription already registered: ${id}`);
       return;
     }
-    registry.agentEventSubscriptions.push(
-      createRegistration(record, {
-        subscription: {
-          ...subscription,
-          id,
-          ...(streams !== undefined ? { streams } : {}),
-          ...(phases !== undefined ? { phases } : {}),
-        },
-      }),
-    );
+    const registration = createRegistration(record, {
+      subscription: {
+        ...subscription,
+        id,
+        ...(streams !== undefined ? { streams } : {}),
+        ...(phases !== undefined ? { phases } : {}),
+      },
+    });
+    registry.agentEventSubscriptions.push({
+      ...registration,
+      subscription: { ...registration.subscription, streams, phases },
+    });
   };
 
   const registerSessionSchedulerJob = (
@@ -396,7 +407,6 @@ export function createHostRegistrars(state: PluginRegistryState) {
       reportRegistrationError(record, `session scheduler job cleanup must be a function: ${jobId}`);
       return undefined;
     }
-    // Publication owns scheduler registration; candidate validation cannot replace live jobs.
     owner.sessionSchedulerJobs.push(
       createRegistration(record, {
         job: { ...job, id: jobId, sessionKey, kind },

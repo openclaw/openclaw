@@ -1,4 +1,3 @@
-import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
@@ -15,6 +14,7 @@ import {
   type PluginInstallTransaction,
 } from "./install-transaction.js";
 import * as installer from "./install.js";
+import * as officialInstallRecords from "./official-external-install-records.js";
 import * as catalog from "./official-external-plugin-catalog.js";
 import { installableEntry } from "./official-external-plugin-catalog.test-support.js";
 import {
@@ -33,12 +33,93 @@ import {
 } from "./update-authority.test-support.js";
 import { updateNpmInstalledPlugins } from "./update-installed.js";
 
+// mock-isolation: beta-channel tag selection reads ClawHub; offline keeps the @beta attempt.
+vi.mock("../infra/clawhub-packages.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/clawhub-packages.js")>()),
+  fetchClawHubPackageDetail: async () => {
+    throw new Error("offline");
+  },
+}));
+
 afterEach(() => {
   vi.restoreAllMocks();
   syncBuiltinESMExports();
 });
 
 describe("plugin update authority", () => {
+  it.each([
+    [undefined, "@openclaw/acpx", true],
+    ["@openclaw/acpx@beta", "@openclaw/acpx", true],
+    ["@vendor/acpx-fork", "@vendor/acpx-fork", false],
+  ] as const)(
+    "reuses admitted official identity for npm override %s to %s (trusted=%s)",
+    async (specOverride, packageName, trusted) => {
+      await withPluginState("plugin-update-official-identity", async (state) => {
+        const installPath = state.statePath("extensions", "acpx");
+        await state.writeJson("extensions/acpx/package.json", {
+          name: "@openclaw/acpx",
+          version: "1.0.0",
+        });
+        const stagedArtifactDir = state.path("stage");
+        writeArtifacts(stagedArtifactDir, {
+          "package.json": {
+            name: packageName,
+            version: "1.0.1",
+            openclaw: { extensions: ["./index.js"] },
+          },
+          "index.js": "export default function register() {}\n",
+          "openclaw.plugin.json": { id: "acpx", configSchema: { type: "object" } },
+        });
+        vi.spyOn(installMetadata, "resolveNpmSpecMetadata").mockResolvedValue({
+          ok: true,
+          metadata: { name: packageName, version: "1.0.1" },
+        });
+        const resolveOfficial = vi.spyOn(
+          officialInstallRecords,
+          "resolveTrustedSourceLinkedOfficialNpmInstall",
+        );
+        const install = vi
+          .spyOn(installer, "installPluginFromNpmSpec")
+          .mockImplementationOnce(async (options) => {
+            await options.onBeforePluginArtifactCommit?.({
+              pluginId: "acpx",
+              stagedArtifactDir,
+              currentArtifactDir: installPath,
+              mode: "update",
+            });
+            return {
+              ok: true,
+              pluginId: "acpx",
+              targetDir: installPath,
+              version: "1.0.1",
+              extensions: ["index.js"],
+            };
+          });
+
+        const result = await updateNpmInstalledPlugins({
+          config: singleInstallConfig("acpx", {
+            source: "npm",
+            spec: "@openclaw/acpx",
+            installPath,
+          }),
+          ...(specOverride ? { specOverrides: { acpx: specOverride } } : {}),
+          onCapabilityConsent: acceptCapabilities,
+        });
+
+        expect(resolveOfficial).toHaveBeenCalledOnce();
+        expect(install).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            spec: specOverride ?? "@openclaw/acpx",
+            trustedSourceLinkedOfficialInstall: trusted,
+          }),
+        );
+        expect(result.outcomes).toEqual([
+          expect.objectContaining({ pluginId: "acpx", status: "updated", nextVersion: "1.0.1" }),
+        ]);
+      });
+    },
+  );
+
   it.each([false, true])(
     "leaves failed peer-link repair rollback with its owner (deferred=%s)",
     async (deferred) => {
@@ -205,12 +286,7 @@ describe("plugin update authority", () => {
         ]);
         expect(npm).not.toHaveBeenCalled();
         expect(warn).not.toHaveBeenCalled();
-        expect(info.mock.calls).toEqual([
-          [
-            'Plugin "demo" has no beta ClawHub release for clawhub:demo@beta; using clawhub:demo instead. Core update can still complete.',
-          ],
-        ]);
-        const suffix = ` (warning: beta channel fallback ${dryRun ? "would use" : "used"} clawhub:demo because clawhub:demo@beta could not be used).`;
+        expect(info).not.toHaveBeenCalled();
         if (!fallbackOk) {
           expect(result.config).toBe(config);
           expect(result.changed).toBe(false);
@@ -218,7 +294,7 @@ describe("plugin update authority", () => {
             expect.objectContaining({
               status: "error",
               code: "artifact_unavailable",
-              message: `Failed to ${dryRun ? "check" : "update"} demo: default release unavailable (ClawHub clawhub:demo).${suffix}`,
+              message: `Failed to ${dryRun ? "check" : "update"} demo: default release unavailable (ClawHub clawhub:demo).`,
             }),
           ]);
           return;
@@ -236,7 +312,7 @@ describe("plugin update authority", () => {
           });
         }
         expect(result.outcomes[0]?.message).toBe(
-          `${dryRun ? "Would update" : "Updated"} demo: unknown -> 1.2.4.${suffix}`,
+          `${dryRun ? "Would update" : "Updated"} demo: unknown -> 1.2.4.`,
         );
       });
     },
@@ -429,10 +505,10 @@ describe("plugin update authority", () => {
         });
         const npmInstall = vi.spyOn(installer, "installPluginFromNpmSpec");
         for (const revoke of [true, false]) {
-          await withUpdater(state, true, async (fence) => {
-            const unlink = fsSync.unlinkSync.bind(fsSync);
-            const removal = vi.spyOn(fsSync, "unlinkSync").mockImplementation((file) => {
-              unlink(file);
+          await withUpdater(state, async (fence) => {
+            const unlink = fs.unlink.bind(fs);
+            const removal = vi.spyOn(fs, "unlink").mockImplementation(async (file) => {
+              await unlink(file);
               if (String(file) === peerLink && revoke) {
                 releaseUpdateCommandPreflightForHandoff(fence);
               }

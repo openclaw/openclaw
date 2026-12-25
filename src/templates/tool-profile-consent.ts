@@ -47,12 +47,15 @@ export function resolveTemplateToolProfileSnapshot(
 
 export function materializeTemplateToolProfile(
   settings: TemplateOpenClawAgentSettings,
-  options: { allowLegacyDynamicProfile?: boolean } = {},
 ): TemplateOpenClawAgentSettings {
   const tools = settings.tools;
   if (!tools) {
     return settings;
   }
+  const options = {
+    ...(tools.fs ? { fs: tools.fs } : {}),
+    ...(tools.toolSearch !== undefined ? { toolSearch: tools.toolSearch } : {}),
+  };
   if (!tools.profile) {
     const allow = expandToolGroups(tools.allow);
     const deny = expandToolGroups(tools.deny);
@@ -62,7 +65,7 @@ export function materializeTemplateToolProfile(
         ...(allow.length > 0 ? { profile: "full" as const, allow } : {}),
         ...(tools.alsoAllow ? { alsoAllow: expandToolGroups(tools.alsoAllow) } : {}),
         ...(deny.length > 0 ? { deny } : {}),
-        ...(tools.fs ? { fs: tools.fs } : {}),
+        ...options,
       },
     };
   }
@@ -76,16 +79,14 @@ export function materializeTemplateToolProfile(
   if (tools.allow && snapshot.allow.length === 0) {
     throw new Error("Template tool allowlist does not overlap the selected profile.");
   }
-  const allow = options.allowLegacyDynamicProfile
-    ? snapshot.allow.filter((grant) => grant !== "bundle-mcp")
-    : snapshot.allow;
+  const allow = snapshot.allow;
   if (allow.includes("bundle-mcp")) {
     throw new Error(
       "Template tool profiles containing bundle-mcp require an explicit bounded allowlist of concrete tool names.",
     );
   }
   if (allow.length === 0) {
-    throw new Error("Legacy Template tool profile has no bounded authority to preserve.");
+    throw new Error("Template tool profile has no bounded authority to preserve.");
   }
   return {
     ...settings,
@@ -93,7 +94,7 @@ export function materializeTemplateToolProfile(
       profile: "full",
       allow,
       ...(snapshot.deny.length > 0 ? { deny: snapshot.deny } : {}),
-      ...(tools.fs ? { fs: tools.fs } : {}),
+      ...options,
     },
   };
 }

@@ -13,8 +13,6 @@ const CAFFEINATE_COMMAND = "/usr/bin/caffeinate";
 const CAPTURE_CLOSE_SAFE_FRAME = Buffer.from([4, 0, 0, 0, 4, 0, 0, 0, 0]);
 const FACETIME_AUDIO_SAMPLE_RATE_HZ = 24_000;
 const OUTPUT_LATENCY_BUDGET_MS = 100;
-// The paired device renders 48 kHz float32 stereo. This gives Core Audio about
-// 21 ms of output buffering, enough to survive ordinary scheduler jitter.
 const SOX_COREAUDIO_BUFFER_BYTES = 8 * 1024;
 const SOX_COMMAND =
   [
@@ -209,8 +207,7 @@ function createAudioReadiness() {
       if (settled || timer) {
         return;
       }
-      timer = setTimeout(onTimeout, timeoutMs);
-      timer.unref?.();
+      timer = setTimeout(onTimeout, timeoutMs).unref();
     },
     settle(error?: Error) {
       if (settled) {
@@ -273,8 +270,6 @@ export function startFaceTimeAudioPump(params: {
     drainTimer = undefined;
   };
   const spawnOutput = () => {
-    // Playback stays out of the capture helper: an in-process AVAudioEngine can
-    // rebind OpenClaw-Feed after FaceTime claims it and tear down the carrier.
     const proc = spawnAudioProcess({ kind: "playback" }, childEnv);
     const onError = (error: Error) => {
       if (!stopped && !mediaSuspended && proc === outputProcess) {
@@ -322,9 +317,7 @@ export function startFaceTimeAudioPump(params: {
     try {
       captureProcess.stdin?.write(CAPTURE_CLOSE_SAFE_FRAME);
       captureProcess.stdin?.end();
-    } catch {
-      // Process exit below remains joined.
-    }
+    } catch {}
     stopped = true;
     await Promise.all([
       terminateProcess(captureProcess),
@@ -424,8 +417,7 @@ export function startFaceTimeAudioPump(params: {
         }
         const delayMs = Math.ceil(playbackClock.millisecondsUntilDrained());
         if (delayMs > 0) {
-          drainTimer = setTimeout(notifyWhenDrained, Math.max(1, delayMs));
-          drainTimer.unref?.();
+          drainTimer = setTimeout(notifyWhenDrained, Math.max(1, delayMs)).unref();
           return;
         }
         drainTimer = undefined;

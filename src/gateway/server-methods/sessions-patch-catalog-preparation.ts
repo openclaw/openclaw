@@ -1,5 +1,5 @@
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
-import type { ModelCatalogSnapshot } from "../../agents/model-catalog.js";
+import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { prepareSessionsPatchEntry, projectSessionsPatchEntry } from "../sessions-patch.js";
 import type { SessionPatchDiagnostics } from "./sessions-patch-diagnostics.js";
@@ -34,8 +34,6 @@ export function createSessionPatchCatalogPreparation(
     load,
     available: async (agentId: string) => {
       const catalog = await preparations.get(agentId);
-      // A fresh row may no longer need a failed preparation. Required failures
-      // belong at projection use; a committed response consumes available facts.
       return catalog?.ok ? catalog.value : undefined;
     },
     project: async (params: {

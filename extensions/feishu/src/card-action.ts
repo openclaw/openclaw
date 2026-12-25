@@ -1,5 +1,11 @@
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import {
+  buildPluginBindingResolvedText,
+  parsePluginBindingApprovalCustomId,
+  resolvePluginConversationBindingApproval,
+} from "openclaw/plugin-sdk/conversation-runtime";
+import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
+import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
   resolveExpiresAtMsFromDurationMs,
@@ -70,8 +76,12 @@ export async function handleFeishuCardAction(params: {
   const log = runtime?.log ?? console.log;
   const chatId = event.context.chat_id?.trim();
   const callbackTarget = chatId ? `chat:${chatId}` : `user:${event.operator.open_id}`;
-  let commandDispatched = false;
-  async function resolveCardActionChatType(chatType?: "p2p" | "group"): Promise<"p2p" | "group"> {
+  let effectStarted = false;
+  const sendNotice = (text: string) =>
+    sendMessageFeishu({ cfg, to: callbackTarget, text, accountId });
+  async function resolveCardActionChatType(
+    chatType?: "p2p" | "group",
+  ): Promise<"p2p" | "group" | undefined> {
     if (chatType) {
       return chatType;
     }
@@ -104,17 +114,13 @@ export async function handleFeishuCardAction(params: {
           }
           return resolvedChatType;
         }
-        log(
-          `feishu[${account.accountId}]: card action missing chat type for chat; defaulting to p2p`,
-        );
-      } else {
-        log(`feishu[${account.accountId}]: failed to resolve chat type; defaulting to p2p`);
       }
-    } catch {
-      log(`feishu[${account.accountId}]: failed to resolve chat type; defaulting to p2p`);
-    }
-
-    return "p2p";
+    } catch {}
+    log(`feishu[${account.accountId}]: card action chat type unavailable; action refused`);
+    await sendNotice(
+      "⚠️ Could not verify this chat's conversation type, so this action was not run. Try clicking again later.",
+    );
+    return undefined;
   }
 
   async function dispatchSyntheticCommand(
@@ -123,14 +129,15 @@ export async function handleFeishuCardAction(params: {
   ): Promise<void> {
     const { trackTask, botOpenId, channelRuntime } = params;
     const resolvedChatType = await resolveCardActionChatType(chatType);
-    function buildSyntheticMessageEvent(): FeishuMessageEvent {
+    if (!resolvedChatType) {
+      return;
+    }
+    function buildSyntheticMessageEvent(knownChatType: "p2p" | "group"): FeishuMessageEvent {
       const replyTargetMessageId = event.context.open_message_id ?? event.open_message_id;
-      // card-action-c-* IDs are temporary callback tokens, not valid Feishu message IDs.
-      // Using them as reply targets causes "Invalid ids" errors from the streaming reply API.
       const isTemporaryCardActionId = replyTargetMessageId?.startsWith("card-action-c-");
       const validReplyTargetId =
         replyTargetMessageId && !isTemporaryCardActionId ? replyTargetMessageId : undefined;
-      const normalizedBotOpenId = resolvedChatType === "group" ? botOpenId?.trim() : undefined;
+      const normalizedBotOpenId = knownChatType === "group" ? botOpenId?.trim() : undefined;
       return {
         sender: {
           sender_id: {
@@ -145,7 +152,7 @@ export async function handleFeishuCardAction(params: {
           ...(validReplyTargetId ? { typing_target_message_id: validReplyTargetId } : {}),
           ...(!validReplyTargetId ? { suppress_reply_target: true } : {}),
           chat_id: event.context.chat_id || event.operator.open_id,
-          chat_type: resolvedChatType,
+          chat_type: knownChatType,
           message_type: "text",
           content: JSON.stringify({ text: command }),
           ...(normalizedBotOpenId
@@ -162,11 +169,11 @@ export async function handleFeishuCardAction(params: {
         },
       };
     }
-    commandDispatched = true;
+    effectStarted = true;
     await handleFeishuMessage({
       trackTask,
       cfg,
-      event: buildSyntheticMessageEvent(),
+      event: buildSyntheticMessageEvent(resolvedChatType),
       botOpenId,
       runtime,
       channelRuntime,
@@ -186,12 +193,7 @@ export async function handleFeishuCardAction(params: {
             ? "This card action belongs to a different conversation."
             : "This card action payload is invalid.";
 
-    await sendMessageFeishu({
-      cfg,
-      to: callbackTarget,
-      text: `⚠️ ${reasonText}`,
-      accountId,
-    });
+    await sendNotice(`⚠️ ${reasonText}`);
   };
   const normalizedToken = event.token.trim();
   if (!normalizedToken) {
@@ -240,6 +242,10 @@ export async function handleFeishuCardAction(params: {
           await sendInvalidInteractionNotice("malformed");
           return;
         }
+        const chatType = await resolveCardActionChatType(envelope.c?.t);
+        if (!chatType) {
+          return;
+        }
         await sendCardFeishu({
           cfg,
           to: callbackTarget,
@@ -250,7 +256,7 @@ export async function handleFeishuCardAction(params: {
             prompt,
             sessionKey: envelope.c?.s,
             expiresAt,
-            chatType: await resolveCardActionChatType(envelope.c?.t),
+            chatType,
             confirmLabel: command === "/reset" ? "Reset" : "Confirm",
           }),
           accountId,
@@ -259,12 +265,7 @@ export async function handleFeishuCardAction(params: {
       }
 
       if (envelope.a === FEISHU_APPROVAL_CANCEL_ACTION) {
-        await sendMessageFeishu({
-          cfg,
-          to: callbackTarget,
-          text: "Cancelled.",
-          accountId,
-        });
+        await sendNotice("Cancelled.");
         return;
       }
 
@@ -274,7 +275,20 @@ export async function handleFeishuCardAction(params: {
           await sendInvalidInteractionNotice("malformed");
           return;
         }
-        await dispatchSyntheticCommand(command, envelope.c?.t);
+        const bindingApproval =
+          envelope.a === "feishu.payload.button"
+            ? parsePluginBindingApprovalCustomId(command)
+            : null;
+        if (bindingApproval) {
+          const resolved = await resolvePluginConversationBindingApproval({
+            ...bindingApproval,
+            senderId: event.operator.open_id,
+          });
+          effectStarted = true;
+          await sendNotice(buildPluginBindingResolvedText(resolved));
+          return;
+        }
+        await dispatchSyntheticCommand(agentControlText(command) ?? command, envelope.c?.t);
         return;
       }
 
@@ -284,8 +298,7 @@ export async function handleFeishuCardAction(params: {
 
     await dispatchSyntheticCommand(decoded.text);
   } catch (error) {
-    // Message handling owns post-dispatch failures; direct sends can safely retry.
-    if (claim.kind === "claimed" && !commandDispatched) {
+    if (claim.kind === "claimed" && !effectStarted) {
       claim.handle.release({ error });
     }
     throw error;

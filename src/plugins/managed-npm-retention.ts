@@ -1,4 +1,3 @@
-// Marks managed npm packages excluded from recovery and classifies cleanup eligibility.
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -17,7 +16,6 @@ import { listPluginNpmProjectCandidatesSync } from "./npm-project-roots.js";
 
 const RETAINED_MANAGED_NPM_INSTALL_MARKER_DIR = ".openclaw-retained-npm-installs";
 
-/** A negative result avoids lease admission; markers still need the cleanup owner's checks. */
 export async function hasRetainedManagedNpmInstallCandidates(
   env?: NodeJS.ProcessEnv,
 ): Promise<boolean> {
@@ -108,7 +106,6 @@ export async function clearRetainedManagedNpmInstallMarker(
     await fs.promises.rmdir(path.dirname(info.markerPath));
   } catch {
     await assertCurrent?.();
-    // Best effort: keep the OpenClaw-owned marker directory if it is not empty.
   }
   return true;
 }
@@ -118,7 +115,6 @@ export async function markRetainedManagedNpmInstall(params: {
   pluginId: string;
   reason: string;
   assertCurrent?: () => void | Promise<void>;
-  /** The update recovery owner records its exact marker before publication. */
   beforeWrite?: (contents: string) => void | Promise<void>;
 }): Promise<boolean> {
   const info = resolveRetainedManagedNpmInstallPackageInfo(params.packageDir);
@@ -147,7 +143,6 @@ export async function markRetainedManagedNpmInstall(params: {
   return true;
 }
 
-/** Restore markers only while the same index transaction still owns compensation. */
 export async function restoreRetainedManagedNpmInstallMarkers(params: {
   clearedMarkerSnapshots: Array<{ markerPath: string; contents: string }>;
   createdMarkerPaths: string[];
@@ -165,7 +160,6 @@ export async function restoreRetainedManagedNpmInstallMarkers(params: {
   }
 }
 
-/** Active records own clearing their retention markers, with exact compensation receipts. */
 export async function clearActiveRetainedManagedNpmInstallMarkers(
   nextInstallRecords: Record<string, PluginInstallRecord>,
   clearedMarkers: Array<{ markerPath: string; contents: string }>,
@@ -188,7 +182,6 @@ export async function clearActiveRetainedManagedNpmInstallMarkers(
       ignoreMissingPath(error);
       continue;
     }
-    // Journal before removal: the helper can refuse after deleting the marker.
     clearedMarkers.push({ markerPath, contents });
     await clearRetainedManagedNpmInstallMarker(record.installPath, prepareEffect);
   }
@@ -246,14 +239,14 @@ async function cleanupRetainedLegacyNpmPackages(params: {
 }): Promise<number> {
   let removed = 0;
   for (const packageDir of listManagedNpmPackageDirs(params.npmRoot)) {
-    if (
-      !hasRetainedManagedNpmInstallMarker(packageDir) ||
-      markerPreservesPackageFiles(resolveRetainedManagedNpmInstallMarkerPath(packageDir)) ||
-      params.activeInstallPaths.some((installPath) => isPathInside(packageDir, installPath))
-    ) {
-      continue;
-    }
     try {
+      if (
+        !hasRetainedManagedNpmInstallMarker(packageDir) ||
+        markerPreservesPackageFiles(resolveRetainedManagedNpmInstallMarkerPath(packageDir)) ||
+        params.activeInstallPaths.some((installPath) => isPathInside(packageDir, installPath))
+      ) {
+        continue;
+      }
       await params.assertCurrent?.();
       await fs.promises.rm(packageDir, { recursive: true, force: true });
       await clearRetainedManagedNpmInstallMarker(packageDir, params.assertCurrent);
@@ -274,16 +267,12 @@ export async function cleanupRetainedManagedNpmInstallGenerations(
     assertCurrent?: () => void | Promise<void>;
   } = {},
 ): Promise<number> {
-  // Callers run this only after the previous gateway server has closed and preserve
-  // every active install path, so retired module graphs no longer need these trees.
   const npmDir = params.npmDir ?? resolveDefaultPluginNpmDir(params.env);
   const projectsDir = resolvePluginNpmProjectsDir(npmDir);
   const activeInstallPaths = Array.from(params.activeInstallPaths ?? [], (installPath) =>
     path.resolve(installPath),
   );
   let removed = 0;
-  // Retention markers own cleanup even when a retired project's manifest is gone.
-  // Publication admission is stricter and must not hide these cleanup candidates.
   for (const projectRoot of [npmDir, ...listPluginNpmProjectCandidatesSync(npmDir)]) {
     if (path.resolve(projectRoot) === path.resolve(npmDir)) {
       removed += await cleanupRetainedLegacyNpmPackages({
@@ -307,22 +296,22 @@ export async function cleanupRetainedManagedNpmInstallGenerations(
       params.onError?.(error, projectRoot);
       continue;
     }
-    if (
-      markerEntries.length === 0 ||
-      markerEntries.some((entry) =>
-        markerPreservesPackageFiles(path.join(markerDir, entry.name)),
-      ) ||
-      !isPathInside(projectsDir, projectRoot) ||
-      !isOwnedManagedNpmProject({
-        markerNames: new Set(markerEntries.map((entry) => entry.name)),
-        npmDir,
-        projectRoot,
-      }) ||
-      activeInstallPaths.some((installPath) => isPathInside(projectRoot, installPath))
-    ) {
-      continue;
-    }
     try {
+      if (
+        markerEntries.length === 0 ||
+        markerEntries.some((entry) =>
+          markerPreservesPackageFiles(path.join(markerDir, entry.name)),
+        ) ||
+        !isPathInside(projectsDir, projectRoot) ||
+        !isOwnedManagedNpmProject({
+          markerNames: new Set(markerEntries.map((entry) => entry.name)),
+          npmDir,
+          projectRoot,
+        }) ||
+        activeInstallPaths.some((installPath) => isPathInside(projectRoot, installPath))
+      ) {
+        continue;
+      }
       await params.assertCurrent?.();
       await fs.promises.rm(projectRoot, { recursive: true, force: true });
       removed += 1;

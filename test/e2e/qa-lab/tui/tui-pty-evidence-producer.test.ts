@@ -177,6 +177,8 @@ it.each([null, "entry.js", "entry.mjs"] as const)("sanitizes evidence (%s)", asy
   const evidence = await run(built, {
     runCommand: async (command) => {
       expect(command.args).toContain(testFile);
+      expect(command.env.OPENCLAW_VITEST_INCLUDE_FILE).toBe(artifactPath("vitest-include.json"));
+      expect(JSON.parse(await readArtifact("vitest-include.json"))).toEqual([testFile]);
       expect(command.args).toContain(`--outputFile.json=${artifactPath("vitest-report.json")}`);
       const expectedEnv = {
         OPENCLAW_BEHAVIOR_EVIDENCE: "1",

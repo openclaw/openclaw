@@ -1,4 +1,5 @@
 import { Box, Container, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -29,8 +30,6 @@ type ToolResult = {
 const PREVIEW_LINES = 12;
 const MAX_PREVIEW_CHARS = PREVIEW_LINES * 256;
 
-// Bound the actual wrapped Markdown, not just source newlines: a single long
-// tool-output line can otherwise produce thousands of rows and stall the TUI.
 class ToolOutputComponent extends HyperlinkMarkdown {
   private sourceText: string | undefined;
   private active = true;
@@ -90,7 +89,6 @@ class ToolOutputComponent extends HyperlinkMarkdown {
   }
 }
 
-// Prefer curated display summaries, then fall back to sanitized JSON args.
 function formatArgs(detail: string | undefined, args: unknown): string {
   if (detail) {
     return tuiFormatters.sanitizeRenderableText(detail);
@@ -123,6 +121,10 @@ function extractText(result?: ToolResult): string {
   return lines.join("\n");
 }
 
+function isJsonText(text: string): boolean {
+  return /^\s*[[{]/u.test(text) && safeParseJson(text) !== undefined;
+}
+
 function isCodeModeResult(toolName: string, result?: ToolResult): boolean {
   if (toolName !== "exec" && toolName !== "wait") {
     return false;
@@ -136,7 +138,6 @@ function isCodeModeResult(toolName: string, result?: ToolResult): boolean {
   );
 }
 
-/** Displays a running or completed tool call with optional expandable output. */
 export class ToolExecutionComponent extends Container {
   private box = new Box(1, 1, theme.toolPendingBg);
   private header = new Text("", 0, 0);
@@ -227,8 +228,8 @@ export class ToolExecutionComponent extends Container {
     this.isPartial = Boolean(opts?.partial);
     this.isError = !this.isPartial && Boolean(opts?.isError);
     this.refreshResult();
-    // Code Mode JSON is literal data; prose normalization can change values and escapes.
-    this.output.setText(extractText(result), isCodeModeResult(this.toolName, result));
+    const text = extractText(result);
+    this.output.setText(text, isCodeModeResult(this.toolName, result) || isJsonText(text));
     this.images.setImages(extractTuiImageSources(result));
   }
 

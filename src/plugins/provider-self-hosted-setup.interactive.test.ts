@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
 import { promptAndConfigureOpenAICompatibleSelfHostedProviderAuth as configure } from "./provider-self-hosted-setup.js";
 
 const { fetchWithSsrFGuardMock, upsertAuthProfileWithLockOrThrow } = vi.hoisted(() => ({
@@ -105,6 +106,33 @@ it("returns normalized interactive setup results", async () => {
   expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
 });
 
+it.each(["vllm", "sglang"])(
+  "keeps saved %s limits through interactive setup",
+  async (providerId) => {
+    const model = buildCatalogModel("served-model", { contextWindow: 200_000, maxTokens: 8192 });
+    const other = buildCatalogModel("other-model");
+    const provider = {
+      baseUrl: fixtureProvider.defaultBaseUrl,
+      maxTokens: 4096,
+      timeoutSeconds: 1234,
+      headers: { "X-Test-Header": "saved" },
+      models: [model, other],
+    };
+    const result = await configure({
+      ...fixtureProvider,
+      providerId,
+      cfg: { models: { providers: { [providerId]: provider } } },
+      prompter: prompts("", "key", model.id),
+    });
+
+    expect(result.configPatch?.models?.providers?.[providerId]).toEqual({
+      ...provider,
+      api: "openai-completions",
+      apiKey: fixtureProvider.defaultApiKeyEnvVar,
+    });
+  },
+);
+
 it.each([
   [undefined, "http://127.0.0.1:8000/v1"],
   ["http://gpu-box:8000/v1/", "http://gpu-box:8000/v1"],
@@ -120,4 +148,22 @@ it.each([
     placeholder: "http://127.0.0.1:8000/v1",
   });
   expect(result.configPatch?.models?.providers?.fixture?.baseUrl).toBe(baseUrl);
+});
+
+it.each([
+  { modelId: "deepseek-v4-flash", reasoning: undefined, expected: true },
+  { modelId: "nemotron-3-super", reasoning: undefined, expected: true },
+  { modelId: "Qwen/Qwen2.5-7B-Instruct", reasoning: undefined, expected: false },
+  { modelId: "deepseek-v4-flash", reasoning: false, expected: false },
+])("sets interactive $modelId reasoning to $expected (override: $reasoning)", async (params) => {
+  const result = await configure({
+    ...fixtureProvider,
+    cfg: {},
+    prompter: prompts("", "key", params.modelId),
+    reasoning: params.reasoning,
+  });
+  expect(result.configPatch?.models?.providers?.fixture?.models?.[0]?.reasoning).toBe(
+    params.expected,
+  );
+  expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
 });

@@ -8,6 +8,7 @@ import type {
   PendingApprovalSnapshot,
   ExecApprovalPresentation,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { i18n } from "../../i18n/index.ts";
@@ -68,6 +69,8 @@ const get = (approval: ApprovalGetResult["approval"] = pendingApproval()): Appro
 const allowed = (): ApprovalResolveResult => ({ applied: true, approval: terminal() });
 const lookupRequest = (approval: ApprovalGetResult["approval"] = pendingApproval()) =>
   vi.fn(async () => get(approval));
+const missingApprovalsScope = () =>
+  new GatewayRequestError({ code: "FORBIDDEN", message: "missing scope: operator.approvals" });
 function decisionRequest(
   result: ApprovalResolveResult | Promise<ApprovalResolveResult>,
   pending = pendingApproval(),
@@ -95,6 +98,7 @@ async function queuedPage(
 async function createPage(
   request: GatewayRequestHandler,
   hello?: ApplicationGatewaySnapshot["hello"],
+  approvalId = "exec:approval-1",
 ) {
   const { gateway, publish } = createApplicationGateway(
     createApplicationGatewaySnapshot({
@@ -119,7 +123,7 @@ async function createPage(
     basePath: "",
     gateway,
   } as unknown as ApplicationContext);
-  page.approvalId = "exec:approval-1";
+  page.approvalId = approvalId;
   provider.append(page);
   document.body.append(provider);
   await settle(page);
@@ -141,6 +145,515 @@ function text(page: TestApprovalPage, selector: string) {
 function busy(page: TestApprovalPage) {
   return page.querySelector(".approval-page__card")?.getAttribute("aria-busy");
 }
+
+const systemId = "system-agent:complete";
+const systemHash = "b".repeat(64);
+const systemPending = (proposalHash = systemHash) =>
+  pendingApproval({
+    id: systemId,
+    urlPath: `/approve/${encodeURIComponent(systemId)}`,
+    presentation: {
+      kind: "system-agent",
+      title: "Change",
+      description: "Bounded summary",
+      proposalHash,
+      allowedDecisions: ["allow-once", "deny"],
+    },
+  });
+function fullSystemRecord(description: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id: systemId,
+    approvalKind: "system-agent",
+    createdAtMs: 1_000,
+    expiresAtMs: Date.now() + 60_000,
+    request: {
+      title: "Change",
+      description,
+      command: "config set messages.responsePrefix value",
+      proposalHash: systemHash,
+    },
+    ...overrides,
+  };
+}
+
+it.each([
+  ["an authorization refusal", missingApprovalsScope, "missing-scope", "Approval access required"],
+  [
+    "a timeout",
+    () => new Error("gateway request timeout for approval.get"),
+    "connection-error",
+    null,
+  ],
+  [
+    "a missing record",
+    () =>
+      new GatewayRequestError({
+        code: "APPROVAL_NOT_FOUND",
+        message: "approval not found",
+        details: { reason: "APPROVAL_NOT_FOUND" },
+      }),
+    "unavailable",
+    null,
+  ],
+] as const)(
+  "shows a session-scoped viewer the outcome of %s",
+  async (_label, failure, state, heading) => {
+    const request = vi.fn<GatewayRequestHandler>(async () => {
+      throw failure();
+    });
+    const { page } = await createPage(request, operator(["operator.write"]));
+    await waitForSolid(() =>
+      expect(page.querySelector(".approval-page")?.getAttribute("data-state")).toBe(state),
+    );
+    const retry = [...page.querySelectorAll("button")].find(
+      (button) => button.textContent === i18n.t("approvalPage.retry"),
+    );
+    if (state === "connection-error") {
+      expect(document.title).toContain(i18n.t("approvalPage.connectionErrorTitle"));
+      expect(retry?.disabled).toBe(false);
+      request.mockResolvedValueOnce(get());
+      retry!.click();
+      await waitForSolid(() =>
+        expect(page.querySelector(".approval-page")?.getAttribute("data-state")).toBe("pending"),
+      );
+    } else if (state === "unavailable") {
+      expect(document.title).toContain(i18n.t("approvalPage.unavailableTitle"));
+    } else {
+      expect(document.title).toContain(heading);
+    }
+    expect(page.textContent).not.toContain(
+      state === "missing-scope" ? "printf" : "operator.approvals",
+    );
+  },
+);
+
+it("shows a session-scoped creator that a settled request is gone, not an access problem", async () => {
+  vi.useFakeTimers();
+  const request = vi.fn<GatewayRequestHandler>(async () => get());
+  const { page } = await createPage(request, operator(["operator.write"]));
+  expect(page.querySelector(".approval-page")?.getAttribute("data-state")).toBe("pending");
+  request.mockRejectedValue(missingApprovalsScope());
+  await vi.advanceTimersByTimeAsync(2_000);
+  await settle(page);
+  expect(page.querySelector(".approval-page")?.getAttribute("data-state")).toBe("unavailable");
+  expect(document.title).toContain(i18n.t("approvalPage.unavailableTitle"));
+});
+
+it("lets a session-scoped creator read the full arguments of their participant's request", async () => {
+  const id = "plugin:participant-write";
+  const full = JSON.stringify({ path: "notes.txt", content: `BEGIN${"x".repeat(20_000)}END` });
+  const pending = pendingApproval({
+    id,
+    presentation: {
+      kind: "plugin",
+      title: "Allow Carol to use write?",
+      description: "Carol is a participant in this session.",
+      detail: `${full.slice(0, 64)}…[truncated]`,
+      severity: "warning",
+      allowedDecisions: ["allow-once", "deny"],
+    },
+  });
+  const request = vi.fn<GatewayRequestHandler>(async () => ({
+    ...get(pending),
+    reviewEvidence: full,
+  }));
+  const { page } = await createPage(request, operator(["operator.write"]), id);
+  await waitForSolid(() => expect(text(page, "[data-plugin-review-evidence]")).toBe(full));
+  expect(page.querySelector(".approval-page")?.getAttribute("data-state")).toBe("pending");
+  expect(request.mock.calls[0]).toEqual([
+    "approval.get",
+    { id, includeParticipation: true, includeReviewEvidence: true },
+  ]);
+});
+
+it.each(["pending", "failed"] as const)(
+  "drops a creator-only preview and canDecide when the Gateway client is replaced and its lookup is %s",
+  async (outcome) => {
+    const id = "plugin:participant-write";
+    const pending = pendingApproval({
+      id,
+      presentation: {
+        kind: "plugin",
+        title: "Allow Carol to use write?",
+        description: "Carol is a participant in this session.",
+        detail: '{"path":"creator-only.txt"}',
+        severity: "warning",
+        allowedDecisions: ["allow-once", "deny"],
+      },
+    });
+    const first = vi.fn<GatewayRequestHandler>(async () => ({ ...get(pending), canDecide: true }));
+    const { page, source } = await createPage(first, operator(["operator.read"]), id);
+    await waitForSolid(() => expect(decision(page).disabled).toBe(false));
+    expect(page.textContent).toContain("creator-only.txt");
+    const lookup = Promise.withResolvers<ApprovalGetResult>();
+    source.update({ client: createTestGatewayClient(() => lookup.promise) });
+    if (outcome === "failed") {
+      lookup.reject(new Error("temporary Gateway failure"));
+    }
+    await settle(page, 3);
+    expect(page.textContent).not.toContain("creator-only.txt");
+    expect(
+      page.querySelector<HTMLButtonElement>('[data-decision="allow-once"]')?.disabled ?? true,
+    ).toBe(true);
+  },
+);
+
+it("renders complete plugin evidence from the same canonical request and retains ordinary actions", async () => {
+  const id = "plugin:complete";
+  const full = "  " + "x".repeat(20_000) + "\\u{202E}\u202E\r\nEND  ";
+  const pending = pendingApproval({
+    id,
+    presentation: {
+      kind: "plugin",
+      title: "MCP approval",
+      description: "Bounded summary",
+      detail: "Legacy detail",
+      severity: "warning",
+      allowedDecisions: ["allow-once", "deny"],
+    },
+  });
+  const request = vi.fn<GatewayRequestHandler>(async (method, params) => {
+    if (method === "approval.get") {
+      return {
+        ...get(pending),
+        ...(isRecord(params) && params.includeReviewEvidence ? { reviewEvidence: full } : {}),
+      };
+    }
+    return {
+      applied: true,
+      approval: {
+        ...pending,
+        status: "allowed",
+        resolvedAtMs: 2_000,
+        decision: "allow-once",
+        reason: "user",
+      },
+    };
+  });
+  const { page } = await createPage(request, operator(), id);
+  await waitForSolid(() =>
+    expect(text(page, "[data-plugin-review-evidence]")).toBe(
+      "  " + "x".repeat(20_000) + "\\\\u{202E}\\u{202E}\\u{D}\nEND  ",
+    ),
+  );
+  expect(decision(page).disabled).toBe(false);
+  refresh();
+  await waitForSolid(() =>
+    expect(request).toHaveBeenCalledWith("approval.get", {
+      id,
+      includeParticipation: true,
+      includeReviewEvidence: false,
+    }),
+  );
+  expect(text(page, "[data-plugin-review-evidence]")).toContain("END  ");
+  decision(page).click();
+  await waitForSolid(() =>
+    expect(request).toHaveBeenCalledWith("approval.resolve", {
+      id,
+      kind: "plugin",
+      decision: "allow-once",
+    }),
+  );
+  await waitForSolid(() => expect(page.querySelector("[data-plugin-review-evidence]")).toBeNull());
+});
+
+it("renders the exact complete pending system-agent evidence before canonical approval", async () => {
+  const full = "  " + "x".repeat(700) + "\\u{202E}\u202E\r\nEND  ";
+  const request = vi.fn<GatewayRequestHandler>(async (method) => {
+    if (method === "approval.get") {
+      return get(systemPending());
+    }
+    if (method === "openclaw.approval.list") {
+      return [fullSystemRecord(full)];
+    }
+    return {
+      applied: true,
+      approval: {
+        ...systemPending(),
+        status: "allowed",
+        resolvedAtMs: 2_000,
+        decision: "allow-once",
+        reason: "user",
+      },
+    };
+  });
+  const { page } = await createPage(request, operator(), systemId);
+  await waitForSolid(() =>
+    expect(text(page, "[data-system-agent-evidence]")).toBe(
+      "  " + "x".repeat(700) + "\\u{202E}\\u202e\\u000d\nEND  ",
+    ),
+  );
+  expect(decision(page).disabled).toBe(false);
+  decision(page).click();
+  await waitForSolid(() =>
+    expect(request).toHaveBeenCalledWith("approval.resolve", {
+      id: systemId,
+      kind: "system-agent",
+      decision: "allow-once",
+    }),
+  );
+  await waitForSolid(() => expect(page.querySelector("[data-system-agent-evidence]")).toBeNull());
+});
+
+it("renders configuration JSON without adding backslash escapes", async () => {
+  const value = { command: "C:\\tools\\runner.exe", args: ["--token", "<redacted>"] };
+  const full = `set config mcp.servers.docs to ${JSON.stringify(value)}`;
+  const request = vi.fn<GatewayRequestHandler>(async (method) =>
+    method === "openclaw.approval.list" ? [fullSystemRecord(full)] : get(systemPending()),
+  );
+  const { page } = await createPage(request, operator(), systemId);
+  await waitForSolid(() => expect(text(page, "[data-system-agent-evidence]")).toBe(full));
+  const rendered = text(page, "[data-system-agent-evidence]") ?? "";
+  expect(JSON.parse(rendered.slice("set config mcp.servers.docs to ".length))).toEqual(value);
+  expect(decision(page).disabled).toBe(false);
+});
+
+it.each(["missing", "id", "kind", "hash", "denied"] as const)(
+  "keeps denial available when complete evidence is %s",
+  async (problem) => {
+    const request = vi.fn<GatewayRequestHandler>(async (method) => {
+      if (method === "approval.get") {
+        return get(systemPending());
+      }
+      if (method === "openclaw.approval.list") {
+        if (problem === "denied") {
+          throw new Error("not authorized");
+        }
+        if (problem === "missing") {
+          return [];
+        }
+        const record = fullSystemRecord("MUST NOT RENDER");
+        if (problem === "id") {
+          record.id = "system-agent:other";
+        }
+        if (problem === "kind") {
+          record.approvalKind = "plugin";
+        }
+        if (problem === "hash") {
+          record.request.proposalHash = "c".repeat(64);
+        }
+        return [record];
+      }
+      return {
+        applied: true,
+        approval: {
+          ...systemPending(),
+          status: "denied",
+          resolvedAtMs: 2_000,
+          decision: "deny",
+          reason: "user",
+        },
+      };
+    });
+    const { page } = await createPage(request, operator(), systemId);
+    await waitForSolid(() => expect(page.textContent).toContain("Complete request unavailable"));
+    expect(page.textContent).not.toContain("MUST NOT RENDER");
+    expect(decision(page).disabled).toBe(true);
+    expect(decision(page, "deny").disabled).toBe(false);
+    decision(page, "deny").click();
+    await waitForSolid(() =>
+      expect(request).toHaveBeenCalledWith("approval.resolve", {
+        id: systemId,
+        kind: "system-agent",
+        decision: "deny",
+      }),
+    );
+  },
+);
+
+it("ignores complete evidence from an obsolete approval lookup", async () => {
+  const held = Promise.withResolvers<unknown>();
+  const request = vi.fn<GatewayRequestHandler>(async (method, params) => {
+    if (method === "openclaw.approval.list") {
+      return held.promise;
+    }
+    return get((params as { id: string }).id === systemId ? systemPending() : pendingApproval());
+  });
+  const { page } = await createPage(request, operator(), systemId);
+  await waitForSolid(() => expect(request).toHaveBeenCalledWith("openclaw.approval.list", {}));
+  page.approvalId = "exec:approval-1";
+  await waitForSolid(() => expect(text(page, ".approval-page__preview")).toBe("printf safe"));
+  held.resolve([fullSystemRecord("OBSOLETE EVIDENCE")]);
+  await settle(page, 3);
+  expect(page.textContent).not.toContain("OBSOLETE EVIDENCE");
+  expect(page.querySelector("[data-system-agent-evidence]")).toBeNull();
+});
+
+it("retains complete evidence and Allow during a delayed same-proposal poll", async () => {
+  vi.useFakeTimers();
+  const held = Promise.withResolvers<unknown>();
+  let listCalls = 0;
+  const request = vi.fn<GatewayRequestHandler>(async (method) => {
+    if (method === "approval.get") {
+      return get(systemPending());
+    }
+    if (method === "openclaw.approval.list") {
+      listCalls += 1;
+      return listCalls === 2 ? held.promise : [fullSystemRecord("COMPLETE EVIDENCE")];
+    }
+    throw new Error(`Unexpected method: ${method}`);
+  });
+  const { page } = await createPage(request, operator(), systemId);
+  await waitForSolid(() =>
+    expect(text(page, "[data-system-agent-evidence]")).toBe("COMPLETE EVIDENCE"),
+  );
+  const evidence = page.querySelector("[data-system-agent-evidence]");
+  const allow = decision(page);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await settle(page, 3);
+  expect(listCalls).toBe(2);
+  expect(page.querySelector("[data-system-agent-evidence]")).toBe(evidence);
+  expect(evidence?.textContent).toBe("COMPLETE EVIDENCE");
+  expect(decision(page)).toBe(allow);
+  expect(allow.disabled).toBe(false);
+  held.resolve([fullSystemRecord("COMPLETE EVIDENCE")]);
+  await settle(page, 3);
+  expect(page.querySelector("[data-system-agent-evidence]")).toBe(evidence);
+  expect(allow.disabled).toBe(false);
+});
+
+it.each(["missing", "denied"] as const)(
+  "retires retained evidence when the refreshed complete request is %s",
+  async (outcome) => {
+    const held = Promise.withResolvers<unknown>();
+    let listCalls = 0;
+    const request = vi.fn<GatewayRequestHandler>(async (method) => {
+      if (method === "approval.get") {
+        return get(systemPending());
+      }
+      if (method === "openclaw.approval.list") {
+        return ++listCalls === 1 ? [fullSystemRecord("OLD EVIDENCE")] : held.promise;
+      }
+      throw new Error(`Unexpected method: ${method}`);
+    });
+    const { page } = await createPage(request, operator(), systemId);
+    await waitForSolid(() =>
+      expect(text(page, "[data-system-agent-evidence]")).toBe("OLD EVIDENCE"),
+    );
+    refresh();
+    await settle(page, 3);
+    expect(decision(page).disabled).toBe(false);
+    if (outcome === "denied") {
+      held.reject(new Error("not authorized"));
+    } else {
+      held.resolve([]);
+    }
+    await waitForSolid(() => expect(page.textContent).toContain("Complete request unavailable"));
+    expect(page.querySelector("[data-system-agent-evidence]")).toBeNull();
+    expect(decision(page).disabled).toBe(true);
+    expect(decision(page, "deny").disabled).toBe(false);
+  },
+);
+
+it.each(["hash", "kind", "terminal"] as const)(
+  "invalidates complete evidence when the canonical proposal %s changes",
+  async (change) => {
+    const held = Promise.withResolvers<unknown>();
+    let current: ApprovalGetResult["approval"] = systemPending();
+    let listCalls = 0;
+    const request = vi.fn<GatewayRequestHandler>(async (method) => {
+      if (method === "approval.get") {
+        return get(current);
+      }
+      if (method === "openclaw.approval.list") {
+        return ++listCalls === 1 ? [fullSystemRecord("OLD EVIDENCE")] : held.promise;
+      }
+      throw new Error(`Unexpected method: ${method}`);
+    });
+    const { page } = await createPage(request, operator(), systemId);
+    await waitForSolid(() =>
+      expect(text(page, "[data-system-agent-evidence]")).toBe("OLD EVIDENCE"),
+    );
+    const nextHash = "c".repeat(64);
+    if (change === "hash") {
+      current = systemPending(nextHash);
+    } else if (change === "kind") {
+      current = pendingApproval({ id: systemId });
+    } else {
+      current = { ...systemPending(), status: "expired", resolvedAtMs: 2_000, reason: "timeout" };
+    }
+    refresh();
+    await waitForSolid(() => expect(page.querySelector("[data-system-agent-evidence]")).toBeNull());
+    expect(page.textContent).not.toContain("OLD EVIDENCE");
+    if (change === "hash") {
+      expect(decision(page).disabled).toBe(true);
+      held.resolve([
+        fullSystemRecord("NEW EVIDENCE", {
+          request: { ...fullSystemRecord("NEW EVIDENCE").request, proposalHash: nextHash },
+        }),
+      ]);
+      await waitForSolid(() =>
+        expect(text(page, "[data-system-agent-evidence]")).toBe("NEW EVIDENCE"),
+      );
+      expect(decision(page).disabled).toBe(false);
+    } else {
+      expect(listCalls).toBe(1);
+      if (change === "terminal") {
+        expect(page.querySelectorAll("[data-decision]")).toHaveLength(0);
+      }
+    }
+  },
+);
+
+it.each(["id", "client", "access", "grant", "disconnect", "decision"] as const)(
+  "does not publish a retained evidence refresh after %s retirement",
+  async (change) => {
+    const held = Promise.withResolvers<unknown>();
+    let listCalls = 0;
+    let scoped = true;
+    const request = vi.fn<GatewayRequestHandler>(async (method, params) => {
+      if (!scoped && method !== "approval.resolve") {
+        throw missingApprovalsScope();
+      }
+      if (method === "approval.get") {
+        return get(
+          isRecord(params) && params.id === systemId ? systemPending() : pendingApproval(),
+        );
+      }
+      if (method === "openclaw.approval.list") {
+        return ++listCalls === 1 ? [fullSystemRecord("OLD EVIDENCE")] : held.promise;
+      }
+      return {
+        applied: true,
+        approval: {
+          ...systemPending(),
+          status: "denied",
+          resolvedAtMs: 2_000,
+          decision: "deny",
+          reason: "user",
+        },
+      };
+    });
+    const { page, source } = await createPage(request, operator(), systemId);
+    await waitForSolid(() =>
+      expect(text(page, "[data-system-agent-evidence]")).toBe("OLD EVIDENCE"),
+    );
+    refresh();
+    await settle(page, 3);
+    expect(listCalls).toBe(2);
+    if (change === "id") {
+      page.approvalId = "exec:approval-1";
+    } else if (change === "client") {
+      source.update({
+        client: createTestGatewayClient(async () => get(pendingApproval({ id: systemId }))),
+      });
+    } else if (change === "access") {
+      scoped = false;
+      source.update({ hello: operator([]) });
+    } else if (change === "grant") {
+      source.update({ hello: null });
+    } else if (change === "disconnect") {
+      source.update({ phase: "reconnecting" });
+    } else {
+      decision(page, "deny").click();
+    }
+    await waitForSolid(() => expect(page.querySelector("[data-system-agent-evidence]")).toBeNull());
+    held.resolve([fullSystemRecord("STALE EVIDENCE")]);
+    await settle(page, 3);
+    expect(page.textContent).not.toContain("OLD EVIDENCE");
+    expect(page.textContent).not.toContain("STALE EVIDENCE");
+  },
+);
 
 function refresh(visibility = visibilityState) {
   visibilityState = visibility;
@@ -181,6 +694,24 @@ afterEach(async () => {
   await i18n.setLocale("en");
 });
 
+it("offers the Control UI beneath an unavailable approval with the shared status identity", async () => {
+  const { page } = await createPage(async () => ({ approval: { id: "exec:approval-1" } }));
+  await waitForSolid(() => expect(text(page, "h1")).toBe("Couldn’t load approval"));
+  expectRedacted(page, "unavailable");
+  expect(text(page, ".gateway-connection-view__description")).toBe(
+    "Check the approval link and your access. Choose Open OpenClaw to go to chat.",
+  );
+  const status = page.querySelector('[role="alert"]')!;
+  const link = status.querySelector<HTMLAnchorElement>("a.btn.primary")!;
+  expect(link?.textContent).toBe("Open OpenClaw");
+  expect(link.getAttribute("href")).toBe("/chat");
+  expect(status.querySelector("p")!.compareDocumentPosition(link)).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  expect(page.querySelector('svg[role="img"]')?.getAttribute("aria-label")).toBe("OpenClaw");
+  expect(status.querySelector('[data-pose="error"]')?.getAttribute("aria-hidden")).toBe("true");
+});
+
 it.each(["success", "failure"] as const)(
   "shows a held decision once and settles its %s feedback",
   async (outcome) => {
@@ -211,6 +742,29 @@ it.each(["success", "failure"] as const)(
       });
     }
     expect(busy(page)).toBe("false");
+  },
+);
+
+it.each([
+  [false, ["operator.approvals"]],
+  [true, ["operator.read", "operator.write"]],
+] as const)(
+  "honors canDecide %s from the Gateway for a creator-only request (scopes %j)",
+  async (canDecide, scopes) => {
+    const request = vi.fn<GatewayRequestHandler>((method) =>
+      Promise.resolve(method === "approval.get" ? { ...get(), canDecide } : allowed()),
+    );
+    const { page } = await createPage(request, operator([...scopes]));
+    await waitForSolid(() => expect(decision(page).disabled).toBe(!canDecide));
+    expect(decision(page, "deny").disabled).toBe(!canDecide);
+    const creatorOnly = i18n.t("approvalPage.creatorOnlyDecision");
+    expect(page.textContent?.includes(creatorOnly)).toBe(!canDecide);
+    decision(page).disabled = false;
+    decision(page).click();
+    await settle(page);
+    expect(request.mock.calls.filter(([method]) => method === "approval.resolve")).toHaveLength(
+      canDecide ? 1 : 0,
+    );
   },
 );
 
@@ -297,8 +851,9 @@ it.each([
   ["add", "allow", "Start watching"],
   ["update", "allow", "Save watcher change"],
   ["update", "deny", "It did not stop or change the existing watcher"],
+  [null, "deny", "This request is closed. It didn’t approve the action."],
   ["add", "timeout", "This proposal did not create a watcher"],
-  [null, "timeout", "No decision arrived before the deadline"],
+  [null, "timeout", "This approval request expired without a recorded decision."],
 ] as const)(
   "presents %s / %s without overstating execution",
   async (operation, outcome, expected) => {
@@ -318,7 +873,7 @@ it.each([
     await settle(page);
     if (outcome === "allow") {
       expect(text(page, "h1")).toContain("Build monitor");
-      expect(page.textContent).toContain("after you leave this chat, until stopped");
+      expect(page.textContent).toContain("after you leave this session, until stopped");
       expect(page.textContent).toContain("restart automatically");
       expect(decision(page, "deny").textContent?.trim()).toBe("Cancel");
       expect(decision(page).textContent?.trim()).toBe(expected);
@@ -337,16 +892,43 @@ it.each([
       expect(page.textContent).toContain(expected);
       expect(page.querySelectorAll("[data-decision]")).toHaveLength(0);
       if (outcome === "timeout") {
-        expect(page.textContent).not.toContain("Another surface or an earlier attempt");
+        expect(page.textContent).not.toContain("A decision was already recorded");
       }
     }
+  },
+);
+
+it.each(["expired", "cancelled"] as const)(
+  "does not claim a recorded decision for %s requests",
+  async (status) => {
+    const base = { ...pendingApproval(), expiresAtMs: 2_000, resolvedAtMs: 2_000 };
+    const approval: ApprovalGetResult["approval"] =
+      status === "expired"
+        ? { ...base, status, reason: "timeout" }
+        : { ...base, status, reason: "run-aborted" };
+    const request = lookupRequest(approval);
+    const { page } = await createPage(request);
+    expect(text(page, ".approval-page__terminal")).toBe("You can close this page.");
+    expect(page.querySelectorAll("[data-decision]")).toHaveLength(0);
+    expect(request.mock.calls).toEqual([
+      [
+        "approval.get",
+        { id: approval.id, includeParticipation: true, includeReviewEvidence: true },
+      ],
+    ]);
   },
 );
 
 it.each(["anonymous", "ungranted", "revoked", "disconnected"])(
   "enforces approval visibility and decision authority for %s",
   async (access) => {
-    const request = lookupRequest();
+    let scoped = access !== "ungranted";
+    const request = vi.fn(async () => {
+      if (!scoped) {
+        throw missingApprovalsScope();
+      }
+      return get();
+    });
     const { page, source } = await createPage(
       request,
       access === "anonymous" ? null : operator(access === "ungranted" ? [] : undefined),
@@ -355,6 +937,7 @@ it.each(["anonymous", "ungranted", "revoked", "disconnected"])(
       const action = decision(page);
       expect(text(page, ".approval-page__preview")).toBe("printf safe");
       if (access !== "anonymous") {
+        scoped = access === "disconnected";
         source.update(
           access === "disconnected"
             ? { phase: "stopped", client: null, hello: operator(["operator.read"]) }
@@ -373,15 +956,21 @@ it.each(["anonymous", "ungranted", "revoked", "disconnected"])(
         expect(text(page, '[role="alert"]')).toContain("operator.approvals");
       }
     }
-    expect(request.mock.calls).toEqual(
-      access === "ungranted" ? [] : [["approval.get", { id: "exec:approval-1" }]],
-    );
+    const lookup = [
+      "approval.get",
+      { id: "exec:approval-1", includeParticipation: true, includeReviewEvidence: true },
+    ];
+    expect(request.mock.calls).toEqual(access === "revoked" ? [lookup, lookup] : [lookup]);
   },
 );
 
 it.each(["access", "connection"])("rejects stale lookups after %s is restored", async (change) => {
   const stale = Promise.withResolvers<ApprovalGetResult>();
-  const request = vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValueOnce(get(terminal()));
+  const request = vi.fn().mockReturnValueOnce(stale.promise);
+  if (change === "access") {
+    request.mockRejectedValueOnce(missingApprovalsScope());
+  }
+  request.mockResolvedValueOnce(get(terminal()));
   const { page, source } = await createPage(request, operator());
   if (change === "access") {
     source.update({ hello: operator(["operator.read"]) });
@@ -393,7 +982,7 @@ it.each(["access", "connection"])("rejects stale lookups after %s is restored", 
   await waitForSolid(() => expect(text(page, "h1")).toBe("Approved"));
   stale.resolve(get());
   await settle(page);
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledTimes(change === "access" ? 3 : 2);
   expect(text(page, "h1")).toBe("Approved");
   expect(page.querySelectorAll("[data-decision]")).toHaveLength(0);
 });
@@ -445,9 +1034,22 @@ it.each(["id", "client"])(
     }
     await settle(page);
     expect(request.mock.calls).toEqual([
-      ["approval.get", { id: "exec:approval-1" }],
-      ["approval.get", { id: "exec:approval-1" }],
-      ["approval.get", { id: change === "id" ? "exec:approval-3" : "exec:approval-1" }],
+      [
+        "approval.get",
+        { id: "exec:approval-1", includeParticipation: true, includeReviewEvidence: true },
+      ],
+      [
+        "approval.get",
+        { id: "exec:approval-1", includeParticipation: true, includeReviewEvidence: true },
+      ],
+      [
+        "approval.get",
+        {
+          id: change === "id" ? "exec:approval-3" : "exec:approval-1",
+          includeParticipation: true,
+          includeReviewEvidence: true,
+        },
+      ],
     ]);
     lookup.resolve(get());
     await settle(page, 2);

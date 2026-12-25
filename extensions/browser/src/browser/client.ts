@@ -93,10 +93,6 @@ export type SnapshotResult = {
       labels?: boolean;
       labelsCount?: number;
       labelsSkipped?: number;
-      /**
-       * Per-ref bounding boxes when labels=true. Coordinates are in the
-       * captured image's space. Omitted when empty.
-       */
       annotations?: AnnotationItem[];
       imagePath?: string;
       imageType?: "png" | "jpeg";
@@ -239,7 +235,7 @@ export async function browserOpenTab(
     timeoutMs?: number;
     signal?: AbortSignal;
     managedOnly?: boolean;
-    /** Backend attachment allowance, independent of the navigation budget. */
+    muted?: true;
     requestTimeoutMs?: number;
   },
 ): Promise<BrowserOpenResult> {
@@ -251,6 +247,7 @@ export async function browserOpenTab(
     {
       url,
       ...(opts?.label ? { label: opts.label } : {}),
+      ...(opts?.muted && { muted: true }),
       ...(opts?.managedOnly ? { managedOnly: true } : {}),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     },

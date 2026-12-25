@@ -10,31 +10,30 @@ import {
 import { isValidAgentHarnessSessionStoreEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
   normalizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { OpenClawPluginApi } from "../api.js";
+import { ensureRequiredCallSession } from "./call-session-creation.js";
 import { resolveVoiceCallSessionKey, type VoiceCallConfig } from "./config.js";
 import { resolveCallAgentId } from "./resolve-call-agent-id.js";
 import { resolveVoiceResponseModel } from "./response-model.js";
+import type { CallSessionCreation } from "./types.js";
 
 type VoiceResponseParams = {
   voiceConfig: VoiceCallConfig;
   coreConfig: OpenClawConfig;
   agentRuntime: OpenClawPluginApi["runtime"]["agent"];
   callId: string;
-  /** Persisted call session key */
   sessionKey?: string;
-  /** Caller's phone number */
   from: string;
-  /** Caller ownership prepared by the call boundary. */
   senderIsOwner: boolean | undefined;
-  /** Agent frozen on the call record. */
   agentId: string;
-  /** Audible call transcript, used only for bounded first-turn opening context. */
+  sessionCreation?: CallSessionCreation;
+  toolPolicyCeilingSessionKey?: string;
   transcript: Array<{ speaker: "user" | "bot"; text: string }>;
   userMessage: string;
-  /** Delivers completed reply blocks while post-turn work is still running. */
   onEarlyText?: (text: string) => Promise<boolean>;
 };
 
@@ -68,8 +67,6 @@ function buildVoiceTurnPrompt(
     lastEntry?.speaker === "user" && lastEntry.text === params.userMessage
       ? params.transcript.slice(0, -1)
       : params.transcript;
-  // Prior caller speech is already canonical session history. Replaying it here would persist
-  // cumulative synthetic user turns in harnesses such as Codex.
   if (history.some((entry) => entry.speaker === "user")) {
     return params.userMessage;
   }
@@ -119,14 +116,12 @@ function normalizeSpokenText(value: string): string | null {
 }
 
 const SPOKEN_CONTROL_CHARS = new RegExp(String.raw`[\u0000-\u001f]+`, "g");
-// Consume escape pairs together so a valid escaped backslash is never repaired twice.
 const JSON_ESCAPE_SEQUENCE = new RegExp(String.raw`\\(u[0-9a-fA-F]{4}|["\\/bfnrt]|[\s\S]?)`, "g");
 const VALID_JSON_ESCAPE_BODY = new RegExp(String.raw`^(?:u[0-9a-fA-F]{4}|["\\/bfnrt])$`);
 const SPOKEN_FIELD_DECLARATIONS = new RegExp(String.raw`"spoken"\s*:`, "gi");
 const INLINE_SPOKEN_FIELD = new RegExp(String.raw`"spoken"\s*:\s*"((?:[^"\\]|\\.)*)"`, "gi");
 
 function decodeInlineSpokenSegment(rawSegment: string): string | null {
-  // Literal control characters cannot appear in JSON strings; speech folds whitespace anyway.
   const folded = rawSegment.replace(SPOKEN_CONTROL_CHARS, " ");
   return (
     safeParseJson<string>(`"${folded}"`) ??
@@ -182,7 +177,6 @@ function tryParseSpokenJson(text: string): string | null {
       segments.push(normalized);
     }
   }
-  // Never let a later valid block conceal an unscannable earlier field.
   return scannedSpokenFields === declaredSpokenFields ? segments.join(" ") : null;
 }
 
@@ -255,6 +249,8 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
     sessionKey,
     from,
     senderIsOwner,
+    sessionCreation,
+    toolPolicyCeilingSessionKey,
     transcript,
     userMessage,
     coreConfig: cfg,
@@ -277,6 +273,16 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
     return await agentRuntime.session.runWithWorkAdmission(
       { storePath, sessionKey: resolvedSessionKey },
       async (abortSignal) => {
+        if (sessionCreation) {
+          await ensureRequiredCallSession({
+            agentRuntime,
+            agentId,
+            storePath,
+            sessionKey: resolvedSessionKey,
+            creation: sessionCreation,
+            createMissing: true,
+          });
+        }
         const agentDir = agentRuntime.resolveAgentDir(cfg, agentId);
         const workspaceDir = agentRuntime.resolveAgentWorkspaceDir(cfg, agentId);
 
@@ -330,7 +336,8 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
                     currentProvider:
                       entry.providerOverride?.trim() ||
                       entry.modelProvider?.trim() ||
-                      configuredModel.provider,
+                      configuredModel?.provider ||
+                      provider,
                     selection: { provider, model },
                     selectionSource: "auto",
                   });
@@ -348,7 +355,6 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
         }
         const sessionId = sessionEntry.sessionId;
         const modelSelectionLocked = sessionEntry.modelSelectionLocked === true;
-        // Native delegation requires an explicit pin; the host inherits ordinary runtime requests.
         const pinnedHarnessId = isValidAgentHarnessSessionStoreEntry(
           resolvedSessionKey,
           sessionEntry,
@@ -361,7 +367,6 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
         const identity = agentRuntime.resolveAgentIdentity(cfg, agentId);
         const agentName = identity?.name?.trim() || "assistant";
 
-        // Keep trusted voice instructions in system context; audible history stays user-priority.
         const basePrompt =
           voiceConfig.responseSystemPrompt ??
           `You are ${agentName}, a helpful voice assistant on a phone call. Keep responses brief and conversational (1-2 sentences max). Be natural and friendly. The caller's phone number is ${from}. You have access to tools - use them when helpful.`;
@@ -379,7 +384,6 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
         const blockReplyPayloads: VoiceResponsePayload[] = [];
         let latestToolBoundaryMessageIndex: number | undefined;
         let blockReplyBoundariesReliable = true;
-        // Whether the complete response was handed to the transport before compaction.
         let deliveredEarly = false;
         let lastFlushedText: string | null = null;
 
@@ -406,6 +410,10 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
           provider,
           model,
           modelSelectionLocked,
+          permissionMode: sessionEntry.permissionMode,
+          sessionRoot: normalizeOptionalString(sessionEntry.sessionRoot),
+          toolOverrides: sessionEntry.toolOverrides,
+          execSession: sessionEntry,
           agentHarnessId: pinnedHarnessId,
           agentHarnessRuntimeOverride: pinnedHarnessId,
           thinkLevel,
@@ -416,6 +424,9 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
           extraSystemPrompt,
           agentDir,
           senderIsOwner,
+          toolPolicyCeilingSessionKey,
+          // Identifies the call this turn answers, so a call it places keeps that call's origin.
+          toolBindings: { voice_call: { kind: "call-turn", callId } },
           abortSignal,
           blockReplyBreak: "text_end",
           resolveReplyDelivery: async (minimumAssistantMessageIndex = 0) =>
@@ -435,8 +446,6 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
           },
           onBlockReplyFlush: async (context) => {
             if (context.reason === "tool_start") {
-              // Deferred replies can arrive after this callback. Retain the
-              // assistant index at the actual tool boundary to reject them.
               blockReplyPayloads.length = 0;
               latestToolBoundaryMessageIndex = context.assistantMessageIndex;
               blockReplyBoundariesReliable = true;
@@ -452,8 +461,6 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
             if (!context.attemptAccepted) {
               return;
             }
-            // Call-control APIs acknowledge a playback request, not playback
-            // completion. Never let a later retry flush replace in-flight audio.
             if (deliveredEarly || !onEarlyText || !boundariesReliable) {
               return;
             }

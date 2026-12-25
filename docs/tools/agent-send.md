@@ -6,13 +6,10 @@ read_when:
 title: "Agent send"
 ---
 
-`openclaw agent` runs a single agent turn from the command line without an
-inbound chat message. Use it for scripted workflows, testing, and
-programmatic delivery. Full flag and behavior reference:
-[Agent CLI reference](/cli/agent).
+`openclaw agent` runs one agent turn from the command line. For every flag, see the
+[Agent CLI reference](/cli/agent). For one-off CI or coding jobs, use [`openclaw agent exec`](/cli/agent#agent-exec).
 
-For strict, ephemeral CI or coding automation that should own setup, cleanup,
-output projection, and process status, use [`openclaw agent exec`](/cli/agent#agent-exec).
+<a id="examples" />
 
 ## Quick start
 
@@ -31,7 +28,7 @@ output projection, and process status, use [`openclaw agent exec`](/cli/agent#ag
     openclaw agent --agent ops --message-file ./task.md
     ```
 
-    Reads a valid UTF-8 file as the agent message body. To pipe a prompt:
+    To pipe a prompt:
 
     ```bash
     cat task.md | openclaw agent --agent ops --message-file -
@@ -88,64 +85,19 @@ output projection, and process status, use [`openclaw agent exec`](/cli/agent#ag
 | `--reply-account <id>`      | Delivery account id override                                         |
 | `--thinking <level>`        | Set thinking level for the selected model profile                    |
 | `--verbose <on\|full\|off>` | Persist verbose level for the session (`full` also logs tool output) |
-| `--timeout <seconds>`       | Override agent timeout (default 600, or config value)                |
+| `--timeout <seconds>`       | Per-attempt deadline (default `agents.defaults.timeoutSeconds`)      |
 | `--json`                    | Output structured JSON                                               |
 
 ## Behavior
 
-- By default, the CLI goes **through the Gateway**. Add `--local` to force the
-  embedded runtime on the current machine.
-- Pass exactly one of `--message` or `--message-file`. Exact `--message-file -`
-  reads stdin; use `./-` or an absolute path for a file named `-`. File and stdin
-  messages preserve multiline content after removing an optional UTF-8 BOM.
-  Invalid UTF-8, empty prompts, and input larger than 4 MiB are rejected before dispatch.
-- After transient handshake retries, a Gateway timeout or closed connection
-  fails the command with a stderr hint; the CLI never silently reruns the turn
-  embedded. The Gateway may still finish an accepted turn, so verify Gateway
-  and session state before retrying or rerunning with `--local`.
-- Session selection: `--to` derives the session key (group/channel targets
-  preserve isolation; direct chats collapse to `main`). With `--agent`,
-  `--channel`, and `--to` together, routing follows the channel's resolved
-  recipient and `session.dmScope`. Stable outbound-only identities use a
-  provider-owned session isolated from the agent's main session.
-- `--session-key` selects an explicit key. Agent-prefixed keys must use
-  `agent:<agent-id>:<session-key>`, and `--agent` must match that agent id when
-  both are supplied. Bare non-sentinel keys are scoped to `--agent` when
-  supplied; for example, `--agent ops --session-key incident-42` routes to
-  `agent:ops:incident-42`. Without `--agent`, bare non-sentinel keys are scoped
-  to the configured default agent. Literal `global` and `unknown` remain
-  unscoped only when no `--agent` is supplied.
-- `--reply-channel` and `--reply-account` affect delivery only.
-- Thinking and verbose flags persist into the session store.
-- Output: plain text by default, or `--json` for structured payload + metadata.
-- With `--json --deliver`, the JSON includes delivery status for sent,
-  suppressed, partial, and failed sends. See
-  [JSON delivery status](/cli/agent#json-delivery-status).
-
-## Examples
-
-```bash
-# Simple turn with JSON output
-openclaw agent --to +15555550123 --message "Trace logs" --verbose on --json
-
-# Turn with a model override
-openclaw agent --agent ops --model openai/gpt-5.4 --message "Summarize logs"
-
-# Turn with thinking level
-openclaw agent --session-id 1234 --message "Summarize inbox" --thinking medium
-
-# Multiline prompt from a file
-openclaw agent --agent ops --message-file ./task.md
-
-# Exact session key
-openclaw agent --session-key agent:ops:incident-42 --message "Summarize status"
-
-# Bare key scoped to an agent
-openclaw agent --agent ops --session-key incident-42 --message "Summarize status"
-
-# Deliver to a different channel than the session
-openclaw agent --agent ops --message "Alert" --deliver --reply-channel telegram --reply-to "@admin"
-```
+- The CLI sends the turn **through the Gateway**. `--local` runs it on this machine instead.
+- Pass exactly one of `--message` or `--message-file`. For a file named `-`, use `./-`.
+- **If the Gateway times out or disconnects, the turn may still finish.** Check the session before you retry or rerun with `--local`.
+- `--to` uses the agent's `main` session for direct chats, and a separate session for groups and channels. With `--agent` and `--channel`, it follows `session.dmScope`.
+- `--session-key` takes a full `agent:<agent-id>:<session-key>`, which must match `--agent` if you pass both. A bare key belongs to `--agent`, or to the default agent: `--agent ops --session-key incident-42` means `agent:ops:incident-42`.
+- `--thinking` and `--verbose` are saved to the session.
+- If the agent waits for sub-agents, the command returns after they finish. See [JSON follow-up payloads](/cli/agent#json-follow-up-payloads).
+- With `--json --deliver`, the output includes the [delivery status](/cli/agent#json-delivery-status).
 
 ## Related
 

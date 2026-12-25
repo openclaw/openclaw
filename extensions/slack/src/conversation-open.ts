@@ -9,8 +9,6 @@ export const slackTeamIdSchema = z
   .optional();
 
 export function parseSlackConversationOpenInput(userIds: unknown, teamId?: string) {
-  // Slack opens one conversation for 1-8 other users and includes the caller.
-  // Reject malformed/duplicate recipients instead of silently changing the audience.
   const users = z
     .array(
       z
@@ -34,7 +32,6 @@ export async function openSlackConversationWithClient(
   client: WebClient,
   input: ReturnType<typeof parseSlackConversationOpenInput>,
 ) {
-  // Request only the ID: opening a conversation does not authorize reading its history.
   const result = await client.conversations.open({ users: input.users.join(",") });
   const channelId = result.channel?.id?.trim();
   if (!channelId || !/^[CDG][A-Z0-9]+$/i.test(channelId)) {

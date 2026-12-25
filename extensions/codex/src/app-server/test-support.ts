@@ -1,7 +1,3 @@
-/**
- * Shared Codex app-server test helpers for model fixtures and in-memory client
- * transports.
- */
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -23,7 +19,6 @@ import {
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
 
-/** Synthetic transports declare their own trust and proxy profile, never the host's. */
 export function stubCodexInferenceTransportEnv(): void {
   for (const key of ["CODEX_CA_CERTIFICATE", "SSL_CERT_FILE", "REQUEST_METHOD"]) {
     vi.stubEnv(key, undefined);
@@ -34,7 +29,6 @@ export function stubCodexInferenceTransportEnv(): void {
   }
 }
 
-/** Minimal deterministic host terminal observer for Codex harness tests. */
 export function createCodexTestToolTerminalObserver(): NonNullable<
   EmbeddedRunAttemptParams["observeToolTerminal"]
 > {
@@ -86,7 +80,6 @@ export function createCodexTestToolTerminalObserver(): NonNullable<
 
 export { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 
-/** Positional naked-client injection contract confined to tests. */
 export type CodexTestAppServerClientFactory = (
   startOptions?: CodexAppServerClientOptions["startOptions"],
   authProfileId?: string,
@@ -95,7 +88,6 @@ export type CodexTestAppServerClientFactory = (
   options?: CodexAppServerClientOptions,
 ) => Promise<CodexAppServerClient>;
 
-/** Adapts a positional test factory to the production options-object contract. */
 export function adaptCodexTestClientFactory(
   factory: CodexTestAppServerClientFactory,
 ): CodexAppServerClientFactory {
@@ -109,9 +101,11 @@ export function adaptCodexTestClientFactory(
     );
 }
 
-export function createCodexTestOAuthProfile(accountId: string) {
+export function createCodexTestOAuthProfile(accountId: string, userId?: string) {
   const payload = Buffer.from(
-    JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } }),
+    JSON.stringify({
+      "https://api.openai.com/auth": { chatgpt_account_id: accountId, chatgpt_user_id: userId },
+    }),
   ).toString("base64url");
   return {
     type: "oauth" as const,
@@ -123,7 +117,6 @@ export function createCodexTestOAuthProfile(accountId: string) {
   };
 }
 
-/** Builds a representative Codex-capable model fixture for app-server tests. */
 export function createCodexTestModel(provider = "openai", input = ["text"]): Model {
   return {
     id: "gpt-5.4-codex",
@@ -235,7 +228,7 @@ function readCodexInjectedDeveloperText(params: unknown): string | undefined {
 export function isCodexTurnContextHandoff(params: unknown): boolean {
   return (
     readCodexInjectedDeveloperText(params)?.startsWith(
-      "Current OpenClaw conversation instructions (replace earlier conversation context, not persistent policy):",
+      "## OpenClaw conversation instructions\n\n",
     ) === true
   );
 }
@@ -250,7 +243,6 @@ export function withoutCodexTurnContextHandoffs(
   );
 }
 
-/** Creates an in-memory Codex app-server client harness with writable stdout frames. */
 export function createClientHarness(
   options: {
     autoEmitExit?: boolean;
@@ -299,8 +291,6 @@ export function createClientHarness(
     stdinDestroyed = true;
     const result = destroyStdin(error);
     if (!exitEmitted && options.autoEmitExit !== false) {
-      // Let stdin surface pipe errors before the harness emits the fake child exit.
-      // Otherwise close-reason tests can race EPIPE against a synthetic clean exit.
       setImmediate(emitExit);
     }
     return result;
@@ -320,14 +310,11 @@ export function createClientHarness(
   emitProcessExit = () => {
     process.emit("exit", 0, null);
   };
-  // Record terminal state before client observers, including direct error/signal exits.
-  // Otherwise later closeAndWait calls wait for an exit that already happened.
   process.once("exit", (code: number | null, signal: NodeJS.Signals | null) => {
     exitEmitted = true;
     process.exitCode = code;
     process.signalCode = signal;
     stdin.destroy();
-    // Let exit observers run before output reaches EOF.
     queueMicrotask(() => {
       for (const output of [stdout, process.stderr]) {
         output.end();
@@ -395,7 +382,6 @@ export function createRequestClientHarness(
   });
 }
 
-/** Stock read-only replies from an authenticated managed native app-server. */
 export function createCodexInferenceReadResponses() {
   return {
     "config/read": { config: {}, origins: {}, layers: [] },
@@ -408,7 +394,6 @@ export function createCodexInferenceReadResponses() {
   };
 }
 
-/** Keep other RPCs manual; low-level protocol tests still use the raw harness. */
 export function createInferenceReadyClientHarness(
   options: NonNullable<Parameters<typeof createClientHarness>[0]> = {},
 ) {
@@ -432,7 +417,6 @@ export function createInferenceReadyClientHarness(
   });
 }
 
-/** External transport replies with a real initialize handshake and shared-client lease. */
 export async function withLeasedCodexTestClient<T>(params: {
   agentDir: string;
   request: (method: string, params?: unknown) => Promise<unknown>;

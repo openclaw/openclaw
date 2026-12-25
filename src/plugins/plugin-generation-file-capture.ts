@@ -7,6 +7,7 @@ import {
   type RootFileCopyBatchSync,
   type RootFileOpenBatchSync,
 } from "@openclaw/fs-safe/advanced";
+import { hasErrnoCode } from "../infra/errno.js";
 import { isPathInside, normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
 import { getPluginGenerationMetrics } from "./plugin-generation-metrics.js";
 import type { createPluginGenerationReceipt } from "./plugin-generation-receipt.js";
@@ -20,7 +21,6 @@ import {
   type PluginCapturedSourceFact,
 } from "./plugin-source-verification.js";
 
-/** Publish only verified dependency links; real nested installs keep their own bytes. */
 export function linkPluginGenerationDependency(
   link: string,
   target: string,
@@ -43,7 +43,6 @@ export function linkPluginGenerationDependency(
   acquirePluginSource(() => fs.mkdirSync(path.dirname(link), { recursive: true, mode: 0o700 }));
   if (process.platform === "win32") {
     if (entry) {
-      // MoveFileEx cannot replace a directory junction. Unlink only the reparse point.
       if (!fs.lstatSync(link).isSymbolicLink()) {
         throw new Error(`Dependency link became a real entry: ${link}`);
       }
@@ -79,6 +78,36 @@ export function linkPluginGenerationDependency(
   return true;
 }
 
+function linkPluginGenerationHostModule(link: string, target: string): boolean {
+  if (fs.lstatSync(link, { throwIfNoEntry: false })) {
+    return false;
+  }
+  fs.mkdirSync(path.dirname(link), { recursive: true, mode: 0o700 });
+  try {
+    fs.symlinkSync(target, link, "file");
+    return true;
+  } catch (error) {
+    if (!["EPERM", "EACCES", "ENOSYS", "ENOTSUP"].some((code) => hasErrnoCode(error, code))) {
+      throw error;
+    }
+    return false;
+  }
+}
+
+export function linkBundledSharedModule(
+  link: string,
+  shared: string,
+  additions: Set<string>,
+  hostModuleLinks: Set<string>,
+): void {
+  if (linkPluginGenerationHostModule(link, shared)) {
+    additions.add(link);
+  }
+  if (fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    hostModuleLinks.add(link);
+  }
+}
+
 export function createPluginSourceLinkCapture() {
   const links = new Set<string>();
   return {
@@ -105,7 +134,6 @@ export function createPluginSourceLinkCapture() {
   };
 }
 
-/** Capture each selected package file once, retaining its source facts and ordered receipt. */
 export function createPluginGenerationFileCapture({
   boundary,
   destination,
@@ -114,6 +142,7 @@ export function createPluginGenerationFileCapture({
   outputRoot,
   capturedPaths,
   capturedDirectories,
+  hostModuleLinks,
   originalSources,
   hardlinkedSources,
   sourceCapture,
@@ -125,6 +154,8 @@ export function createPluginGenerationFileCapture({
   receipt,
   retained,
   sourceFacts,
+  executionAliases,
+  executionSources,
   onPackageMetadata,
 }: {
   boundary: string;
@@ -134,6 +165,7 @@ export function createPluginGenerationFileCapture({
   outputRoot?: string;
   capturedPaths: Map<string, string>;
   capturedDirectories: Set<string>;
+  hostModuleLinks?: ReadonlySet<string>;
   originalSources: Map<string, string>;
   hardlinkedSources: Set<string>;
   sourceCapture: Pick<ReturnType<typeof createPluginSourceCapture>, "additions">;
@@ -145,27 +177,28 @@ export function createPluginGenerationFileCapture({
   receipt: ReturnType<typeof createPluginGenerationReceipt>;
   retained?: { source: PluginRecoverySource; files: ReadonlyMap<string, PluginCapturedSourceFact> };
   sourceFacts?: Map<string, PluginCapturedSourceFact>;
+  executionAliases: Map<string, string>;
+  executionSources: Map<string, string>;
   onPackageMetadata: (source: string, target: string) => void;
 }) {
   const { additions } = sourceCapture;
   const ancestors = new Set<string>();
-  const copy = (
+  function* copy(
     source: string,
     target: string,
     copyFile: RootFileCopyBatchSync["copyFile"],
     openFile: RootFileOpenBatchSync["openFile"],
     realParent?: string,
     sourceEntry?: fs.BigIntStats,
-  ) => {
+  ): Generator<void, void, void> {
+    yield;
     const metrics = getPluginGenerationMetrics();
-    // Metadata can precede its package body; promotion never replaces those captured bytes.
-    if (capturedPaths.get(path.resolve(source)) === target) {
+    if (capturedPaths.get(path.resolve(source)) === target || hostModuleLinks?.has(target)) {
       return;
     }
     const prepared = nativeAdmission.resolvePreparedSource(source);
     const input = prepared?.path ?? source;
     const inputBoundary = prepared?.boundary ?? boundary;
-    // Directory recursion shares child metadata and the real parent; only links need a path walk.
     const entry =
       !prepared && realParent
         ? (sourceEntry ?? acquirePluginSource(() => fs.lstatSync(input, { bigint: true })))
@@ -190,12 +223,10 @@ export function createPluginGenerationFileCapture({
     const captured = capturedPaths.get(real);
     capturedPaths.set(path.resolve(source), target);
     originalSources.set(target, path.resolve(source));
-    // SDK companion loaders receive copied paths; those exact aliases retain this owner.
     capturedPaths.set(target, target);
     if (!capturedPaths.has(real)) {
       capturedPaths.set(real, target);
     }
-    // Receipts cover copied empty directories as well as file contents.
     receipt.marker(
       `${stat.isDirectory() ? "directory" : "file"}\0${path.relative(destination, target)}\0`,
     );
@@ -220,7 +251,9 @@ export function createPluginGenerationFileCapture({
           !childEntry ||
           !sourceLinks.defer(childInput, inputBoundary, childSource, childEntry, !prepared)
         ) {
-          copy(childSource, path.join(target, name), copyFile, openFile, real, childEntry);
+          yield* copy(childSource, path.join(target, name), copyFile, openFile, real, childEntry);
+        } else {
+          yield;
         }
       }
       ancestors.delete(real);
@@ -234,8 +267,6 @@ export function createPluginGenerationFileCapture({
       if (!realParent) {
         fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
       }
-      // Register before copying or admission can fail: known aliases must remain
-      // rejected by the acquisition owner even when the first attempt is incomplete.
       additions.add(target);
       const retainedFile = retained?.files.get(path.relative(directory, target));
       const retainedReference = retained?.source.native?.references.has(target);
@@ -249,7 +280,6 @@ export function createPluginGenerationFileCapture({
         metrics.originalBytes += Number(stat.size);
       }
       if (retainedReference) {
-        // The fork owns this validated reference; the new lease must admit its own native owner.
         fs.unlinkSync(target);
       }
       const native = sourceOnly
@@ -257,10 +287,8 @@ export function createPluginGenerationFileCapture({
         : nativeAdmission.materialize(real, inputBoundary, target, stat, source);
       let copiedContent: PluginCapturedSourceFact | undefined;
       if (!native && retainedFile && !retainedReference) {
-        // The receipt verifies the private copy against these retained content facts.
         copiedContent = retainedFile;
       } else if (!native) {
-        // A second filename for a prefetched entry retains its first bytes.
         copiedContent = copyPluginSourceFile(
           captured ?? real,
           captured ? directory : inputBoundary,
@@ -273,12 +301,19 @@ export function createPluginGenerationFileCapture({
           },
         );
       }
+      const relative = path.relative(directory, target);
+      const compiledSource =
+        !sourceOnly && /\.(?:[cm]?tsx?|jsx)$/u.test(target) && !/\.d\.[cm]?ts$/u.test(target);
       receipt.file(
         {
           target: native?.path ?? target,
           boundary: native?.boundary ?? directory,
           sizeBytes: Number(stat.size),
           native: native !== undefined,
+          onSource:
+            compiledSource && !executionSources.has(relative)
+              ? (sourceText) => executionSources.set(relative, sourceText)
+              : undefined,
           prepared: native?.content ?? copiedContent,
           onContent: (content) => {
             native?.record(content);
@@ -290,6 +325,15 @@ export function createPluginGenerationFileCapture({
         },
         openFile,
       );
+      if (compiledSource) {
+        if (!executionAliases.has(relative)) {
+          const alias = path.join(".compiled", `${relative}.js`);
+          const output = path.join(directory, alias);
+          fs.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
+          fs.writeFileSync(output, "", { flag: "wx", mode: 0o600 });
+          executionAliases.set(relative, alias);
+        }
+      }
       if (path.basename(target) === "package.json") {
         onPackageMetadata(source, target);
       }
@@ -299,11 +343,45 @@ export function createPluginGenerationFileCapture({
         !prepared,
       );
     }
-  };
-  return (source: string, target: string) => {
+  }
+  const capture = (source: string, target: string): void => {
     using batch = createRootFileCopyBatchSync();
-    // Retained roots never outlive this synchronous capture or reach tree retirement.
     using opened = createRootFileOpenBatchSync();
-    return copy(source, target, batch.copyFile.bind(batch), opened.openFile.bind(opened));
+    const steps = copy(source, target, batch.copyFile.bind(batch), opened.openFile.bind(opened));
+    while (!steps.next().done) {}
   };
+  return Object.assign(capture, {
+    *steps(source: string, target: string): Generator<void, void, void> {
+      let copyFile: RootFileCopyBatchSync["copyFile"];
+      let openFile: RootFileOpenBatchSync["openFile"];
+      const entries = copy(
+        source,
+        target,
+        (...args) => copyFile(...args),
+        (...args) => openFile(...args),
+      );
+      try {
+        let done = false;
+        while (!done) {
+          {
+            using batch = createRootFileCopyBatchSync();
+            using opened = createRootFileOpenBatchSync();
+            copyFile = batch.copyFile.bind(batch);
+            openFile = opened.openFile.bind(opened);
+            for (let count = 0; count < 32; count++) {
+              if (entries.next().done) {
+                done = true;
+                break;
+              }
+            }
+          }
+          if (!done) {
+            yield;
+          }
+        }
+      } finally {
+        entries.return();
+      }
+    },
+  });
 }

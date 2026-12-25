@@ -1,32 +1,28 @@
 ---
-summary: "Parallel Search -- LLM-optimized dense excerpts from web sources"
+summary: "Parallel Search and web-grounded typed Decisions"
 read_when:
   - You want web search without an API key
   - You want Parallel's paid Search API
+  - You want web-grounded typed Decisions
   - You want dense excerpts ranked for LLM context efficiency
 title: "Parallel search"
 ---
 
 The Parallel plugin provides two [Parallel](https://parallel.ai/) `web_search`
-providers, both returning ranked, LLM-optimized excerpts from a web index
-built for AI agents:
+providers. Both return ranked text excerpts:
 
 | Provider               | id              | Auth                                                                                       |
 | ---------------------- | --------------- | ------------------------------------------------------------------------------------------ |
 | Parallel Search (Free) | `parallel-free` | None -- Parallel's free [Search MCP](https://docs.parallel.ai/integrations/mcp/search-mcp) |
 | Parallel Search        | `parallel`      | `PARALLEL_API_KEY` -- paid Search API, higher rate limits and objective tuning             |
 
-Set `tools.web.search.provider` to `parallel-free` or `parallel` to select
-one explicitly. Paid Parallel can also be auto-detected from its API key;
-Parallel Search (Free) must be selected explicitly.
+Paid Parallel can be auto-detected from its API key. To use the free provider, set
+`tools.web.search.provider` to `parallel-free`.
 
 <Note>
-  Direct OpenAI Responses models (`api: "openai-responses"`, provider
-  `openai`, official API base URL) use OpenAI's hosted native web search
-  automatically when `tools.web.search.provider` is unset, empty, `"auto"`,
-  or `"openai"` -- so they bypass Parallel by default. Set
-  `tools.web.search.provider` to `parallel-free` or `parallel` to route them
-  through Parallel instead. See [Web Search overview](/tools/web).
+  Official OpenAI Responses models use OpenAI's own web search unless you select another
+  provider. Set `tools.web.search.provider` to `parallel-free` or `parallel` to use
+  Parallel with them. See [Web Search overview](/tools/web).
 </Note>
 
 ## Install plugin
@@ -40,8 +36,7 @@ on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#app
 
 ## API key (paid provider)
 
-`parallel-free` needs no key but still must be selected explicitly. The paid
-`parallel` provider needs an API key:
+The paid `parallel` provider needs an API key. `parallel-free` does not.
 
 <Steps>
   <Step title="Create an account">
@@ -91,22 +86,13 @@ environment. For a gateway install, put it in `~/.openclaw/.env`.
 
 ## Base URL override
 
-Applies to the paid `parallel` provider only; `parallel-free` always uses
-`https://search.parallel.ai/mcp` and ignores this setting.
-
-Set `plugins.entries.parallel.config.webSearch.baseUrl` to route paid
-requests through a compatible proxy or alternate endpoint (for example, the
-Cloudflare AI Gateway). OpenClaw normalizes bare hosts by prepending
-`https://` and appends `/v1/search` unless the path already ends there. The
-resolved endpoint is part of the search cache key, so results from different
-endpoints are never shared.
+Set `plugins.entries.parallel.config.webSearch.baseUrl` to route paid requests through a
+proxy or another compatible endpoint. OpenClaw adds `/v1/search` unless the path already
+ends there. `parallel-free` always uses `https://search.parallel.ai/mcp`.
 
 ## Tool parameters
 
-Both providers expose Parallel's native search shape so the model fills in a
-natural-language goal plus a few short keyword queries -- the pairing
-Parallel [recommends](https://docs.parallel.ai/search/best-practices) for
-best results.
+Both providers take a goal in plain language plus a few short keyword queries.
 
 <ParamField path="objective" type="string" required>
 Natural-language description of the underlying question or goal (max 5000
@@ -119,48 +105,53 @@ each). Provide 2-3 diverse queries for best results.
 </ParamField>
 
 <ParamField path="count" type="number">
-Results to return (1-40).
+Results to return (1-40). Defaults to `tools.web.search.maxResults`, or 5 if unset.
 </ParamField>
 
 <ParamField path="session_id" type="string">
-Optional Parallel session id from a previous result's `sessionId`. Pass it on
-follow-up searches in the same task so Parallel groups related calls and
-improves subsequent results. Max 1000 chars on `parallel`; the free
-`parallel-free` Search MCP caps it at 100. An id past the limit is dropped
-(paid) or a fresh one is minted (free).
+Session id from a previous result's `sessionId`. Pass it on follow-up searches in the same
+task to improve results. Max 1000 chars on `parallel`, 100 on `parallel-free`.
 </ParamField>
 
 <ParamField path="client_model" type="string">
-Optional identifier of the model making the call (e.g. `claude-opus-4-7`,
-`gpt-6-astra`), max 100 chars. Lets Parallel tailor default settings for your
-model's capabilities. Pass the exact active model slug; do not shorten to a
-family alias.
+Exact slug of the model making the call (e.g. `claude-opus-4-7`, `gpt-6-astra`), max 100
+chars. Parallel uses it to tune the results.
 </ParamField>
 
-## Notes
+<a id="notes" />
 
-- Parallel ranks and compresses results for LLM reasoning utility, not human
-  click-through; expect dense excerpts per result rather than full-page
-  content.
-- Result excerpts come back as the `excerpts` array and are also joined into
-  `description` for compatibility with the generic `web_search` contract.
-- Both providers return a `session_id`; OpenClaw surfaces it as `sessionId` in
-  the tool payload so callers can group follow-up searches. A
-  Parallel-generated session id (one the caller did not supply) is excluded
-  from the cache entry, since unrelated tasks with identical queries should
-  not inherit it.
-- `searchId`, `warnings`, and `usage` from Parallel are passed through when
-  present.
-- OpenClaw always forwards a resolved result count to Parallel as
-  `advanced_settings.max_results` (`parallel`) or applies `count`
-  client-side after Parallel's fixed-size response (`parallel-free`). The
-  caller's `count` arg wins, then `tools.web.search.maxResults`, otherwise
-  OpenClaw's generic `web_search` default (5) -- Parallel's own API defaults
-  to 10.
-- Results are cached for 15 minutes by default (`cacheTtlMinutes`).
-- `parallel-free` mints a fresh `session_id` per call via its MCP handshake
-  when the caller does not supply one; `parallel` leaves it unset in that
-  case.
+Each result has an `excerpts` array, also joined into `description`. Results are cached
+for 15 minutes by default (`cacheTtlMinutes`).
+
+## Decisions
+
+The plugin also provides Parallel's web-grounded Decisions API, for boolean, choice, and
+score questions. It works only with the `decision_evaluate` tool, not as a chat model.
+
+1. Enable the plugin.
+2. Set `PARALLEL_API_KEY`, or use `/login parallel`.
+3. Select `parallel/decisions-fast` for `decision_evaluate`, with `contractVersion: 2`.
+
+To use an OpenRouter credential instead, select `openrouter/parallel/decisions-fast`.
+
+<Warning>
+Parallel searches the web for these requests. Do not use this route for data you do not
+want to send to a web-search provider.
+</Warning>
+
+| Limit                 | Value                                                                                   |
+| --------------------- | --------------------------------------------------------------------------------------- |
+| Questions per request | 100                                                                                     |
+| State plus question   | 32,000 estimated tokens                                                                 |
+| Rendered question     | 5,000 characters                                                                        |
+| Choices               | 2-255 options                                                                           |
+| Scores                | 2-10 levels                                                                             |
+| Not supported         | Images, list state, sort, tags, and box questions, and generation or reasoning controls |
+
+If Parallel refuses a question, that question returns an error, not a false or zero answer.
+Citations apply to the whole request, not to each answer. Billing is per request. See the
+[Decisions reference](https://docs.parallel.ai/api-reference/decisions/decisions) and
+[pricing](https://docs.parallel.ai/getting-started/pricing).
 
 ## Related
 

@@ -42,6 +42,15 @@ describe("status-all format", () => {
     row("Gateway self", { gatewaySelf: null }).toBe(undefined);
   });
 
+  it.each([
+    { connectLatencyMs: null, expected: "reachable (latency unknown)" },
+    { connectLatencyMs: 0, expected: "reachable 0ms" },
+  ])("distinguishes $expected on a reachable gateway", ({ connectLatencyMs, expected }) => {
+    row("Gateway", { gatewayReachable: true, gatewayProbe: { connectLatencyMs } }).toContain(
+      expected,
+    );
+  });
+
   it("builds local and fallback remote gateway summaries", () => {
     row("Gateway", {
       gatewayMode: "local",
@@ -61,6 +70,13 @@ describe("status-all format", () => {
     }).toBe(
       "remote (remote.url missing) · fallback ws://127.0.0.1:18789 (missing gateway.remote.url (fallback local)) · misconfigured (remote.url missing)",
     );
+  });
+
+  it("distinguishes a shared Gateway from the model in an isolated setup", () => {
+    const differentGatewayFolders = { cli: "my-setup", gateway: "shared-setup" };
+    row("Folders", { differentGatewayFolders }).toContain("shared-setup");
+    row("Folders", {}).toBeUndefined();
+    row("Gateway check", {}).toBeUndefined();
   });
 
   it("formats dashboard values consistently", () => {

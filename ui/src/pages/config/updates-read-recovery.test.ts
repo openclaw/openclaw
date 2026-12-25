@@ -9,11 +9,11 @@ import {
 
 let container: ReturnType<typeof createUpdatesViewDom>["container"];
 let mountUpdates: ReturnType<typeof createUpdatesViewDom>["mountUpdates"];
-let row: ReturnType<typeof createUpdatesViewDom>["row"];
+let now: ReturnType<typeof createUpdatesViewDom>["now"];
 
 beforeEach(async () => {
   await i18n.setLocale("en");
-  ({ container, row, mountUpdates } = createUpdatesViewDom());
+  ({ container, now, mountUpdates } = createUpdatesViewDom());
 });
 
 describe("update status read recovery", () => {
@@ -44,15 +44,14 @@ describe("update status read recovery", () => {
         }),
       );
 
-      expect(row("Status").textContent).toContain("update.runs.get timed out");
-      const check = row("Recovery").querySelector<HTMLButtonElement>("button")!;
+      expect(now().textContent).toContain("update.runs.get timed out");
+      const check = now().querySelector<HTMLButtonElement>(".updates-actions button")!;
       expect(check.textContent?.trim()).toBe("Check status");
       expect(check.disabled).toBe(!canCheckStatus);
       check.click();
       expect(onCheckStatus).toHaveBeenCalledTimes(canCheckStatus ? 1 : 0);
       expect(onUpdateNow).not.toHaveBeenCalled();
       expect(container.textContent).not.toContain("Retry update");
-      expect(container.textContent).not.toContain("CLI fallback");
       expect(container.textContent).not.toContain("openclaw triage");
     },
   );

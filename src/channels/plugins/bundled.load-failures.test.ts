@@ -32,15 +32,14 @@ it("does not reevaluate a bundled source entry after an initialization error", a
   );
   vi.stubEnv("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
   vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.join(root, "extensions"));
+  // mock-isolation: Resolve only the synthetic channel entry that throws during initialization.
   vi.doMock("../../plugins/bundled-channel-runtime.js", () => ({
-    listBundledChannelPluginMetadata: () => [
-      {
-        dirName: "alpha",
-        rootDir: pluginDir,
-        manifest: { id: "alpha", channels: ["alpha"] },
-        source: { source: "./index.ts", built: "./index.ts" },
-      },
-    ],
+    findBundledChannelPluginMetadata: () => ({
+      dirName: "alpha",
+      rootDir: pluginDir,
+      manifest: { id: "alpha", channels: ["alpha"] },
+      source: { source: "./index.ts", built: "./index.ts" },
+    }),
     resolveBundledChannelGeneratedPath: () => modulePath,
   }));
   const bundled = await importFreshModule<typeof import("./bundled.js")>(

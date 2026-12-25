@@ -7,6 +7,7 @@ import {
   parseTree,
 } from "jsonc-parser/lib/esm/main.js";
 import { OcPathEditError } from "../edit-error.js";
+import { emitJsoncObjectEntries, guardedJsoncKeyPath } from "../emit.js";
 import type { OcPath } from "../oc-path.js";
 import { splitOcPathSlots } from "../oc-path.js";
 import { guardSentinel } from "../sentinel.js";
@@ -36,7 +37,6 @@ export function setJsoncOcPath(ast: JsoncAst, path: OcPath, newValue: JsoncValue
   const content = JSON.stringify(
     jsoncValueToJson(newValue, `oc://${path.file}/${target.path.join("/")}`),
   );
-  // Replace the effective node, then format the new range as jsonc-parser's modify does.
   const replaced = applyEdits(ast.raw, [{ offset: node.offset, length: node.length, content }]);
   const range = { offset: node.offset, length: content.length };
   return reparse(
@@ -68,6 +68,7 @@ export function insertJsoncOcPath(
     ) {
       throw new OcPathEditError("unresolved");
     }
+    guardedJsoncKeyPath(indexOrKey, `oc://${[parentPath.file, ...target.path].join("/")}`);
   } else if (target.value.kind !== "array") {
     throw new OcPathEditError("unresolved");
   }
@@ -133,9 +134,9 @@ function jsoncValueToJson(value: JsoncValue, guardPath: string): unknown {
     return value.items.map((item, index) => jsoncValueToJson(item, `${guardPath}/${index}`));
   }
   return Object.fromEntries(
-    value.entries.map((entry) => [
+    emitJsoncObjectEntries(value.entries, guardPath, (entry, path) => [
       entry.key,
-      jsoncValueToJson(entry.value, `${guardPath}/${entry.key}`),
+      jsoncValueToJson(entry.value, path),
     ]),
   );
 }

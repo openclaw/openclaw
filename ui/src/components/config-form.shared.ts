@@ -7,12 +7,15 @@ import {
   pathKey,
   type JsonSchema,
 } from "../lib/config-form-utils.ts";
+import type { ConfigSecretFields } from "../lib/config/config-secret-fields.ts";
 
 export type ConfigFormProps = {
   schema: JsonSchema | null;
   uiHints: ConfigUiHints;
   value: Record<string, unknown> | null;
   rawAvailable?: boolean;
+  repeatedHeadings?: ReadonlyArray<string | undefined>;
+  onOpenRaw?: () => void;
   disabled?: boolean;
   unsupportedPaths?: string[];
   searchQuery?: string;
@@ -24,13 +27,24 @@ export type ConfigFormProps = {
   onHideAdvanced?: () => void;
   sectionActions?: JSX.Element;
   showSectionDocs?: boolean;
+  sectionTitle?: string;
   sectionPrelude?: JSX.Element;
+  curatedSections?: Readonly<
+    Record<
+      string,
+      {
+        label: JSX.Element;
+        summarizeObject?: (path: Array<string | number>, value: unknown) => JSX.Element;
+      }
+    >
+  >;
   embedded?: boolean;
   progressive?: boolean;
   revealSensitive?: boolean;
   maskSensitive?: boolean;
   isSensitivePathRevealed?: (path: Array<string | number>) => boolean;
   onToggleSensitivePath?: (path: Array<string | number>) => void;
+  secretFields?: ConfigSecretFields;
   onPatch: (path: Array<string | number>, value: unknown) => void;
   onRemove?: (path: Array<string | number>) => void;
 };
@@ -39,11 +53,13 @@ export type ConfigTierGroupsProps = {
   schema: JsonSchema;
   path: Array<string | number>;
   hints: ConfigUiHints;
+  linkedSetting?: string | null;
   revealAdvanced: boolean;
   onShowAdvanced: () => void;
   onHideAdvanced?: () => void;
   renderTier: (node: () => JsonSchema) => JSX.Element;
   commonPrelude?: JSX.Element;
+  flat?: boolean;
 };
 
 export {

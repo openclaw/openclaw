@@ -132,54 +132,65 @@ function parseArgs(argv) {
     gatewayReadyTimeoutMs: undefined,
     recorderReadyTimeoutMs: undefined,
   };
-  for (let i = 0; i < argv.length; i += 1) {
+  let i = 0;
+  // An option that appeared must carry a value: a missing, empty or option-shaped
+  // token must not silently fall back to an empty string or a default.
+  const value = (option) => {
+    const next = argv[++i];
+    if (!next || next.startsWith("--")) {
+      throw new Error(`Missing value for ${option}.`);
+    }
+    return next;
+  };
+  for (; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--text") {
-      args.text = argv[++i] || "";
+      args.text = value(arg);
       args.textProvided = true;
-    } else if (arg === "--photo") args.photos.push(argv[++i] || "");
-    else if (arg === "--caption") args.caption = argv[++i] || "";
+    } else if (arg === "--photo") args.photos.push(value(arg));
+    else if (arg === "--caption") args.caption = value(arg);
     else if (arg === "--expect") {
       args.expectPassed = true;
-      args.expect.push(argv[++i] || "");
-    } else if (arg === "--timeout-ms") args.timeoutMs = Number(argv[++i] || args.timeoutMs);
-    else if (arg === "--gateway-port") args.gatewayPort = Number(argv[++i] || args.gatewayPort);
-    else if (arg === "--mock-port") args.mockPort = Number(argv[++i] || args.mockPort);
+      args.expect.push(value(arg));
+    } else if (arg === "--timeout-ms") args.timeoutMs = Number(value(arg));
+    else if (arg === "--gateway-port") args.gatewayPort = Number(value(arg));
+    else if (arg === "--mock-port") args.mockPort = Number(value(arg));
     else if (arg === "--backend") {
-      const value = (argv[++i] || "").trim();
-      if (!["mock", "qa-mock", "claude-cli"].includes(value)) {
-        throw new Error(`--backend takes "mock", "qa-mock", "claude-cli", got "${value}".`);
+      const backend = value(arg).trim();
+      if (!["mock", "qa-mock", "claude-cli"].includes(backend)) {
+        throw new Error(`--backend takes "mock", "qa-mock", "claude-cli", got "${backend}".`);
       }
-      args.backend = value;
+      args.backend = backend;
     } else if (arg === "--any-sut-reply") args.anySutReply = true;
-    else if (arg === "--output") args.output = argv[++i] || "";
+    else if (arg === "--output") args.output = value(arg);
     // Recording mode captures evidence for agent inspection. It does not turn
     // Telegram observations into a test verdict.
-    else if (arg === "--record") args.record = argv[++i] || "";
+    else if (arg === "--record") args.record = value(arg);
     else if (arg === "--expect-edit" || arg === "--expect-delete") {
       throw new Error(
         `${arg} was removed; record the live timeline and inspect the captured event.`,
       );
-    } else if (arg === "--chat") args.chat = argv[++i] || "";
+    } else if (arg === "--chat") args.chat = value(arg);
     else if (arg === "--dm") args.dm = true;
     else if (arg === "--create-forum") args.createForum = true;
     else if (arg === "--create-dm-topic") {
       args.createDmTopic = true;
-    } else if (arg === "--pre-send") args.preSend.push(argv[++i] || "");
-    else if (arg === "--scenario") args.scenarioPath = argv[++i] || "";
+    } else if (arg === "--pre-send") args.preSend.push(value(arg));
+    else if (arg === "--scenario") args.scenarioPath = value(arg);
     else if (arg === "--source-gateway") args.sourceGateway = true;
+    else if (arg === "--dual-stack-api") args.dualStackApi = true;
     else if (arg === "--gateway-ready-timeout-ms") {
-      const value = Number(argv[++i]);
-      if (!Number.isInteger(value) || value <= 0) {
+      const ms = Number(value(arg));
+      if (!Number.isInteger(ms) || ms <= 0) {
         throw new Error("--gateway-ready-timeout-ms takes a positive integer.");
       }
-      args.gatewayReadyTimeoutMs = value;
+      args.gatewayReadyTimeoutMs = ms;
     } else if (arg === "--recorder-ready-timeout-ms") {
-      const value = Number(argv[++i]);
-      if (!Number.isInteger(value) || value <= 0) {
+      const ms = Number(value(arg));
+      if (!Number.isInteger(ms) || ms <= 0) {
         throw new Error("--recorder-ready-timeout-ms takes a positive integer.");
       }
-      args.recorderReadyTimeoutMs = value;
+      args.recorderReadyTimeoutMs = ms;
     } else if (arg === "--help" || arg === "-h") {
       printHelp();
       process.exit(0);
@@ -259,6 +270,8 @@ function printHelp() {
 Runtime:
   --source-gateway     run core and the Telegram plugin from TypeScript source; other
                        plugins use built output when present (rebuild to refresh)
+  --dual-stack-api     serve the Test Bot API adapter as localhost on ::1 and 127.0.0.1,
+                       so telegramApiReject "family" can fault one transport route
   --gateway-ready-timeout-ms N
                        Gateway startup budget (default 45000 built, 900000 source);
                        raise it on a heavily loaded host
@@ -1082,7 +1095,9 @@ async function drive(args, repoRoot, creds) {
   let telegramProxy;
   try {
     leaseHealth.assertHealthy();
-    telegramProxy = scope.ownProxy(await startTelegramTestApiProxy({ leaseHealth }));
+    telegramProxy = scope.ownProxy(
+      await startTelegramTestApiProxy({ leaseHealth, dualStackLoopback: args.dualStackApi }),
+    );
     leaseHealth.assertHealthy();
     return await driveWithTelegramProxy(
       args,
@@ -1551,10 +1566,13 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
             } else if (action.type === "telegramApiReject") {
               creds.telegramProxy.rejectNextRequest({
                 method: action.method,
+                family: action.family,
                 skip: action.skip,
                 bodyIncludes: action.bodyIncludes,
                 times: action.times,
                 retryAfter: action.retryAfter,
+                reset: action.reset,
+                description: action.description,
               });
               telegramApi = { method: action.method, skip: action.skip };
             } else if (action.type === "telegramApiWaitHeld") {

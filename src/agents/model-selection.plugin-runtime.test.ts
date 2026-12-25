@@ -1,13 +1,9 @@
-// Covers plugin-owned model id normalization through selection surfaces.
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { waitForGate } from "./entered-gate.test-support.js";
 
 const normalizeProviderModelIdWithPluginMock = vi.fn();
 
@@ -117,7 +113,7 @@ describe("model-selection plugin runtime normalization", () => {
       await import("../auto-reply/reply/directive-handling.defaults.js");
     const { defaultProvider, defaultModel } = resolveDefaultModel({ cfg });
     expect(defaultModel).toBe("middle");
-    const selection = await selectModel(cfg, defaultProvider, defaultModel);
+    const selection = await selectModel(cfg, defaultProvider, defaultModel ?? "");
     expect(selection).toMatchObject({ provider: "openai", model: "middle" });
   });
 
@@ -184,7 +180,6 @@ describe("model-selection plugin runtime normalization", () => {
   it("keeps concurrent model-policy runs isolated while sharing metadata", async ({ signal }) => {
     const lifetime = createFixtureLifetime();
     const { promise: firstCatalogLoadRelease, resolve: releaseFirstCatalogLoad } = createDeferred();
-    // Release the deliberate hold before joining both selections and resetting their mocks.
     onTestFinished(async () => {
       releaseFirstCatalogLoad();
       await lifetime.cleanup();
@@ -216,12 +211,10 @@ describe("model-selection plugin runtime normalization", () => {
           selectModel(cfg, "custom-provider", model, { hasModelDirective: true });
 
         const firstPromise = lifetime.track(select(firstConfig, "first"));
-        await withinTest(
-          awaitGateBeforeSettlement(
-            firstCatalogLoadStarted,
-            firstPromise,
-            "first selection settled before loading its catalog",
-          ),
+        await waitForGate(
+          firstCatalogLoadStarted,
+          firstPromise,
+          "first selection settled before loading its catalog",
           signal,
         );
         const second = await withinTest(lifetime.track(select(secondConfig, "second")), signal);

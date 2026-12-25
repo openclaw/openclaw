@@ -265,9 +265,11 @@ describe("check-workflows", () => {
       default: false,
       type: "boolean",
     });
-    expect(workflow.on.workflow_dispatch.inputs.runner_label?.default).toBe(
-      "blacksmith-16vcpu-windows-2025",
-    );
+    expect(workflow.on.workflow_dispatch.inputs.runner_label).toMatchObject({
+      default: "windows-2025",
+      options: ["blacksmith-16vcpu-windows-2025", "blacksmith-32vcpu-windows-2025", "windows-2025"],
+    });
+    expect(workflow.on.workflow_dispatch.inputs.keepalive_minutes?.default).toBe("0");
     expect(native).not.toBe(probe);
     expect(native.if).toBe(
       "${{ inputs.run_windows_ci && inputs.installed_startup_package == '' && !inputs.run_private_node_provisioning && !inputs.installed_repair_worker && inputs.windows_ci_replay == '' }}",
@@ -292,6 +294,12 @@ describe("check-workflows", () => {
     ).toBe(
       "${{ always() && !cancelled() && !inputs.run_private_node_provisioning && inputs.windows_ci_replay == '' }}",
     );
+    expectContains(
+      findStep(probe, "Keep runner alive for SSH inspection").run,
+      "$minutes = 0",
+      "$minutes = [int]$env:KEEPALIVE_MINUTES",
+      "$minutes = [Math]::Max(0, [Math]::Min($minutes, 60))",
+    );
     expect(probe.steps.find((step) => step.name === "Enforce WSL2 requirement")?.if).toBe(
       "${{ always() && !cancelled() && inputs.require_wsl2 }}",
     );
@@ -306,7 +314,6 @@ describe("check-workflows", () => {
     });
     const preflight = native.steps[1]!;
     expect(preflight.name).toBe("Preflight native Scheduled Task session");
-    // The job excludes private proof and replay before allocation; native steps retain the CI opt-in.
     expect(preflight.if).toBe("${{ inputs.run_windows_ci }}");
     expect(preflight.run).toContain(
       'if (-not [Environment]::UserInteractive) {\n  throw "Native Scheduled Task proof requires an interactive Windows runner session."\n}',
@@ -337,7 +344,7 @@ describe("check-workflows", () => {
     });
     expect(native.steps.find((step) => step.name === "Setup pnpm")?.with).toMatchObject({
       "node-version":
-        "${{ inputs.windows_ci_replay != '' && env.OPENCLAW_WINDOWS_REPLAY_NODE_VERSION || inputs.installed_startup_package != '' && inputs.startup_node_version || '24.22.1' }}",
+        "${{ inputs.windows_ci_replay != '' && env.OPENCLAW_WINDOWS_REPLAY_NODE_VERSION || inputs.installed_startup_package != '' && inputs.startup_node_version || '24.24.0' }}",
     });
     expect(native.steps.find((step) => step.name === "Setup pnpm")?.uses).toBe(
       "./.github/actions/setup-pnpm-store-cache",
@@ -388,7 +395,7 @@ describe("check-workflows", () => {
     const { workflow, probe, native } = readWindowsProbe();
     expect(workflow.on.workflow_dispatch.inputs).toMatchObject({
       installed_startup_package: { default: "", type: "string" },
-      startup_node_version: { default: "26.12.1" },
+      startup_node_version: { default: "26.15.1" },
       installed_startup_cpu_diagnostic: { default: false, type: "boolean" },
     });
     const validation = findStep(probe, "startup_input", "id");

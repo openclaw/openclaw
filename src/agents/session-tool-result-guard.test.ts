@@ -5,6 +5,7 @@ import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { afterEach, describe, expect, it } from "vitest";
 import { convertToLlm } from "../../packages/agent-core/src/harness/messages.js";
 import { convertResponsesMessages } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
@@ -14,6 +15,9 @@ import { buildExecForegroundResult } from "./bash-tools.exec-support.js";
 import { createPromptCacheRequestObserver } from "./embedded-agent-runner/prompt-cache-request-observer.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
 import { installSessionToolResultGuard } from "./session-tool-result-guard.js";
+import { sessionManagerAppendPromptContext } from "./sessions/model-prompt-projection-append.js";
+import { sessionManagerReleaseTranscript } from "./sessions/session-manager-core.js";
+import { withSessionManagerWrite } from "./sessions/session-manager-write-admission.js";
 import { createReadTool } from "./sessions/tools/read.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
@@ -52,6 +56,118 @@ function resultText(sm: SessionManager) {
 }
 
 describe("installSessionToolResultGuard", () => {
+  it("rejects released custom-message writers before invoking hooks", async () => {
+    let hookRan = false;
+    const { sm } = setup({
+      beforeMessageWriteHook: () => {
+        hookRan = true;
+        return { block: true };
+      },
+    });
+    sm[sessionManagerReleaseTranscript]();
+    expect(() => sm.appendCustomMessageEntry("context", "private", false)).toThrow("released");
+    await expect(sm.appendCustomMessageEntryAsync("context", "private", false)).rejects.toThrow(
+      "released",
+    );
+    await expect(
+      sm[sessionManagerAppendPromptContext](
+        {
+          role: "custom",
+          customType: "context",
+          content: "private",
+          display: false,
+          timestamp: 1,
+        },
+        async () => undefined,
+      ),
+    ).rejects.toThrow("released");
+    expect(hookRan).toBe(false);
+  });
+
+  it("captures custom JSON before queued writes without write hooks", async () => {
+    const { sm } = setup();
+    const serialized = { content: "serialized", details: "saved" };
+    const content = [
+      {
+        type: "text" as const,
+        text: "original",
+        toJSON: () => ({ type: "text", text: serialized.content }),
+      },
+    ];
+    const gate = createDeferred();
+    const held = withSessionManagerWrite(sm, () => gate.promise);
+    try {
+      const append: Promise<string> = sm.appendCustomMessageEntryAsync("context", content, false, {
+        toJSON: () => ({ text: serialized.details }),
+      });
+      serialized.content = "changed";
+      serialized.details = "changed";
+      gate.resolve();
+      await Promise.all([held, append]);
+    } finally {
+      gate.resolve();
+      await held;
+    }
+    expect(sm.buildSessionContext().messages).toEqual([
+      expect.objectContaining({
+        content: [{ type: "text", text: "serialized" }],
+        details: { text: "saved" },
+      }),
+    ]);
+  });
+
+  it.each(["appendCustomMessageEntry", "appendCustomMessageEntryAsync"] as const)(
+    "redacts or blocks custom transcript writes through %s",
+    async (append) => {
+      const { sm } = setup({
+        beforeMessageWriteHook: ({ message }) => {
+          if (message.role !== "custom") {
+            return undefined;
+          }
+          return message.content === "blocked"
+            ? { block: true }
+            : {
+                message: {
+                  ...message,
+                  customType:
+                    message.customType === "openclaw.system-update"
+                      ? "redacted-context"
+                      : message.customType,
+                  content: "redacted",
+                  details: { text: "redacted" },
+                },
+              };
+        },
+      });
+      expect(await sm[append]("context", "blocked", false, { text: "private" })).toBe("");
+      expect(sm.getEntries()).toEqual([]);
+      expect(sm.getLeafId()).toBeNull();
+      const entryId = await sm[append]("context", "private", false, { text: "private" });
+      expect(entryId).toBeTruthy();
+      expect(sm.getEntries()[0]?.id).toBe(entryId);
+      expect(await sm[append]("context", "blocked", false)).toBe("");
+      expect(sm.getLeafId()).toBe(entryId);
+      expect(sm.buildSessionContext().messages).toEqual([
+        expect.objectContaining({
+          role: "custom",
+          customType: "context",
+          content: "redacted",
+          details: { text: "redacted" },
+        }),
+      ]);
+      await sm[append]("openclaw.system-update", "private", false, {
+        kind: "runtime-context",
+        turnScoped: true,
+        replay: "append",
+      });
+      expect(sm.buildSessionContext().messages.at(-1)).toMatchObject({
+        customType: "openclaw.system-update",
+        content: "redacted",
+        details: { text: "redacted", kind: "runtime-context", turnScoped: true, replay: "append" },
+      });
+    },
+  );
+
   it.each(["assistant", "toolResult"] as const)(
     "publishes %s ownership before projection without adopting transcript-only edits",
     (role) => {
@@ -145,7 +261,7 @@ describe("installSessionToolResultGuard", () => {
     },
   );
 
-  it("keeps the exec retention-loss disclosure through the session result cap", () => {
+  it("keeps execution and completion receipts through the session result cap", () => {
     const { sm } = setup({ maxToolResultChars: 4_000 });
     const output = buildExecForegroundResult({
       outcome: {
@@ -157,7 +273,7 @@ describe("installSessionToolResultGuard", () => {
         timedOut: false,
       },
       warningText: "w".repeat(80_000),
-      aggregateOutputDropped: true,
+      session: { totalOutputChars: 160_000, output: { length: 80_000 } },
     });
     expect(output.details).toMatchObject({ aggregated: "x".repeat(80_000) });
     const content = output.content[0];
@@ -169,7 +285,49 @@ describe("installSessionToolResultGuard", () => {
     expect(resultText(sm)).toMatch(
       /^\[earlier output was discarded at the retention cap and cannot be recovered\]/,
     );
-    expect(resultText(sm)).toMatch(/\[\.\.\. \d+ more characters truncated/);
+    expect(resultText(sm)).toMatch(/\[\.\.\. \d+ chars omitted\]/);
+    const collector = setup({ maxToolResultChars: 4_000 }).sm;
+    const facts = { runId: "done-run", sessionKey: "agent:main:subagent:w", label: "W" };
+    const completion = { ...facts, status: "done", result: "x".repeat(40_000) };
+    collector.appendMessage(call("call_1", "agents_wait"));
+    const mixed = { completed: [completion], errors: [{ runId: "gone", error: "not_found" }] };
+    collector.appendMessage({
+      ...result(JSON.stringify(mixed), "agents_wait"),
+      details: mixed,
+    });
+    expect(messages(collector).find((message) => message.role === "toolResult")).toMatchObject({
+      subagentCompletions: [facts],
+      subagentCollectionErrors: 1,
+    });
+    expect(resultText(collector)).not.toContain(completion.result);
+  });
+
+  it("marks an exec output file cut at its limit as partial", () => {
+    const outputFile = {
+      path: "/tmp/openclaw-exec-1.log",
+      bytes: 64,
+      limitReached: true,
+      write() {},
+      close: async () => true,
+      remove: async () => {},
+    };
+    const output = buildExecForegroundResult({
+      outcome: {
+        status: "completed",
+        exitCode: 0,
+        exitSignal: null,
+        durationMs: 1,
+        aggregated: "x",
+        timedOut: false,
+      },
+      session: { totalOutputChars: 128, output: { length: 1 }, outputFile },
+    });
+    expect(output.details).toMatchObject({
+      spill: { path: outputFile.path, truncated: true },
+    });
+    expect(output.content[0]).toMatchObject({
+      text: expect.stringContaining("file limit was discarded"),
+    });
   });
 
   it("preserves ordering with multiple tool calls and partial results", () => {
@@ -226,7 +384,7 @@ describe("installSessionToolResultGuard", () => {
   });
 
   it("clears disabled-synthesis pending state across replacement and dropped calls", () => {
-    const { sm, guard } = setup({ allowSyntheticToolResults: false, allowedToolNames: ["read"] });
+    const { sm, guard } = setup({ allowSyntheticToolResults: false });
     sm.appendMessage(call());
     sm.appendMessage(call("call_2"));
     expect(guard.getPendingIds()).toEqual(["call_2"]);
@@ -234,7 +392,6 @@ describe("installSessionToolResultGuard", () => {
       asAppendMessage({
         role: "assistant",
         content: [
-          { type: "toolCall", id: "unknown", name: "write", arguments: {} },
           { type: "toolCall", id: "missing-input", name: "read" },
           { type: "toolCall", id: "bad-name", name: "invalid name", arguments: {} },
         ],

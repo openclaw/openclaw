@@ -7,8 +7,8 @@ import type {
   ToolsSchema,
   ToolPolicySchema,
 } from "./zod-schema.agent-runtime.js";
+type SchemaAgentToolsConfig = NonNullable<z.input<typeof AgentEntrySchema>["tools"]>;
 type SchemaToolsConfig = NonNullable<z.input<typeof ToolsSchema>>;
-// The web security preprocess erases input inference; parsed output retains its optional authoring shape.
 type ParsedToolsConfig = NonNullable<z.output<typeof ToolsSchema>>;
 type SchemaMediaConfig = NonNullable<SchemaToolsConfig["media"]>;
 type SchemaAudioConfig = NonNullable<SchemaMediaConfig["audio"]>;
@@ -29,11 +29,9 @@ export type MediaUnderstandingModelConfig = Omit<
 export type MediaUnderstandingConfig = Omit<SchemaAudioConfig, "scope" | "request"> & {
   scope?: MediaUnderstandingScopeConfig;
   request?: ConfiguredProviderRequest;
-  /** Ordered model list (fallbacks in order). */
   models?: MediaUnderstandingModelConfig[];
 };
 
-/** Per-capability defaults and policy. Models live only in tools.media.models. */
 export type MediaUnderstandingCapabilityConfig = Omit<MediaUnderstandingConfig, "models">;
 
 export type LinkModelConfig = NonNullable<
@@ -45,9 +43,7 @@ export type LinkToolsConfig = Omit<NonNullable<SchemaToolsConfig["links"]>, "sco
 };
 
 export type MediaToolsConfig = {
-  /** Canonical model list for image/audio/video, selected by capability tags. */
   models?: MediaUnderstandingModelConfig[];
-  /** Max concurrent media understanding runs. */
   concurrency?: number;
   image?: MediaUnderstandingCapabilityConfig;
   audio?: MediaUnderstandingCapabilityConfig;
@@ -66,8 +62,8 @@ export type CodeModeConfig = NonNullable<SchemaToolsConfig["codeMode"]>;
 export type ToolAllowDenyPolicyConfig = NonNullable<z.input<typeof ToolPolicySchema>>;
 
 export type ToolPolicyConfig = ToolAllowDenyPolicyConfig & {
-  /** Built-in profile used as the base policy before allow/deny merges. */
   profile?: ToolProfileId;
+  exec?: { mode?: ExecToolConfig["mode"] };
 };
 
 export type GroupToolPolicyConfig = ToolAllowDenyPolicyConfig;
@@ -85,8 +81,6 @@ export function parseToolsBySenderTypedKey(
     if (!lowered.startsWith(prefix)) {
       continue;
     }
-    // Preserve the original value casing after the typed prefix; usernames and
-    // display names can be case-sensitive in channel-specific matching code.
     return {
       type,
       value: trimmed.slice(prefix.length),
@@ -95,34 +89,22 @@ export function parseToolsBySenderTypedKey(
   return undefined;
 }
 
-/**
- * Per-sender overrides.
- *
- * Use explicit key prefixes:
- * - channel:<channelId>:<senderId>
- * - id:<senderId>
- * - e164:<phone>
- * - username:<handle>
- * - name:<display-name>
- * - * (wildcard)
- *
- * Doctor migrates retired unprefixed config keys to id: entries before runtime use.
- */
 export type GroupToolPolicyBySenderConfig = Record<string, GroupToolPolicyConfig>;
 
-export type ExecToolConfig = Omit<NonNullable<SchemaToolsConfig["exec"]>, "safeBinProfiles"> & {
-  /** Preserve readonly authoring fixtures accepted by the safe-bin policy owner. */
+type WithExecProfiles<T> = Omit<NonNullable<T>, "safeBinProfiles"> & {
   safeBinProfiles?: Record<string, SafeBinProfileFixture>;
 };
+
+export type ExecToolConfig = WithExecProfiles<SchemaToolsConfig["exec"]>;
 
 export type GitHubToolIdentityConfig = NonNullable<SchemaToolsConfig["github"]>;
 
 export type AgentToolsConfig = Omit<
-  NonNullable<z.input<typeof AgentEntrySchema>["tools"]>,
+  SchemaAgentToolsConfig,
   "toolsBySender" | "exec" | "elevated"
 > & {
   toolsBySender?: GroupToolPolicyBySenderConfig;
-  exec?: ExecToolConfig;
+  exec?: WithExecProfiles<SchemaAgentToolsConfig["exec"]>;
   elevated?: {
     enabled?: boolean;
     allowFrom?: AgentElevatedAllowFromConfig;
@@ -143,5 +125,4 @@ export type ToolsConfig = Omit<
 
 export type MessageToolsConfig = NonNullable<SchemaToolsConfig["message"]>;
 
-/** Required Gateway model-tool ceiling, separate from ordinary additive tool grants. */
 export type GatewayToolPolicyConfig = NonNullable<SchemaToolsConfig["gatewayPolicy"]>;

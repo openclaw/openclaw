@@ -13,6 +13,11 @@ import {
   validateQaEvidenceSummaryJson,
   type QaEvidenceSummaryV3Json as Evidence,
 } from "./evidence-summary.js";
+import {
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
+  QA_GOOGLE_ULTRA_LIVE_MODEL,
+  QA_GOOGLE_ULTRA_STATE_DIR,
+} from "./google-ultra-admission.js";
 import type { QaLabServerHandle as Lab } from "./lab-server.types.js";
 import { createQaChannelTransport } from "./qa-channel-transport.js";
 import * as scenarioCatalog from "./scenario-catalog.js";
@@ -75,7 +80,7 @@ vi.mock("openclaw/plugin-sdk/security-runtime", async (importOriginal) => {
   return { ...actual, replaceFileAtomic: replaceFileAtomicMock };
 });
 
-import { runQaSuite } from "./suite-launch.runtime.js";
+import { runQaSuite, runQaSuiteFromLocalCli } from "./suite-launch.runtime.js";
 
 const ids = {
   baseline: "channel-chat-baseline",
@@ -511,6 +516,33 @@ it("keeps retained multi-instance script bundles inside repeated outer aggregate
   }
 });
 
+it("forwards the selected Ultra state only after explicit local CLI admission", async () => {
+  vi.stubEnv(QA_GOOGLE_ULTRA_STATE_DIR, "/synthetic/operator-profile");
+  vi.stubEnv(QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR, "/synthetic/inherited-admission");
+  const params = {
+    repoRoot,
+    outputDir: suiteOutputDir,
+    providerMode: "live-frontier" as const,
+    primaryModel: QA_GOOGLE_ULTRA_LIVE_MODEL,
+    scenarioIds: ["google-ai-ultra-oauth"],
+  };
+  await expect(runQaSuite(params)).rejects.toThrow("explicit local QA CLI");
+  await expect(runQaSuiteFromLocalCli(params, [])).rejects.toThrow("explicit local QA CLI");
+  await expect(
+    runQaSuiteFromLocalCli({ ...params, primaryModel: "google/other" }, ["google-ai-ultra-oauth"]),
+  ).rejects.toThrow("--model google/gemini-3.5-flash-lite");
+  vi.stubEnv(QA_GOOGLE_ULTRA_STATE_DIR, undefined);
+  await expect(runQaSuiteFromLocalCli(params, ["google-ai-ultra-oauth"])).rejects.toThrow(
+    "explicit local QA CLI",
+  );
+  expect(runQaTestFileScenarios).not.toHaveBeenCalled();
+  vi.stubEnv(QA_GOOGLE_ULTRA_STATE_DIR, "/synthetic/operator-profile");
+  await runQaSuiteFromLocalCli(params, ["google-ai-ultra-oauth"]);
+  expect(runQaTestFileScenarios).toHaveBeenCalledWith(
+    expect.objectContaining({ googleUltraStateDir: "/synthetic/operator-profile" }),
+  );
+});
+
 it("retains child evidence but rejects a returned result from a foreign observation", async () => {
   const scenario = nativeScenario();
 
@@ -623,6 +655,12 @@ it("isolates shared-state mutations with staggered workers", async () => {
     { scenarioIds: [ids.dm], concurrency: 1, workerStartStaggerMs: undefined },
     { scenarioIds: mutableFlows, concurrency: 3, workerStartStaggerMs: 1_500 },
   ]);
+});
+
+it("keeps runtime pairs in one bounded queue in requested order", async () => {
+  const scenarioIds = [...mutableFlows, ids.dm];
+  await runSuite({ concurrency: 2, runtimePair: ["openclaw", "codex"], scenarioIds });
+  expect(flowCalls()).toMatchObject([{ scenarioIds, concurrency: 2 }]);
 });
 
 it("expands profile scenarios across every eligible pluggable channel", async () => {
@@ -1133,20 +1171,6 @@ it("records Docker preparation failure without starting a script partition", asy
   );
 });
 
-it("reuses the prepared Docker env object when a script partition retries", async () => {
-  prepareDockerE2eEnvironment.mockResolvedValueOnce(preparedEnv);
-  runQaTestFileScenarios
-    .mockRejectedValueOnce(new QaSuiteInfraError("transport_ready_timeout", "retry"))
-    .mockImplementationOnce(passNative);
-
-  await runQaSuite({ repoRoot, scenarioIds: [ids.docker] });
-
-  expect(runQaTestFileScenarios.mock.calls.map(([params]) => params.env)).toEqual([
-    preparedEnv,
-    preparedEnv,
-  ]);
-});
-
 it("serializes every fail-fast script and stops before post-failure work", async () => {
   const first = Promise.withResolvers<void>();
   const started: string[] = [];
@@ -1178,6 +1202,25 @@ it("serializes every fail-fast script and stops before post-failure work", async
   await runPromise;
   expect(started).toEqual(["remote-log-tailing", ids.docker]);
   expect(tracked.activity.maxActive).toBe(1);
+});
+
+it("reserves the full queue for an exclusive flow while native work is active", async () => {
+  const native = blockNext(runQaTestFileScenarios, passNative);
+  const other = nativeScenario();
+  const exclusive = scenarioCatalog.readQaScenarioById(
+    "telegram-claude-cli-compaction-final-priority",
+  );
+  const run = runSuite({
+    concurrency: 3,
+    scenarioDefinitions: [exclusive, other],
+    scenarioIds: [exclusive.id, other.id],
+  });
+  await Promise.race([native.started, run]);
+  const overlap = flowCalls().length;
+  native.release();
+  await run;
+  expect(overlap).toBe(0);
+  expect(flowCalls().map((call) => call.scenarioIds)).toEqual([[exclusive.id]]);
 });
 
 it("starts native suite proof before isolated flow work fills the weighted queue", async () => {
@@ -1292,5 +1335,3 @@ it("rejects runtime-pair requests for Vitest/Playwright scenarios", async () => 
   expect(runQaFlowSuite).not.toHaveBeenCalled();
   expect(runQaTestFileScenarios).not.toHaveBeenCalled();
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -332,7 +332,7 @@ suite.define(() => {
     const projectTrigger = page.locator("#new-session-project-trigger");
     await choosePackagesFolder(page);
     await placeTrigger.click();
-    await button(page, "New worktree Isolated copy of the repo", true).click();
+    await button(page, "New worktree", true).click();
     await checkoutBaseRefInput(page).fill("release/next");
     await page.getByLabel("Name", { exact: true }).fill("remembered-task");
     await page.keyboard.press("Escape");
@@ -348,7 +348,7 @@ suite.define(() => {
     await expectLabel(projectTrigger, "packages");
     await pollLocatorText(
       page.locator("#new-session-where-trigger .new-session-page__trigger-label"),
-    ).toBe("Local");
+    ).toBe("This computer");
     await expectAttribute(placeTrigger, "data-worktree", "true");
     await placeTrigger.click();
     await expectValue(checkoutBaseRefInput(page), "release/next");
@@ -434,18 +434,7 @@ suite.define(() => {
         "agents.list": mainAgentList(),
         "fs.listDir": FOLDER_LISTINGS,
         "projects.list": { projects: [], recents: [] },
-        "users.prefs.get": {
-          sequence: [
-            { status: "ok", entries: {} },
-            {
-              status: "ok",
-              entries: {
-                "new-session.migration.v1": true,
-                "new-session.v1:main": REMEMBERED_PROJECT,
-              },
-            },
-          ],
-        },
+        "users.prefs.get": { status: "ok", entries: {} },
         "users.prefs.set": { status: "ok" },
         "worktrees.branches": GIT_BRANCHES,
       },
@@ -455,13 +444,20 @@ suite.define(() => {
     expect(migrated.params).toMatchObject({
       entries: { "new-session.v1:main": REMEMBERED_PROJECT },
     });
+    await gateway.setMethodResponse("users.prefs.get", {
+      status: "ok",
+      entries: {
+        "new-session.migration.v1": true,
+        "new-session.v1:main": REMEMBERED_PROJECT,
+      },
+    });
     const trigger = page.locator("#new-session-project-trigger");
     const checkoutTrigger = page.locator("#new-session-checkout-trigger");
     await expectLabel(trigger, "packages");
     await expectAttribute(checkoutTrigger, "data-worktree", "true");
     await captureProjectUiProof(suite, page, "identity-preferences-migrated.png");
     await returnToDraft(page);
-    await waitForRequestCount(gateway, 2, "users.prefs.get");
+    await waitForRequestCount(gateway, 2, "users.prefs.get", {}, { exactParams: true });
     await waitForRequestCount(gateway, 1, "users.prefs.set");
     await gateway.deferNext("users.prefs.set");
     const newSession = page.locator("openclaw-new-session-page");
@@ -522,7 +518,7 @@ suite.define(() => {
     await choosePackagesFolder(page);
     const placeTrigger = page.locator("#new-session-checkout-trigger");
     await placeTrigger.click();
-    await button(page, "New worktree Isolated copy of the repo", true).click();
+    await button(page, "New worktree", true).click();
     await page.keyboard.press("Escape");
     const newSession = page.locator("openclaw-new-session-page");
     const modelSelect = newSession.locator('[data-chat-model-select="true"]');
@@ -540,7 +536,6 @@ suite.define(() => {
     await page.locator(".new-session-page__message").fill("keep both remembered choices");
     const start = button(page, "Start session");
     await expect.poll(() => start.isDisabled()).toBe(true);
-    // Discovery failure must preserve isolation intent while keeping submission gated.
     await gateway.rejectDeferred("worktrees.branches", {
       code: "UNAVAILABLE",
       message: "branch lookup unavailable",
@@ -551,7 +546,6 @@ suite.define(() => {
     expect(await gateway.getRequests("chat.metadata")).toHaveLength(metadataRequests);
     await waitForCommittedNewSessionDraft(page, "keep both remembered choices", 0);
     await page.reload();
-    // Refilling would race persisted-draft restoration; wait for its actual value.
     await expectValue(page.locator(".new-session-page__message"), "keep both remembered choices");
     await expectAttribute(modelSelect, "data-chat-select-value", "anthropic/claude-sonnet-4-6");
     await expectAttribute(placeTrigger, "data-worktree", "true");

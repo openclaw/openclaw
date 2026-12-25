@@ -27,16 +27,14 @@ closed `---` YAML 1.2 frontmatter block. Every record has:
 - Optional `aliases`, `tags`, and stable-ID `dependencies`.
 
 Identity comes from the `id`, never from the filename, title, or alias. Unknown
-frontmatter survives reads and page saves. Duplicate IDs stay listed, but exact
-lookup returns no record for them. Files with an invalid envelope or YAML stay on
-disk and appear in diagnostics. Typed records with invalid ontology data or
-references stay inspectable and are marked invalid.
+frontmatter is kept. Exact lookup returns no record for a duplicate ID. Files with
+invalid YAML or ontology data stay on disk and appear in diagnostics.
 
 ### Pages
 
 A page has a domain `type` and ontology-defined `fields`. Without a declared
-type, ordered ontology path prefixes classify it at read time without rewriting
-the file. Entity types (person, company, project, and others) are pages. A
+type, its path classifies it. Entity types (person, company, project, and others)
+are pages. A
 project's optional `fields.status` is `active`, `paused`, `completed`, or
 `cancelled`, independent of record lifecycle.
 
@@ -58,14 +56,21 @@ are stored as one directed edge and traversed in both directions.
 
 | Field                       | Applies to          | Meaning                                                     |
 | --------------------------- | ------------------- | ----------------------------------------------------------- |
-| `occurred_at`               | Claim               | Date or timestamp of the source event or statement          |
+| `occurred_at`               | Claim               | Known day or timestamp of the source event or statement     |
+| `claim_occurrence`          | Claim               | Tagged partial period and verified correction provenance    |
 | `owner`                     | Commitment claim    | Known owner page ID; omit if unknown                        |
 | `due_at`                    | Commitment claim    | Source due date or timestamp; never schedules work          |
 | `valid_from`, `valid_until` | Claim, relationship | UTC validity interval, inclusive start and exclusive end    |
 | `expires_at`                | Claim, relationship | UTC instant after which the assertion leaves active results |
 
-Occurrence and due values accept a real `YYYY-MM-DD` date or a timestamp with
-seconds and an explicit `Z` or numeric offset. No midnight or time zone is
+A tool input of `occurred_at: "2025-01"` writes a `claim_occurrence` block with
+`format: knowledge-occurrence-v1` and `period: "2025-01"`. A year-only event
+uses a quoted `YYYY` period. A date-only correction can also retain
+`originalPeriod`, which requires `citation` (the passage key) and
+`excerptSha256`. Keep the source precision when editing a vault by hand.
+
+The stored `occurred_at` and `due_at` fields accept a real `YYYY-MM-DD` date or a
+timestamp with seconds and an explicit `Z` or numeric offset. No midnight or time zone is
 inferred. Validity and expiry accept UTC timestamps. Unknown values must be
 omitted, not empty strings. Expired, not-yet-valid, and ended assertions leave
 active lookup, search, and connections; occurrence and due dates do not affect
@@ -76,8 +81,8 @@ eligibility.
 `knowledge_correct` and `knowledge_withdraw` write `supersedes`,
 `superseded_by`, and `lifecycle_change: {reason, at, actor, request_id}`.
 `knowledge_merge` writes `lifecycle: merged` and `merged_into` on the absorbed
-page and `merged_from` on the survivor. These fields are never accepted as
-arbitrary metadata. See [Corrections and merges](/plugins/knowledge/corrections).
+page and `merged_from` on the survivor. You cannot set these fields yourself. See
+[Corrections and merges](/plugins/knowledge/corrections).
 
 ### Automatic recall block
 
@@ -102,10 +107,8 @@ project keys without newlines or angle brackets. An invalid block produces an
 
 ### Displayed author
 
-Read responses can include `writtenByAgentId` when the current revision has
-journaled agent provenance. The UI shows it as "Saved by". Operator saves,
-external edits, and imports without agent provenance have no byline. Source and
-speaker attribution are separate.
+The UI shows "Saved by" when an agent saved the current revision. Operator saves,
+external edits, and imports have no byline.
 
 ## Ontology
 
@@ -144,30 +147,27 @@ definitions:
 ```
 
 Other local manifests live under `ontologies/` in the same partition. `extends`
-resolves by manifest name, not path or URL. The active manifest is always
-`ontology.yaml`; unused manifests do not activate. Malformed active manifests,
-missing dependencies, duplicate names, cycles, and chains longer than eight
-manifests prevent activation. There are no network imports and no last-known-good
-fallback.
+resolves by manifest name, not path or URL. An active manifest does not load if
+it is malformed, has a missing dependency, a duplicate name, or a cycle, or
+extends more than eight levels.
 
 ### Composition rules
 
 - One parent per manifest. Precedence is child, then borrowed, then nearest
   parent, then earlier ancestors.
-- An override replaces the whole definition. Fields, aliases, prefixes, endpoint
-  constraints, and flags are not deep-merged.
+- An override replaces the whole definition; nothing is deep-merged.
 - `directory` is the primary filing location. Filing elsewhere is a diagnostic,
-  not a move or an invalid record.
-- `aliases` form a symmetric, transitive query graph. They do not rename records,
-  activate types, widen endpoint constraints, or mean "subtype of".
-- Page and relationship names share one namespace. Changing an inherited name's
-  kind is rejected.
+  not an error.
+- `aliases` widen queries in both directions. They do not rename records, widen
+  endpoint constraints, or mean "subtype of".
+- Page and relationship names share one namespace. You cannot change an inherited
+  name's kind.
 - Omitted relationship endpoint constraints allow any page type; nonempty
   `from_types`/`to_types` restrict exact type names.
 - Primitives (`entity`, `media`, `temporal`, `annotation`, `concept`) group types
   for display. They add no fields or behavior.
-- `behaviors: {extractable, expert_routing}` are declarations only. No extraction
-  or expert service runs.
+- `behaviors: {extractable, expert_routing}` are declarations only and start
+  nothing.
 - `fields` support `string`, `number`, `boolean`, and string-array values, with
   optional `required` and string enumerations.
 
@@ -180,14 +180,12 @@ borrow_from:
     relationships: [investigates]
 ```
 
-Requested definitions that do not exist are rejected. For overlapping donors,
-root page overrides use the last borrowed declaration and new definitions use the
-first. Prefer disjoint donors.
+Requested definitions that do not exist are rejected. Prefer donors that do not
+overlap.
 
 ### Default vocabulary
 
-The default ontology is adapted from gbrain's `gbrain-base-v2` pack. It has 19
-page types and 19 relationships.
+The default ontology has 19 page types and 19 relationships.
 
 | Page type       | Category   | Notes                                             |
 | --------------- | ---------- | ------------------------------------------------- |
@@ -222,33 +220,25 @@ All shipped fields are optional; extensions can require fields.
 
 ### Fingerprints
 
-The SHA-256 fingerprint covers the canonical effective definitions plus the
-active name and version. Parent or donor edits that change effective definitions
-change it; formatting, comments, key order, and unused declarations do not.
-Assertion writes require the current fingerprint, so an ontology change between
-read and write is rejected.
+The fingerprint identifies the active definitions. Saving a claim or relationship
+requires the current fingerprint, so read it again after you change the ontology.
 
 ## Filenames and links
 
 New records get a title-based filename in the ontology's directory, such as
-`people/ada-lovelace.md`. Collisions receive a short ID suffix. Saves keep the
-current path, and external renames keep identity. After a rename, read the record
-again before editing: observation can advance its revision even when the bytes
-are unchanged.
+`people/ada-lovelace.md`. Renaming a file keeps the record's identity. Read the
+record again before editing it, because its revision can change.
 
 Inside saved pages:
 
 - `[[path/to/page|Label]]`, `[[Title]]`, `[[Alias]]`, and relative Markdown `.md`
-  links resolve against the authorized catalog. Wikilink paths may omit `.md`.
-  Links to a merged page resolve to its survivor.
-- Ambiguous and missing targets stay unlinked and are diagnosed; they do not
-  invalidate the page.
-- Code, image destinations, raw HTML, and generated
-  `<!-- backlinks:start --> … <!-- backlinks:end -->` sections add no links.
-- HTML comments are not rendered but stay in the stored file. Other raw HTML is
-  escaped.
-- References and backlinks are recomputed from each scan, not stored.
-- Cite sources inline as readable wikilinks with line locators in the label.
-  Hashes and ranges stay in structured evidence.
+  links resolve within the partition. Wikilink paths may omit `.md`. Links to a
+  merged page resolve to its survivor.
+- In Markdown links, write `#` in a filename as `%23`: `plan%23v2.md` targets
+  `plan#v2.md`.
+- Ambiguous and missing targets stay unlinked and appear in diagnostics.
+- Links in code, image destinations, raw HTML, and generated
+  `<!-- backlinks:start --> … <!-- backlinks:end -->` sections are ignored.
+- Raw HTML is escaped, and HTML comments are not rendered.
 
 A Markdown link is navigation, not evidence of a typed relationship.

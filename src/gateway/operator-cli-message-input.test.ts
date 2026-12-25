@@ -24,7 +24,6 @@ describe("operator CLI message input", () => {
   const session: GatewayOptions = { method: "sessions.send", scopes: ["operator.admin"] };
   const agent: GatewayOptions = { method: "agent", scopes: ["operator.admin"] };
   const taskCompletion = /task completion path/;
-  const attribution = /inter-session attribution/;
   const configuration = /configuration resolution reached/;
   const cliName = {
     method: "sessions.send",
@@ -49,10 +48,10 @@ describe("operator CLI message input", () => {
       configuration,
       1,
     ],
-    ["shell session", callGatewayCli, session, "exec", undefined, attribution, 0],
-    ["shell agent", callGatewayCli, agent, "exec", undefined, attribution, 0],
-    ["CLI name", callGateway, cliName, "exec", undefined, attribution, 0],
-    ["CLI mode", callGateway, cliMode, "exec", undefined, attribution, 0],
+    ["shell session", callGatewayCli, session, "exec", undefined, configuration, 1],
+    ["shell agent", callGatewayCli, agent, "exec", undefined, configuration, 1],
+    ["CLI name", callGateway, cliName, "exec", undefined, configuration, 1],
+    ["CLI mode", callGateway, cliMode, "exec", undefined, configuration, 1],
     ["backend defaults", callGateway, { method: "agent" }, "exec", undefined, configuration, 1],
   ] as const)(
     "guards %s before configuration resolution",

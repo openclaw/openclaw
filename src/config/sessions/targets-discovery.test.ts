@@ -1,4 +1,3 @@
-// Session store discovery covers configured, retired, and recovery targets.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
@@ -24,28 +23,34 @@ import {
 } from "./targets.test-support.js";
 
 describe("resolveAgentSessionStoreTargetsSync", () => {
-  it("resolves one requested agent store from the direct path", async () => {
-    await withTempHome(async (home) => {
-      const customRoot = path.join(home, "custom-state");
-      const storePaths = await createAgentSessionStores(customRoot, ["main", "codex"]);
-      const cfg: OpenClawConfig = {
-        ...createCustomRootCfg(customRoot, "main"),
-        agents: { entries: { main: {}, codex: {} } },
-      };
-      const enumerateAgentDirs = vi.spyOn(sessionDirs, "resolveAgentSessionDirsFromAgentsDirSync");
-      try {
-        expect(resolveAgentSessionStoreTargetsSync(cfg, "codex", { env: process.env })).toEqual([
-          {
-            agentId: "codex",
-            storePath: storePaths.codex,
-          },
-        ]);
-        expect(enumerateAgentDirs).not.toHaveBeenCalled();
-      } finally {
-        enumerateAgentDirs.mockRestore();
-      }
-    });
-  });
+  it.each([
+    ["direct", resolveAgentSessionStoreTargetsSync],
+    ["existing-only", resolveExistingAgentSessionStoreTargetsSync],
+  ] as const)(
+    "resolves one requested %s agent store without broad directory discovery",
+    async (_name, resolve) => {
+      await withTempHome(async (home) => {
+        const customRoot = path.join(home, "custom-state");
+        const storePaths = await createAgentSessionStores(customRoot, ["main", "codex"]);
+        const cfg: OpenClawConfig = {
+          ...createCustomRootCfg(customRoot, "main"),
+          agents: { entries: { main: {}, codex: {} } },
+        };
+        const enumerateAgentDirs = vi.spyOn(
+          sessionDirs,
+          "resolveAgentSessionDirsFromAgentsDirSync",
+        );
+        try {
+          expect(resolve(cfg, "codex", { env: process.env })).toEqual([
+            { agentId: "codex", storePath: storePaths.codex },
+          ]);
+          expect(enumerateAgentDirs).not.toHaveBeenCalled();
+        } finally {
+          enumerateAgentDirs.mockRestore();
+        }
+      });
+    },
+  );
 
   it("finds discovered directories whose names normalize to the requested agent", async () => {
     await withTempHome(async (home) => {
@@ -66,26 +71,6 @@ describe("resolveAgentSessionStoreTargetsSync", () => {
 });
 
 describe("resolveExistingAgentSessionStoreTargetsSync", () => {
-  it("resolves configured stores without broad directory discovery", async () => {
-    await withTempHome(async (home) => {
-      const customRoot = path.join(home, "custom-state");
-      const storePaths = await createAgentSessionStores(customRoot, ["main", "codex"]);
-      const cfg: OpenClawConfig = {
-        ...createCustomRootCfg(customRoot, "main"),
-        agents: { entries: { main: {}, codex: {} } },
-      };
-      const enumerateAgentDirs = vi.spyOn(sessionDirs, "resolveAgentSessionDirsFromAgentsDirSync");
-      try {
-        expect(
-          resolveExistingAgentSessionStoreTargetsSync(cfg, "codex", { env: process.env }),
-        ).toEqual([{ agentId: "codex", storePath: storePaths.codex }]);
-        expect(enumerateAgentDirs).not.toHaveBeenCalled();
-      } finally {
-        enumerateAgentDirs.mockRestore();
-      }
-    });
-  });
-
   it("requires agent-specific rows instead of fixed-store file existence", async () => {
     await withTempHome(async (home) => {
       const storePath = path.join(home, "shared", "sessions.json");
@@ -264,10 +249,12 @@ describe("resolveAllAgentSessionStoreTargetsSync", () => {
         expect.objectContaining({ agentId: "ops", storePath: storePaths.ops }),
       );
       expect(countMatching(targets, (target) => target.storePath === storePaths.ops)).toBe(1);
+      const excludeTarget = vi.fn(() => false);
       const scoped = resolveAllAgentSessionStoreTargetsSync(
         createCustomRootCfg(path.join(home, "custom-state")),
-        { env: process.env, agentIds: new Set(["retired-agent"]) },
+        { env: process.env, agentIds: new Set(["retired-agent"]), excludeTarget },
       );
+      expect(excludeTarget).not.toHaveBeenCalledWith(expect.objectContaining({ agentId: "ops" }));
       expect(scoped).toEqual([
         { agentId: "retired-agent", storePath: storePaths["Retired Agent"] },
       ]);
@@ -410,19 +397,6 @@ describe("resolveAllAgentSessionStoreTargetsSync", () => {
           storePath: mainStorePath,
         },
       ]);
-      expect(
-        targets.some((target) => target.storePath === path.join(junkSessionsDir, "sessions.json")),
-      ).toBe(false);
-      expect(
-        targets.some(
-          (target) => target.storePath === path.join(collisionSessionsDir, "sessions.json"),
-        ),
-      ).toBe(false);
-      expect(
-        targets.some(
-          (target) => target.storePath === path.join(whitespaceSessionsDir, "sessions.json"),
-        ),
-      ).toBe(false);
     });
   });
 });

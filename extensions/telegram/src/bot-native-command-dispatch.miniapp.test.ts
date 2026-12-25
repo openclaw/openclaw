@@ -47,10 +47,10 @@ it("registers and dispatches session /dashboard separately from owner-only /cont
     .filter(([method]) => method === "setMyCommands")
     .map(([, payload]) => payload as { commands: BotCommand[]; language_code?: string })
     .find(({ language_code }) => !language_code)?.commands;
-  expect(menu?.filter(({ command }) => command === "dashboard")).toHaveLength(1);
-  expect(menu?.filter(({ command }) => command === "controlui")).toEqual([
-    { command: "controlui", description: "Open the OpenClaw Control UI" },
-  ]);
+  const menuNames = menu?.map(({ command }) => command);
+  expect(menuNames).toContain("commands");
+  expect(menuNames).not.toContain("dashboard");
+  expect(menuNames).not.toContain("controlui");
 
   apiCalls.mockClear();
   await bot.handleUpdate({ update_id: 1001, message: commandMessage("/controlui") });
@@ -67,9 +67,9 @@ it("registers and dispatches session /dashboard separately from owner-only /cont
   const granted = sentMessage();
   expect(granted).toEqual(
     expect.objectContaining({
-      text: "Open OpenClaw Control UI.",
+      text: "Open OpenClaw.",
       reply_markup: {
-        inline_keyboard: [[{ text: "Open Control UI", web_app: { url: expect.any(String) } }]],
+        inline_keyboard: [[{ text: "Open OpenClaw", web_app: { url: expect.any(String) } }]],
       },
     }),
   );

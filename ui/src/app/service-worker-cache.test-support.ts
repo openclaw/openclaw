@@ -11,14 +11,18 @@ const serviceWorkerPath = path.join(here, "../../public/sw.js");
 export type ServiceWorkerFetchRequest = Pick<
   Request,
   "url" | "method" | "mode" | "cache" | "headers"
->;
+> &
+  Partial<Pick<Request, "credentials" | "destination" | "redirect">>;
 type CacheRequest = string | ServiceWorkerFetchRequest;
+const importMap = JSON.stringify({
+  imports: { "./assets/_app.js": "./assets/app-AbCd1234.js" },
+});
 export const offlineBootFixture = {
   id: "fixture",
   routes: ["/chat", "/new", "/settings", "/settings/connection"],
   routePrefixes: ["/chat/", "/dashboard/", "/settings/agents/"],
-  html: '<!doctype html><html><head><script src="./assets/app-AbCd1234.js"></script></head><body>generic shell</body></html>',
-  csp: "default-src 'self'; base-uri 'none'",
+  html: `<!doctype html><html><head><script type="importmap">${importMap}</script><script src="./assets/app-AbCd1234.js"></script></head><body>generic shell</body></html>`,
+  csp: `default-src 'self'; base-uri 'none'; script-src 'self' 'sha256-${createHash("sha256").update(importMap).digest("base64")}'`,
   assets: [
     {
       path: "assets/app-AbCd1234.js",
@@ -132,6 +136,7 @@ export function createFetchServiceWorker(
     URL,
     Response,
     crypto: webcrypto,
+    TextEncoder,
     btoa,
     AbortController,
     setTimeout,
@@ -238,7 +243,12 @@ export function createFetchServiceWorker(
             `${scope}__openclaw__/assistant-media?source=media://inbound/image`,
           method: requestOptions.method ?? "GET",
           mode: requestOptions.mode ?? "cors",
-          cache: requestOptions.cache ?? "default",
+          credentials: requestOptions.credentials,
+          destination: requestOptions.destination,
+          redirect: requestOptions.redirect,
+          get cache() {
+            return requestOptions.cache ?? "default";
+          },
           headers: requestOptions.headers ?? new Headers(),
         },
         clientId: requestOptions.clientId ?? "requesting-window",

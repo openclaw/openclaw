@@ -53,6 +53,7 @@ vi.mock("./launchd-runtime.js", async (original) => ({
     port: null,
     probeHosts: [],
   }),
+  launchAgentNeedsReloadSync: () => false,
 }));
 // mock-isolation: Backup compensation mutates only the fixture's task registration and policy.
 vi.mock("./schtasks-exec.js", () => ({

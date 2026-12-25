@@ -1,22 +1,22 @@
-/** Dependency-light ownership metadata for plugin-contributed agent tools. */
 import type { McpCodexToolAnnotations } from "../agents/mcp-codex-tool-approval.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy-shared.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { McpCodexToolApprovalMode } from "../config/types.mcp.js";
+import type { PluginToolMetadataRegistration } from "./host-hooks.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
-import type { PluginRegistry } from "./registry-types.js";
 
-/** MCP bridge metadata attached to plugin tools surfaced through agent tool lists. */
+export const MCP_LISTED_INPUT_SCHEMA = Symbol("mcpListedInputSchema");
+
 export type PluginToolMcpMeta = {
+  [MCP_LISTED_INPUT_SCHEMA]?: AnyAgentTool["parameters"] | null;
   serverName: string;
   safeServerName: string;
   toolName: string;
   operation: "tool" | "resources_list" | "resources_read" | "prompts_list" | "prompts_get";
   excludedFromOpenClawCatalog?: true;
   deniedBySession?: true;
-  /** Server-level instructions advertised by this tool's MCP server, if any. */
+  closedWorld?: true;
   instructions?: string;
-  /** Trusted requester OAuth sign-in bootstrap; exempt from per-call MCP approval. */
   oauthConnectBootstrap?: true;
   codexApproval?: {
     mode?: McpCodexToolApprovalMode;
@@ -28,7 +28,6 @@ export type PluginToolMcpMeta = {
   };
 };
 
-/** Runtime metadata used to trace an agent tool back to its owning plugin registration. */
 type PluginToolMeta = {
   pluginId: string;
   kind?: PluginManifestRecord["kind"];
@@ -36,23 +35,23 @@ type PluginToolMeta = {
   workspaceAccess?: boolean | "execute";
   replaySafe?: boolean;
   sideEffecting?: boolean;
+  alwaysLoadedRank?: number;
+  alwaysLoadedPluginId?: string;
   trustedLocalMedia?: boolean;
+  ownerUnverified?: true;
   mcp?: PluginToolMcpMeta;
 };
 
 const pluginToolMeta = new WeakMap<object, PluginToolMeta>();
 
-/** Attaches plugin ownership metadata to a concrete agent tool instance. */
 export function setPluginToolMeta(tool: AnyAgentTool, meta: PluginToolMeta): void {
   pluginToolMeta.set(tool, meta);
 }
 
-/** Reads plugin ownership metadata for a concrete agent tool instance. */
-export function getPluginToolMeta(tool: AnyAgentTool): PluginToolMeta | undefined {
+export function getPluginToolMeta(tool: Pick<AnyAgentTool, "name">): PluginToolMeta | undefined {
   return pluginToolMeta.get(tool);
 }
 
-/** Shared catalog/report provenance; names never establish a tool's owner. */
 export function classifyAgentToolSource(tool: object): {
   source: "openclaw" | "mcp";
   sourceName: string;
@@ -70,7 +69,6 @@ export function classifyAgentToolSource(tool: object): {
   return { source: "openclaw", sourceName: pluginId || "core" };
 }
 
-/** Copies plugin ownership metadata when wrappers replace a tool object. */
 export function copyPluginToolMeta(source: AnyAgentTool, target: AnyAgentTool): void {
   const meta = pluginToolMeta.get(source);
   if (meta) {
@@ -78,14 +76,14 @@ export function copyPluginToolMeta(source: AnyAgentTool, target: AnyAgentTool): 
   }
 }
 
-/** Builds a collision-proof key for plugin-owned tool metadata lookups. */
-function buildPluginToolMetadataKey(pluginId: string, toolName: string): string {
+export function buildPluginToolMetadataKey(pluginId: string, toolName: string): string {
   return JSON.stringify([pluginId, toolName]);
 }
 
-/** Prepare an ownership-scoped lookup from the caller's admitted metadata. */
-export function createPluginToolMetadataLookup(entries: PluginRegistry["toolMetadata"] = []) {
-  const byOwnerAndName = new Map<string, PluginRegistry["toolMetadata"][number]["metadata"]>();
+export function createPluginToolMetadataLookup(
+  entries: readonly { pluginId: string; metadata: PluginToolMetadataRegistration }[] = [],
+) {
+  const byOwnerAndName = new Map<string, PluginToolMetadataRegistration>();
   for (const { pluginId, metadata } of entries) {
     byOwnerAndName.set(buildPluginToolMetadataKey(pluginId, metadata.toolName), metadata);
   }
@@ -93,7 +91,6 @@ export function createPluginToolMetadataLookup(entries: PluginRegistry["toolMeta
     byOwnerAndName.get(buildPluginToolMetadataKey(pluginId, toolName));
 }
 
-/** Binds a side-effect declaration to the concrete plugin tool that owns it. */
 export function getPluginToolSideEffectOwnerKey(tool: AnyAgentTool): string | undefined {
   const meta = getPluginToolMeta(tool);
   const toolName = normalizeToolPolicyName(tool.name);

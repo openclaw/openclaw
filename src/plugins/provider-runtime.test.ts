@@ -1,5 +1,4 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
-/** Exercises provider runtime loading, ordering, and manifest-backed discovery paths. */
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPluginMetadataSnapshot } from "../config/plugin-auto-enable.test-helpers.js";
@@ -13,6 +12,7 @@ import {
   createProviderRuntimeLogger,
   DEMO_SANITIZED_MESSAGE,
   DEMO_TOOL,
+  loadProviderRuntimeTestOwners,
   PROVIDER_RUNTIME_TEST_MODEL as MODEL,
 } from "./provider-runtime.test-support.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
@@ -59,6 +59,8 @@ const resolveProviderPolicySurfaceMock = vi
 const providerRuntimeWarnMock = vi.fn();
 
 let runtime: typeof import("./provider-runtime.js");
+let owners: Awaited<ReturnType<typeof loadProviderRuntimeTestOwners>>;
+let resolveProviderRuntimePlugin: typeof import("./provider-hook-runtime.js").resolveProviderRuntimePlugin;
 let getAiTransportHost: typeof import("@openclaw/ai").getAiTransportHost;
 let attachModelProviderRuntimePluginHandle: typeof import("./provider-hook-runtime.js").attachModelProviderRuntimePluginHandle;
 let resolveProviderPluginsForHooks: typeof import("./provider-hook-runtime.js").resolveProviderPluginsForHooks;
@@ -130,14 +132,14 @@ function providerParams<TContext extends Record<string, unknown>>(overrides: TCo
 function expectFailover(
   provider?: string,
   context: Omit<
-    Parameters<typeof runtime.classifyProviderFailoverSignalWithPlugin>[0]["context"],
+    Parameters<typeof owners.failover.classifyProviderFailoverSignalWithPlugin>[0]["context"],
     "provider"
   > = {
     errorMessage: "bad request",
   },
 ) {
   return expect(
-    runtime.classifyProviderFailoverSignalWithPlugin({
+    owners.failover.classifyProviderFailoverSignalWithPlugin({
       provider,
       context: { provider, ...context },
     }),
@@ -242,23 +244,19 @@ describe("provider-runtime", () => {
         ...createProviderHookRuntime({ ...nativePluginBindings.providerRegistry, ...providers }),
       };
     });
-    vi.doMock("./provider-external-auth.js", async () => {
-      const { createProviderExternalAuthResolver } =
-        await import("./provider-external-auth-core.js");
-      const hooks = await import("./provider-hook-runtime.js");
-      return createProviderExternalAuthResolver(hooks);
-    });
     vi.doMock("../logging/subsystem.js", () => ({
       createSubsystemLogger: () => createProviderRuntimeLogger(providerRuntimeWarnMock),
     }));
     runtime = await import("./provider-runtime.js");
+    owners = await loadProviderRuntimeTestOwners();
     ({ resolvePreparedExtraParams } =
       await import("../agents/embedded-agent-runner/extra-params.js"));
     ({
       attachModelProviderRuntimePluginHandle,
       resolveProviderPluginsForHooks,
       resolveLoadedProviderPluginsForHooks,
-    } = await import("./provider-hook-runtime.js"));
+      resolveProviderRuntimePlugin,
+    } = owners.hooks);
     await import("../agents/ai-transport-runtime-host.js");
     ({ getAiTransportHost } = await import("@openclaw/ai"));
     ({ createEmptyPluginRegistry } = await import("./registry-empty.js"));
@@ -305,11 +303,11 @@ describe("provider-runtime", () => {
     }
     resolvePluginProvidersMock.mockReturnValue(available ? [provider] : []);
 
-    const login = await runtime.loginProviderOAuthWithPlugin({
+    const login = await owners.auth.loginProviderOAuthWithPlugin({
       provider: "plugin-oauth",
       context: { onAuth: vi.fn(), onPrompt: vi.fn(async () => "") },
     });
-    const credential = await runtime.resolveProviderOAuthCredentialWithPlugin({
+    const credential = await owners.auth.resolveProviderOAuthCredentialWithPlugin({
       provider: "plugin-oauth",
       ...(available ? { config: refreshConfig } : {}),
       credential: {
@@ -336,7 +334,7 @@ describe("provider-runtime", () => {
       expect(credential).toEqual({ status: "configured-unavailable" });
     }
     expect(
-      runtime.resolveProviderOAuthRefreshCapabilityWithPlugin({ provider: "plugin-oauth" }),
+      owners.auth.resolveProviderOAuthRefreshCapabilityWithPlugin({ provider: "plugin-oauth" }),
     ).toEqual({
       status: available ? "available" : "configured-unavailable",
     });
@@ -349,7 +347,6 @@ describe("provider-runtime", () => {
     expect(runtime.listProviderUsagePluginDescriptors({ env: process.env })).toEqual([
       { provider: "declared", displayName: "declared" },
     ]);
-    // Manifest contracts answer discovery; descriptor listing must not load plugin runtime.
     expect(resolvePluginProvidersMock).not.toHaveBeenCalled();
   });
 
@@ -402,7 +399,7 @@ describe("provider-runtime", () => {
       fromActiveRegistry: true,
     });
     expect(
-      runtime.classifyProviderFailoverSignalWithPlugin({
+      owners.failover.classifyProviderFailoverSignalWithPlugin({
         provider: DEMO_PROVIDER_ID,
         workspaceDir: "/tmp/workspace",
         context: createDemoProviderContext({ status: 403, errorMessage: "fixture refusal" }),
@@ -461,7 +458,7 @@ describe("provider-runtime", () => {
       resolvePluginProvidersMock.mockReturnValue([provider]);
     }
 
-    const plugin = runtime.resolveProviderRuntimePlugin({
+    const plugin = resolveProviderRuntimePlugin({
       provider: row.requestedProvider,
       ...(row.loaded ? { workspaceDir: "/tmp/workspace" } : {}),
       config: {
@@ -692,7 +689,7 @@ describe("provider-runtime", () => {
         profileOrder: [],
         authStore: { version: 1 as const, profiles: {} },
       };
-      const first = runtime.resolveProviderRuntimePlugin({
+      const first = resolveProviderRuntimePlugin({
         provider: DEMO_PROVIDER_ID,
         config,
         pluginMetadataSnapshot: firstMetadata,
@@ -705,7 +702,7 @@ describe("provider-runtime", () => {
         logger: { warn: (message) => warnings.push(message) },
       });
       expect(warnings).toEqual([]);
-      const current = runtime.resolveProviderRuntimePlugin({
+      const current = resolveProviderRuntimePlugin({
         provider: DEMO_PROVIDER_ID,
         config,
         pluginMetadataSnapshot: currentMetadata,
@@ -713,7 +710,6 @@ describe("provider-runtime", () => {
       expect(
         current?.resolveAuthProfileId?.({ ...context, preferredProfileId: "current-profile" }),
       ).toBe("current/current-profile");
-      // The already-prepared handle owns its selected plugin, while credential inputs stay per-call.
       expect(
         runtime.resolveProviderAuthProfileId({
           provider: DEMO_PROVIDER_ID,
@@ -806,13 +802,11 @@ describe("provider-runtime", () => {
         : [provider],
     );
 
-    expect(runtime.resolveProviderRuntimePlugin({ provider: DEMO_PROVIDER_ID })).toBeUndefined();
+    expect(resolveProviderRuntimePlugin({ provider: DEMO_PROVIDER_ID })).toBeUndefined();
     expect(resolvePluginProvidersMock).not.toHaveBeenCalled();
 
     providerScopedLoadInFlight = false;
-    expect(runtime.resolveProviderRuntimePlugin({ provider: DEMO_PROVIDER_ID })).toMatchObject(
-      provider,
-    );
+    expect(resolveProviderRuntimePlugin({ provider: DEMO_PROVIDER_ID })).toMatchObject(provider);
     expect(resolvePluginProvidersMock).toHaveBeenCalledTimes(1);
   });
 
@@ -828,7 +822,7 @@ describe("provider-runtime", () => {
       params.applyAutoEnable === false ? [] : [runtimeProvider],
     );
 
-    expect(runtime.resolveProviderRuntimePlugin({ provider: DEMO_PROVIDER_ID })).toMatchObject(
+    expect(resolveProviderRuntimePlugin({ provider: DEMO_PROVIDER_ID })).toMatchObject(
       runtimeProvider,
     );
 
@@ -848,7 +842,7 @@ describe("provider-runtime", () => {
 
   it("skips provider runtime loading when no plugin declares external auth hooks", () => {
     expect(
-      runtime.resolveExternalAuthProfilesWithPlugins({
+      owners.externalAuth.resolveExternalAuthProfilesWithPlugins({
         env: process.env,
         context: {
           env: process.env,
@@ -879,7 +873,7 @@ describe("provider-runtime", () => {
       ],
     });
 
-    const [profile] = runtime.resolveExternalAuthProfilesWithPlugins({
+    const [profile] = owners.externalAuth.resolveExternalAuthProfilesWithPlugins({
       env: process.env,
       context: {
         env: process.env,
@@ -904,7 +898,7 @@ describe("provider-runtime", () => {
         agents: { defaults: { model } },
       };
       expect(
-        await runtime.augmentModelCatalogWithProviderPlugins({
+        await owners.catalog.augmentModelCatalogWithProviderPlugins({
           config,
           env: process.env,
           metadataSnapshot,
@@ -1010,6 +1004,30 @@ describe("provider-runtime", () => {
     });
   });
 
+  it("honors named and automatic config selection in standalone prompt preparation", () => {
+    const config = {
+      agents: {
+        defaults: { modelProfile: "openclaw/base" },
+        entries: { main: { modelProfile: "auto" } },
+      },
+    };
+    const context = {
+      provider: "openrouter",
+      modelId: "openai/gpt-5.4",
+      promptMode: "full" as const,
+    };
+    expect(
+      runtime.resolveProviderSystemPromptContribution({ provider: "openrouter", config, context }),
+    ).toBeUndefined();
+    expect(
+      runtime.resolveProviderSystemPromptContribution({
+        provider: "openrouter",
+        config,
+        context: { ...context, agentId: "main" },
+      })?.stablePrefix,
+    ).toContain("<persona_latch>");
+  });
+
   it("lets provider-owned prompt overlays compose after the built-in GPT-5 overlay", () => {
     mockProvider({
       id: "openrouter",
@@ -1018,7 +1036,12 @@ describe("provider-runtime", () => {
         stablePrefix: "provider overlay",
         sectionOverrides: {
           execution_bias: ctx.baseOverlay?.stablePrefix ? "saw built-in overlay" : "missing",
+          tool_call_style: "overlay",
         },
+      }),
+      resolveSystemPromptContribution: () => ({
+        stablePrefix: "provider overlay",
+        sectionOverrides: { tool_call_style: "contribution" },
       }),
     });
 
@@ -1032,7 +1055,8 @@ describe("provider-runtime", () => {
     });
 
     expect(contribution?.stablePrefix).toContain("<persona_latch>");
-    expect(contribution?.stablePrefix).toContain("provider overlay");
+    expect(contribution?.stablePrefix?.match(/provider overlay/gu)).toHaveLength(1);
+    expect(contribution?.sectionOverrides?.tool_call_style).toBe("contribution");
     expect(contribution?.sectionOverrides?.execution_bias).toBe("saw built-in overlay");
   });
 
@@ -1161,7 +1185,7 @@ describe("provider-runtime", () => {
         { id: "openai", label: "OpenAI", auth: [], classifyFailoverReason: () => "billing" },
       ]);
       const result = withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
-        runtime.classifyProviderFailoverSignalWithPlugin({
+        owners.failover.classifyProviderFailoverSignalWithPlugin({
           provider,
           context: { provider, errorMessage: "bad request" },
         }),
@@ -1203,13 +1227,30 @@ describe("provider-runtime", () => {
     { result: "billing", expected: "billing", laterCalls: 0 },
     { result: "unsupported-reason", expected: undefined, laterCalls: 0 },
     { result: {}, expected: undefined, laterCalls: 0 },
+    { result: { reason: "invalid", retryDelaysMs: [2000] }, expected: undefined, laterCalls: 0 },
+    { result: { reason: "server_error", retryDelaysMs: [-1] }, expected: undefined, laterCalls: 0 },
+    {
+      result: { reason: "server_error", retryDelaysMs: [Number.NaN] },
+      expected: undefined,
+      laterCalls: 0,
+    },
+    {
+      result: { reason: "server_error", retryDelaysMs: [Infinity] },
+      expected: undefined,
+      laterCalls: 0,
+    },
+    {
+      result: { reason: "server_error", retryDelaysMs: ["2000"] },
+      expected: undefined,
+      laterCalls: 0,
+    },
+    { result: { reason: "server_error", retryDelaysMs: 2000 }, expected: undefined, laterCalls: 0 },
     { result: null, expected: "overloaded", laterCalls: 1 },
   ])(
     "normalizes external failover result $result without changing hook precedence",
     ({ result, expected, laterCalls }) => {
       const later = vi.fn(() => "overloaded" as const);
       registerLoadedProviders([
-        // External JavaScript plugins are not constrained by the TypeScript return type.
         {
           id: "first",
           label: "First",
@@ -1219,13 +1260,26 @@ describe("provider-runtime", () => {
         { id: "second", label: "Second", auth: [], classifyFailoverReason: later },
       ]);
       expect(
-        runtime.classifyProviderFailoverSignalWithPlugin({
+        owners.failover.classifyProviderFailoverSignalWithPlugin({
           context: { errorMessage: "fixture failure" },
         }),
       ).toBe(expected);
       expect(later).toHaveBeenCalledTimes(laterCalls);
     },
   );
+
+  it("passes a valid external retry schedule by reference", () => {
+    const result = { reason: "server_error", retryDelaysMs: [0, 2000, 4000] } as const;
+    registerLoadedProviders([
+      { id: "scheduled", label: "Scheduled", auth: [], classifyFailoverReason: () => result },
+    ]);
+    expect(
+      owners.failover.classifyProviderFailoverSignalWithPlugin({
+        provider: "scheduled",
+        context: { errorMessage: "unavailable" },
+      }),
+    ).toBe(result);
+  });
 
   it("does not broad-scan failover hooks for unresolved providers with structured descriptors", () => {
     const classifyFailoverReason = vi.fn(() => "overloaded" as const);
@@ -1360,11 +1414,9 @@ describe("provider-runtime", () => {
       const runtimeConfig = params?.config as typeof config | undefined;
       return runtimeConfig?.plugins?.entries?.demo?.enabled === true ? [createDemoProvider()] : [];
     });
-    expect(
-      runtime.resolveProviderRuntimePlugin({ provider: DEMO_PROVIDER_ID, config }),
-    ).toBeUndefined();
+    expect(resolveProviderRuntimePlugin({ provider: DEMO_PROVIDER_ID, config })).toBeUndefined();
     config.plugins.entries.demo.enabled = true;
-    expect(runtime.resolveProviderRuntimePlugin({ provider: DEMO_PROVIDER_ID, config })?.id).toBe(
+    expect(resolveProviderRuntimePlugin({ provider: DEMO_PROVIDER_ID, config })?.id).toBe(
       DEMO_PROVIDER_ID,
     );
     expect(resolvePluginProvidersMock).toHaveBeenCalledTimes(2);
@@ -1531,4 +1583,3 @@ describe("provider-runtime", () => {
     expect(resolvePluginProvidersMock).toHaveBeenCalledTimes(2);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

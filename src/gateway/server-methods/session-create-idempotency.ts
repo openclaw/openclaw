@@ -12,7 +12,12 @@ import { projectSessionFastModeEntryResult } from "../session-fast-mode-presenta
 import type { GatewayInflightResult } from "./inflight.js";
 import { respondError } from "./response.js";
 import { bindGatewayRequestHandlerMutationAuthority } from "./session-mutation-guards.js";
-import type { GatewayRequestContext, GatewayRequestHandler, RespondFn } from "./types.js";
+import type {
+  GatewayRequestContext,
+  GatewayRequestHandler,
+  GatewayRequestHandlerOptions,
+  RespondFn,
+} from "./types.js";
 
 type SessionCreateAuthorization = { role: string | null; scopes: readonly string[] };
 type SessionCreateEntry = {
@@ -29,7 +34,13 @@ const sessionCreatesByContext = new WeakMap<
   Map<string, Map<string, SessionCreateEntry>>
 >();
 
-export function idempotentSessionCreate(handler: GatewayRequestHandler): GatewayRequestHandler {
+export function idempotentSessionCreate(
+  handler: GatewayRequestHandler,
+  replay?: (
+    request: GatewayRequestHandlerOptions,
+    result: GatewayInflightResult,
+  ) => Promise<GatewayInflightResult>,
+): GatewayRequestHandler {
   return async (request) => {
     const respond: RespondFn = (...args) => {
       if (args[0] && args.length > 1) {
@@ -44,9 +55,7 @@ export function idempotentSessionCreate(handler: GatewayRequestHandler): Gateway
       );
       return;
     }
-    // Hosted tools retain a live operator source without impersonating a human connection.
     const operatorAuthority = request.client?.internal?.operatorRunAuthority;
-    operatorAuthority?.assertCurrent();
     const principal =
       request.client?.authenticatedUserProfile?.profileId ??
       request.client?.authenticatedUserId ??
@@ -114,15 +123,17 @@ export function idempotentSessionCreate(handler: GatewayRequestHandler): Gateway
         );
         return;
       }
-      const result =
+      let result =
         existing.state.kind === "completed" ? existing.state.result : await existing.state.work;
+      if (replay && result.ok) {
+        result = await replay(request, result);
+      }
       respond(result.ok, result.payload, result.error, {
         ...result.meta,
         cached: true,
       });
       return;
     }
-    // Reserve a full owner's capacity for other principals while bounding process-wide state.
     if ((entries?.size ?? 0) >= DEDUPE_MAX || retainedEntryCount >= DEDUPE_MAX * 2) {
       respondError(
         respond,
@@ -141,7 +152,6 @@ export function idempotentSessionCreate(handler: GatewayRequestHandler): Gateway
         entriesByOwner.delete(owner);
       }
     };
-    // The entry is installed before work begins; in-flight identity is never TTL/cap-evictable.
     const work = Promise.resolve().then(async (): Promise<GatewayInflightResult> => {
       try {
         let result: GatewayInflightResult | undefined;
