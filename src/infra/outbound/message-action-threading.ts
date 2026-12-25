@@ -81,13 +81,14 @@ function targetsCurrentChat(
   if (currentChannelProvider && currentChannelProvider !== channel) {
     return false;
   }
-  const explicitTarget =
-    readToolStringParam(actionParams, "target") ??
-    readToolStringParam(actionParams, "to") ??
-    readToolStringParam(actionParams, "channelId");
-  const target = explicitTarget?.trim();
+  const targets = ["target", "to", "channelId"].flatMap(
+    (key) => readToolStringParam(actionParams, key)?.trim() || [],
+  );
   return (
-    !target || matchesCurrentTarget({ channel, target, toolContext, matchesToolContextTarget })
+    targets.length === 0 ||
+    targets.some((target) =>
+      matchesCurrentTarget({ channel, target, toolContext, matchesToolContextTarget }),
+    )
   );
 }
 

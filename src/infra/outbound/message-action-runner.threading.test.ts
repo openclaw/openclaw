@@ -106,6 +106,11 @@ it.each([
     next: undefined,
   },
   {
+    name: "a reply here by channel name",
+    first: { target: "ops", to: "line:C123", replyTo: "msg-7" },
+    next: undefined,
+  },
+  {
     name: "a reply in another thread here",
     first: { target: "line:C123", threadId: "other", replyTo: "msg-7" },
     next: undefined,
