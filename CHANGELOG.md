@@ -6,6 +6,7 @@ Release notes: https://docs.openclaw.ai/releases
 
 Each release has its complete changelog below. Audited contribution records are retained separately when available.
 
+- [2026.12.22](CHANGELOG/2026.12.22.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.22.md)
 - [2026.12.21](CHANGELOG/2026.12.21.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.21.md)
 - [2026.12.21-beta.3](CHANGELOG/2026.12.21-beta.3.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.21-beta.3.md)
 - [2026.12.21-beta.2](CHANGELOG/2026.12.21-beta.2.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.21-beta.2.md)
