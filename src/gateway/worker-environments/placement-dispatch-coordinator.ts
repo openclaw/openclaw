@@ -36,11 +36,7 @@ function trackPlacementOperation<T extends WorkerDispatchPlacement | void>(
   return {
     currentPlacement: () => current,
     completedPlacement: () => completed,
-    cancelSetup: (reason: Error) => {
-      if (current?.state === "syncing") {
-        setup.abort(reason);
-      }
-    },
+    cancelSetup: (reason: Error) => setup.abort(reason),
     operation: run((placement) => {
       record(placement);
       onTransition?.({ ...placement });
@@ -75,7 +71,7 @@ export function coordinateWorkerPlacementDispatch(
     >,
   ): ReturnType<typeof ensureWorkerSessionPlacement>;
   isPlacementOperationInFlight(sessionId: string): boolean;
-  cancelEnvironmentSetup(environmentId: string): void;
+  cancelEnvironmentSetup(environmentId: string, authorize?: () => void): void;
   getPendingDeviceDispatchCount(deviceId: string, excludeSessionId?: string): number;
   waitForInitialPlacement(
     this: void,
@@ -264,15 +260,21 @@ export function coordinateWorkerPlacementDispatch(
       });
     },
     isPlacementOperationInFlight: (sessionId) => operationsInFlight.has(sessionId),
-    cancelEnvironmentSetup(environmentId) {
-      for (const operations of operationsInFlight.values()) {
-        for (const operation of operations) {
-          if (operation.currentPlacement()?.environmentId === environmentId) {
-            operation.cancelSetup(
-              new Error("Worker setup ended because its environment was removed. Start it again."),
-            );
-          }
-        }
+    cancelEnvironmentSetup(environmentId, authorize) {
+      const setups = [...operationsInFlight.values()]
+        .flatMap((operations) => Array.from(operations))
+        .filter((operation) => {
+          const placement = operation.currentPlacement();
+          return placement?.environmentId === environmentId && placement.state === "syncing";
+        });
+      if (setups.length === 0) {
+        return;
+      }
+      authorize?.();
+      for (const setup of setups) {
+        setup.cancelSetup(
+          new Error("Worker setup ended because its environment was removed. Start it again."),
+        );
       }
     },
     getPendingDeviceDispatchCount(deviceId, excludeSessionId) {
@@ -351,8 +353,8 @@ export function coordinateWorkerPlacementDispatch(
           sessionIds.add(sessionId);
         }
       }
+      coordinator.cancelEnvironmentSetup(environmentId, authorize);
       const admission = reserveSessions([...sessionIds]);
-      coordinator.cancelEnvironmentSetup(environmentId);
       return await admission.hold(
         (async () => {
           await admission.ready;

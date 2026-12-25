@@ -327,6 +327,7 @@ export async function buildBrowserGatewayConnectPlan({
           "invite-pending-profiles",
           "model-selection-policy",
           "model-wait-status",
+          "device-wait-status",
           LONG_OPERATION_RECEIPTS,
           OPTIONAL_AUTH_ACCOUNT_NAME_CAP,
           "question-form-message",

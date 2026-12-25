@@ -86,8 +86,9 @@ it.each(["in-flight", "success", "failure", "discovery failure"] as const)(
   },
 );
 
-it("ends an interrupted copy before force-destroying its environment", async () => {
+it("ends an interrupted copy before an authorized force-destroy and leaves it alone otherwise", async () => {
   const waiting = createDeferredCore();
+  let setupSignal: AbortSignal | undefined;
   const events: string[] = [];
   const coordinated = coordinateWorkerPlacementDispatch(
     createCoordinatorTestService({
@@ -98,6 +99,7 @@ it("ends an interrupted copy before force-destroying its environment", async () 
           state: "syncing",
           workerBundleHash: "bundle",
         });
+        setupSignal = signal;
         const aborted = createDeferredCore();
         signal?.addEventListener("abort", () => aborted.resolve(), { once: true });
         waiting.resolve();
@@ -114,6 +116,15 @@ it("ends an interrupted copy before force-destroying its environment", async () 
   );
   const setup = coordinated.dispatch(REQUEST).catch((error: unknown) => error);
   await waiting.promise;
+  const refusal = new Error("access was removed");
+  await expect(
+    coordinated.forceDestroyEnvironment(PROVISIONING_PLACEMENT.environmentId, undefined, () => {
+      throw refusal;
+    }),
+  ).rejects.toBe(refusal);
+  expect(setupSignal?.aborted).toBe(false);
+  expect(events).toEqual([]);
+
   await coordinated.forceDestroyEnvironment(PROVISIONING_PLACEMENT.environmentId);
   expect(events).toEqual(["setup ended", "destroyed"]);
   await expect(setup).resolves.toMatchObject({
