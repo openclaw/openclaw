@@ -11,7 +11,10 @@ import {
   listSqliteTargetCandidatePathsForSessionStorePath,
   resolveUnsuffixedSqliteTargetFromSessionStorePath,
 } from "./session-sqlite-target-paths.js";
-import { resolveDatabaseOwner } from "./session-sqlite-target.js";
+import {
+  resolveDatabaseOwner,
+  resolveSqliteTargetFromSessionStorePath,
+} from "./session-sqlite-target.js";
 import type { SessionStoreReadCandidate } from "./session-store-read-candidates.js";
 import { listConfiguredSessionStoreAgentIds } from "./targets-configured-agents.js";
 import { resolveValidatedManagedFilePathSync } from "./targets-path-validation.js";
@@ -118,15 +121,33 @@ export function createAgentFolderClassifier(cfg: OpenClawConfig, env: NodeJS.Pro
   };
 }
 
-export function createAgentDatabaseClaimantLookup(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
+export function createAgentDatabaseClaimantLookup(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  registeredDatabases: readonly { agentId: string; path: string }[],
+) {
   const sessionAgentIds = listConfiguredSessionStoreAgentIds(cfg);
   const claims: Array<readonly [string, readonly string[]]> = [];
-  for (const agentId of sessionAgentIds) {
-    const target = resolveUnsuffixedSqliteTargetFromSessionStorePath(
-      resolveSessionStorePathCore(cfg.session?.store, { agentId, env }),
-    );
-    if (target.agentId) {
-      claims.push([target.path, [target.agentId]]);
+  const sessionStores = sessionAgentIds.flatMap((agentId) => {
+    const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId, env });
+    if (!resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath).agentId) {
+      return [];
+    }
+    const target = resolveSqliteTargetFromSessionStorePath(storePath, {
+      agentId,
+      env,
+      registeredDatabases,
+    });
+    return target.agentId
+      ? [{ path: target.path, owner: target.agentId, admitted: target.agentId === agentId }]
+      : [];
+  });
+  const admittedPaths = new Set(
+    sessionStores.filter((store) => store.admitted).map((store) => store.path),
+  );
+  for (const store of sessionStores) {
+    if (store.admitted || !admittedPaths.has(store.path)) {
+      claims.push([store.path, [store.owner]]);
     }
   }
   for (const agentId of new Set([...sessionAgentIds, ...listGatewayOwnedAgentIds(cfg)])) {

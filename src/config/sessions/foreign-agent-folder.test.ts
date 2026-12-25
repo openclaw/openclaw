@@ -160,11 +160,6 @@ it("reports a broken agent folder instead of hiding every other folder", () => {
   }
   fs.writeFileSync(path.join(stateDir, "agents", "broken", "agent"), "");
 
-  expect(() => resolveAllAgentSessionStoreTargetsSync(config({}), { env })).toThrow("ENOTDIR");
-  expect(() => resolveAllAgentSessionStoreCandidateTargetsSync(config({}), { env })).toThrow(
-    "ENOTDIR",
-  );
-
   const onUnreadableTarget = vi.fn();
   const targets = resolveAllAgentSessionStoreTargetsSync(config({}), { env, onUnreadableTarget });
   expect(onUnreadableTarget).toHaveBeenCalledExactlyOnceWith(

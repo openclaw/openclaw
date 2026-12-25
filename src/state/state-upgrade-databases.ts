@@ -151,7 +151,7 @@ export async function discoverDatabases(
   let stateAppVersion: string | undefined;
   let retainedAgentIds = new Set<string>();
   let registeredAgents: Array<{ agentId: string; path: string }> = [];
-  const claimantsOf = createAgentDatabaseClaimantLookup(config, env);
+  let claimantsOf: ReturnType<typeof createAgentDatabaseClaimantLookup> = () => [];
   const add = async (
     kind: DatabaseTarget["kind"],
     inputPath: string,
@@ -304,6 +304,7 @@ export async function discoverDatabases(
     env,
     registeredDatabases: registeredAgents,
   });
+  claimantsOf = createAgentDatabaseClaimantLookup(config, env, registeredAgents);
   let agents: string[] = [];
   try {
     agents = fs.readdirSync(path.join(stateDir, "agents"));
