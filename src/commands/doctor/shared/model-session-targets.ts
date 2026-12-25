@@ -25,7 +25,19 @@ export function resolveDoctorModelSessionTargets(cfg: OpenClawConfig, env: NodeJ
     ...listConfiguredSessionStoreAgentIds(cfg),
   ]);
   const targets: SessionStoreTarget[] = [];
-  for (const target of resolveAllAgentSessionStoreTargetsSync(cfg, { env })) {
+  const foreign: SessionStoreTarget[] = [];
+  const discovered = resolveAllAgentSessionStoreTargetsSync(cfg, {
+    env,
+    onForeignTarget: (target) => foreign.push(target),
+  });
+  for (const { agentId, storePath } of foreign) {
+    const { path } = resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath);
+    const owner = ownerForPath(path);
+    if (owner && owner !== agentId && !retained(path, owner)) {
+      targets.push({ agentId: owner, storePath: path });
+    }
+  }
+  for (const target of discovered) {
     if (retained(target.storePath, target.agentId)) {
       continue;
     }

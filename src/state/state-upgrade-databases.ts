@@ -148,7 +148,13 @@ export async function discoverDatabases(
   let stateAppVersion: string | undefined;
   let retainedAgentIds = new Set<string>();
   let registeredAgents: Array<{ agentId: string; path: string }> = [];
-  const add = async (kind: DatabaseTarget["kind"], inputPath: string, agentId?: string) => {
+  let configuredAgents: ReturnType<typeof resolveConfiguredAgentDatabaseTargets> = [];
+  const add = async (
+    kind: DatabaseTarget["kind"],
+    inputPath: string,
+    agentId?: string,
+    inferredFromFolder = false,
+  ) => {
     const pathname = path.resolve(inputPath);
     if (
       targets.some((target) => target.path === pathname) ||
@@ -176,7 +182,7 @@ export async function discoverDatabases(
       return runSqliteReadSnapshotSync(db, () => ({
         anchor: readEngineAnchorIdentity(db, pathname),
         ...readVersion(db, kind),
-        owner: (kind === "agent" && readExistingAgentSchemaMeta(db)?.agentId) || agentId,
+        storedOwner: kind === "agent" ? readExistingAgentSchemaMeta(db)?.agentId : undefined,
         minReader:
           kind === "state"
             ? readStateSchemaMinReader(db)
@@ -267,13 +273,22 @@ export async function discoverDatabases(
       }));
     }
     const { version, minReader } = physical ?? image;
-    if (image.owner && retainedAgentIds.has(image.owner)) {
+    const owner = inferredFromFolder
+      ? (selectConfiguredAgentDatabaseOwner(configuredAgents, pathname, undefined) ??
+        image.storedOwner ??
+        agentId)
+      : agentId;
+    if (owner && retainedAgentIds.has(owner)) {
       return;
     }
-    const target = { kind, agentId: image.owner, path: pathname, engine: anchor.engine };
+    const target = { kind, agentId: owner, path: pathname, engine: anchor.engine };
     targets.push({ ...target, version, minReader });
   };
   await add("state", path.join(stateDir, "state", "openclaw.sqlite"));
+  configuredAgents = resolveConfiguredAgentDatabaseTargets(config, {
+    env,
+    registeredDatabases: registeredAgents,
+  });
   let agents: string[] = [];
   try {
     agents = fs.readdirSync(path.join(stateDir, "agents"));
@@ -286,12 +301,9 @@ export async function discoverDatabases(
       "agent",
       path.join(stateDir, "agents", agentId, "agent", "openclaw-agent.sqlite"),
       agentId,
+      true,
     );
   }
-  const configuredAgents = resolveConfiguredAgentDatabaseTargets(config, {
-    env,
-    registeredDatabases: registeredAgents,
-  });
   for (const target of [...registeredAgents, ...configuredAgents]) {
     if (!retainedAgentIds.has(target.agentId)) {
       await add("agent", target.path, target.agentId);

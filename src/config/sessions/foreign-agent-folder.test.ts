@@ -86,16 +86,11 @@ it("repairs beside an old session index once the folder is set again", async () 
 
 const TRANSCRIPT = "11111111-2222-4333-8444-555555555555.jsonl";
 const INDEX = '{"agent:former:main":{"sessionId":"old","updatedAt":1}}';
-it.each<{ old: string; files: Record<string, string>; named: boolean }>([
-  {
-    old: "an index and a transcript",
-    files: { "sessions.json": INDEX, [TRANSCRIPT]: "{}\n" },
-    named: true,
-  },
-  { old: "only a transcript", files: { [TRANSCRIPT]: "{}\n" }, named: true },
-  { old: "only a filled index", files: { "sessions.json": INDEX }, named: true },
-  { old: "an empty index", files: { "sessions.json": "{}" }, named: false },
-])("skips the folder and names older chats when it has $old", async ({ files, named }) => {
+it.each<{ old: string; files: Record<string, string> }>([
+  { old: "an index and a transcript", files: { "sessions.json": INDEX, [TRANSCRIPT]: "{}\n" } },
+  { old: "only a transcript", files: { [TRANSCRIPT]: "{}\n" } },
+  { old: "an index that cannot be parsed", files: { "sessions.json": "{" } },
+])("skips the folder and keeps its older chat files when it has $old", async ({ files }) => {
   const { env, folder } = await formerFolder();
   const sessions = path.resolve(folder, "../sessions");
   fs.mkdirSync(sessions, { recursive: true });
@@ -106,7 +101,7 @@ it.each<{ old: string; files: Record<string, string>; named: boolean }>([
   const [warning] = await startAndRepair(config({}), env);
 
   expect(warning).toContain(`Agent folder ${folder} belongs to agent "scribe"`);
-  expect(warning.includes(`Older chats in ${sessions} were not imported`)).toBe(named);
+  expect(warning).toContain(`Older chat files in ${sessions}, if any, are not imported`);
   for (const [name, content] of Object.entries(files)) {
     expect(fs.readFileSync(path.join(sessions, name), "utf8")).toBe(content);
   }

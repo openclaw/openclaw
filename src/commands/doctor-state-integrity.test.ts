@@ -283,7 +283,7 @@ describe("doctor state integrity", () => {
     expect(restored).not.toContain("removed by hand");
   });
 
-  it("says that deleting a left-over owner also removes the chats in its other folder", async () => {
+  it("says that deleting a left-over owner can also remove the chats in its other folder", async () => {
     createAgentDir("main");
     createAgentDir("scribe");
     createAgentDir("former");
@@ -296,7 +296,7 @@ describe("doctor state integrity", () => {
     const text = await runStateIntegrityText({ agents: { entries: { main: {} } } });
 
     expect(text).toContain("openclaw agents delete scribe");
-    expect(text).toContain('Deleting agent "scribe" also removes the chats in ');
+    expect(text).toContain('Deleting agent "scribe" can also remove the chats in ');
   });
 
   it("still reports a left-over folder with the same name as a skipped one elsewhere", async () => {

@@ -24,7 +24,6 @@ import {
 } from "../legacy.default-agent-owner.js";
 import { resolveStateDir } from "../paths.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
-import { hasLegacySessionHistory } from "./legacy-store-inspection.js";
 import { resolveAgentsDirFromSessionStorePath, resolveSessionStorePathCore } from "./paths.js";
 import {
   listSqliteTargetCandidatePathsForSessionStorePath,
@@ -261,12 +260,9 @@ function resolveAllAgentSessionStoreTargets(
           params.onLegacyOnlyTarget?.(discovered);
         } else if (params.onForeignTarget) {
           const folder = path.dirname(database.path);
-          const history = hasLegacySessionHistory(discovered.storePath)
-            ? ` Older chats in ${sessionsDir} were not imported and are kept.`
-            : "";
           params.onForeignTarget(
             discovered,
-            `Agent folder ${folder} belongs to agent "${owner}", but no configured agent uses it, so OpenClaw skips it. Any chats in it are kept but hidden, and new messages are not saved there.${history} Don't set agentDir to this folder to get the chats back: after one new message in such a chat, the Gateway may no longer start. Deleting agent "${owner}" also removes the chats in ${folder}.`,
+            `Agent folder ${folder} belongs to agent "${owner}", but no configured agent uses it, so OpenClaw skips it. Any chats in it are kept but hidden, and new messages are not saved there. Older chat files in ${sessionsDir}, if any, are not imported and are kept. Don't set agentDir to this folder to get the chats back: after one new message in such a chat, the Gateway may no longer start. Deleting agent "${owner}" can also remove the chats in ${folder}.`,
           );
         }
         return [];
