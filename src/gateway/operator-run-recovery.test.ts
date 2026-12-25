@@ -1051,6 +1051,14 @@ it("binds a wake start only to the current eligible run and preserves its restri
       captureChatRunRecoveryStart({ ...request, originatingChannel: "discord" }),
     ).toBeUndefined();
     expect(captureChatRunRecoveryStart({ ...request, authority: undefined })).toBeUndefined();
+    for (const [wake, toolGrants] of [
+      [{ run: {} }, []],
+      [{ ...request.wake, disableTools: true }, [[]]],
+    ] as const) {
+      expect(
+        captureChatRunRecoveryStart({ ...request, wake })?.resumeAfterRestart.wakePolicy,
+      ).toMatchObject({ toolGrants });
+    }
     const execWake = captureChatRunRecoveryStart(request)?.resumeAfterRestart;
     const start: SessionLifecyclePatchInput = {
       canonicalKey,
