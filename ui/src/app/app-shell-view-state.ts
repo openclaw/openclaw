@@ -89,6 +89,7 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
   readonly workspaceChromeVisible: boolean;
   closeNavDrawer(options?: NavDrawerCloseOptions): void;
   readonly openAssistantSheet: () => () => void;
+  readonly dismissMobileNavDrawer: () => void;
   readonly handleNativeNewSession: () => void;
   nativeNavCollapsed(): boolean;
   fitNavigationToContent(contentWidth: number): void;
