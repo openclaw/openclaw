@@ -69,6 +69,8 @@ const UNBOUND_LOOKUP = {
 } as const;
 const APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind this command";
+const APPROVAL_UNBOUND_WINDOWS_SHELL_DENIED_MESSAGE =
+  "SYSTEM_RUN_DENIED: approval cannot verify the Windows shell and working directory";
 const APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind shell pipelines";
 
@@ -78,6 +80,9 @@ export function formatSystemRunBindingRecovery(message: string): string | undefi
   }
   if (message === UNSTABLE_SCRIPT_OPERAND) {
     return "Retry with an explicit script path and literal values for any preceding options.";
+  }
+  if (message === APPROVAL_UNBOUND_WINDOWS_SHELL_DENIED_MESSAGE) {
+    return "Run `bash.exe` or `sh.exe` directly by name and set `workdir` on the exec request.";
   }
   if (message === APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE) {
     return "Approval can bind only simple commands. Retry as separate simple commands, one call each if needed, without loops, conditionals, subshells, background jobs, `$VAR`, `$(...)` or backtick expansion, redirects or heredocs.";
@@ -677,7 +682,11 @@ async function prepareMutableFileBindingsForSegments(params: {
     return executables;
   }
   if (unboundWindowsShell) {
-    return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE, requiresReview: true };
+    return {
+      ok: false,
+      message: APPROVAL_UNBOUND_WINDOWS_SHELL_DENIED_MESSAGE,
+      requiresReview: true,
+    };
   }
   return {
     ok: true,

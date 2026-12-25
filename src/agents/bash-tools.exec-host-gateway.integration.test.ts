@@ -204,6 +204,11 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
           expect(result.details).toMatchObject({ status: "failed", code: "SYSTEM_RUN_DENIED" });
           expect(callGatewayTool).not.toHaveBeenCalled();
           expect(spawn).not.toHaveBeenCalled();
+          expect(result.content[0]).toMatchObject({
+            text: expect.stringMatching(
+              /No approval request was created.*bash\.exe.*sh\.exe.*directly by name.*workdir/,
+            ),
+          });
         }
       });
     },
