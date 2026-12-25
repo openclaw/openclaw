@@ -82,7 +82,7 @@ export function applyUpdateRunStep(
 ): void {
   const settle = () => {
     if (settlePluginConvergence && step.step === "plugins" && step.status === "completed") {
-      upsertStep(record, updateOwedStepRow("plugin-convergence"));
+      upsertStep(record, { ...updateOwedStepRow("plugin-convergence"), detail: "" });
     }
   };
   if (

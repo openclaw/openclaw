@@ -676,6 +676,7 @@ it.each([
     const settled = await getUpdateRunAsync(run.runId);
     expect(renderUpdateRunSummary(settled!)).not.toContain("my-plugin");
     expect(selectUpdateOwedSteps([settled!])).toEqual([]);
+    expect(JSON.stringify(settled!.steps)).not.toContain("my-plugin");
   } else {
     expect(summary).not.toContain("my-plugin");
   }
