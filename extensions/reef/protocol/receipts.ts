@@ -30,7 +30,10 @@ export function signReceipt(body: ReceiptBody, recipientSigningSecretKey: string
   };
 }
 
-export function verifyReceipt(receipt: SignedReceipt, recipientSigningPublicKey: string): boolean {
+export function verifyReceipt(
+  receipt: unknown,
+  recipientSigningPublicKey: string,
+): receipt is SignedReceipt {
   try {
     validateSignedReceipt(receipt);
     const { signature, ...body } = receipt;

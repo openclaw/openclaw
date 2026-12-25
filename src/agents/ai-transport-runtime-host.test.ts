@@ -5,7 +5,6 @@ import {
   getAiTransportHost,
   getDefaultAiTransportHost,
 } from "@openclaw/ai";
-import { createOpenAICompletionsTransportStreamFn } from "@openclaw/ai/transports";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createPluginModuleLoader } from "../plugins/loader-module-runtime.js";
@@ -13,13 +12,6 @@ import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-em
 import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import "./ai-transport-runtime-host.js";
-import {
-  clearProviderPromptState,
-  getProviderPromptState,
-  readSessionForkContext,
-  wrapStreamFnWithProviderPromptState,
-} from "./embedded-agent-runner/provider-prompt-state.js";
-import { applySessionForkRequest } from "./embedded-agent-runner/session-fork-request.js";
 import { attachModelProviderLocalServiceReconciler as attachReconciler } from "./provider-local-service-reconcile.js";
 import {
   attachModelProviderLocalService,
@@ -199,84 +191,5 @@ it("reconciles the current source before fetching with a structured-cloned proje
   } finally {
     await stopManagedProviderLocalServices();
     fetchSpy.mockRestore();
-  }
-});
-
-type Payload = { max_tokens?: number };
-type RejectedTurn = { configured?: number; edit?: Payload | "remove"; hook?: Payload };
-
-// The server rejects every request. The last column has the cap of a fork started during each one.
-it.each<[string, RejectedTurn, unknown[], unknown[]]>([
-  ["clears a rejected cap from forks", {}, [32_768, 26_959, 13_479], [32_768, 5_000, 5_000]],
-  // An unsent retry must not replace the rejected attempt, which guards against an identical one.
-  ["blocks a restored cap", { hook: { max_tokens: 32_768 } }, [32_768], [32_768]],
-  // 45,000 - 1 - 13,750: an automatic cap fits only its own request, so a fork uses its own.
-  ["clears a fitted cap", { configured: 45_000 }, [31_249, 26_959, 13_479], [5_000, 5_000, 5_000]],
-  // Otherwise a fork replays the parent's cap, or the lack of one.
-  ["keeps a fixed cap", { edit: { max_tokens: 30_000 } }, [30_000], [30_000]],
-  ["adds no cap to a fork", { edit: "remove" }, [undefined], [undefined]],
-])("after a context rejection, %s", async (id, turn, caps, forks) => {
-  const { configured = 128_000, edit, hook } = turn;
-  const originalHost = getAiTransportHost();
-  const model = {
-    ...makeProviderModelFixture<"openai-completions">({
-      id,
-      provider: "limited-server",
-      api: "openai-completions",
-      baseUrl: "http://127.0.0.1:12346/v1",
-      contextWindow: configured,
-      maxTokens: 32_768,
-    }),
-    compat: { maxTokensField: "max_tokens" as const },
-  };
-  const message =
-    "This model's maximum context length is 40960 tokens and your request has 14000 input tokens.";
-  const state = getProviderPromptState(id);
-  let sentAttempt: typeof state.lastAttempt;
-  const sentCaps: unknown[] = [];
-  const forkCaps: unknown[] = [];
-  const buildModelFetch = (): typeof fetch => async (input, init) => {
-    const body: Payload & { messages: object[] } = await new Request(input, init).json();
-    sentCaps.push(body.max_tokens);
-    sentAttempt = state.lastAttempt;
-    const { preparedRequest } = readSessionForkContext({ modelId: id, model, runId: id });
-    const messages = [...body.messages, { role: "user", content: "side question" }];
-    const fork: Record<string, unknown> = { messages, max_tokens: 5_000 };
-    applySessionForkRequest(
-      fork,
-      { preparedRequest: preparedRequest?.body, ownOutputLimit: false },
-      { api: model.api, allowedTools: [] },
-    );
-    forkCaps.push(fork.max_tokens);
-    return Response.json({ error: { message } }, { status: 400 });
-  };
-  configureAiTransportHost({ ...originalHost, buildModelFetch });
-  try {
-    const send = wrapStreamFnWithProviderPromptState({
-      state,
-      effectiveContextTokenBudget: 128_000,
-      streamFn: createOpenAICompletionsTransportStreamFn(),
-      transformPayload: async (payload) => Object.assign({}, payload, hook),
-    });
-    const context = {
-      messages: [{ role: "user" as const, content: "x".repeat(44_000), timestamp: 0 }],
-    };
-    const onPayload = (payload: unknown) => {
-      // SAFETY: Chat Completions payloads are JSON objects.
-      const body = payload as Payload;
-      if (edit === "remove") {
-        delete body.max_tokens;
-      } else {
-        Object.assign(body, edit);
-      }
-    };
-    const stream = await send(model, context, { apiKey: "synthetic-key", onPayload });
-    await stream.result();
-    expect(sentCaps).toEqual(caps);
-    expect(state.lastAttempt).toBe(sentAttempt);
-    expect(forkCaps).toEqual(forks);
-  } finally {
-    clearProviderPromptState(id);
-    configureAiTransportHost(originalHost);
   }
 });

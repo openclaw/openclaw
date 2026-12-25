@@ -4,6 +4,7 @@ import type {
   EmbeddedContextAccountingEvent,
   ReadOverflowSystemPrompt,
 } from "./internal-params.js";
+import type { EmbeddedRunOverflowRecoveryOutcome } from "./overflow-context-recovery.js";
 
 // Capture only these scalars, never the model's headers or the request history.
 // A fallback or a live switch must build its own prompt.
@@ -38,6 +39,8 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
     currentContextSnapshot: undefined as { tokens: number | undefined } | undefined,
     lastContextBudgetStatus: undefined as EmbeddedAgentMeta["contextBudgetStatus"],
     overflowRecoveryAttempted: false,
+    // SAFETY: Set only until the retry without a reply limit succeeds; reported if it is rejected.
+    failureBeforeRetry: undefined as EmbeddedRunOverflowRecoveryOutcome | undefined,
     rejectedHistoryCompactionAttempted: false,
     requestTooLargeRecoveryAttempted: false,
     itemConflictRecoveryAttempted: false,
@@ -57,6 +60,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
         state.lastCompactionTokensAfter = tokens;
       } else if (event.kind === "model" && event.successful) {
         state.overflowRecoveryAttempted = false;
+        state.failureBeforeRetry = undefined;
         state.requestTooLargeRecoveryAttempted = false;
         state.degenerateOutputRetryAttempted = false;
       }

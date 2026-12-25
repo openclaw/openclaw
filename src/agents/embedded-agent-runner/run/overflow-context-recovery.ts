@@ -61,14 +61,16 @@ import { createRunRecoveryDiagId } from "./helpers.js";
 
 function renderRecoverySideEffectCaution(
   attempt: EmbeddedRunCompactionRecoveryInput["attempt"],
+  wholeRun?: boolean,
 ): string {
-  const replayMetadata = attempt.currentAttemptReplayMetadata ?? attempt.replayMetadata;
+  const replayMetadata =
+    (wholeRun ? undefined : attempt.currentAttemptReplayMetadata) ?? attempt.replayMetadata;
   return replayMetadata.hadPotentialSideEffects
     ? " Completed tool actions were not replayed; verify their effects before retrying."
     : "";
 }
 
-type EmbeddedRunOverflowRecoveryOutcome =
+export type EmbeddedRunOverflowRecoveryOutcome =
   | { action: "none" }
   | { action: "retry" }
   | {
@@ -92,6 +94,10 @@ type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
   prepareCurrentTranscriptRetry: () => void;
   markOwnedTranscriptRetry: () => void;
 };
+
+// The error counts the requested reply, so the prompt alone may still fit.
+const COUNTS_REPLY =
+  /max_(?:completion_)?tokens|(?:for|in) the completion|requested [\d,]+ output tokens/i;
 
 const REJECTED_HISTORY_NOTICE =
   "⚠️ The model provider rejected an earlier message in this conversation, so the whole conversation so far was summarized, including the recent turns, to continue. Resend any details the reply still needs.";
@@ -215,6 +221,12 @@ export async function recoverEmbeddedRunOverflow(
     return requestTooLarge ? await retryFromTranscript(input) : { action: "none" };
   }
   const errorText = requestTooLarge ?? readProviderOverflowError(input);
+  const promptState = getProviderPromptState(input.runParams.runId);
+  const firstFailure = input.state.failureBeforeRetry;
+  const needsLimit = /max_(?:completion_)?tokens/.test(input.assistantErrorText ?? "");
+  if (firstFailure && !errorText && needsLimit) {
+    return firstFailure;
+  }
   if (
     errorText === undefined ||
     !input.genericCompactionRecoveryAllowed ||
@@ -232,8 +244,7 @@ export async function recoverEmbeddedRunOverflow(
       : undefined);
   const contextTokenBudget = Math.min(input.contextTokenBudget, statedContextWindow ?? Infinity);
   if (statedContextWindow !== undefined && statedContextWindow < input.contextTokenBudget) {
-    // A full reply does not prove that later inputs cannot fit, so its limit is not recorded.
-    const requestModel = errorText.includes("output budget of") ? undefined : input.requestModel;
+    const requestModel = input.requestModel;
     if (reportedWindow !== undefined && requestModel?.baseUrl) {
       recordLiveServingContextLimit(
         {
@@ -264,26 +275,42 @@ export async function recoverEmbeddedRunOverflow(
           input.requestModel?.provider ?? provider,
           statedContextWindow,
         );
-  const caution = renderRecoverySideEffectCaution(input.attempt);
-  const surface = (
+  // After the retry, also count the tool actions from before it.
+  const caution = renderRecoverySideEffectCaution(input.attempt, promptState.omitOutputLimit);
+  const surface = async (
     kind: "compaction_failure" | "context_overflow",
     userText: string,
     failureText = errorText,
-  ): EmbeddedRunOverflowRecoveryOutcome => {
+  ): Promise<EmbeddedRunOverflowRecoveryOutcome> => {
+    if (firstFailure) {
+      return firstFailure;
+    }
     log.warn(
       `[context-overflow-recovery] unrecoverable provider overflow for ${provider}/${model}; ` +
         `livenessState=blocked kind=${kind} error=${truncateUtf16Safe(failureText, 200)}`,
     );
-    return {
-      action: "surface",
+    const failure = {
+      action: "surface" as const,
       kind,
       errorText: failureText,
       userText: userText + (limitGuidance ? ` ${limitGuidance}` : "") + caution,
     };
+    // Compaction did not help and there is no other model to try, so the turn would end here.
+    if (
+      input.runParams.modelRoutingProvenance?.onlyCandidate &&
+      input.requestModel?.api === "openai-completions" &&
+      !promptState.omitOutputLimit &&
+      !input.attempt.toolMetas.some((entry) => entry.codeModeSuspended === true) &&
+      COUNTS_REPLY.test(errorText)
+    ) {
+      promptState.omitOutputLimit = true;
+      input.state.failureBeforeRetry = failure;
+      log.warn(`retrying once without a reply limit for ${provider}/${model}`);
+      return await retryFromTranscript(input);
+    }
+    return failure;
   };
-  const providerPromptRejection = markLastProviderPromptContextRejected(
-    getProviderPromptState(input.runParams.runId),
-  );
+  const providerPromptRejection = markLastProviderPromptContextRejected(promptState);
   const diagId = createRunRecoveryDiagId();
   const observedOverflowTokens = extractObservedOverflowTokenCount(errorText);
   log.warn(

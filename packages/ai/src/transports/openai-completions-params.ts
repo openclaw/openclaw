@@ -6,7 +6,6 @@ import {
 } from "@openclaw/normalization-core/cjk-chars";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { getAiTransportHost } from "../host.js";
 import { convertMessages } from "../openai-completions-messages.js";
 import { measuredRequestPressure, type OpenAICompletionsOptions } from "../provider-options.js";
 import {
@@ -326,54 +325,6 @@ function resolveProxyContextBudget(
   return window === undefined ? undefined : { window, usable: Math.max(0, window - 1) };
 }
 
-/** Reads the cap of a finished request. It is ours only in the one field this encoder writes. */
-export function readCompletionsOutputCap(model: OpenAIModeModel, payload: CompletionsRequest) {
-  const field = getCompat(model).maxTokensField;
-  const otherField = field === "max_tokens" ? "max_completion_tokens" : "max_tokens";
-  return payload[otherField] === undefined ? payload[field] : undefined;
-}
-
-// Limits that servers named when they rejected our cap. For five minutes they can shorten later
-// replies, but never refuse a request: the input size is only estimated.
-const learnedLimits = new Map<string, { tokens: number; until: number }>();
-const limitKey = ({ provider, id, baseUrl }: OpenAIModeModel) =>
-  JSON.stringify([provider, id, baseUrl]);
-
-export function readLearnedContextLimit(model: OpenAIModeModel): number | undefined {
-  const learned = learnedLimits.get(limitKey(model));
-  return learned && Date.now() < learned.until ? learned.tokens : undefined;
-}
-
-/** Reads a context rejection of our own cap. Any other error has no `contextWindow`. */
-export function resolveContextRejection(
-  model: OpenAIModeModel,
-  payload: CompletionsRequest | undefined,
-  ownCap: number,
-  text: string,
-  retries: number,
-): { contextWindow?: number; cap?: number } {
-  const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
-  if (!payload || !text || !budget || readCompletionsOutputCap(model, payload) !== ownCap) {
-    return {};
-  }
-  const { contextWindow, inputTokens } = getAiTransportHost().readContextRejection?.(text) ?? {};
-  if (!contextWindow) {
-    return {};
-  }
-  learnedLimits.set(limitKey(model), { tokens: contextWindow, until: Date.now() + 5 * 60_000 });
-  const input = inputTokens ?? estimateOpenAICompletionsInputTokens(payload);
-  const available = Math.min(budget.usable, contextWindow - 1) - input;
-  const hasTools = Boolean(payload.tools?.length && payload.tool_choice !== "none");
-  const minimum = minimumCompletionsOutput(model.maxTokens, hasTools);
-  // If the rejected cap seems to fit, the estimate is too low. Halve the cap, then use the minimum.
-  const halved = retries > 1 ? Math.floor(ownCap / 2) : 0;
-  const shorter = available < ownCap ? available : halved;
-  // Only the server's own count can show that no useful reply fits.
-  const useful = inputTokens === undefined ? minimumCompletionsOutput(model.maxTokens, true) : 0;
-  const cap = shorter < minimum ? useful : shorter;
-  return { contextWindow, cap: cap >= minimum && cap < ownCap ? cap : undefined };
-}
-
 function resolveRequestFormat(
   model: OpenAIModeModel,
   format: OpenAICompletionsOptions["responseFormat"],
@@ -685,11 +636,6 @@ export function buildOpenAICompletionsRequest(
           : undefined;
       const estimatedInputTokens =
         measuredInputTokens ?? estimateOpenAICompletionsInputTokens(params);
-      const room = (readLearnedContextLimit(model) ?? 0) - 1 - estimatedInputTokens;
-      if (room >= 2_048 && room < clampedMaxTokens) {
-        clampedMaxTokens = room;
-        contextOutputCap = room;
-      }
       const remainingBudget = Math.max(0, budget.usable - estimatedInputTokens);
       if (clampedMaxTokens > remainingBudget) {
         const minimumOutputTokens = minimumCompletionsOutput(

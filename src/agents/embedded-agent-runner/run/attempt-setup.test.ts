@@ -522,32 +522,36 @@ describe("prepareEmbeddedSkills", () => {
     await writeSkill(agentWorkspace, "agent-workspace-skill");
     await writeSkill(executionWorkspace, "execution-workspace-skill");
 
-    const prepared = await prepareEmbeddedSkills({
-      includeCodeModeSkills: true,
-      attempt: {
-        bootstrapWorkspaceDir: agentWorkspace,
-        config: {},
-        toolExecutionAllow,
-      } as EmbeddedRunAttemptParams,
-      effectiveWorkspace: executionWorkspace,
-      sandbox: null,
-      sessionAgentId: "main",
-    });
-    try {
-      if (readable) {
-        expect(prepared.skillsPrompt).toContain("agent-workspace-skill");
-        expect(prepared.skillsPrompt).toContain("execution-workspace-skill");
-        expect(prepared.codeModeSkills.map((skill) => skill.name)).toEqual(
-          expect.arrayContaining(["agent-workspace-skill", "execution-workspace-skill"]),
-        );
-      } else {
-        expect(prepared.skillsPrompt).toBe("");
-        expect(prepared.codeModeSkills).toEqual([]);
-        expect(prepared.skillsSnapshotForRun).toBeUndefined();
-        expect(prepared.skillUsagePaths).toBeUndefined();
-      }
-    } finally {
-      prepared.restoreSkillEnv();
+    const prepare = (skillsSnapshot?: EmbeddedRunAttemptParams["skillsSnapshot"]) =>
+      prepareEmbeddedSkills({
+        includeCodeModeSkills: true,
+        attempt: {
+          bootstrapWorkspaceDir: agentWorkspace,
+          config: {
+            skills: { entries: { "agent-workspace-skill": { env: { SKILL_FIXTURE_URL: "own" } } } },
+          },
+          skillsSnapshot,
+          toolExecutionAllow,
+        },
+        effectiveWorkspace: executionWorkspace,
+        sandbox: null,
+        sessionAgentId: "main",
+      });
+    const prepared = await prepare();
+    if (readable) {
+      expect(prepared.skillEnv).toEqual({ SKILL_FIXTURE_URL: "own" });
+      expect((await prepare(prepared.skillsSnapshotForRun)).skillEnv).toEqual(prepared.skillEnv);
+      expect(prepared.skillsPrompt).toContain("agent-workspace-skill");
+      expect(prepared.skillsPrompt).toContain("execution-workspace-skill");
+      expect(prepared.codeModeSkills.map((skill) => skill.name)).toEqual(
+        expect.arrayContaining(["agent-workspace-skill", "execution-workspace-skill"]),
+      );
+    } else {
+      expect(prepared.skillEnv).toBeUndefined();
+      expect(prepared.skillsPrompt).toBe("");
+      expect(prepared.codeModeSkills).toEqual([]);
+      expect(prepared.skillsSnapshotForRun).toBeUndefined();
+      expect(prepared.skillUsagePaths).toBeUndefined();
     }
   });
 });

@@ -24,6 +24,7 @@ const nativeTokens = createStaleWhileRevalidateCache<string | undefined>({
   ttlMs: NATIVE_GITHUB_TOKEN_TTL_MS,
   cacheable: (token) => token !== undefined,
 });
+const absentNativeTokens = new Map<string, number>();
 
 type NativeGitHubConfiguration = "configured" | "unconfigured" | "unknown";
 let nativeConfiguration:
@@ -64,6 +65,7 @@ export const githubIdentityChanges: { onChange?: () => void } = {};
 
 export function clearNativeGitHubTokenCache(): void {
   nativeTokens.clear();
+  absentNativeTokens.clear();
   nativeConfiguration = undefined;
   try {
     githubIdentityChanges.onChange?.();
@@ -97,17 +99,50 @@ export async function readCachedNativeGitHubToken(
   if (token) {
     return normalizeGitHubToken(token);
   }
+  const cwd = process.cwd();
   const key = sha256Hex(
     JSON.stringify([
       host,
-      process.cwd(),
+      cwd,
       Object.entries(effectiveEnv).toSorted(([left], [right]) => left.localeCompare(right)),
       requireAbsentProof,
     ]),
   );
+  if (!requireAbsentProof) {
+    const absentUntil = absentNativeTokens.get(key);
+    if (absentUntil !== undefined) {
+      if (
+        absentUntil > Date.now() &&
+        (await readGitHubHostsStamp(effectiveEnv, cwd)) === "absent"
+      ) {
+        return undefined;
+      }
+      absentNativeTokens.delete(key);
+    }
+  }
   const { value, stale } = await nativeTokens.read(
     key,
-    () => readNativeGitHubToken(env, requireAbsentProof, host),
+    async () => {
+      const resolved = await readNativeGitHubTokenOutcome(env, requireAbsentProof, host);
+      if (resolved.token !== undefined) {
+        absentNativeTokens.delete(key);
+        return resolved.token;
+      }
+      if (
+        !requireAbsentProof &&
+        resolved.deterministicAbsence &&
+        (await readGitHubHostsStamp(effectiveEnv, cwd)) === "absent"
+      ) {
+        if (absentNativeTokens.size >= 32) {
+          const oldest = absentNativeTokens.keys().next().value;
+          if (oldest !== undefined) {
+            absentNativeTokens.delete(oldest);
+          }
+        }
+        absentNativeTokens.set(key, Date.now() + NATIVE_GITHUB_TOKEN_TTL_MS);
+      }
+      return undefined;
+    },
     { allowStale: display !== undefined },
   );
   if (stale) {
@@ -163,8 +198,11 @@ function resolveGitHubCliConfigDir(env: NodeJS.ProcessEnv, cwd: string): string 
   return configured ? nativePath.resolve(cwd, configured) : undefined;
 }
 
-async function readGitHubHostsStamp(): Promise<string | undefined> {
-  const directory = resolveGitHubCliConfigDir(process.env, process.cwd());
+async function readGitHubHostsStamp(
+  env: NodeJS.ProcessEnv = process.env,
+  cwd = process.cwd(),
+): Promise<string | undefined> {
+  const directory = resolveGitHubCliConfigDir(env, cwd);
   if (!directory) {
     return undefined;
   }
@@ -208,10 +246,18 @@ export async function readNativeGitHubToken(
   requireAbsentProof = false,
   githubHost = resolveGitHubHost(),
 ): Promise<string | undefined> {
+  return (await readNativeGitHubTokenOutcome(env, requireAbsentProof, githubHost)).token;
+}
+
+async function readNativeGitHubTokenOutcome(
+  env: NodeJS.ProcessEnv,
+  requireAbsentProof = false,
+  githubHost = resolveGitHubHost(),
+): Promise<{ token: string | undefined; deterministicAbsence: boolean }> {
   const effectiveEnv = mergeProcessEnv([process.env, env]);
   const { token } = ambientGitHubCredential(effectiveEnv, githubHost);
   if (token) {
-    return normalizeGitHubToken(token);
+    return { token: normalizeGitHubToken(token), deterministicAbsence: false };
   }
   const commandEnv = {
     ...env,
@@ -228,14 +274,22 @@ export async function readNativeGitHubToken(
   );
   try {
     if (result.code === 0) {
-      return normalizeGitHubToken(result.stdout.toString("utf8"));
+      return {
+        token: normalizeGitHubToken(result.stdout.toString("utf8")),
+        deterministicAbsence: false,
+      };
     }
   } finally {
     result.stdout.fill(0);
     result.stderr.fill(0);
   }
   if (!requireAbsentProof) {
-    return undefined;
+    return {
+      token: undefined,
+      deterministicAbsence:
+        result.termination === "exit" ||
+        (result.termination === "error" && hasErrnoCode(result.error, "ENOENT")),
+    };
   }
   if (result.termination === "error") {
     try {
@@ -248,7 +302,7 @@ export async function readNativeGitHubToken(
         throw new GitHubIdentityError("unverified");
       }
       await assertNoNativeGitHubConfiguration(effectiveEnv, cwd);
-      return undefined;
+      return { token: undefined, deterministicAbsence: true };
     } catch (error) {
       throw error instanceof GitHubIdentityError ? error : new GitHubIdentityError("unverified");
     }
@@ -282,7 +336,7 @@ export async function readNativeGitHubToken(
     if (Object.keys(value.hosts).length !== 0) {
       throw new GitHubIdentityError("unavailable");
     }
-    return undefined;
+    return { token: undefined, deterministicAbsence: true };
   } finally {
     observed.stdout.fill(0);
     observed.stderr.fill(0);

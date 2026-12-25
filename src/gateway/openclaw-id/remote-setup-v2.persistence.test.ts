@@ -63,8 +63,12 @@ let onConfirm = async () => {};
 let sub = "account-pat";
 let accountEmail = email;
 let publishStatus = 201;
+let serviceClientId: string | undefined = "control-ui";
+let serviceDiscoveryUrl: string = config.gateway.openclawId.discoveryUrl;
 
 beforeEach(() => {
+  serviceClientId = "control-ui";
+  serviceDiscoveryUrl = config.gateway.openclawId.discoveryUrl;
   vi.stubGlobal("fetch", network);
   network.mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
@@ -118,7 +122,11 @@ async function start(stateDir: string) {
   const catalog = await prepareUserProfileCatalog();
   onTestFinished(() => catalog.release());
   const service = createOpenClawIdService({
-    getConfig: () => config.gateway.openclawId,
+    getConfig: () => ({
+      ...config.gateway.openclawId,
+      clientId: serviceClientId,
+      discoveryUrl: serviceDiscoveryUrl,
+    }),
     getGatewayServer: () => undefined,
     getStateDir: () => stateDir,
     log: { warn: vi.fn(), info: vi.fn() },
@@ -247,6 +255,17 @@ it("finishes an interrupted setup only with the account that started it", async 
     expect((await call(commit)).ok).toBe(false);
     const { pendingSetup } = (await call({}, "openclawId.status")).payload;
     const { bindingDigest } = pendingSetup;
+    serviceClientId = undefined;
+    expect((await call({}, "openclawId.status")).payload).toMatchObject({
+      pendingSetup,
+      setupProblem: "OpenClaw ID sign-in isn't set up. Add its web app client ID in Settings.",
+    });
+    serviceClientId = "control-ui";
+    serviceDiscoveryUrl = "https://other-discovery.example.test";
+    expect((await call({}, "openclawId.status")).payload.setupProblem).toContain(
+      "started with a different Discovery server",
+    );
+    serviceDiscoveryUrl = config.gateway.openclawId.discoveryUrl;
     const resume = {
       action: "setup_resume",
       bindingDigest,

@@ -8,7 +8,6 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { clearBoundaryMaintenance, isEngineCompactionDeclined } from "../../context-pressure.js";
-import { readRecordedModelServingContextLimit } from "../../model-serving-context.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
@@ -716,21 +715,107 @@ describe("request body too large (#194854)", () => {
       expect(JSON.stringify(sentToolResults(manager))).not.toContain("not sent");
     });
   });
+});
+
+describe("reply limit does not fit", () => {
+  let runs = 0;
+  type LaterFailure = { afterReply?: true; error?: string };
+  const total =
+    "Requested token count exceeds the model's maximum context length of 40960 tokens. You requested a total of 46768 tokens: 14000 tokens from the input messages and 32768 tokens for the completion.";
+  const requestModel: NonNullable<RecoveryParams["requestModel"]> = {
+    id: "fixture-model",
+    provider: "fixture-provider",
+    api: "openai-completions",
+    baseUrl: "http://127.0.0.1:1/v1",
+    input: ["text"],
+  };
+  const recover = async (error: string, onlyCandidate?: true, later: LaterFailure = {}) => {
+    const outcomes: Awaited<ReturnType<typeof recoverEmbeddedRunOverflow>>[] = [];
+    const runId = `run-limit-${++runs}`;
+    await withRecovery(SessionManager.inMemory("/tmp/workspace"), runId, async (input) => {
+      input.contextEngine.compact = async () => ({
+        ok: true,
+        compacted: false,
+        reason: "Nothing to compact (session too small)",
+      });
+      const failWith = async (failure: Partial<RecoveryParams>, wroteFile = false) => {
+        const outcome = await recoverEmbeddedRunOverflow({
+          ...input,
+          runParams: {
+            ...input.runParams,
+            isFinalFallbackAttempt: true,
+            modelRoutingProvenance: {
+              requestedProvider: "fixture-provider",
+              requestedModel: "fixture-model",
+              stage: "initial" as const,
+              onlyCandidate,
+            },
+          },
+          // A retry is a new attempt, so only the total still knows about the file.
+          attempt: makeAttemptResult({
+            replayMetadata: { replaySafe: !wroteFile, hadPotentialSideEffects: wroteFile },
+            currentAttemptReplayMetadata: { replaySafe: true, hadPotentialSideEffects: false },
+          }),
+          requestModel,
+          ...failure,
+        });
+        outcomes.push(outcome);
+      };
+      await failWith({ promptError: new Error(error) });
+      if (later.afterReply) {
+        input.state.observeContextAccounting({ kind: "model", contextTokens: 1, successful: true });
+      }
+      await failWith(
+        later.error
+          ? { promptError: null, assistantErrorText: later.error }
+          : { promptError: new Error(error) },
+        later.afterReply,
+      );
+    });
+    return outcomes;
+  };
+
+  it("retries once without a limit when no other model is configured", async () => {
+    const [first, second] = await recover(total, true);
+    expect(first).toEqual({ action: "retry" });
+    expect(second).toMatchObject({ action: "surface", errorText: expect.stringContaining(total) });
+  });
+
+  it("reports the first failure when the server needs a reply limit", async () => {
+    const error = "400 Missing required parameter: max_tokens";
+    const [, second] = await recover(total, true, { error });
+    expect(second).toMatchObject({ action: "surface", errorText: expect.stringContaining(total) });
+  });
+
+  it("warns about completed actions when a later step no longer fits", async () => {
+    const [first, second] = await recover(total, true, { afterReply: true });
+    expect(first).toEqual({ action: "retry" });
+    expect(second).toMatchObject({
+      action: "surface",
+      userText: expect.stringContaining("Completed tool actions were not replayed"),
+    });
+  });
 
   it.each([
-    ["automatic output budget of 2048 tokens exhausted before completion.", undefined],
-    ["The server rejected the request.", 40_960], // Also passes without the fix.
-  ])("records the limit of a rejection, not of a full reply: %s", async (cause, tokens) => {
-    const requestModel = { ...visionModel, id: `limit-${tokens}` };
-    const manager = SessionManager.inMemory("/tmp/workspace");
-    await withRecovery(manager, requestModel.id, async (input) => {
-      input.contextEngine.compact = async () => ({ ok: true, compacted: false });
-      const attempt = makeAttemptResult({ replayMetadata: replaySafe });
-      const promptError = new Error(
-        `Context length exceeded: ${cause} This model's maximum context length is 40960 tokens.`,
-      );
-      await recoverEmbeddedRunOverflow({ ...input, promptError, attempt, requestModel });
-      expect(readRecordedModelServingContextLimit(requestModel)?.tokens).toBe(tokens);
-    });
+    ["the retry", "400 Invalid schema for function 'write'", undefined],
+    ["the retry", "500 Internal server error", undefined],
+    ["a later step", "400 Invalid schema for function 'write'", true as const],
+    ["a later step", "400 Missing required parameter: max_tokens", true as const],
+  ])("leaves another error in %s to its own handling: %s", async (_step, error, afterReply) => {
+    const outcomes = await recover(total, true, { afterReply, error });
+    expect(outcomes).toEqual([{ action: "retry" }, { action: "none" }]);
+  });
+
+  // These also pass without the fix: they pin what the retry must not change.
+  it.each([
+    ["another model is configured", total, undefined],
+    [
+      "the reply filled its limit",
+      "Context length exceeded: automatic output budget of 2048 tokens exhausted before completion.",
+      true as const,
+    ],
+  ])("does not retry when %s", async (_name, error, onlyCandidate) => {
+    const outcomes = await recover(error, onlyCandidate);
+    expect(outcomes.map((outcome) => outcome.action)).toEqual(["surface", "surface"]);
   });
 });

@@ -1575,6 +1575,19 @@ describe("model fallback live selection", () => {
     ]);
   });
 
+  it.each([
+    [[], true],
+    [["anthropic/claude-haiku-3-5"], undefined],
+  ])("tells a run whether it has no other model: %j", async (fallbacks, onlyCandidate) => {
+    const run = vi.fn().mockResolvedValue("ok");
+    await runWithModelFallback({
+      ...configuredFallback("openai/gpt-4.1-mini", fallbacks),
+      skipAuthProfileRuntime: true,
+      run,
+    });
+    expect(run.mock.calls[0]?.[2].modelRoutingProvenance.onlyCandidate).toBe(onlyCandidate);
+  });
+
   it("returns runtime-changing live switches to the retry owner before redirecting", async () => {
     const switchError = new LiveSessionModelSwitchError({
       provider: "openai",

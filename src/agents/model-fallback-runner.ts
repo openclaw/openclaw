@@ -432,6 +432,7 @@ async function runWithModelFallbackInternal<T>(
             requestedModel: params.model,
             stage: isPrimary ? "initial" : "fallback",
             selectionChanged,
+            ...(hasFallbackCandidates ? {} : { onlyCandidate: true as const }),
             fallbackReason: isPrimary ? undefined : attempts.at(-1)?.reason,
             ...(!isPrimary && isProviderRefusalFallbackAttempt(attempts.at(-1) ?? {})
               ? { fallbackAfterRefusal: true as const }

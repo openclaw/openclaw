@@ -64,6 +64,8 @@ export type ModelFallbackAttemptProvenance = {
   requestedModel: string;
   stage: "initial" | "fallback";
   selectionChanged?: boolean;
+  /** The run has no other model to try, not even one that is cooling down. */
+  onlyCandidate?: true;
   fallbackReason?: FailoverReason;
   /** The previous candidate was passed over because of a provider safety refusal. */
   fallbackAfterRefusal?: true;

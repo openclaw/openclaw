@@ -19,10 +19,6 @@ import {
 import { createAnthropicVertexStreamFnForModel } from "./anthropic-vertex-stream.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./copilot-dynamic-headers.js";
 import { ensureCustomApiRegistered } from "./custom-api-registry.js";
-import {
-  extractObservedOverflowContextWindow,
-  extractObservedOverflowInputTokens,
-} from "./embedded-agent-helpers/context-overflow-observation.js";
 import { resolveAliasedParamValue, resolveModelExtraParamSources } from "./model-extra-params.js";
 import {
   CHAT_TEMPLATE_KWARGS_KEYS,
@@ -147,10 +143,6 @@ export function configureAiTransportRuntimeHost(): void {
           getModelProviderLocalServiceReconciler(source),
         ),
       ),
-    readContextRejection: (errorMessage) => ({
-      contextWindow: extractObservedOverflowContextWindow(errorMessage),
-      inputTokens: extractObservedOverflowInputTokens(errorMessage),
-    }),
     transformTransportMessages,
     registerCustomApi: ensureCustomApiRegistered,
   });

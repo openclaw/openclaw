@@ -84,6 +84,13 @@ export function publishTrajectoryRuntimeWindowFacts(
   }
 }
 
+export function clearTrajectoryRuntimeExpiry(
+  identity: AgentDatabaseExecutionFileIdentity,
+  sessionId: string,
+) {
+  delete windows.get(identity)?.get(sessionId)?.expired;
+}
+
 export function invalidateTrajectoryRuntimeWindowFacts(
   identity: AgentDatabaseExecutionFileIdentity,
 ): void {
