@@ -19,6 +19,12 @@ export type RpcSourceTiming = {
   expireQueue: () => void;
 };
 
+export type QueuedChatStopPresentation = {
+  message?: Record<string, unknown>;
+  errorMessage?: string;
+  localModelMayStillBeFinishing?: true;
+};
+
 export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   timing?: RpcSourceTiming;
   abortedPartialSave?: Promise<string | undefined>;
@@ -32,11 +38,7 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   abortDiagnosticReason?: ChatAbortDiagnosticReason;
   queuedChatAbort?: {
     ownsTerminal: () => boolean;
-    presentation?: {
-      message?: Record<string, unknown>;
-      errorMessage?: string;
-      localModelMayStillBeFinishing?: true;
-    };
+    commitStop: (presentation: QueuedChatStopPresentation) => void;
   };
   sessionLifecycleState?: "queued-behind-writer" | "started" | "cancelled-while-queued";
   toolErrorSummary?: string;

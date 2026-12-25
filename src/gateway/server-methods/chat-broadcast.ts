@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
+import type { QueuedChatStopPresentation } from "../../sessions/session-controller.rpc-sources.types.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
 import {
   captureChatAbortRegistrationGuard,
@@ -114,7 +115,8 @@ function broadcastChatPayload(
 }
 
 type ChatTerminal =
-  | { state: "final" | "aborted"; message?: Record<string, unknown>; stopReason?: string }
+  | { state: "final"; message?: Record<string, unknown>; stopReason?: string }
+  | ({ state: "aborted"; stopReason?: string } & QueuedChatStopPresentation)
   | {
       state: "error";
       errorMessage?: string;
@@ -149,10 +151,7 @@ function broadcastChatFrame(
   }
   const seq = nextChatSeq(params.context, params.runId);
   const payloadAgentId = parseAgentSessionKey(params.sessionKey) ? undefined : params.agentId;
-  const stopped =
-    params.state === "aborted"
-      ? params.terminalEntry?.adapter.queuedChatAbort?.presentation
-      : undefined;
+  const stopped = params.state === "aborted" ? params : undefined;
   const frame =
     params.state === "delta"
       ? {
@@ -167,10 +166,7 @@ function broadcastChatFrame(
       : params.state !== "error"
         ? {
             state: params.state,
-            message: projectTerminalMessage(
-              params.state,
-              stopped ? stopped.message : params.message,
-            ),
+            message: projectTerminalMessage(params.state, params.message),
             ...(stopped?.localModelMayStillBeFinishing
               ? { localModelMayStillBeFinishing: true }
               : {}),

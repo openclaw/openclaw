@@ -10,6 +10,11 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../../infra/agent-run-registry.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -232,60 +237,114 @@ it.each(["text", "tool media", "late provider completion"])(
   "settles a stopped queued input once after %s progress",
   async (progress) => {
     const { context, enqueue, terminals, execution, waitResult } = fixture();
+    vi.mocked(context.addChatRun).mockImplementation(context.chatRunState.registry.add);
+    vi.mocked(context.removeChatRun).mockImplementation(context.chatRunState.registry.remove);
     const runId = "consumed-stop";
     const source = enqueue(runId);
     const operation = await execution([source]);
-    await admitFollowupRunLifecycle(source.run);
-    source.adoption.onRunStarted("followup");
-    const partial = "First paragraph.";
-    if (progress === "tool media") {
+    const releaseProvider = operation.retainExecution();
+    try {
+      const ownerFinished = vi.fn();
+      void operation.ownerSettlement.then(ownerFinished);
+      await admitFollowupRunLifecycle(source.run);
+      source.adoption.onRunStarted("followup");
+      expect(context.chatRunState.registry.peek("followup")?.clientRunId).toBe(runId);
+      if (progress === "late provider completion") {
+        operation.attachBackend({ kind: "embedded", runId: "followup", cancel: () => {} });
+        registerAgentRunContext("followup", {});
+        expectDefined(getAgentRunContext("followup"), "local run").localModelWait = {
+          requestId: "local-request",
+        };
+      }
+      const partial = "First paragraph.";
+      if (progress === "tool media") {
+        await source.adoption.onQueuedFollowupReplyBatch(
+          replyBatch("followup", { kind: "progress", toolResult: true }, [
+            { mediaUrl: `data:image/png;base64,${TINY_PNG_BASE64}` },
+          ]),
+        );
+      }
+      await source.adoption.onQueuedFollowupReplyBatch(
+        replyBatch("followup", { kind: "progress" }, [{ text: partial }]),
+      );
+      expect(terminals().at(-1)).toMatchObject({ runId, state: "delta", deltaText: partial });
+      const group = expectDefined(
+        context.chatRunState.runs.get(runId)?.liveTextGroup,
+        "live text group",
+      );
+      vi.mocked(context.broadcast).mockClear();
+      const replay = () => readChatSendDedupeResponse(context.dedupe, runId)?.payload;
+
+      const stop = { runId, stopReason: "rpc", diagnosticReason: "user-stop" } as const;
+      if (progress === "text") {
+        expect(
+          abortChatRunById(createChatAbortOps(context), { ...stop, cancel: () => false }),
+        ).toEqual({ aborted: false });
+        expect(context.chatRunState.hasAbortMarker(runId)).toBe(false);
+        expect(context.chatRunState.resolveBuffer(runId).text).toBe(partial);
+        expect(terminals()).toEqual([]);
+        expect(replay()).toEqual({ runId, status: "accepted" });
+      }
+      const staleProgress = source.adoption.onQueuedFollowupReplyBatch(
+        replyBatch("followup", { kind: "progress" }, [{ text: "Stale progress." }]),
+      );
+      expect(abortChatRunById(createChatAbortOps(context), stop)).toEqual({ aborted: true });
+      expect(operation.abortSignal.aborted).toBe(true);
+      operation.complete();
+      const receipt = {
+        runId,
+        state: "aborted",
+        message: { content: [{ type: "text", text: partial }] },
+        ...(progress === "late provider completion" ? { localModelMayStillBeFinishing: true } : {}),
+      };
+      expect(vi.mocked(context.broadcast).mock.calls.at(-1)?.[2]?.liveText?.group).toBe(
+        group.signal,
+      );
+      expect(terminals()).toMatchObject([receipt]);
+      const stopped = replay();
+      expect(stopped).toMatchObject({
+        runId,
+        status: "timeout",
+        summary: "aborted",
+        stopReason: "aborted",
+      });
+      const wait = await waitResult(runId);
+      expect(wait).toMatchObject({ runId, status: "error" });
+      await staleProgress;
       await source.adoption.onQueuedFollowupReplyBatch(
         replyBatch("followup", { kind: "progress", toolResult: true }, [
           { mediaUrl: `data:image/png;base64,${TINY_PNG_BASE64}` },
         ]),
       );
+      expect(terminals()).toMatchObject([receipt]);
+      expect(ownerFinished).not.toHaveBeenCalled();
+      releaseProvider();
+      await operation.ownerSettlement;
+      expect(ownerFinished).toHaveBeenCalledOnce();
+
+      await source.adoption.onQueuedFollowupReplyBatch(
+        progress === "late provider completion"
+          ? replyBatch("followup", { kind: "completed" }, [
+              { text: "Provider finished after Stop." },
+            ])
+          : replyBatch("followup", { kind: "aborted", stopReason: "aborted" }),
+      );
+      await source.adoption.lifecycle.onSettled?.();
+      expect(context.chatRunState.registry.peek("followup")).toBeUndefined();
+      await source.adoption.onQueuedFollowupReplyBatch(
+        replyBatch("followup", { kind: "completed" }, [{ text: "Too late." }]),
+      );
+      expect(terminals()).toMatchObject([receipt]);
+      expect(replay()).toEqual(stopped);
+      expect(await waitResult(runId)).toEqual(wait);
+      expect(context.chatRunState.hasAbortMarker(runId)).toBe(true);
+      expect(context.chatRunState.resolveBuffer(runId).text).toBe("");
+      expect(context.chatRunState.runs.get(runId)?.releaseBufferAuthority).toBeUndefined();
+      expect(context.agentRunSeq.has(runId)).toBe(false);
+    } finally {
+      if (progress === "late provider completion") clearAgentRunContext("followup");
+      releaseProvider();
     }
-    await source.adoption.onQueuedFollowupReplyBatch(
-      replyBatch("followup", { kind: "progress" }, [{ text: partial }]),
-    );
-    expect(terminals().at(-1)).toMatchObject({ runId, state: "delta", deltaText: partial });
-    vi.mocked(context.broadcast).mockClear();
-    const replay = () => readChatSendDedupeResponse(context.dedupe, runId)?.payload;
-
-    expect(
-      abortChatRunById(createChatAbortOps(context), {
-        runId,
-        stopReason: "rpc",
-        diagnosticReason: "user-stop",
-      }),
-    ).toEqual({ aborted: true });
-    expect(operation.abortSignal.aborted).toBe(true);
-    expect(terminals()).toEqual([]);
-    expect(replay()).toEqual({ runId, status: "accepted" });
-
-    await source.adoption.onQueuedFollowupReplyBatch(
-      progress === "late provider completion"
-        ? replyBatch("followup", { kind: "completed" }, [{ text: "Provider finished after Stop." }])
-        : replyBatch("followup", { kind: "aborted", stopReason: "aborted" }),
-    );
-    await source.adoption.lifecycle.onSettled?.();
-    await source.adoption.onQueuedFollowupReplyBatch(
-      replyBatch("followup", { kind: "completed" }, [{ text: "Too late." }]),
-    );
-    expect(terminals()).toMatchObject([
-      { runId, state: "aborted", message: { content: [{ type: "text", text: partial }] } },
-    ]);
-    expect(replay()).toMatchObject({
-      runId,
-      status: "timeout",
-      summary: "aborted",
-      stopReason: "aborted",
-    });
-    expect(await waitResult(runId)).toMatchObject({ runId, status: "error" });
-    expect(context.chatRunState.hasAbortMarker(runId)).toBe(true);
-    expect(context.chatRunState.resolveBuffer(runId).text).toBe("");
-    expect(context.chatRunState.runs.get(runId)?.releaseBufferAuthority).toBeUndefined();
-    expect(context.agentRunSeq.has(runId)).toBe(false);
   },
 );
 

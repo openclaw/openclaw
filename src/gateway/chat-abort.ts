@@ -474,11 +474,7 @@ export function abortChatRunById(
     setRpcSourceTerminalProjection(active, true);
     active.adapter.projectSessionTerminalObservedAt = undefined;
   }
-  const previousPresentation = queuedOwner?.presentation;
   const restorePrevious = () => {
-    if (queuedOwner) {
-      queuedOwner.presentation = previousPresentation;
-    }
     terminal?.release();
     revokeAbortPreparation?.();
     Object.assign(active.adapter, previous);
@@ -487,13 +483,8 @@ export function abortChatRunById(
     runProjection.abortMarker = previousMarker;
   };
   const localModelMayStillBeFinishing = isSessionControllerInputWaitingForLocalModel(active.input);
-  if (queuedOwner) {
-    queuedOwner.presentation = {
-      message,
-      errorMessage: readToolValidationErrorSummary(active.adapter.toolErrorSummary),
-      localModelMayStillBeFinishing: localModelMayStillBeFinishing || undefined,
-    };
-  }
+  const queuedErrorMessage =
+    queuedOwner && readToolValidationErrorSummary(active.adapter.toolErrorSummary);
   let cancelled: boolean;
   let cancellationFailure: { error: unknown } | undefined;
   try {
@@ -539,7 +530,13 @@ export function abortChatRunById(
   try {
     ops.onRunAborted?.(runId);
   } catch {}
-  if (!queuedOwner && ops.chatRunState.runs.get(runId) === runProjection) {
+  if (queuedOwner) {
+    queuedOwner.commitStop({
+      message,
+      errorMessage: queuedErrorMessage,
+      localModelMayStillBeFinishing: localModelMayStillBeFinishing || undefined,
+    });
+  } else if (ops.chatRunState.runs.get(runId) === runProjection) {
     ops.chatRunState.clearRun(runId);
   }
   const removed = ops.removeChatRun(runId, runId, sessionKey);
@@ -610,11 +607,9 @@ export function abortChatRunById(
   } else if (params.preserveTerminal) {
     retireRpcSource(runId, active);
   }
-  if (!queuedOwner) {
-    ops.agentRunSeq.delete(runId);
-    if (removed?.clientRunId) {
-      ops.agentRunSeq.delete(removed.clientRunId);
-    }
+  ops.agentRunSeq.delete(runId);
+  if (removed?.clientRunId) {
+    ops.agentRunSeq.delete(removed.clientRunId);
   }
   if (cancellationFailure) {
     throw cancellationFailure.error;
