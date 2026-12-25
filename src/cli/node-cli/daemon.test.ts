@@ -475,6 +475,56 @@ describe("runNodeDaemonInstall", () => {
     });
   });
 
+  it.each<{
+    name: string;
+    service?: Record<string, string>;
+    shell?: Record<string, string>;
+    stops?: boolean;
+    force?: boolean;
+  }>([
+    { name: "stops when only the shell has a home", shell: { OPENCLAW_HOME: "b" }, stops: true },
+    {
+      name: "stops when only the service has a home",
+      service: { OPENCLAW_HOME: "b" },
+      stops: true,
+    },
+    { name: "accepts the default home written out", shell: { OPENCLAW_HOME: "a" }, stops: false },
+    {
+      name: "accepts another home with the same state directory",
+      service: { OPENCLAW_STATE_DIR: "b/.openclaw-work" },
+      shell: { OPENCLAW_HOME: "b", OPENCLAW_STATE_DIR: "b/.openclaw-work" },
+      stops: false,
+    },
+    {
+      name: "without --force leaves a loaded service alone",
+      shell: { OPENCLAW_HOME: "b" },
+      force: false,
+    },
+  ])("on reinstall $name", async ({ shell, service, stops, force = true }) => {
+    const env = (values: Record<string, string> = {}): Record<string, string> =>
+      Object.fromEntries(
+        Object.entries({ HOME: "a", ...values }).map(([key, value]) => [key, path.resolve(value)]),
+      );
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: env(service),
+    });
+
+    await withEnvAsync(
+      { OPENCLAW_HOME: undefined, OPENCLAW_STATE_DIR: undefined, ...env(shell) },
+      () => runNodeDaemonInstall({ force }),
+    );
+
+    expect(mocks.service.install).toHaveBeenCalledTimes(stops === false ? 1 : 0);
+    expect(mocks.runtime.exit).toHaveBeenCalledTimes(stops ? 1 : 0);
+    if (stops) {
+      const message = mocks.runtime.error.mock.calls.join("\n");
+      expect(message).toContain(path.resolve("a", ".openclaw"));
+      expect(message).toContain(path.resolve("b", ".openclaw"));
+    }
+  });
+
   it.each([
     [{ tls: false, tlsFingerprint: TLS_FINGERPRINT }, "--no-tls cannot be combined"],
     [{ tlsFingerprint: "sha256:abc123" }, "Invalid TLS fingerprint"],
