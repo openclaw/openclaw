@@ -267,14 +267,20 @@ export function buildCodeModeCatalogPrompt(
   const nodesGuidance = hasNodes
     ? "\n- nodes: paired Gateway nodes; nodes.list(), (await nodes.get(id)).invoke(command, params)\n"
     : "";
-  const hasSkillTool = (name: string) =>
+  const hasOpenClawTool = (name: string) =>
     bindings.some(({ entry }) => entry.source === "openclaw" && entry.name === name);
+  const readBinding = bindings.find(
+    ({ entry }) => entry.source === "openclaw" && entry.name === "read",
+  );
   const skillsGuidance =
-    (hasSkillTool("skills_search")
+    (hasOpenClawTool("skills_search")
       ? " Installed skills: use `await skills.search(query, limit)` to find relevant skills. `await skills.list()` lists up to 20 entries; pass an offset for later pages."
       : "") +
-    (hasSkillTool("skills_read")
-      ? " Use `await skills.read(name)` for complete installed skill instructions. A known exact name can be read directly. For local skill companions use `await skills.read(name, relativePath)`; restricted placements are instruction-only."
+    (hasOpenClawTool("skills_read")
+      ? " Use `await skills.read(name)` for complete installed skill instructions. A known exact name can be read directly." +
+        (readBinding
+          ? ` For skill companions, use the \`${readBinding.callableName}\` tool on the skill's files.`
+          : "")
       : "");
   const catalogIndex = formatCodeModeCatalogIndex(bindings, usageRanking);
   const shellTool = bindings.find(({ entry }) => entry.id === CODE_MODE_SHELL_ID);

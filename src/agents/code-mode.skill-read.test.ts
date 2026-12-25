@@ -353,7 +353,7 @@ it("keeps restricted placements instruction-only for companion requests", async 
     const read = createInstalledSkillTools(catalog).find((tool) => tool.name === "skills_read")!;
     await expect(
       read.execute("restricted", { name: "guide", relativePath: "companion.md" }),
-    ).rejects.toThrow("instruction-only");
+    ).rejects.toThrow(/instruction-only;.*`read` tool/);
   }
 });
 
@@ -458,6 +458,8 @@ it("only recommends skill helpers for callable OpenClaw bindings", () => {
   const first = render();
   expect(first).toContain("await skills.list()");
   expect(first).toContain("await skills.read(name)");
+  expect(first).not.toContain("skills.read(name, relativePath)");
+  expect(first).not.toContain("For skill companions");
   markAgentToolExecutionUnavailable(search.tool);
   expect(render()).not.toContain("await skills.search(");
   expect(render()).not.toContain("await skills.list()");
@@ -472,6 +474,17 @@ it("only recommends skill helpers for callable OpenClaw bindings", () => {
   ]);
   expect(shadow).not.toContain("await skills.read(name)");
   expect(shadow).toContain("- skills_read ");
+});
+
+it("points skill companion reads at the read tool when it is callable", () => {
+  const { ctx, catalogRef } = createCatalogCodeModeHarness([
+    createStubTool("read"),
+    createStubTool("skills_read"),
+  ]);
+  onTestFinished(() => clearToolSearchCatalog(ctx));
+  const prompt = buildCodeModeCatalogPrompt(ctx, catalogRef.current!.entries);
+  expect(prompt).toContain("For skill companions, use the `read` tool on the skill's files.");
+  expect(prompt).not.toContain("skills.read(name, relativePath)");
 });
 
 it("keeps core signatures visible when the catalog overflows", () => {

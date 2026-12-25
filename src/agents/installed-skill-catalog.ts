@@ -360,7 +360,9 @@ export async function readInstalledSkill(
       throw new ToolInputError("relativePath must stay inside the skill directory.");
     }
     if (!skill.resourceRoot) {
-      throw new ToolInputError("This placement is instruction-only; omit relativePath.");
+      throw new ToolInputError(
+        "This placement is instruction-only; omit relativePath and use the `read` tool on the skill's files.",
+      );
     }
     const root = await skill.resourceRoot;
     signal?.throwIfAborted();
