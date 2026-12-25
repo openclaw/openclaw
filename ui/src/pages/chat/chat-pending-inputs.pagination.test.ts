@@ -1241,6 +1241,95 @@ describe("server-owned pending input pagination", () => {
     },
   );
 
+  it.each(["history first", "navigation first", "live final", "return to Latest", "new on Latest"])(
+    "keeps only the new queue chip when cancellation overlaps navigation (%s)",
+    async (order) => {
+      const live = order === "live final";
+      const returning = order === "return to Latest" || order === "new on Latest";
+      const history = createDeferred<unknown>();
+      const selection = createDeferred<unknown>();
+      const first = queuedInput("first", 22);
+      const later = queuedInput("later", 23);
+      const cancelled = { ...first, state: "cancelled" as const, queued: undefined };
+      const receipt = { runId: "first", state: "pending", cancelled: true };
+      const initial = { items: [first], total: 21, queuedCount: 1 };
+      const latest = { items: [cancelled, later], total: 22, queuedCount: 1, nextBefore: 21 };
+      const read = vi.fn().mockReturnValue(history.promise);
+      if (live) {
+        vi.useFakeTimers();
+        onTestFinished(() => {
+          vi.useRealTimers();
+        });
+        read.mockRejectedValueOnce(
+          new GatewayProtocolRequestTimeoutError({
+            method: "chat.history",
+            timeoutMs: 30_000,
+            requestSent: true,
+          }),
+        );
+      }
+      const host = makeHost(
+        (query: { limit: number; pendingBefore?: number }) => {
+          if (returning && query.pendingBefore === 21) {
+            return { sessionId, pendingInputs: initial };
+          }
+          return query.limit === 20 ? selection.promise : read();
+        },
+        { chatRunId: live ? "run" : null },
+      );
+      applyChatPendingInputs(host, { ...initial, nextBefore: 21 });
+      if (returning) {
+        await loadChatPendingInputs(host, 21);
+        expectPage(host, initial, 21);
+      }
+      const load = () => loadChatHistory(host, { deferBranches: true });
+      const started = order === "navigation first" ? undefined : load();
+      if (live) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        await started;
+        handleChatGatewayEvent(host, {
+          sessionKey,
+          runId: "run",
+          state: "final",
+          seq: 1,
+          message: { role: "assistant", content: "Live" },
+        });
+      }
+      const before = returning ? undefined : 21;
+      const paging = loadChatPendingInputs(host, before);
+      await vi.dynamicImportSettled();
+      const loading = started ?? load();
+      const queries = host.request.mock.calls.map(([, params]) => params);
+      const limits = returning ? [20, 80, 20] : live ? [80, 80, 20] : started ? [80, 20] : [20, 80];
+      expect(queries).toEqual(
+        limits.map((limit) => expect.objectContaining({ limit, inputRunIds: ["first"] })),
+      );
+      const selected = returning ? latest : { items: [input], total: 22, queuedCount: 1 };
+      history.resolve({
+        sessionId,
+        sessionInfo: { key: sessionKey, sessionId, lastRunId: "run", status: "done" },
+        messages: [],
+        pendingInputs:
+          order === "new on Latest" ? { ...latest, items: [cancelled], queuedCount: 0 } : latest,
+        inputReceipts: [receipt],
+      });
+      await loading;
+      if (live) {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(host.chatMessages.at(-1)).toMatchObject({ content: "Live" });
+      }
+      selection.resolve({ sessionId, pendingInputs: selected, inputReceipts: [receipt] });
+      await paging;
+      expectPage(host, selected, before);
+      expect(getChatPendingInputs(host)?.queuedCount).toBe(1);
+      expect(readChatInputRunIds(host)).toEqual(["later"]);
+      expect(await queueText(host)).toEqual(["later"]);
+      expect(host.request.mock.calls.map(([method]) => method)).toEqual(
+        limits.map(() => "chat.history"),
+      );
+    },
+  );
+
   it.each(["Latest", "direct Latest", "discovery"] as const)(
     "keeps a consumed outbox input retired during %s navigation",
     async (kind) => {

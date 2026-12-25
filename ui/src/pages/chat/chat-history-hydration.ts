@@ -148,11 +148,13 @@ function captureInputs(state: ChatHistoryHost) {
       issued = snapshot(true);
     },
     partial: (result: ChatHistoryResult | ChatHistoryDeltaResult, ids: string[]) => {
-      const receipts = owned()
-        ? result.inputReceipts?.filter(
-            (input) => input.state === "consumed" && ids.includes(input.runId),
-          )
-        : undefined;
+      const confirmed = (includeCancelled = false) =>
+        result.inputReceipts?.filter(
+          (input) =>
+            (input.state === "consumed" || (includeCancelled && input.cancelled)) &&
+            ids.includes(input.runId),
+        );
+      const receipts = owned() ? confirmed() : undefined;
       return {
         receipts,
         apply(commit?: "foreground" | "recovered") {
@@ -161,11 +163,16 @@ function captureInputs(state: ChatHistoryHost) {
           }
           const current = issued?.();
           const page = current ? result.pendingInputs : undefined;
-          const items = page?.items.filter((input) => input.queued);
+          const navigating =
+            view?.request?.kind === "navigation" && page?.items.some((input) => input.queued);
+          const items = page?.items.filter(
+            (input) => input.queued || (navigating && input.state === "cancelled"),
+          );
           const pending = (key: "id" | "runId", value: string) =>
             view?.page.items.some((item) => item.state === "queued" && item[key] === value) ||
             (view?.before === undefined && view?.queuedInputs.some((item) => item[key] === value));
           if (
+            !navigating &&
             (commit || current) &&
             view &&
             ((commit === "foreground" && view.before !== undefined) ||
@@ -183,7 +190,7 @@ function captureInputs(state: ChatHistoryHost) {
             void requestPendingInputPage(state, view.before, "refresh");
           }
           applyChatPendingInputs(state, page && items?.length ? { ...page, items } : undefined, {
-            receipts,
+            receipts: navigating ? confirmed(true) : receipts,
             merge: true,
           });
         },
