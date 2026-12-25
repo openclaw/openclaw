@@ -83,7 +83,7 @@ describe("chat.send late queued follow-up disposition", () => {
 
   it("revokes pending progress and drops later media at intake when Stop settles the queue", async () => {
     let current: (() => boolean) | undefined;
-    const gate = createDeferred<void>();
+    const gate = createDeferred();
     const deliver = vi.fn(async (input: { isCurrent: () => boolean }) => {
       current = input.isCurrent;
       await gate.promise;

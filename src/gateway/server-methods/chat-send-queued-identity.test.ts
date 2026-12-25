@@ -342,7 +342,9 @@ it.each(["text", "tool media", "late provider completion"])(
       expect(context.chatRunState.runs.get(runId)?.releaseBufferAuthority).toBeUndefined();
       expect(context.agentRunSeq.has(runId)).toBe(false);
     } finally {
-      if (progress === "late provider completion") clearAgentRunContext("followup");
+      if (progress === "late provider completion") {
+        clearAgentRunContext("followup");
+      }
       releaseProvider();
     }
   },
