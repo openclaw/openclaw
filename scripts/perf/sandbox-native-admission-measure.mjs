@@ -1121,8 +1121,14 @@ for line in sys.stdin:
     await fs.writeFile(path.join(proof, "measure"), "");
     await start("after", "overlap-after");
     const first = await measured("overlap-first", key(0), original);
-    const retired = inspect(fixture.id);
-    assert.equal(retired.State.Running, false);
+    const assertRetained = (rows) => {
+      const retired = inspect(fixture.id);
+      assert.equal(retired.State.Running, false);
+      assert.equal(retired.HostConfig.RestartPolicy.Name, "no");
+      assert.notEqual(retired.Name, overlapping.Name);
+      assert(!rows.some((row) => row.containerName === fixture.created.containerName));
+    };
+    assertRetained(await list());
     assert(
       commands().some(
         (command) =>
@@ -1132,28 +1138,21 @@ for line in sys.stdin:
       ),
       "Candidate did not stop the running legacy generation",
     );
-    assert.equal(retired.HostConfig.RestartPolicy.Name, "no");
-    assert.notEqual(retired.Name, overlapping.Name);
-    assert(!(await list()).some((row) => row.containerName === fixture.created.containerName));
+    const offset = commands().filter((command) => command.trace === gatewayTrace).length;
+    const warm = await measured("overlap-warm", key(0), original);
+    await stop(gateway, true);
+    const allCommands = commands().filter((command) => command.trace === gatewayTrace);
+    assert(
+      !allCommands
+        .slice(offset)
+        .some((command) => command.operation === "inspect" && command.args.includes(fixture.id)),
+      "Completed retained generation was re-inspected",
+    );
+    await fs.rm(path.join(proof, "measure"));
+    assertRetained(await assertPreserved(saved, [fixture.id]));
     const recovered = path.join(proof, "retained-marker");
     engine(["cp", `${fixture.id}:${markerPath}`, recovered]);
     assert.equal(await fs.readFile(recovered, "utf8"), marker);
-    const offset = commands().length;
-    const warm = await measured("overlap-warm", key(0), original);
-    assert(
-      !commands()
-        .slice(offset)
-        .some(
-          (command) =>
-            command.trace === gatewayTrace &&
-            command.operation === "inspect" &&
-            command.args.includes(fixture.id),
-        ),
-      "Completed retained generation was re-inspected",
-    );
-    await assertPreserved(saved, [fixture.id]);
-    await stop(gateway, true);
-    const allCommands = commands().filter((command) => command.trace === gatewayTrace);
     await record({
       type: "overlap",
       sourceCommit: fixture.sourceCommit,
@@ -1172,7 +1171,6 @@ for line in sys.stdin:
       first: withSandboxChatEngineActivity(first, allCommands),
       warm: withSandboxChatEngineActivity(warm, allCommands),
     });
-    await fs.rm(path.join(proof, "measure"));
   }
   const summary = {};
   const operations = new Set(samples.flatMap((sample) => Object.keys(sample.allCounts)));
