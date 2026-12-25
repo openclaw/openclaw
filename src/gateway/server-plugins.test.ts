@@ -81,7 +81,8 @@ vi.mock("../plugins/plugin-lookup-table.js", () => ({
   loadPluginLookUpTable,
 }));
 
-vi.mock("../config/plugin-auto-enable.js", () => ({
+vi.mock("../config/plugin-auto-enable.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/plugin-auto-enable.js")>()),
   applyPluginAutoEnableAsync,
 }));
 

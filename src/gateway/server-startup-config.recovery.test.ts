@@ -29,7 +29,8 @@ vi.mock("../config/runtime-overrides.js", () => ({
   applyConfigOverrides: vi.fn((config: OpenClawConfig) => config),
 }));
 vi.mock("../config/mutate.js", () => ({ replaceConfigFile: vi.fn() }));
-vi.mock("../config/plugin-auto-enable.js", () => ({
+vi.mock("../config/plugin-auto-enable.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/plugin-auto-enable.js")>()),
   applyPluginAutoEnableAsync,
 }));
 
