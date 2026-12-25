@@ -537,6 +537,64 @@ describe("SQLite historical session disk budget", () => {
     expectSessions({ other: false });
   });
 
+  it.each(["interrupted", "finished"])(
+    "reclaims space in another store before deleting archived sessions (%s removal)",
+    async (state) => {
+      tempDir = testState.path("custom");
+      fs.mkdirSync(tempDir, { recursive: true });
+      storePath = path.join(tempDir, "sessions.json");
+      await entry("agent:main:explicit:other", {
+        sessionId: "other",
+        updatedAt: 1,
+        archivedAt: 1,
+        archiveReason: "active-session-cap",
+      });
+      const sessionKey = "agent:work:long";
+      await replaceSessionEntry(
+        { agentId: "work", storePath, sessionKey },
+        { sessionId: "long", updatedAt: 1 },
+      );
+      settlePhysicalUsage();
+      const maxDiskBytes =
+        (await measureSessionPhysicalDiskUsage(storePath)).totalBytes + 1_000_000;
+      appendSqliteTrajectoryRuntimeEvents(
+        { agentId: "work", sessionId: "long", storePath },
+        Array.from({ length: 6_000 }, (_, seq) =>
+          createTrajectoryEvent({
+            sessionId: "long",
+            seq,
+            type: "history.test",
+            payloadSize: 4_000,
+          }),
+        ),
+      );
+      const finish = deletedSessionState.finishDeletedSessionState;
+      const removal = vi
+        .spyOn(deletedSessionState, "finishDeletedSessionState")
+        .mockImplementation((options, params) =>
+          state === "interrupted" && params?.sessionId
+            ? Promise.reject(new Error("interrupted"))
+            : finish(options, params),
+        );
+      await deleteSessionEntryLifecycle({
+        agentId: "work",
+        storePath,
+        target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        archiveTranscript: false,
+        deleteTranscriptWithoutArchive: true,
+      });
+      removal.mockRestore();
+      expect((await measureSessionPhysicalDiskUsage(storePath)).totalBytes).toBeGreaterThan(
+        maxDiskBytes,
+      );
+
+      expect((await enforce(maxDiskBytes))?.totalBytesAfter).toBeLessThanOrEqual(maxDiskBytes);
+      expectSessions({ other: true });
+      await enforce();
+      expectSessions({ other: false });
+    },
+  );
+
   it.each(["single store", "shared budget", "full disk"])(
     "reclaims expired trace rows before pruning a reset archive (%s)",
     async (scenario) => {

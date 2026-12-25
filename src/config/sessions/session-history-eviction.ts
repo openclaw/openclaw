@@ -462,15 +462,14 @@ async function enforceSessionHistoryMaintenanceSerialized(
       break;
     }
     capturedIdentity(target.path);
-    if (
-      await finishDeletedSessionState({
-        agentId: target.agentId,
-        path: target.path,
-        env: params.env,
-      })
-    ) {
-      usage = await measureSessionPhysicalDiskUsage(params.storePath);
+    const databaseOptions = { agentId: target.agentId, path: target.path, env: params.env };
+    await finishDeletedSessionState(databaseOptions);
+    if (target.path !== resolved.path) {
+      await reclaimSqliteFreePages(databaseOptions, undefined, {
+        checkpointRetry: { remainingMs: 1_000 },
+      });
     }
+    usage = await measureSessionPhysicalDiskUsage(params.storePath);
   }
   if (usage.totalBytes - deferred <= maxDiskBytes) {
     return createPhysicalBudgetResult({
