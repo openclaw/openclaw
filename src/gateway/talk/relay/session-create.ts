@@ -141,7 +141,7 @@ export function createTalkRealtimeRelaySession(
       const { message } = publicError(error);
       params.context.logGateway.warn(`failed to submit realtime relay speech: ${message}`);
       if (getActiveRelay()) {
-        emitError(realtimeRelayIssue(message, "stream"));
+        emitError(realtimeRelayIssue(`${message} You can read the reply in the chat.`, "stream"));
       }
     },
   });

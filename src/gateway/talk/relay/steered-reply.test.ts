@@ -33,6 +33,7 @@ vi.mock(import("../../../talk/client-voice-session.js"), async (importOriginal) 
 const LATER_PREFIX = "OpenClaw sent this while it is still working.";
 const FAILED = { error: `${RUN_FAILURE_FALLBACK_SUMMARY} Please try again.` };
 const PLAYBACK_MS = 1_000;
+const LOST_REPLY = "Realtime provider error. You can read the reply in the chat.";
 
 describe("steered realtime relay consults", () => {
   const createRelay = useRelayFixtures();
@@ -336,11 +337,11 @@ describe("steered realtime relay consults", () => {
     });
     reply("The answer");
     await vi.advanceTimersByTimeAsync(0);
-    expect(relayErrors()).toEqual(["Realtime provider error."]);
     await end();
     await playResponse();
     const answer = ["second", { result: "The answer" }];
     expect(results()).toEqual([answer, answer]);
+    expect(relayErrors()).toEqual([]);
   });
 
   it("sends a rejected answer to a forced consult again at the end", async () => {
@@ -391,7 +392,7 @@ describe("steered realtime relay consults", () => {
       reply(progress);
       await vi.advanceTimersByTimeAsync(2_500);
       expect(sent()).toEqual([answer, answer, answer]);
-      expect(relayErrors()).toEqual(["Realtime provider error."]);
+      expect(relayErrors()).toEqual([]);
       await playResponse();
       expect(laterTextOf(bridge.sendUserMessage.mock.lastCall?.[0])).toBe(progress);
       expect(bridge.sendUserMessage).toHaveBeenCalledTimes(forced ? 4 : 1);
@@ -431,6 +432,39 @@ describe("steered realtime relay consults", () => {
       await end();
       await playResponse();
       expect(sent().at(-1)).toBe("The answer");
+      expect(relayErrors()).toEqual([]);
+    });
+
+    it("reports an answer that is still refused at the end", async () => {
+      steerSecond();
+      refuse(10);
+      reply("The answer");
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(relayErrors()).toEqual([]);
+      await end();
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(sent()).toHaveLength(10);
+      expect(relayErrors()).toEqual([LOST_REPLY]);
+    });
+
+    it("speaks recovered answers one after another when the run ends", async () => {
+      steerSecond();
+      refuse(5);
+      reply("The answer");
+      await vi.advanceTimersByTimeAsync(6_000);
+      bridge.submitToolResult.mockImplementation(() => {
+        throw new Error("provider rejected");
+      });
+      steer("third");
+      reply("The third answer");
+      await vi.advanceTimersByTimeAsync(6_000);
+      bridge.submitToolResult.mockReset();
+      bridge.sendUserMessage.mockClear();
+      await end();
+      expect(sent()).toEqual(["The answer"]);
+      await playResponse();
+      expect(results().at(-1)).toEqual(["third", { result: "The third answer" }]);
+      expect(relayErrors()).toEqual([]);
     });
   });
 
@@ -448,6 +482,22 @@ describe("steered realtime relay consults", () => {
     expect(laterTexts()).toEqual(["Checking the rest", "Checking the rest", "Almost done"]);
   });
 
+  it("drops refused later text when the run fails", async () => {
+    voiceBound(false);
+    steer("second");
+    reply("The answer");
+    await playResponse();
+    bridge.sendUserMessage.mockImplementationOnce(() => {
+      throw new Error("provider rejected");
+    });
+    reply("Checking the rest");
+    await vi.advanceTimersByTimeAsync(0);
+    await end({ phase: "error", error: "boom", executionSettled: true });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(laterTexts()).toEqual(["Checking the rest"]);
+    expect(relayErrors()).toEqual([]);
+  });
+
   it("answers the newest consult when the provider rejects closing an older one", async () => {
     steer("second");
     steer("third");
@@ -457,7 +507,7 @@ describe("steered realtime relay consults", () => {
     reply("The answer");
     await vi.advanceTimersByTimeAsync(0);
     expect(results().slice(1)).toEqual([["third", { result: "The answer" }]]);
-    expect(relayErrors()).toEqual(["Realtime provider error."]);
+    expect(relayErrors()).toEqual([]);
   });
 
   it.each([
@@ -592,7 +642,7 @@ describe("steered realtime relay consults", () => {
     expect(results().at(-1)).toEqual(["first", { result: "All done" }]);
     rejectSubmission(new Error("provider rejected"));
     await vi.advanceTimersByTimeAsync(0);
-    expect(relayErrors()).toEqual(["Realtime provider error."]);
+    expect(relayErrors()).toEqual([LOST_REPLY]);
   });
 
   it("reports a rejected closing message after the request stopped waiting", async () => {
@@ -608,7 +658,7 @@ describe("steered realtime relay consults", () => {
       throw new Error("provider rejected");
     });
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(relayErrors()).toEqual(["Realtime provider error."]);
+    expect(relayErrors()).toEqual([LOST_REPLY]);
   });
 
   it("drops waiting replies when the run is aborted", async () => {

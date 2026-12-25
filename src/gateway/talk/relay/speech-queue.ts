@@ -5,7 +5,6 @@ import {
 
 const POLL_MS = 250;
 const RESPONSE_WAIT_MS = 10_000;
-const RETRY_MS = 1_000;
 
 type SpeechEntry = {
   owner: object;
@@ -79,10 +78,11 @@ export class RelaySpeechQueue {
     }
   }
 
-  /** Puts a refused entry back in front, so that nothing later overtakes it. */
-  retry(entry: SpeechEntry): void {
-    const notBefore = Date.now() + RETRY_MS;
-    this.entries.unshift({ ...entry, epoch: this.host.epoch(), notBefore });
+  /** Puts entries in front, so that nothing already waiting overtakes them. */
+  enqueueFirst(entries: SpeechEntry[], delayMs = 0): void {
+    const epoch = this.host.epoch();
+    const notBefore = Date.now() + delayMs;
+    this.entries.unshift(...entries.map((entry) => ({ ...entry, epoch, notBefore })));
     this.pump();
   }
 
@@ -132,6 +132,7 @@ export class RelaySpeechQueue {
       void this.submit(entry).catch(this.host.onFailure);
     }
     if (this.entries.length > 0) {
+      clearTimeout(this.timer);
       this.timer = setTimeout(() => this.pump(), POLL_MS);
       this.timer.unref?.();
     }
