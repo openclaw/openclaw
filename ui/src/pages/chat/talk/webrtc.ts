@@ -41,7 +41,10 @@ const MAX_COMPLETED_TOOL_CALL_IDS = 1_024;
 const MAX_DELEGATION_DELIVERIES = 1_024;
 const utf8Encoder = new TextEncoder();
 
-type DelegationDelivery = RealtimeTalkConsultDelivery | "awaiting" | null;
+type DelegationDelivery = {
+  delivery?: RealtimeTalkConsultDelivery;
+  retired?: { turnId?: string; saved: boolean };
+} | null;
 
 function readConsultDelivery(
   delivery: Record<string, unknown> | undefined,
@@ -366,7 +369,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           return;
         }
         const previous = this.delegationDeliveries.get(id);
-        if (previous !== null && previous !== "awaiting") {
+        if (previous !== null && !previous?.retired) {
           this.replacePendingDelegationDelivery(id);
         }
         return;
@@ -394,6 +397,14 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           // caption just as for an explicit empty snapshot.
           const transcript = event.turn?.transcript;
           const text = typeof transcript === "string" ? transcript : active ? "" : undefined;
+          if (
+            role === "assistant" &&
+            turnId &&
+            turnId !== active?.id &&
+            this.finishRetiredReadback(turnId, text)
+          ) {
+            return;
+          }
           const pending = role === "assistant" && !active && this.pendingDelegationDeliveryId;
           if (pending && !text?.trim()) {
             return;
@@ -570,11 +581,13 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       }
       const delegationId =
         !final || itemId === this.assistantTurn?.id ? this.assistantTurn?.delegationId : undefined;
-      const delivery = delegationId ? this.delegationDeliveries.get(delegationId) : undefined;
+      const delivery = delegationId
+        ? this.delegationDeliveries.get(delegationId)?.delivery
+        : undefined;
       if (final && delegationId) {
         entry.delegationItemId = delegationId;
       }
-      if (delivery && delivery !== "awaiting") {
+      if (delivery) {
         entry.consultDelivery = delivery;
       }
     }
@@ -638,11 +651,13 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     const delivery = readConsultDelivery(result);
     if (typeof event.itemId === "string" && event.itemId && delivery) {
       const previous = this.delegationDeliveries.get(event.itemId);
-      if (previous === "awaiting") {
-        this.setDelegationDelivery(event.itemId, null);
-        this.ctx.callbacks.onTranscriptDelivery?.(event.itemId, delivery);
-      } else if (previous === undefined) {
-        this.setDelegationDelivery(event.itemId, delivery);
+      if (previous === undefined) {
+        this.setDelegationDelivery(event.itemId, { delivery });
+      } else if (previous && !previous.delivery) {
+        previous.delivery = delivery;
+        if (previous.retired?.saved) {
+          this.ctx.callbacks.onTranscriptDelivery?.(event.itemId, delivery);
+        }
       }
       // An interrupted item still ends placement for its admitted run.
     } else if (event.turnId !== runId || event.itemId !== undefined || messageId !== undefined) {
@@ -670,12 +685,35 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     this.emitTranscript("assistant", completed, true, turnId, "snapshot");
     const id = this.assistantTurn?.delegationId;
     if (id) {
-      this.setDelegationDelivery(
-        id,
-        completed?.trim() && !this.delegationDeliveries.has(id) ? "awaiting" : null,
-      );
+      this.setDelegationDelivery(id, {
+        delivery: this.delegationDeliveries.get(id)?.delivery,
+        retired: { turnId, saved: Boolean(completed?.trim()) },
+      });
     }
     this.assistantTurn = undefined;
+  }
+
+  private finishRetiredReadback(turnId: string, text?: string): boolean {
+    for (const [delegationItemId, item] of this.delegationDeliveries) {
+      if (item?.retired?.turnId !== turnId) {
+        continue;
+      }
+      // The interruption already saved what was spoken. Only a turn that
+      // streamed no words can still need a write, under its own delegation.
+      if (!item.retired.saved && text?.trim()) {
+        item.retired.saved = true;
+        this.ctx.callbacks.onTranscript?.({
+          role: "assistant",
+          text,
+          final: true,
+          textMode: "standalone",
+          delegationItemId,
+          consultDelivery: item.delivery,
+        });
+      }
+      return true;
+    }
+    return false;
   }
 
   private replacePendingDelegationDelivery(nextId?: string): void {

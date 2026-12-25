@@ -81,7 +81,11 @@ it.each(["Sunny.", ""])(
     );
     await nextEventLoopTurn();
     if (readback) {
-      h.transcript("output", readback, 600, 800);
+      const command = parseSent(h.socket).find((event) => event.delegation_id === "item_public");
+      h.frame({
+        ...publicTranscript("assistant", readback, 600, 800),
+        client_event_id: command?.event_id,
+      });
     }
     vi.useFakeTimers();
     h.delegate("item_without_user", 800);
@@ -99,14 +103,18 @@ it.each(["Sunny.", ""])(
     h.controller.flushTranscript();
     expect(h.finals("assistant")).toEqual([
       ["assistant", "I can help.", true],
-      ["assistant", readback, true],
+      ...(readback ? [["assistant", readback, true]] : []),
       ["assistant", "Could you repeat that?", true],
     ]);
-    expect(onDelegationConsultDelivery).toHaveBeenCalledExactlyOnceWith({
-      delegationItemId: "item_public",
-      runId: "forecast-consult-run",
-      messageId: "forecast-answer",
-    });
+    if (readback) {
+      expect(onDelegationConsultDelivery).toHaveBeenCalledExactlyOnceWith({
+        delegationItemId: "item_public",
+        runId: "forecast-consult-run",
+        messageId: "forecast-answer",
+      });
+    } else {
+      expect(onDelegationConsultDelivery).not.toHaveBeenCalled();
+    }
   },
 );
 
@@ -120,14 +128,65 @@ it.each([
     const h = createDelegationHarness({ onDelegationConsultDelivery });
     h.transcript("input", "Read the forecast.", 0, 100);
     h.delegate("weather", 100);
-    await vi.waitFor(() => expect(onDelegationConsultDelivery).toHaveBeenCalledOnce());
+    await nextEventLoopTurn();
     const first = "é".repeat(4_000);
     h.transcript("output", first, 100, 200);
+    expect(onDelegationConsultDelivery).toHaveBeenCalledOnce();
     h.transcript("output", suffix, 200, 300);
     expect(h.onTranscript).toHaveBeenCalledWith("assistant", suffix, false);
     expect(h.finals("assistant")).toHaveLength(0);
     h.controller.flushTranscript();
     expect(h.finals("assistant")).toEqual([["assistant", first + saved, true]]);
+  },
+);
+
+it.each([false, true])(
+  "keeps a delayed public acknowledgment standalone after a fast answer (confirmed=%s)",
+  async (confirmed) => {
+    const onDelegationConsultDelivery = vi.fn();
+    const h = createDelegationHarness(
+      { handleDelegationInput: () => "consult", onDelegationConsultDelivery },
+      "The forecast is sunny.",
+    );
+    h.transcript("input", "Forecast?", 0, 100);
+    h.delegate("weather", 100);
+    await nextEventLoopTurn();
+    const commands = parseSent(h.socket);
+    expect(commands).toEqual([
+      {
+        type: "session.commentary.append",
+        delegation_id: null,
+        content: expect.stringContaining("launch acknowledgment"),
+      },
+      {
+        type: "session.commentary.append",
+        delegation_id: "weather",
+        event_id: expect.any(String),
+        content: "The forecast is sunny.",
+      },
+    ]);
+    h.transcript("output", "Let me", 100, 200);
+    h.transcript("output", " check.", 200, 300);
+    expect(onDelegationConsultDelivery).not.toHaveBeenCalled();
+    if (confirmed) {
+      h.frame({
+        ...publicTranscript("assistant", "Sunny.", 300, 400),
+        client_event_id: commands[1]?.event_id,
+      });
+      expect(onDelegationConsultDelivery).toHaveBeenCalledExactlyOnceWith({
+        delegationItemId: "weather",
+        runId: "forecast-consult-run",
+        messageId: "forecast-answer",
+      });
+    }
+    h.transcript("input", "Tomorrow?", 400, 500);
+    h.delegate("tomorrow", 500);
+    expect(h.finals("assistant").map((call) => call[1])).toEqual(
+      confirmed ? ["Let me check.", "Sunny."] : ["Let me check."],
+    );
+    expect(h.runAgentConsult.mock.calls[1]?.[0].prompt).toBe(
+      "<realtime_delegation>\n  <input>Tomorrow?</input>\n  <transcript_delta>assistant: Let me check.\nuser: Tomorrow?</transcript_delta>\n</realtime_delegation>",
+    );
   },
 );
 
@@ -164,6 +223,7 @@ it.each(["buffered", "consumed"])(
       state === "buffered" ? "assistant: Let me check." : "assistant: check.",
     );
     await nextEventLoopTurn();
+    h.transcript("output", "Another sunny day.", 400, 500);
     expect(onDelegationConsultDelivery).toHaveBeenCalledExactlyOnceWith({
       delegationItemId: "tomorrow",
       runId: "forecast-consult-run",
@@ -208,35 +268,40 @@ it("publishes the bound readback but keeps only surrounding speech in the next p
   );
 });
 
-it("only binds the current answer's command IDs across public commentary chunks", async () => {
-  const onDelegationConsultDelivery = vi.fn();
-  const h = createDelegationHarness({ onDelegationConsultDelivery }, "a".repeat(501));
-  h.transcript("input", "More?", 0, 100);
-  h.delegate("more", 100);
-  h.transcript("output", "I", 100, 200);
-  await nextEventLoopTurn();
-  const ids = parseSent(h.socket).map((command) => command.event_id);
-  expect(ids).toEqual([expect.any(String), expect.any(String)]);
-  expect(ids[0]).not.toBe(ids[1]);
-  const output = (delta: string, start: number, client_event_id: unknown) =>
-    h.frame({ ...publicTranscript("assistant", delta, start, start + 100), client_event_id });
-  output(" see.", 200, "other");
-  expect(onDelegationConsultDelivery).not.toHaveBeenCalled();
-  output("More", 300, ids[0]);
-  output(" news.", 400, ids[1]);
-  output("Still here.", 500, "other");
-  h.transcript("input", "Next?", 600, 700);
-  h.delegate("next", 700);
-  expect(onDelegationConsultDelivery).toHaveBeenCalledOnce();
-  expect(h.finals("assistant")).toEqual([
-    ["assistant", "I see.", true],
-    ["assistant", "More news.", true],
-    ["assistant", "Still here.", true],
-  ]);
-  expect(h.runAgentConsult.mock.calls[1]?.[0].prompt).toContain(
-    "assistant: I see.\nassistant: Still here.\nuser: Next?",
-  );
-});
+it.each(["buffered", "delayed"])(
+  "only binds the current answer's command IDs across public commentary chunks (%s speech)",
+  async (timing) => {
+    const onDelegationConsultDelivery = vi.fn();
+    const h = createDelegationHarness({ onDelegationConsultDelivery }, "a".repeat(501));
+    h.transcript("input", "More?", 0, 100);
+    h.delegate("more", 100);
+    if (timing === "buffered") {
+      h.transcript("output", "I", 100, 200);
+    }
+    await nextEventLoopTurn();
+    const ids = parseSent(h.socket).map((command) => command.event_id);
+    expect(ids).toEqual([expect.any(String), expect.any(String)]);
+    expect(ids[0]).not.toBe(ids[1]);
+    const output = (delta: string, start: number, client_event_id: unknown) =>
+      h.frame({ ...publicTranscript("assistant", delta, start, start + 100), client_event_id });
+    output(timing === "buffered" ? " see." : "I see.", 200, "other");
+    expect(onDelegationConsultDelivery).not.toHaveBeenCalled();
+    output("More", 300, ids[0]);
+    output(" news.", 400, ids[1]);
+    output("Still here.", 500, "other");
+    h.transcript("input", "Next?", 600, 700);
+    h.delegate("next", 700);
+    expect(onDelegationConsultDelivery).toHaveBeenCalledOnce();
+    expect(h.finals("assistant")).toEqual([
+      ["assistant", "I see.", true],
+      ["assistant", "More news.", true],
+      ["assistant", "Still here.", true],
+    ]);
+    expect(h.runAgentConsult.mock.calls[1]?.[0].prompt).toContain(
+      "assistant: I see.\nassistant: Still here.\nuser: Next?",
+    );
+  },
+);
 
 it("keeps a readback across blank microphone fragments and preserves spaces within speech", async () => {
   const onDelegationConsultDelivery = vi.fn();
@@ -244,8 +309,8 @@ it("keeps a readback across blank microphone fragments and preserves spaces with
   h.transcript("input", "What are the hours?", 0, 100);
   h.delegate("hours", 100);
   await nextEventLoopTurn();
-  expect(onDelegationConsultDelivery).toHaveBeenCalledOnce();
   h.transcript("output", "Open", 100, 200);
+  expect(onDelegationConsultDelivery).toHaveBeenCalledOnce();
   h.transcript("input", " ", 200, 210);
   h.transcript("output", " on Sundays.", 210, 300);
   expect(h.finals("assistant")).toEqual([]);

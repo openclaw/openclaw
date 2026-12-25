@@ -12,7 +12,9 @@ import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { createTranscriptMemo } from "../components/chat-transcript-memo.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./capture.ts";
 import type { TalkChimePreferences } from "./chimes.ts";
+import { carryTalkPlacements } from "./conversation-state.ts";
 import {
+  bindEndedTalkPlacement,
   bindRealtimeTalkDelivery,
   orderRealtimeTalkConversation,
   updateRealtimeTalkConversation,
@@ -394,13 +396,28 @@ export async function startChatRealtimeSession(
           // Duplex can finalize an interim after stop. Only complete this call's retained
           // caption, in the position assigned when it stopped.
           if (
-            current ||
             !state.connected ||
             !entry.final ||
             itemId === undefined ||
             state.client !== client ||
             state.sessionKey !== sessionKey
           ) {
+            return;
+          }
+          if (entry.transcriptId && entry.text.trim()) {
+            const ended = bindEndedTalkPlacement(
+              conversation,
+              sessionKey,
+              pendingCall,
+              itemId,
+              entry.transcriptId,
+            );
+            if (ended) {
+              state.realtimeTalk.update({ realtimeTalkConversationState: ended });
+              return;
+            }
+          }
+          if (current) {
             return;
           }
           const retained = conversation.entries.find(
@@ -413,36 +430,43 @@ export async function startChatRealtimeSession(
           order = retained.order;
         }
         state.realtimeTalk.update({
-          realtimeTalkConversationState: updateRealtimeTalkConversation(conversation, {
-            ...entry,
-            itemId,
-            order,
-            pendingCall,
-            afterMessageId: talkCaptionAnchor(
-              state.chatMessages,
-              state.realtimeTalk.snapshot.realtimeTalkConsultRunId,
-            ),
-          }),
+          realtimeTalkConversationState: carryTalkPlacements(
+            conversation,
+            updateRealtimeTalkConversation(conversation, {
+              ...entry,
+              itemId,
+              order,
+              pendingCall,
+              afterMessageId: talkCaptionAnchor(
+                state.chatMessages,
+                state.realtimeTalk.snapshot.realtimeTalkConsultRunId,
+              ),
+            }),
+          ),
         });
       },
       onTranscriptDelivery: forCurrentSession((itemId, delivery) => {
+        const conversation = state.realtimeTalk.snapshot.realtimeTalkConversationState;
         state.realtimeTalk.update({
-          realtimeTalkConversationState: bindRealtimeTalkDelivery(
-            state.realtimeTalk.snapshot.realtimeTalkConversationState,
-            itemId,
-            delivery,
+          realtimeTalkConversationState: carryTalkPlacements(
+            conversation,
+            bindRealtimeTalkDelivery(conversation, itemId, delivery),
           ),
         });
       }),
       onTranscriptOrder: forCurrentSession((orders) => {
+        const conversation = state.realtimeTalk.snapshot.realtimeTalkConversationState;
         state.realtimeTalk.update({
-          realtimeTalkConversationState: orderRealtimeTalkConversation(
-            state.realtimeTalk.snapshot.realtimeTalkConversationState,
-            orders.map(({ itemId, order, ...update }) => ({
-              ...update,
-              itemId: `${itemPrefix}${itemId}`,
-              order: orderOffset + order,
-            })),
+          realtimeTalkConversationState: carryTalkPlacements(
+            conversation,
+            orderRealtimeTalkConversation(
+              conversation,
+              orders.map(({ itemId, order, ...update }) => ({
+                ...update,
+                itemId: `${itemPrefix}${itemId}`,
+                order: orderOffset + order,
+              })),
+            ),
           ),
         });
       }),
