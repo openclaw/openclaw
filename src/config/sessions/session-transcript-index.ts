@@ -26,6 +26,7 @@ import {
   type TranscriptWindowPostimage,
   type TranscriptWindowUpdate,
 } from "./session-transcript-index-postgres.js";
+import { readTranscriptNavigation } from "./session-transcript-navigation.js";
 import {
   prepareSessionTranscriptProjectionAppend,
   type SessionTranscriptProjectionState,
@@ -37,8 +38,15 @@ import {
   type PreparedSessionTranscriptProjection,
 } from "./session-transcript-projection-rebuild.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
-import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
-import { isSessionTranscriptSideAppendEntry } from "./transcript-tree.js";
+import {
+  TRANSCRIPT_INSERT_BATCH_SIZE,
+  transcriptEventNavigationSql,
+} from "./transcript-payload.js";
+import {
+  isCanonicalSessionTranscriptEntry,
+  isSessionTranscriptSideAppendEntry,
+  parseSessionTranscriptTreeEntry,
+} from "./transcript-tree.js";
 type TranscriptIndexDatabase = Pick<
   OpenClawAgentKyselyDatabase,
   | "session_windows"
@@ -324,6 +332,33 @@ function deleteActiveEventRows(db: EngineConnection, sessionId: string): void {
   );
 }
 
+function firstEntrySelectsPath(db: EngineConnection, sessionId: string): boolean {
+  const first = executeSqliteQuerySync(
+    db,
+    getIndexKysely(db)
+      .selectFrom("transcript_events")
+      .select(transcriptEventNavigationSql(db).as("navigation_json"))
+      .where("session_id", "=", sessionId)
+      .orderBy("seq", "asc")
+      .limit(2),
+  )
+    .rows.map((row) => readTranscriptNavigation(row.navigation_json))
+    .find((entry) => entry?.type !== "session");
+  return (
+    isCanonicalSessionTranscriptEntry(first) &&
+    parseSessionTranscriptTreeEntry(first)?.leafId !== undefined
+  );
+}
+
+function prepareSideEntryAppend(
+  cursor: SessionTranscriptProjectionState,
+  params: TranscriptIndexAppend,
+): ReturnType<typeof prepareSessionTranscriptProjectionAppend> {
+  return params.seq === cursor.indexedSeq + 1 && cursor.leafEventId !== null && params.eventId
+    ? { cursor: { ...cursor, indexedSeq: params.seq, leafEventId: params.eventId } }
+    : undefined;
+}
+
 export function createTranscriptIndexAppenderInTransaction(
   db: EngineConnection,
   sessionId: string,
@@ -351,6 +386,8 @@ export function createTranscriptIndexAppenderInTransaction(
   let persisted = initial !== undefined;
   let pendingUpdatedAt: number | undefined;
   let forward = true;
+  let pathSelected: boolean | undefined;
+  const hasSelectedPath = () => (pathSelected ??= firstEntrySelectsPath(db, sessionId));
   const pendingActiveRows: PreparedSessionTranscriptProjection["activeRows"] = [];
   const pendingFtsRows: TranscriptIndexEntry[] = [];
   const flushPostgres = isPostgresSqlConnection(db)
@@ -389,19 +426,23 @@ export function createTranscriptIndexAppenderInTransaction(
     if ((!watermark && params.seq !== 0) || watermark?.needsRebuild) {
       return true;
     }
+    const isSideEntry = isSessionTranscriptSideAppendEntry(params.event);
     if (watermark && hasUnclassifiedEvents) {
       markDirty(watermark);
       return true;
     }
-    const append = prepareSessionTranscriptProjectionAppend({
-      ...params,
-      cursor: watermark ?? {
-        activeEventCount: 0,
-        activeMessageCount: 0,
-        indexedSeq: -1,
-        leafEventId: null,
-      },
-    });
+    const append =
+      watermark && isSideEntry && hasSelectedPath()
+        ? prepareSideEntryAppend(watermark, params)
+        : prepareSessionTranscriptProjectionAppend({
+            ...params,
+            cursor: watermark ?? {
+              activeEventCount: 0,
+              activeMessageCount: 0,
+              indexedSeq: -1,
+              leafEventId: null,
+            },
+          });
     if (!append) {
       if (watermark) {
         markDirty(watermark);
@@ -424,7 +465,7 @@ export function createTranscriptIndexAppenderInTransaction(
         message_position: append.activeRow.messagePosition,
       });
     }
-    forward &&= !isSessionTranscriptSideAppendEntry(params.event);
+    forward &&= !isSideEntry;
     const nextWatermark = {
       ...append.cursor,
       needsRebuild: false,
@@ -444,7 +485,8 @@ export function createTranscriptIndexAppenderInTransaction(
         !watermark ||
         watermark.needsRebuild ||
         hasUnclassifiedEvents ||
-        pendingUpdatedAt !== undefined
+        pendingUpdatedAt !== undefined ||
+        !hasSelectedPath()
       ) {
         return false;
       }

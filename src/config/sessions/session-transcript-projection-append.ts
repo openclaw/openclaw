@@ -156,18 +156,11 @@ export function prepareSessionTranscriptProjectionAppend(
   const treeEntry = parseSessionTranscriptTreeEntry(params.event);
   const isCanonicalEvent = isCanonicalSessionTranscriptEntry(params.event);
   const initializesProjection = cursor.indexedSeq === -1;
-  if (!initializesProjection && isSessionTranscriptSideAppendEntry(params.event)) {
-    return params.seq === cursor.indexedSeq + 1 &&
-      cursor.activeMessageCount > 0 &&
-      cursor.leafEventId !== null &&
-      params.eventId
-      ? { cursor: { ...cursor, indexedSeq: params.seq, leafEventId: params.eventId } }
-      : undefined;
-  }
   if (
     params.seq !== cursor.indexedSeq + 1 ||
     (!initializesProjection &&
       (isSessionTranscriptLeafControl(params.event) ||
+        isSessionTranscriptSideAppendEntry(params.event) ||
         (isCanonicalEvent && cursor.leafEventId === null && cursor.activeEventCount > 0) ||
         (!isCanonicalEvent &&
           cursor.leafEventId !== null &&

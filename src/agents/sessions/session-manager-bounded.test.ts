@@ -796,6 +796,25 @@ it.each([
   expect(() => openWindow(4)).not.toThrow();
 });
 
+function appendSideMessage(
+  scope: ReturnType<typeof sessionScope>,
+  id: string,
+  parentId: string | null,
+) {
+  const transcriptScope = resolveSqliteTranscriptScope(scope);
+  const event = {
+    type: "message",
+    id,
+    parentId,
+    appendMode: "side",
+    message: { role: "assistant", content: `copied ${id}` },
+  };
+  runOpenClawAgentWriteTransaction(
+    (database) => appendTranscriptEventsInTransaction(database, transcriptScope, [event]),
+    toDatabaseOptions(transcriptScope),
+  );
+}
+
 it.each([
   { name: "a revised answer", copies: [], targetId: "question", kept: ["question"] },
   {
@@ -808,19 +827,8 @@ it.each([
   const { scope, openDatabase, appendText } = await createSessionScope("large-go-back");
   await appendText("question", "user", "x".repeat(SYNC_REBUILD_MAX_BYTES + 1), null);
   await appendText("answer", "assistant", "taken back", "question");
-  const transcriptScope = resolveSqliteTranscriptScope(scope);
   for (const id of copies) {
-    const copy = {
-      type: "message",
-      id,
-      parentId: "question",
-      appendMode: "side",
-      message: { role: "assistant", content: "copied answer" },
-    };
-    runOpenClawAgentWriteTransaction(
-      (database) => appendTranscriptEventsInTransaction(database, transcriptScope, [copy]),
-      toDatabaseOptions(transcriptScope),
-    );
+    appendSideMessage(scope, id, "question");
   }
   await appendTranscriptEvent(scope, { type: "leaf", id: "back", parentId: "answer", targetId });
 
@@ -841,20 +849,29 @@ it.each([
   ]);
 });
 
-it("indexes every hidden record saved before a chat's first message", async () => {
-  const { scope, openDatabase } = await createSessionScope("hidden-records-only");
-  for (const id of ["first", "second"]) {
-    await appendTranscriptEvent(scope, { type: "custom", id, appendMode: "side", customType: "x" });
-  }
-  await reconcile(scope);
-
-  expect(
-    openDatabase()
+it("rebuilds a chat whose first entries selected no branch", async () => {
+  const { scope, openDatabase } = await createSessionScope("no-selected-branch");
+  const activeSeqs = async () => {
+    await reconcile(scope);
+    return openDatabase()
       .db.prepare(
         "SELECT event_seq FROM session_transcript_active_events WHERE session_id = ? ORDER BY active_position",
       )
-      .all(scope.sessionId),
-  ).toHaveLength(2);
+      .all(scope.sessionId)
+      .map((row) => (row as { event_seq: number }).event_seq);
+  };
+  appendSideMessage(scope, "first", null);
+  await reconcile(scope);
+  appendSideMessage(scope, "second", null);
+  expect(await activeSeqs()).toEqual([0, 1]);
+
+  await appendTranscriptEvent(scope, {
+    type: "leaf",
+    id: "select",
+    parentId: null,
+    targetId: "second",
+  });
+  expect(await activeSeqs()).toEqual([1]);
 });
 
 it("preserves inactive siblings when the bounded active branch fits its limits", async () => {
