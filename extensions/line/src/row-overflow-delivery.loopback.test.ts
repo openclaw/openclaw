@@ -113,6 +113,11 @@ aroundEach(async (runTest) => {
           body,
         });
 
+        if (body.to === "UtestQuoteOnly" && requests.length === 1) {
+          respond(400, { message: "Quote token is invalid" });
+          return;
+        }
+
         if (
           ((url.pathname === "/v2/bot/message/push" && body.to === "UtestAutoReplyRecovery") ||
             (url.pathname === "/v2/bot/message/reply" &&
@@ -564,6 +569,34 @@ it.each(["direct", "auto-reply", "standalone"] as const)(
     expect(messages?.[0]).not.toHaveProperty("quoteToken");
   },
 );
+
+it("keeps the JPEG and caption when LINE refuses only the quote token", async () => {
+  const to = "line:user:UtestQuoteOnly";
+  const mediaUrl = "https://example.test/valid.jpg";
+  const text = "Here you go";
+  const quoteToken = "rejected-quote";
+  const replyToId = "quoted-source";
+  recordLineQuoteToken({ accountId: "default", chatId: to, messageId: replyToId, quoteToken });
+  const result = await lineOutboundAdapter.sendMedia!({
+    cfg: LINE_TEST_CFG,
+    accountId: "default",
+    to,
+    text,
+    mediaUrl,
+    replyToId,
+  });
+  const image = { type: "image", originalContentUrl: mediaUrl, previewImageUrl: mediaUrl };
+  const caption = { type: "text", text };
+  expect(requests.map((request) => request.body.messages)).toEqual([
+    [image, { ...caption, quoteToken }],
+    [image, caption],
+  ]);
+  expect(result.receipt?.parts).toMatchObject([
+    { platformMessageId: "loopback-0", kind: "media" },
+    { platformMessageId: "loopback-1", kind: "text" },
+  ]);
+  expect(recordChannelActivityMock).toHaveBeenCalledOnce();
+});
 
 it("recovers a rejected card with the bounded postback label sent to LINE", async () => {
   const label = "x".repeat(5001);

@@ -25,7 +25,11 @@ import { buildLineMediaMessage } from "./outbound-media.js";
 import { recordLineSentMessages } from "./outbound-message-log.js";
 import { deliverLinePushBatches } from "./push-recovery.js";
 import { applyLineQuoteToken, withoutLineQuoteTokens } from "./quote-tokens.js";
-import { isDefinitiveLineBadRequest, runLinePushWithRetries } from "./send-retry.js";
+import {
+  isDefinitiveLineBadRequest,
+  isLineQuoteOnlyRefusal,
+  runLinePushWithRetries,
+} from "./send-retry.js";
 import type { LineOutboundMediaKind, LineSendResult } from "./types.js";
 
 type Message = messagingApi.Message;
@@ -141,14 +145,15 @@ async function sendLineProviderMessages(
   try {
     return await send(request);
   } catch (error) {
+    const unquoted = isDefinitiveLineBadRequest(error)
+      ? withoutLineQuoteTokens(request.messages)
+      : undefined;
     if (
-      !isDefinitiveLineBadRequest(error) ||
-      (operation === "push" && request.messages.some((message) => message.type !== "text"))
+      !unquoted ||
+      (operation === "push" &&
+        request.messages.some((message) => message.type !== "text") &&
+        !isLineQuoteOnlyRefusal(error))
     ) {
-      throw error;
-    }
-    const unquoted = withoutLineQuoteTokens(request.messages);
-    if (!unquoted) {
       throw error;
     }
     return await send({ ...request, messages: unquoted });

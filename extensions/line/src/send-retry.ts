@@ -10,6 +10,7 @@ import {
   classifyTransientNetworkErrorCode,
   createChannelApiRetryRunner,
 } from "openclaw/plugin-sdk/retry-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readLineAccountMessageQuota } from "./probe.js";
 
 function findLineHttpError(error: unknown): HTTPFetchError | undefined {
@@ -80,6 +81,24 @@ export function isDefinitiveLineBadRequest(error: unknown): boolean {
     findLineHttpError(error)?.status === 400 &&
     resolveLineNonDispatchRetryable(error) === false
   );
+}
+
+export function isLineQuoteOnlyRefusal(error: unknown): boolean {
+  const body = findLineHttpError(error)?.body;
+  if (typeof body !== "string") {
+    return false;
+  }
+  try {
+    const response: unknown = JSON.parse(body);
+    return (
+      isRecord(response) &&
+      response.message === "Quote token is invalid" &&
+      (response.details === undefined ||
+        (Array.isArray(response.details) && response.details.length === 0))
+    );
+  } catch {
+    return false;
+  }
 }
 
 function isRetryableLinePushError(error: unknown): boolean {
