@@ -284,7 +284,10 @@ export function applyChatPendingInputs(
       view.page = displayPage;
       view.error = undefined;
     } else if (!view.request) {
-      void requestPendingInputPage(state, view.before, "refresh");
+      void requestPendingInputPage(state, view.before, "refresh", {
+        page: displayPage,
+        receipts: confirmedInputReceipts(receipts, options.queriedRunIds ?? []),
+      });
     }
   }
   publishPendingInputs(state, view, options.queriedRunIds);

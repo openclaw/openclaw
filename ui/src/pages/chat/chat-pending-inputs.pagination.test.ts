@@ -1387,6 +1387,8 @@ describe("server-owned pending input pagination", () => {
     "new selection",
     "refresh",
     "discovery",
+    "deferred refresh fails",
+    "deferred refresh stale",
   ] as const)(
     "settles a late cancellation behind a live reply during a pending page read (%s)",
     async (kind) => {
@@ -1414,13 +1416,14 @@ describe("server-owned pending input pagination", () => {
         steerNow: { status: "available" as const, tools: [] },
       };
       const later = queuedInput("later", 3);
-      const discovery = kind === "discovery";
-      const outbox = kind === "outbox" || discovery;
+      const deferred = kind === "deferred refresh fails" || kind === "deferred refresh stale";
+      const discovery = kind === "discovery" || deferred;
+      const outbox = kind === "outbox" || kind === "discovery";
       const newer = kind === "new selection";
       const initial = {
         items: outbox ? [other] : [first, other],
         total: 22,
-        queuedCount: kind === "outbox" ? 0 : 1,
+        queuedCount: kind === "outbox" ? 0 : deferred ? 2 : 1,
         nextBefore: 21,
       };
       const selected = { items: [first, other], total: 22, queuedCount: 1 };
@@ -1437,6 +1440,15 @@ describe("server-owned pending input pagination", () => {
             if (newer && !navigated && query.pendingBefore === 21) {
               navigated = true;
               return { sessionId, pendingInputs: selected };
+            }
+            if (deferred && query.pendingBefore === undefined) {
+              return kind === "deferred refresh fails"
+                ? Promise.reject(new Error("Unsent unavailable"))
+                : {
+                    sessionId,
+                    pendingInputs: initial,
+                    inputReceipts: [{ runId: "later", state: "pending", queued: true }],
+                  };
             }
             return held.promise;
           },
@@ -1514,7 +1526,26 @@ describe("server-owned pending input pagination", () => {
             ],
       });
       await vi.advanceTimersByTimeAsync(0);
-      const settled = { ...initial, items: [cancelled, other], queuedCount: 0 };
+      const settled = { ...initial, items: [cancelled, other], queuedCount: deferred ? 1 : 0 };
+      if (deferred) {
+        expect.soft(getChatPendingInputs(host)?.page).toEqual(settled);
+        expect(calls()).toEqual(methods);
+        held.resolve({ sessionId, pendingInputs: { items: [later], total: 22, queuedCount: 1 } });
+        await vi.dynamicImportSettled();
+        expectPage(host, settled);
+        expect(getChatPendingInputs(host)?.error).toBe(
+          kind === "deferred refresh fails" ? "Unsent unavailable" : undefined,
+        );
+        expect(readChatInputRunIds(host)).toEqual(["later"]);
+        expect(await queueText(host)).toEqual(["later"]);
+        expect(calls()).toEqual([...methods, "chat.history"]);
+        expect(host.request.mock.calls.at(-1)?.[1]).toMatchObject({
+          limit: 20,
+          inputRunIds: ["later"],
+        });
+        expect(host.request.mock.calls.at(-1)?.[1]).not.toHaveProperty("pendingBefore");
+        return;
+      }
       expectPage(
         host,
         newer ? selected : keepFirst || outbox ? initial : settled,
@@ -1557,6 +1588,76 @@ describe("server-owned pending input pagination", () => {
       );
       expect(host.chatMessages.at(-1)).toMatchObject({ content: "Live" });
       expect(calls()).toEqual(methods);
+    },
+  );
+
+  it.each([
+    ["user-stop", undefined, "during"],
+    ["user-stop", undefined, "after"],
+    ["failed", "This message could not be started. Send it again.", "during"],
+    ["failed", "This message could not be started. Send it again.", "stale"],
+    [undefined, "Canceled before the agent started. Copy the message and send it again.", "during"],
+  ] as const)(
+    "uses a matching server cancellation on Earlier (%s, %s, %s)",
+    async (endCause, text, timing) => {
+      const held = createDeferred<unknown>();
+      const first = queuedInput("first", 1, undefined, "first-run");
+      const later = queuedInput("later", 22);
+      const earlier = { items: [first], total: 22, queuedCount: 2 };
+      const latest = { items: [later], total: 22, queuedCount: 1, nextBefore: 21 };
+      const host = makeHost(
+        vi
+          .fn()
+          .mockResolvedValueOnce({
+            sessionId,
+            pendingInputs: earlier,
+            inputReceipts: [{ runId: "later", state: "pending", queued: true }],
+          })
+          .mockReturnValue(held.promise),
+      );
+      applyChatPendingInputs(host, latest);
+      await loadChatPendingInputs(host, 21);
+      expectPage(host, earlier, 21);
+      const refresh = requestPendingInputPage(host, 21, "refresh", {
+        receipts: [{ runId: "first-run", state: "pending", cancelled: true }],
+      });
+      await vi.dynamicImportSettled();
+      const view = expectDefined(getChatPendingInputs(host), "Earlier");
+      const notices = () =>
+        buildPendingInputItems(view.page.items, { canResend: true }).filter(
+          (item) => item.kind === "notice",
+        );
+      expect(notices().map((item) => item.text)).toEqual(["Canceled"]);
+      expect(notices()[0]?.retiredPendingInput).toBeUndefined();
+      const cancelled = { ...first, queued: undefined, state: "cancelled" as const, endCause };
+      applyChatPendingInputs(host, {
+        ...latest,
+        items: [{ ...cancelled, id: "unrelated", runId: "unrelated-run" }, later],
+      });
+      expect(notices().map((item) => item.text)).toEqual(["Canceled"]);
+      if (timing === "after") {
+        held.reject(new Error("Earlier unavailable"));
+        await refresh;
+      }
+      applyChatPendingInputs(host, { ...latest, items: [cancelled, later] });
+      await vi.dynamicImportSettled();
+      expect.soft(notices().map((item) => item.text)).toEqual(text ? [text] : []);
+      if (timing === "stale") {
+        held.resolve({ sessionId, pendingInputs: earlier });
+      } else if (timing === "during") {
+        held.reject(new Error("Earlier unavailable"));
+      }
+      await refresh;
+      expectPage(host, { ...earlier, items: [cancelled], queuedCount: 1 }, 21);
+      expect(notices().map((item) => item.text)).toEqual(text ? [text] : []);
+      expect(notices()[0]?.retiredPendingInput?.id).toBe(text ? "first" : undefined);
+      expect(view.error).toBe(timing === "stale" ? undefined : "Earlier unavailable");
+      expect(readChatInputRunIds(host)).toEqual(["later"]);
+      expect(host.request.mock.calls.map(([method]) => method)).toEqual([
+        "chat.history",
+        "chat.history",
+        ...(timing === "after" ? ["chat.history"] : []),
+      ]);
     },
   );
 
@@ -1932,10 +2033,19 @@ describe("server-owned pending input pagination", () => {
     },
   );
 
-  it.each(["history first", "navigation first", "live final", "return to Latest", "new on Latest"])(
+  const navigationOrders = [
+    "history first",
+    "navigation first",
+    "live final",
+    "return to Latest",
+    "new on Latest",
+    "Earlier fails",
+  ] as const;
+  it.each(navigationOrders)(
     "keeps only the new queue chip when cancellation overlaps navigation (%s)",
     async (order) => {
-      const live = order === "live final";
+      const failed = order === "Earlier fails";
+      const live = order === "live final" || failed;
       const returning = order === "return to Latest" || order === "new on Latest";
       const history = createDeferred<unknown>();
       const selection = createDeferred<unknown>();
@@ -2009,9 +2119,18 @@ describe("server-owned pending input pagination", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(host.chatMessages.at(-1)).toMatchObject({ content: "Live" });
       }
-      selection.resolve({ sessionId, pendingInputs: selected, inputReceipts: [receipt] });
+      if (failed) {
+        selection.reject(new Error("Earlier unavailable"));
+      } else {
+        selection.resolve({ sessionId, pendingInputs: selected, inputReceipts: [receipt] });
+      }
       await paging;
-      expectPage(host, selected, before);
+      if (failed) {
+        expectPage(host, { ...initial, items: [cancelled], queuedCount: 0, nextBefore: 21 });
+        expect(getChatPendingInputs(host)?.error).toBe("Earlier unavailable");
+      } else {
+        expectPage(host, selected, before);
+      }
       expect(getChatPendingInputs(host)?.queuedCount).toBe(1);
       expect(readChatInputRunIds(host)).toEqual(["later"]);
       expect(await queueText(host)).toEqual(["later"]);

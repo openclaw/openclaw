@@ -101,6 +101,10 @@ function describePendingInputPreview(
 type PendingInput = ChatPendingInputsPage["items"][number];
 const receiptOnlyCancellations = new WeakSet<PendingInput>();
 
+export function isReceiptOnlyCancellation(input: PendingInput): boolean {
+  return receiptOnlyCancellations.has(input);
+}
+
 export function cancelledInputFromReceipt({
   id,
   runId,
@@ -149,7 +153,7 @@ export function preparePendingInputItems(
     ) {
       continue;
     }
-    const receiptOnly = receiptOnlyCancellations.has(input);
+    const receiptOnly = isReceiptOnlyCancellation(input);
     const retired =
       human &&
       !input.queued &&
