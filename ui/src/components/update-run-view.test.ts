@@ -698,6 +698,25 @@ it("doesn’t blame a primary failure on a later recovery check or conflicting r
   expect(engine.report.lines.join(" ")).toContain("Check the Node.js version");
 });
 
+it("shows the failed service start for a saved update that could not roll back", () => {
+  const view = project({
+    status: "failed",
+    phase: "finished",
+    reason: "state-migrated-no-rollback",
+    origin: { cause: "state-migration-failed" },
+    steps: [
+      {
+        ...makeStep("verify"),
+        status: "failed",
+        failureFacts: [{ check: "gateway", code: "service-not-running" }],
+      },
+    ],
+  });
+  const text = view.report.lines.join(" ");
+  expect(text).not.toContain("saved data");
+  expect(text).toContain("The Gateway service check failed.");
+});
+
 it.each(["succeeded", "skipped"] as const)(
   "keeps confirmed settings migrations when an update is %s",
   (status) => {
