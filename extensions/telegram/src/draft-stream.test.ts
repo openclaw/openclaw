@@ -488,8 +488,34 @@ describe("createTelegramDraftStream", () => {
       const stream = createDraftStream(api, { stopButtonAccountId: "default" });
       await updateAndFlush(stream, "First part");
       stream.forceNewMessage();
-      expect(api.editMessageReplyMarkup.mock.calls).toEqual([[123, 17]]);
+      await vi.waitFor(() => expect(api.editMessageReplyMarkup.mock.calls).toEqual([[123, 17]]));
     });
+
+    it.each(["kept while the next one starts", "left by a failed run"])(
+      "does not come back through a late edit on a message that is %s",
+      async (reason) => {
+        const api = createMockDraftApi();
+        const edit = createDeferred<true>();
+        api.editMessageText.mockImplementationOnce(() => edit.promise);
+        const stream = createDraftStream(api, { stopButtonAccountId: "default" });
+        await updateAndFlush(stream, "Working");
+        stream.update("Still working");
+        const flushed = stream.flush();
+        await vi.waitFor(() => expect(api.editMessageText).toHaveBeenCalledOnce());
+        if (reason === "left by a failed run") {
+          void stream.removeStopButton();
+        } else {
+          stream.forceNewMessage();
+        }
+        await Promise.resolve();
+        expect(api.editMessageReplyMarkup).not.toHaveBeenCalled();
+
+        edit.resolve(true);
+        await flushed;
+        await vi.waitFor(() => expect(api.editMessageReplyMarkup.mock.calls).toEqual([[123, 17]]));
+        expect(liveTelegramStopButtons.has("default:123:17")).toBe(false);
+      },
+    );
 
     it("does not remove buttons that replaced it", async () => {
       const api = createMockDraftApi();

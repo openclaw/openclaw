@@ -250,7 +250,9 @@ export function createTelegramDraftStream(params: {
         request: (send) => previewRequest(assertPlatformSendAuthorized, send),
       });
       streamMessageSnapshot = acceptedSnapshot;
-      setStopButtonShown(showStopButton);
+      if (streamMessageId === targetMessageId) {
+        setStopButtonShown(showStopButton);
+      }
       return true;
     }
     messageSendAttempted = true;
@@ -405,6 +407,10 @@ export function createTelegramDraftStream(params: {
       return;
     }
     setStopButtonShown(false);
+    await loop.waitForInFlight().catch(() => {});
+    if (streamMessageId === messageId) {
+      setStopButtonShown(false);
+    }
     try {
       await params.api.editMessageReplyMarkup(chatId, messageId);
     } catch (err) {
