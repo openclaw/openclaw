@@ -63,6 +63,9 @@ openclaw-terminal-panel {
       font-size: 16px;
       resize: none;
     }
+    .tp-touch-controls button:disabled {
+      opacity: 0.5;
+    }
     .tp-touch-controls button:active {
       background: var(--bg-elevated);
     }
