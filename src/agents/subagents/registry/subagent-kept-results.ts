@@ -1,4 +1,5 @@
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { sameSessionTranscriptStorePath } from "../../../config/sessions/transcript-store-identity.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../../routing/session-key.js";
@@ -40,12 +41,17 @@ export async function releaseKeptSubagentResults(
   requesterStorePath: string,
 ): Promise<void> {
   try {
+    const storePath = resolvePhysicalSessionStorePath({
+      agentId: requesterAgentId,
+      sessionKey: requesterSessionKey,
+      storePath: requesterStorePath,
+    });
     await releaseRuns(
       listSubagentRunsForRequester(requesterSessionKey, { requesterAgentId }).filter(
         (entry) =>
           keepsUndeliveredSubagentResult(entry) &&
           (!entry.requesterStorePath ||
-            sameSessionTranscriptStorePath(entry.requesterStorePath, requesterStorePath)),
+            sameSessionTranscriptStorePath(entry.requesterStorePath, storePath)),
       ),
     );
   } catch (error) {

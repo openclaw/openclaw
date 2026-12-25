@@ -9,7 +9,10 @@ import {
   deleteSessionEntryLifecycle,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
-import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
+import {
+  resolvePhysicalSessionStorePath,
+  resolveSessionStorePathForScope,
+} from "../../../config/sessions/session-store-path.js";
 import { ensureContextEnginesInitialized } from "../../../context-engine/init.js";
 import { resolveContextEngine } from "../../../context-engine/registry.js";
 import { callGateway } from "../../../gateway/call.js";
@@ -391,12 +394,9 @@ describe("subagent registry archive behavior", () => {
   it("removes a result Stop left out once its parent chat is deleted, also after a restart", async () => {
     currentConfig = { agents: { defaults: { subagents: { archiveAfterMinutes: 0 } } } };
     setRuntimeConfigSnapshot(currentConfig);
-    const storePath = resolvePhysicalSessionStorePath({
-      agentId: "main",
-      sessionKey: "agent:main:main",
-    });
+    const parent = { agentId: "main", sessionKey: "agent:main:main" };
     await addExpiredRun({
-      requesterStorePath: storePath,
+      requesterStorePath: resolvePhysicalSessionStorePath(parent),
       delivery: { status: "not_required", discardedAt: Date.now() },
       cleanupCompletedAt: Date.now() - 10 * 60_000,
       archiveAtMs: undefined,
@@ -407,7 +407,11 @@ describe("subagent registry archive behavior", () => {
 
     await releaseKeptSubagentResults("agent:main:main", "main", "/other/store.sqlite");
     expect(subagentRuns.get("run-expired")?.delivery?.discardedAt).toBeDefined();
-    await releaseKeptSubagentResults("agent:main:main", "main", storePath);
+    await releaseKeptSubagentResults(
+      parent.sessionKey,
+      parent.agentId,
+      resolveSessionStorePathForScope(parent),
+    );
     await restoreSubagentRunMetadata(subagentRuns, captureOpenClawStateWorkerContext(), noop);
     await sweepAndSettleCleanup();
     expectSingleDelete();
