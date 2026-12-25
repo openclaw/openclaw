@@ -858,14 +858,22 @@ it.each(["decision", "event"] as const)(
       "ordinary-hint",
       "saved-ordinary-hint",
       "saved-independent-hint",
+      "saved-unhinted",
+      "saved-unhinted-ordinary",
     ] as const) {
       const originals = [];
       const independentHint = scenario === "saved-independent-hint";
+      const unhinted = scenario === "saved-unhinted" || scenario === "saved-unhinted-ordinary";
       const ordinaryHint =
-        scenario === "ordinary-hint" || scenario === "saved-ordinary-hint" || independentHint;
+        scenario === "ordinary-hint" ||
+        scenario === "saved-ordinary-hint" ||
+        independentHint ||
+        scenario === "saved-unhinted-ordinary";
       const links: string[] =
-        scenario === "saved-hints" || ordinaryHint ? [s.project.id] : [s.project.id, s.person.id];
-      const hinted = scenario === "hints" || scenario === "saved-hints" || ordinaryHint;
+        scenario === "saved-hints" || ordinaryHint || unhinted
+          ? [s.project.id]
+          : [s.project.id, s.person.id];
+      const hinted = scenario === "hints" || scenario === "saved-hints" || ordinaryHint || unhinted;
       const text = "The team chose the " + scenario + " plan.";
       for (const index of ordinaryHint ? [0] : [0, 1]) {
         const ordered = index && scenario !== "requirements" ? links.toReversed() : links;
@@ -880,19 +888,26 @@ it.each(["decision", "event"] as const)(
                 ? { subject_hint: "Garden plan" }
                 : {}
               : { dependencies: ordered }),
-            ...(hinted ? { subject_hint: index ? "Exit signs" : "Entrance signs" } : {}),
+            ...(hinted && !unhinted
+              ? { subject_hint: index ? "Exit signs" : "Entrance signs" }
+              : {}),
           }),
         );
       }
       const existing =
-        scenario === "saved-hints" || scenario === "saved-ordinary-hint" || independentHint
+        scenario === "saved-hints" ||
+        scenario === "saved-ordinary-hint" ||
+        independentHint ||
+        unhinted
           ? await s.saveClaim({
               title: "Entrance signs outcome",
               body: text,
               claim_kind: kind,
               entities: links,
               dependencies: links,
-              subject_hint: independentHint ? "Exit signs" : "Entrance signs",
+              ...(unhinted
+                ? {}
+                : { subject_hint: independentHint ? "Exit signs" : "Entrance signs" }),
             })
           : undefined;
       const hits = (await s.tool("knowledge_grep", { query: "option B", kind: "claim" })).hits;
@@ -900,7 +915,7 @@ it.each(["decision", "event"] as const)(
         sessionKey: "agent:main:" + scenario,
         through: 2000,
         lessons: [
-          ...(existing && !independentHint
+          ...(existing && !independentHint && !unhinted
             ? [{ kind, text, subject: "Garden Pilot", excerpt: text }]
             : []),
           ...(ordinaryHint || scenario === "hints"
@@ -910,6 +925,7 @@ it.each(["decision", "event"] as const)(
             kind,
             text,
             subject: index && scenario !== "shared" && !hinted ? "Alex Rivera" : "Garden Pilot",
+            ...(unhinted ? { about: index ? "Exit signs" : "Entrance signs" } : {}),
             excerpt: "I approved the " + scenario + " plan instead of option B.",
             replaces: [
               {
@@ -924,17 +940,23 @@ it.each(["decision", "event"] as const)(
       expect(
         grouped.items.filter((item: { key: string }) => item.key !== "checkpoint"),
       ).toHaveLength(
-        scenario === "requirements" || scenario === "hints" || scenario === "ordinary-hint" ? 2 : 1,
+        scenario === "requirements" ||
+          scenario === "hints" ||
+          scenario === "ordinary-hint" ||
+          unhinted
+          ? 2
+          : 1,
       );
-      if (ordinaryHint) {
+      if (ordinaryHint || unhinted) {
         const statements: { id: string }[] = (
           await s.tool("knowledge_grep", { query: text, kind: "claim" })
         ).hits;
         const exact = await Promise.all(statements.map((row: { id: string }) => s.detail(row.id)));
         const matching = exact.filter((record) => record.body === text);
-        expect(matching).toHaveLength(2);
+        expect(matching).toHaveLength(unhinted ? 3 : 2);
         expect(
           matching
+            .filter((record) => !unhinted || record.id !== existing!.id)
             .map((record) => record.metadata.subject_hint)
             .toSorted((a, b) => String(a).localeCompare(String(b))),
         ).toEqual(["Entrance signs", "Exit signs"]);
@@ -969,7 +991,7 @@ it.each(["decision", "event"] as const)(
               : undefined,
         );
         if (existing) {
-          if (index || independentHint) {
+          if (index || independentHint || unhinted) {
             expect(successor.id).not.toBe(existing.id);
           } else {
             expect(successor.id).toBe(existing.id);
@@ -983,8 +1005,13 @@ it.each(["decision", "event"] as const)(
         expect(await s.detail(existing.id)).toMatchObject({
           revision: existing.revision,
           hash: existing.hash,
-          metadata: { subject_hint: independentHint ? "Exit signs" : "Entrance signs" },
+          metadata: unhinted
+            ? {}
+            : { subject_hint: independentHint ? "Exit signs" : "Entrance signs" },
         });
+        if (unhinted) {
+          expect((await s.detail(existing.id)).metadata.subject_hint).toBeUndefined();
+        }
       }
     }
   },

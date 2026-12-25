@@ -12,7 +12,7 @@ function readMessage(source: UserExcerptSource): AgentMessage {
   return "role" in source ? source : source.transcriptMessage;
 }
 
-function isQuotableUserMessage(message: AgentMessage): message is PersistedUserTurnMessage {
+export function isQuotableUserMessage(message: AgentMessage): message is PersistedUserTurnMessage {
   if (
     message.role !== "user" ||
     message.synthetic ||

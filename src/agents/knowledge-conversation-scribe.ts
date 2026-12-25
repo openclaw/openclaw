@@ -4,6 +4,7 @@ import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import { conversationReadActivity, scribeStatusLine } from "./knowledge-scribe-scope.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import { isQuotableUserMessage } from "./tools/user-message-excerpt.js";
 
 type ConversationWindow = {
   updatedAt: number | undefined;
@@ -353,7 +354,12 @@ export class ConversationScribeWork {
           ) {
             const text = extractTextFromChatContent(row.content, { normalizeText: (s) => s });
             if (text) {
-              window.sources?.push({ user: row.role === "user", text });
+              window.sources?.push({
+                user:
+                  row.role === "user" &&
+                  isQuotableUserMessage({ ...row, role: "user", content: text, timestamp: stamp }),
+                text,
+              });
             }
           }
         }

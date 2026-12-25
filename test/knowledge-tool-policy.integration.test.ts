@@ -1868,7 +1868,13 @@ it("persists observed listing activity through the plugin-harness tool surface",
   expect(copies).toHaveLength(2);
   const promise = (await hits("send")).find((hit) => hit.id !== saved.items[0].id)!;
   let src = "agent:main:readable";
-  const msgs = [
+  const msgs: {
+    role: string;
+    timestamp: number;
+    content: string;
+    __openclaw?: { widgetPrompt: true };
+    provenance?: { kind: "external_user" };
+  }[] = [
     "We chose glass for underwater legibility. The travel plan is open. It is still pending approval.",
     preference,
     rescheduled,
@@ -1879,6 +1885,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
     role: content === sent ? "assistant" : "user",
     timestamp: 999 + i,
     content,
+    provenance: i === 0 ? { kind: "external_user" as const } : undefined,
   }));
   let listedAt = 1046;
   const gateway = vi
@@ -1989,30 +1996,34 @@ it("persists observed listing activity through the plugin-harness tool surface",
   expect(
     await fin(restricted, [{ kind: "preference", text: preference, excerpt: preference }]),
   ).toMatchObject({ state: "published" });
-  src = "agent:main:assistant-only";
-  const originalMessages = msgs.splice(0, msgs.length, {
-    role: "assistant",
-    timestamp: 1004,
-    content: lesson.excerpt,
-  });
-  const assistantOnly = await open("codex-scribe-assistant-only");
-  await plan(assistantOnly);
-  await hist(assistantOnly, { offset: 0, limit: 1 });
-  await expect(fin(assistantOnly, [lesson])).rejects.toThrow(
-    /new user-written message.*without replaces/,
-  );
-  expect(await hits("acrylic")).toHaveLength(2);
-  expect(await hits("glass")).toHaveLength(0);
-  expect(
-    await fin(assistantOnly, [
-      {
-        kind: "fact",
-        text: "An assistant reported a change to the signs.",
-        excerpt: lesson.excerpt,
-      },
-    ]),
-  ).toMatchObject({ state: "published" });
-  expect(await plan(assistantOnly)).toMatchObject({ pending: [] });
+  const originalMessages = msgs.splice(0);
+  for (const origin of ["assistant", "widget"] as const) {
+    src = "agent:main:" + origin + "-only";
+    msgs.splice(0, msgs.length, {
+      role: origin === "assistant" ? "assistant" : "user",
+      timestamp: 1004,
+      content: lesson.excerpt,
+      ...(origin === "widget" ? { __openclaw: { widgetPrompt: true as const } } : {}),
+    });
+    const nonUser = await open("codex-scribe-" + origin + "-only");
+    await plan(nonUser);
+    await hist(nonUser, { offset: 0, limit: 1 });
+    await expect(fin(nonUser, [lesson])).rejects.toThrow(
+      /new user-written message.*without replaces/,
+    );
+    expect(await hits("acrylic")).toHaveLength(2);
+    expect(await hits("glass")).toHaveLength(0);
+    expect(
+      await fin(nonUser, [
+        {
+          kind: "fact",
+          text: "A " + origin + " reported a change to the signs.",
+          excerpt: lesson.excerpt,
+        },
+      ]),
+    ).toMatchObject({ state: "published" });
+    expect(await plan(nonUser)).toMatchObject({ pending: [] });
+  }
   msgs.splice(0, msgs.length, ...originalMessages);
   src = "agent:main:readable";
   const s1 = await open("codex-scribe-1");

@@ -523,14 +523,28 @@ export class StorageConversations extends StorageIngestion {
           const members = plan.flatMap((entry, index) =>
             (entry.sameAs ?? index) === group ? [index] : [],
           );
-          const duplicateOf =
-            plan[group]!.duplicateOf ??
-            members
-              .filter((index) => resolved[index]!.lesson.replaces?.length)
-              .map((index) => fallback[index]?.duplicateOf)
-              .find(Boolean);
           const selected =
             members.find((index) => resolved[index]!.lesson.replaces?.length) ?? group;
+          const hint = resolved[selected]!.fields.subject_hint;
+          const duplicateOf = [
+            plan[group]!.duplicateOf,
+            ...members
+              .filter((index) => resolved[index]!.lesson.replaces?.length)
+              .map((index) => fallback[index]?.duplicateOf),
+          ].find(
+            (id) =>
+              id &&
+              !(
+                correcting &&
+                hint !== undefined &&
+                resolved.some(
+                  ({ fields }, index) =>
+                    fields.subject_hint !== undefined &&
+                    fields.subject_hint !== hint &&
+                    (plan[index]!.duplicateOf ?? fallback[index]?.duplicateOf) === id,
+                )
+              ),
+          );
           return { by: duplicateOf ?? "@lesson" + group, duplicateOf, selected };
         });
         const plannedCorrections = targets.map(({ target, quote, n }) => {
