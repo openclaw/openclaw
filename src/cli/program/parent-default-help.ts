@@ -5,23 +5,20 @@ import { getCommanderCommandPath } from "./commander-parse-facts.js";
 
 const parentDefaultHelpCommands = new WeakSet<Command>();
 
-async function emitMissingSubcommandJson(parent: Command): Promise<void> {
-  const [{ defaultRuntime, writeRuntimeJson }, { formatCliJsonFailure }] = await Promise.all([
-    import("../../runtime.js"),
-    import("../failure-output.js"),
-  ]);
-  const commandPath = getCommanderCommandPath(parent).join(" ");
-  const helpCmd = formatCliCommand(`openclaw ${commandPath ? `${commandPath} ` : ""}--help`);
-  writeRuntimeJson(defaultRuntime, formatCliJsonFailure(`Missing subcommand. Try: ${helpCmd}`));
-  process.exitCode = 1;
-}
-
 export function applyParentDefaultHelpAction(parent: Command): void {
   parentDefaultHelpCommands.add(parent);
-  parent.action(() => {
+  parent.action(async () => {
     const json = inheritOptionFromParent<boolean>(parent, "json") ?? parent.getOptionValue("json");
     if (json === true) {
-      return emitMissingSubcommandJson(parent);
+      const [{ defaultRuntime, writeRuntimeJson }, { formatCliJsonFailure }] = await Promise.all([
+        import("../../runtime.js"),
+        import("../failure-output.js"),
+      ]);
+      const commandPath = getCommanderCommandPath(parent).join(" ");
+      const helpCmd = formatCliCommand(`openclaw ${commandPath ? `${commandPath} ` : ""}--help`);
+      writeRuntimeJson(defaultRuntime, formatCliJsonFailure(`Missing subcommand. Try: ${helpCmd}`));
+      process.exitCode = 1;
+      return;
     }
     const previous = process.env.OPENCLAW_SUPPRESS_HELP_BANNER;
     process.env.OPENCLAW_SUPPRESS_HELP_BANNER = "1";
