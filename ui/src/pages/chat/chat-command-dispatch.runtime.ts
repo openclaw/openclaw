@@ -22,7 +22,7 @@ import type { executeSlashCommand } from "./chat-command-executor.ts";
 import {
   captureChatCommandTarget,
   dispatchChatSlashCommand,
-  readChatResetTargetAccess,
+  readChatCommandTargetAccess,
   currentSessionAccessSnapshot,
   isChatCommandConnectionCurrent,
   isChatCommandTargetCurrent,
@@ -316,6 +316,40 @@ export async function executeQueuedChatCommand(
     }
     return updated;
   };
+  const sendAsChatMessage = async (
+    commandTarget: ChatCommandTarget,
+  ): Promise<"continue" | "stop" | "blocked"> => {
+    const currentAccess = readChatCommandTargetAccess(host, commandTarget);
+    if (!currentAccess.allowed) {
+      if (!setCommandState("failed", currentAccess.reason)) {
+        return "stop";
+      }
+      setChatError(host, currentAccess.reason);
+      return "blocked";
+    }
+    state.pendingOptions.set(item.id, {
+      ...state.pendingOptions.get(item.id),
+      target: commandTarget,
+    });
+    const result = await sendQueuedChatMessage(
+      host,
+      item.id,
+      state.pendingOptions.get(item.id),
+      outbox.sessionKey,
+    );
+    if (!ownerIsCurrent()) {
+      return "stop";
+    }
+    state.outcomes.set(item.id, result);
+    state.pendingOptions.delete(item.id);
+    if (result === "storage-failed") {
+      return "stop";
+    }
+    if (result !== "sent") {
+      return "blocked";
+    }
+    return "continue";
+  };
   if (!visibleSessionMatches(host, route, outbox.agentId)) {
     return "blocked";
   }
@@ -326,7 +360,7 @@ export async function executeQueuedChatCommand(
       setCommandState("failed", "The Gateway connection changed. Retry the command.");
       return "stop";
     }
-    const initialAccess = readChatResetTargetAccess(host, resetTarget);
+    const initialAccess = readChatCommandTargetAccess(host, resetTarget);
     if (!initialAccess.allowed) {
       if (!setCommandState("failed", initialAccess.reason)) {
         return "stop";
@@ -351,36 +385,7 @@ export async function executeQueuedChatCommand(
       }
       return "continue";
     }
-    const currentAccess = readChatResetTargetAccess(host, resetTarget);
-    if (!currentAccess.allowed) {
-      if (!setCommandState("failed", currentAccess.reason)) {
-        return "stop";
-      }
-      setChatError(host, currentAccess.reason);
-      return "blocked";
-    }
-    state.pendingOptions.set(item.id, {
-      ...state.pendingOptions.get(item.id),
-      target: resetTarget,
-    });
-    const result = await sendQueuedChatMessage(
-      host,
-      item.id,
-      state.pendingOptions.get(item.id),
-      outbox.sessionKey,
-    );
-    if (!ownerIsCurrent()) {
-      return "stop";
-    }
-    state.outcomes.set(item.id, result);
-    state.pendingOptions.delete(item.id);
-    if (result === "storage-failed") {
-      return "stop";
-    }
-    if (result !== "sent") {
-      return "blocked";
-    }
-    return "continue";
+    return sendAsChatMessage(resetTarget);
   }
   const target = captureChatCommandTarget(host);
   if (!target) {
@@ -415,6 +420,9 @@ export async function executeQueuedChatCommand(
   }
   if (holdReason(host, route, false, outbox.agentId)) {
     return "blocked";
+  }
+  if (commandName === "compact" && item.localCommandArgs) {
+    return sendAsChatMessage(target);
   }
   const claimed = setCommandState("executing-command");
   if (!claimed) {
