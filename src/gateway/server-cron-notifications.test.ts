@@ -686,11 +686,11 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       const privateError = normalizeCronRunErrorText(
         new FailoverError("Failed.", {
           reason: "auth",
-          provider: "openai",
-          profileId: "openai:private-work",
+          provider: "302ai",
+          profileId: "302ai:private-work",
           authMode: "oauth",
           confirmation:
-            "openclaw models auth order set --provider openai --agent home openai:private-work openai:key",
+            "openclaw models auth order set --provider 302ai --agent home 302ai:private-work 302ai:key",
         }),
       );
       for (const detail of [

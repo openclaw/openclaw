@@ -188,7 +188,7 @@ export function redactWebhookAccounts(text: string): string {
     .replace(/(?:Selected auth|Auth) profile "[^"\r\n]*"/gu, "The selected account")
     .replace(/`openclaw models auth order set [^`\r\n]*`?/gu, "`openclaw models auth order set`")
     .replace(
-      /(sign in to |limit on |can't use )[a-z](?:[a-z0-9]|\\?-)*\\?:(?:[a-z0-9]|\\?[_-])+/giu,
+      /(sign in to |limit on |can't use )(?:[a-z0-9]|\\?-)+\\?:(?:[a-z0-9]|\\?[_-])+/giu,
       "$1your account",
     );
 }
