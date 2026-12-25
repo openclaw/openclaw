@@ -130,6 +130,18 @@ export function buildPdfPreviewWorkerCspHeader(remote?: RemoteControlUiIngressCo
   ].join("; ");
 }
 
+export function buildMlDsaWorkerCspHeader(): string {
+  return [
+    "default-src 'none'",
+    "base-uri 'none'",
+    "object-src 'none'",
+    "frame-ancestors 'none'",
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "connect-src 'self'",
+    "form-action 'none'",
+  ].join("; ");
+}
+
 export function applyControlUiSecurityHeaders(
   res: ServerResponse,
   remote?: RemoteControlUiIngressContext,

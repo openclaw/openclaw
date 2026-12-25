@@ -267,7 +267,7 @@ describe("scripts/test-projects changed-target routing", () => {
     );
   });
 
-  it.each(["action.yml", "install-packages.sh"])(
+  it.each(["action.yml", "install-packages.sh", "setup-java.sh", "adoptium.asc"])(
     "selects SDK installation coverage for toolchain %s changes",
     (file) => {
       const source = `.github/actions/setup-android-toolchain/${file}`;

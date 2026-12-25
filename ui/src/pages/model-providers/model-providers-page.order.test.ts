@@ -82,10 +82,13 @@ describe("ModelProvidersPage profile actions", () => {
       return originalRequest(method);
     });
     const page = appendPage(context);
+    await waitForProviders(page);
     await expandProvider(page, "openai");
-    await waitForSolid(() =>
-      expect(page.querySelectorAll(".model-providers__profile")).toHaveLength(2),
-    );
+    await waitForSolid(() => {
+      expect(page.querySelectorAll(".model-providers__profile")).toHaveLength(2);
+      expect(page.view.props.configBusy).toBe(false);
+      expect(page.view.props.mutationBlockedReason).toBeNull();
+    });
 
     page.view.props.onProfileOrderChange("openai", "openai", profileIds);
 

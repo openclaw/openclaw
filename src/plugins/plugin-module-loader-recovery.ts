@@ -5,6 +5,7 @@ import type {
   PluginGenerationArtifact,
 } from "./plugin-generation-artifact.js";
 import type { PluginRecoverySource } from "./plugin-generation-source-lookup.js";
+import { drainPluginGenerationSteps } from "./plugin-generation-steps.js";
 import type {
   PluginModuleLoaderOwner,
   PluginModuleLoaderRecovery,
@@ -51,34 +52,42 @@ function createRecoverySourceMap(
   return (source: string) => resolve(previous?.(source) ?? source);
 }
 
+type BindInstanceSteps = (
+  params: PluginInstanceModuleLoaderParams,
+) => Generator<undefined, void, void>;
+
 function createSourceModuleRecovery(
   facts: RecoveryLoadFacts,
   recovery: PluginRecoverySource,
-  bindInstance: (params: PluginInstanceModuleLoaderParams) => void,
+  bindInstance: BindInstanceSteps,
 ): PluginModuleLoaderRecovery {
   let state: "available" | "bound" | "disposed" = "available";
   let disposal: Promise<void> | undefined;
+  function* bindSteps(instance: PluginModuleLoaderOwner) {
+    if (state !== "available") {
+      throw new Error("Plugin module recovery has already been consumed or released");
+    }
+    instance.onModuleDispose(recovery.disposeAsync);
+    state = "bound";
+    yield* bindInstance({
+      instance,
+      origin: facts.origin,
+      source: recovery.resolve(facts.source),
+      rootDir: recovery.rootDir,
+      devSourceRoot: facts.devSourceRoot,
+      standalone: facts.standalone,
+      pluginSdkResolution: facts.pluginSdkResolution,
+      recoverySourceMap: createRecoverySourceMap(recovery.resolve, facts.recoverySourceMap),
+      nativeRecovery: recovery.native,
+      reloadBundledCode: Boolean(facts.bundledReloadSource),
+      bundledReloadSource: facts.bundledReloadSource,
+    });
+    instance.sourceDigest = facts.sourceDigest;
+  }
   return {
+    bindSteps,
     bind(instance) {
-      if (state !== "available") {
-        throw new Error("Plugin module recovery has already been consumed or released");
-      }
-      instance.onModuleDispose(recovery.disposeAsync);
-      state = "bound";
-      bindInstance({
-        instance,
-        origin: facts.origin,
-        source: recovery.resolve(facts.source),
-        rootDir: recovery.rootDir,
-        devSourceRoot: facts.devSourceRoot,
-        standalone: facts.standalone,
-        pluginSdkResolution: facts.pluginSdkResolution,
-        recoverySourceMap: createRecoverySourceMap(recovery.resolve, facts.recoverySourceMap),
-        nativeRecovery: recovery.native,
-        reloadBundledCode: Boolean(facts.bundledReloadSource),
-        bundledReloadSource: facts.bundledReloadSource,
-      });
-      instance.sourceDigest = facts.sourceDigest;
+      drainPluginGenerationSteps(bindSteps(instance));
     },
     async dispose() {
       if (state === "available") {
@@ -96,7 +105,7 @@ export function preparePluginModuleLoaderRecovery(
     ReturnType<typeof capturePluginGenerationArtifact>,
     "captureRecoverySource" | "captureRecoverySourceAsync"
   >,
-  bindInstance: (params: PluginInstanceModuleLoaderParams) => void,
+  bindInstance: BindInstanceSteps,
 ): PluginModuleLoaderOwner["bindModuleLoader"] {
   const facts: RecoveryLoadFacts = {
     origin: params.origin,

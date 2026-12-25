@@ -377,16 +377,19 @@ export async function hydrateChatHistory(
           if (!isCurrent()) {
             return undefined;
           }
-          if (requests.subscriptionError) {
+          const failure = requests.subscriptionError;
+          if (failure) {
             setChatHistoryLoad(state, {
               phase: "failed",
               sessionKey,
               requestAgentId,
               startup,
-              message: requests.subscriptionError,
+              ...failure,
               retryable: requests.historyLoad.phase === "failed" && requests.historyLoad.retryable,
             });
-            switchTiming?.finish("error");
+            if (failure.outcome) {
+              switchTiming?.finish(failure.outcome);
+            }
           }
           return undefined;
         }
@@ -838,6 +841,7 @@ export async function hydrateChatHistory(
       retryable:
         isRetryableChatReadError(err, method) ||
         (err instanceof GatewayRequestError && err.retryable),
+      outcome,
     } as const;
     const waiting = suppressed ? ({ phase: "idle" } as const) : failure;
     if (beforeReset && rejection) {

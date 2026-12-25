@@ -288,7 +288,7 @@ config key in the error.
 ## Observe a Swarm
 
 - **Control UI:** open **Subagents** from the parent chat's side panel and select a worker to open its transcript. The parent turn keeps the launch and collector results after worker sessions expire.
-- **iPhone:** tap the group name above the composer to see its latest log and workers by phase. Tap a worker to open its chat.
+- **iPhone:** tap the swarm button above the composer to see its latest log and workers by phase. Tap a worker to open its chat.
 - **Android, iPad, and macOS:** the chat shows a grid with up to 256 status markers per phase and an overflow count.
 
 In the native apps, a group disappears when none of its workers are queued or running.
