@@ -147,7 +147,11 @@ async function resolveChannelDriveId(
   });
   const driveId = folder.parentReference?.driveId?.trim();
   if (!folder.id?.trim() || !driveId) {
-    throw new Error("Graph returned an incomplete channel files folder (missing id or driveId)");
+    throw new Error(
+      "Microsoft Graph returned no usable Files folder for this Teams channel (missing id or driveId), " +
+        "so the file was not sent. Check that the channel's Files tab opens in Teams; " +
+        "for a shared channel, send from the team that hosts it.",
+    );
   }
   channelDriveIds.set(params.cacheKey, driveId);
   pruneMapToMaxSize(channelDriveIds, TEAM_SITE_CACHE_MAX_ENTRIES);

@@ -227,7 +227,9 @@ describe.each(["proactive", "reply"])("%s channel file sends", (lane) => {
     const f = fixture();
     f.setMembership("private");
     f.setFilesFolder(folder);
-    await expect(sendFile(lane, f)).rejects.toThrow("incomplete channel files folder");
+    await expect(sendFile(lane, f)).rejects.toThrow(
+      "no usable Files folder for this Teams channel (missing id or driveId), so the file was not sent",
+    );
     expect(f.requests.some((url) => url.includes("/content") || url.includes("/items/"))).toBe(
       false,
     );
