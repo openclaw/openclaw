@@ -74,6 +74,7 @@ export function createTelegramDraftStream(params: {
   throttleMs?: number;
   linkPreview?: boolean;
   minInitialChars?: number;
+  initialPreviewDelay?: { ms: number; signal?: AbortSignal };
   renderText?: (text: string) => TelegramDraftPreview;
   onRetainedPage?: (page: RetainedTelegramDraftPage) => void;
   validateProviderMessage?: (message: Message) => Promise<void> | void;
@@ -147,7 +148,32 @@ export function createTelegramDraftStream(params: {
   let previewRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let previewTarget = {};
   const previewTurn = new TelegramPreviewTurn();
+  let initialPreviewTimer: ReturnType<typeof setTimeout> | undefined;
+  let initialPreviewDue = false;
+  const cancelInitialPreview = () => {
+    if (initialPreviewTimer) {
+      clearTimeout(initialPreviewTimer);
+      initialPreviewTimer = undefined;
+      params.initialPreviewDelay?.signal?.removeEventListener("abort", cancelInitialPreview);
+    }
+  };
+  const scheduleInitialPreview = () => {
+    const delay = params.initialPreviewDelay;
+    if (!delay || initialPreviewTimer || delay.signal?.aborted) {
+      return;
+    }
+    initialPreviewTimer = setTimeout(() => {
+      cancelInitialPreview();
+      initialPreviewDue = true;
+      void loop.flush().catch((err: unknown) => {
+        params.warn?.(`telegram stream preview delayed send failed: ${formatErrorMessage(err)}`);
+      });
+    }, delay.ms);
+    initialPreviewTimer.unref?.();
+    delay.signal?.addEventListener("abort", cancelInitialPreview, { once: true });
+  };
   const endPreviewWork = () => {
+    cancelInitialPreview();
     clearTimeout(previewRetryTimer);
     previewRetryTimer = undefined;
     previewTurn.release();
@@ -321,10 +347,13 @@ export function createTelegramDraftStream(params: {
       minInitialChars != null &&
       !streamState.final &&
       !preview.complete &&
+      !initialPreviewDue &&
       page.plainText.length < minInitialChars
     ) {
+      scheduleInitialPreview();
       return false;
     }
+    cancelInitialPreview();
 
     const previousSentPreviewKey = lastSentPreviewKey;
     const targetAtSend = previewTarget;
@@ -616,6 +645,7 @@ export function createTelegramDraftStream(params: {
     if (!continueFinalPagination) {
       previewTarget = {};
       endPreviewWork();
+      initialPreviewDue = false;
       finalPagePlan = undefined;
       lastRequestedText = "";
       lastDeliveredText = "";
