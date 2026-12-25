@@ -201,12 +201,24 @@ image: ghcr.io/openclaw/openclaw:2026.7.1-2-slim
 <a id="architecture-notes" />
 
 Images from `2026.8.1` onward need a writable cache. The manifest sets `XDG_CACHE_HOME` to
-`/home/node/.openclaw/.cache`. If your deployment does not have this setting, add it with
-the new image.
+`/tmp/.cache`. The cache and temporary database snapshots use the pod's `/tmp` `emptyDir`,
+which uses node ephemeral storage and is cleared when the pod is recreated.
 
 To upgrade, back up the state, scale the Deployment to zero, and wait for the pod to stop.
-Then change the image and scale back to one. See
-[container upgrades](/install/docker#upgrading-container-images).
+See [container upgrades](/install/docker#upgrading-container-images).
+
+- Repository manifests: update your checkout to get the manifests with `/tmp/.cache`, set the image in `deployment.yaml`, and rerun `./scripts/k8s/deploy.sh`.
+  If you use a [custom namespace](#custom-namespace), set `OPENCLAW_NAMESPACE` to the same value when rerunning the script.
+  Leave the Deployment at zero for the script to apply the local manifests, restore one replica, and request a rollout restart.
+- Custom manifests: while scaled to zero, change the image and set `XDG_CACHE_HOME` to `/tmp/.cache` if it is unset or still `/home/node/.openclaw/.cache`.
+  `/tmp` must be writable by the Gateway user and have the sticky bit if group or others can write to it. Keep an existing `/tmp` that meets these requirements. Otherwise add the [`gateway-tmp` setup](#temporary-storage) from `scripts/k8s/manifests/deployment.yaml` in the same change. The recipe uses `fsGroup` to give `init-config` the volume write access it needs.
+  Save the same edits in your manifest, and scale back to one only after applying them. To update the live cache setting at zero, replace the Deployment, namespace, and container names in the command below with your own:
+
+  ```bash
+  kubectl set env deployment/openclaw -n openclaw --containers=gateway XDG_CACHE_HOME=/tmp/.cache
+  ```
+
+If the pod keeps restarting and logs `has no sticky bit`, check that `XDG_CACHE_HOME` is `/tmp/.cache` and that `/tmp` meets the requirement above. The same text in a `log directory unavailable` warning does not stop the Gateway.
 
 ### Expose beyond port-forward
 
