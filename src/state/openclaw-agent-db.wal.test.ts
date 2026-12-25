@@ -29,6 +29,12 @@ it("copies a large log off the writer before its checkpoint tick, once per log",
     "INSERT INTO cache_entries(scope, key, blob, updated_at) VALUES ('flush', ?, zeroblob(?), 1)",
   );
   insert.run("large", bytes);
+  const borrowers = () => agentDatabaseBorrowers.borrowers.get(db)?.size ?? 0;
+  const before = borrowers();
+  let duringCopy = 0;
+  process.once("worker", () => {
+    duringCopy = borrowers();
+  });
   const copiedBeforeCheckpoint: number[] = [];
   const prepare = db.prepare.bind(db);
   vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
@@ -40,13 +46,15 @@ it("copies a large log off the writer before its checkpoint tick, once per log",
 
   await clock.advanceBy(10_000);
   expect(copiedBeforeCheckpoint[0]).toBeGreaterThan(bytes);
+  expect(duringCopy).toBe(before + 1);
+  expect(borrowers()).toBe(before);
 
   insert.run("small", 1);
   expect(fs.statSync(`${path}-wal`).size).toBeGreaterThan(bytes);
   const modified = () => fs.statSync(path, { bigint: true }).mtimeNs;
-  const before = modified();
+  const modifiedBefore = modified();
   await flushLargeSqliteWal(path);
-  expect(modified()).toBe(before);
+  expect(modified()).toBe(modifiedBefore);
   await walMaintenance.stop();
 });
 
@@ -58,9 +66,16 @@ it("settles when a log flush fails so the checkpoint tick can continue", async (
   log.writeUInt32BE(4096, 8);
   fs.writeFileSync(path, "not a database".repeat(100));
   fs.writeFileSync(`${path}-wal`, log);
+  let exited = false;
+  process.once("worker", (worker) => {
+    worker.once("exit", () => {
+      exited = true;
+    });
+  });
   setLoggerOverride({ level: "warn", consoleLevel: "silent", file });
   try {
     await flushLargeSqliteWal(path);
+    expect(exited).toBe(true);
     await flushLogger();
     expect(fs.readFileSync(file, "utf8")).toContain("SQLite log flush failed");
   } finally {

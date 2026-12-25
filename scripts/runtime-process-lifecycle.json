@@ -373,7 +373,7 @@
     "largeLogCopy": {
       "owner": "src/infra/sqlite-wal-flush.ts",
       "start": "lazy",
-      "retire": "Start one worker per copy of a large agent database log. The worker exits after closing its connection, and its owner joins the exit before maintenance continues or stops.",
+      "retire": "Start one worker per copy of a large agent database log. The worker exits after closing its connection, and its owner joins the exit, also after a failure, before maintenance continues or stops.",
       "memory": { "scope": "worker-heap", "expectedMiB": 64 }
     }
   },

@@ -1,4 +1,3 @@
-import { once } from "node:events";
 import { open, realpath } from "node:fs/promises";
 import { Worker } from "node:worker_threads";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -43,23 +42,43 @@ async function runFlushWorker(databasePath: string): Promise<void> {
     workerData: databasePath,
     execArgv: resolveRuntimeWorkerThreadExecArgv(url),
   });
-  const [code] = await once(worker, "exit");
+  let failure: unknown;
+  worker.once("error", (error) => {
+    failure = error;
+  });
+  const code = await new Promise<number>((resolve) => {
+    worker.once("exit", resolve);
+  });
+  if (failure) {
+    throw failure;
+  }
   if (code !== 0) {
     throw new Error(`SQLite log flush worker exited with code ${code}`);
   }
 }
 
-export async function flushLargeSqliteWal(databasePath: string): Promise<void> {
+export async function flushLargeSqliteWal(
+  databasePath: string,
+  retain?: () => (() => void) | undefined,
+): Promise<void> {
+  let release: (() => void) | undefined;
   try {
     const physicalPath = await realpath(databasePath);
-    if (await isSqliteWalLarge(`${physicalPath}-wal`)) {
-      await runFlushWorker(physicalPath);
+    if (!(await isSqliteWalLarge(`${physicalPath}-wal`))) {
+      return;
     }
+    release = retain?.();
+    if (retain && !release) {
+      return;
+    }
+    await runFlushWorker(physicalPath);
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT")) {
       createSubsystemLogger("infra/sqlite-wal").warn(
         `SQLite log flush failed: ${formatErrorMessage(error)}`,
       );
     }
+  } finally {
+    release?.();
   }
 }

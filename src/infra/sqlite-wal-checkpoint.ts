@@ -176,31 +176,18 @@ export function enableMacosCheckpointFullfsync(db: DatabaseSync): void {
 }
 
 const SQLITE_WAL_FLUSH_MAX_PASSES = 5;
-const SQLITE_WAL_FLUSH_BUSY_WAIT_MS = 30_000;
-const SQLITE_WAL_FLUSH_BUSY_RETRY_MS = 50;
 
 // SQLite skips the database sync when a commit lands during a PASSIVE copy; repeat to cover it.
 export function flushSqliteWal(database: DatabaseSync, beforeCheckpoint: () => void): void {
   enableMacosCheckpointFullfsync(database);
-  const busyDeadline = readProcessTimeMs() + SQLITE_WAL_FLUSH_BUSY_WAIT_MS;
-  const retry = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   let flushedFrames = 0;
-  let passes = 0;
-  while (passes < SQLITE_WAL_FLUSH_MAX_PASSES) {
+  for (let pass = 0; pass < SQLITE_WAL_FLUSH_MAX_PASSES; pass++) {
     beforeCheckpoint();
     const { busy, logFrames } = readCheckpointResult(checkpoint(database, "PASSIVE"));
-    if (busy !== 0) {
-      if (readProcessTimeMs() >= busyDeadline) {
-        throw new SqliteWalCheckpointBusyError("Another SQLite checkpoint is still running");
-      }
-      Atomics.wait(retry, 0, 0, SQLITE_WAL_FLUSH_BUSY_RETRY_MS);
-      continue;
-    }
-    if (logFrames === flushedFrames) {
+    if (busy !== 0 || logFrames === flushedFrames) {
       return;
     }
     flushedFrames = logFrames;
-    passes++;
   }
 }
 
