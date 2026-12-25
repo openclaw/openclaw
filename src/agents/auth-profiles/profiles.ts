@@ -207,6 +207,15 @@ function removeProfileReferences(
   provider?: string,
 ): boolean {
   const next = { ...removeRuntimeExternalProfileReferences({ store, profileIds }) };
+  for (const [key, confirmed] of Object.entries(store.confirmedOrder ?? {})) {
+    if (confirmed === JSON.stringify(store.order?.[key])) {
+      next.confirmedOrder = replaceProviderAuthState(
+        next.confirmedOrder,
+        key,
+        JSON.stringify(next.order?.[key]),
+      );
+    }
+  }
   if (provider !== undefined && next.order) {
     next.order = replaceProviderAuthState(next.order, provider);
     next.confirmedOrder = replaceProviderAuthState(next.confirmedOrder, provider);

@@ -699,21 +699,24 @@ describe("auth profile store updates", () => {
   it("narrows provider removal to selected profiles", () =>
     withProfileState(async ({ agentDir }) => {
       fs.mkdirSync(agentDir, { recursive: true });
+      const order = ["openrouter:oauth", "openrouter:other", "openrouter:api-key"];
       const initialStore: RuntimeAuthProfileStore = makeStore(
         {
           "openrouter:oauth": oauth("oauth-access", "oauth-refresh", undefined, "openrouter"),
+          "openrouter:other": oauth("other-access", "other-refresh", undefined, "openrouter"),
           "openrouter:api-key": apiKey("openrouter", "api-key"),
         },
         {
-          order: { openrouter: ["openrouter:oauth", "openrouter:api-key"] },
+          order: { openrouter: order },
+          confirmedOrder: { openrouter: JSON.stringify(order) },
           lastGood: { openrouter: "openrouter:oauth" },
           usageStats: {
             "openrouter:oauth": { lastUsed: 1 },
             "openrouter:api-key": { lastUsed: 2 },
           },
-          runtimePersistedProfileIds: ["openrouter:oauth", "openrouter:api-key"],
-          runtimeLocalProfileIds: ["openrouter:oauth", "openrouter:api-key"],
-          runtimeExternalProfileIds: ["openrouter:oauth", "openrouter:api-key"],
+          runtimePersistedProfileIds: order,
+          runtimeLocalProfileIds: order,
+          runtimeExternalProfileIds: order,
         },
       );
       saveAuthProfileStore(initialStore, agentDir);
@@ -724,7 +727,8 @@ describe("auth profile store updates", () => {
 
       expect(loadRuntime(agentDir)).toMatchObject({
         profiles: { "openrouter:api-key": expect.any(Object) },
-        order: { openrouter: ["openrouter:api-key"] },
+        order: { openrouter: ["openrouter:other", "openrouter:api-key"] },
+        confirmedOrder: { openrouter: JSON.stringify(["openrouter:other", "openrouter:api-key"]) },
         usageStats: { "openrouter:api-key": { lastUsed: 2 } },
       });
       expect(loadRuntime(agentDir).profiles["openrouter:oauth"]).toBeUndefined();

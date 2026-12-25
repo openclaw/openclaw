@@ -422,7 +422,7 @@ export function prepareAgentRuntimeAuth(
           provider: authProfileSelectionProvider,
           preferredProfile: requestedProfileId,
           inheritedProfile:
-            !lockedProfileId && primaryModel?.provider === "openai"
+            !lockedProfileId && primaryModel?.provider === normalizeProviderId(params.provider)
               ? resolvePrimaryModelSelection({ config: params.config, agentId: params.agentId })
                   ?.profile
               : undefined,

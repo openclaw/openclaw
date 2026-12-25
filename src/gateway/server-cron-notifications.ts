@@ -17,6 +17,7 @@ import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
+import { redactWebhookAccounts } from "../cron/failure-notification-text.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
@@ -244,12 +245,6 @@ function appendCronFailureAlertDetails(
     }
   }
   return text;
-}
-
-function redactWebhookAccounts(text: string): string {
-  return text
-    .replace(/`openclaw models auth order set [^`\r\n]*`/gu, "`openclaw models auth order set`")
-    .replace(/\b[a-z](?:[a-z0-9]|\\?-)*\\?:(?:[a-z0-9]|\\?[_-])+/giu, "your account");
 }
 
 function cronErrorWithoutProviderDetails(text: string, agentTurn: boolean): string {

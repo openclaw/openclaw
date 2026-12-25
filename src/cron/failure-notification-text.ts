@@ -182,3 +182,9 @@ export function cronFailureDetailLines(
   }
   return [`Cause: ${label} ${SCRIPT_FAILURE_COPY[failureNotificationDetail.code]}`];
 }
+
+export function redactWebhookAccounts(text: string): string {
+  return text
+    .replace(/`openclaw models auth order set [^`\r\n]*`?/gu, "`openclaw models auth order set`")
+    .replace(/\b[a-z](?:[a-z0-9]|\\?-)*\\?:(?:[a-z0-9]|\\?[_-])+/giu, "your account");
+}
