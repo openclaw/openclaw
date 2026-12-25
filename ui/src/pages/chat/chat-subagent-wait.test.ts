@@ -601,6 +601,38 @@ it("counts only hydrated direct children and keeps current failures separate fro
   ).toBeUndefined();
 });
 
+it("projects background process facts without treating detached processes as delegated work", () => {
+  const roster = { subagentSessions: [], subagentSessionsHydrated: true };
+  expect(
+    projectProgressCardRuntime(
+      {
+        ...parent,
+        hasActiveSubagentRun: false,
+        backgroundProcessCount: 2,
+        waitingForBackgroundProcess: false,
+      },
+      roster,
+      2000,
+    ),
+  ).toMatchObject({
+    backgroundProcessCount: 2,
+    waitingForBackgroundProcess: false,
+    hasActiveSubagentRun: false,
+  });
+  expect(
+    projectProgressCardRuntime(
+      {
+        ...parent,
+        hasActiveSubagentRun: false,
+        backgroundProcessCount: 1,
+        waitingForBackgroundProcess: true,
+      },
+      roster,
+      2000,
+    ),
+  ).toMatchObject({ backgroundProcessCount: 1, waitingForBackgroundProcess: true });
+});
+
 it("counts an interrupted child as stopped only for its current progress snapshot", () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(4000);
   onTestFinished(() => now.mockRestore());

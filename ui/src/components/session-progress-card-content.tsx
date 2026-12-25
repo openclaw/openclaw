@@ -173,6 +173,15 @@ export function ProgressRuntime(props: {
             : [],
         )
       : [];
+    if (runtime.backgroundProcessCount) {
+      parts.push(
+        runtime.backgroundProcessCount === 1
+          ? t("sessionProgressCard.runtime.backgroundCommand")
+          : t("sessionProgressCard.runtime.backgroundCommands", {
+              count: String(runtime.backgroundProcessCount),
+            }),
+      );
+    }
     if (parts.length) {
       if (props.terminalOutcome) {
         parts.unshift(t(`sessionProgressCard.outcome.${props.terminalOutcome}`));
@@ -184,6 +193,9 @@ export function ProgressRuntime(props: {
     }
     if (props.terminalOutcome) {
       return t(`sessionProgressCard.outcome.${props.terminalOutcome}`);
+    }
+    if (runtime.waitingForBackgroundProcess) {
+      return t("sessionProgressCard.runtime.backgroundWaiting");
     }
     if (props.sessionStatus === "queued") {
       return t("sessionProgressCard.runtime.queuedSelf");

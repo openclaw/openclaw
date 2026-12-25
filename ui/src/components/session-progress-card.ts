@@ -167,7 +167,9 @@ export function progressCardPresentation(
   const hasCurrentRunActivity =
     runtime?.connected !== false &&
     runtime?.known !== false &&
-    (runtime?.hasActiveSubagentRun === true || (hasActiveRun && sessionStatus !== "done")) &&
+    (runtime?.hasActiveSubagentRun === true ||
+      (runtime?.waitingForBackgroundProcess === true && !runOutcome) ||
+      (hasActiveRun && sessionStatus !== "done")) &&
     !isProgressCardStaleForRun(card, startedAt) &&
     (validUpdatedAt === undefined ||
       (sessionStatus !== "queued" &&

@@ -48,6 +48,8 @@ export function projectProgressCardRuntime(
   return {
     known: Boolean(session),
     connected,
+    backgroundProcessCount: session?.backgroundProcessCount,
+    waitingForBackgroundProcess: session?.waitingForBackgroundProcess,
     hasActiveSubagentRun:
       session?.hasActiveSubagentRun === true ||
       Boolean(children && children.running + children.queued + children.waiting > 0),

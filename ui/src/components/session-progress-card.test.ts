@@ -214,6 +214,79 @@ describe("renderSessionProgressCard", () => {
     expect(pausedStep?.querySelector("polyline")).not.toBeNull();
   });
 
+  it.each(["composer", "details", "board"] as const)(
+    "shows awaited background work on the %s progress card",
+    (placement) => {
+      const container = mountCard({
+        placement,
+        desktopDetails: placement === "details",
+        sessionStatus: "done",
+        startedAt: RUN_STARTED_MS,
+        hasActiveRun: false,
+        runtime: {
+          known: true,
+          connected: true,
+          backgroundProcessCount: 1,
+          waitingForBackgroundProcess: true,
+        },
+      });
+      expect(query(container, ".session-progress-card__runtime")?.textContent).toContain(
+        "1 background command running",
+      );
+      expect(
+        query(
+          container,
+          '.session-progress-card__step-marker[data-status="in_progress"] .session-run-spinner',
+        ),
+      ).not.toBeNull();
+    },
+  );
+
+  it("reports detached background commands without marking the step active", () => {
+    const container = mountCard({
+      sessionStatus: "done",
+      startedAt: RUN_STARTED_MS,
+      hasActiveRun: false,
+      runtime: {
+        known: true,
+        connected: true,
+        backgroundProcessCount: 2,
+        waitingForBackgroundProcess: false,
+      },
+    });
+    expect(query(container, ".session-progress-card__runtime")?.textContent).toContain(
+      "2 background commands running",
+    );
+    expect(cardPart(container, "step--paused")).not.toBeNull();
+    expect(query(container, ".session-run-spinner")).toBeNull();
+  });
+
+  it("keeps the wait visible while the process count is unavailable", () => {
+    const container = mountCard({
+      sessionStatus: "done",
+      startedAt: RUN_STARTED_MS,
+      hasActiveRun: false,
+      runtime: { known: true, connected: true, waitingForBackgroundProcess: true },
+    });
+    expect(query(container, ".session-progress-card__runtime")?.textContent).toBe(
+      "Waiting for a background command",
+    );
+    expect(query(container, ".session-run-spinner")).not.toBeNull();
+    render(
+      {
+        sessionStatus: "done",
+        startedAt: RUN_STARTED_MS,
+        hasActiveRun: false,
+        runtime: { known: true, connected: false, waitingForBackgroundProcess: true },
+      },
+      container,
+    );
+    expect(query(container, ".session-progress-card__runtime")?.textContent).toContain(
+      "Not connected",
+    );
+    expect(query(container, ".session-run-spinner")).toBeNull();
+  });
+
   it.each([
     ["running", RUN_STARTED_MS - 1, "paused", false],
     ["running", RUN_STARTED_MS, "in_progress", true],
