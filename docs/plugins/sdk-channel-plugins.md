@@ -718,6 +718,13 @@ To opt in, honor `ChannelMessageActionContext.assertDirectAdapterHandoff`:
 
 `ChannelMessageActionContext.abortSignal` cancels the original call. It may drop requests still waiting in a queue or backoff; a request already sent must settle and keep its outcome.
 
+## Thread membership of message changes
+
+When `tools.message.crossContext` restricts a turn in a thread, it may change only the thread's root and the message that started it.
+
+- `providerOwnedThreadMembership`: actions whose handler checks membership itself on delegated calls (bundled plugins only).
+- `threading.replyFollowsAnchor`: replies land where the answered message is, so an unthreaded turn may answer only its starting message.
+
 ## Advanced topics
 
 <CardGroup cols={2}>
