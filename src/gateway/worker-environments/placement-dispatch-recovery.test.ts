@@ -201,10 +201,12 @@ describe("worker placement restart recovery", () => {
       );
 
       if (mode === "stop recorded as failed") {
-        await restarted.service.reconcile("startup");
-      } else {
-        await restarted.service.reconcileActive(active.environmentId);
+        vi.spyOn(placements, "claimReclaimWorkspaceResult").mockRejectedValueOnce(
+          new Error("database is locked"),
+        );
+        await expect(restarted.service.reconcile("startup")).rejects.toThrow("database is locked");
       }
+      await restarted.service.reconcileActive(active.environmentId);
       const pending = await placements.listPendingWorkspaceResultsAsync();
       expect(pending).toHaveLength(1);
       expect(pending[0]).toMatchObject({

@@ -72,25 +72,38 @@ export function createPlacementRecoveryActions(
   const startupClaims = new Map(
     initialPlacements.map((placement) => [placement.sessionId, placement.turnClaim]),
   );
+  const failedAtStartup = new Map(
+    initialPlacements.flatMap((placement) =>
+      placement.state === "failed" ? [[placement.sessionId, placement.generation] as const] : [],
+    ),
+  );
   let orphanCleanupPending: PendingWorkspaceResultOrphanCleanup | undefined;
 
-  const retainUnclaimedWorkspace = async (
-    placement: Extract<WorkerDispatchPlacement, { state: "active" | "draining" }>,
+  const retainInterruptedWorkspace = async (
+    placement: Extract<WorkerDispatchPlacement, { state: "draining" | "failed" }>,
   ): Promise<boolean> => {
-    if (!isExactAttachedEnvironment(environments.get(placement.environmentId), placement)) {
+    const { environmentId, activeOwnerEpoch } = placement;
+    if (
+      !environmentId ||
+      activeOwnerEpoch === null ||
+      (placement.state === "failed" &&
+        (placement.turnClaim ||
+          failedAtStartup.get(placement.sessionId) !== placement.generation)) ||
+      !isExactAttachedEnvironment(environments.get(environmentId), placement)
+    ) {
       return false;
     }
     const assertCurrent = () => {
       if (
         deps.isShuttingDown?.() ||
-        !isExactAttachedEnvironment(environments.get(placement.environmentId), placement)
+        !isExactAttachedEnvironment(environments.get(environmentId), placement)
       ) {
         throw new Error("Interrupted worker file handoff lost its attachment owner");
       }
     };
     const claimId = `reclaim-${randomUUID()}`;
     const claim =
-      projectPlacementTurnClaim(placement) ??
+      (placement.state === "draining" ? projectPlacementTurnClaim(placement) : undefined) ??
       (await placements.claimReclaimWorkspaceResult(
         {
           sessionId: placement.sessionId,
@@ -98,36 +111,14 @@ export function createPlacementRecoveryActions(
           agentId: placement.agentId,
           claimId,
           runId: claimId,
-          owner: placementTurnOwner(placement),
+          owner: placementTurnOwner({ ...placement, environmentId, activeOwnerEpoch }),
         },
         (cleanupClaim) => environments.fenceWorkerTurnForRecovery(cleanupClaim),
         assertCurrent,
+        placement.state === "failed" ? placement.generation : undefined,
       ));
     await placements.retainInterruptedTurnWorkspace(claim, assertCurrent);
     return true;
-  };
-
-  const resumeInterruptedStop = async (
-    placement: Extract<WorkerDispatchPlacement, { state: "failed" }>,
-  ): Promise<void> => {
-    if (
-      placement.turnClaim ||
-      !placement.environmentId ||
-      !isExactAttachedEnvironment(environments.get(placement.environmentId), placement) ||
-      (await getSessionRepositoryWorkspaceStore().find(placement))?.diskAuthority
-    ) {
-      return;
-    }
-    const active = await placements.transition({
-      sessionId: placement.sessionId,
-      from: "failed",
-      to: "active",
-      expectedGeneration: placement.generation,
-      patch: { recoveryError: null },
-    });
-    if (active.state === "active") {
-      await retainUnclaimedWorkspace(active);
-    }
   };
 
   const reconcileActivePlacement = async (
@@ -310,10 +301,19 @@ export function createPlacementRecoveryActions(
       if (environmentId !== undefined && placement.environmentId !== environmentId) {
         continue;
       }
-      if (mode === "runtime") {
-        if (placement.state === "failed") {
+      if (placement.state === "failed") {
+        if (await retainInterruptedWorkspace(placement)) {
+          await recoverPendingWorkspaceResults(
+            deps,
+            await placements.readProjection([sessionId], { current: true }),
+          );
+        } else if (mode !== "startup") {
           await failure.retryFailedTeardown(placement);
-        } else if (placement.state === "active") {
+        }
+        continue;
+      }
+      if (mode === "runtime") {
+        if (placement.state === "active") {
           await reconcileActivePlacement(placement, "runtime", diskAuthority);
         } else if (
           placement.state === "draining" &&
@@ -330,7 +330,7 @@ export function createPlacementRecoveryActions(
               ),
             );
           } else if (isExactAttachedEnvironment(environment, placement)) {
-            await retainUnclaimedWorkspace(placement);
+            await retainInterruptedWorkspace(placement);
           }
         }
         continue;
@@ -355,15 +355,9 @@ export function createPlacementRecoveryActions(
         await reconcileActivePlacement(placement, "restart", diskAuthority);
         continue;
       }
-      if (placement.state === "failed") {
-        if (mode !== "startup") {
-          await failure.retryFailedTeardown(placement);
-        }
-        continue;
-      }
       const error = new Error(`Worker dispatch interrupted in ${placement.state}`);
       if (placement.state === "draining") {
-        if (await retainUnclaimedWorkspace(placement)) {
+        if (await retainInterruptedWorkspace(placement)) {
           await recoverPendingWorkspaceResults(
             deps,
             await placements.readProjection([sessionId], { current: true }),
@@ -440,13 +434,8 @@ export function createPlacementRecoveryActions(
             });
             return;
           }
-          if (facts.pendingResults.has(sessionId)) {
-            return;
-          }
-          if (placement.state === "draining") {
-            await retainUnclaimedWorkspace(placement);
-          } else if (placement.state === "failed") {
-            await resumeInterruptedStop(placement);
+          if (placement.state === "draining" && !facts.pendingResults.has(sessionId)) {
+            await retainInterruptedWorkspace(placement);
           }
         });
         const environmentId = abandonedEnvironmentId;
