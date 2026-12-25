@@ -12,6 +12,7 @@ import { createZeroUsageFixture } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
 import { resetGoogleVertexAdcState } from "./google-oauth.test-support.js";
+import { GOOGLE_GEMINI_PROVIDER_HOOKS } from "./provider-hooks.js";
 
 const {
   buildGuardedModelFetchMock,
@@ -553,6 +554,51 @@ describe("google transport stream", () => {
       },
     },
     {
+      name: "high Gemini 4 chat",
+      id: "gemini-4-carbon",
+      sessionLevel: "high",
+      reasoning: "high",
+      maxTokens: 64,
+      cap: 8192,
+      expected: {
+        maxOutputTokens: 64,
+        thinkingConfig: { includeThoughts: true, thinkingLevel: "HIGH" },
+      },
+    },
+    {
+      name: "low compaction in a high Gemini 4 session",
+      id: "gemini-4-carbon",
+      sessionLevel: "high",
+      reasoning: "low",
+      maxTokens: 64,
+      cap: 8192,
+      expected: {
+        maxOutputTokens: 64,
+        thinkingConfig: { includeThoughts: true, thinkingLevel: "LOW" },
+      },
+    },
+    {
+      name: "low compaction in an adaptive Gemini 2.5 session",
+      id: "gemini-2.5-flash",
+      sessionLevel: "adaptive",
+      reasoning: "low",
+      maxTokens: 64,
+      cap: 8192,
+      expected: {
+        maxOutputTokens: 2112,
+        thinkingConfig: { includeThoughts: true, thinkingBudget: 2048 },
+      },
+    },
+    {
+      name: "adaptive Gemini 2.5 chat projected to high by the agent",
+      id: "gemini-2.5-flash",
+      sessionLevel: "adaptive",
+      reasoning: "high",
+      maxTokens: undefined,
+      cap: 8192,
+      expected: { thinkingConfig: { includeThoughts: true, thinkingBudget: -1 } },
+    },
+    {
       name: "dynamic budget",
       id: "gemini-2.5-flash",
       reasoning: "adaptive",
@@ -565,10 +611,11 @@ describe("google transport stream", () => {
     },
   ] as const)(
     "applies thinking and caller output budgets in serialized requests: $name",
-    async ({ id, reasoning, maxTokens, cap, expected }) => {
+    async (testCase) => {
+      const { id, reasoning, maxTokens, cap, expected } = testCase;
       for (const api of ["google-generative-ai", "google-vertex"] as const) {
         mockGoogleTextResponse();
-        const streamFn =
+        const transport =
           api === "google-vertex"
             ? createGoogleVertexTransportStreamFn()
             : createGoogleGenerativeAiTransportStreamFn();
@@ -577,6 +624,15 @@ describe("google transport stream", () => {
           api,
           provider: api === "google-vertex" ? "google-vertex" : "google",
         };
+        const streamFn =
+          "sessionLevel" in testCase
+            ? GOOGLE_GEMINI_PROVIDER_HOOKS.wrapStreamFn({
+                provider: model.provider,
+                modelId: id,
+                thinkingLevel: testCase.sessionLevel,
+                streamFn: transport,
+              })
+            : transport;
         const stream = await streamFn(
           model,
           { messages: [{ role: "user", content: "Reply with ok.", timestamp: 0 }] },
