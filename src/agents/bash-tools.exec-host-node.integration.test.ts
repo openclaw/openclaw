@@ -904,8 +904,24 @@ it("denies caller allowlist/off misses before dispatch to a permissive node", as
   expect(invokeCount).toBe(0);
 });
 
+it("reuses the saved child rule through an installed node shell without granting the shell", async () => {
+  saveRules([{ pattern: printfRealPath }], { security: "allowlist", ask: "off" });
+  const command = `sh -c 'exec ${printfRealPath} hello'`;
+  await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
+    expect((await execute({ command })).details).toMatchObject({
+      status: "completed",
+      aggregated: "hello",
+    });
+  });
+  expect(invokeCount).toBe(1);
+  const rules = readExecApprovalsSnapshot().file.agents?.main?.allowlist;
+  expect(rules?.map(({ pattern, argPattern }) => ({ pattern, argPattern }))).toEqual([
+    { pattern: printfRealPath, argPattern: undefined },
+  ]);
+});
+
 it.each(["canonical", "legacy"])(
-  "does not use Gateway files to authorize a node's positional command with %s text",
+  "does not use Gateway files to authorize a node shell command with %s text",
   async (form) => {
     const cwd = request.workdir;
     const dir = path.join(cwd, "~");
@@ -976,6 +992,24 @@ it.each(["canonical", "legacy"])(
     await expect(run(printfRealPath)).rejects.toThrow("allowlist miss");
     coverage = { complete: true, patterns: [proof] };
     await expect(run(printfRealPath)).rejects.toThrow("allowlist miss");
+    const payload = `exec ${printfRealPath} hello`;
+    const inline = () => execute({ security: "allowlist", command: `sh -c '${payload}'` });
+    await expect(inline()).rejects.toThrow("allowlist miss");
+    const receiver = {
+      pattern: "/bin/sh",
+      argPattern: buildCwdBoundHashedArgPattern(["sh", "-c", payload], cwd, process.platform),
+    };
+    for (const patterns of [
+      [proof, { ...receiver, pattern: path.join(cwd, "sh") }],
+      [proof, { ...receiver, argPattern: proof.argPattern }],
+      [{ ...proof, argPattern: receiver.argPattern }, receiver],
+      [{ ...proof, pattern: "/unrelated" }, receiver],
+    ]) {
+      coverage = { complete: true, patterns };
+      await expect(inline()).rejects.toThrow("allowlist miss");
+    }
+    coverage = { complete: false, patterns: [proof, receiver] };
+    await expect(inline()).rejects.toThrow("allowlist miss");
     const shell = {
       pattern: "/bin/sh",
       argPattern: buildCwdBoundHashedArgPattern(
@@ -993,6 +1027,9 @@ it.each(["canonical", "legacy"])(
       aggregated: "hello",
     });
     expect(invokeCount).toBe(1);
+    coverage = { complete: true, patterns: [proof, receiver] };
+    expect((await inline()).details).toMatchObject({ status: "completed", aggregated: "hello" });
+    expect(invokeCount).toBe(2);
   },
 );
 

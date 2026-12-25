@@ -64,6 +64,13 @@ Windows omits load averages. For the `hostStats` fields, see
 
 Upgrade the Gateway first, then each node.
 
+An unattended POSIX job can stop with `host=node allowlist miss (ask=off)` if
+its saved rule covers only the program launched through a shell. The Gateway
+needs the node to verify both the shell and the program for that command.
+Upgrade the node and retry. The saved rule stays in place. If the job works
+without the shell, you can [authorize the direct command](/tools/exec-approvals)
+separately.
+
 The Gateway accepts nodes one protocol version behind (currently v3 nodes on a v4
 Gateway) and logs `legacy node protocol accepted`. Such a node stays visible and
 manageable, but plugin commands stay hidden until you upgrade it. Upgrade older

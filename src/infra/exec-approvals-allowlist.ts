@@ -476,6 +476,14 @@ function resolveSegmentSourceArgv(segment: ExecCommandSegment): string[] {
     : segment.argv;
 }
 
+function usesRemotePosixPaths(context: ExecAllowlistContext): boolean {
+  return (
+    context.remotePaths !== undefined &&
+    !isWindowsPlatform(context.platform) &&
+    process.platform !== "win32"
+  );
+}
+
 function remoteTrustPath(
   raw: string,
   local: string | undefined,
@@ -511,7 +519,7 @@ function remoteTrustPath(
 }
 
 export function preparedShellIdentity(
-  segment: ExecCommandSegment,
+  segment: Pick<ExecCommandSegment, "argv">,
   patterns: readonly AllowAlwaysPattern[] | undefined,
   cwd: string | undefined,
   platform?: string | null,
@@ -573,10 +581,7 @@ async function resolveSegmentAllowlistMatch(params: {
   const rawExecutable = executableResolution?.rawExecutable ?? "";
   const isShellWrapperInvocation = isShellWrapperExecutable(effectiveArgv[0] ?? "");
   const nodeOnly = params.context.remotePaths === "node";
-  const remote =
-    params.context.remotePaths !== undefined &&
-    !isWindowsPlatform(params.context.platform) &&
-    process.platform !== "win32";
+  const remote = usesRemotePosixPaths(params.context);
   const candidatePath = resolvePolicyTargetCandidatePath(resolution, params.context.cwd);
   const applet = executableResolution && isShellApplet(executableResolution);
   if (applet && !(await isVerifiedShellApplet(executableResolution))) {
@@ -1155,7 +1160,7 @@ export type ExecAllowlistAnalysis = ExecAllowlistEvaluation & {
   authorizationPlan?: ExecAuthorizationPlan;
 };
 
-function isShellWrapperSegment(segment: ExecCommandSegment): boolean {
+function isShellWrapperSegment(segment: Pick<ExecCommandSegment, "argv">): boolean {
   return isLiteralShellWrapperExecutable(segment.argv[0] ?? "");
 }
 
@@ -1806,7 +1811,29 @@ export async function evaluateShellAllowlistWithAuthorization(
     };
   }
   const allowlistContext = { ...params, allowShellBuiltins: true };
-  const authorizationPlan = await planShellAuthorization({ ...params });
+  const authorizationPlan = await planShellAuthorization({
+    ...params,
+    matchesPreparedPayload(wrapper, child) {
+      if (!usesRemotePosixPaths(params) || child.resolution?.unverifiedWrapper) {
+        return false;
+      }
+      const shell = preparedShellIdentity(
+        wrapper,
+        params.preparedPatterns,
+        params.cwd,
+        params.platform,
+      );
+      const argv = child.resolution?.effectiveArgv ?? child.argv;
+      const target = argv[0];
+      return Boolean(
+        shell &&
+        target &&
+        child.firstExpansion === undefined &&
+        !isShellWrapperExecutable(target) &&
+        remoteTrustPath(target, undefined, params, argv, true, shell),
+      );
+    },
+  });
   if (!authorizationPlan.ok) {
     return {
       analysisOk: false,

@@ -526,7 +526,12 @@ export async function analyzeNodeApprovalRequirement(params: {
     autoReviewBindingEval.segments.length === 1 ? autoReviewBindingEval.segments[0] : undefined;
   const shellIdentity =
     only && hostCoverage?.complete
-      ? preparedShellIdentity(only, hostCoverage.patterns, approvalCwd, params.target.platform)
+      ? preparedShellIdentity(
+          only.shellWrapper ?? only,
+          hostCoverage.patterns,
+          approvalCwd,
+          params.target.platform,
+        )
       : undefined;
   const uncertainCwd = isNodeTransport
     ? autoReviewBindingEval.uncertainCwd === true

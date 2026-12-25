@@ -162,18 +162,22 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
     }
     const candidates = authorizationPlan.groups.flatMap((group) => group.candidates);
     const only = candidates.length === 1 ? candidates[0] : undefined;
+    const receiver =
+      only?.transport.kind === "shell-wrapper"
+        ? only.transport.wrapperSegment
+        : only?.sourceSegment;
     if (
       only &&
-      only.transport.kind === "direct" &&
+      receiver &&
       only.sourceSegment.firstExpansion === undefined &&
       (only.allowAlways || only.trustMode === "exact-command") &&
-      POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(only.sourceSegment.argv[0] ?? ""))
+      POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(receiver.argv[0] ?? ""))
     ) {
       const patterns = await resolveAllowAlwaysPatternEntries({
         ...context,
         segments: [only.sourceSegment],
       });
-      const shell = only.sourceSegment.resolution?.execution.resolvedRealPath;
+      const shell = receiver.resolution?.execution.resolvedRealPath;
       if (patterns.length !== 1 || !shell || !cwd) {
         return { complete: false, patterns: [] };
       }
@@ -183,11 +187,7 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
           ...patterns,
           {
             pattern: shell,
-            argPattern: buildCwdBoundHashedArgPattern(
-              only.sourceSegment.argv,
-              cwd,
-              process.platform,
-            ),
+            argPattern: buildCwdBoundHashedArgPattern(receiver.argv, cwd, process.platform),
           },
         ],
       };

@@ -113,6 +113,7 @@ type CommandStepWithSegment = {
 
 type PlanningContext = {
   remote?: boolean;
+  matchesPreparedPayload?: (wrapper: ExecCommandSegment, child: ExecCommandSegment) => boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   unknownInheritedEnv?: boolean;
@@ -697,6 +698,7 @@ async function wrapperPayloadPlan(params: {
   }
   if (params.blockingRisk || wrapper.step.assignment) {
     if (
+      !params.context.remote &&
       params.blockingRisk === "dynamic-assignment" &&
       wrapper.step.assignment !== "opaque" &&
       canInspectAssignment(params.explanation) &&
@@ -728,7 +730,16 @@ async function wrapperPayloadPlan(params: {
   ) {
     return null;
   }
-  if (!canUseWrapperShellInvocation(wrapper.segment)) {
+  if (params.context.remote) {
+    const [child] = payloadSegments;
+    if (
+      !child ||
+      payloadSegments.length !== 1 ||
+      !params.context.matchesPreparedPayload?.(wrapper.segment, child)
+    ) {
+      return null;
+    }
+  } else if (!canUseWrapperShellInvocation(wrapper.segment)) {
     if (!wrapper.segment.shellBinding && !wrapper.segment.inspection) {
       wrapper.segment.shellBinding = "parsed";
       wrapper.segment.inspection = payloadSegments;
@@ -874,15 +885,13 @@ async function planFromExplanation(params: {
       }
     }
   }
-  const payloadPlan = params.context.remote
-    ? null
-    : await wrapperPayloadPlan({
-        context: params.context,
-        explanation: params.explanation,
-        blockingRisk,
-        topLevelSteps,
-        nestedSteps,
-      });
+  const payloadPlan = await wrapperPayloadPlan({
+    context: params.context,
+    explanation: params.explanation,
+    blockingRisk,
+    topLevelSteps,
+    nestedSteps,
+  });
   const groups =
     payloadPlan ??
     groupsFromSteps({
