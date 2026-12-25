@@ -156,6 +156,9 @@ suite.define(() => {
     "keeps the chat still while card buttons load at %i px with %i files",
     async (width, count) => {
       const paths = Array.from({ length: count }, (_, i) => `src/example-${i + 1}.ts`);
+      if (count > 5) {
+        paths[0] = "src/line\nbreak.ts";
+      }
       const stagedResultRef = "refs/openclaw/worker-results/2d47a263-5072-4caf-9aef-a300851ac701";
       await suite.withPage(
         { ...pageOptions, serviceWorkers: "block", viewport: { width, height: 1100 } },

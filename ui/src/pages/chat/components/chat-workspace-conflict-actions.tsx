@@ -94,7 +94,7 @@ export function WorkspaceConflictPathActions(props: {
 function ConflictReference(props: { conflict: WorkspaceResultConflict }) {
   return (
     <>
-      <span class="chat-workspace-conflict-path-actions" />
+      <span class="chat-workspace-conflict-path-actions" style={{ "grid-area": "2 / 1" }} />
       <span
         style={{
           "grid-area": "2 / 1",
