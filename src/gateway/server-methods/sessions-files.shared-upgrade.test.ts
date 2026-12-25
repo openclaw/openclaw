@@ -1,5 +1,8 @@
+import { execFile } from "node:child_process";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { execContainer } from "../../agents/sandbox/container-engine.js";
@@ -292,26 +295,48 @@ it("preserves released historical file links without reopening the shared parent
     const privateRoot = path.join(workspaceRoot, "agent-private-12345678");
     const sharedRoot = path.join(workspaceRoot, "shared-a4d26868");
     await fs.mkdir(privateRoot, { recursive: true });
+    const retainedNames = Array.from(
+      { length: 12 },
+      (_, index) => `agent-history-${index}-12345678`,
+    );
+    await Promise.all(retainedNames.map((name) => fs.mkdir(path.join(workspaceRoot, name))));
     await fs.mkdir(sharedRoot);
+    const casefoldDestination = process.env.OPENCLAW_TEST_SANDBOX_CASEFOLD_DESTINATION === "1";
+    if (casefoldDestination) {
+      await promisify(execFile)("chattr", ["+F", sharedRoot]);
+    }
     await fs.chmod(sharedRoot, (await fs.stat(workspaceRoot)).mode & 0o7777);
     await fs.mkdir(projectRoot);
     await fs.writeFile(path.join(workspaceRoot, "notes.txt"), "existing shared work");
+    const unicodeName = "résumé.txt";
+    await fs.writeFile(path.join(workspaceRoot, unicodeName), "shared résumé");
     const originalFile = await fs.stat(path.join(workspaceRoot, "notes.txt"));
     await fs.writeFile(path.join(privateRoot, "secret.txt"), "private work");
     await fs.writeFile(path.join(projectRoot, "notes.txt"), "current project work");
     await fs.writeFile(path.join(workspaceRoot, "collision.css"), "original {}");
     await fs.writeFile(path.join(sharedRoot, "collision.css"), "other {}");
-    const caseVariant = await fs
-      .writeFile(path.join(workspaceRoot, "Collision.css"), "moved {}", { flag: "wx" })
-      .then(
-        () => true,
-        (error: unknown) => {
-          if (hasErrnoCode(error, "EEXIST")) {
-            return false;
-          }
-          throw error;
-        },
+    if (casefoldDestination) {
+      await expect(fs.stat(path.join(workspaceRoot, "COLLISION.CSS"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(await fs.readFile(path.join(sharedRoot, "COLLISION.CSS"), "utf8")).toBe("other {}");
+      expect(await fs.readFile(path.join(sharedRoot, "col\u00ADlision.css"), "utf8")).toBe(
+        "other {}",
       );
+    }
+    const caseVariant =
+      !casefoldDestination &&
+      (await fs
+        .writeFile(path.join(workspaceRoot, "Collision.css"), "moved {}", { flag: "wx" })
+        .then(
+          () => true,
+          (error: unknown) => {
+            if (hasErrnoCode(error, "EEXIST")) {
+              return false;
+            }
+            throw error;
+          },
+        ));
     const cfg: OpenClawConfig = {
       agents: {
         defaults: {
@@ -404,6 +429,13 @@ it("preserves released historical file links without reopening the shared parent
         ? [true, { file: { content: "moved {}" } }]
         : [false, undefined, { details: { reason: "outside_session_boundary" } }],
     );
+    if (casefoldDestination) {
+      expect(await read("col\u00ADlision.css", earlier)).toMatchObject([
+        false,
+        undefined,
+        { details: { reason: "outside_session_boundary" } },
+      ]);
+    }
     expect(
       await request("assets", {
         path: "notes.txt",
@@ -445,6 +477,24 @@ it("preserves released historical file links without reopening the shared parent
     await expect(
       fs.stat(path.join(workspaceRoot, "shared-a4d26868", "agent-private-12345678")),
     ).rejects.toMatchObject({ code: "ENOENT" });
+    const syncReads = vi.spyOn(fsSync, "lstatSync");
+    const asyncReads = vi.spyOn(fs, "lstat");
+    try {
+      expect(await read(unicodeName, earlier)).toMatchObject([
+        true,
+        { file: { content: "shared résumé" } },
+      ]);
+      const retained = new Set(retainedNames.map((name) => path.join(sharedRoot, name)));
+      expect(syncReads.mock.calls.filter(([value]) => retained.has(String(value)))).toHaveLength(0);
+      const originalReads = asyncReads.mock.calls.filter(
+        ([value]) => value === path.join(workspaceRoot, unicodeName),
+      );
+      expect(originalReads.length).toBeGreaterThan(0);
+      expect(originalReads.length).toBeLessThanOrEqual(2);
+    } finally {
+      syncReads.mockRestore();
+      asyncReads.mockRestore();
+    }
     await upsertSessionEntryCore(target, {
       ...moved,
       priorWorkspace: { ...priorWorkspace, fileRoot: privateRoot },

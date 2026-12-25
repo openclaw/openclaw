@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import fsSync from "node:fs";
+import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -168,9 +168,11 @@ export function createSharedWorkspaceOriginalPathCheck(migration: SharedWorkspac
       .toLowerCase()
       .toUpperCase()
       .toLowerCase()
+      .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
       .normalize("NFC");
   const parts = (value: string) =>
     path.relative(migration.rootDir, value).split(path.sep).filter(Boolean);
+  const plainName = (name: string) => /^[A-Za-z0-9._-]+$/u.test(name);
   const excluded = [
     migration.workspaceDir,
     path.join(migration.rootDir, LEGACY_WORKSPACE_STATE_CURRENT_FILENAME),
@@ -181,62 +183,106 @@ export function createSharedWorkspaceOriginalPathCheck(migration: SharedWorkspac
     ...(migration.protectedPaths ?? []),
     ...migration.skipped.map((relative) => path.resolve(migration.rootDir, relative)),
   ].map((value) => ({ parts: parts(value), key: key(value) }));
-  return (relative: string) => {
+  return async (relative: string) => {
     const original = path.resolve(migration.rootDir, relative);
     const originalKey = key(original);
     const requested = parts(original);
-    return !excluded.some(({ parts: retained, key: excludedKey }) => {
-      if (!isPathInside(excludedKey, originalKey)) {
-        return false;
-      }
-      if (retained[0] === ".." || retained.every((part, index) => part === requested[index])) {
-        return true;
-      }
-      try {
-        let left = migration.rootDir;
-        let right = migration.rootDir;
-        for (const [index, firstName] of retained.entries()) {
-          const secondName = requested[index];
-          if (secondName === undefined) {
-            return true;
+    const identities = new Map<string, Promise<BigIntStats | undefined>>();
+    const read = (value: string) => {
+      let identity = identities.get(value);
+      if (!identity) {
+        identity = fs.lstat(value, { bigint: true }).catch((error: unknown) => {
+          if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
+            return undefined;
           }
-          left = path.join(left, firstName);
-          right = path.join(right, secondName);
-          const first = fsSync.lstatSync(left, { bigint: true, throwIfNoEntry: false });
-          const second =
-            left === right
-              ? first
-              : fsSync.lstatSync(right, { bigint: true, throwIfNoEntry: false });
-          if (!first || !second) {
-            if (first || second) {
-              return false;
-            }
-            const asciiCase =
-              firstName !== secondName &&
-              /^[ -~]+$/u.test(firstName + secondName) &&
-              firstName.toLowerCase() === secondName.toLowerCase();
-            return (
-              !asciiCase ||
-              tryResolvePathCaseInsensitive(left, { allowTemporaryProbe: false }) !== false
-            );
-          }
-          if (
-            first.ino !== 0n &&
-            second.ino !== 0n &&
-            (process.platform !== "win32" || (first.dev !== 0n && second.dev !== 0n)) &&
-            getSandboxHostIdentityKey(first) !== getSandboxHostIdentityKey(second)
-          ) {
+          throw error;
+        });
+        identities.set(value, identity);
+      }
+      return identity;
+    };
+    const aliases = async (rootDir: string, retained: string[], foldedMatch: boolean) => {
+      let left = rootDir;
+      let right = rootDir;
+      for (const [index, firstName] of retained.entries()) {
+        const secondName = requested[index]!;
+        left = path.join(left, firstName);
+        right = path.join(right, secondName);
+        const second = await read(right);
+        if (!second && !foldedMatch) {
+          return false;
+        }
+        const first = await read(left);
+        if (!first || !second) {
+          if (first || second) {
             return false;
           }
-          if (!first.isDirectory() || !second.isDirectory()) {
-            return true;
-          }
+          const asciiCase =
+            firstName !== secondName &&
+            /^[ -~]+$/u.test(firstName + secondName) &&
+            firstName.toLowerCase() === secondName.toLowerCase();
+          return (
+            !asciiCase ||
+            tryResolvePathCaseInsensitive(left, { allowTemporaryProbe: false }) !== false
+          );
         }
-        return true;
-      } catch {
-        return true;
+        if (
+          first.ino !== 0n &&
+          second.ino !== 0n &&
+          (process.platform !== "win32" || (first.dev !== 0n && second.dev !== 0n)) &&
+          getSandboxHostIdentityKey(first) !== getSandboxHostIdentityKey(second)
+        ) {
+          return false;
+        }
+        if (!first.isDirectory() || !second.isDirectory()) {
+          return true;
+        }
       }
-    });
+      return true;
+    };
+    const comparisons: { parts: string[]; foldedMatch: boolean }[] = [];
+    for (const { parts: retained, key: excludedKey } of excluded) {
+      const foldedMatch = isPathInside(excludedKey, originalKey);
+      if (retained[0] === ".." || path.isAbsolute(retained.join(path.sep))) {
+        if (foldedMatch) {
+          return false;
+        }
+        continue;
+      }
+      if (retained.length > requested.length) {
+        continue;
+      }
+      if (retained.every((part, index) => part === requested[index])) {
+        return false;
+      }
+      if (
+        !foldedMatch &&
+        process.platform !== "win32" &&
+        retained.every((part, index) => plainName(part) && plainName(requested[index]!))
+      ) {
+        continue;
+      }
+      comparisons.push({ parts: retained, foldedMatch });
+    }
+    try {
+      for (let index = 0; index < comparisons.length; index += 8) {
+        const matches = await Promise.all(
+          comparisons
+            .slice(index, index + 8)
+            .map(
+              async ({ parts: retained, foldedMatch }) =>
+                (await aliases(migration.rootDir, retained, foldedMatch)) ||
+                (await aliases(migration.workspaceDir, retained, foldedMatch)),
+            ),
+        );
+        if (matches.some(Boolean)) {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
   };
 }
 
