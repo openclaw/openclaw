@@ -13,7 +13,6 @@ import type { EmbeddedAgentRunMeta, EmbeddedAgentRunPayload } from "./result.typ
 export type {
   EmbeddedAgentMeta,
   EmbeddedAgentRunMeta,
-  EmbeddedRunFailureSignal,
   EmbeddedRunLivenessState,
   ToolSummaryTrace,
   TraceAttempt,

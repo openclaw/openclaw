@@ -1,4 +1,4 @@
-import { Show, createMemo, createSignal, lazy } from "solid-js";
+import { Show, createMemo, createSignal } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { formatCompactTokenCount } from "../../../lib/format.ts";
 import { isMonitoredAuthProvider, providerUsageForAccount } from "../../../lib/model-auth.ts";
@@ -11,14 +11,11 @@ import {
   getContextNoticeViewModel,
   type ContextNoticeProps,
 } from "./chat-composer-context-model.ts";
+import { ChatComposerContextPanel } from "./chat-composer-context-panel-lazy.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { createChatPickerOverlay } from "./chat-picker-overlay.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
-
-export const ChatComposerContextPanel = lazy(() => import("./chat-composer-context-panel.tsx"), {
-  export: "ChatComposerContextPanel",
-});
 
 const RING_RADIUS = 6.5;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;

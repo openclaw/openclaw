@@ -1725,6 +1725,7 @@
   "ui/src/pages/chat/components/chat-comment-controller.tsx",
   "ui/src/pages/chat/components/chat-compaction-activity.tsx",
   "ui/src/pages/chat/components/chat-composer-context-model.ts",
+  "ui/src/pages/chat/components/chat-composer-context-panel-lazy.ts",
   "ui/src/pages/chat/components/chat-composer-context.tsx",
   "ui/src/pages/chat/components/chat-composer-dictation-options.ts",
   "ui/src/pages/chat/components/chat-composer-disabled-banner.tsx",

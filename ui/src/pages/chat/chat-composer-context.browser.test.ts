@@ -13,7 +13,7 @@ import {
   disposeComposer,
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
-import { ChatComposerContextPanel } from "./components/chat-composer-context.tsx";
+import { ChatComposerContextPanel } from "./components/chat-composer-context-panel-lazy.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
 
