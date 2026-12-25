@@ -89,6 +89,23 @@ async function oauthFixture(accepted = false) {
   return { runtime, prompter: createPrompter("molty", "oauth", accepted) };
 }
 
+it("finishes chat setup on retry but leaves a configured shared chat alone", async () => {
+  const runtime = installRuntime();
+  await generateAndStoreKeys(runtime);
+  vi.spyOn(ReefTransportClient.prototype, "createHandle").mockResolvedValue({
+    handle: "molty",
+    key_epoch: 1,
+  });
+  const register = (cfg: OpenClawConfig) => configure(cfg, createPrompter("molty", true));
+  await register({});
+  const { cfg } = await register({});
+  expect(cfg.bindings).toEqual([
+    { agentId: "main", match: { channel: "reef" }, session: { dmScope: "per-channel-peer" } },
+  ]);
+  const existing = await register({ channels: cfg.channels });
+  expect(existing.cfg.bindings).toBeUndefined();
+});
+
 it("rejects a different handle before reusing the stored identity keys", async () => {
   const runtime = installRuntime();
   const reservation = await reserveReefIdentityBinding(runtime, {

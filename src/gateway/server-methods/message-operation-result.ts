@@ -7,7 +7,10 @@ import { applyProgressPostMutation } from "../../agents/embedded-agent-messaging
 import type { AgentToolResult } from "../../agents/runtime/index.js";
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { OutboundHandoffRejectedError } from "../../infra/outbound/deliver-handoff.js";
-import { OutboundDeliveryError } from "../../infra/outbound/deliver-types.js";
+import {
+  OutboundDeliveryError,
+  PlatformMessageNotDispatchedError,
+} from "../../infra/outbound/deliver-types.js";
 import {
   mirrorDeliveredSourceReplyToTranscript,
   shouldMirrorDeliveredSourceReplyToTranscript,
@@ -124,14 +127,21 @@ export function createGatewayInflightFailure(
     params.err.queueCustody === "held"
       ? params.err
       : undefined;
+  const pendingReview =
+    params.err instanceof OutboundDeliveryError &&
+    !params.err.sentBeforeError &&
+    params.err.cause instanceof PlatformMessageNotDispatchedError &&
+    params.err.cause.pendingReview;
   const error = errorShape(
     ErrorCodes.UNAVAILABLE,
     queuedDelivery?.message ?? String(params.err),
     partialDelivery
       ? { details: { partialDelivery }, retryable: false }
-      : queuedDelivery
-        ? { details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED } }
-        : undefined,
+      : pendingReview
+        ? { details: { reason: "REVIEW_PENDING", reviewId: pendingReview }, retryable: false }
+        : queuedDelivery
+          ? { details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED } }
+          : undefined,
   );
   return createGatewayInflightResult({
     ...params,

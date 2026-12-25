@@ -4,6 +4,7 @@ import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infr
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
   createVisibleAssistantResultEventMatcher,
+  matchesCurrentBranchOnly,
   matchesTranscriptEvent,
 } from "../../sessions/transcript-visible-record.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
@@ -399,7 +400,7 @@ export function findSessionTranscriptEventInWorker(
     target.sessionId,
     () => complete(findTranscriptEventMatchingInDatabase(database, request)),
     (archive) => {
-      const active = match.kind === "active-assistant" || match.kind === "canvas-widget";
+      const active = match.kind === "active-assistant" || matchesCurrentBranchOnly(match);
       const matchesVisibleFinal =
         match.kind === "visible-final"
           ? createVisibleAssistantResultEventMatcher(match.runId)

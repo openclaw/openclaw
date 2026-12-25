@@ -41,7 +41,7 @@ export interface ReviewApproval {
 export type ReviewDecisionState = "none" | "pending" | { approved: boolean };
 
 export interface ReviewGate {
-  lookup(approvalDigest: string): Promise<ReviewDecisionState>;
+  lookup(approvalDigest: string, text: string): Promise<ReviewDecisionState>;
   request(request: ReviewRequest): Promise<ReviewApproval | undefined>;
 }
 
@@ -328,7 +328,7 @@ async function classifyWithReview(
     }
     return verdict;
   };
-  const existingDecision = (await options.reviewGate?.lookup(approvalDigest)) ?? "none";
+  const existingDecision = (await options.reviewGate?.lookup(approvalDigest, text)) ?? "none";
   let verdict: Verdict | undefined;
   let approval: ReviewApproval | undefined;
   if (existingDecision === "none") {

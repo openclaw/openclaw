@@ -1,3 +1,4 @@
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { PluginStateOperationInvalidatedError } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { canonicalBytes, sha256Hex } from "../protocol/canonical.js";
 import { fromBase64url } from "../protocol/encoding.js";
@@ -135,9 +136,17 @@ export class ReefReviewPendingError extends Error {}
 export class ReefMessageFlow {
   private readonly parkedEntries = new Map<
     string,
-    | { envelopeHash: string; policyVersion: string; expiresAt: number; assertCurrent: () => void }
+    | {
+        envelopeHash: string;
+        policyVersion: string;
+        expiresAt: number;
+        assertCurrent?: () => void;
+        digest: string;
+        text: string;
+      }
     | undefined
   >();
+  private readonly approving = new Map<string, Promise<void>>();
   private readonly pendingOutbound = new Map<string, string | undefined>();
 
   constructor(
@@ -157,6 +166,50 @@ export class ReefMessageFlow {
     },
   ) {}
 
+  async reviewMessage(digest: string): Promise<string | undefined> {
+    for (const parked of this.parkedEntries.values()) {
+      if (parked?.digest === digest && Date.now() < parked.expiresAt) {
+        const decision = await this.options.reviews.observeDecision(digest);
+        return decision.value === "pending" ? parked.text : undefined;
+      }
+    }
+    const reviews = getReefReviewOperationState(this.options.reviews);
+    const audit = getReefAuditOperationState(this.options.audit);
+    if (!reviews || !audit) {
+      return undefined;
+    }
+    const operation = reviews.store.createOperation!<ReefOutboundOperations>(
+      [reviews.store, audit.head, audit.migration, audit.entries],
+      operationHandler,
+      { assertCurrent: () => this.options.authoritySignal?.throwIfAborted() },
+    );
+    const config = {
+      head: 1,
+      migration: 2,
+      entries: 3,
+      auditKey: audit.auditKey,
+      maxEntries: audit.maxEntries,
+    };
+    let cursor: ReefAuditCursor | undefined;
+    for (;;) {
+      const receipt = await operation.execute(
+        { type: "preview", input: { audit: config, digest, cursor } },
+        { writeStores: [], watchStores: [0], missingValue: undefined },
+      );
+      receipt.assertCurrent();
+      const saved = receipt.value;
+      if (!saved || "text" in saved) {
+        return saved && Date.now() < saved.expiresAt ? saved.text : undefined;
+      }
+      cursor = saved;
+    }
+  }
+
+  async reviewDecision(digest: string) {
+    await this.approving.get(digest);
+    return this.options.reviews.observeDecision(digest);
+  }
+
   async decideReview(...args: Parameters<ReviewApprovalStore["decide"]>) {
     const [digest, approved, assertOwnerCurrent] = args;
     const { reviews } = this.options;
@@ -172,10 +225,12 @@ export class ReefMessageFlow {
     if (review.direction === "inbound") {
       return reviews.decide(...args);
     }
-    if (record.approved !== undefined) {
+    if (record.approved !== undefined || this.approving.has(digest)) {
       return undefined;
     }
     const peer = parseHandleEpoch(review.to).handle;
+    const completion = createDeferred<void>();
+    this.approving.set(digest, completion.promise);
     let dispatched = false;
     try {
       await this.dispatch(peer, review, {
@@ -189,7 +244,9 @@ export class ReefMessageFlow {
       assertOwnerCurrent?.();
       this.options.authoritySignal?.throwIfAborted();
       if (dispatched) {
-        if (error instanceof ReefRelayError && !isRetryableReefRelayFailure(error)) {
+        const rejected = error instanceof ReefRelayError && !isRetryableReefRelayFailure(error);
+        await reviews.recordSendFailure(digest, rejected ? "rejected" : "unconfirmed");
+        if (rejected) {
           const delivery = await this.options.trust.readOutboundDelivery(peer, review.id);
           await delivery?.discard();
           throw new ReefReviewSendError(
@@ -224,6 +281,9 @@ export class ReefMessageFlow {
       throw new ReefReviewSendError(
         "Reef couldn’t confirm the send. Check the pending reviews before trying again.",
       );
+    } finally {
+      this.approving.delete(digest);
+      completion.resolve();
     }
   }
 
@@ -580,6 +640,7 @@ export class ReefMessageFlow {
     if (parked) {
       this.parkedEntries.set(entryId, undefined);
       if (
+        parked.assertCurrent &&
         parked.policyVersion === policyVersion &&
         Date.now() < parked.expiresAt &&
         parked.envelopeHash === sha256Hex(canonicalBytes(envelope))
@@ -609,7 +670,7 @@ export class ReefMessageFlow {
       this.options.authoritySignal?.throwIfAborted();
       observation.assertCurrent();
     };
-    let pendingReview: (() => void) | undefined;
+    let preview: { digest: string; text: string; assertCurrent?: () => void } | undefined;
     let result;
     try {
       result = await composeInbound({
@@ -623,11 +684,13 @@ export class ReefMessageFlow {
         audit: this.options.audit,
         policyVersion,
         reviewGate: {
-          lookup: async (digest) => {
+          lookup: async (digest, text) => {
             const receipt = await this.options.reviews.observeDecision(digest);
-            if (receipt.value === "pending") {
-              pendingReview = receipt.assertCurrent;
-            }
+            preview = {
+              digest,
+              text,
+              assertCurrent: receipt.value === "pending" ? receipt.assertCurrent : undefined,
+            };
             return receipt.value;
           },
           request: (request) => this.options.reviews.request(request),
@@ -639,12 +702,12 @@ export class ReefMessageFlow {
         return;
       }
       if (error instanceof PipelineError && isParkedInboundPipelineError(error)) {
-        if (pendingReview) {
+        if (preview && error.reviewOutcome === "pending") {
           this.parkedEntries.set(entryId, {
+            ...preview,
             envelopeHash: sha256Hex(canonicalBytes(envelope)),
             policyVersion,
             expiresAt: (envelope.ts + REEF_ENVELOPE_MAX_AGE_SECONDS + 1) * 1000,
-            assertCurrent: pendingReview,
           });
         }
         throw new ReefInboxEntryParkedError(error.message);

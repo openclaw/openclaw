@@ -152,6 +152,33 @@ describe("exec approvals pending and resolve CLI", () => {
     },
   );
 
+  it.each([
+    ["1", "Standing grants (1+)"],
+    ["2", "Standing grants (1)"],
+  ])("reports a lower bound only when the grants page fills the limit %s", async (limit, title) => {
+    callGatewayFromCli.mockResolvedValueOnce({
+      grants: [
+        {
+          grantId: "grant-1",
+          cronJobId: "job-1",
+          cronJobName: "Weekly summary",
+          command: "echo summary",
+          cwd: null,
+          createdAtMs: Date.now(),
+          expiresAtMs: null,
+          revokedAtMs: null,
+          revokedBy: null,
+          lastUsedAtMs: null,
+          useCount: 0,
+        },
+      ],
+    });
+
+    await runApprovalsCommand(["approvals", "grants", "list", "--limit", limit]);
+
+    expectOutput(title);
+  });
+
   it("forwards a valid grants list limit as a number", async () => {
     callGatewayFromCli.mockResolvedValueOnce({ grants: [] });
 

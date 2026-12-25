@@ -12,8 +12,8 @@ beforeAll(() => roots.setup());
 beforeEach(() => vi.resetModules());
 afterEach(async () => {
   vi.doUnmock("./io.write.js");
-  const { closeOpenClawStateDatabaseForTest } = await import("../state/openclaw-state-db.js");
-  closeOpenClawStateDatabaseForTest();
+  const { closeStateDatabaseForTest } = await import("../test-utils/database-cleanup.js");
+  await closeStateDatabaseForTest();
 });
 afterAll(() => roots.cleanup());
 

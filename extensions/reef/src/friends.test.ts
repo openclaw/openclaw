@@ -5,6 +5,7 @@ import { generateIdentity } from "../protocol/index.js";
 import { handleReefCommand } from "./commands.js";
 import { ReefChannelConfigSchema } from "./config-schema.js";
 import { ReefFriendManager } from "./friends.js";
+import { acceptInvite, createInvite } from "./invites.js";
 import { createReefRuntimeAuthority } from "./runtime.js";
 import {
   cleanupStateTestDirectory,
@@ -75,6 +76,11 @@ function pairingFixture(
 ) {
   const relay = {
     handle: "me",
+    relayUrl: "https://reef.test",
+    mintInvite: vi.fn(async () => ({
+      invite: "f".repeat(64),
+      expires: Math.floor(Date.now() / 1000) + 600,
+    })),
     listFriends: vi.fn(async () => ({ friendships: [friend] })),
     requestFriend: vi.fn(async () => ({ status: "pending" })),
     respondFriend: vi.fn(async (candidate: RelayFriend, accept: boolean) => {
@@ -137,7 +143,9 @@ describe("ReefFriendManager pairing", () => {
     });
     await expect(manager.reconcile()).resolves.toEqual([]);
     expect(await store.get("alice")).toBeUndefined();
-    await addApproval(store, pairing, pending);
+    const approved = await addApproval(store, pairing, pending);
+    await expect(manager.decline(approved, vi.fn())).resolves.toBe(false);
+    expect(relay.respondFriend).not.toHaveBeenCalled();
     await expect(manager.reconcile()).resolves.toEqual(["alice"]);
     expect(relay.respondFriend).toHaveBeenCalledWith(pending, true, undefined);
     expect(await store.get("alice")).toMatchObject({
@@ -149,6 +157,47 @@ describe("ReefFriendManager pairing", () => {
     });
     expect(pairing.values).toEqual(new Set());
   });
+
+  it("rejects a forwarded or off-relay link before recording any request", async () => {
+    const { relay, manager, store } = pairingFixture();
+    const link = new URL("https://reef.test/invite");
+    link.hash = new URLSearchParams({
+      from: "alice",
+      to: "bob",
+      invite: "b".repeat(64),
+      expires: String(Math.floor(Date.now() / 1000) + 600),
+    }).toString();
+    await expect(acceptInvite(manager, link.href)).resolves.toEqual({ error: "recipient" });
+    await expect(
+      acceptInvite(manager, link.href.replace("reef.test", "other.test")),
+    ).resolves.toEqual({ error: "relay" });
+    expect(relay.requestFriend).not.toHaveBeenCalled();
+    expect((await store.snapshot("alice")).outboundRequests).toBeUndefined();
+    relay.mintInvite.mockRejectedValueOnce(new ReefRelayError(404, "not_found"));
+    await expect(createInvite(manager, "alice")).resolves.toEqual({ error: "upgrade" });
+  });
+
+  it.each(["pending", "reapprove_required", "active"] as const)(
+    "declines only the displayed %s request and does not issue it again on refresh",
+    async (status) => {
+      const { friend, manager, store, relay } = pairingFixture(relayFriend("alice", status));
+      const original = store.createPairingApproval(friend, 0);
+      friend.key_epoch++;
+      await expect(manager.decline(original, vi.fn())).resolves.toBe(false);
+      expect(relay.removeFriend).not.toHaveBeenCalled();
+      expect(relay.respondFriend).not.toHaveBeenCalled();
+      const approval = store.createPairingApproval(friend, 0);
+      const decline = () => manager.decline(approval, vi.fn());
+      const block = status === "pending" ? relay.respondFriend : relay.removeFriend;
+      block.mockRejectedValueOnce(new Error("offline"));
+      await expect(decline()).rejects.toThrow("offline");
+      await expect(decline()).resolves.toBe(true);
+      const issue = vi.fn(async () => {});
+      await manager.reconcile(undefined, issue);
+      expect(issue).not.toHaveBeenCalled();
+      expect(friend.status).toBe("blocked");
+    },
+  );
 
   it("does not reuse an approval another reconciler already consumed", async () => {
     const { friend: pending, relay, store, pairing, manager } = pairingFixture();
@@ -408,6 +457,7 @@ describe("ReefFriendManager pairing", () => {
     const active = relayFriend("alice", "active", nextIdentity, 2);
     const { store, pairing, manager } = pairingFixture(active);
     await pin(store, relayFriend("alice", "active", oldIdentity), "extended");
+    await expect(manager.list()).resolves.toMatchObject([{ canChat: false }]);
     const issue = vi.fn(async () => {});
     await expect(manager.reconcile(undefined, issue)).resolves.toEqual(["alice"]);
     expect(issue).toHaveBeenCalledWith(
@@ -433,6 +483,9 @@ describe("ReefFriendManager pairing", () => {
       safetyNumberChanged: false,
     });
     expect(pairing.values).toEqual(new Set());
+    await expect(manager.list()).resolves.toMatchObject([{ canChat: true }]);
+    active.status = "blocked";
+    await expect(manager.list()).resolves.toMatchObject([{ canChat: false }]);
   });
 
   it("deletes stale approvals that have no actionable relay friendship", async () => {
