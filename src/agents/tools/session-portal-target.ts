@@ -55,18 +55,20 @@ export function prepareSessionPortalToolAccess(input: {
     name === "sessions" ||
     (name === "portal" && sessionPortalTarget !== undefined) ||
     (name === AUTOMATIONS_TOOL_NAME && hasAutomationGrant);
-  const ownerOnlyCoreToolDenylist = [
-    ...resolveGatewayOwnerOnlyToolDenylist(
-      input.senderIsOwner,
-      operatorAuthority,
-      input.isTurnTainted?.(),
-      scheduledOwner,
-    ),
-    ...resolveOperatorScopedToolDenylist(input.senderIsOwner, operatorAuthority),
-  ].filter((name) => !hasIndependentAuthority(name));
+  const resolveOwnerOnlyDenylist = (retainScheduledOwnerTools: boolean) =>
+    [
+      ...resolveGatewayOwnerOnlyToolDenylist(
+        input.senderIsOwner,
+        operatorAuthority,
+        input.isTurnTainted?.(),
+        retainScheduledOwnerTools,
+      ),
+      ...resolveOperatorScopedToolDenylist(input.senderIsOwner, operatorAuthority),
+    ].filter((name) => !hasIndependentAuthority(name));
   return {
     sessionPortalTarget,
-    ownerOnlyCoreToolDenylist,
+    ownerOnlyCoreToolDenylist: resolveOwnerOnlyDenylist(scheduledOwner),
+    childOwnerOnlyToolDenylist: resolveOwnerOnlyDenylist(false),
     ownerToolCurrentAssertion: operatorAuthority
       ? (toolName: string) =>
           hasIndependentAuthority(toolName)
