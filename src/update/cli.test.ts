@@ -1410,9 +1410,10 @@ it("logs phases once and deduplicates preparation progress across the restart", 
   expect(json).not.toHaveBeenCalled();
 });
 
-it("does not log preparation progress for --tag --json", async () => {
+it("routes preparation progress to stderr for --tag --json", async () => {
   install.kind = "package";
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   prepareReply.mockImplementationOnce(async (params) => {
     params.onProgress?.(
@@ -1434,5 +1435,6 @@ it("does not log preparation progress for --tag --json", async () => {
   });
 
   expect(log).not.toHaveBeenCalled();
+  expect(error).toHaveBeenCalledWith("staging: prepare:install");
   expect(json).toHaveBeenCalledTimes(1);
 });
