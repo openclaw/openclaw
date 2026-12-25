@@ -137,7 +137,8 @@ export function renderTelegramProgressDraftPreview(
     maxLines:
       maxLines - Math.max(attention.length, options.toolProgress && activity.length ? 1 : 0),
   });
-  const checklistLines = checklist.steps.length + (checklist.summary ? 1 : 0);
+  const checklistLines =
+    checklist.steps.length + (checklist.summary ? 1 : 0) + (checklist.overflow ? 1 : 0);
   const lineBudget = Math.max(0, maxLines - checklistLines);
   const lines = [...activity.filter((line) => !isPriorityLine(line)), ...attention];
   const visibleLines = lineBudget ? lines.slice(-lineBudget) : [];
@@ -193,6 +194,9 @@ export function renderTelegramProgressDraftPreview(
         };
       }),
     });
+  }
+  if (checklist.overflow) {
+    addParagraph(literalProgressText(compact(checklist.overflow)));
   }
   if (diffStat) {
     addParagraph(literalProgressText(compact(diffStat)));

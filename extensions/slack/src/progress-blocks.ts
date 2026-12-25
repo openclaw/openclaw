@@ -458,6 +458,7 @@ export function buildSlackProgressCardBlocks(params: {
       ({ step, status }) =>
         `${status === "completed" ? "✓" : status === "in_progress" ? "▸" : "▢"} ${step}`,
     ),
+    ...(selected.overflow ? [selected.overflow] : []),
   ].map((line) => compactChannelProgressDraftLine(line, maxLineChars));
   const narration = new Map<string, SlackProgressText["format"]>();
   for (const part of params.narration ?? []) {

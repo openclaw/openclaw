@@ -834,7 +834,7 @@ export function compactChannelProgressDraftLine(line: string, maxChars: number):
 export function selectPlanChecklistSteps(
   steps: readonly AgentPlanStep[],
   options: { maxLines: number },
-): { steps: AgentPlanStep[]; summary?: string } {
+): { steps: AgentPlanStep[]; summary?: string; overflow?: string } {
   const normalizedSteps = steps
     .map((entry, index) => ({ ...entry, step: entry.step.replace(/\s+/g, " ").trim(), index }))
     .filter((entry) => entry.step);
@@ -844,16 +844,20 @@ export function selectPlanChecklistSteps(
   if (normalizedSteps.length <= options.maxLines) {
     return { steps: normalizedSteps };
   }
-  const availableSteps = Math.max(0, options.maxLines - 1);
   const pendingSteps = normalizedSteps.filter((entry) => entry.status !== "completed");
+  const overflowLine = options.maxLines >= 4 && pendingSteps.length > options.maxLines - 1;
+  const availableSteps = Math.max(0, options.maxLines - 1 - Number(overflowLine));
   const activeStep =
     availableSteps > 0 ? pendingSteps.find((entry) => entry.status === "in_progress") : undefined;
   const pendingSlots = Math.max(0, availableSteps - (activeStep ? 1 : 0));
-  const pendingTail =
-    pendingSlots === 0
-      ? []
-      : pendingSteps.filter((entry) => entry !== activeStep).slice(-pendingSlots);
-  const visiblePending = [...(activeStep ? [activeStep] : []), ...pendingTail];
+  const remainingPending = pendingSteps.filter((entry) => entry !== activeStep);
+  const upcoming = activeStep
+    ? [
+        ...remainingPending.filter((entry) => entry.index > activeStep.index),
+        ...remainingPending.filter((entry) => entry.index < activeStep.index),
+      ]
+    : remainingPending;
+  const visiblePending = [...(activeStep ? [activeStep] : []), ...upcoming.slice(0, pendingSlots)];
   const completedSlots = Math.max(0, availableSteps - visiblePending.length);
   const recentCompleted =
     completedSlots > 0
@@ -863,7 +867,13 @@ export function selectPlanChecklistSteps(
     (a, b) => a.index - b.index,
   );
   const completedCount = normalizedSteps.length - pendingSteps.length;
-  return { steps: visibleSteps, summary: `${completedCount}/${normalizedSteps.length} done` };
+  const omitted = pendingSteps.length - visiblePending.length;
+  const summary = `${completedCount}/${normalizedSteps.length} done`;
+  return {
+    steps: visibleSteps,
+    summary: omitted && !overflowLine ? `${summary} · ${omitted} more` : summary,
+    ...(overflowLine && omitted ? { overflow: `… ${omitted} more` } : {}),
+  };
 }
 
 export function formatPlanChecklistLines(
@@ -882,6 +892,7 @@ export function formatPlanChecklistLines(
   return [
     ...(selected.summary ? [`${options.plain ? "" : "✅ "}${selected.summary}`] : []),
     ...selected.steps.map((entry) => `${markers[entry.status]} ${entry.step}`),
+    ...(selected.overflow ? [selected.overflow] : []),
   ].map((line) => compactChannelProgressDraftLine(line, options.maxLineChars));
 }
 

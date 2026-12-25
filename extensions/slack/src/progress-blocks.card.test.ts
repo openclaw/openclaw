@@ -119,6 +119,21 @@ describe("buildSlackProgressCardBlocks", () => {
     expect(lines.every((line) => Array.from(line).length <= 20)).toBe(true);
   });
 
+  it("shows upcoming plan steps and the omitted count within the card budget", () => {
+    const blocks = card({
+      plan: Array.from({ length: 55 }, (_, index) => ({
+        step: `Step ${index}`,
+        status: index === 0 ? "completed" : index === 1 ? "in_progress" : "pending",
+      })),
+    });
+    const text = blocks[0]?.type === "section" && "text" in blocks[0] ? blocks[0].text?.text : "";
+    const lines = text?.split("\n") ?? [];
+    expect(lines).toHaveLength(50);
+    expect(lines.slice(0, 3)).toEqual(["1/55 done", "▸ Step 1", "▢ Step 2"]);
+    expect(lines.at(-2)).toBe("▢ Step 48");
+    expect(lines.at(-1)).toBe("… 6 more");
+  });
+
   it("retains independent approvals and failures in the card attention section", () => {
     const blocks = card({
       title: "Working",

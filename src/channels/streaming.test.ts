@@ -205,7 +205,7 @@ it("preserves SDK summary exit priority over a full plan", () => {
 });
 
 it.each([
-  { maxLines: 1, steps: plan, expected: ["✅ 1/3 done"] },
+  { maxLines: 1, steps: plan, expected: ["✅ 1/3 done · 2 more"] },
   {
     maxLines: 3,
     steps: [
@@ -213,7 +213,31 @@ it.each([
       step("Active", "in_progress"),
       ...["Next", "Later", "Last"].map((name) => step(name)),
     ],
-    expected: ["✅ 1/5 done", "▸ Active", "▢ Last"],
+    expected: ["✅ 1/5 done · 2 more", "▸ Active", "▢ Next"],
+  },
+  {
+    maxLines: 4,
+    steps: [
+      step("Done", "completed"),
+      step("Active", "in_progress"),
+      ...["Next", "Later", "Last"].map((name) => step(name)),
+    ],
+    expected: ["✅ 1/5 done", "▸ Active", "▢ Next", "… 2 more"],
+  },
+  {
+    maxLines: 3,
+    steps: [step("Earlier"), step("Active", "in_progress"), step("Next"), step("Last")],
+    expected: ["✅ 0/4 done · 2 more", "▸ Active", "▢ Next"],
+  },
+  {
+    maxLines: 3,
+    steps: [step("First"), step("Second"), step("Third"), step("Fourth")],
+    expected: ["✅ 0/4 done · 2 more", "▢ First", "▢ Second"],
+  },
+  {
+    maxLines: 2,
+    steps: [step("First", "completed"), step("Second", "completed"), step("Third", "completed")],
+    expected: ["✅ 3/3 done", "✅ Third"],
   },
 ])(
   "keeps the summary and active step within $maxLines checklist lines",
@@ -221,6 +245,22 @@ it.each([
     expect(formatChecklist(steps, { maxLines, maxLineChars: 80 })).toEqual(expected);
   },
 );
+
+it("shows upcoming plan steps and an omission count in a bounded channel draft", () => {
+  const steps = [
+    step("Done", "completed"),
+    step("Active", "in_progress"),
+    ...Array.from({ length: 10 }, (_, index) => step(`Pending ${index + 1}`)),
+  ];
+  expect(draftText([], { label: false, maxLines: 8 }, { plan: steps })).toBe(
+    [
+      "✅ 1/12 done",
+      "▸ Active",
+      ...Array.from({ length: 5 }, (_, index) => `▢ Pending ${index + 1}`),
+      "… 5 more",
+    ].join("\n"),
+  );
+});
 
 it.each([
   {
