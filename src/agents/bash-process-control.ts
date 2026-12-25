@@ -359,11 +359,12 @@ export function captureExecRequestCancellation(
       const wakes = serviceWakes.filter((session) =>
         session.wakeOwners?.some((owner) => owners.has(owner)),
       );
+      const newlyCancelled = wakes.length > 0 || [...owners].some((owner) => !owner.signal.aborted);
+      // First, so that a result taken back below already carries the reason.
+      cancelExecRequestOwners([...owners], reason);
       if (wakes.length) {
         wakeSettlement = Promise.allSettled(retireExecExitWakes(wakes));
       }
-      const newlyCancelled = wakes.length > 0 || [...owners].some((owner) => !owner.signal.aborted);
-      cancelExecRequestOwners([...owners], reason);
       for (const session of listExecSessionsForCancellation().filter(matching)) {
         removeNotifyOnExit(session);
       }
