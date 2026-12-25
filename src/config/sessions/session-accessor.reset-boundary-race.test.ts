@@ -161,10 +161,10 @@ it.each(["single reset", "bulk lifecycle reset"])(
 );
 
 it.each([
-  ["/reset", { context: "clear", reason: "reset" }, undefined, undefined],
-  ["daily", { context: "preserve-tail", reason: "daily" }, undefined, "m394"],
+  ["reads little for /reset", { context: "clear", reason: "reset" }, undefined, undefined, 100],
+  ["reads little for daily", { context: "preserve-tail", reason: "daily" }, undefined, "m394", 100],
   [
-    "daily, after an earlier reset dropped an old result",
+    "reads little for daily after an earlier reset dropped an old result",
     { context: "preserve-tail", reason: "daily" },
     {
       393: { type: "reset", reason: "new", message: undefined },
@@ -176,10 +176,28 @@ it.each([
       },
     },
     "m394",
+    100,
+  ],
+  [
+    "reads everything for daily when the first kept message is not indexed",
+    { context: "preserve-tail", reason: "daily" },
+    {
+      396: {
+        type: "compaction",
+        message: undefined,
+        summary: "summary",
+        tokensBefore: 1,
+        firstKeptEntryId: "unindexed",
+      },
+      100: { id: "unindexed" },
+      101: { parentId: "unindexed" },
+    },
+    "m394",
+    500,
   ],
 ] as const)(
-  "writes a marker without reading the whole chat: %s",
-  async (_name, request, rows, kept) => {
+  "writes the reset marker for a long chat: %s",
+  async (_name, request, rows, kept, maxRowsRead) => {
     const sessionId = "long-chat";
     const sessionKey = "agent:main:long-chat";
     const entry = { sessionId, updatedAt: 10 };
@@ -210,6 +228,9 @@ it.each([
         },
       ]);
       reconcileSessionTranscriptIndexInTransaction(writer.db, sessionId);
+      writer.db
+        .prepare("DELETE FROM transcript_event_identities WHERE session_id = ? AND event_id = ?")
+        .run(sessionId, "unindexed");
     }, options);
 
     const iterate = sqliteQueries.iterateSqliteQuerySync;
@@ -234,7 +255,7 @@ it.each([
       reads.mockRestore();
     }
 
-    expect(rowsRead).toBeLessThan(100);
+    expect(rowsRead).toBeLessThan(maxRowsRead);
     const boundary = (await loadTranscriptEvents({ sessionId, sessionKey, storePath })).at(-1);
     expect(boundary).toMatchObject({
       type: "reset",

@@ -35,7 +35,7 @@ const RESET_TAIL_PAGE_SIZE = 64;
 function readResetTailEntries(
   projection: CurrentTranscriptProjection,
   reason: SessionResetBoundaryWrite["reason"],
-): unknown[] {
+): unknown[] | undefined {
   let start = projection.state.activeEventCount;
   let entries: SessionTreeEntry[] = [];
   const readPosition = (id: string) =>
@@ -54,13 +54,19 @@ function readResetTailEntries(
     for (const entry of window) {
       ids.delete(entry.id);
     }
-    const results = Array.from(ids, (id) => {
-      const position = readPosition(id);
-      return position === undefined
-        ? []
-        : readActiveResetPlanningEntries(projection, position, position + 1);
-    });
-    return [...results.flat(), ...window];
+    const results: SessionTreeEntry[] = [];
+    for (const id of ids) {
+      const loaded = entries.find((entry) => entry.id === id);
+      const position = loaded ? undefined : readPosition(id);
+      if (loaded) {
+        results.push(loaded);
+      } else if (position === undefined) {
+        return undefined;
+      } else {
+        results.push(...readActiveResetPlanningEntries(projection, position, position + 1));
+      }
+    }
+    return [...results, ...window];
   };
   for (let size = RESET_TAIL_PAGE_SIZE; start > 0; size *= 2) {
     start = extendTo(Math.max(0, start - size));
@@ -68,6 +74,9 @@ function readResetTailEntries(
       (entry) => entry.type === "reset" || entry.type === "compaction",
     );
     const current = withPlacedResults(entries.slice(boundaryIndex + 1));
+    if (!current) {
+      return undefined;
+    }
     if (
       projectResetTailEntries(current, reason).filter(replayableTranscriptRole).length >=
       REPLAY_TAIL_MAX_MESSAGES
@@ -80,9 +89,14 @@ function readResetTailEntries(
         boundary.type === "reset" && resetKeepsCurrentSessionOnly(reason)
           ? undefined
           : boundary.firstKeptEntryId;
-      const keptPosition = keptId ? readPosition(keptId) : undefined;
-      if (keptPosition !== undefined && keptPosition < start) {
-        start = extendTo(keptPosition);
+      if (keptId && !entries.some((entry) => entry.id === keptId)) {
+        const keptPosition = readPosition(keptId);
+        if (keptPosition === undefined) {
+          return undefined;
+        }
+        if (keptPosition < start) {
+          start = extendTo(keptPosition);
+        }
       }
       const boundaryAt = entries.indexOf(boundary);
       const keptIndex = entries.findIndex((entry) => entry.id === keptId);
@@ -104,14 +118,16 @@ function readIndexedResetPlan(
     if (projection.hasUnindexedPrefix || (leafEventId === null && activeEventCount > 0)) {
       return undefined;
     }
+    const activeEntries =
+      boundary.context === "preserve-tail" ? readResetTailEntries(projection, boundary.reason) : [];
+    if (!activeEntries) {
+      return undefined;
+    }
     const readIdentity = createTranscriptIdentityReader(database, scope.sessionId);
     return {
       parentId: leafEventId,
       hasEntry: (id: string) => readIdentity(id) !== undefined,
-      activeEntries:
-        boundary.context === "preserve-tail"
-          ? readResetTailEntries(projection, boundary.reason)
-          : [],
+      activeEntries,
     };
   });
   return plan.kind === "value" ? plan.value : undefined;
