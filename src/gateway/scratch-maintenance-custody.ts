@@ -18,16 +18,28 @@ import {
   captureWorktreeRegistryAuthority,
   captureWorktreeRunEndContext,
 } from "../agents/worktrees/run-end-lifecycle.js";
+import { resolveGatewayLockDir } from "../config/paths.js";
 import { readResolvedSessionStoreTargetsInWorker } from "../config/sessions/session-accessor.entry-read-runtime.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   getAgentRunContext,
   hasAgentRunContextExecutionOwner,
   listLiveAgentRunIds,
 } from "../infra/agent-run-registry.js";
+import { safeRealpathSync } from "../infra/boundary-path.js";
 import { onGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { resolveUserPath } from "../infra/home-dir.js";
+import { GATEWAY_AGENT_SHIM_DIR_NAMES } from "../infra/openclaw-cli-shim.js";
+import { resolveIdentityPathViaExistingAncestor } from "../infra/path-existence.js";
+import { isPathInside, normalizeWindowsPathForComparison } from "../infra/path-guards.js";
 import type { ScratchCleanupTarget } from "../infra/scratch-cleanup.js";
+import { resolvePrivateSqliteSnapshotTempRootCandidates } from "../infra/sqlite-private-directory.js";
+import { resolveOpenClawTmpDirCandidates } from "../infra/tmp-openclaw-dir.js";
+import {
+  isLegacyPluginSourceCaptureName,
+  resolvePluginSourceCapturesDirectory,
+} from "../plugins/plugin-source-capture-path.js";
 import { listProjectRegistry } from "../projects/project-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sessionControllerMailboxes } from "../sessions/session-controller.mailbox.js";
@@ -97,6 +109,124 @@ function currentLocalRunSessions(cfg: OpenClawConfig) {
     }
   }
   return { keys, sourcePaths, needsBinding, unboundSince, unboundPaths, startedAtByKey };
+}
+
+function normalizeScratchPath(value: string): string {
+  return process.platform === "win32" ? normalizeWindowsPathForComparison(value) : value;
+}
+
+type ScratchDirectory = {
+  paths: readonly string[];
+  comparisons: readonly string[];
+  resolved: boolean;
+};
+
+async function captureScratchDirectory(directory: string): Promise<ScratchDirectory> {
+  const declared = path.resolve(directory);
+  const resolved = safeRealpathSync(declared);
+  const physical = resolved ?? (await resolveIdentityPathViaExistingAncestor(declared));
+  // Keep original spellings for mutation policy. Comparison keys must never
+  // replace either the declared alias or the physical tree captured this pass.
+  return {
+    paths: [declared, physical],
+    comparisons: [declared, physical].map(normalizeScratchPath),
+    resolved: resolved !== null,
+  };
+}
+
+function containsScratchDirectory(parent: ScratchDirectory, child: ScratchDirectory): boolean {
+  return parent.comparisons.some((outer) =>
+    child.comparisons.some((inner) => isPathInside(outer, inner)),
+  );
+}
+
+function sameScratchDirectory(left: ScratchDirectory, right: ScratchDirectory): boolean {
+  return left.comparisons.some((entry) => right.comparisons.includes(entry));
+}
+
+async function protectRuntimeScratchEntries(targets: ScratchCleanupTarget[], hostTmp: string) {
+  const stateDir = resolveStateDir();
+  const [state, stateTmp, host, runtimeRoots] = await Promise.all([
+    captureScratchDirectory(stateDir),
+    captureScratchDirectory(path.join(stateDir, "tmp")),
+    captureScratchDirectory(hostTmp),
+    Promise.all(
+      [
+        resolvePluginSourceCapturesDirectory(stateDir),
+        ...GATEWAY_AGENT_SHIM_DIR_NAMES.map((name) => path.join(stateDir, "tmp", name)),
+        resolveGatewayLockDir(stateDir),
+        ...["node-workspace-transfer", "skill-uploads"].map((name) =>
+          path.join(stateDir, "tmp", name),
+        ),
+        ...resolveOpenClawTmpDirCandidates({ stateDir }),
+        ...resolvePrivateSqliteSnapshotTempRootCandidates(),
+      ].map(captureScratchDirectory),
+    ),
+  ]);
+  const retained: ScratchCleanupTarget[] = [];
+  for (const target of targets) {
+    const scratch = await captureScratchDirectory(
+      target.kind === "checkout" ? path.join(target.root, ".openclaw", "tmp") : target.root,
+    );
+    const protectedRoots = [...runtimeRoots];
+    // Configured workspaces inside resolved state still own disposable scratch.
+    // An unresolved identity cannot establish that exception to state protection.
+    if (
+      !(
+        state.resolved &&
+        scratch.resolved &&
+        containsScratchDirectory(state, scratch) &&
+        !containsScratchDirectory(scratch, state)
+      )
+    ) {
+      protectedRoots.push(state);
+    }
+    if (
+      target.kind === "checkout" &&
+      !sameScratchDirectory(scratch, host) &&
+      containsScratchDirectory(scratch, host)
+    ) {
+      protectedRoots.push(host);
+    }
+    const overlapping = protectedRoots.filter(
+      (entry) =>
+        containsScratchDirectory(scratch, entry) || containsScratchDirectory(entry, scratch),
+    );
+    if (overlapping.some((entry) => containsScratchDirectory(entry, scratch))) {
+      continue;
+    }
+    // An alias declared inside scratch is owned even when its target lies outside.
+    // Plan names from both spellings; fs-safe remains the mutation authority.
+    const names = new Set<string>();
+    for (const entry of overlapping) {
+      for (const outer of scratch.comparisons) {
+        for (const inner of entry.comparisons) {
+          if (isPathInside(outer, inner)) {
+            names.add(path.relative(outer, inner).split(path.sep)[0]!);
+          }
+        }
+      }
+    }
+    const captures = sameScratchDirectory(scratch, stateTmp) || sameScratchDirectory(scratch, host);
+    if (names.size || captures) {
+      target.isProtectedEntry = (entry) => {
+        const name = normalizeScratchPath(entry);
+        return (
+          names.has(name) ||
+          (captures &&
+            (/^openclaw-plugin-captures-[a-f0-9]{32}-/iu.test(name) ||
+              isLegacyPluginSourceCaptureName(name)))
+        );
+      };
+    }
+    // Aliases may retarget after planning. Only fs-safe's mutation-time policy
+    // can authorize those paths; textual overlap is just a scan optimization.
+    target.denyMutations = {
+      prefixes: [...new Set(protectedRoots.flatMap((entry) => entry.paths))],
+    };
+    retained.push(target);
+  }
+  return retained;
 }
 
 export async function prepareScratchMaintenanceTargets(
@@ -374,8 +504,9 @@ export async function prepareScratchMaintenanceTargets(
       prepare,
       isLive: () => isLive(root, ids),
     }));
-    targets.push({ root: os.tmpdir(), kind: "coverage", isLive: () => false });
-    return { targets, release };
+    const hostTmp = os.tmpdir();
+    targets.push({ root: hostTmp, kind: "coverage", isLive: () => false });
+    return { targets: await protectRuntimeScratchEntries(targets, hostTmp), release };
   } catch (error) {
     release();
     throw error;

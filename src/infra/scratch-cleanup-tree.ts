@@ -1,5 +1,5 @@
 import path from "node:path";
-import { root as openRoot, type Root } from "@openclaw/fs-safe/root";
+import { root as openRoot, type DenyMutationPolicy, type Root } from "@openclaw/fs-safe/root";
 
 type ScratchStat = Awaited<ReturnType<Root["stat"]>>;
 export type ScratchTreeRequest = {
@@ -7,6 +7,7 @@ export type ScratchTreeRequest = {
   decision: SharedArrayBuffer;
   root: string;
   relativePath: string;
+  denyMutations?: DenyMutationPolicy;
   identity: Pick<ScratchStat, "dev" | "ino" | "exactIdentity">;
   cutoff: number;
   remaining: number;
@@ -99,7 +100,10 @@ export async function walkScratchTree(
         if (removed > 0 && removed % SCRATCH_DELETE_BATCH_SIZE === 0) {
           await pause(result);
         }
-        await root.remove(relativePath, { assertBeforeMutation: assertCurrent });
+        await root.remove(relativePath, {
+          assertBeforeMutation: assertCurrent,
+          denyMutations: command.denyMutations,
+        });
         result.filesRemoved++;
         result.bytesRemoved += stat.isFile ? stat.size : 0;
       }

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { retainSandboxContainerUsage } from "../agents/sandbox/container-usage.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveSandboxSession } from "../agents/sandbox/session-selection.js";
@@ -8,6 +9,8 @@ import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js"
 import { resolveSubagentSessionAttachmentRootDir } from "../agents/subagents/subagent-attachment-paths.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { resolveStateDir } from "../config/state-dir.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   claimAgentRunContext,
   getAgentRunLifecycleGeneration,
@@ -16,11 +19,15 @@ import {
   resetAgentRunRegistryForTest,
   retainQueuedAgentRunContext,
 } from "../infra/agent-run-registry.js";
+import { ignoreMissingPath } from "../infra/errno.js";
+import { prepareExecScratchDirectory } from "../infra/exec-scratch-filesystem.js";
 import {
   cleanScratch,
   closeScratchCleanupCursor,
   type ScratchCleanupCursor,
 } from "../infra/scratch-cleanup.js";
+import { resolvePrivateSqliteSnapshotStagingRoot } from "../infra/sqlite-private-directory.js";
+import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import {
   bindSessionControllerSource,
   reserveSessionControllerSource,
@@ -123,6 +130,516 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 const config = { agents: { entries: { main: { workspace: "/fixture/project" } } } };
+
+const tempCaptures = [
+  `openclaw-plugin-captures-${"a".repeat(32)}-worker`,
+  "openclaw-plugin-build-worker",
+  "openclaw-model-catalog-worker",
+];
+const tempFallbackName = process.getuid ? `openclaw-${process.getuid()}` : "openclaw";
+const stateEntries = [
+  ...tempCaptures,
+  "plugin-captures",
+  "agent-cli",
+  "agent-git",
+  "agent-github",
+  tempFallbackName,
+  "node-workspace-transfer",
+  "skill-uploads",
+];
+
+it.each([
+  { overlap: "default state", keep: stateEntries },
+  { overlap: "symlinked state", keep: stateEntries },
+  { overlap: "host temp", keep: [...tempCaptures, tempFallbackName] },
+  { overlap: "neither", keep: [] },
+])("expires only disposable workspace scratch overlapping $overlap", async ({ overlap, keep }) => {
+  const tempDirs = createTrackedTempDirs();
+  onTestFinished(() => tempDirs.cleanup());
+  const home = await fs.realpath(await tempDirs.make("scratch-home-"));
+  const scratch = path.join(home, ".openclaw/tmp");
+  await fs.mkdir(scratch, { recursive: true });
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("OPENCLAW_HOME", undefined);
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  const state = path.join(home, "other-state");
+  vi.stubEnv("OPENCLAW_STATE_DIR", overlap === "default state" ? undefined : state);
+  if (overlap === "symlinked state") {
+    await fs.symlink(path.join(home, ".openclaw"), state, "junction");
+  }
+  if (overlap === "host temp") {
+    for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+      vi.stubEnv(key, scratch);
+    }
+  }
+  const now = Date.now();
+  const expired = new Date(now - SCRATCH_TTL_MS - 1_000);
+  for (const name of new Set([
+    ...stateEntries,
+    "openclaw",
+    "ordinary",
+    "openclaw-plugin-captures-invalid-build",
+  ])) {
+    const dir = path.join(scratch, name);
+    await fs.mkdir(dir);
+    const file = path.join(dir, "proof");
+    await fs.writeFile(file, "proof");
+    await fs.utimes(file, expired, expired);
+    await fs.utimes(dir, expired, expired);
+  }
+
+  const prepared = await prepareScratchMaintenanceTargets({
+    agents: { entries: { main: { workspace: home } } },
+  });
+  onTestFinished(prepared.release);
+  const cursor: ScratchCleanupCursor = {};
+  onTestFinished(() => closeScratchCleanupCursor(cursor));
+  const result = await cleanScratch({
+    targets: prepared.targets.filter((target) => target.root === home),
+    now,
+    cursor,
+    assertCurrent() {},
+    pause: async () => {},
+  });
+  expect(result).toMatchObject({ skippedLive: 0, deferred: 0, errors: [] });
+  expect((await fs.readdir(scratch)).toSorted()).toEqual(keep.toSorted());
+});
+
+async function writeExpiredProof(file: string, now: number) {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, "proof");
+  const expired = new Date(now - SCRATCH_TTL_MS - 1_000);
+  await fs.utimes(file, expired, expired);
+}
+
+it.skipIf(!process.getuid).each(["ordinary", "worker override", "SQLite cache"] as const)(
+  "expires the bare openclaw directory unless selected for %s",
+  async (owner) => {
+    const tempDirs = createTrackedTempDirs();
+    onTestFinished(() => tempDirs.cleanup());
+    const home = await fs.realpath(await tempDirs.make("scratch-temp-root-owner-"));
+    const state = path.join(home, ".openclaw");
+    const scratch = path.join(state, "tmp");
+    const bareRoot = path.join(scratch, "openclaw");
+    const now = Date.now();
+    const bare = path.join(bareRoot, "proof");
+    const ordinary = path.join(scratch, "ordinary", "proof");
+    await writeExpiredProof(bare, now);
+    await writeExpiredProof(ordinary, now);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENCLAW_HOME", undefined);
+    vi.stubEnv("OPENCLAW_PROFILE", undefined);
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+    vi.stubEnv(
+      "OPENCLAW_INTERNAL_WORKER_TMPDIR",
+      owner === "worker override" ? bareRoot : undefined,
+    );
+    vi.stubEnv("XDG_CACHE_HOME", owner === "SQLite cache" ? scratch : path.join(home, "cache"));
+    for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+      vi.stubEnv(key, path.join(home, "host-tmp"));
+    }
+    if (owner === "worker override") {
+      expect(resolvePreferredOpenClawTmpDir({ stateDir: state })).toBe(bareRoot);
+    } else if (owner === "SQLite cache") {
+      expect(path.dirname(resolvePrivateSqliteSnapshotStagingRoot(process.env))).toBe(bareRoot);
+    }
+    const prepared = await prepareScratchMaintenanceTargets({
+      agents: { entries: { main: { workspace: home } } },
+    });
+    onTestFinished(prepared.release);
+    const cursor: ScratchCleanupCursor = {};
+    onTestFinished(() => closeScratchCleanupCursor(cursor));
+    const result = await cleanScratch({
+      targets: prepared.targets.filter((target) => target.root === home),
+      now,
+      cursor,
+      assertCurrent() {},
+      pause: async () => {},
+    });
+    expect(result.errors).toEqual([]);
+    if (owner === "ordinary") {
+      await expect(fs.stat(bare)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      expect(await fs.readFile(bare, "utf8")).toBe("proof");
+    }
+    await expect(fs.stat(ordinary)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+it.each(["default", "profile", "custom state", "additional agent"] as const)(
+  "expires producer-created scratch in the %s workspace after custody settles",
+  async (layout) => {
+    const tempDirs = createTrackedTempDirs();
+    onTestFinished(() => tempDirs.cleanup());
+    const home = await fs.realpath(await tempDirs.make("scratch-configured-workspace-"));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENCLAW_HOME", undefined);
+    vi.stubEnv("OPENCLAW_WORKSPACE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_PROFILE", layout === "profile" ? "scratch-profile" : undefined);
+    vi.stubEnv(
+      "OPENCLAW_STATE_DIR",
+      layout === "custom state" ? path.join(home, "custom-state") : undefined,
+    );
+    const state = resolveStateDir();
+    await fs.mkdir(state, { recursive: true });
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    const agentId = layout === "additional agent" ? "worker" : "main";
+    if (layout === "additional agent") {
+      cfg.agents!.entries!.worker = {};
+    }
+    const workspace = resolveAgentWorkspaceDir(cfg, agentId);
+    expect(workspace).toBe(
+      path.join(state, layout === "additional agent" ? "workspace-worker" : "workspace"),
+    );
+    await fs.mkdir(workspace, { recursive: true });
+    const scratch = await prepareExecScratchDirectory(workspace, {
+      preferredDir: path.join(state, "tmp"),
+      stateDir: state,
+    });
+    expect(scratch).toBe(path.join(workspace, ".openclaw", "tmp"));
+    const now = Date.now();
+    const ordinary = path.join(scratch, "validation", "proof");
+    await writeExpiredProof(ordinary, now);
+    const input =
+      layout === "default"
+        ? reserveSessionControllerSource("agent:main:workspace-expiry", {
+            policy: { mode: "followup" },
+          })
+        : undefined;
+    if (input) {
+      bindSessionControllerSource(
+        input,
+        createQueueTestRun(
+          { prompt: "synthetic" },
+          {
+            agentId,
+            sessionKey: "agent:main:workspace-expiry",
+            workspaceDir: workspace,
+            cwd: workspace,
+          },
+        ),
+      );
+      onTestFinished(async () => {
+        retireSessionControllerInput(input);
+        await input.settlement.promise;
+      });
+    }
+    const prepared = await prepareScratchMaintenanceTargets(cfg);
+    onTestFinished(prepared.release);
+    const targets = prepared.targets.filter((target) => target.root === workspace);
+    expect(targets).toHaveLength(1);
+    const cursor: ScratchCleanupCursor = {};
+    onTestFinished(() => closeScratchCleanupCursor(cursor));
+    const sweep = () =>
+      cleanScratch({ targets, now, cursor, assertCurrent() {}, pause: async () => {} });
+    if (input) {
+      expect(await sweep()).toMatchObject({ entriesRemoved: 0, skippedLive: 1, errors: [] });
+      expect(await fs.readFile(ordinary, "utf8")).toBe("proof");
+      retireSessionControllerInput(input);
+      await input.settlement.promise;
+    }
+    expect(await sweep()).toMatchObject({ entriesRemoved: 1, skippedLive: 0, errors: [] });
+    await expect(fs.stat(ordinary)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+it("keeps distinct case-sensitive state and workspace directories separate", async (context) => {
+  const tempDirs = createTrackedTempDirs();
+  onTestFinished(() => tempDirs.cleanup());
+  const home = await fs.realpath(await tempDirs.make("scratch-case-sensitive-"));
+  const workspace = path.join(home, "Repo");
+  const other = path.join(home, "repo");
+  await fs.mkdir(workspace);
+  await fs.mkdir(other, { recursive: true });
+  const [workspaceStat, otherStat] = await Promise.all([fs.stat(workspace), fs.stat(other)]);
+  if (workspaceStat.dev === otherStat.dev && workspaceStat.ino === otherStat.ino) {
+    context.skip("Requires distinct case-sensitive directories on the fixture volume");
+  }
+  const state = path.join(other, ".openclaw", "tmp");
+  const now = Date.now();
+  const owned = path.join(state, "persistent", "proof");
+  await writeExpiredProof(owned, now);
+  const scratch = await prepareExecScratchDirectory(workspace, {
+    preferredDir: path.join(state, "tmp"),
+    stateDir: state,
+  });
+  const ordinary = path.join(scratch, "validation", "proof");
+  await writeExpiredProof(ordinary, now);
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("OPENCLAW_HOME", undefined);
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  vi.stubEnv("OPENCLAW_STATE_DIR", state);
+  const prepared = await prepareScratchMaintenanceTargets({
+    agents: { entries: { main: { workspace } } },
+  });
+  onTestFinished(prepared.release);
+  const targets = prepared.targets.filter((target) => target.root === workspace);
+  expect(targets).toHaveLength(1);
+  const cursor: ScratchCleanupCursor = {};
+  onTestFinished(() => closeScratchCleanupCursor(cursor));
+  const result = await cleanScratch({
+    targets,
+    now,
+    cursor,
+    assertCurrent() {},
+    pause: async () => {},
+  });
+  expect(result).toMatchObject({ entriesRemoved: 1, errors: [] });
+  expect(await fs.readFile(owned, "utf8")).toBe("proof");
+  await expect(fs.stat(ordinary)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("recognizes a case alias of the same state directory on case-insensitive volumes", async (context) => {
+  const tempDirs = createTrackedTempDirs();
+  onTestFinished(() => tempDirs.cleanup());
+  const home = await fs.realpath(await tempDirs.make("scratch-case-alias-"));
+  const workspace = path.join(home, "Repo");
+  await fs.mkdir(workspace);
+  const state = path.join(workspace, ".openclaw");
+  const now = Date.now();
+  const owned = path.join(state, "tmp", "plugin-captures", "proof");
+  await writeExpiredProof(owned, now);
+  const alias = path.join(home, "repo", ".openclaw");
+  const aliasStat = await fs.stat(alias).catch(ignoreMissingPath);
+  const stateStat = await fs.stat(state);
+  if (!aliasStat || aliasStat.dev !== stateStat.dev || aliasStat.ino !== stateStat.ino) {
+    context.skip("Requires a case-insensitive alias on the fixture volume");
+  }
+  const scratch = await prepareExecScratchDirectory(workspace, {
+    preferredDir: path.join(state, "tmp"),
+    stateDir: state,
+  });
+  expect(scratch).toBe(path.join(state, "tmp"));
+  const ordinary = path.join(scratch, "validation", "proof");
+  await writeExpiredProof(ordinary, now);
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("OPENCLAW_HOME", undefined);
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  vi.stubEnv("OPENCLAW_STATE_DIR", alias);
+  const prepared = await prepareScratchMaintenanceTargets({
+    agents: { entries: { main: { workspace } } },
+  });
+  onTestFinished(prepared.release);
+  const targets = prepared.targets.filter((target) => target.root === workspace);
+  expect(targets).toHaveLength(1);
+  const cursor: ScratchCleanupCursor = {};
+  onTestFinished(() => closeScratchCleanupCursor(cursor));
+  const result = await cleanScratch({
+    targets,
+    now,
+    cursor,
+    assertCurrent() {},
+    pause: async () => {},
+  });
+  expect(result).toMatchObject({ entriesRemoved: 1, errors: [] });
+  expect(await fs.readFile(owned, "utf8")).toBe("proof");
+  expect(await fs.readFile(path.join(alias, "tmp", "plugin-captures", "proof"), "utf8")).toBe(
+    "proof",
+  );
+  await expect(fs.stat(ordinary)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each(["state is scratch", "nested state", "nested host temp"] as const)(
+  "retains owned trees for %s while expiring unrelated scratch",
+  async (overlap) => {
+    const tempDirs = createTrackedTempDirs();
+    onTestFinished(() => tempDirs.cleanup());
+    const home = await fs.realpath(await tempDirs.make("scratch-contained-state-"));
+    const scratch = path.join(home, ".openclaw", "tmp");
+    const now = Date.now();
+    let state = overlap === "state is scratch" ? scratch : path.join(home, "state");
+    let hostTmp = path.join(home, "host-tmp");
+    let owned: string;
+    if (overlap === "nested host temp") {
+      hostTmp = path.join(scratch, "nested-temp", "host");
+      owned = path.join(hostTmp, "other-owner", "proof");
+    } else {
+      if (overlap.startsWith("nested state")) {
+        state = path.join(scratch, "nested-state", "state");
+      }
+      owned = path.join(state, "persistent", "proof");
+    }
+    await writeExpiredProof(owned, now);
+    const ordinary = path.join(scratch, "ordinary", "proof");
+    await writeExpiredProof(ordinary, now);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENCLAW_HOME", undefined);
+    vi.stubEnv("OPENCLAW_PROFILE", undefined);
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+      vi.stubEnv(key, hostTmp);
+    }
+    const prepared = await prepareScratchMaintenanceTargets({
+      agents: { entries: { main: { workspace: home } } },
+    });
+    onTestFinished(prepared.release);
+    const cursor: ScratchCleanupCursor = {};
+    onTestFinished(() => closeScratchCleanupCursor(cursor));
+    const result = await cleanScratch({
+      targets: prepared.targets.filter((target) => target.root === home),
+      now,
+      cursor,
+      assertCurrent() {},
+      pause: async () => {},
+    });
+    expect(result.errors).toEqual([]);
+    expect(await fs.readFile(owned, "utf8")).toBe("proof");
+    if (overlap === "state is scratch") {
+      expect(await fs.readFile(ordinary, "utf8")).toBe("proof");
+    } else {
+      await expect(fs.stat(ordinary)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect((await fs.readdir(scratch)).some((name) => name.startsWith(".reclaim-"))).toBe(false);
+  },
+);
+
+it.each([
+  { owner: "state", direction: "into" },
+  { owner: "state", direction: "out of" },
+  { owner: "host temp", direction: "into" },
+  { owner: "host temp", direction: "out of" },
+])("retains a $owner alias pointing $direction scratch", async ({ owner, direction }) => {
+  const tempDirs = createTrackedTempDirs();
+  onTestFinished(() => tempDirs.cleanup());
+  const home = await fs.realpath(await tempDirs.make("scratch-owned-alias-"));
+  const scratch = path.join(home, ".openclaw", "tmp");
+  const inside = path.join(scratch, "owned");
+  const outside = path.join(home, "external-owner");
+  const alias = direction === "into" ? outside : inside;
+  const destination = direction === "into" ? inside : outside;
+  const now = Date.now();
+  const owned = path.join(destination, "persistent", "proof");
+  await writeExpiredProof(owned, now);
+  const ordinary = path.join(scratch, "ordinary", "proof");
+  await writeExpiredProof(ordinary, now);
+  await fs.symlink(destination, alias, "junction");
+  const expired = new Date(now - SCRATCH_TTL_MS - 1_000);
+  await fs.lutimes(alias, expired, expired);
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("OPENCLAW_HOME", undefined);
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  vi.stubEnv("OPENCLAW_STATE_DIR", owner === "state" ? alias : path.join(home, "state"));
+  for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+    vi.stubEnv(key, owner === "host temp" ? alias : path.join(home, "host-tmp"));
+  }
+  const prepared = await prepareScratchMaintenanceTargets({
+    agents: { entries: { main: { workspace: home } } },
+  });
+  onTestFinished(prepared.release);
+  const cursor: ScratchCleanupCursor = {};
+  onTestFinished(() => closeScratchCleanupCursor(cursor));
+  const result = await cleanScratch({
+    targets: prepared.targets.filter((target) => target.root === home),
+    now,
+    cursor,
+    assertCurrent() {},
+    pause: async () => {},
+  });
+  expect(result.errors).toEqual([]);
+  expect((await fs.lstat(alias)).isSymbolicLink()).toBe(true);
+  expect(await fs.readlink(alias)).toBe(destination);
+  expect(await fs.readFile(owned, "utf8")).toBe("proof");
+  await expect(fs.stat(ordinary)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each(["inside to inside", "outside to inside", "unresolved to inside"] as const)(
+  "protects captured state and a declared alias changed from %s",
+  async (layout) => {
+    const tempDirs = createTrackedTempDirs();
+    onTestFinished(() => tempDirs.cleanup());
+    const home = await fs.realpath(await tempDirs.make("scratch-state-alias-"));
+    const scratch = path.join(home, ".openclaw", "tmp");
+    const now = Date.now();
+    const original =
+      layout === "unresolved to inside"
+        ? undefined
+        : layout === "inside to inside"
+          ? path.join(scratch, "original", "state")
+          : path.join(home, "original-state");
+    const replacement = path.join(scratch, "replacement", "state");
+    const alias = path.join(home, "state-alias");
+    if (original) {
+      await writeExpiredProof(path.join(original, "proof"), now);
+      await fs.symlink(original, alias, "junction");
+    } else {
+      await expect(fs.lstat(alias)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    await writeExpiredProof(path.join(replacement, "proof"), now);
+    const ordinary = path.join(scratch, "ordinary", "proof");
+    await writeExpiredProof(ordinary, now);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENCLAW_HOME", undefined);
+    vi.stubEnv("OPENCLAW_PROFILE", undefined);
+    vi.stubEnv("OPENCLAW_STATE_DIR", alias);
+    for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+      vi.stubEnv(key, path.join(home, "host-tmp"));
+    }
+    const prepared = await prepareScratchMaintenanceTargets({
+      agents: { entries: { main: { workspace: home } } },
+    });
+    onTestFinished(prepared.release);
+    const selectedTarget = prepared.targets.find((entry) => entry.root === home);
+    expect(selectedTarget?.denyMutations?.prefixes).toEqual(
+      expect.arrayContaining([...(original ? [original] : []), alias]),
+    );
+    if (original) {
+      await fs.unlink(alias);
+    }
+    await fs.symlink(replacement, alias, "junction");
+    const cursor: ScratchCleanupCursor = {};
+    onTestFinished(() => closeScratchCleanupCursor(cursor));
+    const result = await cleanScratch({
+      targets: prepared.targets.filter((target) => target.root === home),
+      now,
+      cursor,
+      assertCurrent() {},
+      pause: async () => {},
+    });
+    expect(result.errors.some((error) => error.includes("denied"))).toBe(true);
+    for (const state of [...(original ? [original] : []), replacement]) {
+      expect(await fs.readFile(path.join(state, "proof"), "utf8")).toBe("proof");
+    }
+    await expect(fs.stat(ordinary)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await fs.readdir(scratch)).some((name) => name.startsWith(".reclaim-"))).toBe(false);
+  },
+);
+
+it("retains state below a coverage directory and expires an unrelated coverage tree", async () => {
+  const tempDirs = createTrackedTempDirs();
+  onTestFinished(() => tempDirs.cleanup());
+  const home = await fs.realpath(await tempDirs.make("scratch-coverage-state-"));
+  const hostTmp = path.join(home, "host-tmp");
+  const state = path.join(hostTmp, "node-coverage-owned", "state");
+  const now = Date.now();
+  const owned = path.join(state, "persistent", "proof");
+  const ordinary = path.join(hostTmp, "node-coverage-expired", "proof");
+  await writeExpiredProof(owned, now);
+  await writeExpiredProof(ordinary, now);
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("OPENCLAW_HOME", undefined);
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  vi.stubEnv("OPENCLAW_STATE_DIR", state);
+  for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+    vi.stubEnv(key, hostTmp);
+  }
+  const prepared = await prepareScratchMaintenanceTargets({
+    agents: { entries: { main: { workspace: home } } },
+  });
+  onTestFinished(prepared.release);
+  const cursor: ScratchCleanupCursor = {};
+  onTestFinished(() => closeScratchCleanupCursor(cursor));
+  const result = await cleanScratch({
+    targets: prepared.targets.filter((target) => target.kind === "coverage"),
+    now,
+    cursor,
+    assertCurrent() {},
+    pause: async () => {},
+  });
+  expect(result.errors).toEqual([]);
+  expect(await fs.readFile(owned, "utf8")).toBe("proof");
+  await expect(fs.stat(ordinary)).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 it.each(["shared", "attachment", "library"])(
   "expires %s sandbox scratch only after queued work settles",

@@ -18,6 +18,11 @@ import { SUPERVISOR_HINT_ENV_VARS } from "./supervisor-markers.js";
 const AGENT_CLI_BIN_DIR = path.join("tmp", "agent-cli");
 const AGENT_GIT_BIN_DIR = path.join("tmp", "agent-git");
 const AGENT_GITHUB_BIN_DIR = path.join("tmp", "agent-github");
+export const GATEWAY_AGENT_SHIM_DIR_NAMES: readonly string[] = [
+  AGENT_CLI_BIN_DIR,
+  AGENT_GIT_BIN_DIR,
+  AGENT_GITHUB_BIN_DIR,
+].map((dir) => path.basename(dir));
 const GATEWAY_IDENTITY_ENV_KEYS = [
   ...SUPERVISOR_HINT_ENV_VARS,
   GATEWAY_SERVICE_RUNTIME_PID_ENV,

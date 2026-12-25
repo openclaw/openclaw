@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { SCRATCH_TTL_MS } from "../shared/scratch-expiry.js";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
 import { listDirectoryTreeStrict } from "./directory-walk.js";
+import { walkScratchTree } from "./scratch-cleanup-tree.js";
 import {
   cleanScratch,
   closeScratchCleanupCursor,
@@ -70,6 +71,146 @@ it("expires only entries whose newest file is older than 24 hours, retaining bou
     expect(await fs.readFile(file, "utf8")).toBe("proof");
   }
 });
+
+it("skips protected checkout entries without inspecting their children and expires ordinary scratch", async () => {
+  const f = await fixture();
+  const protectedFile = await f.file(".openclaw/tmp/runtime/nested/proof");
+  const expired = await f.file(".openclaw/tmp/expired");
+  f.target.isProtectedEntry = (name) => name === "runtime";
+
+  expect(await f.run()).toMatchObject({ scanned: 2, entriesRemoved: 1, errors: [] });
+  expect(await fs.readFile(protectedFile, "utf8")).toBe("proof");
+  await expect(fs.stat(expired)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("drops a pending checkout candidate that became protected between passes", async () => {
+  const f = await fixture();
+  const file = await f.file(".openclaw/tmp/runtime/proof");
+  f.cursor.root = f.root;
+  f.cursor.kind = "checkout";
+  f.cursor.pending = path.join(".openclaw/tmp", "runtime");
+  f.target.isProtectedEntry = (name) => name === "runtime";
+
+  expect(await f.run()).toMatchObject({ entriesRemoved: 0, errors: [] });
+  expect(await fs.readFile(file, "utf8")).toBe("proof");
+});
+
+it("denies an expired top-level file and still removes an ordinary sibling", async () => {
+  const f = await fixture();
+  const owned = await f.file(".openclaw/tmp/state.lock");
+  const ordinary = await f.file(".openclaw/tmp/ordinary");
+  f.target.denyMutations = { prefixes: [owned] };
+  const result = await f.run();
+  expect(result).toMatchObject({ entriesRemoved: 1, filesRemoved: 1, deferred: 1 });
+  expect(result.errors[0]).toContain("denied");
+  expect(await fs.readFile(owned, "utf8")).toBe("proof");
+  await expect(fs.stat(ordinary)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each(["checkout", "coverage"] as const)(
+  "denies owned ancestors before a %s claim",
+  async (kind) => {
+    const f = await fixture();
+    f.target.kind = kind;
+    const prefix = kind === "checkout" ? ".openclaw/tmp" : ".";
+    const name = kind === "checkout" ? "owned" : "node-coverage-owned";
+    const owned = await f.file(path.join(prefix, name, "state", "proof"));
+    f.target.denyMutations = { prefixes: [path.dirname(owned)] };
+    const result = await f.run();
+    expect(result).toMatchObject({ entriesRemoved: 0, filesRemoved: 0, deferred: 1 });
+    expect(result.errors[0]).toContain("denied");
+    expect(await fs.readFile(owned, "utf8")).toBe("proof");
+    expect(await fs.readdir(path.join(f.root, prefix))).toEqual([name]);
+  },
+);
+
+it.each(["checkout", "coverage"] as const)(
+  "refreshes %s mutation policy on an existing cursor",
+  async (kind) => {
+    const f = await fixture();
+    f.target.kind = kind;
+    const prefix = kind === "checkout" ? ".openclaw/tmp" : ".";
+    const first = await f.file(path.join(prefix, "node-coverage-first", "proof"));
+    const second = await f.file(path.join(prefix, "node-coverage-second", "proof"));
+    f.target.denyMutations = { prefixes: [path.dirname(first)] };
+    let preparations = 0;
+    let pressured = false;
+    const pressure = new ScratchCleanupPressureError("pause before claiming");
+    f.target.prepare = async () => {
+      pressured = ++preparations > 1;
+    };
+    await expect(
+      cleanScratch({
+        targets: [f.target],
+        now,
+        cursor: f.cursor,
+        pause: async () => {},
+        assertCurrent() {
+          if (pressured) {
+            throw pressure;
+          }
+        },
+      }),
+    ).rejects.toBe(pressure);
+    expect(f.cursor.filesystem).toBeDefined();
+    delete f.target.prepare;
+    f.target.denyMutations = { prefixes: [path.dirname(second)] };
+    const result = await f.run();
+    expect(result.entriesRemoved).toBe(1);
+    expect(result.errors.some((error) => error.includes("denied"))).toBe(true);
+    await expect(fs.stat(first)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(second, "utf8")).toBe("proof");
+  },
+);
+
+it.each(["file", "subtree"] as const)(
+  "keeps protected %s bytes during direct worker removal",
+  async (kind) => {
+    const f = await fixture();
+    const relativePath = ".openclaw/tmp/.reclaim-existing";
+    const owned = await f.file(`${relativePath}/state/proof`);
+    const entry = await fs.stat(path.join(f.root, relativePath));
+    const policy = { prefixes: [kind === "file" ? owned : path.dirname(owned)] };
+    const result = await walkScratchTree(
+      {
+        type: "scratch",
+        decision: new SharedArrayBuffer(4),
+        root: f.root,
+        relativePath,
+        identity: { dev: entry.dev, ino: entry.ino },
+        cutoff: now,
+        remaining: 100,
+        remove: true,
+        removedBefore: 0,
+        denyMutations: structuredClone(policy),
+      },
+      () => {},
+      async () => {},
+    );
+    expect(result.error).toContain("denied");
+    expect(await fs.readFile(owned, "utf8")).toBe("proof");
+  },
+);
+
+it.each(["checkout", "coverage"] as const)(
+  "honors current policy for a pending %s claim",
+  async (kind) => {
+    const f = await fixture();
+    f.target.kind = kind;
+    const relativePath =
+      kind === "checkout" ? ".openclaw/tmp/.reclaim-existing" : "node-coverage-existing";
+    const owned = await f.file(`${relativePath}/state/proof`);
+    f.target.denyMutations = { prefixes: [path.dirname(owned)] };
+    f.cursor.root = f.root;
+    f.cursor.kind = kind;
+    f.cursor.pending = relativePath;
+    const result = await f.run();
+    expect(result.filesRemoved).toBe(0);
+    expect(result.errors.some((error) => error.includes("denied"))).toBe(true);
+    expect(await fs.readFile(owned, "utf8")).toBe("proof");
+    expect(await fs.readdir(path.join(f.root, relativePath))).toEqual(["state"]);
+  },
+);
 
 it("retains a replacement entry when identity changes after expiry inspection", async () => {
   const f = await fixture();

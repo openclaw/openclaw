@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import path from "node:path";
-import { root as openRoot, type Root } from "@openclaw/fs-safe/root";
+import { root as openRoot, type DenyMutationPolicy, type Root } from "@openclaw/fs-safe/root";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { SCRATCH_TTL_MS } from "../shared/scratch-expiry.js";
 import { hasErrnoCode } from "./errno.js";
@@ -21,11 +21,14 @@ import { WorkerTaskPool } from "./worker-task-pool.js";
 const MAX_TOP_LEVEL_ENTRIES = 256;
 const MAX_TOP_LEVEL_NAMES = 4096;
 const DELETE_BATCH_DELAY_MS = 100;
+const CHECKOUT_SCRATCH_DIR = path.join(".openclaw", "tmp");
 
 export type ScratchCleanupTarget = {
   root: string;
   kind: "checkout" | "coverage";
   isLive: () => boolean;
+  isProtectedEntry?: (name: string) => boolean;
+  denyMutations?: DenyMutationPolicy;
   prepare?: () => Promise<void>;
 };
 
@@ -140,7 +143,7 @@ export async function cleanScratch(params: {
           throw new Error("scratch root uses a symlink; entry retained");
         }
         cursor.entries = cursor.filesystem.entries(
-          target.kind === "checkout" ? ".openclaw/tmp" : ".",
+          target.kind === "checkout" ? CHECKOUT_SCRATCH_DIR : ".",
           { order: "filesystem", symlinks: "reject" },
         );
       }
@@ -161,7 +164,10 @@ export async function cleanScratch(params: {
               await params.pause(DELETE_BATCH_DELAY_MS);
               await target.prepare?.();
             }
-            await root.remove(relativePath, { assertBeforeMutation: assertIdle });
+            await root.remove(relativePath, {
+              assertBeforeMutation: assertIdle,
+              denyMutations: target.denyMutations,
+            });
             result.filesRemoved++;
             result.bytesRemoved += stat.isFile ? stat.size : 0;
           } else {
@@ -216,6 +222,7 @@ export async function cleanScratch(params: {
               decision: authority.buffer,
               root: target.root,
               relativePath,
+              denyMutations: target.denyMutations,
               identity: { dev: stat.dev, ino: stat.ino, exactIdentity: stat.exactIdentity },
               cutoff,
               remaining: SCRATCH_MAX_ENTRIES - (remove ? removalVisits : result.scanned),
@@ -224,7 +231,10 @@ export async function cleanScratch(params: {
             },
             {
               signal: params.signal,
-              inputBytes: Buffer.byteLength(target.root) + Buffer.byteLength(relativePath),
+              inputBytes:
+                Buffer.byteLength(target.root) +
+                Buffer.byteLength(relativePath) +
+                Buffer.byteLength(JSON.stringify(target.denyMutations ?? null)),
               onNotification: (value) => {
                 // SAFETY: The private filesystem worker sends only this task's progress receipt.
                 progress(value as ScratchTreeResult);
@@ -270,6 +280,16 @@ export async function cleanScratch(params: {
         let relativePath = cursor.pending;
         let stat: Awaited<ReturnType<Root["stat"]>>;
         if (relativePath !== undefined) {
+          const name = path.basename(relativePath);
+          if (
+            path.dirname(relativePath) ===
+              (target.kind === "checkout" ? CHECKOUT_SCRATCH_DIR : ".") &&
+            (target.kind !== "checkout" || !name.startsWith(".reclaim-")) &&
+            target.isProtectedEntry?.(name)
+          ) {
+            delete cursor.pending;
+            continue;
+          }
           try {
             stat = await root.stat(relativePath);
           } catch (error) {
@@ -287,6 +307,10 @@ export async function cleanScratch(params: {
             break;
           }
           names++;
+          if (target.isProtectedEntry?.(next.value.name)) {
+            await countInspection();
+            continue;
+          }
           if (
             target.kind === "coverage" &&
             (!next.value.isDirectory || !/^node-coverage-.+/u.test(next.value.name))
@@ -295,7 +319,7 @@ export async function cleanScratch(params: {
             continue;
           }
           relativePath = path.join(
-            target.kind === "checkout" ? ".openclaw/tmp" : ".",
+            target.kind === "checkout" ? CHECKOUT_SCRATCH_DIR : ".",
             next.value.name,
           );
           stat = next.value;
@@ -316,6 +340,8 @@ export async function cleanScratch(params: {
               );
               await root.move(original, claimed, {
                 overwrite: true,
+                // Cursor Roots survive passes; mutation policy belongs to the current target.
+                denyMutations: target.denyMutations,
                 assertBeforeMutation: () => {
                   assertIdle();
                   const current = lstatSync(path.join(target.root, original), { bigint: true });
