@@ -707,14 +707,14 @@ struct GatewayNetworkPathRecoveryTests {
                 supportedProtocols: 3...4,
                 now: start.advanced(by: .seconds(20)))
             #expect(lost.deadline == start.advanced(by: .seconds(36)))
-            // A pending device-token retry keeps its own short delay and borrows nothing.
+            // Transport loss with a pending device-token retry waits the full 30 seconds and borrows nothing.
             var pending = backoff
             pending.record(
                 error: loss,
                 pendingDeviceTokenRetry: true,
                 supportedProtocols: 3...4,
                 now: start.advanced(by: .seconds(20)))
-            #expect(pending.deadline == start.advanced(by: .milliseconds(20250)))
+            #expect(pending.deadline == start.advanced(by: .seconds(50)))
         }
     }
 

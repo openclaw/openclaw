@@ -693,6 +693,7 @@ public actor GatewayChannelActor {
             try self.requireCurrentConnection(connectionGeneration)
             if self.recoveryHandshakeDeadline?.isCancelled == true { throw RetryAfterRecoveryWake() }
             self.recoveryHandshakeDeadline = nil
+            self.pendingDeviceTokenRetry = false
             let outcome = try await self.handleConnectResponse(
                 response,
                 identity: identity,
@@ -775,9 +776,9 @@ extension GatewayChannelActor {
         connectionGeneration: UInt64,
         to params: inout [String: ProtoAnyCodable])
     {
-        if self.pendingDeviceTokenRetry,
-           selectedAuth.authDeviceToken != nil || selectedAuth.suppressedDeviceTokenRetry
-        {
+        // An attached device token stays pending until the Gateway answers it (sendConnect);
+        // only a suppressed retry is settled before the request leaves.
+        if self.pendingDeviceTokenRetry, selectedAuth.suppressedDeviceTokenRetry {
             self.pendingDeviceTokenRetry = false
         }
         self.lastAuthSource = selectedAuth.authSource
