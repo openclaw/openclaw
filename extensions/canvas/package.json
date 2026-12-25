@@ -8,7 +8,7 @@
     "@openclaw/plugin-sdk": "workspace:*"
   },
   "dependencies": {
-    "typebox": "1.4.5"
+    "typebox": "1.4.10"
   },
   "openclaw": {
     "extensions": [

@@ -8,8 +8,8 @@
   },
   "type": "module",
   "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "0.99.1",
-    "@agentclientprotocol/codex-acp": "2.3.0",
+    "@agentclientprotocol/claude-agent-acp": "0.118.1",
+    "@agentclientprotocol/codex-acp": "2.16.1",
     "@openclaw/fs-safe": "0.29.1",
     "acpx": "0.27.2",
     "smol-toml": "1.9.1",

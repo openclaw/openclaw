@@ -8,7 +8,7 @@
   },
   "type": "module",
   "dependencies": {
-    "@muse-code/sdk": "1.4.25"
+    "@muse-code/sdk": "1.5.0"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"

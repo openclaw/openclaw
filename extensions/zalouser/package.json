@@ -8,8 +8,8 @@
   },
   "type": "module",
   "dependencies": {
-    "typebox": "1.4.5",
-    "zca-js": "2.2.0",
+    "typebox": "1.4.10",
+    "zca-js": "2.4.0",
     "zod": "4.6.7"
   },
   "devDependencies": {

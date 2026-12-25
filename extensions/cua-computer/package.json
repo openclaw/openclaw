@@ -9,7 +9,7 @@
   "type": "module",
   "dependencies": {
     "@openclaw/fs-safe": "0.29.1",
-    "@trycua/cua-driver": "0.37.0",
+    "@trycua/cua-driver": "0.76.8",
     "rastermill": "0.4.2",
     "zod": "4.6.7"
   },

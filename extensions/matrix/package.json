@@ -8,13 +8,13 @@
   },
   "type": "module",
   "dependencies": {
-    "@matrix-org/matrix-sdk-crypto-nodejs": "0.6.6",
+    "@matrix-org/matrix-sdk-crypto-nodejs": "0.8.0",
     "@matrix-org/matrix-sdk-crypto-wasm": "18.9.2",
     "@openclaw/fs-safe": "0.29.1",
-    "fake-indexeddb": "6.2.8",
-    "markdown-it": "15.0.3",
+    "fake-indexeddb": "6.2.9",
+    "markdown-it": "15.1.0",
     "matrix-js-sdk": "44.0.0",
-    "typebox": "1.4.5",
+    "typebox": "1.4.10",
     "zod": "4.6.7"
   },
   "devDependencies": {

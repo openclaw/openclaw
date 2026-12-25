@@ -9,16 +9,16 @@
   "type": "module",
   "dependencies": {
     "@azure/identity": "4.14.1",
-    "@microsoft/teams.api": "2.1.1",
-    "@microsoft/teams.apps": "2.1.1",
+    "@microsoft/teams.api": "2.3.0",
+    "@microsoft/teams.apps": "2.3.0",
     "express": "5.3.0",
-    "typebox": "1.4.5",
+    "typebox": "1.4.10",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@microsoft/teams.common": "2.1.1",
     "@openclaw/plugin-sdk": "workspace:*",
-    "jose": "6.2.18",
+    "jose": "6.3.1",
     "openclaw": "workspace:*"
   },
   "peerDependencies": {

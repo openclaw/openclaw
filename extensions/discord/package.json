@@ -9,12 +9,12 @@
   "type": "module",
   "dependencies": {
     "@discordjs/voice": "0.19.2",
-    "discord-api-types": "0.38.62",
+    "discord-api-types": "0.38.64",
     "libopus-wasm": "0.5.1",
     "mdast-util-from-markdown": "2.1.0",
-    "typebox": "1.4.5",
+    "typebox": "1.4.10",
     "undici": "8.14.1",
-    "ws": "8.23.0",
+    "ws": "8.23.3",
     "zod": "4.6.7"
   },
   "devDependencies": {

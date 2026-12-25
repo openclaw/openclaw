@@ -9,10 +9,10 @@
   ],
   "dependencies": {
     "@shinyoshiaki/binary-data": "0.6.1",
-    "jose": "6.2.18",
+    "jose": "6.3.1",
     "libopus-wasm": "0.5.1",
-    "werift": "0.25.2",
-    "ws": "8.23.0",
+    "werift": "0.29.4",
+    "ws": "8.23.3",
     "zod": "4.6.7"
   },
   "devDependencies": {
