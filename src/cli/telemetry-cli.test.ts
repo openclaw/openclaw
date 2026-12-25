@@ -6,8 +6,14 @@ import { registerTelemetryCli } from "./telemetry-cli.js";
 
 const mocks = await vi.hoisted(async () => {
   const { createCliRuntimeMock } = await import("./test-runtime-mock.js");
+  class MockExitError extends Error {
+    constructor(public readonly exitCode: number) {
+      super(`exit ${exitCode}`);
+    }
+  }
   return {
     ...createCliRuntimeMock(vi),
+    MockExitError,
     getRuntimeConfig: vi.fn(),
     transformConfigFileWithRetry: vi.fn(),
     buildTelemetryPayload: vi.fn(),
@@ -29,15 +35,9 @@ vi.mock("../infra/telemetry.js", () => ({
   buildTelemetryUserAgent: mocks.buildTelemetryUserAgent,
   resolveTelemetryStatus: mocks.resolveTelemetryStatus,
 }));
-class MockExitError extends Error {
-  constructor(public readonly exitCode: number) {
-    super(`exit ${exitCode}`);
-  }
-}
-
 vi.mock("../runtime.js", () => ({
   defaultRuntime: mocks.defaultRuntime,
-  ExitError: MockExitError,
+  ExitError: mocks.MockExitError,
 }));
 
 const config: OpenClawConfig = {
