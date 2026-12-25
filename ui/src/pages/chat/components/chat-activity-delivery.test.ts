@@ -218,8 +218,9 @@ it("reads a recipient's outcome from the payload as well as the send result", ()
   const results = [
     { ok: true, result: { channel: "chat" }, payload: { messageId: "message-1" } },
     { ok: true, payload: { status: "suppressed" } },
+    { ok: true, result: { channel: "chat" }, payload: { deliveryStatus: "suppressed" } },
   ];
-  expectSummary([{ ...call, details: { ...call.details, results } }], "1 sent · 1 not sent");
+  expectSummary([{ ...call, details: { ...call.details, results } }], "1 sent · 2 not sent");
 });
 
 it.each([

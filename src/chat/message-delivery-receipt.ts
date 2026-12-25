@@ -62,15 +62,14 @@ function readTargetState(entry: Record<string, unknown>): DeliveryTargetState {
       return "queued";
     }
   }
-  const receipt = asOptionalRecord(entry.result) ?? payload ?? entry;
-  const status = singleSendStatus(receipt);
+  const receipts = [asOptionalRecord(entry.result), payload, entry].filter(
+    (receipt) => receipt !== undefined,
+  );
+  const status = receipts.map(singleSendStatus).find(Boolean);
   if (status) {
     return status === "partial_failed" ? "partial" : status;
   }
-  if (entry.sentBeforeError === true) {
-    return "unknown";
-  }
-  if (receipt.status === "suppressed" || payload?.status === "suppressed") {
+  if (receipts.some((receipt) => receipt.status === "suppressed")) {
     return "suppressed";
   }
   if (entry.ok !== true) {
