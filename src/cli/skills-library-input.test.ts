@@ -149,11 +149,10 @@ it.each([
 
 it.each([
   ["create", ""],
-  ["create", "   "],
   ["update", ""],
   ["import", ""],
 ] as const)(
-  "rejects a blank %s source %j without uploading the current directory",
+  "rejects an empty %s source %j without uploading the current directory",
   async (command, source) => {
     const { directory, write } = inputFixture();
     await write("SKILL.md", "current directory skill that must not be uploaded");
@@ -186,7 +185,7 @@ it.each([
       cwdSpy.mockRestore();
     }
     expect(defaultRuntime.error).toHaveBeenCalledWith(
-      expect.stringMatching(/Skill source path must not be blank/),
+      expect.stringMatching(/Skill source path must not be empty/),
     );
     const saved = rpc()
       .mock.calls.filter((call) => call[0] === "skills.library.save")

@@ -410,8 +410,8 @@ async function readLibraryInput(input: string): Promise<{
   content: string;
   files?: SkillLibraryFile[];
 }> {
-  if (!input.trim()) {
-    throw new Error("Skill source path must not be blank.");
+  if (input === "") {
+    throw new Error("Skill source path must not be empty.");
   }
   const root = path.resolve(input);
   const info = await fs.lstat(root);
