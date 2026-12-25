@@ -94,7 +94,9 @@ export function prepareChatSessionAbort(
   const commands = captureExecRequestCancellation(
     {
       sessionKey: params.sessionKey,
-      sessionId: params.requiredSessionId,
+      sessionId:
+        params.requiredSessionId ??
+        (params.stopSource === "operator-revocation" ? params.sessionId : undefined),
       agentId: params.agentId,
     },
     (identity) =>
