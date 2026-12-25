@@ -558,8 +558,8 @@ export async function recoverEmbeddedRunAttempt(input: {
   const runContext = getAgentRunContext(params.runId);
   const canFallback =
     runInput.fallbackConfigured &&
-    params.isFinalFallbackAttempt === false &&
-    runContext !== undefined;
+    runContext !== undefined &&
+    (params.isFinalFallbackAttempt === false || (await params.modelWorkState?.offline) === true);
   const failoverRefusal =
     canFallback &&
     !promptError &&
@@ -613,6 +613,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       failoverEligible: currentAttemptReplaySafe || canHandOffSilentTurn,
       fallbackAfterRetry:
         failureReason === "timeout" &&
+        !commandStillRunning &&
         settledRunTools &&
         canContinueTranscript &&
         canContinueToolResults,

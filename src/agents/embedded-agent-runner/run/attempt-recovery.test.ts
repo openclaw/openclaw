@@ -850,6 +850,19 @@ describe("recoverEmbeddedRunAttempt", () => {
       });
     });
 
+    it.each([true, false])("lets the last model hand back if offline: %s", async (offline) => {
+      const { recovery } = await recoverAfterTransportDrop({
+        ...overCap,
+        errorMessage: "402 insufficient credits",
+        isFinalFallbackAttempt: true,
+        modelWorkState: { hasModelWork: true, offline: Promise.resolve(offline) },
+      });
+      expect(recovery).toEqual({
+        action: "proceed",
+        ...(offline ? { settledToolContinuation: "model_fallback" } : {}),
+      });
+    });
+
     it("continues after a billing rejection following settled tools", async () => {
       const fixture = await recoverAfterTransportDrop({
         ...overCap,
