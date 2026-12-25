@@ -49,8 +49,11 @@ export const EXEC_MANUAL_COLLECTION_FOLLOW_UP =
   "Automatic completion wake is unavailable after ending this turn. If the task needs this result, use poll with a timeout to collect it before ending the turn, unless another continuation is already arranged.";
 export const MAX_EXEC_YIELD_MS = 120_000;
 
-export function renderProcessFollowUp(toolName = "process"): string {
-  return `Use ${toolName} (${PROCESS_TOOL_ACTIONS.join("/")}) to control it. New output while it runs does not start another turn. Ending the turn does not stop it; use ${toolName} kill when it is no longer needed. This is not a saved, restartable automation.`;
+export function renderProcessFollowUp(toolName = "process", endsWithTask = false): string {
+  const lifetime = endsWithTask
+    ? "A plain reply ends your task and stops this command"
+    : "Ending the turn does not stop it";
+  return `Use ${toolName} (${PROCESS_TOOL_ACTIONS.join("/")}) to control it. New output while it runs does not start another turn. ${lifetime}; use ${toolName} kill when it is no longer needed. This is not a saved, restartable automation.`;
 }
 
 export const EXEC_WAIT_RECIPE =
@@ -64,6 +67,7 @@ type ExitWakeFacts = {
   exitWakeAfterYield?: true;
   resumesYieldedRun?: boolean;
   requiredSubagentHandoff?: true;
+  startedByTaskRunId?: string;
   processActivity?: { deadlineAtMs?: number };
 };
 
@@ -101,7 +105,7 @@ export function buildBackgroundExecFollowUp(
       `${exitWake} now; do not poll it or start another command for the same result. ${EXEC_WAIT_RECIPE}`,
     otherRunning.length > 0 &&
       `Also running in this conversation: ${otherRunning.join("; ")}. Keep one command per awaited result.`,
-    renderProcessFollowUp(),
+    renderProcessFollowUp(undefined, session.startedByTaskRunId !== undefined),
     !exitWake && EXEC_MANUAL_COLLECTION_FOLLOW_UP,
   ]
     .filter(Boolean)

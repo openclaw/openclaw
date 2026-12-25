@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonExtractText, jsonValid } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
+  executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
   prepareSqliteQueryIterator,
   prepareSqliteQueryTakeFirstSync,
@@ -13,6 +14,7 @@ import {
   assertCurrentSessionTranscriptHeader,
   findSessionTranscriptHeader,
 } from "./session-entry-codec.js";
+import { selectSessionTranscriptIndexStatus } from "./session-transcript-index.js";
 import { iterateTranscriptPayloadRows } from "./session-transcript-read-bytes.js";
 import {
   decodeSessionTranscriptReportFacts,
@@ -27,7 +29,7 @@ type CustomTranscriptSelection = { type: string; candidates: Set<number> };
 function readReportCandidates(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
-  includeTail: boolean,
+  tail?: { seq: number; linear: boolean },
 ) {
   // Compressed facts need validation even when the requested report is absent.
   // Skip only valid, plain messages with a stored final type.
@@ -42,33 +44,20 @@ function readReportCandidates(
       )
       .where("session_id", "=", sessionId)
       .where((eb) => {
+        if (tail?.linear) {
+          return eb("seq", "in", [0, tail.seq]);
+        }
         const required = eb.or([
           eb("event_json", "is", null),
           eb("navigation_last_type", "is", null),
           eb("navigation_last_type", "!=", "message"),
           eb(jsonValid(database.db, eb.ref("event_json")), "=", 0),
         ]);
-        if (!includeTail) {
-          return required;
-        }
-        const last = db
-          .selectFrom("transcript_events")
-          .select((tail) =>
-            tail
-              .case()
-              .when("navigation_last_type", "=", "message")
-              .then(tail.ref("seq"))
-              .end()
-              .as("last_message_seq"),
-          )
-          .where("session_id", "=", sessionId)
-          .orderBy("seq", "desc")
-          .limit(1);
-        return eb("seq", "<=", last).and(required.or("seq", "=", last));
+        return tail ? required.or("seq", "=", tail.seq) : required;
       })
-      .orderBy("seq", includeTail ? "desc" : "asc"),
+      .orderBy("seq", "asc"),
   );
-  return readReportFacts(rows, undefined, includeTail);
+  return readReportFacts(rows);
 }
 
 export function readUnconditionalReportParent(
@@ -78,20 +67,45 @@ export function readUnconditionalReportParent(
   if (isPostgresSqlConnection(database.db)) {
     return undefined;
   }
+  const controls = getSessionKysely(database.db)
+    .selectFrom("transcript_event_identities")
+    .select("seq")
+    .where("session_id", "=", sessionId)
+    .where("event_type", "in", ["leaf", "branch_summary", "compaction", "reset"]);
+  const tail = executeSqliteQueryTakeFirstSync(
+    database.db,
+    selectSessionTranscriptIndexStatus(database.db, sessionId)
+      .innerJoin("transcript_events as tail", (join) =>
+        join.on("tail.session_id", "=", sessionId).onRef("tail.seq", "=", "latest.seq"),
+      )
+      .where("tail.navigation_last_type", "=", "message")
+      .select(["state.active_event_count", "state.leaf_event_id"])
+      .select((eb) => eb.exists(controls).as("has_controls")),
+  );
+  if (!tail) {
+    return undefined;
+  }
+  const linear =
+    !tail.needs_reconcile && !tail.has_controls && tail.active_event_count === tail.latestSeq;
   let parent: string | undefined;
-  for (const { facts } of readReportCandidates(database, sessionId, true)) {
-    if (parent !== undefined) {
-      continue;
-    }
-    if (facts.kind === "link") {
-      parent = facts.id;
+  for (const { seq, facts, event } of readReportCandidates(database, sessionId, {
+    seq: tail.latestSeq,
+    linear,
+  })) {
+    if (seq !== tail.latestSeq) {
+      if (linear && !findSessionTranscriptHeader([event])) {
+        return undefined;
+      }
     } else if (facts.kind === "canonical" && facts.entry.type === "message") {
+      if (linear && facts.entry.appendMode === "side") {
+        return undefined;
+      }
       parent = facts.entry.id;
-    } else {
-      return undefined;
+    } else if (facts.kind === "link") {
+      parent = facts.id;
     }
   }
-  return parent;
+  return !linear || parent === tail.leaf_event_id ? parent : undefined;
 }
 
 export function canRuleOutTranscriptReport(
@@ -103,7 +117,7 @@ export function canRuleOutTranscriptReport(
     return false;
   }
   let scanned = false;
-  for (const { facts } of readReportCandidates(database, sessionId, false)) {
+  for (const { facts } of readReportCandidates(database, sessionId)) {
     scanned = true;
     if (
       facts.kind === "canonical" &&
@@ -179,7 +193,6 @@ export function buildTranscriptReportNavigation(
 function* readReportFacts(
   rows: Iterable<ReportPayloadRow>,
   customSelection?: CustomTranscriptSelection,
-  newestFirst = false,
 ) {
   function compressedFacts(report: unknown): SessionTranscriptReportFacts {
     const facts = decodeSessionTranscriptReportFacts(report);
@@ -193,9 +206,9 @@ function* readReportFacts(
   for (const row of rows) {
     hasRows = true;
     const event: unknown = row.event_json === null ? undefined : JSON.parse(row.event_json);
-    if (row.event_json !== null && (!header || newestFirst)) {
-      header = findSessionTranscriptHeader([event]) ?? header;
-      if (header && !newestFirst) {
+    if (row.event_json !== null && !header) {
+      header = findSessionTranscriptHeader([event]);
+      if (header) {
         assertCurrentSessionTranscriptHeader(header);
       }
     }

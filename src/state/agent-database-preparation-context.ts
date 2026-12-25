@@ -7,7 +7,7 @@ export type AgentInputRecoveryAdmission = {
   sessions: ReadonlyMap<string, Promise<void>>;
   completion: Promise<void>;
   prioritize?: (sessionKey: string) => void;
-  deferred?: ReadonlyMap<string, () => Promise<void>> & {
+  deferred?: ReadonlyMap<string, (() => Promise<void>) & { settled?: Promise<void> }> & {
     readonly pending?: ReadonlySet<Promise<void>>;
   };
 };
@@ -24,6 +24,7 @@ export type AgentDatabasePreparation = {
       signal?: AbortSignal;
       forWrite?: boolean;
       forInput?: boolean;
+      waitForAccess?: boolean;
       sessionKey?: string;
     },
   ): Promise<void> | undefined;
@@ -114,6 +115,7 @@ export function waitForAgentInputAdmission(
     env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
     owner?: AgentDatabasePreparation;
+    rejectWhileAccessUnavailable?: boolean;
   },
 ): Promise<void> | undefined {
   const owner = options.owner ?? preparation.getStore()?.();
@@ -140,6 +142,7 @@ export function waitForAgentInputAdmission(
       forWrite: recovering(selected) ? undefined : true,
       sessionKey,
       forInput: !recovering(selected),
+      waitForAccess: !options.rejectWhileAccessUnavailable,
     });
   return (async () => {
     let sessionKey = options.sessionKey;

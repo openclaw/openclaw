@@ -2,7 +2,11 @@ import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { isMemberRole, MAX_MEMBERS } from "../../../packages/openclaw-id-protocol/src/index.js";
-import { discoveryErrorCode, OpenClawIdSetupRefusal } from "./authority-result.js";
+import {
+  discoveryErrorCode,
+  OpenClawIdSetupError,
+  OpenClawIdSetupRefusal,
+} from "./authority-result.js";
 import type { OpenClawIdAccount, UpgradeMember } from "./claw-store.js";
 import { pendingInitialSetup } from "./client-trust.js";
 import type { BindingApproval } from "./joint-binding.js";
@@ -245,9 +249,16 @@ export function createProductionSetup(
         }
         const trust = authority.current()?.client_trust;
         const pending = pendingInitialSetup(trust);
+        if (
+          params.action === "setup_resume" &&
+          pending &&
+          trust?.publicBinding?.accountId !== accountId
+        ) {
+          throw new OpenClawIdSetupError("setup_account_mismatch");
+        }
         const approval =
           params.action === "setup_resume"
-            ? pending && trust?.publicBinding?.accountId === accountId
+            ? pending
               ? {
                   request: pending.request,
                   bindingDigest: pending.bindingDigest,

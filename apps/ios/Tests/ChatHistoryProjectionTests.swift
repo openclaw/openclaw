@@ -138,7 +138,17 @@ final class ChatHistoryProjectionTests: XCTestCase {
         let long = String(repeating: "Trail ", count: 600)
         XCTAssertEqual(
             ChatUserMessageDisclosurePolicy.forwardedPreview(long),
-            ChatUserMessageDisclosurePolicy.collapsedPreview(long))
+            String(long.prefix(700)).trimmingCharacters(in: .whitespaces))
+    }
+
+    func testLongUserMessageKeepsTheTextOfItsLastVisibleLine() {
+        XCTAssertNil(ChatUserMessageDisclosurePolicy.collapsedPreview(String(repeating: "a", count: 700)))
+        let long = String(repeating: "Trail ", count: 200) + "end"
+        XCTAssertEqual(ChatUserMessageDisclosurePolicy.collapsedPreview(long), long)
+        let list = (1...30).map { "- Stop \($0)" }
+        XCTAssertEqual(
+            ChatUserMessageDisclosurePolicy.collapsedPreview(list.joined(separator: "\n")),
+            list.prefix(13).joined(separator: "\n"))
     }
 
     func testWorkReplyClassificationPreservesVisibleText() {

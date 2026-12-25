@@ -51,6 +51,7 @@ import { loadUsageOverviewSqlFromCache } from "./session-cost-usage-cache-runtim
 import { createUsageCacheWrite } from "./session-cost-usage-cache.fixtures.test-support.js";
 import { writeSessionCostUsageRollupsInDatabase } from "./session-cost-usage-cache.kernel.js";
 import { readSessionCostUsageRollupRows as readRollups } from "./session-cost-usage-cache.test-support.js";
+import { createUsageArchiveIndex } from "./session-cost-usage-collection.js";
 import {
   listUsageCountedTranscriptStats as listTranscripts,
   resolveUsageCostTranscriptFile as resolveTranscript,
@@ -59,6 +60,7 @@ import { createUsageRollupEntry } from "./session-cost-usage-fixtures.test-suppo
 import { readForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
 import { readUsageOverviewBatch } from "./session-cost-usage-overview-batch.js";
 import { usageCostPartitionKey } from "./session-cost-usage-partitions.js";
+import { readSessionUsageArchiveUpdatesInDatabase } from "./session-cost-usage-partitions.worker.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import { QUARTER_MS } from "./session-cost-usage-quarters.js";
 import {
@@ -69,6 +71,7 @@ import {
   appendSessionUsageRollupContribution,
   createSessionUsageRollupData,
 } from "./session-cost-usage-rollup.js";
+import { observeUsageWorkerReads } from "./session-cost-usage-worker-io.test-support.js";
 import {
   discoverAllSessions,
   loadCostUsageSummary,
@@ -736,6 +739,88 @@ describe("usage archive identity", () => {
     await expectTotal("main", 17, scoped);
     await refreshCostUsageCacheForAgent({ ...main, config: scoped, sessionFiles: [file] });
     expect(readRollups("main").map((row) => row.key)).toEqual([file]);
+  });
+
+  it("reads only the requested plain archive alias and preserves unrelated usage until full refresh", async () => {
+    const probe = await observeUsageWorkerReads(state.stateDir, []);
+    await probe.run(async () => {
+      const manager = transcript();
+      const primary = path.join(state.sessionsDir(), manager.getSessionId() + ".jsonl");
+      const archive = primary + ".reset." + archiveStamp;
+      await fs.mkdir(state.sessionsDir(), { recursive: true });
+      await fs.writeFile(archive, serialize(manager));
+      await fs.utimes(archive, new Date(archiveTime), new Date(archiveTime));
+      const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+      ensureSessionUsageTables(db);
+      const unrelated = Array.from({ length: 20 }, (_, i) => state.statePath(`gone-${i}.jsonl`));
+      const add = db.prepare(
+        "INSERT INTO session_usage_sources (rollup_key, pricing_fingerprint, rollup_updated_at) VALUES (?, 'fixture', 1)",
+      );
+      for (const key of [archive, ...unrelated]) {
+        add.run(key);
+      }
+      const keys = () =>
+        db
+          .prepare("SELECT rollup_key FROM session_usage_sources ORDER BY rollup_key")
+          .all()
+          .map((row) => row.rollup_key);
+      const observed = async () =>
+        (await probe.read()).flatMap((row) => (row.kind === "archive-row" ? [row.key] : []));
+      expect(await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [archive] })).toBe(
+        "refreshed",
+      );
+      expect(await observed()).toEqual([archive]);
+      expect(keys()).toEqual([primary, ...unrelated].toSorted());
+      expect(
+        await cachedSessions({
+          ...main,
+          sessions: [{ sessionId: manager.getSessionId(), sessionFile: archive }],
+          requestRefresh: false,
+        }),
+      ).toMatchObject({ summaries: [{ totalTokens: 17, totalCost: 0.017 }] });
+      await probe.clear();
+      const result = await overview();
+      if ("refusal" in result || !result.aggregate) {
+        throw new Error("Expected the refreshed archive in the overview");
+      }
+      expect(result.staleSessionFiles).toEqual([]);
+      expect(readUsageOverviewBatch(result.aggregate)).toMatchObject([{ totalTokens: 17 }]);
+      const overviewReads = await probe.read();
+      expect(overviewReads.some((row) => row.kind === "archive-query")).toBe(true);
+      expect(overviewReads.filter((row) => row.kind === "archive-row")).toEqual([]);
+      await probe.clear();
+      expect(await refreshCostUsageCacheForAgent(main)).toBe("refreshed");
+      expect(await observed()).toEqual([primary, ...unrelated].toSorted());
+      expect(keys()).toEqual([primary]);
+    });
+  });
+
+  it("keeps equal-time recovery candidates in SQLite key order for a multi-key lookup", () => {
+    const primary = state.statePath("current.jsonl");
+    const alias = (name: string) => state.statePath(name + ".jsonl.reset." + archiveStamp);
+    const earlier = alias("\ue000");
+    const later = alias("\u{10000}");
+    const aliases = [
+      later,
+      ...Array.from({ length: 199 }, (_, n) => alias(String(n))),
+      earlier,
+      later,
+    ];
+    const index = expectDefined(
+      createUsageArchiveIndex([[primary, { kind: "jsonl", sourcePath: primary, aliases }]]),
+      "plain archive aliases",
+    );
+    const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+    ensureSessionUsageTables(db);
+    const add = db.prepare(
+      "INSERT INTO session_usage_sources (rollup_key, pricing_fingerprint, rollup_updated_at) VALUES (?, 'fixture', 1)",
+    );
+    add.run(later);
+    add.run(earlier);
+    for (const [key, stamp] of readSessionUsageArchiveUpdatesInDatabase(db, index)) {
+      index.remember(key, stamp);
+    }
+    expect(index.recoveryKeys(primary)).toEqual([primary, earlier, later]);
   });
 
   it.each(["legacy", "in-place", "renamed"])(

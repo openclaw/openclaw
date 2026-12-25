@@ -8,6 +8,7 @@ import {
   createChatFlowE2eSuite,
   installMockGateway,
 } from "./chat-flow.test-support.ts";
+import { expectTranscriptFailure } from "./chat-presentation.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 
@@ -28,12 +29,13 @@ function recoverySession(id: string, label: string) {
   };
 }
 async function openFailure(page: Page, message: string) {
-  const failure = page.locator(".chat-error").filter({ hasText: message });
-  await failure.locator(".app-toast__message").waitFor();
-  expect(await failure.locator(".app-toast__message").textContent()).toBe(message);
+  const failure = await expectTranscriptFailure(page, message);
+  await failure.getByRole("alert").waitFor();
   expect(
     await failure
-      .locator(".app-toast__description, details, [aria-expanded], .lazy-view-error__detail")
+      .locator(
+        ".chat-run-failure__description, .chat-run-failure__details, details, [aria-expanded], .lazy-view-error__detail",
+      )
       .count(),
   ).toBe(0);
   return failure;

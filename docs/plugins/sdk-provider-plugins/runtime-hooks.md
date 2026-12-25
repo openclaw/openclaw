@@ -245,6 +245,14 @@ Hook contracts:
   receives config, environment, and a cancellation signal. A cancelled preparation must reject, not report a missing login.
 - `classifyFailoverReason` returns a reason, or `{ reason, retryDelaysMs? }`. Each array entry is the exact wait in
   milliseconds before the next same-model retry; its length caps the retries. Do not add your own retry loop.
+- `prepareRuntimeAuthV2` and `prepareRuntimeAuth` can return `fallbackPricing` when prices depend on the credential:
+  `{ provider, modelId, baseUrl, rates }`. `rates` takes `input`, `output`, `cacheRead`, and `cacheWrite` in USD per million
+  tokens. The host fills only prices the model lists in `cost.unpriced`, so a set price, including `0`, wins. The provider,
+  model ID, and final base URL must match exactly. The host ignores the quote when the model has `tieredPricing`, or when
+  request or model headers replace the provider's own auth. Leave out rates you do not know. If you only quote prices,
+  return `ctx.apiKey` with `exchanged: false`. Otherwise the host treats the key as exchanged and skips the configured
+  `authHeader`. See
+  [Model prices](/gateway/config-tools/custom-providers#model-prices).
 - `matchesContextOverflowError` and `classifyFailoverReason` never trigger plugin discovery during an error.
 - `formatUserFacingError(ctx)` returns only safe user text, or `undefined` for the default copy. It does not affect retries.
 - Replay hooks receive writable copies. In-place edits apply even when a hook returns `null` or `undefined`; return an array

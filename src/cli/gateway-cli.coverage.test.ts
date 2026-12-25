@@ -223,6 +223,7 @@ describe("gateway-cli coverage", () => {
     await runGatewayCommand(["usage-cost", "--agent", "alpha", "--days", "7"]);
 
     expectGatewayCall({ method: "usage.cost", params: { days: 7, agentId: "alpha" } });
+    expect(runtimeLogs.join("\n")).toContain("Total: Unpriced · 12 tokens");
     expect(runtimeLogs.join("\n")).toContain(
       "Missing cost: 12 (openai/gpt-5.6-sol 10, openai-codex/gpt-5.5 2)",
     );

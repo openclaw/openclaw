@@ -60,9 +60,15 @@ export const LifecycleOperations = activityRow(
 
 const loadToolCards = () => import("./chat-tool-cards.solid.tsx");
 const Card = lazy(loadToolCards, { export: "ChatToolCard" });
-function ChatToolCard(props: ToolCardProps) {
+function toolRecoveryTarget(card: ToolCard, position: number) {
+  return `${resolveToolDisplayIdentity(unwrapToolCallForDisplay(card).name).label} (${position})`;
+}
+
+function ChatToolCard(props: ToolCardProps & { position: number }) {
   return (
     <ChatLazyBoundary
+      recoveryTarget={toolRecoveryTarget(props.card, props.position)}
+      hideError={isRoutineWidgetReceipt(props.card)}
       fallback={
         <Show when={!isRoutineWidgetReceipt(props.card)}>
           <ToolCardRowPlaceholder {...props} />
@@ -75,10 +81,15 @@ function ChatToolCard(props: ToolCardProps) {
 }
 
 const ApprovalReviews = lazy(loadToolCards, { export: "ToolApprovalReviews" });
-function ToolApprovalReviews(props: Parameters<typeof ApprovalReviews>[0]) {
+function ToolApprovalReviews(props: { card: ToolCard; position: number }) {
+  const reviews = createMemo(() => readToolApprovalReviews(props.card.details));
   return (
-    <Show when={readToolApprovalReviews(props.card.details).length > 0}>
-      <ChatLazyBoundary>
+    <Show when={reviews().length > 0}>
+      <ChatLazyBoundary
+        recoveryTarget={`${toolRecoveryTarget(props.card, props.position)} · ${reviews()
+          .map((review) => review.label)
+          .join(", ")}`}
+      >
         <ApprovalReviews {...props} />
       </ChatLazyBoundary>
     </Show>
@@ -119,7 +130,7 @@ export function InlineToolCards(props: {
           return (
             <Show
               when={props.options.toolCardOverrides?.has(card())}
-              fallback={<ChatToolCard card={card()} options={options} />}
+              fallback={<ChatToolCard card={card()} position={index() + 1} options={options} />}
             >
               <Show when={props.options.toolCardOverrides?.get(card())}>
                 {(operation) => <ActivityOperation {...operation()} position={index() + 1} />}
@@ -266,9 +277,9 @@ function ToolMessageFallback(props: ToolMessageProps) {
         </Show>
       </Show>
       <For each={props.state().toolCards} keyed={(card) => card.callId ?? card}>
-        {(card) => (
+        {(card, index) => (
           <openclaw-chat-tool-reviews style={{ display: "contents" }}>
-            <ToolApprovalReviews card={card()} />
+            <ToolApprovalReviews card={card()} position={index() + 1} />
           </openclaw-chat-tool-reviews>
         )}
       </For>

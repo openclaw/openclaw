@@ -8,13 +8,16 @@ import {
   completeInlineProviderModel,
 } from "../../src/agents/embedded-agent-runner/model.inline-provider.js";
 import { createBundledStaticCatalogModelResolver } from "../../src/agents/embedded-agent-runner/model.static-catalog.js";
-import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import {
   mapThinkingLevel,
   mapThinkingLevelForProvider,
 } from "../../src/agents/embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../../src/agents/model-profile-thinking.test-support.js";
 import { resolveThinkingSelectionForModel } from "../../src/auto-reply/thinking.js";
 import type { ModelProviderConfig } from "../../src/config/types.models.js";
 import { registerSingleProviderPlugin } from "../../src/plugin-sdk/plugin-test-runtime.js";
@@ -169,8 +172,12 @@ async function verifySelection(
       agentRuntime: "openclaw",
       preparedModelProfile,
     };
-    expect(resolveInitialThinkLevel({ ...run, requested: explicit })).toBe(explicit ?? "medium");
-    const initial = resolveInitialThinkLevel({ ...run, requested: selection.level });
+    expect(
+      resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...run, requested: explicit })),
+    ).toBe(explicit ?? "medium");
+    const initial = resolveAttemptThinkLevel(
+      prepareThinkingAttemptFixture({ ...run, admittedLevel: selection.level }),
+    );
     expect(initial).toBe(level);
     const thinkingLevel = mapThinkingLevelForProvider(initial, model);
     const wrapped = expectDefined(
