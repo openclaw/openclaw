@@ -70,11 +70,17 @@ export class TranscriptLayoutOwner {
     return !this.initialSubmission && !this.restoring && this.rows.length > 1;
   }
 
-  configureRows(props: ChatThreadProps, avatarPlacement: string, transient: boolean): void {
+  configureRows(
+    props: ChatThreadProps,
+    avatarPlacement: string,
+    transient: boolean,
+    messages = props.messages,
+  ): void {
     this.ready = !props.loading;
     // Saved history can replace the live row key after the consult ends. Measure
     // the new row before paint while Talk is still following that answer.
-    const tail = props.messages.at(-1);
+    const tail =
+      props.realtimeTalkActive || props.realtimeTalkConsultRunId ? messages.at(-1) : undefined;
     const tailRunId = transcriptRunId(tail);
     this.talkConsultActive = Boolean(
       props.realtimeTalkConsultRunId || (props.realtimeTalkActive && isTalkConsultRun(tailRunId)),

@@ -1048,6 +1048,117 @@ it.each(["assistant", "user"] as const)(
   },
 );
 
+it.each([440, 1280])(
+  "keeps a late-saving acknowledgement before a fast Talk answer during readback at %i px",
+  async (width) => {
+    await page.viewport(width, 900);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:900px;width:100%";
+    document.body.append(fixture);
+    const paneId = "talk-fast-reply-" + width;
+    const runId = "talk-realtime-consult-fast";
+    const provenance = { kind: "realtime_voice", sourceChannel: "talk" };
+    const question = {
+      role: "user",
+      content: "What changed?",
+      provenance,
+      __openclaw: { id: "voice:call:1" },
+    };
+    const answer = {
+      role: "assistant",
+      content: "The library now opens on Sundays.",
+      stopReason: "stop",
+      __openclaw: { id: "reply", runId, runTerminal: true, mirrorOrigin: "codex-app-server" },
+    };
+    const acknowledgement = {
+      role: "assistant" as const,
+      itemId: "intro",
+      afterMessageId: question["__openclaw"].id,
+      text: "I’ll put that in context.",
+    };
+    let call = updateRealtimeTalkConversation(createRealtimeTalkConversationState(), {
+      ...acknowledgement,
+      final: false,
+    });
+    const [entries, setEntries] = createSignal(call.entries);
+    const props = createChatProps({
+      paneId,
+      transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+      realtimeTalkActive: true,
+      messages: [question, answer],
+      readRealtimeTalkConversation: entries,
+    });
+    const order = () =>
+      [...fixture!.querySelectorAll(".chat-text, .agent-chat__voice-turn-text")].map((element) =>
+        element.textContent?.trim(),
+      );
+    const first = [question.content, acknowledgement.text, answer.content];
+    renderChatPropsInto(fixture, props);
+    await expect.poll(order).toEqual(first);
+    const transcriptId = "voice:call:2";
+    call = updateRealtimeTalkConversation(call, { ...acknowledgement, transcriptId, final: true });
+    setEntries(call.entries);
+    const saved = {
+      role: "assistant",
+      content: acknowledgement.text,
+      provenance,
+      stopReason: "stop",
+      __openclaw: { id: transcriptId },
+    };
+    props.messages = [question, answer, saved];
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => fixture!.querySelector(".agent-chat__voice-turn")).toBeNull();
+    await expect.poll(order).toEqual(first);
+    const interrupt = updateRealtimeTalkConversation(call, {
+      role: "user",
+      itemId: "wait",
+      text: "Wait!",
+      afterMessageId: transcriptId,
+      final: false,
+    });
+    setEntries(interrupt.entries);
+    await expect.poll(order).toEqual([...first, "Wait!"]);
+    setEntries(call.entries);
+    let spokenResponse = "";
+    for (const text of ["Sunday", " visits are now possible."]) {
+      call = updateRealtimeTalkConversation(call, {
+        role: "assistant",
+        itemId: "readback",
+        consultDelivery: { runId, messageId: "reply" },
+        afterMessageId: question["__openclaw"].id,
+        text,
+        final: false,
+      });
+      setEntries(call.entries);
+      spokenResponse += text;
+      await expect.poll(() => fixture!.textContent).toContain(spokenResponse);
+      expect(order()).toEqual([...first, spokenResponse]);
+    }
+    // Later speech can start on either side of the introduction saving.
+    const later = {
+      ...acknowledgement,
+      itemId: "later",
+      text: "One more thing.",
+      afterMessageId: width === 440 ? transcriptId : acknowledgement.afterMessageId,
+    };
+    const laterId = "voice:call:4";
+    call = updateRealtimeTalkConversation(call, { ...later, transcriptId: laterId, final: true });
+    setEntries(call.entries);
+    props.messages = [
+      question,
+      { ...answer, __openclaw: { ...answer["__openclaw"], spokenResponse } },
+      saved,
+      { ...saved, content: later.text, __openclaw: { id: laterId } },
+    ];
+    renderChatPropsInto(fixture, props);
+    await expect.poll(order).toEqual([...first, spokenResponse, later.text]);
+    props.realtimeTalkActive = false;
+    setEntries([]);
+    renderChatPropsInto(fixture, props);
+    await expect.poll(order).toEqual([...first, spokenResponse, later.text]);
+  },
+);
+
 it.each(["stop", undefined])(
   "keeps the spoken acknowledgement visible and folds only Talk progress (%s)",
   async (stopReason) => {

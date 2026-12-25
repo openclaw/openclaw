@@ -120,6 +120,7 @@ export function projectChatTranscript(
     !searchFiltering
       ? activeSession.yieldWaitReasons
       : undefined;
+  const talkHistory = placeTalkCaptions(props, state);
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
@@ -128,7 +129,7 @@ export function projectChatTranscript(
     soleActiveRunId: activeRunIds?.length === 1 ? activeRunIds[0] : undefined,
     compactionStatus: props.compactionStatus,
     locale,
-    messages: placeTalkCaptions(props, state),
+    messages: talkHistory.messages,
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,
@@ -188,6 +189,7 @@ export function projectChatTranscript(
       show: avatarPlacement === "gutter",
     }),
     liveAnswerRunId,
+    talkHistory.afterAnswers,
   );
   const chatItems = snapshot.items;
   const activeInputRunId =
@@ -334,7 +336,12 @@ export function projectChatTranscript(
     !realtimeConversation.hasEntries() &&
     (!props.historyPagination?.hasMore || search.open);
   const { isDirectThread, avatarPlacement } = resolveTranscriptAvatarPlacement(props, chatItems);
-  transcript.layout.configureRows(props, avatarPlacement, searchFiltering || recovery.revision > 0);
+  transcript.layout.configureRows(
+    props,
+    avatarPlacement,
+    searchFiltering || recovery.revision > 0,
+    talkHistory.messages,
+  );
   const isLoading =
     props.loading &&
     transcriptItems.length === 0 &&

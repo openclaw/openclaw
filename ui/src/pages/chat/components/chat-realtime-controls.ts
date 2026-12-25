@@ -1,7 +1,11 @@
 import { createMemo, untrack } from "solid-js";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
-import { talkProgressRunId } from "../chat-assistant-reply.ts";
+import {
+  isStandaloneTalkSpeech,
+  talkAnswerRunId,
+  talkProgressRunId,
+} from "../chat-assistant-reply.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
@@ -13,7 +17,44 @@ const linkedSpeech = createTranscriptMemo<Map<string, RealtimeTalkConversationEn
 const persistedMessageIds = createTranscriptMemo<Set<string | null>>();
 const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
 
-const orderedTalkHistory = createTranscriptMemo<unknown[]>();
+const orderedTalkHistory = createTranscriptMemo<{
+  messages: unknown[];
+  afterAnswers?: ReadonlyMap<string, string>;
+}>();
+
+function savedMessageIds(messages: readonly unknown[]) {
+  return persistedMessageIds(messages, [], () => new Set(messages.map(persistedMessageEntryId)));
+}
+
+function resolveTalkTurns(
+  entries: readonly RealtimeTalkConversationEntry[],
+  messages: readonly unknown[],
+  liveAnswerRunId?: () => string | undefined,
+) {
+  const replaced = new Set<string>();
+  let moved: { from: string | null | undefined; to: string | undefined } | undefined;
+
+  const turns = entries.filter(hasCaptionText).map((entry) => {
+    const id = entry.transcriptId;
+    const replacement = id && savedMessageIds(messages).has(id) ? id : undefined;
+    if (replacement) {
+      replaced.add(replacement);
+    }
+
+    const reply = entry.findConsultReply?.(messages, liveAnswerRunId?.());
+    if (reply && !replacement) {
+      // An interruption recorded against the same history must follow this answer too.
+      moved = { from: entry.afterMessageId, to: reply.id };
+    } else if (entry.afterMessageId !== moved?.from) {
+      moved = undefined;
+    }
+    return {
+      entry: moved ? { ...entry, afterMessageId: moved.to } : entry,
+      replacement: replacement ?? reply?.id,
+    };
+  });
+  return { turns, replaced };
+}
 
 // A spoken question or acknowledgement can finish saving in the middle of tool activity. Keep
 // it where its live caption started without changing the stored transcript.
@@ -26,34 +67,56 @@ export function placeTalkCaptions(
   const captions = readRealtimeTalkConversation && untrack(readRealtimeTalkConversation);
   // End Talk clears the call owner. Keep only row IDs for this session so
   // the next history update does not undo a placement the user already saw.
-  for (const entry of captions ?? []) {
+  const turns = captions?.length ? resolveTalkTurns(captions, messages).turns : [];
+  for (const { entry } of turns) {
     if (entry.transcriptId && !entry.findConsultReply && entry.afterMessageId !== undefined) {
       (state.talkCaptionAnchors ??= new Map()).set(entry.transcriptId, entry.afterMessageId);
     }
   }
   const anchors = state.talkCaptionAnchors;
   if (!anchors?.size) {
-    return messages;
+    return { messages };
   }
   return orderedTalkHistory(messages, [...anchors].flat(), () => {
     let result = messages;
+    // Later turns see the last saved ID, even if it now displays above the answer.
+    const afterAnswers = new Map<string, string>();
     for (let from = 1; from < result.length; from++) {
       const id = persistedMessageEntryId(result[from]);
-      const anchor = id ? anchors.get(id) : undefined;
-      if (anchor === undefined) {
+      if (!id) {
         continue;
       }
-      let to = from;
-      const runId = talkProgressRunId(result[from - 1]);
+      const anchor = anchors.get(id);
+      if (anchor === undefined || (anchor && afterAnswers.has(anchor))) {
+        continue;
+      }
+      const previous = result[from - 1];
+      const previousId = persistedMessageEntryId(previous);
+      if (previousId === anchor) {
+        continue;
+      }
+      // A fast answer may commit before its spoken introduction finishes.
+      // Only the introduction can cross that answer, never a user interruption.
+      const answerRun =
+        previousId && isStandaloneTalkSpeech(result[from]) ? talkAnswerRunId(previous) : undefined;
+      const runId = answerRun ?? talkProgressRunId(previous);
       if (!runId) {
         continue;
       }
+      let to = answerRun ? from - 1 : from;
       while (
         to > 0 &&
         persistedMessageEntryId(result[to - 1]) !== anchor &&
         talkProgressRunId(result[to - 1]) === runId
       ) {
         to--;
+      }
+      if (answerRun && previousId) {
+        const before = to ? persistedMessageEntryId(result[to - 1]) : null;
+        if (before !== anchor && !(before && anchors.get(before) === anchor)) {
+          continue;
+        }
+        afterAnswers.set(id, previousId);
       }
       if (to !== from) {
         if (result === messages) {
@@ -62,7 +125,7 @@ export function placeTalkCaptions(
         result.splice(to, 0, ...result.splice(from, 1));
       }
     }
-    return result;
+    return { messages: result, afterAnswers };
   });
 }
 
@@ -82,15 +145,10 @@ export function projectRealtimeTalkConversation(
     show: boolean;
   },
   liveAnswerRunId?: () => string | undefined,
+  afterAnswers?: ReadonlyMap<string, string>,
 ) {
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const presented = () => presentation().read();
-  const savedIds = () =>
-    persistedMessageIds(
-      props.messages,
-      [],
-      () => new Set(props.messages.map(persistedMessageEntryId)),
-    );
   // A virtualized answer can outlive the projection that created it. Read from
   // the call owner directly so a history refresh cannot freeze its caption.
   const { readRealtimeTalkConversation } = props;
@@ -108,7 +166,7 @@ export function projectRealtimeTalkConversation(
           reply?.id &&
           hasCaptionText(entry) &&
           !reply.hasSpeech &&
-          !(entry.transcriptId && savedIds().has(entry.transcriptId))
+          !(entry.transcriptId && savedMessageIds(messages).has(entry.transcriptId))
         ) {
           speech.set(reply.id, entry);
         }
@@ -117,28 +175,8 @@ export function projectRealtimeTalkConversation(
     }).get(id);
   };
   const captions = createParkedProjection(() => {
-    const replaced = new Set<string>();
-    let moved: { from: string | null | undefined; to: string | undefined } | undefined;
-    const visible = (props.readRealtimeTalkConversation?.() ?? []).filter(hasCaptionText);
-    const turns = visible.map((entry) => {
-      const id = entry.transcriptId;
-      const replacement = id && savedIds().has(id) ? id : undefined;
-      if (replacement) {
-        replaced.add(replacement);
-      }
-      const reply = entry.findConsultReply?.(props.messages, liveAnswerRunId?.());
-      if (reply && !replacement) {
-        // An interruption recorded against the same history must follow this answer too.
-        moved = { from: entry.afterMessageId, to: reply.id };
-      } else if (entry.afterMessageId !== moved?.from) {
-        moved = undefined;
-      }
-      return {
-        entry: moved ? { ...entry, afterMessageId: moved.to } : entry,
-        replacement: replacement ?? reply?.id,
-      };
-    });
-    return { turns, replaced };
+    const entries = props.readRealtimeTalkConversation?.() ?? [];
+    return resolveTalkTurns(entries, props.messages, liveAnswerRunId);
   }, presented);
   const hasEntries = createMemo(() => captions().turns.some((turn) => !turn.replacement));
   return {
@@ -183,6 +221,9 @@ export function projectRealtimeTalkConversation(
           // Advance only across earlier captions. A late save must never pull
           // pending speech past an intervening typed message.
           let anchor = entry.afterMessageId;
+          if (anchor) {
+            anchor = afterAnswers?.get(anchor) ?? anchor;
+          }
           if (anchor !== undefined && saved.size) {
             const next = successors();
             let id = next.get(anchor);

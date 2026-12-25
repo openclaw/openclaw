@@ -94,6 +94,15 @@ export function assistantMessageCanOwnTurnActions(message: unknown, explicitOnly
   return !explicitOnly || phase === "final_answer" || stopReason === "stop";
 }
 
+export function talkAnswerRunId(message: unknown): string | undefined {
+  const runId = transcriptRunId(message);
+  return isTalkConsultRun(runId) &&
+    resolveMessageRole(message) === "assistant" &&
+    assistantMessageCanOwnTurnActions(message, true)
+    ? runId
+    : undefined;
+}
+
 // A Talk progress row groups later tool updates. A caption anchored to that
 // row would move past each new update, both live and when saved.
 export function talkProgressRunId(message: unknown): string | undefined {
