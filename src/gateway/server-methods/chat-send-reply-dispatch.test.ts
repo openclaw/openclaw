@@ -5,6 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
+import { createPlaybackMediaFixture } from "../../../test/fixtures/media-playback.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { buildEmbeddedRunPayloads } from "../../agents/embedded-agent-runner/run/payloads.js";
 import { createSubscribedSessionHarness } from "../../agents/embedded-agent-subscribe.e2e-harness.js";
@@ -821,3 +822,42 @@ it.each([
     });
   },
 );
+
+it("keeps the approved caption and speech on a moved answer", async () => {
+  await withReplyTranscript(async ({ dispatch, append, scope, move }, state) => {
+    const mediaUrl = state.statePath("media", "answer.mp3");
+    await mkdir(path.dirname(mediaUrl), { recursive: true });
+    await writeFile(mediaUrl, createPlaybackMediaFixture("mp3"));
+    const text = "Approved caption.";
+    await dispatch.runAgentMediaTranscript(admission, async () => {
+      dispatch.captureAgentTranscriptStart();
+      move();
+      await append("answer", assistant());
+      await dispatch.dispatcherOptions.deliver(
+        setReplyPayloadMetadata(
+          {
+            text,
+            mediaUrl,
+            mediaUrls: [mediaUrl],
+            trustedLocalMedia: true,
+            audioAsVoice: true,
+            ttsSupplement: { spokenText: text },
+          },
+          {
+            assistantTranscriptSource: { committedMessageId: "answer" },
+            assistantTranscriptText: "Committed answer.",
+          },
+        ),
+        { kind: "final" },
+      );
+    });
+    const rows = loadTranscriptEventsSync(scope)
+      .map(asOptionalRecord)
+      .map((event) => asOptionalRecord(event?.message))
+      .filter((message) => message?.role === "assistant")
+      .map((message) => projectChatDisplayMessage(message)?.content);
+    expect(rows).toEqual([
+      expect.arrayContaining([textBlock(text), expect.objectContaining({ type: "audio" })]),
+    ]);
+  });
+});

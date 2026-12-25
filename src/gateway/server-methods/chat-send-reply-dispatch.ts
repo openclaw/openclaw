@@ -393,7 +393,8 @@ export function createChatSendReplyDispatch(params: {
     }
     const sessionKey = transcript?.sessionKey ?? session.sessionKey;
     const agentId = transcript?.agentId ?? session.agentId;
-    const ttsSupplementMarker = buildTtsSupplementTranscriptMarker(payload);
+    const revised = hasRevisedReply(payload);
+    const ttsSupplementMarker = revised ? undefined : buildTtsSupplementTranscriptMarker(payload);
     const mediaScope = await captureWebchatReplyMediaScope({
       requesterContext: params.requesterContext,
       cfg,
@@ -424,7 +425,9 @@ export function createChatSendReplyDispatch(params: {
       } = await prepareWebchatReplyMediaForDisplay({
         scope: mediaScope,
         storePath: latestStorePath,
-        inputs: replaceChatSendReplyPayload(input, stripVisibleTextFromTtsSupplement(payload)),
+        inputs: revised
+          ? [input]
+          : replaceChatSendReplyPayload(input, stripVisibleTextFromTtsSupplement(payload)),
         abortSignal: params.abortSignal,
         includeSensitiveMedia: payload.sensitiveMedia !== true,
         logGateway,
@@ -439,7 +442,7 @@ export function createChatSendReplyDispatch(params: {
       const speechFallback = payloadMetadata?.ttsTextFallback;
       const persistedContentForAppend =
         hasAssistantDisplayMediaContent(persistedAssistantContent) ||
-        hasRevisedReply(payload) ||
+        revised ||
         mediaNormalizationFailed ||
         speechFallback
           ? persistedAssistantContent
@@ -500,7 +503,7 @@ export function createChatSendReplyDispatch(params: {
         const exactRewrite = await settleBoundCommittedMedia({
           messageId: assistantTranscriptMessageId,
           content: persistedContentForAppend,
-          replaceText: hasRevisedReply(payload),
+          replaceText: revised,
           responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
           mediaUrls: sourceMediaUrls,

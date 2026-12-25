@@ -167,7 +167,7 @@ export async function recordInterruptedShellNotice(
   const pending = checked?.pendingShellCalls;
   const runId = params.chatRunId ?? marker?.sourceRunId;
   const run = findPendingShellRun(pending, runId);
-  if (!checked || !pending || !runId || !run?.calls.length) {
+  if (!checked || !pending || !runId || !run || (!run.background && !run.calls.length)) {
     return 0;
   }
   const expected = { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision };
@@ -196,7 +196,9 @@ export async function recordInterruptedShellNotice(
       ...target,
       expectedSessionId: entry.sessionId,
       expectedLifecycleRevision: entry.lifecycleRevision ?? null,
-      text: params.text,
+      text: run.calls.length
+        ? params.text
+        : "The command finished, but a restart interrupted the reply. Ask me to check the result.",
       runId: params.chatRunId,
       beforeMessageWrite: run.replyToId
         ? ({ message }) =>

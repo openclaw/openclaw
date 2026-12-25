@@ -1,4 +1,5 @@
 import { For, createSignal } from "solid-js";
+import "../../../components/modal-dialog.tsx";
 import { registerChatUnsentEnglish } from "../../../i18n/locales/en-chat-unsent.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
 import { downloadBlobFile } from "../../../lib/download.ts";

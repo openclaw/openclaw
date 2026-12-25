@@ -114,6 +114,7 @@ it.for(["before follow-up", "during follow-up", "after background exit", "after 
           kind: "shell-call",
           runId,
           background: runId === "background" ? true : undefined,
+          replyToId: runId === "background" ? "request" : undefined,
           call: { callId: "same-call-id", key: runId },
         });
       }
@@ -153,13 +154,14 @@ it.for(["before follow-up", "during follow-up", "after background exit", "after 
       const replies = events
         .map(readTranscriptEventMessage)
         .filter((row) => row?.role === "assistant");
-      if (scenario === "after background exit") {
-        expect(replies).toEqual([]);
-      } else {
-        expect(replies).toMatchObject([
-          { content: [{ text: expect.stringContaining("background command") }] },
-        ]);
-      }
+      const interrupted =
+        scenario === "after background exit" ? "interrupted the reply" : "background command";
+      expect(replies).toMatchObject([
+        {
+          content: [{ text: expect.stringContaining(interrupted) }],
+          openclawDelivery: { replyToId: "request" },
+        },
+      ]);
       expect(loadExactSessionEntry(target)?.entry?.resumeAfterRestart).toBeUndefined();
       await boot();
       expect(await loadSessionTranscriptEvents(target)).toEqual(events);
