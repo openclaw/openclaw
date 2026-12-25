@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { describe, expect, it, vi } from "vitest";
+import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
@@ -10,9 +11,7 @@ import type {
   ModelCatalogEntry,
   SkillStatusReport,
 } from "../../api/types.ts";
-import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { createAgentCapability } from "../../lib/agents/index.ts";
 import type { AgentsPanel } from "../../lib/agents/panels.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
@@ -24,6 +23,7 @@ import {
   agentsRouteData,
   emitCatalogChanged,
   gateway,
+  ownedAgentsContext,
   pageContext,
   emitGatewaySnapshot,
   settingsSelection,
@@ -58,6 +58,11 @@ function mountPage(
     panel,
   });
   return { page, context, currentGateway };
+}
+
+async function mountOwnedPage(client: GatewayBrowserClient, panel: AgentsPanel) {
+  const context = await ownedAgentsContext(gateway(snapshot(client)));
+  return mountPage(client, panel, context);
 }
 
 function refreshPanel(page: ReturnType<typeof createAgentsPage>) {
@@ -435,29 +440,7 @@ describe("AgentsPage gateway lifecycle", () => {
       });
       const client = createTestGatewayClient(oldRequest);
       const nextClient = createTestGatewayClient(nextRequest);
-      const owners: Array<() => void> = [];
-      const mountOwnedPage = async () => {
-        const currentGateway = gateway(snapshot(client));
-        const agents = createAgentCapability(currentGateway);
-        const selection = createAgentSelectionCapability(
-          currentGateway,
-          agents,
-          undefined,
-          undefined,
-          { requireConfiguredAgent: true },
-        );
-        owners.push(() => {
-          selection.dispose();
-          agents.dispose();
-        });
-        await agents.ensureList();
-        return mountPage(client, "overview", {
-          gateway: currentGateway,
-          agents,
-          settingsAgentSelection: selection,
-        });
-      };
-      const initial = await mountOwnedPage();
+      const initial = await mountOwnedPage(client, "overview");
       let page = initial.page;
       const currentGateway = initial.currentGateway;
 
@@ -471,7 +454,7 @@ describe("AgentsPage gateway lifecycle", () => {
           }
           if (replacement === "gateway source") {
             page.dispose();
-            ({ page } = await mountOwnedPage());
+            ({ page } = await mountOwnedPage(client, "overview"));
           } else {
             emitGatewaySnapshot(
               currentGateway,
@@ -494,8 +477,6 @@ describe("AgentsPage gateway lifecycle", () => {
         ).toHaveLength(2);
       } finally {
         oldResult.resolve({ models: oldModels });
-        page.dispose();
-        owners.forEach((dispose) => dispose());
       }
     },
   );
@@ -796,41 +777,6 @@ describe("AgentsPage gateway lifecycle", () => {
     expect(ensureList).toHaveBeenCalledOnce();
   });
 
-  it("does not let an old-client file load overwrite a replacement load", async () => {
-    const first = deferred<AgentsFilesListResult>();
-    const second = deferred<AgentsFilesListResult>();
-    let fileReads = 0;
-    const request = vi.fn(async (method: string) => {
-      if (method === "agents.list") {
-        return agentsList;
-      }
-      if (method === "agents.files.list") {
-        return ++fileReads === 1 ? first.promise : second.promise;
-      }
-      throw new Error(`Unexpected request: ${method}`);
-    });
-    const oldClient = createTestGatewayClient(request);
-    const nextClient = createTestGatewayClient(request);
-    const currentGateway = gateway(snapshot(oldClient));
-    const agents = createAgentCapability(currentGateway);
-    await agents.ensureList();
-    const { page } = mountPage(oldClient, "files", { gateway: currentGateway, agents });
-    try {
-      emitGatewaySnapshot(currentGateway, snapshot(nextClient));
-      await waitForFast(() => expect(fileReads).toBe(2));
-
-      first.resolve(files("main", "old"));
-      await first.promise;
-      await Promise.resolve();
-      expect(page.read().readData().agentFilesList).toBeNull();
-      second.resolve(files("main", "new"));
-      await waitForFast(() => expect(page.read().readData().agentFilesList?.workspace).toBe("new"));
-    } finally {
-      page.dispose();
-      agents.dispose();
-    }
-  });
-
   it("selects and loads AGENTS.md when the file list opens", async () => {
     const fileList: AgentsFilesListResult = {
       agentId: "main",
@@ -856,36 +802,40 @@ describe("AgentsPage gateway lifecycle", () => {
     });
   });
 
-  it("retries an in-flight panel load after a same-client disconnect", async () => {
-    const first = deferred<AgentsFilesListResult>();
-    const second = deferred<AgentsFilesListResult>();
-    const cached = { name: "cached.md", path: "/synthetic/cached.md", missing: false };
-    let fileReads = 0;
-    const request = vi.fn(async (method: string) => {
-      if (method === "agents.list") {
-        return agentsList;
+  it.each(["client replacement", "same-client reconnect"] as const)(
+    "retries an in-flight file list and rejects the stale result after %s",
+    async (change) => {
+      const first = deferred<AgentsFilesListResult>();
+      const second = deferred<AgentsFilesListResult>();
+      const cached = { name: "cached.md", path: "/synthetic/cached.md", missing: false };
+      let fileReads = 0;
+      const request = vi.fn(async (method: string) => {
+        if (method === "agents.list") {
+          return agentsList;
+        }
+        if (method === "agents.files.list") {
+          return ++fileReads === 1 ? first.promise : second.promise;
+        }
+        if (change === "same-client reconnect" && method === "agents.files.get") {
+          return { file: { ...cached, content: "keep" } };
+        }
+        throw new Error(`Unexpected request: ${method}`);
+      });
+      const client = createTestGatewayClient(request);
+      const { page, currentGateway } = await mountOwnedPage(client, "files");
+      if (change === "same-client reconnect") {
+        await page.read().agentFiles.onSelectFile("cached.md");
+        await waitForFast(() =>
+          expect(agentFileValues(page.read().readData(), "content")).toEqual({
+            "cached.md": "keep",
+          }),
+        );
+        emitGatewaySnapshot(currentGateway, snapshot(client, false));
+        expect(agentFileValues(page.read().readData(), "content")).toEqual({ "cached.md": "keep" });
+        emitGatewaySnapshot(currentGateway, snapshot(client));
+      } else {
+        emitGatewaySnapshot(currentGateway, snapshot(createTestGatewayClient(request)));
       }
-      if (method === "agents.files.list") {
-        return ++fileReads === 1 ? first.promise : second.promise;
-      }
-      if (method === "agents.files.get") {
-        return { file: { ...cached, content: "keep" } };
-      }
-      throw new Error(`Unexpected request: ${method}`);
-    });
-    const client = createTestGatewayClient(request);
-    const currentGateway = gateway(snapshot(client));
-    const agents = createAgentCapability(currentGateway);
-    await agents.ensureList();
-    const { page } = mountPage(client, "files", { gateway: currentGateway, agents });
-    try {
-      await page.read().agentFiles.onSelectFile("cached.md");
-      await waitForFast(() =>
-        expect(agentFileValues(page.read().readData(), "content")).toEqual({ "cached.md": "keep" }),
-      );
-      emitGatewaySnapshot(currentGateway, snapshot(client, false));
-      expect(agentFileValues(page.read().readData(), "content")).toEqual({ "cached.md": "keep" });
-      emitGatewaySnapshot(currentGateway, snapshot(client));
       await waitForFast(() => expect(fileReads).toBe(2));
 
       first.resolve(files("main", "old"));
@@ -894,11 +844,8 @@ describe("AgentsPage gateway lifecycle", () => {
       expect(page.read().readData().agentFilesList).toBeNull();
       second.resolve(files("main", "new"));
       await waitForFast(() => expect(page.read().readData().agentFilesList?.workspace).toBe("new"));
-    } finally {
-      page.dispose();
-      agents.dispose();
-    }
-  });
+    },
+  );
 
   it("rejects a file result from a replaced agents capability", async () => {
     const oldFiles = deferred<AgentsFilesListResult>();
@@ -935,15 +882,20 @@ describe("AgentsPage gateway lifecycle", () => {
       name: string,
     ): ApplicationContext["agentIdentity"] => {
       const entries: Array<{ agentId: string; name: string }> = [];
+      const changes = createChangeListeners();
       return {
         get: () => entries[0] ?? null,
         entries: () => entries,
-        invalidate: () => {},
+        invalidate: () => {
+          entries.length = 0;
+          changes.publish();
+        },
         ensure: vi.fn(async () => {
           await pending;
           entries.push({ agentId: "main", name });
+          changes.publish();
         }),
-        subscribe: () => () => {},
+        subscribe: changes.subscribe,
       };
     };
     const oldIdentity = identity(oldEnsure.promise, "Old identity");
@@ -955,6 +907,7 @@ describe("AgentsPage gateway lifecycle", () => {
     const page = createAgentsPage(context);
     page.dispose();
     const nextIdentity = identity(nextEnsure.promise, "New identity");
+    const reads = vi.spyOn(nextIdentity, "entries");
     const replacement = createAgentsPage({ ...context, agentIdentity: nextIdentity });
     expect(replacement.read().agentIdentityById).toEqual({});
     oldEnsure.resolve();
@@ -967,5 +920,15 @@ describe("AgentsPage gateway lifecycle", () => {
         main: { agentId: "main", name: "New identity" },
       }),
     );
+
+    reads.mockClear();
+    replacement.read().overview.onIdentityFieldChange("name", "Draft");
+    expect(replacement.read().readData().identityDraft.name).toBe("Draft");
+    expect(replacement.read().agentIdentityById.main?.name).toBe("New identity");
+    expect(reads).not.toHaveBeenCalled();
+
+    nextIdentity.invalidate(["main"]);
+    await waitForFast(() => expect(replacement.read().agentIdentityById).toEqual({}));
+    expect(reads).toHaveBeenCalledOnce();
   });
 });

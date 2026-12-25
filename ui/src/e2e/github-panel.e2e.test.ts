@@ -164,7 +164,6 @@ suite.define(() => {
             body: "<!doctype html><title>GitHub external destination</title>",
           }),
         );
-        // Apply the Gateway owner's real HTTP policy to the shipped browser bundle.
         await page.route(suite.server.baseUrl + "**", async (route) => {
           if (route.request().resourceType() !== "document") {
             await route.continue();
@@ -272,7 +271,6 @@ suite.define(() => {
         const active = panel.locator(".lr-content:not([hidden])");
         await heading(panel, issue.title);
         await waitText(panel, "The sidebar keeps the review beside the conversation.");
-        // The shared session region owns layout; measure chat, not its container that also holds the reader.
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await expect
           .poll(async () => {
@@ -310,11 +308,9 @@ suite.define(() => {
         await tabCount(panelHeader, 1);
         await named(active, "link", "Related pull request").click();
         await heading(panel, pull.title);
-        // A link inside the reader opens its own tab; the same item from chat selects that tab.
         await tabCount(panelHeader, 2);
         expect(context.pages()).toHaveLength(1);
         const issueTab = named(panelHeader, "tab", issue.title);
-        // Enter through the padding, then cross onto the clipped label without choosing the tab.
         await issueTab.hover({ position: { x: 3, y: 2 } });
         const hint = page.locator(".tooltip-surface:popover-open .tooltip-content");
         await expect.poll(() => hint.allTextContents()).toEqual([issue.title]);
@@ -347,7 +343,6 @@ suite.define(() => {
           const direct = named(active.locator(".lr-document-header"), "link", "Open on GitHub");
           await direct.waitFor();
           expect(await direct.getAttribute("href")).toBe(pull.url);
-          // The full check list, with its escape link, opens on request.
           const checksToggle = active.locator(".lr-checks-summary");
           if ((await checksToggle.getAttribute("aria-expanded")) === "false") {
             await checksToggle.click();
@@ -404,7 +399,7 @@ suite.define(() => {
           await page.evaluate(() =>
             document.documentElement.style.getPropertyValue("--oc-link-reader-reserve-right"),
           ),
-        ).toBe(""); // Embedded readers leave global dock reservations untouched.
+        ).toBe("");
 
         await page.setViewportSize({ width: 390, height: 844 });
         await issueLink.click();
@@ -496,7 +491,6 @@ suite.define(() => {
       await heading(panel, issue.title);
       await expect.poll(() => panel.locator(".lr-image-caption").count()).toBe(sources.length);
       expect(await panel.locator(".lr-markdown img").count()).toBe(0);
-      // A paint flush also lets any parser-initiated image requests surface.
       await page.screenshot({ animations: "disabled" });
       expect(requested).toEqual([]);
       expect(

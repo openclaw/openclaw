@@ -19,9 +19,8 @@ export function renderSystemdUnavailableHints(
   options: SystemdUnavailableHintOptions = {},
 ): string[] {
   if (options.wsl) {
-    // WSL requires systemd opt-in at distro boot, not just a package install.
     return [
-      "WSL2 needs systemd enabled: edit /etc/wsl.conf with [boot]\\nsystemd=true",
+      "WSL2 needs systemd enabled: edit /etc/wsl.conf and add systemd=true under [boot].",
       "Then run: wsl --shutdown (from PowerShell) and reopen your distro.",
       "Verify: systemctl --user status",
     ];
@@ -34,6 +33,6 @@ export function renderSystemdUnavailableHints(
           "On a headless server (SSH/no desktop session): run `sudo loginctl enable-linger $(whoami)` to persist your systemd user session across logins.",
           "Also check that XDG_RUNTIME_DIR is set: `export XDG_RUNTIME_DIR=/run/user/$(id -u)`, then retry.",
         ]),
-    `If you're in a container, run the gateway in the foreground instead of \`${formatCliCommand("openclaw gateway", options.env)}\`.`,
+    `If you're in a container, run the gateway in the foreground instead of as a service: \`${formatCliCommand("openclaw gateway run", options.env)}\`.`,
   ];
 }

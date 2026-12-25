@@ -9,8 +9,9 @@ export type SessionRowDeltaFields = {
 type SessionRowDelta = {
   patch: { set: Record<string, unknown>; remove: string[] };
   encoding?: {
+    prefix: string;
     suffix: string;
-    utf8Bytes: number;
+    fixedBytes: number;
     headers: Map<string, string>;
   };
 };
@@ -18,7 +19,6 @@ type SessionRowDelta = {
 const preparedRows = new WeakMap<object, SessionRowDeltaFields>();
 const publicationSamples = new WeakMap<object, WeakRef<Record<string, unknown>>>();
 
-/** Keep JSON's omission/null semantics while ignoring nested object key order. */
 function canonicalJson(value: unknown): string | undefined {
   return JSON.stringify(value, (_key, item: unknown) =>
     item && typeof item === "object" && !Array.isArray(item)
@@ -33,9 +33,6 @@ function hashJson(encoded: string | undefined): bigint | undefined {
   if (encoded === undefined) {
     return undefined;
   }
-  // Nine ASCII characters plus a leading sentinel fit in 64 bits. Build the
-  // first seven in an exact JS number, then append the remaining fourteen bits.
-  // Negative integers retain no text and cannot collide with unsigned SHA fingerprints.
   if (encoded.length <= 9) {
     let packed = 1;
     let tail = 0;
@@ -57,16 +54,13 @@ function hashJson(encoded: string | undefined): bigint | undefined {
         : -((BigInt(packed) << BigInt(7 * (encoded.length - 7))) | BigInt(tail));
     }
   }
-  // Accepted: a 64-bit collision can omit a changed field, ~2^-64 per comparison.
   return hash("sha256", encoded, "buffer").readBigUInt64BE();
 }
 
-// Frozen field identities survive row clock/revision changes; retain only their hashes.
 const fingerprintObject = memoizeFrozenPlainDataProjection((value: object) =>
   hashJson(canonicalJson(value)),
 );
 
-/** Presented row identity is immutable; fingerprints retain no row objects or text. */
 export function prepareSessionRowDeltaFields(
   row: Record<string, unknown>,
   publicationIdentity?: object,
@@ -107,7 +101,6 @@ export function prepareSessionRowDeltaFields(
   return prepared;
 }
 
-/** A publication owns patch fields and encoding; identical baselines share both. */
 export function createSessionRowDeltaDiffer() {
   const pairs = new WeakMap<
     SessionRowDeltaFields,

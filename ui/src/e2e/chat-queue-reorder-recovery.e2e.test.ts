@@ -60,7 +60,6 @@ suite.define(() => {
       await moveC.press("ArrowUp");
       await expect.poll(order).toEqual(["QA queued A", "QA queued C", "QA queued B"]);
 
-      // Retain the successful action and its visible outcome before the recovery assertion.
       const receipt = {
         queueOrder: await order(),
         errors: await right.locator(".chat-error").allTextContents(),

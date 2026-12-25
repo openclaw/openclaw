@@ -1,4 +1,3 @@
-// Memory Host SDK tests cover batch output behavior.
 import { describe, expect, it, vi } from "vitest";
 import { readEmbeddingBatchJsonl } from "./batch-output.js";
 

@@ -12,7 +12,6 @@ import { createOwnershipRecord } from "./registry-ownership.test-support.js";
 
 const tempDirs = createTempDirTracker();
 afterEach(() => tempDirs.cleanup());
-// Native Node avoids the host test process's SDK aliases.
 const importProbe =
   'try { await import(process.argv[1]); console.log("null"); } catch (error) { console.log(JSON.stringify({name:error.name,message:error.message,code:error.code})); }';
 
@@ -68,10 +67,10 @@ it.each([
     },
   });
   const action = nestedSdk
-    ? "this plugin bundles an incompatible OpenClaw SDK; update it or contact its author"
+    ? "This plugin bundles an incompatible OpenClaw SDK; update it or contact its author"
     : pluginId
-      ? "update this plugin or contact its author"
-      : "run `openclaw plugins update whatsapp`";
+      ? "Update this plugin or contact its author"
+      : "Stop the Gateway, run `openclaw plugins update whatsapp`, then start the Gateway again";
   for (const part of [id, seam, VERSION, action]) {
     expect(record.error).toContain(part);
   }

@@ -1,17 +1,25 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionGitHubStatusResult } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { clearGitHubCredentialVerificationCache } from "../../agents/github-oauth-client.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { SessionSharingAuthorityUnknownError } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as stateWriter from "../../state/openclaw-state-worker-owner.js";
 import type { UserGitHubConnection } from "../../state/user-github-connections.js";
 import { updateUserGitHubConnection } from "../../state/user-github-connections.test-support.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { restoreTimersMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { requestCurrentGitHubOAuthRefresh } from "../github-oauth-lifecycle.js";
 import { personalGitHubStatusAsync as personalGitHubStatus } from "../github-personal-status.js";
 import * as publicationAvailability from "../github-publication-availability.js";
+import { SessionMutationFactsUnavailableError } from "../session-sharing-preparation.js";
+import * as sessionSharingRead from "../session-sharing-target-read.js";
+import { SessionStoreUnavailableError } from "../session-utils-store-error.js";
+import * as publicationRead from "./github-personal-authorization.js";
 import {
   expectFailure,
   expectReply,
@@ -40,11 +48,7 @@ beforeEach(() => {
   clearGitHubCredentialVerificationCache();
   mockPublicationIdentity();
 });
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreTimersMocksAndEnvs);
 
 const detectedPublisher = { ...publisher, source: "system-detected" };
 const disconnected = { personal: expect.objectContaining({ state: "disconnected" }) };
@@ -97,6 +101,60 @@ function githubConnection(
 }
 const withPersonalReadFixture = (run: Parameters<typeof withReadFixture>[0]) =>
   withReadFixture(run, { personal: true });
+
+it.each([
+  {
+    name: "worker overload",
+    error: new WorkerTaskError("worker task capacity reached", "overloaded"),
+    expected: { message: "The Gateway is busy; retry shortly", retryable: true },
+  },
+  {
+    name: "a worker timeout",
+    error: new WorkerTaskError("worker task timed out", "timeout"),
+    expected: { retryable: true },
+  },
+  {
+    name: "unready session facts",
+    error: new SessionMutationFactsUnavailableError(),
+    expected: { message: expect.stringContaining("retry after"), retryable: true },
+  },
+  {
+    name: "locked session storage",
+    error: Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" }),
+    expected: { retryable: true },
+  },
+  {
+    name: "a busy session store during discovery",
+    error: new SessionStoreUnavailableError("main", "read-failed", {
+      name: "SqliteError",
+      message: "database is locked",
+      code: "SQLITE_BUSY",
+    }),
+    expected: { message: expect.stringContaining("SQLITE_BUSY"), retryable: true },
+  },
+  {
+    name: "an uncertain session write",
+    error: new SessionMutationFactsUnavailableError({
+      cause: new SessionSharingAuthorityUnknownError(),
+    }),
+    expected: { message: expect.stringContaining("restart the Gateway"), retryable: false },
+  },
+])("reports $name as unavailable and answers the next read", async ({ error, expected }) => {
+  await withReadFixture(
+    async (fixture) => {
+      const sharing = vi
+        .spyOn(sessionSharingRead, "prepareSessionSharingRead")
+        .mockRejectedValue(error);
+      for (const read of [fixture.options, fixture.status]) {
+        expectFailure(await read(), { code: "UNAVAILABLE", ...expected });
+      }
+      expect(sharing).toHaveBeenCalledTimes(2);
+      sharing.mockRestore();
+      expect(await fixture.options()).toHaveBeenCalledExactlyOnceWith(true, expect.any(Object));
+    },
+    { personal: true, scopes: ["operator.read"], others: "invited" },
+  );
+});
 
 it("reads cold personal options while writer dispatch is unavailable", async () => {
   await withPersonalReadFixture(async (fixture) => {
@@ -195,17 +253,31 @@ it.for(["token", "native"] as const)(
   },
 );
 
-it.each(["refresh", "personal", "receipt"] as const)(
+it.each([
+  ["session", "session"],
+  ["refresh", "identity"],
+  ["personal", "personalStatus"],
+  ["receipt", "sharedReceipt"],
+  ["pending", "pendingPersonal"],
+] as const)(
   "bounds a stalled %s read and prevents late work or a second response",
-  async (phase) => {
+  async (phase, expectedPending) => {
     await withPersonalReadFixture(async (fixture) => {
-      const entered = createDeferredCore();
-      const pending = createDeferredCore();
-      const hold = async () => {
-        entered.resolve();
-        await pending.promise;
-      };
-      if (phase === "refresh") {
+      const enteredGate = createEnteredGate();
+      const hold = enteredGate.wait;
+      if (phase === "session") {
+        vi.spyOn(publicationRead, "prepareGitHubPublicationOptionsRead").mockImplementationOnce(
+          async () => {
+            await hold();
+            throw new Error("late session read");
+          },
+        );
+      } else if (phase === "pending") {
+        fixture.personalPending.mockImplementationOnce(async () => {
+          await hold();
+          return null;
+        });
+      } else if (phase === "refresh") {
         vi.mocked(
           publicationAvailability.prepareCurrentGitHubPublicationOptionsIdentity,
         ).mockRestore();
@@ -226,27 +298,43 @@ it.each(["refresh", "personal", "receipt"] as const)(
       const respond = vi.fn();
       const request = fixture.options(respond);
       try {
-        await awaitGateBeforeSettlement(entered.promise, request, "Held read did not start");
+        await enteredGate.waitForEntry(request, "Held read did not start");
         await vi.advanceTimersByTimeAsync(4_999);
         expect(respond).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
-        expectFailure(respond, {
+        const timeout = {
           code: "UNAVAILABLE",
           message: "GitHub publication options timed out after 5 seconds; retry the request.",
           retryable: true,
+        };
+        expect(respond).toHaveBeenCalledWith(false, undefined, timeout, expect.any(Object));
+        const meta: unknown = respond.mock.calls[0]?.[3];
+        expect(meta).toEqual({
+          githubOptionsPending: expect.stringContaining(expectedPending),
+          sessionMs: expect.any(Number),
+          ...(phase === "session"
+            ? {}
+            : {
+                identityMs: expect.any(Number),
+                personalStatusMs: expect.any(Number),
+                pendingPersonalMs: expect.any(Number),
+                sharedReceiptMs: expect.any(Number),
+              }),
         });
+        const atDeadline = structuredClone(meta);
         expect(respond).toHaveBeenCalledOnce();
         await request;
-        pending.resolve();
+        enteredGate.release();
         await vi.advanceTimersByTimeAsync(0);
         expect(respond).toHaveBeenCalledOnce();
         if (phase === "refresh") {
           expect(mocks.runCommandBuffered).not.toHaveBeenCalled();
         }
-        expect(fixture.personalConnectionStatus).toHaveBeenCalledOnce();
-        expect(fixture.latestShared).toHaveBeenCalledOnce();
+        expect(meta).toEqual(atDeadline);
+        expect(fixture.personalConnectionStatus).toHaveBeenCalledTimes(phase === "session" ? 0 : 1);
+        expect(fixture.latestShared).toHaveBeenCalledTimes(phase === "session" ? 0 : 1);
       } finally {
-        pending.resolve();
+        enteredGate.release();
         await vi.advanceTimersByTimeAsync(0);
         vi.useRealTimers();
         await request;
@@ -305,7 +393,6 @@ it.each([
     "github-generation",
     "github-account",
   ].map((change) => ({ change, phase: "personal" })),
-  // Credential selection stays fenced even when the later shared read yields.
   ...["connection", "github-generation"].map((change) => ({ change, phase: "shared" })),
 ])("keeps $change owner binding through $phase reads", async ({ change, phase }) => {
   await withPersonalReadFixture(async (fixture) => {
@@ -391,6 +478,7 @@ it.each([
                 : null,
               refreshState: hasGitHubConnection ? "available" : "not_applicable",
               pending: null,
+              allowConversationalPublishing: false,
             },
             pendingPersonal,
           });

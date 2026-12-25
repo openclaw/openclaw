@@ -1,4 +1,3 @@
-// Measure worker preparation implied by the real UI E2E shard selection.
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -70,9 +69,14 @@ if (process.argv.includes("--prepare-worker")) {
 const borrowers = new Set([
   "extensions/team-reports/browser/avatar.e2e.test.ts",
   "extensions/team-reports/browser/navigation.e2e.test.ts",
+  "extensions/team-reports/browser/return-context.e2e.test.ts",
+  "extensions/telegram/browser/portal.e2e.test.ts",
+  "ui/src/e2e/chat-background-run-lifecycle.e2e.test.ts",
   "ui/src/e2e/chat-cli-history-redaction.e2e.test.ts",
   "ui/src/e2e/guest-person-identities.e2e.test.ts",
+  "ui/src/e2e/mcp-app-standalone-roundtrip.e2e.test.ts",
   "ui/src/e2e/model-providers-profile-outcomes.e2e.test.ts",
+  "ui/src/e2e/mount-fallback.e2e.test.ts",
   "ui/src/e2e/plugin-panel-icons.e2e.test.ts",
   "ui/src/e2e/post-deploy-session-entry.e2e.test.ts",
   "ui/src/e2e/question-guest.e2e.test.ts",

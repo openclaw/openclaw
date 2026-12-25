@@ -253,7 +253,7 @@ private struct OpenClawActivityEdgeFade: ViewModifier {
         content
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .clipped()
             .mask {
                 GeometryReader { proxy in

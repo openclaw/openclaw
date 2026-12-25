@@ -27,10 +27,12 @@ import {
   getPluginCacheSource,
   getProcessPluginCache,
   invalidatePluginCacheMetadata,
+  preparePluginCacheFact,
   retainPluginCache,
   retirePluginCache,
   withPluginCache,
 } from "./plugin-cache.js";
+import { PluginInventoryRetiredError } from "./plugin-instance-error.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { preparePluginModule } from "./plugin-module-loader-cache.js";
@@ -95,7 +97,7 @@ function installedFixture(id: string) {
     OPENCLAW_BUNDLED_PLUGINS_DIR: file("bundled"),
     OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
   };
-  return { file, root, write, env };
+  return { root, write, env };
 }
 
 it("keeps registry metadata and index fingerprints on the captured generation", () => {
@@ -352,7 +354,6 @@ it("reads an aliased Windows plugin root through the descriptor boundary", () =>
     fs.closeSync(opened.fd);
   }
 
-  // Mirror short-root/long-child records produced by Windows discovery.
   const file = readFile(alias, path.relative(alias, source), false);
   expect(file.ok && file.contents.toString("utf8")).toBe("export default {};\n");
   expect(readFile(alias, "external-link.js", false).ok).toBe(false);
@@ -519,7 +520,6 @@ it("retires a cache released by a borrower captured before package replacement",
   assert(retained);
   const reference = retained.references.values().next().value;
   assert(reference);
-  // v2026.9.5 release closures only publish this fact; their code survives replacement.
   const release = () => {
     if (retained.references.delete(reference) && retained.references.size === 0) {
       retained.settled.resolve();
@@ -548,4 +548,21 @@ it("retires a cache released by a borrower captured before package replacement",
     finish.resolve();
     await retirement.catch(() => {});
   }
+});
+
+it("reports a fact read from a retired cache as a retired plugin inventory, not an abort", async () => {
+  const cache = createPluginCache();
+  const facts = new Map();
+  await expect(preparePluginCacheFact(cache, facts, "mode", async () => "first")).resolves.toEqual(
+    expect.objectContaining({ value: "first" }),
+  );
+
+  await retirePluginCache(cache);
+
+  const failure = await preparePluginCacheFact(cache, facts, "mode", async () => "second").then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(failure).toBeInstanceOf(PluginInventoryRetiredError);
+  expect((failure as Error).name).not.toBe("AbortError");
 });

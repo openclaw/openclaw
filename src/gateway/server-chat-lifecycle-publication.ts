@@ -88,20 +88,23 @@ function createSessionEventSnapshotBuilder({
   };
 }
 
-type SessionLifecyclePublication = {
+type SessionLifecycleEvent = {
   event: AgentEventRuntimePayload;
   sessionKey: string;
   agentId: string | undefined;
   clientRunId: string;
-} & (
-  | { phase: "start" | "model"; runContext: AgentRunContext | undefined }
-  | {
-      phase: "end" | "error";
-      persistence: Promise<void>;
-      projection: SessionRowProjection | undefined;
-      publishLifecycle?: boolean;
-    }
-);
+};
+
+type SessionLifecyclePublication = SessionLifecycleEvent &
+  (
+    | { phase: "start" | "model"; runContext: AgentRunContext | undefined }
+    | {
+        phase: "end" | "error";
+        persistence: Promise<void>;
+        projection: SessionRowProjection | undefined;
+        publishLifecycle?: boolean;
+      }
+  );
 
 export function createSessionLifecyclePublisher(
   deps: SessionEventSnapshotDependencies & {
@@ -113,6 +116,13 @@ export function createSessionLifecyclePublisher(
 ) {
   const buildSnapshot = createSessionEventSnapshotBuilder(deps);
   const publishedModelInputs = new WeakMap<AgentRunContext, string>();
+  const persist = ({ event, sessionKey, agentId, clientRunId }: SessionLifecycleEvent) =>
+    deps.persistGatewaySessionLifecycleEventForEvent({
+      sessionKey,
+      agentId,
+      event,
+      ...(clientRunId !== event.runId ? { clientRunId } : {}),
+    });
   const publish = (params: SessionLifecyclePublication) => {
     const { event, phase, sessionKey, agentId, clientRunId } = params;
     const broadcastSnapshot = (
@@ -176,8 +186,6 @@ export function createSessionLifecyclePublisher(
             }
           });
         };
-        // Terminal writes serialize with restart markers. Reload only after the
-        // write so subscribers see the canonical post-race session state.
         void persistence
           .then(
             async () => {
@@ -202,18 +210,11 @@ export function createSessionLifecyclePublisher(
       case "model": {
         const { runContext } = params;
         if (phase === "start") {
-          void deps
-            .persistGatewaySessionLifecycleEventForEvent({
-              sessionKey,
-              agentId,
-              event,
-              ...(clientRunId !== event.runId ? { clientRunId } : {}),
-            })
-            .catch((err: unknown) => {
-              logError(
-                `gateway: start session persistence failed session=${formatForLog(sessionKey)} run=${formatForLog(event.runId)} error=${formatForLog(err)}`,
-              );
-            });
+          void persist(params).catch((err: unknown) => {
+            logError(
+              `gateway: start session persistence failed session=${formatForLog(sessionKey)} run=${formatForLog(event.runId)} error=${formatForLog(err)}`,
+            );
+          });
         }
         const sessionEventConnIds = deps.sessionEventSubscribers.getAll();
         if (!hasSessionChangeReceivers(sessionEventConnIds)) {
@@ -241,17 +242,21 @@ export function createSessionLifecyclePublisher(
             return;
           }
           broadcastSnapshot(event, sessionEventConnIds, projection, read, ancestors);
-          // Failed preparation/publication must leave the next observation publishable.
           if (runContext && modelInput) {
             publishedModelInputs.set(runContext, modelInput);
           }
         };
-        void withPreparedSessionEventRow(projection, sessionKey, agentId, publishPrepared).catch(
-          (error: unknown) =>
-            logError(`gateway: session snapshot publication failed: ${formatErrorMessage(error)}`),
+        void withPreparedSessionEventRow(
+          projection,
+          sessionKey,
+          agentId,
+          publishPrepared,
+          `chat-lifecycle:${phase}:${event.runId}:${clientRunId}:${agentId ?? ""}\0${sessionKey}`,
+        ).catch((error: unknown) =>
+          logError(`gateway: session snapshot publication failed: ${formatErrorMessage(error)}`),
         );
       }
     }
   };
-  return { buildSnapshot, publish };
+  return { buildSnapshot, persist, publish };
 }

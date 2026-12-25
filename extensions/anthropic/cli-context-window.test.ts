@@ -2,15 +2,13 @@ import { describe, expect, it } from "vitest";
 import { buildAnthropicCliBackend } from "./cli-backend.js";
 
 describe("Claude CLI context-window selection", () => {
-  it.each(["claude-fable-5-1"])(
+  it.each(["claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6"])(
     "maps %s selectable windows to native model ids and process env",
     (modelId) => {
       const backend = buildAnthropicCliBackend();
       const resolveModelId = backend.resolveModelId;
       const prepareExecution = backend.prepareExecution;
 
-      // Omitted selection must stay on the bare id: the CLI already defaults
-      // Claude 5 to 1M, and suffixed argv would regress CLIs without [1m] support.
       expect(resolveModelId?.({ modelId })).toBe(modelId);
       expect(resolveModelId?.({ modelId, contextWindow: "200k" })).toBe(modelId);
       expect(

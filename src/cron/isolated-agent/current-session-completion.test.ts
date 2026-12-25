@@ -49,7 +49,7 @@ it.each(["literal-text", "prepared-media"] as const)(
       expect(messages).toHaveLength(1);
       const message = readTranscriptEventMessage(messages[0]);
       expect(message?.content).toEqual([
-        { type: "text", text: hasMedia ? "report.png" : "[test]\nNO_REPLY" },
+        { type: "text", text: hasMedia ? "report.png" : "NO_REPLY" },
       ]);
       if (hasMedia) {
         expect(readAssistantDisplayContent(message)).toMatchObject([{ type: "image" }]);
@@ -197,14 +197,12 @@ it.each([
           delivery: { mode: "announce", channel: "telegram", to: "12345" },
         });
         await cron.run(job.id, "force");
-        // Cancellation can finish cron.run before the callback finishes media cleanup.
         expect(runIsolatedAgentJob).toHaveBeenCalledOnce();
         await runIsolatedAgentJob.mock.results[0]!.value;
         expect(revoked).toBe(true);
         expect(sendMedia).toHaveBeenCalledTimes(stage === "commit" ? 1 : 0);
         expect(await fixture.messages()).toHaveLength(0);
         if (stage === "commit") {
-          // File deletion is best effort; a durable cleanup claim must stay unservable.
           const entries = await fixture.records();
           expect(entries.length).toBeLessThanOrEqual(1);
           for (const entry of entries) {
@@ -351,7 +349,7 @@ it.each(["sessionRoot", "spawnedWorkspaceDir"] as const)(
         const messages = await fixture.messages();
         expect(messages).toHaveLength(1);
         expect(readAssistantDisplayContent(readTranscriptEventMessage(messages[0]))).toEqual([
-          { type: "text", text: "[test]\nAfter" },
+          { type: "text", text: "After" },
           expect.objectContaining({ type: "image", alt: "selected.png" }),
           expect.objectContaining({ type: "attachment_error" }),
           expect.objectContaining({ type: "attachment_error" }),
@@ -395,7 +393,6 @@ it.each(["session-root", "abort"] as const)(
       let opened = 0;
       const consumption: Array<() => number> = [];
       const open = fs.open.bind(fs);
-      // Pause at real filesystem admission, before the descriptor can supply source bytes.
       const observer = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
         const handle = await open(...args);
         if (args[0] === source) {

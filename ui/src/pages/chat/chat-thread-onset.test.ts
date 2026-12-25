@@ -12,6 +12,7 @@ import {
 import { createProps } from "./chat-thread.test-support.ts";
 import {
   buildCachedChatItems,
+  findLiveStreamIndex,
   getChatItemsGeneration,
   resetChatThreadState,
 } from "./chat-thread.ts";
@@ -73,6 +74,7 @@ describe("first streamed text", () => {
         streamStartedAt: 1_001,
       });
       const waiting = buildCachedChatItems(input);
+      expect(findLiveStreamIndex(waiting)).toBe(-1);
       const generation = getChatItemsGeneration(waiting);
       const indicator = waiting.find((item) => item.kind === "reading-indicator");
       const stream = 'Ready [embed ref="cv_onset" /]';
@@ -88,6 +90,8 @@ describe("first streamed text", () => {
       expect(waiting.some((item) => item.kind === "stream")).toBe(false);
       expect(getChatItemsGeneration(started)).toBeGreaterThan(generation);
       const index = started.findIndex((item) => item.kind === "stream" && item.isStreaming);
+      expect(findLiveStreamIndex(started)).toBe(index);
+      expect(findLiveStreamIndex(waiting)).toBe(-1);
       expect(started[index]).toMatchObject({ text: "Ready ", replyPreviousMessageId: "steer" });
       if (finalizing) {
         expect(started).not.toContain(indicator);
@@ -96,9 +100,46 @@ describe("first streamed text", () => {
       }
       read.mockClear();
       expect(buildCachedChatItems({ ...firstText, stream: `${stream} now` })).toBe(started);
+      expect(findLiveStreamIndex(started)).toBe(index);
       expect(read).not.toHaveBeenCalled();
     },
   );
+
+  it("reads retained live and idle slots without visiting history across projections", () => {
+    const input = createProps({
+      messages: [nativeUser("run", "Needle", 2)],
+      runId: "run",
+      stream: "Needle answer",
+      streamStartedAt: 3,
+    });
+    const live = buildCachedChatItems(input, "unfiltered");
+    const older = { ...input, messages: [assistant("Earlier", 1), ...input.messages] };
+    const filtered = buildCachedChatItems(
+      createProps({ ...older, searchOpen: true, searchQuery: "Needle" }),
+    );
+    const prepended = buildCachedChatItems(older, "unfiltered");
+    const idle = buildCachedChatItems({ ...older, stream: null }, "unfiltered");
+    const index = findLiveStreamIndex([...live]);
+    const shifted = findLiveStreamIndex([...prepended]);
+    expect(index).toBeGreaterThan(0);
+    expect(shifted).toBeGreaterThan(index);
+
+    const read = vi.fn(Reflect.get);
+    for (const items of [filtered, live, prepended, idle]) {
+      const first = items[0];
+      if (!first) {
+        throw new Error("Expected a history row in each projection");
+      }
+      items[0] = new Proxy<typeof first>(first, { get: read });
+    }
+    expect(findLiveStreamIndex(live)).toBe(index);
+    expect(findLiveStreamIndex(idle)).toBe(-1);
+    expect(findLiveStreamIndex(filtered)).toBe(index);
+    expect(findLiveStreamIndex(prepended)).toBe(shifted);
+    expect(read).not.toHaveBeenCalled();
+    expect(findLiveStreamIndex([...live])).toBe(index);
+    expect(read).toHaveBeenCalled();
+  });
 
   it("rebuilds handoff resume facts when its first text arrives", () => {
     const input = createProps({

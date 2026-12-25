@@ -1,6 +1,7 @@
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { ModelsAuthLoginFlowOptions } from "../../commands/models/auth.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -26,7 +27,6 @@ vi.mock("../../gateway/model-auth-refresh.js", () => ({
 }));
 
 const { handleLoginCommand } = await import("./commands-login.js");
-// Cold handler imports are setup work, not part of the login authorization deadline.
 await import("./commands-core.js");
 await import("./commands-handlers.runtime.js");
 
@@ -40,7 +40,7 @@ function stoppedReply(text: string) {
   return { shouldContinue: false, reply: { text } };
 }
 
-function loginParams(overrides: Parameters<typeof buildLoginParams>[1] = {}) {
+function loginParams(overrides: Parameters<typeof buildLoginParams>[1]) {
   return buildLoginParams("/login codex", { opts: blockReplyOpts(), ...overrides });
 }
 
@@ -48,7 +48,7 @@ function runLogin(overrides: Parameters<typeof buildLoginParams>[1] = {}) {
   return handleLoginCommand(loginParams(overrides), true);
 }
 
-function pinnedSession(overrides: Partial<SessionEntry> = {}): SessionEntry {
+function pinnedSession(overrides: Partial<SessionEntry>): SessionEntry {
   return {
     sessionId: "sess-owner",
     updatedAt: 1,
@@ -99,12 +99,8 @@ it.each([
 );
 
 it("keeps registered login pending until saved credentials finish refreshing", async () => {
-  const refreshing = createDeferredCore();
-  const applied = createDeferredCore();
-  refreshAuthRuntime.mockImplementationOnce(async () => {
-    refreshing.resolve();
-    await applied.promise;
-  });
+  const refreshingGate = createEnteredGate();
+  refreshAuthRuntime.mockImplementationOnce(refreshingGate.wait);
   runModelsAuthLoginFlowMock.mockImplementationOnce(async (opts: ModelsAuthLoginFlowOptions) => {
     await expectDefined(opts.refreshAfterLogin, "registered login refresh callback")("main");
     return {
@@ -117,7 +113,7 @@ it("keeps registered login pending until saved credentials finish refreshing", a
   try {
     expect(
       await Promise.race([
-        refreshing.promise.then(() => "refreshing"),
+        refreshingGate.entered.then(() => "refreshing"),
         login.then(() => "completed"),
       ]),
     ).toBe("refreshing");
@@ -125,7 +121,7 @@ it("keeps registered login pending until saved credentials finish refreshing", a
       "pending",
     );
   } finally {
-    applied.resolve();
+    refreshingGate.release();
     await login;
     refreshAuthRuntime.mockReset();
   }

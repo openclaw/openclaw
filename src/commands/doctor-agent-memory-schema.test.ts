@@ -72,7 +72,6 @@ afterEach(() => {
   cleanupTempDirs(tempDirs);
 });
 
-/** A plain connection that holds a store's WAL sidecars, as a serving Gateway does. */
 function holdStore(pathname: string) {
   const holder = sqlite.openNodeSqliteDatabase(pathname);
   holder.prepare("SELECT count(*) FROM sqlite_schema").get();
@@ -87,7 +86,6 @@ it("decides pending schema work only beside held stores, without writing", async
   recreateUnreleasedInlineMemoryMetadata(databasePath);
   invalidateRegisteredAgentDatabasesMemo({ env });
 
-  // A stopped install: no connection holds either store, so opening one would create sidecars.
   expect(listSqliteSidecars(root)).toEqual([]);
   const stopped = snapshotStoreFiles(root);
   expect(await check()).toBe("undecidable");
@@ -115,30 +113,19 @@ it("decides pending schema work only beside held stores, without writing", async
   }
 });
 
-it("removes a stale clean-close seal before failed writable repair while inspection preserves it", async () => {
+it("reports a failed writable repair open without repairing", async () => {
   const { databasePath, env } = createRegisteredAgentDatabase();
-  const sealPath = `${databasePath}.seal`;
-  const staleSeal = fs.readFileSync(sealPath);
   recreateUnreleasedInlineMemoryMetadata(databasePath);
-  // Model an external schema edit that leaves the prior clean-close marker behind.
-  fs.writeFileSync(sealPath, staleSeal);
-  await repairMemory(env, false);
-  expect(fs.readFileSync(sealPath)).toEqual(staleSeal);
-
   const nativeOpen = sqlite.openNodeSqliteDatabase;
-  let sealPresentBeforeOpen: boolean | undefined;
   vi.spyOn(sqlite, "openNodeSqliteDatabase").mockImplementation((pathname, options) => {
     if (pathname === databasePath && !options?.readOnly) {
-      sealPresentBeforeOpen = fs.existsSync(sealPath);
       throw new Error("synthetic maintenance native open failed");
     }
     return nativeOpen(pathname, options);
   });
   const report = await repairMemory(env);
-  expect(sealPresentBeforeOpen).toBe(false);
   expect(report.repaired).toEqual([]);
   expect(report.warnings.join(" ")).toContain("synthetic maintenance native open failed");
-  expect(fs.existsSync(sealPath)).toBe(false);
 });
 
 it("blocks runtime admission until a lost Doctor repair releases maintenance", async () => {
@@ -150,7 +137,6 @@ it("blocks runtime admission until a lost Doctor repair releases maintenance", a
   recreateUnreleasedInlineMemoryMetadata(laterPath);
   const laterBefore = fs.readFileSync(laterPath);
   const startAdmission = createDeferred();
-  // Register outside the old maintenance ALS scope: this is a new runtime owner.
   const newerAdmission = startAdmission.promise.then(() =>
     agentDatabase.withOpenClawAgentDatabaseAsync(laterOptions, (database) =>
       database.db.prepare("SELECT id, text FROM memory_index_chunks").all(),
@@ -174,7 +160,6 @@ it("blocks runtime admission until a lost Doctor repair releases maintenance", a
         .db.prepare("DELETE FROM state_leases WHERE scope = ? AND lease_key = ?")
         .run(AGENT_DATABASE_MAINTENANCE_LEASE.scope, AGENT_DATABASE_MAINTENANCE_LEASE.key);
       expect(removed.changes).toBe(1);
-      // Earlier registry discovery may inspect targets while the lease is still valid.
       inspectedPaths.length = 0;
       close.mockClear();
       startAdmission.resolve();
@@ -228,7 +213,6 @@ it.each(["already-repaired", "new-repair", "before-doctor", "before-lease"])(
         agentDatabase.listOpenClawRegisteredAgentDatabases({ env }).map((entry) => entry.agentId),
       ).toEqual(["worker-1"]);
       publishPeer = () => {
-        // A peer commit does not invalidate this process's registry memo.
         using peer = sqlite.openNodeSqliteDatabase(state.path);
         peer
           .prepare(

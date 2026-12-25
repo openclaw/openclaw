@@ -11,7 +11,7 @@ import {
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeCompactionRecoveryTranscriptTail } from "../embedded-agent-runner/run/attempt-transcript-helpers.js";
-import { truncateOversizedToolResultsInSessionManager } from "../embedded-agent-runner/tool-result-truncation.js";
+import { truncateOversizedToolResultsInSessionManager } from "../embedded-agent-runner/tool-result-transcript-truncation.test-support.js";
 import {
   captureCompletedTurnMessageAnchor,
   completedTurnMessageAnchor,
@@ -67,7 +67,6 @@ it.each([false, true])(
           timestamp: 2,
         });
       }
-      // Legacy sessions can retain the synthetic error that new guarded writes omit.
       await sessionManager.appendMessageAsync(
         makeAgentAssistantMessage({
           content: [],
@@ -100,7 +99,6 @@ it.each([false, true])(
         const controller = new AbortController();
         const waiting = createDeferred();
         const wait = reconciliation.waitForSessionTranscriptProjection;
-        // Observe the real barrier without replacing its worker or readiness checks.
         vi.spyOn(reconciliation, "waitForSessionTranscriptProjection").mockImplementation(
           (...args) => {
             const pending = wait(...args);

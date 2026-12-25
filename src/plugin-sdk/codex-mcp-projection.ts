@@ -1,7 +1,5 @@
-// Private MCP configuration and App bridge operations for the bundled Codex plugin.
-// Workspace preparation and MCP metadata remain separate from live run resources.
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
-import { pinExecToolTarget } from "../agents/exec-tool-target-pinning.js";
+import { pinExecToolTarget, retargetProcessFollowUp } from "../agents/exec-tool-target-pinning.js";
 import type { AgentHarnessHostCapabilities } from "../agents/harness/host-capability-types.js";
 import {
   resolveAgentHarnessScheduledToolProjectionCapability,
@@ -16,7 +14,7 @@ import type {
 } from "../agents/tools/cron-tool.types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 
-export { pinExecToolTarget };
+export { pinExecToolTarget, retargetProcessFollowUp };
 export { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 export { resolveBootstrapFilesForPreparation } from "../agents/bootstrap-files.js";
 export { loadCodexBundleMcpApprovalConfig } from "../agents/codex-mcp-config.js";
@@ -28,12 +26,8 @@ export {
 export type CodexScheduledToolProjectionFactory = AgentHarnessScheduledToolProjectionFactory;
 export type CodexTtsProvenanceTransfer = AgentHarnessTtsProvenanceTransfer;
 
-// Native mode pins shell_tool after managed-policy preflight; the pinned registry has no disabled shells.
-// A shell-disabled custom model invalidates read/exec inference; Codex exposes no shell_type fact.
-// Write, patch, and process remain unobserved model/sandbox capabilities and are never inferred.
 const CODEX_NATIVE_CRON_CREATOR_AUTHORITY = ["read", "exec"] as const;
 
-/** Resolve the private scheduled-tool projection issuer for the Codex harness owner. */
 export function resolveCodexScheduledToolProjectionFactory(
   hostCapabilities: AgentHarnessHostCapabilities,
 ): CodexScheduledToolProjectionFactory | undefined {
@@ -43,7 +37,6 @@ export function resolveCodexScheduledToolProjectionFactory(
   });
 }
 
-/** Resolve private TTS delivery transfer for the bundled Codex harness owner. */
 export function resolveCodexTtsProvenanceTransfer(
   hostCapabilities: AgentHarnessHostCapabilities,
 ): CodexTtsProvenanceTransfer | undefined {
@@ -63,7 +56,6 @@ export {
   runWithCronCreatorAuthorityResolver,
 } from "../agents/cron-creator-authority-context.js";
 
-/** Materialize static configured MCP under the Codex harness authority envelope. */
 export async function materializeStaticMcpToolsForHarnessRun(
   params: Parameters<
     typeof import("../agents/agent-bundle-mcp-harness.js").materializeStaticMcpToolsForHarnessRunCore
@@ -74,7 +66,6 @@ export async function materializeStaticMcpToolsForHarnessRun(
   return materialize(params);
 }
 
-/** Capture the final Codex dynamic-tool surface for cron creator authority. */
 export async function captureFinalCodexCronCreatorToolAllowlist(
   target: CronCreatorToolAllowlistEntry[],
   captureRef: CronToolsAllowCaptureRef,
@@ -96,7 +87,6 @@ export async function captureFinalCodexCronCreatorToolAllowlist(
   );
 }
 
-/** Harness-owned form authority without Gateway dispatch internals. */
 export type AgentHarnessMcpFormResourceParamsV1 = {
   version: 1;
   requestId: string | number;
@@ -118,7 +108,6 @@ export type AgentHarnessMcpFormResourceParamsV1 = {
   };
 };
 
-/** Bind rich-form resources to the exact originating harness MCP connection. */
 export async function createHarnessMcpFormResourceContext(
   params: AgentHarnessMcpFormResourceParamsV1,
 ) {
@@ -128,8 +117,6 @@ export async function createHarnessMcpFormResourceContext(
   const prepare = params.origin.prepareToolCall;
   const origin: AgentHarnessMcpFormResourceParamsV1["origin"] = {
     ...params.origin,
-    // Gateway request options stay with the Gateway. A native harness receives
-    // only the exact tool and a closure-bound current-authority assertion.
     prepareToolCall: prepare
       ? async ({ toolName, input, assertCurrent, signal }) =>
           prepare({ toolName, input, assertCurrent, signal })

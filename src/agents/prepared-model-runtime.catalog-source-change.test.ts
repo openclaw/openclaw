@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +6,7 @@ import { handleDirectiveOnly } from "../auto-reply/reply/directive-handling.impl
 import { parseInlineSessionDirectives } from "../auto-reply/reply/directive-handling.parse.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as hostMemory from "../infra/host-memory.js";
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import { createGatewayUpdateCheck } from "../infra/update-startup-scheduler.js";
 import * as pricing from "../model-catalog/pricing.js";
@@ -84,7 +84,6 @@ function bundle(generatedAt: number, url = sourceUrl) {
     }),
   };
 }
-/** A running Gateway serves the catalog published at startup (generation 200). */
 async function startGateway(extraRows?: () => ModelCatalogEntry[]) {
   stored.mockReturnValue(bundle(200));
   setRemoteModelCatalogOverlaySourcesForTest({
@@ -126,7 +125,6 @@ function holdPricing() {
   });
   return { entered: entered.promise, release: () => release.resolve() };
 }
-/** Admits a turn the way reply dispatch does: the runtime and its owner's lease together. */
 async function replyDispatchAgent() {
   let lease: PreparedModelRuntimeLease | undefined;
   const runtime = await loadPublishedGatewayReplyDispatchRuntime({
@@ -158,7 +156,6 @@ describe("catalog source change on a running Gateway", () => {
           : [row],
       );
       const before = getPreparedModelRuntimeSnapshot(fixture.agentInput("default", config))!;
-      // Hydration runs after runtime preparation, before the slash directive can mutate the session.
       vi.mocked(catalogRuntime.loadProviderScopedThinkingCatalog).mockImplementationOnce(
         async (params) => {
           stored.mockReturnValue(bundle(300));
@@ -244,7 +241,6 @@ describe("catalog source change on a running Gateway", () => {
         for (const [id, loadModelCatalog, declared] of [
           [blockerProvider, blocker, true],
           [provider, discover, true],
-          // Ordinary discovery can probe undeclared harnesses. Replay must not.
           ["acp-unrelated", unrelated, false],
         ] as const) {
           registry.agentHarnesses.push(
@@ -290,7 +286,6 @@ describe("catalog source change on a running Gateway", () => {
         const replacement = getPreparedModelRuntimeSnapshot(input)!;
         expect(replacement).not.toBe(original);
         expect(replacement.readFullModelCatalog!()?.pendingProviders).toEqual([provider]);
-        // Settle the replacement while the old lookups remain held. Only passive reads observe it.
         await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(mode === "running" ? 2 : 1));
         releaseNew.resolve();
         await vi.waitFor(() => {
@@ -321,10 +316,9 @@ describe("catalog source change on a running Gateway", () => {
     models: { ...config.models, catalogRefresh: { url: mirror } },
   };
 
-  /** Starts the Gateway's catalog check owner, then changes its source inside a reload operation. */
   async function changeSourceDuringReload() {
+    vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
     await startGateway();
-    // Like the metadata loader, a snapshot belongs to the plugin inventory that read it.
     const metadata = await pluginMetadata.resolvePluginMetadataSnapshotAsync({ config });
     vi.spyOn(pluginMetadata, "resolvePluginMetadataSnapshotAsync").mockImplementation(async () => {
       const snapshot = { ...metadata };
@@ -358,7 +352,6 @@ describe("catalog source change on a running Gateway", () => {
 
     stored.mockReturnValue(bundle(300, mirror));
     current = changed;
-    // A reload publishes config inside its plugin operation; that inventory retires when it ends.
     const operation = createPluginCache({ kind: "operation" });
     withPluginCache(operation, () => sessionChanges.emit({ all: true, scope: "config" }));
     return {

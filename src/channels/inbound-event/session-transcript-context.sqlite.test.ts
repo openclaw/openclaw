@@ -16,7 +16,10 @@ import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.p
 import { CRON_DIRECT_DELIVERY_CONTEXT_KIND } from "../../shared/transcript-only-openclaw-assistant.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { runPreparedChannelTurn } from "../turn/execution.js";
-import { mergeSessionTranscriptContext } from "./session-transcript-context.runtime.js";
+import {
+  shouldRecoverSessionContextRecord,
+  mergeSessionTranscriptContext,
+} from "./session-transcript-context.runtime.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "source-reply-context-");
 const chatWindow = (source: string, messages: object[]) => [
@@ -281,6 +284,93 @@ it("suppresses already-replayed DM turns while preserving delivery-only context 
   expect(prompt).not.toContain("ordinary assistant reply");
 });
 
+it("recovers only cleared records absent from replayable context", async () => {
+  const scope = {
+    agentId: "main",
+    sessionId: "root-window",
+    sessionKey: "agent:main:slack:direct:peer",
+    storePath: path.join(sessionDirs.make(), "sessions.json"),
+  };
+  const sessionEntry = { sessionId: scope.sessionId, chatType: "direct" as const, updatedAt: 1 };
+  await replaceSessionEntry(scope, sessionEntry);
+  const record = "[slack message id: 100.000 channel: D123]";
+  const params = {
+    ...scope,
+    record,
+    timestamp: 100_000,
+    cfg: { channels: { slack: { dmHistoryLimit: 10, accounts: { work: { dmHistoryLimit: 1 } } } } },
+    accountId: "work",
+  };
+  const append = (...messages: unknown[]) =>
+    persistTurn(scope, { updateMode: "none", messages: messages.map((message) => ({ message })) });
+  const reset = (context: "clear" | "preserve-tail") =>
+    applySessionEntryLifecycleMutation({
+      skipMaintenance: true,
+      storePath: scope.storePath,
+      upserts: [
+        {
+          entry: sessionEntry,
+          resetBoundary: { context, reason: "reset", cwd: path.dirname(scope.storePath) },
+          sessionKey: scope.sessionKey,
+        },
+      ],
+    });
+  await append(
+    { role: "user", content: "Old task" },
+    { role: "assistant", content: "Done.", stopReason: "stop" },
+  );
+  expect(await shouldRecoverSessionContextRecord(params)).toBe(false);
+  await reset("preserve-tail");
+  expect(await shouldRecoverSessionContextRecord(params)).toBe(false);
+  await reset("clear");
+  await append(
+    { role: "user", content: "Unrelated task: Done." },
+    { role: "assistant", content: "Done.", stopReason: "stop" },
+  );
+  expect(
+    (
+      await mirrorReply({
+        ...scope,
+        text: `Done.
+${record}`,
+      })
+    ).ok,
+  ).toBe(true);
+  expect(await shouldRecoverSessionContextRecord(params)).toBe(true);
+  await append(
+    {
+      role: "user",
+      content: "Earlier correction",
+      __openclaw: {
+        modelPromptProjection: {
+          version: 1,
+          text: `[Thread history - for context]
+Done.
+${record}`,
+        },
+      },
+    },
+    { role: "assistant", content: "Corrected", stopReason: "stop" },
+  );
+  const beforeRead = await loadTranscriptEvents(scope);
+  expect(await shouldRecoverSessionContextRecord(params)).toBe(false);
+  expect(
+    await shouldRecoverSessionContextRecord({
+      ...params,
+      record: "[slack message id: 100.000 channel: D456]",
+    }),
+  ).toBe(true);
+  expect(await loadTranscriptEvents(scope)).toEqual(beforeRead);
+  for (let index = 0; index < 3; index++) {
+    await append(
+      { role: "user", content: `question ${index}` },
+      { role: "assistant", content: `answer ${index}`, stopReason: "stop" },
+    );
+  }
+  expect(await shouldRecoverSessionContextRecord(params)).toBe(true);
+  expect(await shouldRecoverSessionContextRecord({ ...params, accountId: undefined })).toBe(false);
+});
+
 it.each([
   ["group", { historyLimit: 50 }],
   ["direct", { historyLimit: 50, historyKind: "pending" as const }],
@@ -311,7 +401,6 @@ it.each([
       });
     };
     await exchange("question before reset", "answer before reset", "m-before");
-    // /new keeps the session id and writes a clear-context reset boundary.
     await applySessionEntryLifecycleMutation({
       skipMaintenance: true,
       storePath: scope.storePath,
@@ -352,7 +441,6 @@ it.each([
       },
     });
 
-    // The run replays the post-reset exchange from the session itself.
     expect((await readRecent(scope)).map((turn) => turn.text)).toEqual([
       "question after reset",
       "answer after reset",
@@ -566,7 +654,6 @@ it.each([false, true])(
       });
     const answer = (content: string) => append({ role: "assistant", content, stopReason: "stop" });
     const candidates = ["target", "newer-1", "newer-2", "newer-3", "newer-4", "newer-5"].map(
-      // Platform timestamps precede persistence, so they bound the lookup without hiding answers.
       (messageId) => ({
         messageId,
         sender: "User",
@@ -611,7 +698,6 @@ it.each([false, true])(
     expect(ctx.InboundHistory).toEqual([]);
     expect(prompt).not.toContain("question target");
 
-    // A later unrelated completion must not cover the preceding unanswered input.
     await user("unanswered", "Unanswered external request");
     await append({ role: "user", content: "An unrelated internal request" });
     await answer("NO_REPLY");

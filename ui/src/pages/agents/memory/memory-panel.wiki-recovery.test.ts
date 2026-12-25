@@ -2,14 +2,14 @@
 
 import { flush } from "solid-js";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
-import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { click, createPage, DIARY, diary, STATUS } from "./memory-panel.test-support.ts";
-import { installDreamingViewTestTranslations } from "./view.test-helpers.ts";
+import { click, createPage } from "./memory-panel.test-support.ts";
+import { installMemoryWikiPanelViewTestTranslations } from "./view.test-helpers.ts";
 
-const restoreTranslations = installDreamingViewTestTranslations();
+const restoreTranslations = installMemoryWikiPanelViewTestTranslations();
 afterAll(() => restoreTranslations());
 afterEach(() => {
   cleanupSolid();
@@ -65,110 +65,60 @@ function emptyInsights() {
   };
 }
 
-it("recovers Memory Wiki from a rebuilding error via its inline Retry button without reloading sibling resources", async () => {
-  let rebuilding = true;
-  const page = await createPage(
-    {
-      [DIARY]: () => diary("Nightly diary"),
-      "wiki.importInsights": () => emptyInsights(),
-      "wiki.overview": () => {
-        if (rebuilding) {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Memory Wiki dashboards are rebuilding. Retry shortly.",
-            details: { state: "rebuilding" },
-            retryable: true,
-            retryAfterMs: 500,
-          });
-        }
-        return overviewPayload();
-      },
-    },
-    "main",
-    WIKI_HELLO,
-  );
-  page.context.setConfig({ plugins: { entries: { "memory-wiki": { enabled: true } } } });
-  page.dreaming.onViewStateChange((draft) => {
-    draft.openReviewPanel = "wiki";
-  });
-  flush();
-  await page.waitText(
-    "#dreams-review-wiki .dreams-diary__error",
-    "Memory Wiki dashboards are rebuilding. Retry shortly.",
-  );
-  expect(page.text("#dreams-review-wiki .dreams-diary__error-state button")).toBe("Retry");
-
-  const statusCallsBefore = page.request.mock.calls.filter(([name]) => name === STATUS).length;
-  const diaryCallsBefore = page.request.mock.calls.filter(([name]) => name === DIARY).length;
-  const insightsCallsBefore = page.request.mock.calls.filter(
-    ([name]) => name === "wiki.importInsights",
-  ).length;
-
-  rebuilding = false;
-  click(page.container, "#dreams-review-wiki .dreams-diary__error-state button");
-  await waitForSolid(() => {
-    expect(page.query("#dreams-review-wiki .dreams-diary__error")).toBeNull();
-    expect(page.container.textContent).toContain("Architecture synthesis");
-  });
-  expect(page.request.mock.calls.filter(([name]) => name === STATUS)).toHaveLength(
-    statusCallsBefore,
-  );
-  expect(page.request.mock.calls.filter(([name]) => name === DIARY)).toHaveLength(diaryCallsBefore);
-  expect(page.request.mock.calls.filter(([name]) => name === "wiki.importInsights")).toHaveLength(
-    insightsCallsBefore,
-  );
-});
-
-it.each(["insights", "diary"] as const)(
-  "recovers %s via its inline Retry button without reloading wiki overview",
+it.each(["wiki", "insights"] as const)(
+  "recovers %s via its inline Retry button without reloading sibling resources",
   async (panel) => {
     let fail = true;
     const page = await createPage(
       {
-        [DIARY]: () => {
-          if (panel === "diary" && fail) {
-            throw new Error("Diary read failed");
-          }
-          return diary("Recovered diary entry");
-        },
         "wiki.importInsights": () => {
           if (panel === "insights" && fail) {
-            throw new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message:
-                'Memory Wiki dashboards need a compiled snapshot. Run "openclaw wiki compile", then reload.',
-              details: { state: "compile-required" },
-            });
+            throw gatewayRequestError(
+              "INVALID_REQUEST",
+              'Memory Wiki dashboards need a compiled snapshot. Run "openclaw wiki compile", then reload.',
+              { details: { state: "compile-required" } },
+            );
           }
           return emptyInsights();
         },
-        "wiki.overview": () => overviewPayload(),
+        "wiki.overview": () => {
+          if (panel === "wiki" && fail) {
+            throw gatewayRequestError(
+              "UNAVAILABLE",
+              "Memory Wiki dashboards are rebuilding. Retry shortly.",
+              { details: { state: "rebuilding" }, retryable: true, retryAfterMs: 500 },
+            );
+          }
+          return overviewPayload();
+        },
       },
       "main",
       WIKI_HELLO,
     );
     page.context.setConfig({ plugins: { entries: { "memory-wiki": { enabled: true } } } });
-    if (panel === "insights") {
-      page.dreaming.onViewStateChange((draft) => {
-        draft.openReviewPanel = "insights";
-      });
-      flush();
-    }
-    const scopeSelector = panel === "insights" ? "#dreams-review-insights" : ".dreams-diary";
-    await waitForSolid(() =>
-      expect(page.text(`${scopeSelector} .dreams-diary__error-state button`)).toBe("Retry"),
-    );
-    const overviewCallsBefore = page.request.mock.calls.filter(
-      ([name]) => name === "wiki.overview",
-    ).length;
-
-    fail = false;
-    click(page.container, `${scopeSelector} .dreams-diary__error-state button`);
-    await waitForSolid(() => {
-      expect(page.query(`${scopeSelector} .dreams-diary__error`)).toBeNull();
+    page.memoryWikiPanel.onViewStateChange((draft) => {
+      draft.openReviewPanel = panel;
     });
-    expect(page.request.mock.calls.filter(([name]) => name === "wiki.overview")).toHaveLength(
-      overviewCallsBefore,
-    );
+    flush();
+    const scope = `#memory-review-${panel}`;
+    const error = `${scope} .memory-wiki__error`;
+    const button = `${error}-state button`;
+    if (panel === "wiki") {
+      await page.waitText(error, "Memory Wiki dashboards are rebuilding. Retry shortly.");
+    }
+    await page.waitText(button, "Retry");
+    const siblings = panel === "wiki" ? ["wiki.importInsights"] : ["wiki.overview"];
+    const siblingCalls = () =>
+      siblings.map((method) => page.request.mock.calls.filter(([name]) => name === method).length);
+    const before = siblingCalls();
+    fail = false;
+    click(page.container, button);
+    await waitForSolid(() => {
+      expect(page.query(error)).toBeNull();
+      if (panel === "wiki") {
+        expect(page.container.textContent).toContain("Architecture synthesis");
+      }
+    });
+    expect(siblingCalls()).toEqual(before);
   },
 );

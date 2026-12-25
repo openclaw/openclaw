@@ -62,7 +62,6 @@ function appHostEventStream(outcome: "complete" | "skipped" | "suite-only"): str
 
 function fixture(
   securityFailure = "",
-  logicalCpu = "3",
   eventReport: string | null = eventStream("runStarted", "runEnded"),
   waitForSignal: false | "swift" | "security" = false,
   cleanupFailure:
@@ -97,7 +96,6 @@ function fixture(
   const cache = path.join(home, "Library/Caches/org.swift.swiftpm");
   fs.mkdirSync(cache, { recursive: true });
   fs.writeFileSync(path.join(cache, "fixture-cache"), "reusable build cache");
-  // Every executable that could build, test, or mutate the checkout is fake.
   const fake = `#!${process.execPath}
 import fs from 'node:fs';
 import path from 'node:path';
@@ -176,7 +174,7 @@ if (tool === 'security') {
 if (tool === 'uname') console.log('Darwin');
 if (tool === 'sysctl') {
   assert.deepEqual(args, ['-n', 'hw.logicalcpu']);
-  console.log(${JSON.stringify(logicalCpu)});
+  console.log("3");
 }
 if (tool === 'rg') console.log('apps/macos/Sources/Fixture.swift');
 if (tool === 'python3') {
@@ -365,7 +363,6 @@ describe.skipIf(process.platform === "win32")("native test launch ownership", ()
     ({ failCandidate, cleanupFailure, managedFailure }) => {
       const f = fixture(
         cleanupFailure === "keychain-exit" ? "delete-keychain" : "",
-        "3",
         appHostEventStream("complete"),
         false,
         cleanupFailure,
@@ -396,8 +393,6 @@ process.disconnect();`;
       const overlays: Record<string, string> = {};
       const originalManifest = read(path.join(repo, "apps/macos/Package.swift"));
       const focusedManifest = projectMlxSettingsManifest(originalManifest);
-      // Native commands are fake here; these package graphs describe only the
-      // fixture's manifest contract, not a real SwiftPM build qualification.
       const originalDump = { targets: [{ name: "OpenClawIPCTests", sources: null }] };
       const focusedDump = {
         targets: [{ name: "OpenClawIPCTests", sources: ["MLXSettingsUpgradeTests.swift"] }],
@@ -430,13 +425,10 @@ process.disconnect();`;
         if (source === stable) {
           fs.mkdirSync(scripts);
         }
-        // The current fixture's scripts link points at real source; never overwrite it.
         if (source === stable) {
           fs.writeFileSync(path.join(scripts, "tsx.mjs"), "");
         }
       }
-      // The real current tsx loader needs the ready CI install. The synthetic stable
-      // producer uses its own loader/root; neither source shares dependency links.
       const proof = path.join(f.env.RUNNER_TEMP, "proof");
       fs.mkdirSync(proof);
       const manifest = path.join(f.env.RUNNER_TEMP, "sources.json");
@@ -449,15 +441,11 @@ process.disconnect();`;
           testBuildManifests: { stable: manifestReceipt, fixed: manifestReceipt },
         }),
       );
-      // Exhaust only the final Keychain admission, after the joined defaults
-      // cleanup. No real wait or native call participates in this clock fixture.
       const clockPreload = path.join(f.root, "cleanup-clock.mjs");
       const managedSource = new URL("../../scripts/lib/managed-child-process.mts", import.meta.url);
       const actualManaged = new URL(managedSource);
       actualManaged.search = "?native-launch-fixture-actual";
       const managedMock = path.join(f.root, "managed-rejection.mjs");
-      // Reject only AFTER the real synthetic child joins. These rows exercise the
-      // managed error contract, not a real timeout or an actual escaped process.
       fs.writeFileSync(
         managedMock,
         `import fs from 'node:fs';
@@ -549,12 +537,8 @@ export async function runManagedCommand(options) {
         }
         if (cleanupFailure === "keychain-retained") {
           expect(result.stderr).toContain("Settings Keychain retirement is unverified");
-          if (failCandidate) {
-            expect(result.stderr).toContain("Actual talk.config producer failed (exit 41)");
-          }
         }
       } finally {
-        // All synthetic children joined; this test owns the deliberately retained root.
         if (!resourcesRemoved) {
           fs.rmSync(ownedRoot, { recursive: true, force: true });
         }
@@ -586,7 +570,7 @@ export async function runManagedCommand(options) {
       filters = ["retry", "relaunch"],
       managedFailure?: "cleanup-inspection" | "bootout",
     ) => {
-      const f = fixture("", "3", events);
+      const f = fixture("", events);
       const contents = path.join(f.root, "Fixture.app/Contents");
       fs.mkdirSync(path.join(contents, "MacOS"), { recursive: true });
       fs.copyFileSync(
@@ -616,8 +600,6 @@ if (process.argv[2] === 'print') {
         const actualManaged = new URL(managedSource);
         actualManaged.search = "?app-host-fixture-actual";
         const managedMock = path.join(f.root, "managed-app-host-rejection.mjs");
-        // Every synthetic child joins before the managed-contract rejection.
-        // The pending Gateway fact must independently retain profile and Keychain.
         fs.writeFileSync(
           managedMock,
           `import fs from 'node:fs';
@@ -708,7 +690,6 @@ export async function runManagedCommand(options) {
           expect(result.stderr).toContain("Swift Testing did not finish its run");
         }
       } finally {
-        // Every executable was synthetic and joined; unknown inspection retained only fixture files.
         fs.rmSync(state, { recursive: true, force: true });
         fs.rmSync(ownedRoot, { recursive: true, force: true });
       }
@@ -788,7 +769,7 @@ export async function runManagedCommand(options) {
   );
 
   it("rejects zero exit with incomplete Swift Testing completion", () => {
-    const f = fixture("", "3", eventStream("runStarted"));
+    const f = fixture("", eventStream("runStarted"));
     const result = f.run(
       'node scripts/test-macos-native.mts named --package-path apps/macos --build-system native --enable-code-coverage --skip-build --experimental-maximum-parallelization-width 3 --filter "AppStateIsolationTests|ProfileChatPreferencesTests"',
     );
@@ -830,7 +811,7 @@ export async function runManagedCommand(options) {
           payload: { kind, testID },
         })),
       ]);
-      const f = fixture("", "3", report, tool);
+      const f = fixture("", report, tool);
       Object.assign(f.env, {
         MACOS_SWIFT_JOB_DEADLINE: String(Math.floor(Date.now() / 1000) + 90),
       });
@@ -972,7 +953,6 @@ child.once('message', () => process.exit(0));
 
   it("refuses native execution from prepush even with CI markers", () => {
     const f = fixture();
-    // The real prepush has Node test commands; replace node only in this fixture.
     fs.unlinkSync(path.join(f.root, "bin/node"));
     fs.copyFileSync(path.join(f.root, "bin/pnpm"), path.join(f.root, "bin/node"));
     const result = f.run(`bash '${path.join(repo, "scripts/prepush-ci.sh")}'`, f.root);

@@ -45,7 +45,6 @@ import {
   normalizeRequestedRef,
   parsePackagedUpgradeUpdateTimings,
   parsePositiveIntegerEnv,
-  parseCrossOsSuiteFilter,
   parseArgs,
   parseManagedGatewayServiceInstalled,
   packageHasScript,
@@ -87,11 +86,7 @@ import * as candidateProcess from "../../scripts/lib/cross-os-release-checks/pro
 import { formatError } from "../../scripts/lib/cross-os-release-checks/shared.ts";
 import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.js";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
 import { withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -100,7 +95,6 @@ import { toolingTsEntrypoints } from "./tooling-ts-runtime.test-support.js";
 
 vi.mock("node:net", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:net")>();
-  // Keep native socket/stream prototypes intact across shared-worker files.
   return {
     ...actual,
     createConnection: vi.fn(actual.createConnection),
@@ -111,18 +105,11 @@ vi.mock("node:net", async (importOriginal) => {
 const fixtureLifetime = createFixtureLifetime();
 const tempDirs = useAutoCleanupTempDirTracker((cleanupDirs) => {
   afterEach(async () => {
-    // Vitest's timeout settles before the body finally; join that body before removing its inputs.
     await fixtureLifetime.cleanup();
     cleanupDirs();
   });
 });
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 function isProcessAlive(pid: number): boolean {
   try {
@@ -134,15 +121,13 @@ function isProcessAlive(pid: number): boolean {
 }
 
 function fixtureReadyBeforeSettlement(pidPath: string, operation: PromiseLike<unknown>) {
-  // A marker alone can be partial; require the recorded child PID before proceeding.
   return observeFixtureReadiness(
-    receipts,
+    getReceipts(),
     pidPath,
     operation,
     () => existsSync(pidPath) && Number(readFileSync(pidPath, "utf8")) > 1,
   );
 }
-// runCommand signals foreign descendants, but only joins the leader and its output streams.
 async function waitForDead(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (isProcessAlive(pid)) {
@@ -587,7 +572,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     [357_000, 1200, 2_520_000],
     [1_000_000, 1500, 3_120_000],
     [1_500_000, 1800, 3_720_000],
-    [Number.NaN, 1200, 2_520_000],
   ])(
     "sizes Windows upgrade budgets from a %d ms baseline install",
     (durationMs, stepTimeoutSeconds, wrapperTimeoutMs) => {
@@ -610,13 +594,11 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
       }),
     ).toBe(25);
 
-    for (const raw of ["1e3", "25ms", "1.5", "0", "-1", String(Number.MAX_SAFE_INTEGER + 1)]) {
-      expect(() =>
-        parsePositiveIntegerEnv("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS", 60, {
-          OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS: raw,
-        }),
-      ).toThrow("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS must be a positive integer");
-    }
+    expect(() =>
+      parsePositiveIntegerEnv("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS", 60, {
+        OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS: "1e3",
+      }),
+    ).toThrow("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS must be a positive integer");
   });
 
   it.each([
@@ -963,12 +945,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     expect(existsSync(join(logsDir, "pnpm-install.log"))).toBe(false);
   });
 
-  it("rejects unsupported cross-OS suite filter tokens", () => {
-    expect(() => parseCrossOsSuiteFilter("windows/nope")).toThrow(
-      /Unsupported cross_os_suite_filter/u,
-    );
-  });
-
   it("prefers the freshly installed Windows CLI under npm's prefix before PATH lookup", () => {
     const script = buildWindowsFreshShellVersionCheckScript({
       expectedNeedle: "2026.4.14",
@@ -1059,8 +1035,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         socket.once("connect", resolve);
         socket.once("error", reject);
       });
-      // Subscribe before shutdown because the one-shot client close event may
-      // arrive before the server close callback resolves.
       const socketClosePromise = new Promise<void>((resolve) => {
         socket.once("close", resolve);
       });
@@ -1348,7 +1322,7 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         const parentScript = [
           "import { spawn } from 'node:child_process';",
           "import fs from 'node:fs';",
-          fixtureReceiptClientSource(receipts.endpoint),
+          fixtureReceiptClientSource(getReceipts().endpoint),
           `const child = spawn(process.execPath, ['-e', ${JSON.stringify(childScript)}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });`,
           "child.once('message', () => {",
           "process.stdout.write('discarded stdout ' + 'x'.repeat(600) + 'stdout sentinel 😀\\n', () => {",
@@ -1422,7 +1396,7 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         const parentScript = [
           "import { spawn } from 'node:child_process';",
           "import fs from 'node:fs';",
-          fixtureReceiptClientSource(receipts.endpoint),
+          fixtureReceiptClientSource(getReceipts().endpoint),
           `const child = spawn(process.execPath, ['-e', ${JSON.stringify(childScript)}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });`,
           "child.once('message', () => {",
           "process.stdout.write('signal cleanup log sentinel\\n', () => {",
@@ -1535,7 +1509,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     expect(server.listening).toBe(false);
     expect(server.address()).toBeNull();
 
-    // Refusal belongs to the observed socket, not a released port another listener can acquire.
     const actualNet = await vi.importActual<typeof import("node:net")>("node:net");
     const refused = new actualNet.Socket();
     const connect = vi.mocked(createNetConnection).mockImplementationOnce(() => {

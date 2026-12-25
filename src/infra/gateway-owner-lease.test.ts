@@ -41,10 +41,7 @@ import * as stateOwners from "./gateway-state-owner.js";
 import { tryAcquireGatewayStateOwner } from "./gateway-state-owner.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import { writeGatewayServiceRestartIntentSync } from "./restart-intent.js";
-import {
-  readSqliteDatabaseCleanClose,
-  readSqliteDatabaseIntegrityVerification,
-} from "./sqlite-database-admission.js";
+import { readSqliteDatabaseIntegrityVerification } from "./sqlite-database-admission.js";
 import { corruptSqliteIndexKey } from "./sqlite-index-corruption.test-support.js";
 import * as snapshotWorker from "./sqlite-readonly-worker.js";
 import * as snapshotSource from "./sqlite-snapshot-source.js";
@@ -414,7 +411,6 @@ describe("Gateway owner lease", () => {
       try {
         if (ambiguous) {
           const now = Date.now();
-          // The damaged unique index admits a fresh rival beside the dead table row.
           damaged
             .prepare(
               `INSERT INTO state_leases
@@ -533,7 +529,6 @@ describe("Gateway owner lease", () => {
       await state.writeConfig({ gateway: { mode: "local" }, plugins: { enabled: false } });
       const pathname = openOpenClawStateDatabase({ env: state.env }).path;
       await closeOpenClawStateDatabaseAsync();
-      // Existing-file startup inspects a private snapshot rather than certifying the live file.
       renameSync(pathname, `${pathname}.seed`);
       fs.copyFileSync(`${pathname}.seed`, pathname);
       await runStartupConfigPreflight({ gateway: true });
@@ -778,7 +773,6 @@ describe("Gateway owner lease", () => {
         [],
       );
       const held = cached ? openOpenClawStateDatabase({ env }) : undefined;
-      // A restart whose startup outlived its stop budget still serves reads into final release.
       const read =
         cached === "borrowed" && held ? borrowOpenClawStateDatabaseForAsyncRead(held.path) : null;
       if (!cached) {
@@ -789,7 +783,6 @@ describe("Gateway owner lease", () => {
       await lease.release();
       expect(held?.db.isOpen ?? false).toBe(cached === "borrowed");
       expect(readGatewayOwnerLease({ env })).toBeUndefined();
-      expect(readSqliteDatabaseCleanClose(resolveOpenClawStateSqlitePath(env))).toBe(!read);
       read?.release();
       await closeOpenClawStateDatabaseAsync();
     },

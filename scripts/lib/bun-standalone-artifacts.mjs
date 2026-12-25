@@ -1,8 +1,5 @@
 import path from "node:path";
 
-const captureMarker =
-  "Bundled plugin code changed; restart the Gateway before using state operations";
-
 function visit(node, callback, owner, parents = []) {
   if (!node || typeof node !== "object") {
     return;
@@ -23,32 +20,6 @@ function visit(node, callback, owner, parents = []) {
   }
 }
 
-function captureCalls(owner) {
-  const captures = [];
-  visit(owner.body, (node, nestedOwner) => {
-    if (
-      nestedOwner === undefined &&
-      node.type === "CallExpression" &&
-      node.callee.type === "Identifier" &&
-      node.arguments.length === 2 &&
-      node.arguments.every(
-        (argument) =>
-          argument.type === "MemberExpression" &&
-          !argument.computed &&
-          argument.object.type === "Identifier" &&
-          argument.property.type === "Identifier",
-      ) &&
-      node.arguments[0].object.name === node.arguments[1].object.name &&
-      node.arguments[0].property.name === "rootDir" &&
-      node.arguments[1].property.name === "source"
-    ) {
-      captures.push(node);
-    }
-  });
-  return captures;
-}
-
-/** The compiled image already owns bundled bytes; editable plugins retain their capture owner. */
 export function createStandaloneArtifactAdapter({ runtimeRoot, embeddedPaths, parse }) {
   if (!Object.keys(embeddedPaths).some((entry) => entry.startsWith("dist/extensions/"))) {
     throw new Error("Standalone artifacts require embedded bundled plugin entries");
@@ -58,7 +29,6 @@ export function createStandaloneArtifactAdapter({ runtimeRoot, embeddedPaths, pa
   );
   const bootstrap = `(() => {
   const bundledEntries = new Set(${JSON.stringify(bundledEntries)});
-  const pluginRoots = new Set([...bundledEntries].map((entry) => entry.split("/").slice(0, 3).join("/")));
   const physical = (value) => {
     if (typeof value !== "string") return;
     if (value.startsWith("file:")) value = fileURLToPath(value);
@@ -76,39 +46,6 @@ export function createStandaloneArtifactAdapter({ runtimeRoot, embeddedPaths, pa
       import.meta.require("node:module").createRequire, path.join(root, "openclaw.mjs"));
     return { moduleExport: requireEmbedded(entries(entry)) };
   };
-  globalThis.__openclawStandaloneCaptureOperationArtifact = (capture, rootDir, selected, ...rest) => {
-    const sources = typeof selected === "string" ? [selected] : selected;
-    const paths = Array.isArray(sources) ? sources.map(relative) : [];
-    const pluginRoot = paths[0]?.split("/").slice(0, 3).join("/");
-    const scope = relative(rootDir);
-    const supported = rest.length === 0 && paths.length > 0 && pluginRoots.has(pluginRoot) &&
-      (scope === pluginRoot || scope === pluginRoot.split("/")[0]) &&
-      paths.every((entry) => bundledEntries.has(entry) &&
-        entry.startsWith(pluginRoot + "/") &&
-        /^[^/]+-operation-api\\.[cm]?js$/.test(entry.slice(pluginRoot.length + 1)));
-    if (!supported) return capture(rootDir, selected, ...rest);
-    const admitted = new Set(paths);
-    const capturedRoot = physical(rootDir);
-    let disposed = false;
-    const assertAvailable = () => {
-      if (disposed) throw new Error("Plugin state operation source is no longer available");
-    };
-    const resolve = (source) => {
-      assertAvailable();
-      const entry = relative(source);
-      if (!admitted.has(entry)) throw new Error("Plugin entry is outside its captured source package");
-      return path.join(root, entry);
-    };
-    return {
-      rootDir: capturedRoot,
-      hasSource: (source) => !disposed && admitted.has(relative(source)),
-      resolve,
-      prepareModule: (filename) => { resolve(filename); return []; },
-      linkHost: () => { assertAvailable(); },
-      dispose: () => { disposed = true; },
-      disposeAsync: async () => { disposed = true; },
-    };
-  };
 })();
 `;
   return {
@@ -116,23 +53,13 @@ export function createStandaloneArtifactAdapter({ runtimeRoot, embeddedPaths, pa
     transform({ filename, contents }) {
       if (
         !filename.startsWith(runtimeRoot + path.sep) ||
-        (!contents.includes(captureMarker) && !contents.includes("sourceTransformFallbacks"))
+        !contents.includes("sourceTransformFallbacks")
       ) {
         return { contents, count: 0 };
       }
       const ast = parse(contents, { ecmaVersion: "latest", sourceType: "module" });
-      const captureOwners = new Set();
       const loaderCounters = new Map();
       visit(ast, (node, owner, parents) => {
-        if (node.type === "Literal" && node.value === captureMarker) {
-          const selected = parents
-            .toReversed()
-            .find((candidate) => captureCalls(candidate).length === 1);
-          if (!selected) {
-            throw new Error(`Unsupported bundled artifact capture owner in ${filename}`);
-          }
-          captureOwners.add(selected);
-        }
         if (
           owner &&
           node.type === "AssignmentExpression" &&
@@ -178,14 +105,6 @@ export function createStandaloneArtifactAdapter({ runtimeRoot, embeddedPaths, pa
             `\nconst __openclawStandaloneLoadedPlugin = globalThis.__openclawStandaloneLoadPluginModule(${target});\nif (__openclawStandaloneLoadedPlugin !== undefined) { ${name}.calls += 1; ${name}.nativeHits += 1; return __openclawStandaloneLoadedPlugin.moduleExport; }\n`,
           ]);
         }
-      }
-      for (const owner of captureOwners) {
-        const [{ callee }] = captureCalls(owner);
-        edits.push([
-          callee.start,
-          callee.end,
-          `globalThis.__openclawStandaloneCaptureOperationArtifact.bind(null, ${contents.slice(callee.start, callee.end)})`,
-        ]);
       }
       let transformed = contents;
       for (const [start, end, replacement] of edits.toSorted((left, right) => right[0] - left[0])) {

@@ -25,6 +25,11 @@ enum class GatewayApprovalKind(
   SystemAgent("system-agent", "openclaw"),
 }
 
+data class GatewayApprovalScope(
+  val summary: NativeText,
+  val command: String? = null,
+)
+
 data class GatewayExecApprovalSummary(
   val id: String,
   val commandText: NativeText,
@@ -43,6 +48,7 @@ data class GatewayExecApprovalSummary(
   val title: String? = null,
   val externalResolutionLabel: String? = null,
   val externalResolutionDecisions: List<String> = emptyList(),
+  val scope: GatewayApprovalScope? = null,
 )
 
 internal data class GatewayExecApprovalInboxState(
@@ -275,7 +281,9 @@ internal fun parseGatewayExecApprovalGetPayload(
   expectedId: String,
 ): GatewayExecApprovalSnapshot? =
   parseApprovalObject(payloadJson, json) { root ->
-    if (!root.hasExactKeys(APPROVAL_GET_RESULT_KEYS)) return null
+    if (!root.containsKey("approval") || !root.hasOnlyKeys(APPROVAL_GET_RESULT_KEYS)) return null
+    if (root.containsKey("canDecide") && root.strictBoolean("canDecide") == null) return null
+    if (root.containsKey("reviewEvidence") && root.strictString("reviewEvidence") == null) return null
     parseGatewayExecApprovalSnapshot(root["approval"].asObjectOrNull() ?: return null)
       ?.takeIf { it.id == expectedId }
   }
@@ -349,8 +357,9 @@ private fun parseGatewayExecApprovalSnapshot(obj: JsonObject): GatewayExecApprov
   val status = obj.strictString("status") ?: return null
   val terminalStatus = GatewayApprovalTerminalStatus.entries.firstOrNull { it.wireValue == status }
   val expectedKeys = APPROVAL_SNAPSHOT_KEYS_BY_STATUS[status] ?: return null
-  val attributionKeys = if (status == "pending") setOf("sourceSessionKey") else setOf("source", "resolver")
+  val attributionKeys = if (status == "pending") setOf("sourceSessionKey", "canDecide") else setOf("source", "resolver")
   if (!obj.keys.containsAll(expectedKeys) || !obj.hasOnlyKeys(expectedKeys + attributionKeys)) return null
+  if (obj.containsKey("canDecide") && obj.strictBoolean("canDecide") == null) return null
   val id = obj.strictApprovalId("id") ?: return null
   obj.strictNonEmptyString("urlPath") ?: return null
   val createdAtMs = obj.strictNonNegativeLong("createdAtMs") ?: return null
@@ -389,6 +398,7 @@ private fun parseGatewayExecApprovalPresentation(
     if (kind == GatewayApprovalKind.SystemAgent && decisions != listOf("allow-once", "deny")) return null
     if (kind == GatewayApprovalKind.SystemAgent && presentation.strictString("proposalHash")?.matches(Regex("[a-f0-9]{64}")) != true) return null
     if (kind == GatewayApprovalKind.Plugin && presentation.strictString("severity") !in setOf("info", "warning", "critical")) return null
+    if (presentation.containsKey("hasReviewEvidence") && presentation.strictBoolean("hasReviewEvidence") == null) return null
     val agentId = presentation.optionalString("agentId", requireNonEmpty = true) ?: return null
     val external = if (presentation.containsKey("externalResolution")) presentation["externalResolution"].asObjectOrNull() ?: return null else null
     val externalDecisions =
@@ -411,6 +421,7 @@ private fun parseGatewayExecApprovalPresentation(
       title = title,
       externalResolutionLabel = external?.strictNonEmptyString("label"),
       externalResolutionDecisions = externalDecisions,
+      scope = presentation["scope"]?.let { parseGatewayApprovalScope(it) ?: return null },
     )
   }
   if (!presentation.hasOnlyKeys(EXEC_APPROVAL_PRESENTATION_KEYS)) return null
@@ -437,6 +448,7 @@ private fun parseExecApprovalCommand(
     commandText = verbatimText(commandText),
     commandPreview = commandPreview.value?.takeIf { it != commandText },
     warningText = warningText.value,
+    scope = presentation["scope"]?.let { parseGatewayApprovalScope(it, commandText) ?: return null },
     allowedDecisions = allowedDecisions,
     host = host.value,
     nodeId = nodeId.value,
@@ -444,6 +456,51 @@ private fun parseExecApprovalCommand(
     createdAtMs = createdAtMs,
     expiresAtMs = expiresAtMs,
   )
+}
+
+private fun parseGatewayApprovalScope(
+  value: JsonElement,
+  execCommand: String? = null,
+): GatewayApprovalScope? {
+  val scope = value as? JsonObject ?: return null
+  return when (scope.strictString("kind")) {
+    "standing-grant" -> {
+      val automation = scope.strictNonEmptyString("automation") ?: return null
+      val command = scope.strictNonEmptyString("command") ?: return null
+      val days = scope["expiresInDays"]?.let { scope.strictNonNegativeLong("expiresInDays")?.takeIf { it in 1..3650 } ?: return null }
+      GatewayApprovalScope(
+        summary =
+          if (days == null) {
+            nativeText("Always allow runs this exact command for \"\${automation}\" without asking, until revoked (revocable)", automation)
+          } else {
+            nativeText("Always allow runs this exact command for \"\${automation}\" without asking, for \${days} days (revocable)", automation, days)
+          },
+        command = execCommand ?: command,
+      )
+    }
+
+    "message-send" -> {
+      val target = scope.strictNonEmptyString("target") ?: return null
+      val count = scope.strictNonNegativeLong("recipientCount")?.takeIf { it in 1..1_000_000 } ?: return null
+      GatewayApprovalScope(nativeText("Sends to \${count} recipient(s) via \${target}", count, target))
+    }
+
+    "payment" -> {
+      val amount = scope.strictNonEmptyString("amount") ?: return null
+      val currency = scope.strictNonEmptyString("currency") ?: return null
+      val target = scope.strictNonEmptyString("target") ?: return null
+      GatewayApprovalScope(nativeText("Pays \${amount} \${currency} to \${target}", amount, currency, target))
+    }
+
+    "external-post" -> {
+      val target = scope.strictNonEmptyString("target") ?: return null
+      GatewayApprovalScope(nativeText("Posts externally to \${target}", target))
+    }
+
+    else -> {
+      null
+    }
+  }
 }
 
 private fun parseAllowedDecisions(items: JsonArray?): List<String>? {
@@ -500,7 +557,7 @@ internal fun isWellFormedGatewayApprovalId(value: String): Boolean =
     // Valid UTF-16 pairs become supplementary code points; unmatched surrogates stay in this range.
     value.codePoints().noneMatch { it in 0xD800..0xDFFF }
 
-private val APPROVAL_GET_RESULT_KEYS = setOf("approval")
+private val APPROVAL_GET_RESULT_KEYS = setOf("approval", "reviewEvidence", "canDecide")
 
 private val APPROVAL_RESOLVE_RESULT_KEYS = setOf("applied", "approval")
 
@@ -523,7 +580,7 @@ private val EXEC_APPROVAL_PRESENTATION_KEYS =
   EXEC_APPROVAL_PRESENTATION_REQUIRED_KEYS +
     setOf("commandPreview", "warningText", "host", "nodeId", "agentId", "scope")
 
-private val PLUGIN_APPROVAL_PRESENTATION_KEYS = setOf("kind", "title", "description", "detail", "severity", "pluginId", "toolName", "agentId", "scope", "allowedDecisions", "externalResolution")
+private val PLUGIN_APPROVAL_PRESENTATION_KEYS = setOf("kind", "title", "description", "detail", "severity", "pluginId", "toolName", "agentId", "scope", "allowedDecisions", "externalResolution", "hasReviewEvidence")
 private val SYSTEM_APPROVAL_PRESENTATION_KEYS = setOf("kind", "title", "description", "proposalHash", "agentId", "allowedDecisions")
 
 private val APPROVAL_DECISIONS = setOf("allow-once", "allow-always", "deny")

@@ -29,17 +29,14 @@ type ChatAbortIntentBase = {
 };
 
 export type PendingChatAbort = ChatAbortIntentBase & {
-  // Session-key-only stops can become stale and target a newer run after reconnect.
-  // Only an exact run identity is safe to replay.
   runId: string;
-  /** Keeps replay pending for a missing row, never substitutes for its current invitation. */
   invitedSend?: true;
 };
 
 export type ChatAbortIntent = PendingChatAbort | (ChatAbortIntentBase & { runId: null });
 
 export type ChatAbortRequestResult =
-  | { ok: true; noActiveRun: boolean }
+  | { ok: true; refreshHistory: boolean }
   | { ok: false; error: unknown; errorKind?: "state_contention" };
 
 export async function requestChatAbort(
@@ -50,11 +47,10 @@ export async function requestChatAbort(
   ),
 ): Promise<ChatAbortRequestResult> {
   try {
-    // A subagent row stops its child session on the session-owned route, keeping the exact run.
     const sessionAbort = intent.runId === null || intent.sessionAbortable === true;
     const response = asOptionalRecord(
       await client.request(sessionAbort ? "sessions.abort" : "chat.abort", {
-        ...(sessionAbort ? { key: intent.sessionKey } : { sessionKey: intent.sessionKey }),
+        [sessionAbort ? "key" : "sessionKey"]: intent.sessionKey,
         ...(intent.agentId ? { agentId: intent.agentId } : {}),
         ...(intent.userInitiated ? { userInitiated: true } : {}),
         ...(intent.runId !== null
@@ -67,8 +63,10 @@ export async function requestChatAbort(
     );
     return {
       ok: true,
-      // Other response shapes still leave settlement to live events.
-      noActiveRun: response?.aborted === false || response?.status === "no-active-run",
+      refreshHistory:
+        response?.aborted === false ||
+        response?.status === "no-active-run" ||
+        (sessionAbort && response?.abortedRunId === null),
     };
   } catch (err) {
     return {
@@ -100,9 +98,8 @@ export function chatAbortTargetSession(
 export function currentChatAbortIntent(
   state: ChatAbortTargetState,
   sourceClient: GatewayBrowserClient,
-  scope: "run" | "session" = "run",
 ): ChatAbortIntent {
-  const runId = scope === "run" ? (state.chatRunId ?? null) : null;
+  const runId = state.chatRunId;
   const target = {
     sourceClient,
     recoveryScope: state.hello?.auth?.recoveryScope ?? sourceClient.recoveryScope,

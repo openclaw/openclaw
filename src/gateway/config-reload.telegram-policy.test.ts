@@ -4,7 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
-import { createTestRegistry } from "../test-utils/channel-plugins.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { diffGatewayReloadPaths } from "./config-diff.js";
 import {
   buildGatewayReloadPlan,
@@ -55,6 +55,40 @@ it("hot-applies the default decision model", () => {
   });
 });
 
+it("keeps Discord connected when only channel model overrides change", async () => {
+  const { discordSetupPlugin } = await loadBundledPluginFacade<{
+    discordSetupPlugin: ChannelPlugin;
+  }>({ pluginId: "discord", artifactBasename: "setup-plugin-api.ts" });
+  const captured = createChannelTestPluginBase({ id: "captured" });
+  setActivePluginRegistry(
+    createTestRegistry([
+      { pluginId: "discord", plugin: discordSetupPlugin, source: "test" },
+      { pluginId: captured.id, plugin: captured, source: "test" },
+    ]),
+  );
+  const config = (model?: string, token = "fixture-token"): OpenClawConfig => ({
+    channels: {
+      discord: { token },
+      ...(model ? { modelByChannel: { discord: { "123": model } } } : {}),
+    },
+  });
+  for (const [before, after] of [
+    [config(), config("fixture/first")],
+    [config("fixture/first"), config("fixture/next")],
+    [config("fixture/next"), config()],
+  ] as const) {
+    expect(planChange(before, after)).toMatchObject({
+      restartGateway: false,
+      restartChannels: new Set([captured.id]),
+      restartChannelAccounts: new Map(),
+      reloadPlugins: false,
+    });
+  }
+  expect(planChange(config(), config("fixture/next", "new-fixture-token")).restartChannels).toEqual(
+    new Set(["discord", captured.id]),
+  );
+});
+
 it("restarts Slack when plugin approvers are edited", async () => {
   const { slackSetupPlugin } = await loadBundledPluginFacade<{
     slackSetupPlugin: ChannelPlugin;
@@ -73,7 +107,6 @@ it("restarts Slack when plugin approvers are edited", async () => {
   });
 });
 
-// Slack reads media caps from the live config at each download.
 it.each([
   ["the channel", (mb: number): OpenClawConfig => ({ channels: { slack: { mediaMaxMb: mb } } })],
   [
@@ -101,20 +134,16 @@ it.each([
   "channels.slack.accounts.support.requireExplicitBotMention",
   "channels.slack.channels.C123.requireExplicitBotMention",
   "channels.slack.accounts.support.channels.C123.requireExplicitBotMention",
-])("applies strict Slack bot policy without a connection restart: %s", async (changedPath) => {
+])("applies %s without restarting Slack", async (changedPath) => {
   const { slackSetupPlugin } = await loadBundledPluginFacade<{
     slackSetupPlugin: ChannelPlugin;
   }>({ pluginId: "slack", artifactBasename: "setup-plugin-api.ts" });
   setActivePluginRegistry(
     createTestRegistry([{ pluginId: "slack", plugin: slackSetupPlugin, source: "test" }]),
   );
-  const plan = buildGatewayReloadPlan([changedPath]);
-  expect(isNoopGatewayReloadPlan(plan)).toBe(true);
-  expect(plan.restartChannels.size).toBe(0);
-  expect(plan.restartChannelAccounts).toEqual(new Map());
+  expect(isNoopGatewayReloadPlan(buildGatewayReloadPlan([changedPath]))).toBe(true);
 });
 
-// Linking a personal phone adds its number to the allowlist right after the channel starts.
 it.each([
   [
     "the channel",

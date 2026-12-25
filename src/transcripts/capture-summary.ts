@@ -39,7 +39,6 @@ type SummaryLane = {
 const lanes = new Map<string, SummaryLane>();
 const LIVE_SUMMARY_INTERVAL_MS = 5 * 60_000;
 
-/** Read source-owned capture facts; timer and inference state do not imply liveness. */
 export function readSummaryCaptureLiveness() {
   return [...lanes.values()].flatMap(({ live }) => {
     if (!live?.capture?.isActive()) {
@@ -116,8 +115,6 @@ async function readTranscriptSummary(
   const agentId = params.session.metadata?.agentId;
   try {
     if (params.cfg && !isGatewayRestartDraining()) {
-      // Final notes still persist during shutdown, but optional inference must not
-      // load a new agent runtime after an in-place update replaced its chunks.
       assertTranscriptCaptureEnabled({ config: params.cfg, stateDir: params.stateDir });
       const modeled = await summarizeTranscriptsWithModel({
         cfg: params.cfg,
@@ -138,7 +135,6 @@ async function readTranscriptSummary(
     }
   } catch {
     params.abortSignal?.throwIfAborted();
-    // Historical captures may have no resolvable agent; they still get notes.
   }
   return base;
 }
@@ -202,7 +198,6 @@ export function persistTranscriptSummary(params: SummaryParams) {
   );
 }
 
-/** Missing-note requests share the capture lane and never replace saved notes. */
 export function ensureTranscriptSummary(params: SummaryParams) {
   return enqueueSummary(params, async (lane, owned) => {
     owned.assertCurrent?.();
@@ -218,7 +213,6 @@ export function ensureTranscriptSummary(params: SummaryParams) {
   });
 }
 
-/** Capture lifecycles start and retire this owner; reads never generate notes. */
 export async function createTranscriptSummaryUpdates(
   params: SummaryParams & {
     logger: { warn(message: string): void };
@@ -226,7 +220,6 @@ export async function createTranscriptSummaryUpdates(
   },
 ) {
   const { key, lane } = laneFor(params);
-  // Reserve the lane across startup reads and the previous owner's retirement.
   lane.pending++;
   try {
     await lane.live?.stop();
@@ -246,7 +239,6 @@ export async function createTranscriptSummaryUpdates(
       }
     };
     const owner = {
-      // Stored notes have no coverage watermark; resumed captures need one fresh pass.
       lastSequence: 0,
       capture: params.isCaptureActive
         ? { session: params.session, isActive: params.isCaptureActive }
@@ -311,7 +303,6 @@ export async function createTranscriptSummaryUpdates(
           throw error;
         }
         if (!stopped && attemptedSequence !== undefined) {
-          // A superseding write settles this prefix; later speech still gets new notes.
           owner.lastSequence = Math.max(owner.lastSequence, attemptedSequence);
         }
         try {

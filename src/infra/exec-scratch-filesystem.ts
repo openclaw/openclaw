@@ -4,12 +4,20 @@ import { root as openRoot } from "@openclaw/fs-safe/root";
 import { hasErrnoCode } from "./errno.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 
-/** Run in the filesystem worker because fs-safe's directory guards use sync I/O. */
 export async function prepareExecScratchDirectory(
   workspaceDir: string,
-  fallback: { preferredDir: string; stateDir: string },
+  options: { preferredDir: string; stateDir: string; allowMissingWorkspace?: boolean },
 ): Promise<string> {
-  const root = await openRoot(workspaceDir, { symlinks: "reject" });
+  const { allowMissingWorkspace, ...fallback } = options;
+  let root: Awaited<ReturnType<typeof openRoot>>;
+  try {
+    root = await openRoot(workspaceDir, { symlinks: "reject" });
+  } catch (error) {
+    if (allowMissingWorkspace && error instanceof FsSafeError && error.code === "not-found") {
+      return resolvePreferredOpenClawTmpDir(fallback);
+    }
+    throw error;
+  }
   try {
     await root.mkdir(".openclaw/tmp");
   } catch (error) {

@@ -26,7 +26,6 @@ export function createTranscriptIdentityInserter(
   sessionId: string,
   ignoreConflicts: boolean,
 ) {
-  // Each executor is used only with the chunk length that defines its bound indexes.
   const prepare = (count: number) =>
     prepareSqliteQuerySync<readonly TranscriptIdentityInsertRow[]>(database.db, (parameter) =>
       getSessionKysely(database.db)
@@ -38,7 +37,6 @@ export function createTranscriptIdentityInserter(
             seq: parameter((rows) => rows[index]!.seq),
             event_type: parameter((rows) => rows[index]!.eventType),
             parent_id: parameter((rows) => rows[index]!.parentId),
-            // An unowned key is SQL NULL, also the schema default when previously omitted.
             message_idempotency_key: parameter((rows) => rows[index]!.messageIdempotencyKey),
             created_at: parameter((rows) => rows[index]!.createdAt),
           })),
@@ -62,7 +60,6 @@ export function createTranscriptIdentityInserter(
   return Object.assign((row: TranscriptIdentityInsertRow) => batch([row]), { batch });
 }
 
-/** Each host receipt can own several independently accepted process observations. */
 export function readCommittedShellReceipts(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -88,8 +85,6 @@ export function readCommittedShellReceipts(
     }
     return found;
   }
-  // Observation UUIDs start with a lowercase hex digit. One bounded composite-index
-  // seek per pending command suffices, regardless of transcript size or poll count.
   const seek = prepareSqliteQuerySync<string>(database.db, (parameter) =>
     getSessionKysely(database.db)
       .selectFrom("transcript_event_identities")
@@ -132,11 +127,15 @@ function readTranscriptMessageByIdentity(
   database: Pick<OpenClawAgentDatabase, "db">,
   scope: ResolvedTranscriptScope,
   identity: { eventId: string; seq: number },
-): { messageId: string; message: unknown } | undefined {
+): { messageId: string; message: unknown; timestamp?: string } | undefined {
   const actor = readSessionActorTransactionState(database, scope);
   if (actor?.transcript.payloads.has(identity.seq)) {
     const event = actor.transcript.payloads.get(identity.seq)?.event;
-    return { messageId: identity.eventId, message: isRecord(event) ? event.message : undefined };
+    return {
+      messageId: identity.eventId,
+      message: isRecord(event) ? event.message : undefined,
+      ...readEventTimestamp(event),
+    };
   }
   const db = getSessionKysely(database.db);
   const eventRow = executeSqliteQueryTakeFirstSync(
@@ -152,14 +151,20 @@ function readTranscriptMessageByIdentity(
   }
   // SAFETY: Identity rows are created only for canonical object events; message stays unknown.
   const event = JSON.parse(eventRow.event_json) as { message?: unknown };
-  return { messageId: identity.eventId, message: event.message };
+  return { messageId: identity.eventId, message: event.message, ...readEventTimestamp(event) };
+}
+
+function readEventTimestamp(event: unknown): { timestamp?: string } {
+  return isRecord(event) && typeof event.timestamp === "string"
+    ? { timestamp: event.timestamp }
+    : {};
 }
 
 export function readTranscriptMessageByEventId(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
   eventId: string,
-): { messageId: string; message: unknown } | undefined {
+): { messageId: string; message: unknown; timestamp?: string } | undefined {
   const identity = readTranscriptIdentityByEventId(database, scope.sessionId, eventId);
   return identity ? readTranscriptMessageByIdentity(database, scope, identity) : undefined;
 }
@@ -184,7 +189,7 @@ export function readTranscriptMessageByScopedIdempotencyKey(
   scope: ResolvedTranscriptScope,
   idempotencyKey: string,
   lookup: TranscriptMessageAppendOptions<unknown>["idempotencyLookup"],
-): { messageId: string; message: unknown } | undefined {
+): { messageId: string; message: unknown; timestamp?: string } | undefined {
   if (lookup !== "scan-assistant") {
     const identity = readIdempotencyKeyOwner(database, scope.sessionId, idempotencyKey);
     return identity ? readTranscriptMessageByIdentity(database, scope, identity) : undefined;
@@ -195,6 +200,10 @@ export function readTranscriptMessageByScopedIdempotencyKey(
   }
   const message = readTranscriptEventMessage(found.event);
   return message
-    ? { messageId: readTranscriptEventId(found.event) ?? idempotencyKey, message }
+    ? {
+        messageId: readTranscriptEventId(found.event) ?? idempotencyKey,
+        message,
+        ...readEventTimestamp(found.event),
+      }
     : undefined;
 }

@@ -161,7 +161,6 @@ it("exports the retained buffer and warns only after old rows are evicted", asyn
   await poll();
   expectExport(retained);
   expect(page.text()).toContain(TRUNCATION_NOTICE);
-  // A later 500-line receipt crosses the physical end of the buffer.
   lines.push(...Array.from({ length: 2000 }, (_, i) => `later ${i}`));
   for (let i = 0; i < 4; i++) {
     await poll();
@@ -382,20 +381,24 @@ it("shows the read-access denial without calling logs.tail", async () => {
   expect(request).not.toHaveBeenCalled();
 });
 
-it("keeps text and level filters active as quiet polls append rows", async () => {
+const logQueries = ["ｶﾞｲﾄ", "caf", "J\u030C", "  CAFE\u0301 οσ  ", "  ＣＡＦＥ\u0301 οσ  "];
+it.each(logQueries)("filters %s across polls", async (query) => {
   const line = (message: string, level: string) =>
     JSON.stringify({ message, _meta: { logLevelName: level } });
-  const query = "  CAFE\u0301 οσ  ";
   const request = responding(
-    tail(1, [line("Café ΟΣ info", "INFO"), line("Café ος error", "ERROR"), line("beta", "INFO")]),
-    tail(2, [line("Café οσ next", "ERROR"), line("beta next", "ERROR")]),
+    tail(1, [
+      line("Café ΟΣ info ǰ ｶﾞｲﾄﾞ", "INFO"),
+      line("Café ος error ǰ ｶﾞｲﾄﾞ", "ERROR"),
+      line("beta", "INFO"),
+    ]),
+    tail(2, [line("Café οσ next ǰ ｶﾞｲﾄﾞ", "ERROR"), line("beta next", "ERROR")]),
   );
   const { page } = await setup(request);
   const filter = page.container.querySelector<HTMLInputElement>(".settings-input")!;
   filter.value = query;
   filter.dispatchEvent(new Event("input", { bubbles: true }));
   flush();
-  page.expectRows(["Café ΟΣ info", "Café ος error"]);
+  page.expectRows(["Café ΟΣ info ǰ ｶﾞｲﾄﾞ", "Café ος error ǰ ｶﾞｲﾄﾞ"]);
   page.query('[aria-controls="logs-levels:content"]')!.click();
   flush();
   await vi.waitFor(() => {
@@ -406,10 +409,10 @@ it("keeps text and level filters active as quiet polls append rows", async () =>
     item!.click();
   });
   flush();
-  page.expectRows(["Café ος error"]);
+  page.expectRows(["Café ος error ǰ ｶﾞｲﾄﾞ"]);
   await poll();
   expect(filter.value).toBe(query);
-  page.expectRows(["Café ος error", "Café οσ next"]);
+  page.expectRows(["Café ος error ǰ ｶﾞｲﾄﾞ", "Café οσ next ǰ ｶﾞｲﾄﾞ"]);
 });
 
 it("forces a scroll when auto-follow is re-enabled away from the bottom", async () => {

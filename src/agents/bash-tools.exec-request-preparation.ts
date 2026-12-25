@@ -4,6 +4,7 @@ import type { SystemRunExecutionContext } from "../../packages/gateway-protocol/
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { ExecHost } from "../infra/exec-approvals.js";
 import {
+  isBlockedHostRequestOverride,
   isDangerousHostEnvOverrideVarName,
   isDangerousHostEnvVarName,
   normalizeHostOverrideEnvVarKey,
@@ -25,6 +26,7 @@ import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookChannelContext } from "../plugins/hook-types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
+import type { SkillEnv } from "../skills/runtime/env-overrides.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { stripMalformedXmlArgValueSuffixFromKeys } from "./agent-tools.params.js";
@@ -96,9 +98,6 @@ export function assertSupportedExecParams(args: unknown): void {
       'exec parameter "timeout" is unsupported; use "timeoutSeconds" instead',
     );
   }
-  // `cwd` is a tool-level default, never a model-facing parameter: a dropped cwd runs the
-  // command somewhere the caller did not choose, and the failure surfaces as a path the
-  // caller never named.
   if (Object.hasOwn(args, "cwd")) {
     throw new ToolInputError('exec parameter "cwd" is unsupported; use "workdir" instead');
   }
@@ -108,7 +107,12 @@ function isExecToolArgsObject(value: unknown): value is ExecToolArgs {
   return isRecord(value);
 }
 
-function filterPluginExecEnv(rawEnv: Record<string, string>): Record<string, string> | undefined {
+function filterPluginExecEnv(
+  rawEnv: Record<string, string>,
+  host: ExecHost,
+): Record<string, string> | undefined {
+  const blocksOverride =
+    host === "sandbox" ? isDangerousHostEnvOverrideVarName : isBlockedHostRequestOverride;
   const env: Record<string, string> = {};
   for (const [rawKey, value] of Object.entries(rawEnv)) {
     const key = normalizeHostOverrideEnvVarKey(rawKey);
@@ -120,7 +124,7 @@ function filterPluginExecEnv(rawEnv: Record<string, string>): Record<string, str
       upperKey === "PATH" ||
       upperKey === OPENCLAW_CLI_ENV_VAR ||
       isDangerousHostEnvVarName(upperKey) ||
-      isDangerousHostEnvOverrideVarName(upperKey)
+      blocksOverride(upperKey)
     ) {
       continue;
     }
@@ -129,18 +133,14 @@ function filterPluginExecEnv(rawEnv: Record<string, string>): Record<string, str
   return Object.keys(env).length > 0 ? env : undefined;
 }
 
-/** Capture notification routing and child identity before process lifetime detaches. */
 export function resolveExecNotificationDefaults(defaults?: ExecToolDefaults) {
   const notifyOnExit = defaults?.notifyOnExit !== false;
-  // Every exit of a wake-armed command wakes its conversation unless the operator opts out.
   const notifyOnExitEmptySuccess = defaults?.notifyOnExitEmptySuccess !== false;
   const notifySessionKey = normalizeOptionalString(
     defaults?.notifySessionKey ?? defaults?.runSessionKey ?? defaults?.sessionKey,
   );
   const notifyAgentSession = parseAgentSessionKey(notifySessionKey);
-  // Resolve before dispatch and retain the fact after the child registry retires.
-  // One tool instance belongs to one run; worker reads avoid blocking the Gateway.
-  let subagentSession: Promise<boolean> | undefined;
+  let subagentSession: Promise<boolean | undefined> | undefined;
   const resolveSubagentSession = () =>
     (subagentSession ??= (async () => {
       if (
@@ -161,15 +161,13 @@ export function resolveExecNotificationDefaults(defaults?: ExecToolDefaults) {
         }),
       });
       const entry = read.entries.find(({ sessionKey }) => sessionKey === notifySessionKey)?.entry;
-      // Visible spawns are interactive; only hidden workers report through the announce chain.
       return (
         isSubagentEnvelopeSession(notifySessionKey, { entry }) &&
         !isVisibleSpawnedSession(notifySessionKey, { entry })
       );
     })().catch(() => {
-      // Identity enrichment must not prevent exec; retry the worker on the next call.
       subagentSession = undefined;
-      return isSubagentEnvelopeSession(notifySessionKey);
+      return undefined;
     }));
   const notifyDeliveryContext = normalizeDeliveryContext({
     channel: defaults?.messageProvider,
@@ -294,7 +292,7 @@ export function createExecRequestPreparation(params: {
           : {}),
       },
     );
-    const pluginEnv = filterPluginExecEnv(rawPluginEnv);
+    const pluginEnv = filterPluginExecEnv(rawPluginEnv, host);
     resolvedExecEnvPreparedStates.set(execParams, {
       host,
       ...(pluginEnv ? { pluginEnv } : {}),
@@ -334,7 +332,6 @@ export function createExecRequestPreparation(params: {
       return rawParams;
     }
     const execParams = rawParams;
-    // Host/workdir rewrites invalidate cached facts, not the bound execution identity.
     const invalidatePreparedParams = () => {
       const invalidated = { ...execParams };
       execHookContexts.set(invalidated, hookContext);
@@ -379,7 +376,9 @@ export function createExecRequestPreparation(params: {
     isResolveExecEnvPrepared: (args: ExecToolArgs) => resolvedExecEnvPreparedStates.has(args),
     prepareScratchEnv: (host: ExecHost) =>
       host === "gateway" && params.defaults?.cwd
-        ? prepareAgentExecScratch(params.defaults.scratchRoot ?? params.defaults.cwd)
+        ? prepareAgentExecScratch(params.defaults.scratchRoot ?? params.defaults.cwd, {
+            allowMissingWorkspace: true,
+          })
         : undefined,
     getExecHookContext: (args: ExecToolArgs) => execHookContexts.get(args),
     getResolvedExecWorkdirPreparedState: (args: ExecToolArgs) =>
@@ -406,9 +405,11 @@ export function resolvePreparedExecEnvironment(params: {
   localProcessEnv?: Readonly<Record<string, string>>;
   localToolEnv?: Readonly<Record<string, string>>;
   scratchEnv?: Record<string, string>;
+  skillEnv?: SkillEnv;
   warnings: string[];
 }): {
   env: Record<string, string>;
+  shellPathBaseline?: string;
   requestedEnv?: Record<string, string>;
   hostAddedEnvKeys?: string[];
   legacyScratchRequestedEnv?: Record<string, string>;
@@ -417,7 +418,8 @@ export function resolvePreparedExecEnvironment(params: {
   if (params.localProcessEnv && params.host !== "gateway") {
     throw new Error(LOCAL_INSTALLATION_TARGET_UNSUPPORTED);
   }
-  const inheritedBaseEnv = omitGatewayIdentityEnv(coerceEnv(process.env));
+  const hostEnv = mergeProcessEnv([params.skillEnv, process.env]);
+  const inheritedBaseEnv = omitGatewayIdentityEnv(coerceEnv(hostEnv));
   const executionContext: SystemRunExecutionContext = {
     senderId: normalizeOptionalString(params.channelContext?.sender?.id),
     chatId: normalizeOptionalString(params.channelContext?.chat?.id),
@@ -428,14 +430,13 @@ export function resolvePreparedExecEnvironment(params: {
     params.execParams.env !== undefined || params.pluginEnv !== undefined
       ? { ...params.execParams.env, ...params.pluginEnv }
       : undefined;
-  // Runtime scratch defaults must not change approval bindings; explicit overrides still do.
   const executionOverrides = params.scratchEnv
     ? { ...params.scratchEnv, ...explicitEnv }
     : explicitEnv;
   const storeEnvResult = params.storeEnv
     ? sanitizeHostExecEnvWithDiagnostics({
         baseEnv: {},
-        overrides: params.storeEnv,
+        configuredOverrides: params.storeEnv,
         blockPathOverrides: true,
       })
     : undefined;
@@ -478,7 +479,8 @@ export function resolvePreparedExecEnvironment(params: {
       ? null
       : sanitizeHostExecEnvWithDiagnostics({
           baseEnv: inheritedBaseEnv,
-          overrides: untrustedExecutionEnv,
+          configuredOverrides: storeEnv,
+          overrides: executionOverrides,
           blockPathOverrides: true,
         });
   if (
@@ -519,45 +521,47 @@ export function resolvePreparedExecEnvironment(params: {
   const env =
     params.sandbox && params.host === "sandbox"
       ? buildSandboxEnv({
-          defaultPath: DEFAULT_PATH,
+          // A placed node keeps its own PATH; it receives only the configured prefixes.
+          defaultPath: params.sandbox.placementNodeId ? "" : DEFAULT_PATH,
           paramsEnv: untrustedExecutionEnv,
           sandboxEnv: params.sandbox.env,
           containerWorkdir: params.sandbox.containerWorkdir,
         })
       : (hostEnvResult?.env ?? inheritedBaseEnv);
 
+  let shellPathBaseline: string | undefined;
   if (!params.sandbox && params.host === "gateway" && !requestedEnv?.PATH) {
     const shellPath = getShellPathFromLoginShell({
       env: process.env,
       timeoutMs: resolveShellEnvFallbackTimeoutMs(process.env),
     });
     applyShellPath(env, shellPath);
+    shellPathBaseline = env.PATH;
   }
 
-  // `tools.exec.pathPrepend` is only meaningful when exec runs locally (gateway) or in the sandbox.
-  // Node hosts intentionally ignore request-scoped PATH overrides, so don't pretend this applies.
-  // The Gateway CLI shim is merged in automatically and only exists on the Gateway host.
   if (params.host === "node") {
     if (omitGatewayAgentCliPath(params.defaultPathPrepend).length > 0) {
       params.warnings.push(EXEC_NODE_PATH_PREPEND_WARNING);
     }
   } else {
-    applyPathPrepend(env, params.defaultPathPrepend);
+    // A placed node never receives the Gateway's own agent-cli/agent-git directories.
+    applyPathPrepend(
+      env,
+      params.sandbox?.placementNodeId
+        ? omitGatewayAgentCliPath(params.defaultPathPrepend)
+        : params.defaultPathPrepend,
+    );
   }
 
   if (params.host === "gateway" && params.managedLocalIdentity === false) {
-    // Native GitHub identity is the explicit exception to the generic host-secret filter.
-    // Exact service-owner scrubs below still win; non-local hosts receive neither value.
     for (const name of ["GH_TOKEN", "GITHUB_TOKEN"] as const) {
-      const value = process.env[name];
+      const value = resolveEnvironmentValue(hostEnv, name);
       if (typeof value === "string") {
         env[name] = value;
       }
     }
   }
   if (params.storeSecretEnv) {
-    // Secret-kind entries are authenticated ciphertext, not active credentials.
-    // Inject them after ordinary env filtering so names such as GH_TOKEN remain usable.
     for (const [key, value] of Object.entries(params.storeSecretEnv)) {
       if (!executionOverrides || !Object.hasOwn(executionOverrides, key)) {
         env[key] = value;
@@ -569,7 +573,6 @@ export function resolvePreparedExecEnvironment(params: {
     ...params.credentialScrubEnv,
     ...(params.host === "gateway" ? params.localIdentityEnv : undefined),
   };
-  // Inherited Git parameters can contain credentials; keep them out of request overrides.
   const gitPolicyEnv =
     params.host === "gateway" && params.localGitConfigParameters
       ? {
@@ -582,8 +585,6 @@ export function resolvePreparedExecEnvironment(params: {
             .join(" "),
         }
       : undefined;
-  // Node-owned tool settings stay on this host. Approval and remote requests carry only
-  // the caller's requested environment and their existing routing/identity fields.
   const executionEnv = mergeProcessEnv([
     env,
     params.host === "gateway" ? params.localToolEnv : undefined,
@@ -596,7 +597,7 @@ export function resolvePreparedExecEnvironment(params: {
 
   return {
     env: executionEnv,
-    // Keep keys also requested by a caller, plugin, or store in the reviewer's override list.
+    shellPathBaseline,
     hostAddedEnvKeys:
       params.host === "gateway"
         ? Object.keys({ ...routingEnv, ...preparedEnv }).filter(

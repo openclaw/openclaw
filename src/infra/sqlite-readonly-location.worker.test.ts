@@ -64,6 +64,7 @@ type FailureOptions = {
   contention?: boolean;
   allocationRefused?: boolean;
   capacity?: boolean;
+  cleanupMessages?: string[];
 };
 async function expectWorkerFailure(
   error: unknown,
@@ -74,6 +75,7 @@ async function expectWorkerFailure(
     allocationRefused = false,
     refused,
     capacity = false,
+    cleanupMessages,
   }: FailureOptions = {},
 ): Promise<void> {
   if (refused) {
@@ -113,7 +115,11 @@ async function expectWorkerFailure(
     (capacity ? "SQLite snapshot capacity unavailable: " : "") +
     (contention ? "Retryable SQLite inspection contention: " : "") +
     (allocationRefused ? "SQLite snapshot directory creation refused: " : "");
-  const stdout = JSON.stringify({ ok: false, message: `${prefix}${message}` });
+  const stdout = JSON.stringify({
+    ok: false,
+    message: `${prefix}${message}`,
+    ...(cleanupMessages ? { cleanup: { messages: cleanupMessages } } : {}),
+  });
   expect(write).toHaveBeenCalledExactlyOnceWith(stdout, expect.any(Function));
   expect(process.exitCode).toBe(1);
   expect(await readFailure(stdout, mode)).toEqual({
@@ -223,5 +229,78 @@ it.each([null, 137])("does not accept a capacity receipt after child status %s",
   });
   expect(await readFailure(stdout, "async", "child did not complete", status)).toMatchObject({
     capacity: false,
+  });
+});
+
+it("retains bounded cleanup classification while accepting plain failure replies", async () => {
+  const { SqliteSnapshotCleanupError } = await import("./sqlite-lifecycle-errors.js");
+  const {
+    createSqliteReadOnlyWorkerFailure,
+    isSqliteReadOnlyWorkerResult,
+    readSqliteReadOnlyWorkerValue,
+  } = await import("./sqlite-readonly-worker-protocol.js");
+  const failure = new AggregateError(
+    [new Error("operation failed"), new SqliteSnapshotCleanupError("cleanup denied")],
+    "operation and cleanup",
+  );
+  const encoded = createSqliteReadOnlyWorkerFailure(failure, "operation and cleanup");
+  expect(encoded.cleanup?.messages).toEqual(
+    expect.arrayContaining(["operation failed", "cleanup denied"]),
+  );
+  expect(isSqliteReadOnlyWorkerResult(encoded)).toBe(true);
+  let decoded: unknown;
+  try {
+    readSqliteReadOnlyWorkerValue(
+      { kind: "launched", stdout: JSON.stringify(encoded), stderr: "", status: 0 },
+      "auth-profile-rows",
+    );
+  } catch (error) {
+    decoded = error;
+  }
+  expect(decoded).toBeInstanceOf(SqliteSnapshotCleanupError);
+  expect(decoded).toMatchObject({
+    cause: {
+      errors: expect.arrayContaining([
+        expect.objectContaining({ message: "operation failed" }),
+        expect.objectContaining({ message: "cleanup denied" }),
+      ]),
+    },
+  });
+  expect(createSqliteReadOnlyWorkerFailure(new Error("ordinary"), "ordinary")).toEqual({
+    ok: false,
+    message: "ordinary",
+  });
+  for (const cleanup of [
+    true,
+    { messages: [] },
+    { messages: [1] },
+    { messages: ["x"], extra: true },
+    { messages: ["x".repeat(2001)] },
+  ]) {
+    expect(isSqliteReadOnlyWorkerResult({ ok: false, message: "invalid", cleanup })).toBe(false);
+  }
+  const bounded = createSqliteReadOnlyWorkerFailure(
+    new AggregateError(
+      [
+        new SqliteSnapshotCleanupError("cleanup"),
+        ...Array.from({ length: 20 }, (_, i) => new Error(String(i).repeat(3000))),
+      ],
+      "bounded",
+    ),
+    "bounded",
+  );
+  expect(bounded.cleanup?.messages.length).toBeLessThanOrEqual(8);
+  expect(bounded.cleanup?.messages.every((message) => message.length <= 2000)).toBe(true);
+});
+
+it("preserves cleanup classification through the actual inspection failure path", async () => {
+  const { SqliteSnapshotCleanupError } = await import("./sqlite-lifecycle-errors.js");
+  const failure = new AggregateError(
+    [new Error("read failed"), new SqliteSnapshotCleanupError("cleanup denied")],
+    "read and cleanup failed",
+  );
+  await expectWorkerFailure(failure, "read and cleanup failed", {
+    mode: "sync",
+    cleanupMessages: ["read and cleanup failed", "cleanup denied", "read failed"],
   });
 });

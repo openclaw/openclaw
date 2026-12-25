@@ -106,6 +106,8 @@ it("bounds live projection over idle history through admission, progress, drain,
     const prepareOriginal = projection.prepareSelection.bind(projection);
     const prepare = vi.spyOn(projection, "prepareSelection");
     const inspectors = createGatewayServerActiveWorkInspectors({ ...context, cron: {} });
+    const readChatHolders = vi.spyOn(inspectors, "getChatRunHolders");
+    const readTerminalPersistence = vi.spyOn(inspectors, "getTerminalPersistence");
     const inspectedKeys = new Set<string>();
     const createProjector = activeRuns.createVisibleActiveSessionRunProjector;
     vi.spyOn(activeRuns, "createVisibleActiveSessionRunProjector").mockImplementation((...args) => {
@@ -180,10 +182,14 @@ it("bounds live projection over idle history through admission, progress, drain,
       projected?: number,
     ) => {
       inspectedKeys.clear();
+      readChatHolders.mockClear();
+      readTerminalPersistence.mockClear();
       await vi.runOnlyPendingTimersAsync();
       const snapshot = await withinTest(next.promise, test.signal);
       next = createDeferredCore<GatewayWorkMetricsSnapshot>();
       expect(snapshot).toEqual({ sessions: { running, queued: queuedSessions }, work });
+      expect(readChatHolders).not.toHaveBeenCalled();
+      expect(readTerminalPersistence).not.toHaveBeenCalled();
       expect(metricsRows() - priorMetricsRows).toBeLessThanOrEqual(2);
       priorMetricsRows = metricsRows();
       if (projected !== undefined) {
@@ -209,7 +215,6 @@ it("bounds live projection over idle history through admission, progress, drain,
       setDiagnosticsEnabledForProcess(true);
       notifyGatewayWorkMetricsChanged();
       const liveWork = { agentRuns: 1, chatRuns: 1, queuedTurns: 1 };
-      // The controller-owned native operation has no registered RPC source.
       sessionChanges.emit({ sessionKey: "agent:main:idle-0", agentId: "main", storePath });
       await read(2, 0, liveWork, 2);
       for (let index = 1; index <= 8; index++) {
@@ -248,7 +253,6 @@ it("bounds live projection over idle history through admission, progress, drain,
         registerRpcSource("withdrawn-turn", retractable);
         await read(0, 1, { agentRuns: 0, chatRuns: 0, queuedTurns: 1 });
         expect(holdSessionControllerSourceWithdrawal(retractable.input).commit()).toBe(true);
-        // A refresh during retained cleanup must observe the committed withdrawal.
         sessionChanges.emit({ sessionKey: "agent:main:idle-0", scope: "runtime" });
         await read(0, 0);
       } finally {
@@ -431,8 +435,6 @@ it("publishes the same live-session counts across roster visibility and progress
         releaseWait();
       }
       await expectSessions(4, 0);
-      // The run selects this persisted row by ID, so an archive change to that row
-      // has to subtract its contribution even while the run keeps the same alias.
       const chat = rows[0]!;
       replaceSessionEntrySync(chat, { sessionId: chat.sessionId, updatedAt: 3, archivedAt: 3 });
       await expectSessions(3, 0);

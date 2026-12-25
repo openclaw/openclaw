@@ -45,7 +45,7 @@ posixIt.each([
   }
 });
 
-posixIt("resolves the immutable workload without requiring a Kova fixture schema", () => {
+posixIt("resolves the immutable workload without inspecting candidate fixture schemas", () => {
   const root = tempDirs.make("gateway-concurrency-resolution-");
   const output = join(root, "output");
   const sha = "a".repeat(40);
@@ -80,7 +80,6 @@ posixIt.each([
   const argsPath = join(root, "args");
   const flavor = fixture.provider === "mock" ? "mock" : "live";
   const selected = step(`Run ${flavor} Gateway concurrency`);
-  // Replace only the process boundary; execute the actual workflow's auth and pipefail logic.
   const result = runShell(
     'node() { printf "%s\\n" "$@" > "$ARGS_PATH"; return "$CHILD_STATUS"; }\n' + selected.run,
     {

@@ -10,13 +10,12 @@ export function normalizeCopilotUsage(data: unknown): NormalizedUsage | undefine
     return undefined;
   }
 
-  // SDK usage events only expose these four fields. Keep coercion identical to
-  // the prior event-bridge implementation so invalid object-shaped events still
-  // overwrite state with the legacy all-zero snapshot.
-  const input = resolveOptionalIntegerOption(source.inputTokens, { min: 0 });
+  const prompt = resolveOptionalIntegerOption(source.inputTokens, { min: 0 });
   const output = resolveOptionalIntegerOption(source.outputTokens, { min: 0 });
   const cacheRead = resolveOptionalIntegerOption(source.cacheReadTokens, { min: 0 });
   const cacheWrite = resolveOptionalIntegerOption(source.cacheWriteTokens, { min: 0 });
+  const input =
+    prompt === undefined ? undefined : Math.max(0, prompt - (cacheRead ?? 0) - (cacheWrite ?? 0));
   const total = (input ?? 0) + (output ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0);
 
   return {

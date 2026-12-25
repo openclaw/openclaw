@@ -1,8 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
+import type { StandaloneBuildInfo } from "../../cli-invocation.mjs";
+import { nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { createGatewayStartupTrace } from "../gateway/server-startup-trace.js";
 import { NativeWorker } from "../infra/worker-native-handle.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -16,9 +19,16 @@ import {
   useNoBundledPlugins,
   writePlugin,
 } from "./loader.test-fixtures.js";
-import { createPluginCache, withPluginCache } from "./plugin-cache.js";
+import {
+  createPluginCache,
+  getPluginCache,
+  getPluginCacheRetention,
+  withPluginCache,
+} from "./plugin-cache.js";
 import * as preparation from "./plugin-generation-worker.js";
+import { markPluginSourceAcquisitionError } from "./plugin-instance-error.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
+import * as runtimeArtifactFingerprint from "./plugin-runtime-artifact-fingerprint.js";
 import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
 import * as sourceReferences from "./plugin-source-references.js";
 import { capturePluginStateOperationModuleSource } from "./plugin-state-operation-source.js";
@@ -26,27 +36,34 @@ import { loadValidatedPublicSurfaceModule } from "./public-surface-loader.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   resetPluginLoaderTestStateForTest();
 });
 afterAll(cleanupPluginLoaderFixturesForTest);
 
-it("loads a bundled plugin asynchronously without walking its artifact on the host", async () => {
-  const bundled = makePluginLoaderTempDir();
-  const plugin = writePlugin({
-    id: "bundled-artifact",
-    dir: path.join(bundled, "bundled-artifact"),
-    filename: "index.cjs",
-    registration: "",
-  });
-  const assets = path.join(plugin.dir, "assets");
-  fs.mkdirSync(assets);
-  fs.writeFileSync(path.join(assets, "resource.txt"), "bundled content");
-  process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = bundled;
-  delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
-  const openDirectory = vi.spyOn(fs, "opendirSync");
-  await using cache = createPluginCache();
-  const registry = await withPluginCache(cache, () =>
-    loadOpenClawPluginsAsync({
+it.each(["async", "sync"] as const)(
+  "loads a bundled plugin (%s) without walking its directory or spawning a fingerprint worker",
+  async (mode) => {
+    const bundled = makePluginLoaderTempDir();
+    const plugin = writePlugin({
+      id: "bundled-artifact",
+      dir: path.join(bundled, "bundled-artifact"),
+      filename: "index.cjs",
+      registration: "",
+    });
+    const assets = path.join(plugin.dir, "assets");
+    fs.mkdirSync(assets);
+    fs.writeFileSync(path.join(assets, "resource.txt"), "bundled content");
+    process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = bundled;
+    delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
+    const openDirectory = vi.spyOn(fs, "opendirSync");
+    const fingerprint = vi.spyOn(
+      runtimeArtifactFingerprint,
+      "fingerprintPluginRuntimeArtifactFiles",
+    );
+    const posts = vi.spyOn(NativeWorker.prototype, "postMessage");
+    await using cache = createPluginCache();
+    const options = {
       activate: false,
       config: {
         plugins: {
@@ -55,14 +72,81 @@ it("loads a bundled plugin asynchronously without walking its artifact on the ho
           slots: { memory: "none" },
         },
       },
-    }),
-  );
-  expect(registry.plugins.find(({ id }) => id === plugin.id)).toMatchObject({
-    origin: "bundled",
-    status: "loaded",
-  });
-  expect(openDirectory.mock.calls.map(([directory]) => directory)).not.toContain(assets);
-});
+    };
+    const registry = await withPluginCache(cache, () =>
+      mode === "async" ? loadOpenClawPluginsAsync(options) : loadOpenClawPlugins(options),
+    );
+    expect(registry.plugins.find(({ id }) => id === plugin.id)).toMatchObject({
+      origin: "bundled",
+      status: "loaded",
+    });
+    expect(openDirectory.mock.calls.map(([directory]) => directory)).not.toContain(assets);
+    expect(fingerprint).not.toHaveBeenCalled();
+    expect(
+      posts.mock.contexts.filter(
+        (worker): worker is NativeWorker =>
+          worker instanceof NativeWorker && worker.sourcePath?.includes("fs-safe-copy") === true,
+      ),
+    ).toEqual([]);
+  },
+);
+
+it.each(["async", "sync"] as const)(
+  "resolves state operations from the standalone image with %s loading",
+  async (mode) => {
+    const bundled = makePluginLoaderTempDir();
+    const plugin = writePlugin({
+      id: "image-operations",
+      dir: path.join(bundled, "image-operations"),
+      filename: "index.cjs",
+      registration: "",
+    });
+    const operation = path.join(plugin.dir, "upload-operation-api.cjs");
+    vi.stubGlobal("__openclawStandaloneIsEmbeddedModule", (filename: string) =>
+      [plugin.file, operation].includes(filename),
+    );
+    vi.stubGlobal("__openclawStandaloneBuildInfo", {
+      mode: "aot",
+      openclaw: { version: "2026.12.21" },
+      bun: { version: "1.5.0" },
+      build: {
+        id: "image-one",
+        flavor: "standard",
+        pluginSetSha256: "a".repeat(64),
+        moduleGraphSha256: "b".repeat(64),
+      },
+    } satisfies StandaloneBuildInfo);
+    process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = bundled;
+    delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
+    await using cache = createPluginCache();
+    const options = {
+      activate: false,
+      config: {
+        plugins: {
+          allow: [plugin.id],
+          entries: { [plugin.id]: { enabled: true } },
+          slots: { memory: "none" },
+        },
+      },
+    };
+    const registry = await withPluginCache(cache, () =>
+      mode === "async" ? loadOpenClawPluginsAsync(options) : loadOpenClawPlugins(options),
+    );
+    const record = registry.plugins.find(({ id }) => id === plugin.id);
+    expect(record).toMatchObject({ origin: "bundled", status: "loaded" });
+    const source = capturePluginStateOperationModuleSource(getPluginInstance(record!), () => {});
+
+    expect(source?.resolve("upload-operation-api.js")).toMatchObject({
+      modulePath: operation,
+      boundaryRoot: plugin.dir,
+      origin: "bundled",
+      pluginId: plugin.id,
+    });
+    expect(() => source?.resolve("missing-operation-api.js")).toThrow(
+      "absent from its captured source family",
+    );
+  },
+);
 
 it.each([
   ["async", "relative"],
@@ -161,8 +245,6 @@ it.each([
           });
           if (mode === "async") {
             fs.writeFileSync(dependency, "exports.value = 'replacement';");
-            // A new installation root has its own bundled module identity. Reusing the same
-            // loaded export after an in-place edit intentionally requires a Gateway restart.
             const nextRoot = makePluginLoaderTempDir();
             fs.cpSync(bundled, nextRoot, { recursive: true });
             process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = nextRoot;
@@ -319,6 +401,124 @@ it("reports the shared external preparation worker once in ordinary startup logs
     }
   }));
 
+it.each(["preparing", "registering", "acquisition fails", "disposal fails"])(
+  "finishes one tool load when a sync caller arrives while %s",
+  (phase) =>
+    isolated(async ({ first, second, options }) => {
+      const input = { ...options, toolDiscovery: true };
+      const event = `register-tool:${first.file}`;
+      const scope = new AsyncLocalStorage<string>();
+      const registrations: [string, string | undefined][] = [];
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      const disposed = vi.fn();
+      let reentry: unknown;
+      const observe = (id: string) => {
+        registrations.push([id, scope.getStore()]);
+        if (id === first.id) {
+          try {
+            loadOpenClawPlugins(input);
+          } catch (error) {
+            reentry = error;
+          }
+          if (phase === "registering") {
+            entered.resolve();
+          }
+        }
+      };
+      for (const [plugin, name] of [
+        [first, "first_tool"],
+        [second, "second_tool"],
+      ] as const) {
+        writeFixtureJson(plugin.dir, "openclaw.plugin.json", {
+          id: plugin.id,
+          configSchema: { type: "object", additionalProperties: false },
+          contracts: { tools: [name] },
+        });
+        fs.writeFileSync(
+          plugin.file,
+          `module.exports = { id: ${JSON.stringify(plugin.id)}, register(api) {
+            api.registerTool(() => null, { names: [${JSON.stringify(name)}] });
+            require("node:process").emit(${JSON.stringify(event)}, ${JSON.stringify(plugin.id)});
+          } };`,
+        );
+      }
+      const failure = new Error(phase);
+      if (phase !== "registering") {
+        const prepare = preparation.preparePluginGenerationArtifact;
+        vi.spyOn(preparation, "preparePluginGenerationArtifact").mockImplementationOnce(
+          async (params) => {
+            if (phase === "acquisition fails") {
+              entered.resolve();
+              await release.promise;
+              throw markPluginSourceAcquisitionError(failure);
+            }
+            const prepared = await prepare(params);
+            const dispose = prepared.artifact.disposeAsync;
+            prepared.artifact.disposeAsync = async () => {
+              await dispose();
+              disposed();
+              if (phase === "disposal fails") {
+                throw failure;
+              }
+            };
+            entered.resolve();
+            await release.promise;
+            return prepared;
+          },
+        );
+      }
+      process.on(event, observe);
+      const loading = scope.run("first", () => loadOpenClawPluginsAsync(input));
+      try {
+        await Promise.race([
+          entered.promise,
+          loading.then(() => {
+            throw new Error("Tool load finished before the expected suspension");
+          }),
+        ]);
+        const waiting = Promise.allSettled([
+          loadOpenClawPluginsAsync(input),
+          loadOpenClawPluginsAsync({ ...input, throwOnLoadError: true }),
+        ]);
+        const sync = scope.run("second", () => loadOpenClawPlugins(input));
+        expect(sync.tools.flatMap((tool) => tool.names)).toEqual(["first_tool", "second_tool"]);
+        expect(getPluginCacheRetention(getPluginCache())).toBeDefined();
+        // Cache hits retain the registry synchronously, before the original worker can settle.
+        const retain = vi.fn();
+        const later = loadOpenClawPluginsAsync(input, retain);
+        const retainedBeforeRelease = retain.mock.calls.length;
+        // Finish a turn with the worker still held so cleanup cannot settle the waiters.
+        const early = await Promise.race([waiting, nextEventLoopTurn().then(() => [])]);
+        release.resolve();
+        if (phase === "disposal fails") {
+          await expect(loading).rejects.toBe(failure);
+        } else {
+          expect(await loading).toBe(sync);
+        }
+        await expect(later).resolves.toBe(sync);
+        expect(retainedBeforeRelease).toBe(1);
+        expect(early).toHaveLength(2);
+        for (const result of early) {
+          expect(result.status === "fulfilled" && result.value).toBe(sync);
+        }
+        expect(getPluginCacheRetention(getPluginCache())).toBeUndefined();
+        expect(registrations).toEqual([
+          [first.id, "first"],
+          [second.id, "first"],
+        ]);
+        expect(reentry).toBeInstanceOf(Error);
+        expect(String(reentry)).toContain("plugin load reentry");
+        const acquired = phase === "preparing" || phase === "disposal fails";
+        expect(disposed).toHaveBeenCalledTimes(acquired ? 1 : 0);
+      } finally {
+        release.resolve();
+        process.off(event, observe);
+        await Promise.allSettled([loading]);
+      }
+    }),
+);
+
 it("bounds source acquisition and waits before publishing registrations in order", () =>
   isolated(async ({ options }) => {
     const more = Array.from({ length: 4 }, (_, index) =>
@@ -428,11 +628,12 @@ it.each(["synchronous CLI", "cached async"])("loads %s without worker acquisitio
 );
 
 it.each([
-  { first: "lenient", second: "strict" },
-  { first: "strict", second: "lenient" },
+  { first: "lenient", second: "strict", toolDiscovery: false },
+  { first: "strict", second: "lenient", toolDiscovery: false },
+  { first: "lenient", second: "strict", toolDiscovery: true },
 ] as const)(
-  "applies each concurrent caller's load-error policy when a $second load joins a $first one",
-  async ({ first, second }) => {
+  "applies the $second policy when joining a $first load (toolDiscovery=$toolDiscovery)",
+  async ({ first, second, toolDiscovery }) => {
     useNoBundledPlugins();
     const counterKey = "__openclawJoinedLoadRegistrations";
     const plugin = writePlugin({
@@ -447,6 +648,7 @@ it.each([
       loadOpenClawPluginsAsync({
         config,
         activate: false,
+        toolDiscovery,
         ...(policy === "strict" ? { throwOnLoadError: true } : {}),
       });
     try {
@@ -467,7 +669,6 @@ it.each([
           ]),
         },
       });
-      // A strict caller reuses lenient registration work; a strict failure discards its registry.
       expect(Reflect.get(globalThis, counterKey)).toBe(first === "lenient" ? 1 : 2);
     } finally {
       Reflect.deleteProperty(globalThis, counterKey);

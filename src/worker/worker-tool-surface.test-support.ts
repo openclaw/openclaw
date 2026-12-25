@@ -98,7 +98,6 @@ export function buildWorkerExecToolCall(
 ) {
   const args = options.background
     ? {
-        // POSIX sleep avoids Node startup; Windows keeps the portable Node fixture.
         command:
           fixture.backgroundCommand ??
           (process.platform === "win32"
@@ -162,7 +161,7 @@ type WorkerToolFixture = {
   runId?: string;
 };
 
-export function prepareWorkerPlacementForTest(params: WorkerToolFixture) {
+function prepareWorkerPlacementForTest(params: WorkerToolFixture) {
   const { assignment, config, sessionId } = params;
   const { agentId, permissionMode, workspaceDir: cwd } = assignment;
   const policy = prepareCoreToolPolicy({

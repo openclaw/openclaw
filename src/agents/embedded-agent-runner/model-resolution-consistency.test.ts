@@ -17,7 +17,6 @@ const resolveHookModelSelectionMock = vi.hoisted(() =>
 );
 const loadManifestMetadataSnapshotMock = vi.hoisted(() => vi.fn());
 const normalizeProviderModelIdWithRuntimeMock = vi.hoisted(() => vi.fn(() => undefined));
-const resolveEmbeddedCompactionThinkingLevelMock = vi.hoisted(() => vi.fn(() => "off"));
 const logWarnMock = vi.hoisted(() => vi.fn());
 
 const emptyModelRegistry = {
@@ -36,7 +35,11 @@ const staticCatalogModel = {
   input: ["text", "image"],
   contextWindow: 200_000,
   maxTokens: 64_000,
-  compat: { supportsLongCacheRetention: false },
+  compat: {
+    supportsLongCacheRetention: false,
+    thinkingRequired: true,
+    thinkingLevels: ["low", "high"],
+  },
   compactionThinkingDefault: "off",
 };
 
@@ -148,11 +151,6 @@ vi.mock("../provider-secret-egress.js", () => ({
 
 vi.mock("../provider-request-config.js", () => ({
   applyPreparedRuntimeAuthToModel: (model: unknown) => model,
-}));
-
-vi.mock("./compaction-runtime-context.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./compaction-runtime-context.js")>()),
-  resolveEmbeddedCompactionThinkingLevel: resolveEmbeddedCompactionThinkingLevelMock,
 }));
 
 vi.mock("./logger.js", async (importOriginal) => {
@@ -341,13 +339,11 @@ describe("embedded model resolution consistency", () => {
       provider: PROVIDER,
       id: STATIC_MODEL_ID,
     });
-    expect(resolveEmbeddedCompactionThinkingLevelMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        provider: PROVIDER,
-        modelId: STATIC_MODEL_ID,
-        compactionThinkingDefault: "off",
-      }),
-    );
+    const { selection, initial, policy } = compaction.value.thinking;
+    expect(selection).toEqual({ requestedLevel: "off", level: "low", supported: false });
+    expect(initial.providerThinkingLevel).toBe("low");
+    expect(policy.canRetry("off")).toBe(false);
+    expect(policy.canRetry("high")).toBe(true);
   });
 
   it("labels an unresolved compaction model independently of provider error text", async () => {
@@ -435,10 +431,11 @@ describe("embedded model resolution consistency", () => {
       baseUrl: "https://chatgpt.example/codex",
       compat,
     };
-    const { modelThinkingCapability: capability } = prepareModelRunCapabilities(
-      [[prepared], [configured]],
-      [PROVIDER, STATIC_MODEL_ID, "codex"],
-    );
+    const { modelThinkingCapability: capability } = prepareModelRunCapabilities({
+      entry: prepared,
+      configuredEntry: configured,
+      agentRuntime: "codex",
+    });
     expect(capability).toEqual({
       provider: PROVIDER,
       modelId: STATIC_MODEL_ID,

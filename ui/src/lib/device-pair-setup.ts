@@ -22,8 +22,6 @@ export type DevicePairSetup = DevicePairSetupCodeResult & {
 export type DevicePairJoinSetup = DevicePairSetup &
   Required<Pick<DevicePairSetupCodeResult, "command" | "serviceCommand" | "installedCommand">>;
 export type DevicePairSetupAccess = "full" | "limited" | "node";
-// Only the fields the modal actually shows. The event also carries deviceId and
-// ts; validating what is never rendered would just be shipped dead weight.
 type DevicePairSetupCompletion = Pick<DevicePairSetupCompletedEvent, "setupId" | "access"> & {
   deviceName?: string;
 };
@@ -34,7 +32,6 @@ export type DevicePairSetupLifecycle = { access: DevicePairSetupAccess } & (
   | { phase: "loading" }
   | { phase: "waiting"; setup: DevicePairSetup }
   | { phase: "reconciling"; setupId: string }
-  // The dialog formats the failure and recognizes the loopback-only refusal.
   | { phase: "error"; source: "create"; error: unknown }
   | { phase: "error"; source: "status"; setupId: string; message: string }
   | { phase: "success"; deviceName?: string }
@@ -92,7 +89,6 @@ export function readDevicePairSetupSnapshot(state: DevicePairSetupOverlayState) 
   };
 }
 
-// A refresh owns the lifecycle only while its token is current; replacement or close retires it.
 function stopDevicePairSetupCountdown(state: DevicePairSetupState) {
   if (state.devicePairSetupCountdownTimer) {
     clearInterval(state.devicePairSetupCountdownTimer);
@@ -210,20 +206,14 @@ function applyDevicePairSetupCompletionLookup(
 
 async function expireDevicePairSetup(state: DevicePairSetupState, setupId: string) {
   const active = state.devicePairSetupLifecycle;
-  // A retired timer must never clear the replacement's timer or expire it.
   if (active.phase !== "waiting" || active.setup.setupId !== setupId) {
     return;
   }
   clearDevicePairSetupExpiry(state);
   stopDevicePairSetupCountdown(state);
   const access = active.access;
-  // Retire bearer presentation before the status round-trip. Correlation remains
-  // so a delayed event or response can still settle this exact setup.
   state.devicePairSetupLifecycle = { phase: "reconciling", access, setupId };
   state.onDevicePairSetupChange();
-  // The completion broadcast is best-effort, so a redeemed credential can reach
-  // its expiry with the event never delivered. Reconcile the gateway's recorded
-  // outcome first or a successful pairing is presented as expired.
   const completion = await readGatewaySetupCompletion(state, setupId);
   applyDevicePairSetupCompletionLookup(state, setupId, access, completion);
 }
@@ -231,7 +221,6 @@ async function expireDevicePairSetup(state: DevicePairSetupState, setupId: strin
 function scheduleDevicePairSetupExpiry(state: DevicePairSetupState, setup: DevicePairSetup) {
   clearDevicePairSetupExpiry(state);
   const expire = () => {
-    // Re-check wall time and setup identity so clock shifts or a retired timer cannot expire a replacement.
     const remainingMs = setup.expiresAtMs - Date.now();
     if (remainingMs > 0) {
       state.devicePairSetupExpiryTimer = setTimeout(expire, remainingMs);

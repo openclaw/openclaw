@@ -10,7 +10,7 @@
         },
         {
           "group": "첫 단계",
-          "pages": ["ko/start/getting-started", "ko/start/wizard"]
+          "pages": ["ko/start/getting-started", "ko/start/onboarding"]
         }
       ]
     }

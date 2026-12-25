@@ -59,6 +59,47 @@ it.each([
   cli.expectText(output(), heading, participant, participantSession);
 });
 
+it("distinguishes unknown attendance times from known results in reports and exports", async () => {
+  const api = "https://meet.googleapis.com/v2";
+  const url = `${api}/${record}`;
+  const participants = [
+    { name: `${record}/participants/joined`, earliestStartTime: "2026-04-25T10:01:00Z" },
+    { name: `${record}/participants/left`, latestEndTime: "2026-04-25T10:24:59Z" },
+    {
+      name: `${record}/participants/both`,
+      earliestStartTime: "2026-04-25T10:06:02Z",
+      latestEndTime: "2026-04-25T10:25:00Z",
+    },
+  ];
+  cli.stubJsonRoutes({
+    [url]: { name: record, startTime: "2026-04-25T10:00:00Z", endTime: "2026-04-25T10:30:00Z" },
+    [`${url}/participants`]: { participants },
+    ...Object.fromEntries(
+      participants.map(({ name }) => [`${api}/${name}/participantSessions`, {}]),
+    ),
+    [`${url}/recordings`]: {},
+    [`${url}/transcripts`]: {},
+    [`${url}/smartNotes`]: {},
+  });
+
+  const timings = (text: string) => text.match(/^(?:late|early leave): .+$/gim);
+  const expected = [
+    "Late: no",
+    "Early leave: n/a",
+    "Late: n/a",
+    "Early leave: 5m 1s",
+    "Late: 6m 2s",
+    "Early leave: no",
+  ];
+  await runRecordCommand("attendance", ["--format", "markdown"]);
+  const markdown = output();
+  expect(timings(markdown)).toEqual(expected);
+  await runRecordCommand("attendance");
+  expect(timings(output())).toEqual(expected.map((line) => line.toLowerCase()));
+  await runRecordCommand("export", ["--output", tempDir]);
+  expect(readOutput("summary.md")).toContain(markdown);
+});
+
 it.each([
   [["--meeting", "abc-defg-hij"], "space: spaces/abc-defg-hij"],
   [["--today"], "calendar event: Project sync"],
@@ -161,13 +202,10 @@ it("selects the first current Meet when another event ends at the same instant",
 });
 
 it.each([
-  // Local day has begun in Kiritimati and is still in progress in Los Angeles.
   ["Pacific/Kiritimati", "2024-02-28T10:00:15Z", "2024-02-29", "2024-03-01"],
   ["America/Los_Angeles", "2024-03-01T04:00:15Z", "2024-02-29", "2024-03-01"],
-  // Equal future starts, including Havana's first occurrence of midnight.
   ["Pacific/Kiritimati", "2024-02-28T09:59:00Z", "2024-02-29", "2024-03-01"],
   ["America/Havana", "2024-11-03T03:59:00Z", "2024-11-03", "2024-11-04"],
-  // Sep 7 ends when Santiago jumps directly to 01:00 on Sep 8.
   ["America/Santiago", "2024-09-08T03:58:00Z", "2024-09-07", "2024-09-08"],
   ["UTC", "2024-02-29T00:00:15Z", "2024-02-29", "2024-03-01"],
 ])("selects the all-day Meet in calendar zone %s at %s", async (timeZone, clock, start, end) => {
@@ -202,7 +240,6 @@ it.each([
   }
 });
 
-// Both zones use these offsets throughout the generated Jan–early Mar 2024 dates.
 it.each([
   ["Asia/Kathmandu", "+05:45"],
   ["America/St_Johns", "-03:30"],
@@ -224,7 +261,6 @@ it.each([
         const startDay = 27 + draw(32);
         const start = date(startDay);
         const end = date(startDay + 1 + draw(4));
-        // Explicit wire offsets provide an independent instant for the date-only end.
         const midnight = `${end}T00:00:00${offset}`;
         const items = [
           { id: "all-day", start: { date: start }, end: { date: end }, hangoutLink: MEET_URL },

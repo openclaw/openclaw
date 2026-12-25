@@ -303,7 +303,12 @@ linuxTest("releases backup custody after cancellation during relay startup", asy
 });
 
 it.each([
-  ["owned", SCHEDULED_BACKUP_COMMAND, SCHEDULED_BACKUP_DECLARATION_KEY, true],
+  [
+    "owned",
+    [...SCHEDULED_BACKUP_COMMAND, "--repository", "/daily backups", "--all"],
+    SCHEDULED_BACKUP_DECLARATION_KEY,
+    true,
+  ],
   [
     "offsite",
     ["openclaw", "backup", "create", "--to", "archive"],
@@ -327,9 +332,15 @@ it.each([
     const running = runCronCommandJob({ job });
     try {
       expect(runCommand).toHaveBeenCalledWith(
-        [...argv],
+        ownsBackup ? expect.any(Array) : [...argv],
         expect.objectContaining({ killProcessTree: true, timeoutMs: 600_000 }),
       );
+      if (ownsBackup) {
+        const [executable, ...args] = runCommand.mock.calls[0]?.[0] ?? [];
+        const backupArgs = argv.slice(1);
+        expect(executable).toBe(process.execPath);
+        expect(args.slice(-backupArgs.length)).toEqual(backupArgs);
+      }
       expect(readLifecycleWriteCustody()).toEqual(
         ownsBackup ? [{ phase: "backup", count: 1 }] : [],
       );
@@ -398,8 +409,6 @@ it.each(["normal", "uncertain"] as const)(
             }
           : { status: "ready", writeCustody: [] },
       );
-      // Only the original owner can release after independent proof of settlement.
-      // This fixture has no live native process; resolving the scope did not prove that.
       custody.release();
       expect(getGatewaySuspendStatus("scheduled-backup-cleanup")).toMatchObject({
         status: "ready",
@@ -585,7 +594,6 @@ it.each([
       expect(readLifecycleWriteCustody()).toEqual([{ phase: "backup", count: 1 }]);
     }
   } finally {
-    // No native work in this fixture: only its original owner releases custody.
     custody?.release();
     custody?.restore();
     runCommand.mockRestore();

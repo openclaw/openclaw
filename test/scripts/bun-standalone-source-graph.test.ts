@@ -1,8 +1,10 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { assertStandaloneCompiler } from "../../scripts/lib/bun-standalone-contract.mjs";
 import { createStandaloneSourceEntries } from "../../scripts/lib/bun-standalone-source-entries.mjs";
 import { createStandaloneSourceGraph } from "../../scripts/lib/bun-standalone-source-graph.mjs";
 import { prepareStandaloneWorkers } from "../../scripts/lib/bun-standalone-workers.mjs";
@@ -11,6 +13,17 @@ import { createNativeTypeScriptProject } from "../../scripts/lib/native-typescri
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const bunCommand = process.env.OPENCLAW_BUN_PATH?.trim() || "bun";
+function supportsAot(): boolean {
+  const help = spawnSync(bunCommand, ["build", "--help"], { encoding: "utf8", timeout: 10_000 });
+  try {
+    assertStandaloneCompiler("aot", help.stdout ?? "");
+    return help.status === 0;
+  } catch {
+    return false;
+  }
+}
+const hasAotBun = supportsAot();
 
 function fixture() {
   const root = tempDirs.make("openclaw-source-graph-");
@@ -95,8 +108,106 @@ describe("standalone original-source graph", () => {
     expect(graph.isRuntimeImport(edge("./lazy.js"), { native: false })).toBe(false);
     expect(graph.isRuntimeImport(edge("./lazy.js"), { native: true })).toBe(false);
     expect(graph.isRuntimeImport(edge("vite"), { native: true })).toBe(true);
-    // A static import discovery missed is a build error, never a runtime lookup.
     expect(graph.isRuntimeImport(edge("vite", "import-statement"), { native: true })).toBe(false);
+  });
+
+  it.skipIf(!hasAotBun)(
+    "leaves packages only native compilation finds in staged runtime code to the runtime loader",
+    (context) => {
+      const fixtureRoot = fixture();
+      const { root, sourceRoot, outputRoot, runtimeRoot, write } = fixtureRoot;
+      write(sourceRoot, "src/index.ts", "export {};\n");
+      for (const name of ["hidden-tool", "seen-tool"]) {
+        write(
+          runtimeRoot,
+          `node_modules/${name}/package.json`,
+          `{"name":"${name}","main":"index.js"}`,
+        );
+        write(runtimeRoot, `node_modules/${name}/index.js`, `exports.name = "${name}";\n`);
+      }
+      write(
+        runtimeRoot,
+        "dist/chunk.js",
+        `export const hidden = () => new Function('return import("hidden-tool")')();
+export const seen = () => import("seen-tool");
+`,
+      );
+      const script = path.join(root, "compile.mjs");
+      fs.writeFileSync(
+        script,
+        `import path from "node:path";
+import { createStandaloneSourceEntries } from ${JSON.stringify(new URL("../../scripts/lib/bun-standalone-source-entries.mjs", import.meta.url).href)};
+import { createStandaloneSourceGraph } from ${JSON.stringify(new URL("../../scripts/lib/bun-standalone-source-graph.mjs", import.meta.url).href)};
+const [sourceRoot, outputRoot, runtimeRoot] = ${JSON.stringify([sourceRoot, outputRoot, runtimeRoot])};
+const sourceEntries = createStandaloneSourceEntries({ sourceRoot, configs: [{ entry: { entry: "src/index.ts" } }] });
+const graph = createStandaloneSourceGraph({ sourceRoot, runtimeRoot, outputRoot, sourceEntries, embeddedPaths: {} });
+const requested = [];
+const build = async (native) => {
+  const loads = [];
+  const result = await Bun.build({
+    entrypoints: [path.join(runtimeRoot, "dist/chunk.js")],
+    root: outputRoot,
+    target: "bun",
+    ...(native ? { compile: { outfile: path.join(outputRoot, "openclaw"), aot: true } } : {}),
+    plugins: [{ name: "graph", setup(build) {
+      build.onResolve({ filter: /.*/ }, (args) => {
+        if (native) requested.push(args.path);
+        return graph.resolve(args, { native });
+      });
+      build.onLoad({ filter: /\\.js$/ }, (args) => { loads.push(path.relative(runtimeRoot, args.path)); return undefined; });
+    } }],
+  });
+  if (!result.success) throw new AggregateError(result.logs, "build failed");
+  return loads.toSorted();
+};
+await build(false);
+const loads = await build(true);
+console.log(JSON.stringify({ hiddenRequested: requested.includes("hidden-tool"), loads }));
+`,
+      );
+      const result = spawnSync(bunCommand, [script], {
+        cwd: root,
+        encoding: "utf8",
+        timeout: 120_000,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const { hiddenRequested, loads } = JSON.parse(result.stdout.trim());
+      if (!hiddenRequested) {
+        context.skip("This Bun does not follow imports inside Function strings");
+      }
+      expect(loads).toEqual(["dist/chunk.js", "node_modules/seen-tool/index.js"]);
+    },
+  );
+
+  it("loads a relative external from the build that emits it at runtime", () => {
+    const fixtureRoot = fixture();
+    const { sourceRoot, write } = fixtureRoot;
+    const relaySource = write(sourceRoot, "src/cli/relay.ts", "export {};\n");
+    write(sourceRoot, "src/cli/relay-entry.ts", 'import "./relay.js";\n');
+    write(sourceRoot, "src/gateway/call.ts", "export const call: number = 1;\n");
+    const relay = {
+      entry: { "native-hook-relay/entry": "src/cli/relay-entry.ts" },
+      fixedExtension: false,
+    };
+    const unified = { entry: { "gateway/call": "src/gateway/call.ts" }, fixedExtension: false };
+    const sourceEntries = createStandaloneSourceEntries({ sourceRoot, configs: [relay, unified] });
+    const graph = createStandaloneSourceGraph({
+      ...fixtureRoot,
+      sourceEntries: {
+        ...sourceEntries,
+        moduleUrlTargets: (source: string) =>
+          source === relaySource ? ["dist/native-hook-relay/entry.js"] : [],
+      },
+      embeddedPaths: {},
+      resolveSource: (specifier: string, directory: string) =>
+        path.resolve(directory, specifier).replace(/\.js$/u, ".ts"),
+    });
+    const call = requireFilename(graph.resolveExternal("../gateway/call.js", relaySource, relay));
+    expect(graph.files.get(call)?.context.config).toBe(unified);
+    expect(graph.files.get(call)?.runtimePath).toBe("dist/gateway/call.js");
+    const unrendered = write(sourceRoot, "src/cli/unrendered.ts", "export {};\n");
+    const local = requireFilename(graph.resolveExternal("../gateway/call.js", unrendered, relay));
+    expect(graph.files.get(local)?.context.config).toBe(relay);
   });
 
   it("shares the application package across synthetic contexts and preserves real child packages", () => {
@@ -690,7 +801,6 @@ describe("standalone original-source graph", () => {
       expect(versionOf(staged, "root-only")).toBe("root");
       expect(versionOf(staged, "@fixture/root-only")).toBe("root-scoped");
     }
-    // Four packages should retain their small local tables, not copy 27 hoisted names each.
     expect(countLinks(contextRoot) - before).toBeLessThanOrEqual(20);
 
     const physical = writePackage(path.join(sourceRoot, "node_modules"), "physical", "physical");

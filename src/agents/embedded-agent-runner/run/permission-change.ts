@@ -1,6 +1,7 @@
 import { isSameSessionPermissionSelection } from "../../../config/sessions/permission-selection.js";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
+import { readRunExecutionGrant } from "../../admitted-run-context.js";
 import { resolveSessionPermissionExecMode } from "../../session-permission-exec-mode.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -12,14 +13,11 @@ type PermissionMode = NonNullable<RunEmbeddedAgentParams["permissionMode"]> | nu
 type PermissionChangeAuthority = {
   authorized?: { mode: PermissionMode; fullAccessConsentSessionId?: string };
 };
-// Gateway dispatch and harness setup can load separate runtime chunks. Their
-// private authority registry must still recognize the exact same run owner.
 const permissionChangeAuthorities = resolveGlobalSingleton(
   Symbol.for("openclaw.embeddedRunPermissionChangeAuthorities"),
   () => new WeakMap<object, PermissionChangeAuthority>(),
 );
 
-/** Core dispatcher alone authorizes the synchronous handoff after its operator/owner checks. */
 export function withAuthorizedPermissionChange<T>(
   owner: object,
   mode: PermissionMode,
@@ -35,18 +33,18 @@ export function withAuthorizedPermissionChange<T>(
   try {
     return apply();
   } finally {
-    // Async work may retain an accepted request, never this authorization scope.
     authority.authorized = previous;
   }
 }
 
-/** Owns apply acknowledgements across replacement attempts within one admitted run. */
 export function createEmbeddedRunPermissionChanges(
-  params: Pick<RunEmbeddedAgentParams, "execOverrides" | "permissionMode">,
+  params: Pick<RunEmbeddedAgentParams, "execOverrides" | "permissionMode"> &
+    Parameters<typeof readRunExecutionGrant>[0],
 ) {
   const owner = {};
   const authority: PermissionChangeAuthority = {};
   permissionChangeAuthorities.set(owner, authority);
+  const scheduledOwnerReadOnly = readRunExecutionGrant(params)?.scheduledOwnerReadOnly;
   const baseExecOverrides = Object.freeze({ ...params.execOverrides });
   let revision = 0;
   let fullAccessConsentSessionId: string | undefined;
@@ -61,11 +59,10 @@ export function createEmbeddedRunPermissionChanges(
       throw new Error("Permission change was not authorized by the current operator request.");
     }
   };
-  const updatePermissionMode = (mode: PermissionMode, consentSessionId?: string) => {
+  const updatePermissionMode = (requestedMode: PermissionMode, consentSessionId?: string) => {
+    const mode = scheduledOwnerReadOnly ? "read-only" : requestedMode;
     fullAccessConsentSessionId = consentSessionId;
     params.permissionMode = mode ?? undefined;
-    // Keep the existing shared exec object: plugin requirement clamps are
-    // observed by the outer run. Clearing a mode restores the pre-run policy.
     params.execOverrides ??= {};
     params.execOverrides.mode = mode
       ? resolveSessionPermissionExecMode({ mode })

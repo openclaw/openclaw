@@ -123,6 +123,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": 96 }
     }
   },
+  "mcpLoopbackStdioBridge": {
+    "acpTurnTools": {
+      "owner": "src/mcp/loopback-stdio-bridge-config.ts",
+      "start": "lazy",
+      "retire": "The ACP agent starts the bridge for one turn's tool servers and stops it with that session; the bridge also exits when either transport closes. Revoking the turn grant at attempt end makes any leftover bridge inert.",
+      "memory": { "scope": "process-rss", "expectedMiB": 128 }
+    }
+  },
   "nodeWorkspaceGitHistory": {
     "resultUpload": {
       "owner": "src/node-host/node-worker-workspace-git.ts",
@@ -145,6 +153,14 @@
       "start": "lazy",
       "retire": "Write one snapshot into a temporary publication workspace. Begin upload after successful command exit and release staging when the upload operation ends. Transfer cancellation or the ten-minute command deadline requests termination.",
       "memory": { "scope": "process-rss", "expectedMiB": null }
+    }
+  },
+  "pluginBrowserCompiler": {
+    "browserImports": {
+      "owner": "src/plugins/runtime-compiler.ts",
+      "start": "lazy",
+      "retire": "Stop esbuild and wait for its children to close on compiler disposal or parent disconnect.",
+      "memory": { "scope": "process-rss", "expectedMiB": 128 }
     }
   },
   "pluginGenerationPreparation": {
@@ -415,6 +431,14 @@
       "start": "lazy",
       "retire": "Unreference the idle supervisor. Generation cleanup joins its execution owners and supervisor before releasing the captured runtime.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "workspaceFileHash": {
+    "parallelManifestScan": {
+      "owner": "src/gateway/worker-environments/workspace-actual-manifest.ts",
+      "start": "lazy",
+      "retire": "Admit shards through the shared compute budget for large POSIX manifest scans. Each worker exits after posting its shard, and error or abort paths terminate and join all started workers before releasing compute permits.",
+      "memory": { "scope": "worker-heap", "expectedMiB": 128 }
     }
   },
   "workspaceMemory": {

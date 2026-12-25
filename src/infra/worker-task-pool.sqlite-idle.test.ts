@@ -32,7 +32,6 @@ it("retires a cold-imported reader after its task, then reopens and explicitly c
         retained: false,
         open: false,
       });
-      // Observe release before worker termination can repair a leaked reference.
       expect(Atomics.load(reference, 0)).toBe(0);
       const reopened = openOpenClawAgentDatabase(options);
       expect(reopened.db.isOpen).toBe(true);

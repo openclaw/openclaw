@@ -9,6 +9,7 @@ import {
   createMockUsage,
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { createEmbeddedRunReplayState, type EmbeddedRunReplayState } from "../replay-state.js";
 import { createUsageAccumulator } from "../usage-accumulator.js";
 import { handleEmbeddedAssistantFailure } from "./assistant-failure.js";
 import { recoverEmbeddedRunAttempt } from "./attempt-recovery.js";
@@ -80,7 +81,7 @@ export type TransportDropScenario = {
   diagnostics?: AssistantMessage["diagnostics"];
   activeCount?: number;
   asyncStarted?: boolean;
-  codeModeSuspended?: boolean;
+  codeModeSuspended?: boolean | "before_latest_batch";
   didSendDeterministicApprovalPrompt?: boolean;
   failedToolCallId?: string;
   missingToolResult?: boolean;
@@ -91,15 +92,126 @@ export type TransportDropScenario = {
   retryTransientErrors?: boolean;
   retryConnectionErrors?: boolean;
   replaySafe?: boolean;
+  postToolAnswer?: string;
+  nextProfileAvailable?: boolean;
   fallbackConfigured?: boolean;
   isFinalFallbackAttempt?: boolean;
   providerRetryMaxDelayMs?: number;
+  providerRetryMaxRetries?: number;
+  providerRequestTimeoutExplicit?: boolean;
+  runTimeoutMs?: number;
+  replayState?: EmbeddedRunReplayState;
   terminal?: Parameters<typeof makeEmbeddedRunnerAttempt>[0]["terminal"];
   usage?: AssistantMessage["usage"];
   terminate?: boolean;
   yieldDetected?: boolean;
   preparedRuntimeSupersededRetries?: number;
+  priorEffects?: Partial<EmbeddedRunAttemptWithReceiptEvidence>;
 };
+
+function helper(runId: string, owes?: "collection" | "announcement") {
+  return {
+    runId,
+    childSessionKey: `agent:main:subagent:${runId}`,
+    expectsCompletionMessage: owes === "announcement",
+    ...(owes === "collection" ? { collector: true as const } : {}),
+  };
+}
+
+type PriorEffects = NonNullable<TransportDropScenario["priorEffects"]>;
+
+export const collectedHelpers: PriorEffects = {
+  acceptedSessionSpawns: ["a", "b", "c", "d"].map((id) => helper(id)),
+};
+
+export const settledEffectsOwingReply: [string, PriorEffects][] = [
+  [
+    "four running collectors",
+    { acceptedSessionSpawns: ["a", "b", "c", "d"].map((id) => helper(id, "collection")) },
+  ],
+  ["four helpers that owe nothing further", collectedHelpers],
+  [
+    "three collected helpers and one running collector",
+    {
+      acceptedSessionSpawns: [helper("a"), helper("b"), helper("c"), helper("d", "collection")],
+    },
+  ],
+  [
+    "a progress message to the user",
+    {
+      didSendViaMessagingTool: true,
+      messagingToolSentTexts: ["Still working on it."],
+      messagingToolSentTargets: [
+        { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: false },
+      ],
+      messagingToolSourceReplyPayloads: [{ text: "Still working on it.", sourceReplyFinal: false }],
+    },
+  ],
+  [
+    "a message to another conversation",
+    {
+      didSendViaMessagingTool: true,
+      messagingToolSentTexts: ["Sharing the draft."],
+      messagingToolSentTargets: [{ tool: "message", provider: "telegram", to: "other" }],
+    },
+  ],
+  ["a scheduled job", { successfulCronAdds: 1 }],
+];
+
+export const settledEffectsCoveringReply: [string, TransportDropScenario][] = [
+  [
+    "a helper that will announce its result",
+    { priorEffects: { acceptedSessionSpawns: [helper("a", "announcement")] } },
+  ],
+  [
+    "collected helpers and one that will announce its result",
+    {
+      priorEffects: {
+        acceptedSessionSpawns: [helper("a"), helper("b"), helper("c", "announcement")],
+      },
+    },
+  ],
+  [
+    "a pending client tool call",
+    { priorEffects: { clientToolCalls: [{ name: "pending", params: {} }] } },
+  ],
+  ["a yielded turn", { yieldDetected: true }],
+  ["a background task still running", { asyncStarted: true }],
+  ["a tool media reply", { toolMediaUrls: ["/tmp/reply.png"] }],
+  [
+    "a final answer sent with the message tool",
+    {
+      priorEffects: {
+        didSendViaMessagingTool: true,
+        didDeliverSourceReplyViaMessageTool: true,
+        messagingToolSentTexts: ["Here is the answer."],
+        messagingToolSentTargets: [
+          { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: true },
+        ],
+        messagingToolSourceReplyPayloads: [{ text: "Here is the answer.", sourceReplyFinal: true }],
+      },
+    },
+  ],
+  [
+    "collected helpers and a tool-authored reply awaiting delivery",
+    {
+      priorEffects: {
+        acceptedSessionSpawns: [helper("a"), helper("b")],
+        sourceReplyDeliveryState: "missing",
+        messagingToolSourceReplyPayloads: [
+          { text: "Here is the answer.", sourceReplyFinal: true, toolAuthored: true },
+        ],
+      },
+    },
+  ],
+  [
+    "collected helpers and an answer the channel reports as delivered",
+    {
+      priorEffects: { acceptedSessionSpawns: [helper("a"), helper("b")] },
+      resolveReplyDelivery: async () => "delivered",
+    },
+  ],
+];
 
 export const disabledCompactionRuntime = {
   prepareRecoveryOwner: () => {
@@ -107,8 +219,6 @@ export const disabledCompactionRuntime = {
   },
 };
 
-// Live shape: a code-mode exec batch settled, then the ChatGPT Responses stream
-// died while the model was still reasoning, so the errored turn is thinking-only.
 export async function recoverAfterTransportDrop(scenario: TransportDropScenario = {}) {
   const toolName = scenario.replaySafe ? "read" : "exec";
   const toolCalls = scenario.noTools ? [] : ["call_1", "call_2"];
@@ -167,21 +277,35 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           ? [{ type: "text", text: scenario.toolResultText }]
           : undefined,
       })),
+    ...(scenario.postToolAnswer
+      ? [
+          buildEmbeddedRunnerAssistant({
+            stopReason: "stop",
+            content: [{ type: "text", text: scenario.postToolAnswer }],
+          }),
+        ]
+      : []),
     erroredAssistant,
   ] as never;
   const rawAttempt: EmbeddedRunAttemptWithReceiptEvidence = makeEmbeddedRunnerAttempt({
+    ...scenario.priorEffects,
     assistantTexts: scenario.assistantTexts ?? (scenario.preToolText ? [scenario.preToolText] : []),
     toolMediaUrls: scenario.toolMediaUrls,
     sourceReplyDelivered: scenario.sourceReplyDelivered,
     messagesSnapshot,
-    toolMetas: toolCalls.map((toolCallId) => ({
-      toolCallId,
-      toolName,
-      replaySafe: toolName === "read",
-      asyncStarted: scenario.asyncStarted || undefined,
-      terminate: scenario.terminate || undefined,
-      codeModeSuspended: scenario.codeModeSuspended || undefined,
-    })) as never,
+    toolMetas: [
+      ...(scenario.codeModeSuspended === "before_latest_batch"
+        ? [{ toolCallId: "call_0", toolName, codeModeSuspended: true }]
+        : []),
+      ...toolCalls.map((toolCallId) => ({
+        toolCallId,
+        toolName,
+        replaySafe: toolName === "read",
+        asyncStarted: scenario.asyncStarted || undefined,
+        terminate: scenario.terminate || undefined,
+        codeModeSuspended: scenario.codeModeSuspended === true || undefined,
+      })),
+    ] as never,
     lastAssistant: erroredAssistant,
     currentAttemptAssistant: erroredAssistant,
     currentAttemptCompletedAssistant: scenario.completedAssistant,
@@ -195,10 +319,13 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     ...(scenario.terminal ? { terminal: scenario.terminal } : {}),
     ...(scenario.yieldDetected ? { yieldDetected: true } : {}),
     providerRetryMaxDelayMs: scenario.providerRetryMaxDelayMs,
-    providerRetryMaxRetries: scenario.retryAvailable === false ? 0 : undefined,
+    providerRetryMaxRetries:
+      scenario.retryAvailable === false ? 0 : scenario.providerRetryMaxRetries,
+    providerRequestTimeoutExplicit: scenario.providerRequestTimeoutExplicit,
   });
   rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
   rawAttempt.answerSegments = scenario.answerSegments;
+  rawAttempt.lastAssistantMessageStartIndex = 2;
   const attempt = normalizeEmbeddedRunAttemptResult(rawAttempt);
   const terminalState = resolveEmbeddedRunAttemptTerminalState({
     attempt,
@@ -212,7 +339,9 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       runParams: {
         runId: "run:transport-drop",
         config: scenario.config,
+        timeoutMs: scenario.runTimeoutMs,
         retryConnectionErrors: scenario.retryConnectionErrors,
+        isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
       } as Parameters<typeof createEmbeddedRunFailoverRetryController>[0]["runInput"]["runParams"],
       globalLane: "test",
       agentDir: "/tmp/provider-recovery-test",
@@ -229,18 +358,27 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         agentHarness: { id: "embedded" },
       }),
       getApiKeyInfo: () => null,
-      advanceAttemptAuthProfile: vi.fn(async () => false),
+      advanceAttemptAuthProfile: vi.fn(async () => scenario.nextProfileAvailable ?? false),
     },
     getSessionId: () => "session:transport-drop",
   });
-  if (scenario.retryAvailable === false) {
-    failoverRetryController.observeAttempt({ providerRetryMaxRetries: 0 });
-  }
+  failoverRetryController.observeAttempt(attempt);
   vi.spyOn(failoverRetryController, "advanceAuthProfile");
   vi.spyOn(failoverRetryController, "maybeMarkAuthProfileFailure");
   const onAgentEvent = vi.fn();
+  const runtime = {
+    attemptedThinking: new Set(["off"]),
+    thinkLevel: "off",
+    thinking: { kind: "resolved", level: "off" },
+    agentHarness: { id: "openclaw" },
+    outerContextTokenMeta: {},
+    contextTokenBudget: scenario.compactionEnabled ? 200_000 : undefined,
+    pluginHarnessOwnsTransport: scenario.pluginHarnessOwnsTransport ?? false,
+    providerRuntimeHandle: scenario.providerOwner ? { plugin: scenario.providerOwner } : undefined,
+  };
   const recover = () =>
     recoverEmbeddedRunAttempt({
+      runtime,
       runInput: {
         runParams: {
           config: scenario.config ?? {},
@@ -252,7 +390,6 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
           resolveReplyDelivery: scenario.resolveReplyDelivery,
           sessionId: "session:transport-drop",
-          // This fixture owns no durable session, including under a frozen retry clock.
           sessionPersistence: "detached",
           runId: "run:transport-drop",
           onAgentEvent,
@@ -274,22 +411,13 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           agentId: "main",
         }).continueAfterRepetition,
         genericCompactionRecoveryAllowed: scenario.compactionEnabled ?? false,
-        attemptedThinking: new Set(["off"]),
+        setThinkLevel: vi.fn(),
         maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
         refreshTransportForConnectionError: vi.fn(async () => {}),
-        snapshot: () => ({
-          thinkLevel: "off",
-          thinking: { kind: "resolved", level: "off" },
-          agentHarness: { id: "openclaw" },
-          outerContextTokenMeta: {},
-          contextTokenBudget: scenario.compactionEnabled ? 200_000 : undefined,
-          pluginHarnessOwnsTransport: scenario.pluginHarnessOwnsTransport ?? false,
-          providerRuntimeHandle: scenario.providerOwner
-            ? { plugin: scenario.providerOwner }
-            : undefined,
-        }),
+        snapshot: () => runtime,
       },
       normalizedAttempt: {
+        replayState: scenario.replayState ?? createEmbeddedRunReplayState(),
         attempt,
         sessionIdUsed: attempt.sessionIdUsed,
         attemptAssistant: erroredAssistant,
@@ -378,11 +506,11 @@ export function handleAssistantFailureAfterRecovery(
       provider: "openai",
       modelId: "synthetic-model",
       model: { id: "synthetic-model" },
-      attemptedThinking: new Set(["off"]),
       attemptAuthProfileStore: { version: 1, profiles: {} },
       maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
     },
     runtime: {
+      attemptedThinking: new Set(["off"]),
       thinkLevel: "off",
       lastProfileId: undefined,
       pluginHarnessOwnsTransport: false,

@@ -6,10 +6,19 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isMissingPathError } from "../../infra/errno.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
 import { mergeProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
+import {
+  modelTransportRoutesMatch,
+  modelTransportRoutesPhysicallyMatch,
+} from "../model-compat-catalog.js";
 import { MODELS_JSON_STATE } from "../models-config-state.js";
-import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
+import {
+  mergeProviderModels,
+  type ProviderModelCatalog,
+  withoutRouteAudio,
+} from "../models-config.merge.js";
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
 import { readLegacyPluginModelCatalogWarning } from "../plugin-model-catalog-read.js";
 import type { PersistedPluginModelCatalog } from "../plugin-model-catalog-read.types.js";
@@ -171,6 +180,7 @@ export function emptyCustomModelsResult(error?: string): CustomModelsResult {
 }
 
 export function mergeProviderSources(
+  owners: PluginMetadataSnapshotOwnerMaps | undefined,
   ...sources: readonly RegistryProviderSources[]
 ): RegistryProviderSources {
   const providers: RegistryProviderSources = {};
@@ -181,6 +191,7 @@ export function mergeProviderSources(
         ? mergeProviderModels(existing, provider, {
             providerId,
             modelIdMatching: "exact",
+            owners,
           })
         : provider;
     }
@@ -201,8 +212,6 @@ export function projectProviderRequestConfig(config: {
   }
 
   return {
-    // File-authored endpoints authorize these settings; generated destinations do not.
-    // Route-less runtime registrations retain their explicit caller-owned scope.
     baseUrls: config.baseUrl
       ? [config.baseUrl, ...(config.models ?? []).flatMap((model) => model.baseUrl ?? [])]
       : undefined,
@@ -213,26 +222,17 @@ export function projectProviderRequestConfig(config: {
   };
 }
 
-/**
- * Admits generated providers the catalog plugin still owns, then describes their listed models
- * with the effective catalog rows (bundled plus hosted). Read-time only: callers that persist
- * generated rows use the plain admission filter so stored rows stay as discovered.
- *
- * The account listing alone decides which models exist: an unlisted catalog row is never added,
- * and a listed ID without a catalog row keeps its discovered values. For a listed ID with a catalog
- * row, the catalog owns the metadata field by field. Generated rows carry no marker separating a
- * provider-reported value from a discovery default (128k context, a $0 cost placeholder), so this
- * applies the rule live discovery already applies to a plugin's own static rows: the catalog value
- * wins and a discovered value fills only what the catalog omits. The row keeps its ID, route and a
- * declared non-chat kind. Explicitly reported reasoning effort lists also remain authoritative,
- * including an empty list: catalog defaults must not widen account capabilities.
- */
 export function readGeneratedPluginModelCatalogProviders<
   T extends {
+    api?: string;
+    baseUrl?: string;
     models?: readonly {
       id: string;
+      api?: string;
+      baseUrl?: string;
       cost?: unknown;
-      inference?: { chat?: boolean };
+      input?: readonly string[];
+      inference?: { chat?: boolean; audioInput?: boolean };
       compat?: ModelCompatConfig;
     }[];
   },
@@ -266,12 +266,65 @@ export function readGeneratedPluginModelCatalogProviders<
           return model;
         }
         const { api: _api, baseUrl: _baseUrl, headers: _headers, ...metadata } = catalogModel;
+        const discoveredRoute = {
+          api: model.api ?? provider.api,
+          baseUrl: model.baseUrl ?? provider.baseUrl,
+        };
+        const sameRoute = modelTransportRoutesMatch(
+          row,
+          discoveredRoute,
+          params.pluginMetadataSnapshot?.owners,
+        );
+        const samePhysicalRoute = modelTransportRoutesPhysicallyMatch(row, discoveredRoute);
+        // Keep the saved endpoint's sizing facts when refreshing its description by ID.
+        // A different host can serve a smaller or larger model under the same name.
+        if (
+          (metadata.parameterCount !== undefined || metadata.family !== undefined) &&
+          !sameRoute
+        ) {
+          delete metadata.parameterCount;
+          delete metadata.family;
+        }
         const { inference: discoveredInference, ...discovered } = model;
-        // A declared non-chat kind is listing evidence; weak "unlikely" evidence yields to the row.
-        const inference = discoveredInference?.chat === false ? discoveredInference : row.inference;
+        const inheritedInference =
+          samePhysicalRoute && !discovered.input?.includes("audio")
+            ? row.inference
+            : withoutRouteAudio({ inference: row.inference }).inference;
+        const audioDenied = discoveredInference?.audioInput === false;
+        const inference =
+          discoveredInference?.chat === false
+            ? discoveredInference
+            : audioDenied
+              ? {
+                  ...inheritedInference,
+                  chat: inheritedInference?.chat ?? true,
+                  audioInput: false,
+                }
+              : inheritedInference;
+        const routeApi = model.api ?? provider.api;
+        let input = metadata.input;
+        if (input) {
+          const shouldStripAudio =
+            audioDenied ||
+            discoveredInference?.chat === false ||
+            (!samePhysicalRoute && !discovered.input?.includes("audio"));
+          if (shouldStripAudio && input.includes("audio")) {
+            const filtered = input.filter((modality) => modality !== "audio");
+            input = filtered.length > 0 ? filtered : ["text"];
+          } else if (
+            !audioDenied &&
+            discoveredInference?.chat !== false &&
+            routeApi !== "anthropic-messages" &&
+            discovered.input?.includes("audio") &&
+            !input.includes("audio")
+          ) {
+            input = [...input, "audio"];
+          }
+        }
         return {
           ...discovered,
           ...metadata,
+          ...(input ? { input } : {}),
           ...(model.compat?.supportedReasoningEfforts !== undefined
             ? {
                 compat: mergeProfileDefaultOrigin(

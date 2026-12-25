@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS } from "./attempt-client-cleanup.js";
-import { protectCodexAppServerLiveThread } from "./client-runtime.js";
+import {
+  isCodexAppServerLiveThreadBackgroundOnly,
+  protectCodexAppServerLiveThread,
+} from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { NativeModelSource } from "./native-subagent-monitor-types.js";
 import {
@@ -31,11 +34,6 @@ type CommandAdmission = NativeCommand & {
 
 const clients = new WeakMap<CodexAppServerClient, CodexNativeProcessClient>();
 
-/**
- * Session Stop owns commands a finished foreground turn left running. They keep
- * the bound thread protected while no host run exists, so ordinary Stop would
- * otherwise report nothing to stop and every follow-up stays refused.
- */
 export function cancelRetainedCodexNativeThreadCommands(
   client: CodexAppServerClient,
   threadId: string,
@@ -48,7 +46,16 @@ export function cancelRetainedCodexNativeThreadCommands(
   );
 }
 
-/** A physical client joins native call receipts to its concrete sandbox processes. */
+export function isCodexThreadHeldByRetainedCommands(
+  client: CodexAppServerClient,
+  threadId: string,
+): boolean {
+  return (
+    isCodexAppServerLiveThreadBackgroundOnly(client, threadId) &&
+    (clients.get(client)?.hasRetainedThreadCommands(threadId) ?? false)
+  );
+}
+
 export function getCodexNativeProcessClient(
   client: CodexAppServerClient,
 ): CodexNativeProcessClient {
@@ -60,7 +67,6 @@ export function getCodexNativeProcessClient(
   return owner;
 }
 
-/** Read the native process owner's live inventory, never infer custody from a start event. */
 export async function readCodexRetainedBackgroundCommands(params: {
   client: CodexAppServerClient;
   threadId: string;
@@ -87,8 +93,6 @@ export async function readCodexRetainedBackgroundCommands(params: {
     });
   params.signal.throwIfAborted();
   params.assertCurrent();
-  // Consumption follows a second notification drain. Recheck source custody then,
-  // so revocation during that await cannot turn an orphan into retained work.
   return () => {
     params.signal.throwIfAborted();
     params.assertCurrent();
@@ -96,7 +100,6 @@ export async function readCodexRetainedBackgroundCommands(params: {
     for (const { itemId, processId } of data) {
       if (
         params.commands.has(itemId) &&
-        // Approval starts omit the process ID; the native inventory supplies it.
         (params.commands.get(itemId) === null || params.commands.get(itemId) === processId) &&
         (!params.authority?.requiresProcessAdmission ||
           params.authority.ownsCurrentCommand(params.client, {
@@ -134,9 +137,6 @@ export class CodexNativeProcessClient {
         notification.method === "thread/archived" ||
         notification.method === "thread/deleted"
       ) {
-        // Codex unloads an unsubscribed thread by dropping its listener before
-        // shutdown, so its background terminals end without an item/completed
-        // this connection can observe. The thread-level receipt is final.
         for (const command of commands.values()) {
           command.background = undefined;
           this.closeAdmission(command);
@@ -270,7 +270,6 @@ export class CodexNativeProcessClient {
     this.forgetSettled(command);
   }
 
-  /** Steering can retain earlier sources' processes in the same selected native turn. */
   cancelTurn(threadId: string, turnId: string): Promise<void> {
     return terminateCommands(
       [...(this.threads.get(threadId)?.values() ?? [])].filter(
@@ -279,12 +278,19 @@ export class CodexNativeProcessClient {
     );
   }
 
+  hasRetainedThreadCommands(threadId: string): boolean {
+    return [...(this.threads.get(threadId)?.values() ?? [])].some(
+      (command) =>
+        !command.accepting &&
+        (command.processes.size > 0 || command.background?.confirmed === true),
+    );
+  }
+
   async cancelRetainedThreadCommands(
     threadId: string,
     acceptsRequest: (custody: RequestCustody) => boolean,
     assertCurrent: () => void,
   ): Promise<{ killed: number; errors: unknown[] }> {
-    // Active turns cancel their own commands; only accepted requesters' leftovers qualify.
     const retained = [...(this.threads.get(threadId)?.values() ?? [])].filter(
       (command) => !command.accepting && acceptsRequest(command.owner.requestCustody),
     );
@@ -298,7 +304,6 @@ export class CodexNativeProcessClient {
           if (!processId) {
             throw new Error(`Codex native command ${command.itemId} has no termination handle`);
           }
-          // A negative acknowledgment is ambiguous, not a native completion receipt.
           const result = await this.client.request(
             "thread/backgroundTerminals/terminate",
             { threadId, processId },
@@ -309,7 +314,6 @@ export class CodexNativeProcessClient {
           }
         }
         assertCurrent();
-        // A completion notification may already have settled this admission.
         await terminateCommands([command]);
         killed += 1;
       } catch (error) {
@@ -337,10 +341,8 @@ export class CodexNativeProcessClient {
   }
 }
 
-/** Original-source custody outlives foreground authority, never permitting new admission after release. */
 export class CodexNativeProcessAuthority {
   readonly commands = new Set<CommandAdmission>();
-  /** The admitting request's actor; session Stop authorizes against it after the turn ends. */
   readonly requestCustody: RequestCustody;
   private holds = 1;
   private cancelled = false;
@@ -439,7 +441,6 @@ export class CodexNativeProcessAuthority {
     return getCodexNativeProcessClient(client).admit(this, receipt, parent, assertAdmissionCurrent);
   }
 
-  /** Native inventory confirms lifetime only; these receipts never admit sandbox execution. */
   prepareBackgroundCommands(
     client: CodexAppServerClient,
     turn: NativeTurn,
@@ -460,7 +461,6 @@ export class CodexNativeProcessAuthority {
       for (const [itemId, command] of entries) {
         const processId = retained.get(itemId);
         if (!this.commands.has(command)) {
-          // Completion may arrive while the inventory RPC or projection drain is pending.
           retained.delete(itemId);
         } else if (processId) {
           command.background = { processId, confirmed: true };
@@ -549,7 +549,6 @@ async function terminateCommands(commands: CommandAdmission[]): Promise<void> {
     command.client.closeAdmission(command);
     return [...command.processes];
   });
-  // These closures own concrete children. Native numeric process IDs may already belong to a successor.
   const results = await Promise.allSettled(processes.map((process) => process.terminate()));
   const failures = results.flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],

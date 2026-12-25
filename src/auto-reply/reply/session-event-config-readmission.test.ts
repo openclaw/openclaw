@@ -2,11 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   readAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
@@ -16,6 +12,7 @@ import { completionConfig } from "../../agents/bash-tools.lifecycle.test-support
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { withSessionCompactionPersistenceAsync } from "../../agents/sessions/session-compaction-persistence.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -28,7 +25,9 @@ import {
   persistCompactionBoundaryWithSessionEntryAsync,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-writable.js";
+import { readUnreadSubagentTask } from "../../config/sessions/session-pending-input-source.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
@@ -44,6 +43,7 @@ import {
 } from "../../plugins/runtime.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import {
   createChannelTestPluginBase,
@@ -68,7 +68,6 @@ vi.mock("../../agents/embedded-agent-runner/run.js", () => ({
   runEmbeddedAgent: vi.fn(),
 }));
 const runEmbeddedAgentMock = vi.mocked(runEmbeddedAgent);
-// Match Gateway startup: activate the real reply runtimes before timing turn authority.
 await Promise.all([
   import("../dispatch.js"),
   import("./get-reply-from-config.runtime.js").then((runtime) =>
@@ -76,7 +75,6 @@ await Promise.all([
   ),
 ]);
 
-/** Uses the real managed write tool; the model decision alone is mocked. */
 async function attemptRealWrite(
   params: RunEmbeddedAgentParams,
   filePath: string,
@@ -175,6 +173,109 @@ it("continues a resumed turn after compaction and a runtime row notification", a
   );
 });
 
+it.for(["before", "after"] as const)(
+  "keeps an unread subagent task in its original row when settings change %s it is claimed",
+  async (change, { signal }) => {
+    await withOpenClawTestState(
+      { label: "unread-task-readmission", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const config = await configureEventState(state, completionConfig(state.workspaceDir));
+        const sessionId = "unread-task";
+        const target = { agentId: "main", sessionKey: "agent:main:subagent:unread-task" };
+        await replaceSessionEntry(target, {
+          sessionId,
+          lifecycleRevision: "original",
+          permissionMode: "full",
+          updatedAt: Date.now(),
+        });
+        const expectedTarget = await captureSessionEventTargetForHost(
+          target.agentId,
+          target.sessionKey,
+        );
+        const scope = {
+          ...target,
+          sessionId,
+          storePath: expectDefined(expectedTarget.storePath, "store path"),
+        };
+        const runId = `original-task-${change}`;
+        const staged = await stageSessionPendingInput(scope, {
+          runId,
+          message: {
+            role: "user",
+            content: "Original task",
+            timestamp: 1,
+            idempotencyKey: `${runId}:user`,
+          },
+          assertCurrent: () => {},
+        });
+        staged?.relinquish();
+        await staged?.settled?.();
+        const task = expectDefined(await readUnreadSubagentTask(scope, runId), "unread task");
+        const started = createDeferred();
+        const release = createDeferred();
+        const rows: unknown[] = [];
+        runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+          await startEmbeddedTurn(params, "reply admission");
+          if (params.prompt.includes("Earlier work")) {
+            started.resolve();
+            await withinTest(release.promise, signal);
+          } else {
+            rows.push(
+              ...openOpenClawAgentDatabase({ agentId: "main", env: state.env })
+                .db.prepare(
+                  "SELECT input_id, idempotency_key FROM session_pending_inputs WHERE state = 'queued'",
+                )
+                .all(),
+            );
+          }
+          return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+        });
+        const enqueue = (
+          text: string,
+          options: Partial<Parameters<typeof enqueueSessionEventForHost>[1]>,
+        ) =>
+          enqueueSessionEventForHost(text, {
+            ...target,
+            source: "restart",
+            expectedTarget,
+            abortSignal: signal,
+            deliver: false,
+            ...options,
+          });
+        const receipts: ReturnType<typeof enqueue>[] = [];
+        try {
+          if (change === "after") {
+            receipts.push(enqueue("Earlier work", { source: "task" }));
+            await withinTest(started.promise, signal);
+          }
+          const resumed = enqueue(task.text, { recoverQueuedInput: task.row });
+          receipts.push(resumed);
+          if (change === "after") {
+            await expect(resumed.accepted).resolves.toEqual({ ok: true });
+          }
+          setRuntimeConfigSnapshot({ ...config, tools: { deny: ["exec"] } });
+          release.resolve();
+          const outcome = await withinTest(resumed.settled, signal);
+          expect(outcome, outcome.error).toMatchObject({ status: "completed" });
+          expect(
+            runEmbeddedAgentMock.mock.calls.filter(([params]) =>
+              params.prompt.includes("Original task"),
+            ),
+          ).toHaveLength(1);
+          expect(rows).toEqual([
+            { input_id: task.row.input_id, idempotency_key: task.row.idempotency_key },
+          ]);
+        } finally {
+          release.resolve();
+          await Promise.allSettled(receipts.map((receipt) => receipt.settled));
+          await drainGlobalSingletonLifecycleState("restart");
+          resetSystemEventsForTest();
+        }
+      },
+    );
+  },
+);
+
 it("executes a recovery event after its producer's plugin scope closes", async ({ signal }) => {
   await withOpenClawTestState(
     { label: "session-event-plugin-readmission", env: { OPENCLAW_TEST_FAST: "0" } },
@@ -207,7 +308,6 @@ it("executes a recovery event after its producer's plugin scope closes", async (
         using routed = vi
           .spyOn(routedReplies, "routePreparedReply")
           .mockImplementation(plugin.wrap(async () => ({ ok: true, delivered: true }) as const));
-        // A reply drains after its turn's scope closed, like a cron or wake turn's lease.
         const reply = invocations.run(() =>
           createSessionEventReplyDelivery({
             ...target,
@@ -235,7 +335,6 @@ it("executes a recovery event after its producer's plugin scope closes", async (
         expect(() => oldCallback()).toThrow("Plugin event-source consumer is closed");
         await expect(reply).resolves.toBeUndefined();
         expect(routed).toHaveBeenCalledOnce();
-        // Publication before admission forces the rejection handler to re-admit the occurrence.
         setRuntimeConfigSnapshot({ ...config, tools: { deny: ["exec"] } });
         const outcome = await withinTest(receipt.settled, signal);
         expect(outcome, outcome.error).toMatchObject({
@@ -359,6 +458,7 @@ it.for([
         const config = completionConfig(state.workspaceDir);
         const scheduled = scenario.startsWith("scheduled-");
         const failure = scenario.startsWith("scheduled-failure-");
+        const onPotentialSideEffects = vi.fn();
         const transport = scenario === "scheduled-failure-transport";
         const overflow = scenario === "scheduled-failure-context-overflow";
         using routePreparedReply = failure
@@ -468,6 +568,7 @@ it.for([
                 payloads: overflow ? [] : [{ text: "The report is complete." }],
                 meta: {
                   durationMs: 1,
+                  hadPotentialSideEffects: true,
                   error: overflow
                     ? {
                         kind: "context_overflow",
@@ -540,16 +641,15 @@ it.for([
             ...scope,
             source: failure ? "cron" : "exec",
             deliver: failure ? transport : undefined,
-            // The real exec producer's durable source identity.
             sourceTurnId: failure ? undefined : "exec:readmission-process",
             deliveryContext: failure ? route : undefined,
-            // The producing turn's tool ceiling travels with the captured target.
             expectedTarget:
               scenario === "retained-ceiling" ? { ...target, toolsAllow: ["read"] } : target,
             abortSignal: signal,
             scheduledAutomation: scheduled
               ? {
                   ...TEST_SCHEDULED_TURN,
+                  onPotentialSideEffects,
                   job: {
                     ...makeCronJob({
                       id: "scheduled-readmission",
@@ -571,7 +671,6 @@ it.for([
                 throw new Error("Background producer retired");
               }
               if (storming) {
-                // Identical values are a no-op publication; each storm step changes policy.
                 setRuntimeConfigSnapshot({
                   ...config,
                   tools: { deny: ["write", `storm-${++publications}`] },
@@ -580,7 +679,6 @@ it.for([
             },
           });
           sourceReferences--;
-          // Invalid explicit models fail before even becoming a deferred follow-up.
           if (scenario === "scheduled-model-malformed") {
             await expect(completion.accepted).resolves.toMatchObject({ ok: false });
           } else {
@@ -608,7 +706,6 @@ it.for([
                     },
                   }
                 : {}),
-              // Ceiling and control publish a change that still permits write.
               tools: { deny: scenario === "published-deny" ? ["write"] : ["exec"] },
             });
           }
@@ -641,16 +738,22 @@ it.for([
             } else {
               expect(completedOutcome.error).toEqual(
                 overflow
-                  ? expect.stringContaining("Auto-compaction could not recover this turn")
+                  ? expect.stringContaining(
+                      "OpenClaw couldn’t shorten this chat enough to continue",
+                    )
                   : "Provider retry limit reached",
               );
               expect(routePreparedReply).not.toHaveBeenCalled();
             }
             if (overflow) {
-              expect(completedOutcome.error).toContain("use /compact");
-              expect(completedOutcome.error).toContain("use /new");
+              expect(completedOutcome.error).toContain(
+                "Switch to a model that can handle more chat history",
+              );
+              expect(completedOutcome.error).not.toMatch(/\/(?:compact|new)/);
             } else {
+              expect(onPotentialSideEffects).toHaveBeenCalledOnce();
               expect(completedOutcome.automationResult).toMatchObject({
+                hadPotentialSideEffects: true,
                 provider: "openai",
                 model: "gpt-5.6-sol",
                 usage: {
@@ -713,7 +816,6 @@ it.for([
               authProfileOverrideCompactionCount: 2,
             });
           }
-          // Final effect: only the unrestricted control reaches the filesystem.
           expect(await fs.readFile(filePath, "utf8").catch(() => undefined)).toBe(
             scenario === "allow-control" ||
               scenario === "scheduled-control" ||
@@ -744,7 +846,6 @@ it.for([
             expect(await fs.readFile(filePath, "utf8")).toBe("retained after completion\n");
             expect(replay.cancel()).toBe(false);
           }
-          // Settled either way: nothing is left for a later ordinary turn to drain.
           expect(completion.cancel()).toBe(false);
           expect(sourceReferences).toBe(0);
           expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
@@ -821,9 +922,9 @@ it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
           ...(gmail ? {} : { delivery: normalizeSessionDeliveryState({ context: route }) }),
           updatedAt: Date.now(),
         });
-        const firstStarted = createDeferred();
+        const firstStarted = createTestCheckpoint();
         const releaseFirst = createDeferred();
-        const queued = createDeferred();
+        const queued = createTestCheckpoint();
         const prompts: string[] = [];
         let messageError: unknown;
         runEmbeddedAgentMock
@@ -878,14 +979,7 @@ it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
         });
         let scheduled: ReturnType<typeof runCronSessionTurn> | undefined;
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(
-              firstStarted.promise,
-              first.settled,
-              "first turn never started",
-            ),
-            signal,
-          );
+          await firstStarted.waitBefore(first.settled, "first turn never started", signal);
           scheduled = runCronSessionTurn({
             ...TEST_SCHEDULED_TURN,
             ...scope,
@@ -910,10 +1004,7 @@ it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
               }
             },
           });
-          await withinTest(
-            awaitGateBeforeSettlement(queued.promise, scheduled, "scheduled turn never queued"),
-            signal,
-          );
+          await queued.waitBefore(scheduled, "scheduled turn never queued", signal);
           if (gmail) {
             setRuntimeConfigSnapshot({
               ...config,

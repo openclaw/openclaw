@@ -1,4 +1,3 @@
-// Historical fixture deliberately independent of the evolving canonical DDL.
 export const LEGACY_TWO_KIND_CREATE_SQL = `CREATE TABLE IF NOT EXISTS operator_approvals (
   approval_id TEXT NOT NULL PRIMARY KEY CHECK ( length(approval_id) > 0 AND approval_id NOT IN ('.', '..') ),
   resolution_ref TEXT NOT NULL CHECK ( length(resolution_ref) = 43 AND resolution_ref NOT GLOB '*[^A-Za-z0-9_-]*' ),

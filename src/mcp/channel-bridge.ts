@@ -51,7 +51,6 @@ const PENDING_CLAUDE_PERMISSION_TTL_MS = 60 * 60 * 1_000;
 const PENDING_APPROVAL_DEFAULT_TTL_MS = 30 * 60 * 1_000;
 const PENDING_SWEEP_INTERVAL_MS = 5 * 60 * 1_000;
 
-/** Connects the MCP server surface to a Gateway client and queues channel events for polling. */
 export class OpenClawChannelBridge {
   private gateway: GatewayClient | null = null;
   private readonly verbose: boolean;
@@ -87,7 +86,6 @@ export class OpenClawChannelBridge {
     this.server = server;
   }
 
-  /** Start the Gateway connection and resolve only after session subscription succeeds. */
   async start(): Promise<void> {
     if (this.started) {
       await this.readiness.promise;
@@ -166,12 +164,10 @@ export class OpenClawChannelBridge {
     await this.readiness.promise;
   }
 
-  /** Wait until the bridge has subscribed to Gateway session events. */
   async waitUntilReady(): Promise<void> {
     await this.readiness.promise;
   }
 
-  /** Stop Gateway IO and release waiters so MCP shutdown cannot hang on pending polls. */
   async close(): Promise<void> {
     if (this.closed) {
       return;
@@ -192,7 +188,6 @@ export class OpenClawChannelBridge {
     await gateway?.stopAndWait();
   }
 
-  /** List Gateway sessions that have enough routing metadata to be channel conversations. */
   async listConversations(params?: {
     limit?: number;
     search?: string;
@@ -201,17 +196,45 @@ export class OpenClawChannelBridge {
     includeLastMessage?: boolean;
   }): Promise<ConversationDescriptor[]> {
     await this.waitUntilReady();
-    const response: SessionListResult = await this.requestGateway("sessions.list", {
-      limit: params?.limit ?? 50,
+    const requestedChannel = normalizeOptionalLowercaseString(params?.channel);
+    const targetLimit = params?.limit ?? 50;
+    const options = {
+      limit: targetLimit,
       search: params?.search,
       includeDerivedTitles: params?.includeDerivedTitles ?? true,
       includeLastMessage: params?.includeLastMessage ?? true,
-    });
-    const requestedChannel = normalizeOptionalLowercaseString(params?.channel);
-    return (response.sessions ?? [])
-      .map(toConversation)
-      .filter((conversation): conversation is ConversationDescriptor => Boolean(conversation))
-      .filter((conversation) => !requestedChannel || conversation.channel === requestedChannel);
+    };
+    const conversations = new Map<string, ConversationDescriptor>();
+    let offset = 0;
+    while (conversations.size < targetLimit) {
+      const { sessions, hasMore, nextOffset } = await this.requestGateway<SessionListResult>(
+        "sessions.list",
+        offset ? { ...options, limit: Math.max(targetLimit, 50), offset } : options,
+      );
+      if (!sessions?.length) {
+        break;
+      }
+      for (const row of sessions) {
+        const conversation = toConversation(row);
+        if (!conversation || (requestedChannel && conversation.channel !== requestedChannel)) {
+          continue;
+        }
+        conversations.set(conversation.sessionKey, conversation);
+        if (conversations.size === targetLimit) {
+          break;
+        }
+      }
+      if (
+        !hasMore ||
+        typeof nextOffset !== "number" ||
+        !Number.isSafeInteger(nextOffset) ||
+        nextOffset <= offset
+      ) {
+        break;
+      }
+      offset = nextOffset;
+    }
+    return [...conversations.values()];
   }
 
   async getConversation(sessionKey: string): Promise<ConversationDescriptor | null> {
@@ -249,7 +272,6 @@ export class OpenClawChannelBridge {
     return result.ok === true ? (result.message ?? null) : null;
   }
 
-  /** Send a reply using the same channel route stored on the conversation. */
   async sendMessage(params: {
     sessionKey: string;
     text: string;
@@ -291,7 +313,6 @@ export class OpenClawChannelBridge {
     );
   }
 
-  /** Poll queued events after a cursor without consuming them. */
   pollEvents(filter: WaitFilter, limit = 20): EventPollResult {
     const events = this.queue.filter((event) => matchEventFilter(event, filter)).slice(0, limit);
     const gap = this.resolveCursorGap(filter.afterCursor);
@@ -300,7 +321,6 @@ export class OpenClawChannelBridge {
     return { events, nextCursor, ...(gap ? { gap } : {}) };
   }
 
-  /** Wait for the next matching event, returning a closed outcome on every settle path. */
   async waitForEvent(
     filter: WaitFilter,
     timeoutMs = 30_000,
@@ -332,7 +352,6 @@ export class OpenClawChannelBridge {
     });
   }
 
-  /** Accept a Claude channel permission notification and expose it through event polling. */
   async handleClaudePermissionRequest(params: {
     requestId: string;
     toolName: string;
@@ -380,8 +399,6 @@ export class OpenClawChannelBridge {
       if (this.closed) {
         return "unavailable";
       }
-      // Always surface a single low-noise record so swallowed delivery failures
-      // remain observable; the spammy error detail stays behind --verbose.
       process.stderr.write(`openclaw mcp: notification ${notification.method} failed\n`);
       if (this.verbose) {
         process.stderr.write(
@@ -394,7 +411,8 @@ export class OpenClawChannelBridge {
 
   private async handleHelloOk(): Promise<void> {
     try {
-      await this.requestGateway("sessions.subscribe", {});
+      // events_poll forwards every message, including custom-role bodies the roster omits by default.
+      await this.requestGateway("sessions.subscribe", { includeMessageBodies: true });
       this.ready = true;
       this.readiness.resolve();
     } catch (error) {
@@ -414,7 +432,6 @@ export class OpenClawChannelBridge {
 
   private enqueue(event: QueueEvent): void {
     this.queue.push(event);
-    // Retain enough history for cursor polling without letting a long MCP session grow unbounded.
     while (this.queue.length > QUEUE_LIMIT) {
       this.queue.shift();
     }
@@ -457,12 +474,10 @@ export class OpenClawChannelBridge {
     this.pendingSweepInterval = setInterval(() => {
       this.sweepPendingExpired();
     }, PENDING_SWEEP_INTERVAL_MS);
-    // Pending approval cleanup must not keep a stdio MCP process alive after its client exits.
     this.pendingSweepInterval.unref();
   }
 
   private sweepPendingExpired(now: number = Date.now()): void {
-    // Claude permissions have no Gateway resolution event, so they expire by local observation time.
     for (const [id, createdAtMs] of this.pendingClaudePermissions) {
       if (now - createdAtMs >= PENDING_CLAUDE_PERMISSION_TTL_MS) {
         this.pendingClaudePermissions.delete(id);
@@ -496,8 +511,6 @@ export class OpenClawChannelBridge {
     try {
       await this.handleGatewayEvent(event);
     } catch (error) {
-      // Always surface a single low-noise record so swallowed gateway event
-      // failures remain observable; the spammy error detail stays behind --verbose.
       process.stderr.write(`openclaw mcp: gateway event ${event.event} failed\n`);
       if (this.verbose) {
         process.stderr.write(
@@ -556,8 +569,6 @@ export class OpenClawChannelBridge {
     const role = toText(payload.message?.role);
     const text = extractFirstTextBlock(payload.message);
     const permissionMatch = text ? CLAUDE_PERMISSION_REPLY_RE.exec(text) : null;
-    // Ownership is decided at authenticated channel ingress and carried on the
-    // live transcript event. Missing metadata fails closed for approvals.
     if (role === "user" && payload.senderIsOwner === true && permissionMatch) {
       const requestId = normalizeOptionalLowercaseString(permissionMatch[2]);
       if (requestId && this.pendingClaudePermissions.has(requestId)) {

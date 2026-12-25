@@ -109,7 +109,6 @@ function classifySlackChannelLookupFailure(
     }
   }
   if (error instanceof WebAPIRequestError) {
-    // Slack Web API wraps an exhausted 429 retry as a request error.
     return /^A rate limit was exceeded \(url: .+, retry-after: \d+\)$/.test(error.original.message)
       ? "rate_limited"
       : "network";
@@ -143,7 +142,13 @@ type SlackSessionTitleParams = Omit<SlackSessionStatusParams, "status"> & {
   title: string;
 };
 
-type SlackUserInfo = { name?: string; imageUrl?: string; error?: unknown };
+type SlackUserInfo = {
+  name?: string;
+  imageUrl?: string;
+  error?: unknown;
+  inactive?: true;
+  missingProfileScope?: true;
+};
 
 const SLACK_CHANNEL_CACHE_MAX_ENTRIES = 1024;
 const SLACK_AVATAR_CACHE_MAX_ENTRIES = 128;
@@ -183,7 +188,6 @@ function createSlackMonitorContextFields(
   resetSlackUserProfileCache(params.accountId);
   const avatarCache = new Map<string, string>();
   const pendingAvatars = new Set<string>();
-  // Rate-limit active denials while retaining periodic evidence; bound keys against config churn.
   const channelDenialWarnings = createDedupeCache({
     ttlMs: SLACK_CHANNEL_DENIAL_WARNING_TTL_MS,
     maxSize: SLACK_CHANNEL_DENIAL_WARNING_MAX_ENTRIES,
@@ -227,7 +231,6 @@ function createSlackMonitorContextFields(
     };
   };
 
-  // Slack cannot switch an app back to Assistant View, so this marker has no TTL.
   const openWorkspaceStore = createStoreOpener<StoredSlackAgentViewState>(
     SLACK_AGENT_VIEW_STATE_NAMESPACE,
     SLACK_AGENT_VIEW_STATE_MAX_ENTRIES,
@@ -280,7 +283,6 @@ function createSlackMonitorContextFields(
     }
     const stateKey = resolveStateKey();
     if (!stateKey) {
-      // No app id yet: keep the durable lookup pending until it is learned.
       return false;
     }
     const openedStore = openWorkspaceStore();
@@ -365,7 +367,6 @@ function createSlackMonitorContextFields(
     if (cached?.info.type === type) {
       return;
     }
-    // Type-only entries must not suppress a later conversations.info metadata fill.
     writeLruMapEntry(
       channelCache,
       cacheKey,
@@ -394,10 +395,14 @@ function createSlackMonitorContextFields(
     recallSlackChannelType,
   });
 
-  const resolveChannelName = async (channelId: string, eventScope?: SlackEventScope) => {
+  const resolveChannelName = async (
+    channelId: string,
+    eventScope?: SlackEventScope,
+    mode?: "fresh",
+  ): Promise<SlackChannelInfo> => {
     const cacheKey = scopedKey(channelId, eventScope);
     const cached = readLruMapEntry(channelCache, cacheKey);
-    if (cached?.metadataLoaded) {
+    if (mode !== "fresh" && cached?.metadataLoaded) {
       return cached.info;
     }
     try {
@@ -407,6 +412,9 @@ function createSlackMonitorContextFields(
       });
       const name = info.channel && "name" in info.channel ? info.channel.name : undefined;
       const channel = info.channel ?? undefined;
+      if (mode === "fresh" && (!info.ok || channel?.id !== channelId || !name?.trim())) {
+        return { lookupFailureCategory: "other" };
+      }
       const type: SlackMessageEvent["channel_type"] | undefined = channel?.is_im
         ? "im"
         : channel?.is_mpim
@@ -420,8 +428,6 @@ function createSlackMonitorContextFields(
       const purpose =
         channel && "purpose" in channel ? (channel.purpose?.value ?? undefined) : undefined;
       const entry: SlackChannelCacheEntry = {
-        // An event-carried type is authoritative and may be the only mpDM signal
-        // available to later bot, edit, and delete events with restricted scopes.
         info: { name, type: cached?.info.type ?? type, topic, purpose },
         metadataLoaded: true,
       };
@@ -429,16 +435,17 @@ function createSlackMonitorContextFields(
       return entry.info;
     } catch (error) {
       return {
-        ...cached?.info,
+        ...(mode === "fresh" ? {} : cached?.info),
         lookupFailureCategory: classifySlackChannelLookupFailure(error),
       };
     }
   };
 
+  let warnedMissingProfileScope = false;
   const resolveUserName = async (
     userId: string,
     eventScope?: SlackEventScope,
-    mode?: "cache-only",
+    mode?: "cache-only" | "interaction" | "fresh",
   ): Promise<SlackUserInfo> => {
     try {
       const scope = {
@@ -452,14 +459,31 @@ function createSlackMonitorContextFields(
           : await resolveSlackUserProfile({
               ...scope,
               userId,
+              refresh: mode === "fresh",
               client: eventScope?.client ?? params.app.client,
             });
       if (!profile) {
         return {};
       }
+      if (profile.inactive) {
+        return { inactive: true };
+      }
       const name = profile.displayName || profile.realName || profile.handle;
       return { name, imageUrl: profile.imageUrl };
     } catch (error) {
+      if (
+        (mode === "interaction" || mode === "fresh") &&
+        error instanceof WebAPIPlatformError &&
+        error.data.error === "missing_scope"
+      ) {
+        if (!warnedMissingProfileScope) {
+          warnedMissingProfileScope = true;
+          logger.warn(
+            "OpenClaw can't verify the Slack interaction sender. Add the users:read scope to the Slack app and reauthorize it in your workspace.",
+          );
+        }
+        return { error, missingProfileScope: true };
+      }
       return { error };
     }
   };
@@ -529,12 +553,9 @@ function createSlackMonitorContextFields(
       return updated.ok;
     }
     const title = truncateUtf16Safe(p.title, 200);
-    // A user rename received while the status request was in flight wins.
     if (readLruMapEntry(sessionTitles, key) !== previousTitle) {
       return true;
     }
-    // setStatus only names newly created sessions. Rename existing sessions once
-    // per display-name change; inbound user renames update this same cache.
     if (
       updated.title === title ||
       (previousTitle !== title &&
@@ -628,7 +649,6 @@ function createSlackMonitorContextFields(
         this.groupPolicy !== "disabled" &&
         channelConfig?.allowed === false &&
         channelConfig.matchSource !== undefined;
-      // Open policy still honors an explicit room disable; unlisted rooms remain open.
       const shouldDrop = !allowedByPolicy || (this.groupPolicy === "open" && explicitlyDisabled);
       if (shouldDrop) {
         if (explicitlyDisabled) {
@@ -731,6 +751,7 @@ function createSlackMonitorContextFields(
 type SlackMonitorContextFields = ReturnType<typeof createSlackMonitorContextFields>["fields"];
 
 export type SlackMonitorContext = SlackMonitorContextFields & {
+  isInstallationCurrent: () => boolean;
   readRuntimeContext: () => Promise<SlackMonitorContext>;
   isRuntimePolicyCurrent: () => boolean;
 };
@@ -742,6 +763,7 @@ export function createSlackMonitorContext(
   const built = createSlackMonitorContextFields(contextParams);
   const ctx: SlackMonitorContext = {
     ...built.fields,
+    isInstallationCurrent: () => false,
     readRuntimeContext: async () => ctx,
     isRuntimePolicyCurrent: () => false,
   };

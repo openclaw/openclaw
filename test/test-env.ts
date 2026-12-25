@@ -1,4 +1,3 @@
-// Test environment helpers install process env defaults for tests.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -25,6 +24,12 @@ type InstallTestEnvOptions =
   | { mode?: "live-aware"; loadProfileEnv?: boolean }
   | { mode: "hermetic" };
 
+type TestEnvCleanupOptions = { preserveHome?: boolean };
+type TestEnvHandle = {
+  cleanup: (options?: TestEnvCleanupOptions) => void;
+  tempHome: string;
+};
+
 const ISOLATED_TEST_CREDENTIAL_ENV_KEYS = [
   "TELEGRAM_BOT_TOKEN",
   "DISCORD_BOT_TOKEN",
@@ -46,6 +51,9 @@ const ISOLATED_TEST_SERVICE_ENV_KEYS = [
   "OPENCLAW_GATEWAY_SERVICE_PID",
   "OPENCLAW_SERVICE_MANAGED_ENV_KEYS",
   "OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER",
+  "DISTROBOX_ENTER_PATH",
+  "CONTAINER_ID",
+  "DBUS_SESSION_BUS_ADDRESS",
 ] as const;
 const HERMETIC_TEST_ENV_KEYS = [
   ...LIVE_TEST_TRIGGER_ENV_KEYS,
@@ -64,7 +72,6 @@ const LIVE_EXTERNAL_AUTH_FILES = [
   ".codex/auth.json",
   ".codex/config.toml",
 ] as const;
-// Keep Gemini credentials and user configuration; only generated browser data can be dropped.
 const LIVE_GEMINI_EXCLUDED_PATHS = [
   "antigravity-browser-profile",
   "antigravity/browser_recordings",
@@ -132,8 +139,6 @@ function loadProfileEnv(homeDir = os.homedir()): void {
     return applied;
   };
   try {
-    // Skip ambient startup files, which can reset HOME or load an unselected profile.
-    // Only this reader gets the source HOME; the test process stays isolated.
     const output = execFileSync(
       "/bin/bash",
       [
@@ -184,9 +189,7 @@ function loadProfileEnv(homeDir = os.homedir()): void {
       if (applied > 0 && !isTruthyEnvValue(process.env.OPENCLAW_LIVE_TEST_QUIET)) {
         console.log(`[live] loaded ${applied} env vars from ~/.profile`);
       }
-    } catch {
-      // ignore profile load failures
-    }
+    } catch {}
   }
 }
 
@@ -223,8 +226,6 @@ function resolveRestoreKeys(credentialEnvKeys: readonly string[]): string[] {
 }
 
 function initializeIsolatedTestEnv(tempHome: string, credentialEnvKeys: readonly string[]): void {
-  // Corepack's installed toolchain is independent of application state. Bind its
-  // upstream cache default before isolating HOME/XDG so nested pnpm stays offline.
   setTestEnvValue("COREPACK_HOME", resolveTestCorepackHome(process.env));
   setTestEnvValue("HOME", tempHome);
   setTestEnvValue("USERPROFILE", tempHome);
@@ -233,42 +234,28 @@ function initializeIsolatedTestEnv(tempHome: string, credentialEnvKeys: readonly
   setTestEnvValue("OPENCLAW_STRICT_FAST_REPLY_CONFIG", "1");
   deleteTestEnvValue("OPENCLAW_ALLOW_SLOW_REPLY_TESTS");
 
-  // OPENCLAW_HOME takes precedence over HOME, so both must be isolated together.
   deleteTestEnvValue("OPENCLAW_HOME");
-  // Ensure test runs never touch the developer's real config/state, even if they have overrides set.
   deleteTestEnvValue("OPENCLAW_CONFIG_PATH");
-  // Derive all state, including SQLite, from this unique HOME so cleanup owns it.
-  // Leave the override unset so nested HOME scopes also isolate their state.
   deleteTestEnvValue("OPENCLAW_STATE_DIR");
-  // Model status still honors the shipped legacy selector; isolate both agent-dir keys.
   deleteTestEnvValue("OPENCLAW_AGENT_DIR");
   deleteTestEnvValue("PI_CODING_AGENT_DIR");
-  // Prefer test-controlled ports over developer overrides (avoid port collisions across tests/workers).
   deleteTestEnvValue("OPENCLAW_GATEWAY_PORT");
   deleteTestEnvValue("OPENCLAW_BRIDGE_ENABLED");
   deleteTestEnvValue("OPENCLAW_BRIDGE_HOST");
   deleteTestEnvValue("OPENCLAW_BRIDGE_PORT");
   deleteTestEnvValue("OPENCLAW_CANVAS_HOST_PORT");
-  // Update checks and outcome reports must never reach the production receiver, even
-  // when a case emulates production or spawns a CLI. Nothing listens on the discard port.
   setTestEnvValue("OPENCLAW_TELEMETRY_ENDPOINT", "http://127.0.0.1:9/openclaw-test-telemetry");
-  // Ambient channel credentials can activate real plugins even with an isolated HOME.
   for (const key of ISOLATED_TEST_CREDENTIAL_ENV_KEYS) {
     deleteTestEnvValue(key);
   }
-  // Fixture env copies spread process.env credentials into assertion output.
   for (const key of credentialEnvKeys) {
     deleteTestEnvValue(key);
   }
-  // A test worker is not the parent Gateway's service. Retaining its identity
-  // selects in-band lifecycle guards and detached restart handoffs in fixtures.
   for (const key of ISOLATED_TEST_SERVICE_ENV_KEYS) {
     deleteTestEnvValue(key);
   }
-  // Avoid leaking local dev tooling flags into tests (e.g. --inspect).
   deleteTestEnvValue("NODE_OPTIONS");
 
-  // Windows: prefer the default state dir so auth/profile tests match real paths.
   if (process.platform === "win32") {
     setTestEnvValue("OPENCLAW_STATE_DIR", path.join(tempHome, ".openclaw"));
   }
@@ -399,7 +386,6 @@ async function sanitizeLiveConfig(raw: string): Promise<string> {
     }
 
     const { applyLegacyDoctorMigrations } = loadLegacyConfigCompatApi();
-    // Test setup must not load plugin discovery into every hermetic worker.
     const { readPluginDoctorContracts } =
       await import("../src/plugins/doctor-contract-registry.js");
     const migrated = applyLegacyDoctorMigrations(parsed, {
@@ -428,13 +414,10 @@ function copyLiveAuthProfiles(realStateDir: string, tempStateDir: string): void 
     "helpers",
     "stage-live-auth-profiles.ts",
   );
-  // Live workers need canonical SQLite auth without loading the database stack
-  // into every hermetic Vitest worker.
   execFileSync(
     process.execPath,
     ["--import", "tsx", liveAuthStageScript, realStateDir, tempStateDir],
     {
-      // Resolve repo-owned imports independently of an external fixture's cwd.
       cwd: path.resolve(path.dirname(liveAuthStageScript), "../.."),
       env: { ...process.env, NODE_OPTIONS: undefined },
       stdio: "pipe",
@@ -500,10 +483,7 @@ async function stageLiveTestState(params: {
   restoreClaudeConfigFromBackupIfNeeded(params.tempHome);
 }
 
-export async function installTestEnv(options?: InstallTestEnvOptions): Promise<{
-  cleanup: () => void;
-  tempHome: string;
-}> {
+export async function installTestEnv(options?: InstallTestEnvOptions): Promise<TestEnvHandle> {
   const {
     hermetic,
     live,
@@ -528,9 +508,7 @@ export async function installTestEnv(options?: InstallTestEnvOptions): Promise<{
     }
     try {
       fs.rmSync(tempHome, { recursive: true, force: true });
-    } catch {
-      // ignore cleanup errors
-    }
+    } catch {}
   };
 
   try {
@@ -542,8 +520,6 @@ export async function installTestEnv(options?: InstallTestEnvOptions): Promise<{
       return { cleanup: () => {}, tempHome: realHome };
     }
 
-    // Git config keys and potentially credential-valued entries form one counted tuple.
-    // Removing only KEY_n leaves malformed config and inherited auth values behind.
     const credentialEnvKeys = live
       ? []
       : Object.keys(process.env).filter(
@@ -558,8 +534,6 @@ export async function installTestEnv(options?: InstallTestEnvOptions): Promise<{
       for (const key of HERMETIC_TEST_ENV_KEYS) {
         deleteTestEnvValue(key);
       }
-      // Keep non-isolated workers on this checkout's manifests, never a caller's
-      // staged plugin tree or a sibling worktree resolved through shared node_modules.
       setTestEnvValue("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
       setTestEnvValue(
         "OPENCLAW_BUNDLED_PLUGINS_DIR",
@@ -571,22 +545,22 @@ export async function installTestEnv(options?: InstallTestEnvOptions): Promise<{
 
     return {
       tempHome,
-      cleanup: () => {
+      cleanup: (cleanupOptions) => {
         restore.restore();
-        removeHome();
+        if (!cleanupOptions?.preserveHome) {
+          removeHome();
+        }
       },
     };
   } catch (error) {
-    // Successful live setup keeps profile additions; failed setup restores the caller exactly.
     rollback.restore();
     removeHome();
     throw error;
   }
 }
 
-export async function withIsolatedTestHome(options?: InstallTestEnvOptions): Promise<{
-  cleanup: () => void;
-  tempHome: string;
-}> {
+export async function withIsolatedTestHome(
+  options?: InstallTestEnvOptions,
+): Promise<TestEnvHandle> {
   return installTestEnv(options);
 }

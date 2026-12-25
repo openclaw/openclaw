@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: meta-embedded-max-capable
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/089f6d87ec763f6b450a23f743a031d20169165f/extensions/meta/index.ts#L17-L27
+      revision: 089f6d87ec763f6b450a23f743a031d20169165f
+extends: openclaw/base
+appliesTo:
+  providers: [meta]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: high

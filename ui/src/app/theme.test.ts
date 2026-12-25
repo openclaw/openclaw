@@ -1,5 +1,4 @@
 // @vitest-environment node
-// Control UI tests cover theme behavior.
 import { readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
 import { describe, expect, it, vi } from "vitest";
@@ -38,7 +37,6 @@ describe("parseThemeSelection", () => {
   });
 });
 
-// Exercise the real document-start owner, not just its runtime counterpart.
 it.each([
   ["claw", "dark", "light"],
   ["knot", "openknot", "openknot-light"],
@@ -62,7 +60,7 @@ it.each([
       runScripts: "dangerously",
       beforeParse(window) {
         window.localStorage.setItem(
-          "openclaw.control.settings.v1",
+          "openclaw.control.settings.v1:wss://gateway.example",
           JSON.stringify({ theme, themeMode: mode }),
         );
       },
@@ -70,6 +68,7 @@ it.each([
     try {
       const root = page.window.document.documentElement;
       expect(root.dataset.theme).toBe(resolved);
+      expect(root.querySelector('script[blocking="render"]')).toBeNull();
       expect(root.dataset.themeMode).toBe(mode);
       expect(root.dataset.themeResolved).toBe(mode);
       const palettes = [

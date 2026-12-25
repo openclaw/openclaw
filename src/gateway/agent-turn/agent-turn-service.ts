@@ -46,10 +46,10 @@ import type { AgentTurnStartRequest } from "./agent-turn-start-request.types.js"
 
 export function createAgentTurnService(
   { context, isWebchatConnect }: Pick<GatewayRequestHandlerOptions, "context" | "isWebchatConnect">,
-  // Accepted execution outlives its caller: pass Gateway lifetime here, never caller authority.
   assertGatewayLifetimeCurrent?: () => void,
 ) {
   const startTurn = async ({
+    admissionSignal,
     controllerInput,
     privateCompletion,
     replyExpectation,
@@ -67,14 +67,11 @@ export function createAgentTurnService(
   }: AgentTurnStartRequest): Promise<void> => {
     const promptedAt = Date.now();
     assertAdmissionCurrent?.();
-    // Durable input decides replay for private continuations and trusted parent
-    // resumes after their prior source retires, including pre-admission Stop.
     const reconcileDurableInput =
       privateCompletion === true || readInProcessSubagentResume(principal?.internal) !== undefined;
     if (replayAgentTurnIfCached({ preflight, context, io, acceptedOnly: reconcileDurableInput })) {
       return;
     }
-    // Cache eviction does not release a registered source's protocol run ID.
     const existingSource = getRpcSourceForGateway(preflight.runId, context.resolveGatewayContext);
     if (existingSource && existingSource.input !== controllerInput) {
       io.emitAcceptance([true, { runId: preflight.runId, status: "in_flight" }, undefined], {
@@ -96,8 +93,6 @@ export function createAgentTurnService(
       suppressVisibleSessionEffects,
       agentDedupeKeys,
     } = preflight;
-    // Cached replay returns before a new lifecycle generation is observed, matching
-    // the idempotency path that preceded this service extraction.
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
     const ownerConnId = typeof principal?.connId === "string" ? principal.connId : undefined;
     const ownerDeviceId =
@@ -127,7 +122,6 @@ export function createAgentTurnService(
       assertAdmissionCurrent,
       () => {
         const signal = preparationSource.input?.abortSignal;
-        // Preserve source failures; classified cancellation yields to its terminal replay.
         if (signal?.aborted && !isGatewayAgentAbortRejection(signal.reason, signal)) {
           signal.throwIfAborted();
         }
@@ -143,6 +137,7 @@ export function createAgentTurnService(
     ]);
     const routing = await prepareAgentRequestRouting({
       ...preflight,
+      admissionSignal,
       context,
       respond,
       reserveDedupe: (sessionKey, agentId) => {
@@ -152,6 +147,14 @@ export function createAgentTurnService(
       },
       bindDedupeSessionTarget: dedupeLifecycle.bindSessionTarget,
       clearDedupe: dedupeLifecycle.clearUnaccepted,
+      authorizeSession: (loaded) =>
+        authorizeAgentTurnSession({
+          cfg: loaded.cfg,
+          principal,
+          sessionKey: loaded.canonicalKey,
+          agentId: loaded.agentId,
+          entry: loaded.entry,
+        }),
       assertCurrent: assertRequestCurrent,
     }).catch((error: unknown) => {
       dedupeLifecycle.clearUnaccepted();
@@ -239,10 +242,6 @@ export function createAgentTurnService(
         assertAdmissionCurrent?.();
         agentId = content.agentId;
         requestedSessionKey = content.requestedSessionKey;
-        // Participation is authorized below against the canonical session the run
-        // actually targets (see prepareAgentSession). A keyless request resolves its
-        // default/effective session there, so authorizing only an explicit key here
-        // would let a non-member drive a restricted default session.
         let effectiveTranscriptInputText = content.effectiveTranscriptInputText;
         let message = content.message;
         const {
@@ -366,9 +365,6 @@ export function createAgentTurnService(
           cfgForAgent = cfgLocal;
           freshChild = preparedSession.freshChild;
           sessionStorePath = storePath;
-          // Authorize the canonical session the run will actually target — covering
-          // keyless requests whose default/effective session is resolved only here —
-          // before any run side effects (admission, dispatch).
           const sessionAuthorizationError = await authorizeAgentTurnSession({
             cfg: cfgLocal,
             principal,
@@ -387,8 +383,6 @@ export function createAgentTurnService(
             channel: recipientChannel?.trim(),
             to,
             accountId: recipientAccountId?.trim(),
-            // Pass threadId directly — normalizeDeliveryContext handles both
-            // string and numeric threadIds (e.g., Matrix uses integers).
             threadId: recipientThreadId,
           });
           const explicitSessionKey = normalizeOptionalString(request.sessionKey);
@@ -432,7 +426,6 @@ export function createAgentTurnService(
           assertRequestCurrent();
           session.sessionEntry = entry;
           session.resolvedSessionId = mergeSessionEntry(entry, patchBuild.patch).sessionId;
-          // The initial patch owns the stable fallback for writer-side re-evaluation.
           const fallbackSessionId = session.resolvedSessionId;
           session.admittedSessionId = session.resolvedSessionId ?? runId;
           resolvedSessionKey = canonicalSessionKey;
@@ -607,11 +600,8 @@ export function createAgentTurnService(
           return;
         }
         session.resolvedSessionId = session.admittedSessionId;
-        // The prepared dispatch now owns either transcript-persisted media or its
-        // closed unpersisted ref set; admission must not retain a second owner.
         preparedOffloadedRefs = [];
         sourcePreparationComplete = true;
-        // Retain the original command and cleanup after the caller receives acceptance.
         void (async () => {
           try {
             await context.trackExecution(() =>
@@ -652,7 +642,6 @@ export function createAgentTurnService(
           }
         } finally {
           try {
-            // Persistence may transfer media while owner cleanup awaits; read custody afterward.
             await discardPreparedInboundMedia(preparedOffloadedRefs);
             dedupeLifecycle.clearUnaccepted();
           } finally {

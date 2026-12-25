@@ -1,4 +1,3 @@
-// Persists gateway boot outcomes for supervisor crash-loop decisions.
 import { formatCliCommand } from "../cli/command-format.js";
 import { createSubsystemLogger, type SubsystemLogger } from "../logging/subsystem.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -13,6 +12,7 @@ import {
   buildGatewayCrashLoopBreakerDecision,
   isRepairableMaintenanceStartupFailure,
 } from "./gateway-boot-lifecycle.kernel.js";
+import { recordGatewayBootRestart } from "./gateway-boot-restart.js";
 import {
   publishGatewayRecentCrashes,
   formatGatewayCrash,
@@ -35,7 +35,6 @@ export async function readGatewayRecentCrashesAsync(
   return reply?.crashes ?? [];
 }
 
-/** Reports the predecessor once, after startup, through the boot owner's worker. */
 export async function reportPreviousGatewayCrash(
   previous: GatewayCrashRecord,
   log: Pick<SubsystemLogger, "warn">,
@@ -56,9 +55,7 @@ export async function reportPreviousGatewayCrash(
       publishGatewayRecentCrashes(result.crashes);
       crash = result.crash ?? previous;
     }
-  } catch {
-    // Inspection and enrichment cannot erase the durable unclean-exit fact.
-  }
+  } catch {}
   log.warn(`previous Gateway run ended unexpectedly: ${formatGatewayCrash(crash)}`);
 }
 
@@ -76,11 +73,6 @@ export function formatGatewayRepeatedSignalHint(
 ): string {
   return `${observation} ${signal} ${count} times in 5 min: another supervisor may be managing this Gateway — see \`openclaw gateway status --deep\``;
 }
-/**
- * The breaker only self-clears after the full window drains. Operator surfaces name the manual
- * override command, not the internal RPC. Account hints carry accountId to avoid starting a
- * different default account than the warning named.
- */
 export function formatGatewayCrashLoopManualChannelStartHint(target?: {
   channelId: string;
   accountId?: string;
@@ -126,7 +118,6 @@ export type GatewayBootLifecycleStart = {
   previousCrash?: GatewayCrashRecord;
 };
 
-/** Inspection keeps snapshot preparation off the caller's event loop. */
 async function readLastShutdownRecord(env: NodeJS.ProcessEnv, current?: boolean) {
   const reply = await executeExistingOpenClawStateRead(
     { env },
@@ -139,8 +130,14 @@ async function readLastShutdownRecord(env: NodeJS.ProcessEnv, current?: boolean)
 const isInstallationReplacement = (reason: string | null | undefined): reason is string =>
   reason?.startsWith("gateway.installation_replaced:") === true;
 
-export async function readGatewayLastShutdownAsync(env = process.env) {
+export async function readGatewayLastShutdownAsync(
+  env = process.env,
+  options?: { plannedRestartOnly: boolean },
+) {
   const shutdown = await readLastShutdownRecord(env);
+  if (options?.plannedRestartOnly && shutdown?.outcome !== "planned_restart") {
+    return undefined;
+  }
   return shutdown && { reason: shutdown.reason, completedAtMs: shutdown.completedAtMs };
 }
 
@@ -151,22 +148,16 @@ export async function readGatewayLastInstallationReplacementAsync(env = process.
     : undefined;
 }
 
-/**
- * Whether that Gateway process recorded, as the latest shutdown, its exit for a replaced
- * installation. Stop authority depends on the answer, so it never reuses an inspection snapshot.
- */
 export async function didGatewayExitForReplacedInstallation(pid: number, env = process.env) {
   const shutdown = await readLastShutdownRecord(env, true);
   return shutdown?.pid === pid && isInstallationReplacement(shutdown.reason);
 }
 
-/** Decide from prior boots, then record this boot in the existing lifecycle writer. */
 export async function beginGatewayBootLifecycle(
   env: NodeJS.ProcessEnv = process.env,
   nowMs = Date.now(),
   previousOwner?: { pid: number; heartbeatAt?: number },
 ): Promise<GatewayBootLifecycleStart> {
-  // A new startup owns the serving process's diagnostic projection, including failed admission.
   publishGatewayRecentCrashes([]);
   try {
     const context = captureOpenClawStateWorkerContext({ env });
@@ -198,6 +189,9 @@ export async function beginGatewayBootLifecycle(
     if (result.crashes) {
       publishGatewayRecentCrashes(result.crashes);
     }
+    if (result.restart) {
+      recordGatewayBootRestart(result.restart, nowMs);
+    }
     return result;
   } catch (err) {
     gatewayLifecycleLog.warn(`crash-loop breaker state unavailable; fail-open: ${String(err)}`);
@@ -205,7 +199,6 @@ export async function beginGatewayBootLifecycle(
   }
 }
 
-/** A completed agent pass retires only the crash intervals captured by that boot. */
 export async function completeGatewayAgentRestartRecovery(
   agentId: string,
   through: number,
@@ -217,7 +210,6 @@ export async function completeGatewayAgentRestartRecovery(
   );
 }
 
-/** Runtime readers share the boot owner's decision without opening SQLite on the main thread. */
 export async function inspectGatewayCrashLoopBreakerAsync(
   env: NodeJS.ProcessEnv = process.env,
   nowMs = Date.now(),
@@ -231,11 +223,6 @@ export async function inspectGatewayCrashLoopBreakerAsync(
   return reply?.decision ?? buildGatewayCrashLoopBreakerDecision({ uncleanBoots: 0 });
 }
 
-/**
- * Split a stable safe-mode lifetime before channel autostart resumes. A fresh
- * open row makes a process death during recovered channel startup count toward
- * the next breaker decision instead of aging out with the original boot.
- */
 export async function recordGatewayCrashLoopRecovery(
   bootId: string | undefined,
   env: NodeJS.ProcessEnv = process.env,
@@ -289,8 +276,6 @@ export async function completeGatewayBootLifecycle(
       }),
     );
     if (signal && recentStops !== undefined && recentStops >= 3) {
-      // A declared platform supervisor stops and replaces processes on purpose
-      // (Pod deletes, rollouts); repeated stops there are not a competing owner.
       const platformSupervisor = resolveGatewayPlatformSupervisor(env);
       if (platformSupervisor) {
         gatewayLifecycleLog.info(
@@ -307,7 +292,6 @@ export async function completeGatewayBootLifecycle(
   }
 }
 
-/** Read-only: the rows `repairGatewayMaintenanceStartupFailures` would change. */
 export async function countRepairableGatewayMaintenanceStartupFailures(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<number> {

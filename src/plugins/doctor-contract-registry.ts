@@ -67,7 +67,6 @@ const log = createSubsystemLogger("plugins/doctor-contracts");
 
 const deferredPluginMigrations = new AsyncLocalStorage<ReadonlySet<string>>();
 
-/** Defer unavailable plugin repairs while retaining host-owned historical listener facts. */
 export function withDeferredPluginDoctorMigrations<T>(
   pluginIds: readonly string[],
   run: () => T,
@@ -131,14 +130,13 @@ export type PluginDoctorRegistryParams = {
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
   pluginIds?: readonly string[];
-  /** Candidate generation prepared by the install owner before publication. */
   manifestRegistry?: PluginManifestRegistry;
   historicalWebhookListeners?: PluginDoctorCompatibilityOptions["historicalWebhookListeners"];
-  /** Port preflight inspects retained data even when its selected owner is disabled. */
   includeDisabled?: boolean;
 };
 
 export type PluginDoctorConfigContracts = {
+  skippedForDiscovery?: ReturnType<typeof findUninspectedPluginDiagnostic>;
   legacyConfigRules: (pluginIds?: readonly string[]) => LegacyConfigRule[];
   providerRenames: ProviderRename[];
   isDeferred: (pluginId: string) => boolean;
@@ -167,7 +165,6 @@ type PluginDoctorReadParams<S extends keyof PluginDoctorContractValues> =
     signal?: AbortSignal;
   };
 
-/** Select once, prepare that source, then return values which never load another contract. */
 export function readPluginDoctorContracts<S extends keyof PluginDoctorContractValues>(
   params: PluginDoctorReadParams<S>,
 ): Promise<PluginDoctorContractValues[S]>;
@@ -175,7 +172,6 @@ export async function readPluginDoctorContracts(
   initialParams: PluginDoctorReadParams<keyof PluginDoctorContractValues>,
 ): Promise<PluginDoctorContractValues[keyof PluginDoctorContractValues]> {
   let params = initialParams;
-  // Retained config inputs do not make their owner's state migration unavailable.
   const pending =
     params.deferredPluginMigrations ??
     (params.surface !== "configRepair" || deferredPluginMigrations.getStore()
@@ -196,7 +192,6 @@ export async function readPluginDoctorContracts(
         if (params.surface !== "inventory") {
           throw error;
         }
-        // A failed discovery is not a complete empty inventory.
         return {
           ...listPluginDoctorStateMigrationInventory(params),
           unresolvedPluginIds: [],
@@ -223,7 +218,6 @@ export async function readPluginDoctorContracts(
       );
       assertCurrent();
       if (surface === "configRepair") {
-        // Only ownership repairs need setup code; diagnostics can have invalid workspace fields.
         if (resolveChannelAccountBindingRepairInput(params.config ?? {})) {
           const { resolveReadOnlyChannelPluginsForConfigAsync } =
             await import("../channels/plugins/read-only.js");
@@ -282,7 +276,6 @@ function selectDoctorContractRecords(
       );
 }
 
-/** Only the two shipped update facades may reach this read without async preparation. */
 function readSelectedDoctorContracts<S extends keyof PluginDoctorContractValues>(
   params: PluginDoctorReadParams<S>,
   records?: readonly PluginManifestRegistryRecord[],
@@ -297,8 +290,8 @@ function readSelectedDoctorContracts(
   const records = selectedRecords ?? selectDoctorContractRecords(params);
   switch (params.surface) {
     case "configRepair": {
-      const entries = params.activeOnly
-        ? loadPluginDoctorContractEntries({ records, surface: "configRepair" })
+      const { entries, skippedForDiscovery } = params.activeOnly
+        ? { entries: loadPluginDoctorContractEntries({ records, surface: "configRepair" }) }
         : resolvePluginDoctorContracts({ ...params, surface: "configRepair" }, records);
       const renameOwners = new Set(
         filterPluginDoctorRecordsByScope(
@@ -308,6 +301,7 @@ function readSelectedDoctorContracts(
         ).map(({ id }) => id),
       );
       return {
+        ...(skippedForDiscovery ? { skippedForDiscovery } : {}),
         legacyConfigRules(pluginIds) {
           const owners =
             pluginIds &&
@@ -346,7 +340,6 @@ function readSelectedDoctorContracts(
         loadPluginDoctorContractEntries({ records, surface: params.surface }),
       );
     case "recoveryCli": {
-      // The CLI supplies the exact enabled artifact withheld for a pending migration.
       const record = records[0];
       if (!record || !declaresPluginDoctorContractSurface(record.doctorContract, "recoveryCli")) {
         return undefined;
@@ -357,6 +350,24 @@ function readSelectedDoctorContracts(
     default:
       return resolveLiveDoctorInventoryFromRecords(params, records);
   }
+}
+
+function doctorLoaderOptions(
+  record: PluginManifestRegistryRecord,
+  surface: PluginDoctorContractSurface,
+  source: string,
+) {
+  return {
+    stateOperations: false as const,
+    configRepairOnly:
+      surface === "configRepair" &&
+      record.origin !== "bundled" &&
+      record.trustedOfficialInstall === true &&
+      record.doctorContract?.configRepair === true &&
+      Array.isArray(record.doctorContract.stateMigrations) &&
+      path.relative(record.rootDir, source) === path.join("dist", "doctor-contract-api.js") &&
+      !process.versions.bun,
+  };
 }
 
 async function prepareDoctorContractRecords(
@@ -374,7 +385,7 @@ async function prepareDoctorContractRecords(
       const artifact = resolvePluginDoctorContractArtifact(record);
       if (artifact) {
         await preparePluginSetupModuleLoader(record, artifact.modulePath, artifact.boundaryRoot, {
-          stateOperations: false,
+          ...doctorLoaderOptions(record, surface, artifact.modulePath),
           assertCurrent,
           signal,
         });
@@ -444,7 +455,6 @@ export function planLegacyConfigForUpdateChannelWithTransform<
   );
 }
 
-/** Include manifest-owned legacy roots for config repair, never session ownership. */
 export function collectDoctorConfigRepairPluginIds(
   raw: unknown,
   touchedPaths?: ReadonlyArray<ReadonlyArray<string>>,
@@ -488,7 +498,6 @@ function loadPluginDoctorContractEntry(
   surface: PluginDoctorContractSurface,
 ): PluginDoctorContractEntry | { loadError: string } | null {
   const declaration = record.doctorContract;
-  // Declarations gate loading only; modules remain authoritative, while absence preserves loading.
   if (declaration && !declaresPluginDoctorContractSurface(declaration, surface)) {
     return null;
   }
@@ -499,15 +508,11 @@ function loadPluginDoctorContractEntry(
       : null;
   }
   try {
-    // External packages can be replaced at the same path during this process.
-    // Bind Doctor callbacks to the selected inventory, like other setup contracts.
-    // Doctor migration contexts open stores without an operation source, so a bundled
-    // plugin's operation modules would be captured (copied) on every load and never run.
     const loader = getPluginSetupModuleLoader(
       record,
       contractArtifact.modulePath,
       contractArtifact.boundaryRoot,
-      { stateOperations: false },
+      doctorLoaderOptions(record, surface, contractArtifact.modulePath),
     );
     const { summary, ...contract } = loader.initialize(() =>
       coercePluginDoctorContractModule(
@@ -605,7 +610,10 @@ function resolvePluginDoctorContracts(
     params,
     params.surface === "configRepair",
   ),
-): PluginDoctorContractEntry[] {
+): {
+  entries: PluginDoctorContractEntry[];
+  skippedForDiscovery?: ReturnType<typeof findUninspectedPluginDiagnostic>;
+} {
   const loadPaths = params.config?.plugins?.load?.paths ?? [];
   if (params.surface === "configRepair" && loadPaths.length > 0) {
     const warning = findUninspectedPluginDiagnostic(
@@ -613,7 +621,7 @@ function resolvePluginDoctorContracts(
     );
     if (warning) {
       log.warn(warning.message);
-      return [];
+      return { entries: [], skippedForDiscovery: warning };
     }
   }
   const includeDeferred = params.surface === "configRepair";
@@ -624,10 +632,9 @@ function resolvePluginDoctorContracts(
     surface: params.surface,
   });
   if (params.surface !== "configRepair") {
-    return entries;
+    return { entries };
   }
   for (const { channelId, pluginId } of GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA) {
-    // Deferred owners retain precedence; trusted official ones can use host listener facts.
     const owner = records.find(
       (record) => record.id === pluginId || record.channels.includes(channelId),
     );
@@ -654,8 +661,6 @@ function resolvePluginDoctorContracts(
     ) {
       continue;
     }
-    // Installed owners retain config repair; host contracts can supply historical listener facts.
-    // Absent external plugins retain the core-version config migration.
     const mod = loadBundledPluginPublicArtifactModuleFromCandidatesSync<PluginDoctorContractModule>(
       {
         dirName: channelId,
@@ -682,7 +687,6 @@ function resolvePluginDoctorContracts(
           origin: owner?.origin ?? "bundled",
           rules: [],
           providerRenames: [],
-          // Preserve authored endpoints through their owner without other deferred repairs.
           normalizeCompatibilityConfig: normalize,
         });
       } else {
@@ -690,7 +694,7 @@ function resolvePluginDoctorContracts(
       }
     }
   }
-  return entries;
+  return { entries };
 }
 
 function loadPluginDoctorContractEntries(params: {
@@ -719,7 +723,6 @@ function listPluginDoctorSessionRouteStateOwners(
   return [...owners.values()].toSorted((left, right) => left.id.localeCompare(right.id));
 }
 
-/** Resolve plugin-owned agent IDs whose core session stores need migration. */
 function listPluginDoctorSessionStoreAgentIds(
   params: PluginDoctorRegistryParams,
   entries: readonly PluginDoctorContractEntry[],
@@ -731,7 +734,6 @@ function listPluginDoctorSessionStoreAgentIds(
     try {
       resolved = entry.resolveSessionStoreAgentIds?.({ cfg });
     } catch {
-      // A plugin-owned hint must never block core startup migration.
       continue;
     }
     for (const agentId of normalizeTrimmedStringList(resolved)) {
@@ -778,8 +780,6 @@ function loadPluginDoctorStateMigrationEntries(
       continue;
     }
     const migrations = modern?.stateMigrations ?? [];
-    // Validate the whole declaration before callers select a phase or authority.
-    // Otherwise an undeclared post-session action can hide behind an empty phase.
     if (
       validateDeclarations &&
       Array.isArray(declaration) &&
@@ -817,8 +817,6 @@ function loadPluginDoctorStateMigrationEntries(
       continue;
     }
 
-    // Released external plugins retain their own setup-entry detector through 2027.1; resolving
-    // the winning manifest's validated setupSource avoids loading a shadowed bundled plugin.
     const detector = loadLegacyChannelStateMigrationDetector(record, onInspectedStatelessPlugin);
     if (!detector) {
       if (modern && !record.setupSource) {
@@ -863,8 +861,6 @@ function filterPluginDoctorStateMigrationRecords(
     if (deferredPluginMigrations.getStore()?.has(record.id)) {
       continue;
     }
-    // Config repair intentionally includes disabled plugins; channel state must never be moved
-    // after its operator has disabled the owning plugin or every configured channel.
     if (
       !includeDisabled &&
       record.channels.length > 0 &&
@@ -876,8 +872,6 @@ function filterPluginDoctorStateMigrationRecords(
     ) {
       continue;
     }
-    // Trusted bundled non-channel migrations remain available while plugins are globally disabled.
-    // Disabled installed owners may be inspected; workspace owners always need activation.
     if (
       (!includeDisabled || record.origin === "workspace") &&
       record.origin !== "bundled" &&
@@ -887,13 +881,10 @@ function filterPluginDoctorStateMigrationRecords(
     }
     records.push(record);
   }
-  // Alias cleanup can change discovery order without changing migration owners.
-  // Stabilize owner order while preserving each owner's declared action order.
   return records.toSorted((left, right) => left.id.localeCompare(right.id));
 }
 
 export type PluginDoctorStateMigrationInventory = {
-  /** Live selection, retained across maintenance scopes without rediscovery. */
   records?: readonly PluginManifestRegistryRecord[];
   knownPluginIds: string[];
   sessionStoreOwnerPluginIds: string[];
@@ -907,11 +898,6 @@ export type PluginDoctorStateMigrationInventory = {
   resolutionFailure?: { code: string; message: string };
 };
 
-/**
- * Read candidate-bundled migration identities without importing Doctor contract modules.
- * Installed plugin artifacts are outside the candidate and copied-state identity boundary;
- * candidate staging must bind them before their descriptors can authorize execution.
- */
 function listPluginDoctorStateMigrationInventory(params?: {
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -953,7 +939,6 @@ function listPluginDoctorStateMigrationInventory(params?: {
   return { knownPluginIds, sessionStoreOwnerPluginIds, descriptors, unresolvedPluginIds };
 }
 
-/** Resolve the bundled action inventory plus every configured owner that is not identity-bound. */
 export function resolvePluginDoctorStateMigrationInventory(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -966,16 +951,11 @@ export function resolvePluginDoctorStateMigrationInventory(params: {
   let externallySelectedPluginIds = new Set<string>();
   try {
     externallySelectedPluginIds = new Set(
-      // Selection and activation differ: a disabled external winner still shadows
-      // the bundled artifact, so its bundled actions cannot authorize a copied plan.
       selectPluginDoctorManifestRecords(params)
         .filter((record) => record.origin !== "bundled")
         .map((record) => record.id),
     );
-  } catch {
-    // Shared-state schema repair owns unreadable registry diagnostics. Keep the bundled and
-    // explicitly configured inventory stable so that refusal can close every later receipt.
-  }
+  } catch {}
   const relevantPluginIds = collectRelevantDoctorPluginIds(params.config);
   const knownPluginIds = inventory.knownPluginIds.filter(
     (pluginId) => !externallySelectedPluginIds.has(pluginId),
@@ -997,8 +977,6 @@ export function resolvePluginDoctorStateMigrationInventory(params: {
     ...relevantPluginIds.filter((pluginId) => !describedPluginIds.has(pluginId)),
   ];
   if (hasConfiguredLoadPaths) {
-    // A configured path can override any bundled ID. Its manifest bytes are outside the
-    // candidate identity, so no bundled descriptor may authorize the selected artifact.
     unresolvedPluginIds.push("configured-load-paths");
   }
   return {
@@ -1009,7 +987,6 @@ export function resolvePluginDoctorStateMigrationInventory(params: {
   };
 }
 
-/** Freeze the live registry's selected migration actions before state mutation. */
 export type LiveDoctorInventoryParams = {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -1022,7 +999,6 @@ function resolveLiveDoctorInventoryFromRecords(
   const bundledInventory = listPluginDoctorStateMigrationInventory(params);
 
   const descriptors: PluginDoctorStateMigrationInventory["descriptors"] = [];
-  // Keep selected records so Doctor execution can report and defer unavailable plugins.
   const loadOptions = { onUnavailablePlugin() {} };
   for (const record of records) {
     const declaration = record.doctorContract?.stateMigrations;

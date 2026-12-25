@@ -1,6 +1,19 @@
-/* Channels hub extras on top of settings.css: art tiles in rows, the channel
-   detail overlay, and the guided setup wizard dialog. Everything else uses the
-   shared settings design language. */
+.reef-review-text {
+  display: block;
+  margin-bottom: var(--space-2);
+  padding: var(--space-3);
+  border-left: 2px solid var(--accent);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.reef-review-error {
+  display: block;
+  margin-block-start: var(--space-1);
+  color: var(--danger);
+}
 
 .channels-empty {
   display: grid;
@@ -17,9 +30,6 @@
   text-align: left;
 }
 
-/* A status line, a flat form and one footer. The top stays put, so opening a
-   disclosure or showing a failure grows the dialog downward and nothing moves
-   under the pointer; a full form still sits centered. */
 .oc-modal-dialog:has(> .oc-modal-dialog__body > .channels-detail) {
   margin-block: max(24px, calc((100dvh - 680px) / 2)) auto;
 }
@@ -39,7 +49,6 @@
   }
 }
 
-/* A rows-only body scrolls right up to the status line without this breathing room. */
 .channels-detail .oc-dialog__header {
   align-items: start;
   padding-block-end: var(--space-2);
@@ -49,7 +58,6 @@
   padding-block-start: var(--space-1);
 }
 
-/* A long name wraps beside the icon and the close button, both on its first line. */
 .channels-detail .oc-dialog__title {
   align-items: flex-start;
   padding-block: calc((var(--overlay-modal-close-size) - 24px) / 2);
@@ -77,12 +85,6 @@
   min-width: 0;
 }
 
-/* The dialog is the surface: what sits in it is rows, not a card in a card. */
-.channels-detail__body {
-  align-content: start;
-}
-
-/* Connection errors and suggested fixes can contain unbroken account or destination IDs. */
 .channels-detail__body > .callout {
   overflow-wrap: anywhere;
 }
@@ -112,7 +114,6 @@
   padding: var(--space-2) 0;
 }
 
-/* The hover surface reaches past the text; the text and chevron stay on the form's edges. */
 .channels-detail .settings-disclosure__summary {
   width: calc(100% + 2 * var(--space-2));
   margin-inline: calc(-1 * var(--space-2));
@@ -125,7 +126,6 @@
   padding: 0 0 var(--space-1);
 }
 
-/* On demand, these read as one short list rather than separate blocks. */
 .channels-detail__form:has(.settings-disclosure) + .settings-disclosure,
 .channels-detail .settings-disclosure + .settings-disclosure {
   margin-block-start: calc(-1 * var(--space-3));
@@ -165,7 +165,6 @@
   overflow-wrap: anywhere;
 }
 
-/* A conflict's choice drops under its message once the dialog is too narrow for both. */
 .channels-detail__feedback .settings-save-indicator {
   flex-wrap: wrap;
 }
@@ -354,7 +353,6 @@
   gap: var(--space-2);
 }
 
-/* WhatsApp setup: the code and its three steps read side by side, then stack. */
 .whatsapp-link {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -479,7 +477,6 @@
   }
 }
 
-/* Text/tile area of an available row doubles as the detail opener. */
 .channels-item__detail {
   display: flex;
   flex: 1;
@@ -489,7 +486,6 @@
 }
 
 @media (max-width: 640px) {
-  /* Refresh shares the section label's row instead of taking one of its own. */
   .settings-section__header.settings-section__header:has(.channels-refresh) {
     flex-direction: row;
     align-items: center;
@@ -504,7 +500,6 @@
     min-width: 44px;
   }
 
-  /* Set up stays beside its channel, where connected rows keep their status. */
   .settings-row.channels-item:has(> .channels-item__detail) {
     flex-wrap: nowrap;
   }

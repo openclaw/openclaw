@@ -7,7 +7,6 @@ import { encodeModelText } from "./models/tokenize.js";
 import { UnsupportedInputError, type ModelAdapter } from "./models/types.js";
 import { OnnxWorkerError } from "./protocol.js";
 
-// Matches GLiNER2's WhitespaceTokenSplitter before per-word subword tokenization.
 const WORDS =
   /(?:https?:\/\/[^\s]+|www\.[^\s]+)|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|@[a-z0-9_]+|[\p{L}\p{N}_]+(?:[-_][\p{L}\p{N}_]+)*|\S/giu;
 const RESERVED = /\[(?:P|L|C|E|R|DESCRIPTION|EXAMPLE|OUTPUT|SEP_TEXT|SEP_STRUCT)\]|[()]/u;
@@ -78,7 +77,6 @@ export class ModelCache {
         await first[1].session.release();
       }
     }
-    // An in-memory graph cannot implicitly follow external-data filesystem paths.
     const session = await InferenceSession.create(modelBytes, {
       executionProviders: ["cpu"],
       intraOpNumThreads: this.config.threads,
@@ -124,7 +122,6 @@ export class ModelCache {
                 `GLiClass input exceeds its ${maxTokens}-token limit; shorten the state or rubric.`,
               );
             }
-            // Normalization can turn Unicode lookalikes into added control tokens.
             if (
               encoded.ids.filter((token) => token === labelToken).length !== labels.length ||
               encoded.ids.filter((token) => token === separatorToken).length !== 1 ||
@@ -201,7 +198,6 @@ export class ModelCache {
             const classificationPositions: number[] = [];
             for (const label of labels) {
               classificationPositions.push(inputIds.length);
-              // [L] is the trained classification marker; [C] belongs to choice fields.
               append("[L]");
               append(label);
             }
@@ -291,8 +287,6 @@ export class ModelCache {
               ) {
                 throw new Error("DeBERTa returned an invalid entailment tensor.");
               }
-              // The pinned checkpoint defines label 0 as entailment. Exclusive zero-shot
-              // classification normalizes these logits across the offered hypotheses.
               for (let row = 0; row < batch.length; row++) {
                 const entailment = scores.data[row * 2]!;
                 if (!Number.isFinite(entailment)) {

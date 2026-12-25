@@ -4,7 +4,9 @@ import { normalizeResolvedSecretInputString } from "../../config/types.secrets.j
 import {
   isDangerousHostEnvOverrideVarName,
   isDangerousHostEnvVarName,
+  normalizeEnvVarKey,
 } from "../../infra/host-env-security.js";
+import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { isSkillSecretOwnerUnavailable, resolveSkillConfig } from "../loading/config.js";
@@ -14,55 +16,20 @@ import type { SkillEntry, SkillSnapshot } from "../types.js";
 
 const log = createSubsystemLogger("env-overrides");
 
-type ActiveSkillEnvEntry = {
-  value: string;
-  count: number;
-};
+export type SkillEnv = Readonly<Record<string, string>>;
 
-/**
- * Tracks env var keys that are currently injected by skill overrides.
- * Used by ACP harness spawn to strip skill-injected keys so they don't
- * leak to child processes (e.g., OPENAI_API_KEY leaking to Codex CLI).
- */
-const activeSkillEnvEntries = new Map<string, ActiveSkillEnvEntry>();
-
-export function getActiveSkillEnvKeysCore(): ReadonlySet<string> {
-  return new Set(activeSkillEnvEntries.keys());
+function normalizeSkillEnvKeyCase(key: string): string {
+  return process.platform === "win32" ? key.toUpperCase() : key;
 }
 
-function acquireActiveSkillEnvKey(key: string, value: string): boolean {
-  let active = activeSkillEnvEntries.get(key);
-  if (active) {
-    active.count += 1;
-  } else {
-    if (process.env[key] !== undefined) {
-      return false;
-    }
-    active = { value, count: 1 };
-    activeSkillEnvEntries.set(key, active);
-  }
-  process.env[key] = active.value;
-  return true;
-}
-
-function releaseActiveSkillEnvKey(key: string) {
-  const active = activeSkillEnvEntries.get(key);
-  if (!active) {
-    return;
-  }
-  active.count -= 1;
-  if (active.count > 0) {
-    if (process.env[key] === undefined) {
-      process.env[key] = active.value;
-    }
-    return;
-  }
-  activeSkillEnvEntries.delete(key);
-  delete process.env[key];
+function hasHostSkillEnvValue(key: string): boolean {
+  return typeof resolveEnvironmentValue(process.env, key) === "string";
 }
 
 function isAlwaysBlockedSkillEnvKey(key: string): boolean {
   return (
+    key === "__proto__" ||
+    normalizeEnvVarKey(key, { portable: true }) !== key ||
     isDangerousHostEnvVarName(key) ||
     isDangerousHostEnvOverrideVarName(key) ||
     /^OPENSSL_CONF$/i.test(key)
@@ -74,12 +41,21 @@ function sanitizeSkillEnvOverrides(params: {
   allowedSensitiveKeys: Set<string>;
 }): ReturnType<typeof sanitizeEnvVars> {
   if (Object.keys(params.overrides).length === 0) {
-    return { allowed: {}, blocked: [], warnings: [] };
+    return { allowed: Object.create(null), blocked: [], warnings: [] };
   }
 
-  const result = sanitizeEnvVars(params.overrides);
-  const allowed: Record<string, string> = {};
+  const candidateOverrides: Record<string, string> = Object.create(null);
   const blocked = new Set<string>();
+  for (const [key, value] of Object.entries(params.overrides)) {
+    if (isAlwaysBlockedSkillEnvKey(key)) {
+      blocked.add(key);
+      continue;
+    }
+    candidateOverrides[key] = value;
+  }
+
+  const result = sanitizeEnvVars(candidateOverrides);
+  const allowed: Record<string, string> = Object.create(null);
   const warnings = [...result.warnings];
 
   for (const [key, value] of Object.entries(result.allowed)) {
@@ -91,11 +67,14 @@ function sanitizeSkillEnvOverrides(params: {
   }
 
   for (const key of result.blocked) {
-    if (isAlwaysBlockedSkillEnvKey(key) || !params.allowedSensitiveKeys.has(key)) {
+    if (
+      isAlwaysBlockedSkillEnvKey(key) ||
+      !params.allowedSensitiveKeys.has(normalizeSkillEnvKeyCase(key))
+    ) {
       blocked.add(key);
       continue;
     }
-    const value = params.overrides[key];
+    const value = candidateOverrides[key];
     if (!value) {
       continue;
     }
@@ -113,14 +92,22 @@ function sanitizeSkillEnvOverrides(params: {
   return { allowed, blocked: [...blocked], warnings };
 }
 
-function applySkillConfigEnvOverrides(params: {
-  updates: string[];
+function normalizeValidSkillEnvName(rawKey: string | null | undefined): string | null {
+  if (!rawKey) {
+    return null;
+  }
+  const normalized = normalizeEnvVarKey(rawKey, { portable: true });
+  return normalized && normalized !== "__proto__" ? normalized : null;
+}
+
+function addSkillConfigEnv(params: {
+  env: Record<string, string>;
   config?: OpenClawConfig;
   primaryEnv?: string | null;
   requiredEnv?: string[] | null;
   skillKey: string;
 }) {
-  const { updates, primaryEnv, requiredEnv, skillKey } = params;
+  const { env, primaryEnv, requiredEnv, skillKey } = params;
   if (isSkillSecretOwnerUnavailable(skillKey)) {
     return;
   }
@@ -129,35 +116,33 @@ function applySkillConfigEnvOverrides(params: {
     return;
   }
   const allowedSensitiveKeys = new Set<string>();
-  const normalizedPrimaryEnv = primaryEnv?.trim();
+  const normalizedPrimaryEnv = normalizeValidSkillEnvName(primaryEnv);
   if (normalizedPrimaryEnv) {
-    allowedSensitiveKeys.add(normalizedPrimaryEnv);
+    allowedSensitiveKeys.add(normalizeSkillEnvKeyCase(normalizedPrimaryEnv));
   }
   for (const envName of requiredEnv ?? []) {
-    const trimmedEnv = envName.trim();
-    if (trimmedEnv) {
-      allowedSensitiveKeys.add(trimmedEnv);
+    const normalizedEnv = normalizeValidSkillEnvName(envName);
+    if (normalizedEnv) {
+      allowedSensitiveKeys.add(normalizeSkillEnvKeyCase(normalizedEnv));
     }
   }
 
-  const pendingOverrides: Record<string, string> = {};
+  const pendingOverrides: Record<string, string> = Object.create(null);
   if (skillConfig.env) {
     for (const [rawKey, envValue] of Object.entries(skillConfig.env)) {
       const envKey = rawKey.trim();
-      const hasExternallyManagedValue =
-        process.env[envKey] !== undefined && !activeSkillEnvEntries.has(envKey);
-      if (!envKey || !envValue || hasExternallyManagedValue) {
+      if (!envKey || !envValue || hasHostSkillEnvValue(envKey)) {
         continue;
       }
       pendingOverrides[envKey] = envValue;
     }
   }
 
-  const canInjectPrimaryEnv =
-    normalizedPrimaryEnv &&
-    (process.env[normalizedPrimaryEnv] === undefined ||
-      activeSkillEnvEntries.has(normalizedPrimaryEnv));
-  if (canInjectPrimaryEnv && !pendingOverrides[normalizedPrimaryEnv]) {
+  const canInjectPrimaryEnv = normalizedPrimaryEnv && !hasHostSkillEnvValue(normalizedPrimaryEnv);
+  if (
+    canInjectPrimaryEnv &&
+    resolveEnvironmentValue(pendingOverrides, normalizedPrimaryEnv) === undefined
+  ) {
     const resolvedApiKey =
       normalizeResolvedSecretInputString({
         value: skillConfig.apiKey,
@@ -181,56 +166,44 @@ function applySkillConfigEnvOverrides(params: {
   }
 
   for (const [envKey, envValue] of Object.entries(sanitized.allowed)) {
-    if (!acquireActiveSkillEnvKey(envKey, envValue)) {
-      continue;
+    if (resolveEnvironmentValue(env, envKey) === undefined) {
+      env[envKey] = envValue;
     }
-    updates.push(envKey);
   }
 }
 
-function createEnvReverter(updates: string[]) {
-  return () => {
-    for (const update of updates) {
-      releaseActiveSkillEnvKey(update);
-    }
-  };
-}
-
-export function applySkillEnvOverrides(params: { skills: SkillEntry[]; config?: OpenClawConfig }) {
-  const { skills } = params;
+export function resolveSkillEnv(params: {
+  skills: SkillEntry[];
+  config?: OpenClawConfig;
+}): SkillEnv {
   const config = resolveSkillRuntimeConfig(params.config);
-  const updates: string[] = [];
-
-  for (const entry of skills) {
-    applySkillConfigEnvOverrides({
-      updates,
+  const env: Record<string, string> = Object.create(null);
+  for (const entry of params.skills) {
+    addSkillConfigEnv({
+      env,
       config,
       primaryEnv: entry.metadata?.primaryEnv,
       requiredEnv: entry.metadata?.requires?.env,
       skillKey: resolveSkillKey(entry),
     });
   }
-
-  return createEnvReverter(updates);
+  return env;
 }
 
-export function applySkillEnvOverridesFromSnapshot(params: {
+export function resolveSkillEnvFromSnapshot(params: {
   snapshot?: SkillSnapshot;
   config?: OpenClawConfig;
-}) {
-  const { snapshot } = params;
+}): SkillEnv {
   const config = resolveSkillRuntimeConfig(params.config);
-  const updates: string[] = [];
-
-  for (const skill of snapshot?.skills ?? []) {
-    applySkillConfigEnvOverrides({
-      updates,
+  const env: Record<string, string> = Object.create(null);
+  for (const skill of params.snapshot?.skills ?? []) {
+    addSkillConfigEnv({
+      env,
       config,
       primaryEnv: skill.primaryEnv,
       requiredEnv: skill.requiredEnv,
       skillKey: skill.skillKey ?? skill.name,
     });
   }
-
-  return createEnvReverter(updates);
+  return env;
 }

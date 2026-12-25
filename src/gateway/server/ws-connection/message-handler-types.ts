@@ -42,7 +42,6 @@ export type WsOriginCheckMetrics = {
 };
 
 type WsSendResult =
-  // In-process bootstrap responses have no encoded frame.
   | { kind: "sent"; bytes?: number }
   | { kind: "unavailable" }
   | { kind: "serialization"; error: unknown };
@@ -69,12 +68,9 @@ export type GatewayWsMessageHandlerParams = {
   pluginNodeCapabilities?: PluginNodeCapabilitySurface[];
   connectNonce: string;
   getResolvedAuth: () => ResolvedGatewayAuth;
-  /** Fixed at startup and advertised to admins, because flags can differ from config. */
   gatewayExposure?: { bindHost: string; tailscaleMode: "off" | "serve" | "funnel" };
   getRequiredSharedGatewaySessionGeneration?: () => string | undefined;
-  /** Optional rate limiter for auth brute-force protection. */
   rateLimiter?: AuthRateLimiter;
-  /** Browser-origin fallback limiter (loopback is never exempt). */
   browserRateLimiter?: AuthRateLimiter;
   nodeReapprovalCoordinator?: NodeReapprovalCoordinator;
   isConnectPending?: () => boolean;
@@ -122,6 +118,7 @@ export type GatewayConnectAttachTiming =
   | "helloDescriptorsMs";
 
 export type GatewayConnectPhaseContext = {
+  helloFeatureCatalogRevision?: string;
   handler: GatewayWsMessageHandlerParams;
   frame: RequestFrame;
   connectParams: ConnectParams;
@@ -146,10 +143,8 @@ export type GatewayConnectPhaseContext = {
     options?: Parameters<typeof errorShape>[2],
   ) => void;
   sendFrame: (obj: ResponseFrame) => Promise<void>;
-  /** Retire pre-auth ingress limits once hello-ok is accepted by the transport. */
   onHelloDelivered: () => void;
   onPairingWait: () => void;
-  /** Nested wall times for the connect response log; direct bootstrap callers may omit it. */
   recordAttachTiming?: (phase: GatewayConnectAttachTiming, startedAt: number) => void;
   setConnectPhase?: (phase: "profile-ensure" | "profile-authority" | "registration") => void;
   isWebchatConnect: (params: ConnectParams | null | undefined) => boolean;
@@ -178,7 +173,6 @@ export type AuthenticatedGatewayConnect = {
   role: GatewayRole;
   scopes: string[];
   hasRequestedScopes: boolean;
-  /** Original reserved claim before ordinary unbound-scope clearing. */
   publicationTransportScopes?: readonly string[];
   isControlUi: boolean;
   isBrowserOperatorUi: boolean;

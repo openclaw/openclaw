@@ -14,6 +14,7 @@ import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import * as logTailModule from "../logging/log-tail.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreTimersMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { writeTriageUpdateFailure } from "./triage-update.js";
 import { triageCommand } from "./triage.js";
 import {
@@ -124,11 +125,7 @@ describe("triageCommand", () => {
     });
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersMocksAndEnvs);
 
   it("keeps the updater's failure exit code when automatic triage is declined", async () => {
     mocks.confirm.mockResolvedValue(false);
@@ -292,11 +289,7 @@ describe("triageCommand", () => {
   it.each([true])("preserves manual non-TTY semantics (run=%s)", async (run) => {
     await withTriageTerminal(false, async () => {
       const invocation = triageCommand(createTriageRuntime(), { noExport: true, run });
-      if (run) {
-        await expect(invocation).rejects.toThrow("requires an interactive terminal");
-      } else {
-        await invocation;
-      }
+      await expect(invocation).rejects.toThrow("requires an interactive terminal");
     });
     expect(mocks.runUpdateRepairLoop).not.toHaveBeenCalled();
     expect(mocks.runUpdateRepairTurn).not.toHaveBeenCalled();
@@ -424,7 +417,6 @@ describe("triageCommand", () => {
         "openclaw-update-failure-2637005f-77f3-429c-bb3f-56909201eb1b.json",
       );
       if (kind === "rewritten") {
-        // Same record and a matching name, but not the bytes the sanitizer writes.
         await fs.writeFile(updateResult, JSON.stringify(JSON.parse(sanitized), null, 2));
       } else {
         const target = path.join(stateDir, "handoff.json");
@@ -638,7 +630,6 @@ describe("triageCommand", () => {
     signals.installCliDoctorSignalExitHandlers();
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
     mocks.collectDoctorFindings.mockImplementation(async () => {
-      // Doctor's inspection still holds its private snapshot copy when the hangup arrives.
       staging.createSqliteSnapshotStagingDirectorySync(root);
       process.emit("SIGHUP", "SIGHUP");
       return [];

@@ -362,7 +362,6 @@ describe("resolveMatrixAuth", () => {
       expect(vi.getTimerCount()).toBe(1);
       abortController.abort();
 
-      // Cancellation must settle the backoff without advancing its clock.
       await expect(backfillPromise).resolves.toBeUndefined();
       expect(vi.getTimerCount()).toBe(0);
       expect(mocks.request).toHaveBeenCalledTimes(1);

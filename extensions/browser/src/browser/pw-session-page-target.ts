@@ -6,16 +6,9 @@ import { PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS } from "./cdp-timeouts.js";
 
 type PageTargetInfo = { targetId: string; title: string };
 
-// A Page owns one bounded target-info read at a time so concurrent enumerations share its
-// temporary CDP session. Settled reads evict themselves so later calls observe fresh metadata.
 const targetInfoReads = new WeakMap<Page, Promise<PageTargetInfo | null>>();
-// The native target belongs to the Page, not its document. Navigations replace
-// loaders, not targets; reconnects create new Pages and connection namespaces.
-// Keep mutable metadata (title) and document identities out of this map.
 const pageTargetIds = new WeakMap<Page, string>();
 
-// Ephemeral engines reuse native target IDs after disconnect. Never let a ref
-// from one connection select a replacement page on the next connection.
 const connectionNamespaces = new WeakMap<BrowserContext, string>();
 const connectionClosingContexts = new WeakSet<BrowserContext>();
 
@@ -100,7 +93,10 @@ export function pageTargetInfo(page: Page): Promise<PageTargetInfo | null> {
   return pending;
 }
 
-/** Resolve only the immutable page identity, without refreshing tab metadata. */
 export async function pageTargetId(page: Page): Promise<string | null> {
-  return pageTargetIds.get(page) ?? (await pageTargetInfo(page))?.targetId ?? null;
+  return cachedPageTargetId(page) ?? (await pageTargetInfo(page))?.targetId ?? null;
+}
+
+export function cachedPageTargetId(page: Page) {
+  return pageTargetIds.get(page);
 }

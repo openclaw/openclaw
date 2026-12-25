@@ -7,11 +7,13 @@ import {
   type ProviderDecisionOutcomeV2,
 } from "openclaw/plugin-sdk/decisions";
 
-// Liquid's documented complete JSON-body limit includes base64, state and questions.
 const MAX_REQUEST_BYTES = 4_500_000;
 
 export function supportsLiquidDecisionBatch(batch: DecisionBatchV2): boolean {
-  if (!validateDecisionBatchV2(batch) || batch.state.type === "list") {
+  if (
+    !validateDecisionBatchV2(batch) ||
+    (batch.state.type !== "text" && batch.state.type !== "json" && batch.state.type !== "image")
+  ) {
     return false;
   }
   if (

@@ -10,7 +10,6 @@ import type { MediaGenerationOperation } from "./media-generation-activity.js";
 import { listMediaGenerationOperations } from "./media-generation-activity.js";
 import { sanitizeForPromptLiteral } from "./sanitize-for-prompt.js";
 
-/** Marks media as ready while requester delivery is still being confirmed. */
 export const MEDIA_GENERATION_DELIVERING_COMPLETION_PROGRESS =
   "Generated media; delivering completion";
 
@@ -54,7 +53,6 @@ function getMediaGenerationTaskProviderId(
   return providerId || undefined;
 }
 
-/** Lists active media generation tasks for a session, preferring running tasks. */
 async function listActiveMediaGenerationTasksForSession(params: {
   sessionKey?: string;
   agentId?: string;
@@ -95,7 +93,13 @@ function selectActiveMediaGenerationTasks(
   ];
 }
 
-/** Finds a task that should block duplicate media generation for a session. */
+export type MediaGenerationDuplicateRequest = {
+  prompt?: string;
+  requestKey?: string;
+  agentId?: string;
+  modelOverride?: string;
+};
+
 async function findDuplicateGuardMediaGenerationTaskForSession(params: {
   sessionKey?: string;
   agentId?: string;
@@ -103,14 +107,14 @@ async function findDuplicateGuardMediaGenerationTaskForSession(params: {
   sourcePrefix: string;
   taskLabel?: string;
   requestKey?: string;
+  modelOverride?: string;
 }): Promise<MediaGenerationOperation | undefined> {
   const sessionKey = normalizeOptionalString(params.sessionKey);
   if (!sessionKey) {
     return undefined;
   }
-  // Explicitly superseded work still settles, but must not block its replacement.
   const tasks = listMediaGenerationOperations(sessionKey, params.agentId).filter(
-    (task) => !task.superseded,
+    (task) => !task.superseded && !(params.modelOverride && task.usedFallback),
   );
   const active = selectActiveMediaGenerationTasks(params, tasks).find(
     (task) => !params.requestKey || task.requestKey === params.requestKey,
@@ -130,7 +134,6 @@ async function findDuplicateGuardMediaGenerationTaskForSession(params: {
     : undefined;
 }
 
-/** Builds bounded current-turn facts without instructions or elapsed-time fields. */
 export function buildActiveMediaGenerationTaskPromptContext(params: {
   tasks: readonly MediaGenerationOperation[];
   agentId?: string;
@@ -217,13 +220,14 @@ export function createMediaGenerationTaskStatusOwner(params: {
     findDuplicateGuardTaskForSession(
       this: void,
       sessionKey?: string,
-      request?: { prompt?: string; requestKey?: string; agentId?: string },
+      request?: MediaGenerationDuplicateRequest,
     ) {
       return findDuplicateGuardMediaGenerationTaskForSession({
         ...taskIdentity,
         sessionKey,
         taskLabel: request?.prompt,
         requestKey: request?.requestKey,
+        modelOverride: request?.modelOverride,
         agentId: request?.agentId,
       });
     },

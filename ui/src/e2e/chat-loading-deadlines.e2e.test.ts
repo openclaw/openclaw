@@ -146,17 +146,32 @@ suite.define(() => {
           details: { code: "agent-database-inspection-failed", agentId: "main" },
         },
       };
-      const { gateway, startup, sidebar } = await startPending(page, {
-        featureMethods: catalogMethods,
-        methodResponses: {
-          "sessions.resolve": failure,
-          "sessions.describe": failure,
-          "sessions.list": failure,
-          "sessions.catalog.list": failure,
+      const methods = [
+        "sessions.resolve",
+        "sessions.describe",
+        "sessions.list",
+        "sessions.catalog.list",
+      ];
+      const pending = {
+        __mockError: {
+          code: "UNAVAILABLE",
+          retryable: true,
+          retryAfterMs: 250,
+          message: "Agent main database inspection is pending.",
+          details: { code: "agent-database-inspection-pending", agentId: "main" },
         },
+      };
+      const { gateway, startup, sidebar } = await startPending(page, {
+        startupPendingResponses: 0,
+        awaitInitialRoster: false,
+        featureMethods: catalogMethods,
+        methodResponses: Object.fromEntries(methods.map((method) => [method, pending])),
       });
       await pauseVirtualClock(page);
-      await page.clock.runFor(150_000);
+      for (const method of methods) {
+        await gateway.setMethodResponse(method, failure);
+      }
+      await page.clock.runFor(5_001);
 
       await page.getByText("Couldn’t load this panel.", { exact: true }).waitFor();
       expect(await startup.count()).toBe(0);
@@ -226,7 +241,7 @@ suite.define(() => {
   });
 
   it.each(["chat.startup", "models.list"] as const)(
-    "settles a silent %s read and preserves the draft through recovery",
+    "settles a timed-out %s read and preserves the draft through recovery",
     async (method) => {
       await withPage(async (page) => {
         const submittedMessage = "Send this when the conversation recovers.";
@@ -243,7 +258,7 @@ suite.define(() => {
         const gateway = await installMockGateway(page, {
           subscriptionInitialHistory: method !== "chat.startup",
           sessionKey: "agent:main:main",
-          heldMethods: [method],
+          deferredMethods: method === "chat.startup" ? [method, method] : [method],
           historyMessages: [{ role: "assistant", content: readyText }],
         });
         await page.goto(
@@ -264,15 +279,13 @@ suite.define(() => {
         }
         await composer.fill(draft);
         await pauseVirtualClock(page);
+        await page.clock.fastForward(30_001);
         if (method === "chat.startup") {
-          // Preserve the first timeout and automatic retry before the shared deadline.
-          await page.clock.fastForward(30_001);
           await page.clock.runFor(501);
           await gateway.waitForRequest(method, { after: 1 });
-          await page.clock.fastForward(30_001);
-        } else {
-          await page.clock.fastForward(60_001);
         }
+        await gateway.resolveDeferred(method);
+        await page.clock.fastForward(30_001);
         await page.clock.runFor(100);
 
         expect(await gateway.getSocketCount()).toBe(1);
@@ -291,7 +304,6 @@ suite.define(() => {
           expect(await queued.count()).toBe(1);
         } else {
           expect(await modelSelect.textContent()).toContain("Models unavailable");
-          // A saved explicit choice needs a receipt; empty automatic drafts remain Gateway-owned.
           expect(await start.getAttribute("aria-disabled")).toBe("true");
           await composer.press("Enter");
           expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
@@ -299,7 +311,9 @@ suite.define(() => {
 
         const attemptsBeforeRetry = method === "chat.startup" ? 2 : 1;
         expect(await gateway.getRequests(method)).toHaveLength(attemptsBeforeRetry);
-        await gateway.resolveDeferred(method);
+        if (method === "chat.startup") {
+          await gateway.resolveDeferred(method);
+        }
         await page.clock.runFor(1);
         if (method === "chat.startup") {
           expect(await page.getByText(readyText, { exact: true }).count()).toBe(0);
@@ -317,8 +331,6 @@ suite.define(() => {
         await expect
           .poll(async () => (await gateway.getRequests(method)).length)
           .toBe(attemptsBeforeRetry + 1);
-        // The native details toggle may send the retry after the click resolves.
-        // Advance its mock response timer only after that request is observed.
         await page.clock.runFor(100);
         if (method === "chat.startup") {
           await page.getByText(readyText, { exact: true }).waitFor();
@@ -351,7 +363,6 @@ suite.define(() => {
         const gateway = await installMockGateway(page, {
           subscriptionInitialHistory: false,
           sessionKey,
-          // Account recovery can replace startup with a scoped history request.
           heldMethods: ["chat.startup", "chat.history", "chat.send"],
           sessions: [
             {
@@ -380,7 +391,6 @@ suite.define(() => {
         }
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
-        // Fault injection controls only WebSocket delivery, never application state.
         await gateway.resolveDeferred("chat.startup");
         await expect
           .poll(

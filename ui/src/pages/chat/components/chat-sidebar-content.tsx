@@ -26,6 +26,7 @@ import "../../../components/tooltip.ts";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { selectAssetPreview } from "../../../lib/asset-preview.ts";
 import {
   resolveCanvasIframeUrl,
   resolveEmbedSandbox,
@@ -42,7 +43,6 @@ import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
 import { openInlineChatImage } from "./chat-image-lightbox.ts";
 import { openResolvedImage } from "./chat-image-presentation.ts";
-import { isPdfAttachment } from "./chat-pdf-preview.tsx";
 import { SidebarAttachment } from "./chat-sidebar-attachment.tsx";
 import type {
   AttachmentSidebarRuntime,
@@ -232,7 +232,6 @@ export function SidebarPanel(props: SidebarPanelProps) {
     (props.content?.kind === "image" || props.content?.kind === "attachment");
   const mobileReader = () =>
     mobileMedia() || (props.filePresentation === "mobile" && props.content?.kind === "file");
-  // Text attachments initialize their own asynchronously loaded Markdown.
   const markdownPresented = createMemo(() => props.content?.kind !== "attachment");
   return (
     <div
@@ -404,7 +403,8 @@ export function SidebarPanel(props: SidebarPanelProps) {
                       !props.content.src &&
                       !props.content.resolveSource &&
                       (props.content.download ||
-                        !isPdfAttachment(props.content.mimeType ?? "", props.content.title)))) &&
+                        (props.content.attachmentKind !== "audio" &&
+                          !selectAssetPreview(props.content, "file-download"))))) &&
                   props.content.file
                     ? props.content.file
                     : undefined

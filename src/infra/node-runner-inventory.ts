@@ -27,28 +27,11 @@ export const NODE_WORKER_INFERENCE_SETUP_ERROR =
   'nodeHost.workerRuns.isolation to "none", then restart the node host. ' +
   "If the node runs an older OpenClaw version, update it first.";
 export const NODE_WORKER_PROMPT_CONTEXT_VERSION = 1;
+export const NODE_WORKER_SANDBOX_EXEC_VERSION = 1;
 export const NODE_WORKER_HOST_DISABLED_REASON_MAX_LENGTH = 1_024;
 export const NODE_WORKSPACE_RESULT_VERSION = 2;
 export const NODE_WORKSPACE_GIT_INSPECTION_VERSION = 1;
-// Couples the lease owner with foreground tree ownership; neither rolls out alone.
 export const NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION = 1;
-
-// Supervisors predating launchToolNames admit this closed vocabulary: OpenClaw 2026.9.6
-// is the only published release that passes the worker-turn launch gate. Retire with the next dialect.
-const LEGACY_NODE_WORKER_LAUNCH_TOOL_NAMES = Object.freeze([
-  "read",
-  "write",
-  "edit",
-  "apply_patch",
-  "exec",
-  "process",
-  "browser",
-  "computer",
-  "skill_workshop",
-  "sessions_spawn",
-  "sessions_send",
-  "portal",
-]);
 
 export const NODE_RUNNER_UPDATE_REQUIRED_ISSUE = {
   code: "update-required",
@@ -60,6 +43,35 @@ export const NODE_RUNNER_UPDATE_REQUIRED_ISSUE = {
 export type NodeRunnerInventoryIssue =
   | typeof NODE_RUNNER_UPDATE_REQUIRED_ISSUE
   | { code: "worker-host-unavailable"; message: string };
+
+export function nodeSandboxExecIsolationError(isolation: string): string {
+  if (isolation === "windows") {
+    return (
+      "This device runs Windows, which OpenClaw device sessions don't support yet. " +
+      "Use a Linux or macOS device, or run the session on the Gateway."
+    );
+  }
+  return (
+    `This device isolates sessions with nodeHost.workerRuns.isolation="${isolation}", ` +
+    "which OpenClaw device sessions don't support yet. " +
+    "Choose another approved device or run the session on the Gateway."
+  );
+}
+
+export function resolveNodeSandboxExecIssue(workerHost: {
+  sandboxExec?: number;
+  sandboxExecIsolation?: string;
+}): NodeRunnerInventoryIssue | undefined {
+  if (workerHost.sandboxExec === NODE_WORKER_SANDBOX_EXEC_VERSION) {
+    return undefined;
+  }
+  return workerHost.sandboxExecIsolation
+    ? {
+        code: "worker-host-unavailable",
+        message: nodeSandboxExecIsolationError(workerHost.sandboxExecIsolation),
+      }
+    : NODE_RUNNER_UPDATE_REQUIRED_ISSUE;
+}
 const CapacitySnapshot = z.transform((value, context) => {
   const capacity = parseWorkerCapacity(value);
   if (!capacity) {
@@ -106,14 +118,16 @@ const WorkerHost = z
       localMcp: z.literal(true).optional(),
       nativeInference: z.literal(NODE_WORKER_NATIVE_INFERENCE_VERSION).optional(),
       promptContext: z.literal(NODE_WORKER_PROMPT_CONTEXT_VERSION).optional(),
+      sandboxExec: z.literal(NODE_WORKER_SANDBOX_EXEC_VERSION).optional(),
+      sandboxExecIsolation: z.enum(["filesystem", "container", "windows"]).optional(),
     }).refine(
       (host) =>
         (host.bundleStatus === undefined || host.bundleRetention !== undefined) &&
-        (host.capacity.reclaimableIdle === undefined || host.idleRetention === true),
+        (host.capacity.reclaimableIdle === undefined || host.idleRetention === true) &&
+        (host.sandboxExec === undefined || host.sandboxExecIsolation === undefined),
     ),
   ])
   .transform((host) => {
-    // Optional undefined values are absent in the reconnect declaration.
     for (const [key, value] of Object.entries(host)) {
       if (value === undefined) {
         Reflect.deleteProperty(host, key);
@@ -134,7 +148,6 @@ const RunnerInventory = z.union([
     workerHost: z.unknown().optional(),
   })
     .refine((value) => Object.keys(value).length <= 2)
-    // Retired payloads never become consent or launch authority; only their marker drives recovery.
     .transform(({ protocolFeatures }) => ({ protocolFeatures })),
   workerProtocolObject({
     protocolFeatures: z.tuple([z.literal(NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE)]).readonly(),
@@ -143,7 +156,6 @@ const RunnerInventory = z.union([
 ]);
 export type NodeRunnerInventoryDeclaration = z.infer<typeof RunnerInventory>;
 
-/** Parses the closed reconnect-scoped node-host runner declaration. */
 export function parseNodeRunnerInventoryDeclaration(
   value: unknown,
 ): NodeRunnerInventoryDeclaration | null {
@@ -156,7 +168,7 @@ export function formatNodeRunnerInventoryIssue(
 ): string {
   return issue.code === "worker-host-unavailable"
     ? `device worker node ${nodeId} cannot host sessions: ${issue.message}`
-    : `device worker node ${nodeId} requires an update before it can host sessions; run ${issue.updateCommand}, then reconnect it (for a headless node, run ${issue.headlessReconnectCommand})`;
+    : `device worker node ${nodeId} requires an update before it can host sessions; stop the node, run ${issue.updateCommand}, then start the node again. If the update succeeds but the device is still refused, this Gateway may need a newer release than the device's update channel offers`;
 }
 
 export function createNodeRunnerInventoryIssueError(
@@ -172,7 +184,6 @@ export function createNodeRunnerInventoryIssueError(
     : error;
 }
 
-/** Worker execution requires captured policy and the current assignment prompt context. */
 export function resolveNodeWorkerExecutionIssue(
   workerHost: NodeWorkerHostDeclaration,
 ): NodeRunnerInventoryIssue | undefined {
@@ -181,12 +192,4 @@ export function resolveNodeWorkerExecutionIssue(
       workerHost.promptContext !== NODE_WORKER_PROMPT_CONTEXT_VERSION)
     ? NODE_RUNNER_UPDATE_REQUIRED_ISSUE
     : undefined;
-}
-
-export function resolveNodeWorkerLaunchToolNames(
-  workerHost: NodeWorkerHostDeclaration | undefined,
-): readonly string[] {
-  return (
-    (workerHost?.enabled && workerHost.launchToolNames) || LEGACY_NODE_WORKER_LAUNCH_TOOL_NAMES
-  );
 }

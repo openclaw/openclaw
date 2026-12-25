@@ -1,4 +1,3 @@
-// Simplified Chinese wizard translations provide localized onboarding copy.
 import type { WizardTranslationMap } from "../types.js";
 
 export const zh_CN = {
@@ -303,7 +302,7 @@ export const zh_CN = {
       localGateway: "Gateway：在本地运行，仅供这台机器使用（token 认证）。",
       applyPrompt: "回复 **yes**，我就会为你完成这些设置。",
       security:
-        "请注意：你的智能体将获得这台机器的实际访问权限 — https://docs.openclaw.ai/security",
+        "请注意：你的智能体将获得这台机器的实际访问权限 — https://docs.openclaw.ai/gateway/security",
       afterSetup:
         "完成后：输入 `talk to agent`，就在这里认识你的智能体。频道是可选的：如果想从其他服务聊天，可以使用 `connect discord`、`connect slack`、`connect telegram`、`connect whatsapp`（或用 `channels` 查看完整列表）。",
       setupModelNext:
@@ -387,6 +386,8 @@ export const zh_CN = {
       failureUnknown: "Completion 因未知原因失败。",
       savedSignInModel: "使用已保存的 {provider} 登录验证的模型 ID（不含提供商前缀）",
       savedSignInModelNoProfile: "只输入模型 ID。已保存的登录信息保持不变。",
+      savedSignInModelNotFound:
+        "未找到此模型。要用已保存的登录尝试其他模型，请在下方选择“{group}”。",
       foundNothing: "未在此机器上检测到现有 AI 访问方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "推荐安装",
@@ -533,7 +534,7 @@ export const zh_CN = {
         "在 Linux 容器中会隐藏仅支持 brew 的技能安装项，因为官方镜像不包含 Homebrew。",
       containerBrewManual: "请使用预装 Homebrew 的自定义镜像，或手动安装这些依赖。",
       containerInstallsTitle: "容器技能安装",
-      docsLine: "文档：https://docs.openclaw.ai/skills",
+      docsLine: "文档：https://docs.openclaw.ai/tools/skills",
       enterEnv: "输入 {env}",
       homebrewCommand: "显示 Homebrew 安装命令？",
       homebrewInstallTitle: "Homebrew 安装",
@@ -689,12 +690,25 @@ export const zh_CN = {
       allowFromPrompt: "Telegram allowFrom（数字发送者 ID）",
       allowlistTitle: "Telegram 允许列表",
       botToken: "Telegram bot token",
+      linkCheckFailed:
+        "Telegram 无法检查你的消息：{reason}\n如果提示需要等待，请稍后再试。如果有其他程序正在使用此机器人，请先停止该程序。你也可以跳过，稍后使用配对码。",
+      linkConfirm:
+        "刚才是 {account}。这是你自己的账号吗？只有它可以私信 @{bot}。它还可以在群组中使用此机器人；如果你的 Gateway 有公开的 HTTPS 地址，它还可以从 Telegram 打开并控制 OpenClaw。",
+      linkNoReply: "未收到 Telegram 的有效回复。",
+      linkNotSeen:
+        "OpenClaw 尚未收到你的“开始”消息。请打开链接并再次点按“开始”，或跳过并稍后使用配对码。",
+      linkOffer: "现在将你自己的 Telegram 账号连接到 @{bot} 吗？",
+      linkOpen: "用手机扫描二维码，或打开此链接，然后点按“开始”：\n{url}",
+      linkPairedUnknown:
+        "OpenClaw 无法检查已配对的用户：{reason}\n设置将继续，但不会连接你的账号。完成后请运行 `openclaw doctor`，然后私信机器人获取配对码。",
+      linkPrompt: "在 Telegram 中打开 @{bot} 并点按“开始”，然后在此继续。",
+      linkQueueFull: "此机器人已有太多待处理消息，因此暂时看不到你的消息。",
+      linkTapped: "我已点按“开始”",
+      linkTitle: "连接你的 Telegram 账号",
       tokenEnvPrompt: "检测到 TELEGRAM_BOT_TOKEN。使用环境变量？",
-      tokenEnvTip: "提示：也可以在环境变量中设置 TELEGRAM_BOT_TOKEN。",
-      tokenHelpCopyToken: "3) 复制 token（格式类似 123456:ABC...）",
-      tokenHelpNewBot: "2) 运行 /newbot（或 /mybots）",
-      tokenHelpOpenBotFather: "1) 打开 Telegram 并与 @BotFather 对话",
-      tokenHelpWebApp: "更喜欢图形界面？BotFather 网页应用：{url}（创建 bot 后复制 token）",
+      tokenHelpCreate: "2) 创建 bot，复制 token 并粘贴到这里",
+      tokenHelpNewBot: "更喜欢聊天？向 @BotFather 发送 /newbot",
+      tokenHelpOpenBotFather: "1) 打开 BotFather：{url}",
       tokenInputPrompt: "输入 Telegram bot token",
       tokenKeepPrompt: "Telegram token 已配置。保留当前值？",
       userIdHelpGetUpdates:
@@ -1232,7 +1246,7 @@ export const zh_CN = {
       containerSystemdUnavailable:
         "此容器内没有 systemd 用户服务。OpenClaw 只会跳过后台服务安装；请以前台方式运行 Gateway，或使用你的容器 supervisor。",
       securityReminder:
-        "在你的电脑上运行 agent 存在风险，请加固设置：https://docs.openclaw.ai/security",
+        "在你的电脑上运行 agent 存在风险，请加固设置：https://docs.openclaw.ai/gateway/security",
       secretRefAuthFailed: "无法解析用于设置认证的 {field} SecretRef。",
       skipHealthNextTime: "下次也可跳过此探测：{command}",
       skipControlUi: "跳过 Control UI/TUI 提示。",

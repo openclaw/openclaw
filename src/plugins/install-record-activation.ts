@@ -5,7 +5,6 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import { loadInstalledPluginIndexInstallRecords } from "./installed-plugin-index-records.js";
 
-/** Recheck staged enablement at its config writer, after any intervening plugin update. */
 export async function assertPluginConfigActivationConsent(params: {
   nextConfig: OpenClawConfig;
   previousInstallRecords?: Record<string, PluginInstallRecord>;
@@ -43,7 +42,6 @@ export async function assertPluginConfigActivationConsent(params: {
       params.previousInstallRecords !== undefined &&
       (!previousRecord || record?.acceptedSurface !== undefined) &&
       !isDeepStrictEqual(previousRecord, record);
-    // Metadata refreshes do not retroactively require consent from a running legacy install.
     if (replaced || !previouslyEnabled.has(plugin.pluginId)) {
       await resolvePluginCapabilityConsent({
         config: params.nextConfig,

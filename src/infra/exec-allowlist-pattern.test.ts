@@ -1,4 +1,3 @@
-// Verifies exec approval allowlist pattern parsing and matching.
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { withEnv } from "../test-utils/env.js";
@@ -49,6 +48,21 @@ describe("matchesExecAllowlistPattern", () => {
       expect(matches(fallbackHome)).toBe(true);
     });
   });
+
+  it.runIf(process.platform !== "win32")(
+    "keeps a backslash filename distinct from the slash path",
+    () => {
+      const trusted = "/home/user/bin/tool";
+      const backslashFile = String.raw`/home/user/bin\\tool`;
+      expect(backslashFile.match(/\\/g)?.length).toBe(2);
+      expect(matchesExecAllowlistPattern(trusted, trusted)).toBe(true);
+      expect(matchesExecAllowlistPattern(trusted, backslashFile)).toBe(false);
+      expect(matchesExecAllowlistPattern(backslashFile, backslashFile)).toBe(true);
+      expect(matchesExecAllowlistPattern(backslashFile, trusted)).toBe(false);
+      expect(matchesExecAllowlistPattern("/home/user/bin/**", trusted)).toBe(true);
+      expect(matchesExecAllowlistPattern("/home/user/bin/**", backslashFile)).toBe(false);
+    },
+  );
 
   it.runIf(process.platform === "darwin")("matches macOS /private/var temp aliases", () => {
     expect(

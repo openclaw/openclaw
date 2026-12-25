@@ -1,5 +1,3 @@
-// Media-understanding runtime tests cover file APIs, provider dispatch, disabled
-// state, cleanup, remote references, and direct model-backed image calls.
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaUnderstandingOutput } from "../../packages/media-understanding-common/src/types.js";
@@ -85,8 +83,6 @@ vi.mock("../media/media-services.js", async () => {
 });
 
 function requireRunCapabilityRequest(): unknown {
-  // File API tests verify the normalized request handed to runCapability, not
-  // just the public return shape.
   const [call] = mocks.runCapability.mock.calls;
   if (!call) {
     throw new Error("expected runCapability call");
@@ -492,9 +488,11 @@ describe("media-understanding runtime", () => {
     },
   );
 
-  it("applies the pinned image entry's byte cap before reading and describing the image", async () => {
+  it("applies the pinned image entry's input and output limits", async () => {
     const mib = 1024 * 1024;
     const buffer = Buffer.alloc(12 * mib);
+    const prefix = "r".repeat(79);
+    mocks.describeImageWithModel.mockResolvedValue({ text: ` ${prefix}🦞tail `, model: "vision" });
     mocks.getBuffer.mockResolvedValue({
       buffer,
       fileName: "large.png",
@@ -502,16 +500,22 @@ describe("media-understanding runtime", () => {
       size: buffer.length,
     });
 
-    await describeImageFileWithModel({
+    const result = await describeImageFileWithModel({
       ...IMAGE_MODEL_DEFAULTS,
       filePath: "/tmp/large.png",
       cfg: {
         tools: {
           media: {
-            image: { maxBytes: 10 * mib },
+            image: { maxBytes: 10 * mib, maxChars: 160 },
             models: [
               { provider: "zai", model: "other", capabilities: ["image"], maxBytes: 8 * mib },
-              { provider: "zai", model: "glm-4.6v", capabilities: ["image"], maxBytes: 20 * mib },
+              {
+                provider: "zai",
+                model: "glm-4.6v",
+                capabilities: ["image"],
+                maxBytes: 20 * mib,
+                maxChars: 80,
+              },
             ],
           },
         },
@@ -520,6 +524,7 @@ describe("media-understanding runtime", () => {
 
     expect(mocks.getBuffer).toHaveBeenCalledWith(expect.objectContaining({ maxBytes: 20 * mib }));
     expect(mocks.describeImageWithModel.mock.calls[0]?.[0].buffer).toBe(buffer);
+    expect(result).toEqual({ text: prefix, model: "vision" });
   });
 
   it("checks each image candidate against the source size after one shared read", async () => {

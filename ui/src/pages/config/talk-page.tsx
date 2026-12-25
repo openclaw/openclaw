@@ -1,14 +1,12 @@
-// State for the curated Talk settings page. Owns the talk.catalog read
-// that feeds the provider/model/voice pickers; all writes go through the shared
-// config form draft so the embedded schema editor below stays in sync.
 import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 import type { JSX } from "@solidjs/web";
 import { action, createMemo, createOptimistic, createSignal, onSettled } from "solid-js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { ModelAuthStatusResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
-import { canonicalModelAuthProviderId, loadModelAuthStatus } from "../../lib/model-auth.ts";
+import { loadModelAuthStatus } from "../../lib/model-auth.ts";
 import { projectNativeDeviceSettings } from "../../lib/reactive/application-native.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
@@ -36,7 +34,6 @@ import {
 type GatewayClient = NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
 type ConfigSnapshot = ApplicationContext["runtimeConfig"]["state"]["configSnapshot"];
 
-/** Gateway messages explain the failure; anything else is not for the reader. */
 function gatewayFailureReason(error: unknown): string | null {
   return error instanceof GatewayRequestError && error.message ? error.message : null;
 }
@@ -45,11 +42,6 @@ function configRevisionToken(snapshot: ConfigSnapshot): string | null {
   return snapshot?.configRevisionHash ?? snapshot?.hash ?? null;
 }
 
-/**
- * One gateway connection phase; object identity is the request generation so a
- * catalog load that started under an older phase is dropped, never applied
- * (same shape as memory-page.ts).
- */
 type CatalogConnection = {
   gatewayUrl: string;
   client: GatewayClient | null;
@@ -77,11 +69,8 @@ type ModelDefaultResetIntent = {
   configRevision: string | null;
 };
 
-/** Transports whose sessions are client-owned (`talk.client.create`). */
 const TALK_CLIENT_OWNED_TRANSPORTS = new Set(["webrtc", "provider-websocket"]);
 
-// Drafts and write ordering belong to the application Gateway, not a route
-// element. Weak ownership retains them across navigation without durable storage.
 const voiceWakeOwners = new WeakMap<ApplicationContext["gateway"], VoiceWakeSettingsOwner>();
 
 class VoiceWakeSettingsOwner {
@@ -98,7 +87,6 @@ class VoiceWakeSettingsOwner {
   private render?: () => void;
 
   constructor(private readonly gateway: ApplicationContext["gateway"]) {
-    // Retire queued voice-wake writes synchronously, including while this route is absent.
     gateway.subscribe(() => this.sync());
   }
 
@@ -193,8 +181,6 @@ class VoiceWakeSettingsOwner {
       interruptedWrite.next = null;
       this.voiceWakeWrite = null;
     }
-    // A reconnect changes request ownership, not draft ownership. A different
-    // Gateway drops the draft so its trigger words can never cross owners.
     const draft =
       this.connection?.gatewayUrl === gatewayUrl &&
       this.state.kind === "ready" &&
@@ -236,8 +222,6 @@ class VoiceWakeSettingsOwner {
     const read = { promise: this.readVoiceWake(client, connection), pending: true };
     this.voiceWakeRead = read;
     this.render?.();
-    // The Gateway owner retains this receipt while no route is mounted; the mounted
-    // async memo observes the same rejection through its error boundary.
     const settle = () => {
       read.pending = false;
       if (this.voiceWakeRead === read) {
@@ -315,8 +299,6 @@ class VoiceWakeSettingsOwner {
     const write: VoiceWakeWrite = { connection, text: currentState.text, next: currentState.text };
     this.voiceWakeWrite = write;
     let writeError: string | undefined;
-    // The editor remains writable. Coalesce elapsed debounces into one queued
-    // write, and drain a navigation flush against the same captured Gateway.
     while (write.next !== null) {
       write.text = write.next;
       write.next = null;
@@ -329,8 +311,6 @@ class VoiceWakeSettingsOwner {
           triggers: write.text.split("\n"),
         });
         writeError = undefined;
-        // The Gateway owns normalization; only apply its acknowledgment when
-        // the editable draft still matches the submitted text.
         if (
           this.connection === connection &&
           this.state.kind === "ready" &&
@@ -344,8 +324,6 @@ class VoiceWakeSettingsOwner {
         }
       } catch (error) {
         const reason = gatewayFailureReason(error);
-        // Only a Gateway error reply supplies a rejection reason. A transport
-        // failure may leave the write unconfirmed; do not describe it as rejected.
         writeError = reason
           ? formatUiError(
               new UserFacingError(t("configPage.deviceTalk.triggerWordsError", { error: reason })),
@@ -358,7 +336,6 @@ class VoiceWakeSettingsOwner {
     }
     if (this.voiceWakeWrite === write) {
       this.voiceWakeWrite = null;
-      // A newer draft whose debounce has not elapsed still owns this completion.
       if (
         this.state.kind === "ready" &&
         (this.state.phase === "saved" || this.state.text === write.text)
@@ -384,20 +361,17 @@ function voiceWakeOwner(gateway: ApplicationContext["gateway"]): VoiceWakeSettin
   return owner;
 }
 
-export type TalkSettingsPageProps = {
+type TalkSettingsPageProps = {
   presentationRetired: () => Promise<void>;
   configObject?: Record<string, unknown>;
   mutationDisabled?: boolean;
-  /** False for read-scope callers, whose config.get omits Talk config. */
   settingsDisclosed?: boolean;
   buildEditor?: () => JSX.Element;
-  /** The Gateway's config schema; names which Talk keys this Gateway accepts. */
   schema?: unknown;
 };
 
 function createTalkSettings(context: ApplicationContext, props: TalkSettingsPageProps) {
   const initial: TalkCatalogState = { kind: "unavailable" };
-  // Accepted facts drive synchronous mutation policy; the issued read drives rendering.
   const catalogState: {
     value: TalkCatalogState;
     read: TalkCatalogState | Promise<TalkCatalogState>;
@@ -408,15 +382,16 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   const catalogScope = createMemo(() => catalogSource.read().connection);
   const [modelDefaultResetIntent, setModelDefaultResetIntent] =
     createSignal<ModelDefaultResetIntent | null>(null);
-  /** Providers Settings → Models can add a key for; undefined until Models answers. */
-  const [modelKeyProviders, setModelKeyProviders] = createSignal<readonly string[] | undefined>(
-    undefined,
-  );
-  /** `undefined` = baseline not yet observed; `null` = no public revision token. */
+  const [modelCapabilities, setModelCapabilities] =
+    createSignal<ModelAuthStatusResult["providerCapabilities"]>(undefined);
+  const [setupFailed, setSetupFailed] = createSignal(false);
+  const [mediaCapabilities, setMediaCapabilities] =
+    createSignal<ModelAuthStatusResult["providerCapabilities"]>(undefined);
+  const [mediaSetupFailed, setMediaSetupFailed] = createSignal(false);
+  let streamingOwner: string | undefined;
+  let mediaOwner: string | undefined;
   let lastCatalogConfigRevision: string | null | undefined;
 
-  // Provider credential readiness can change outside the config editor without
-  // advancing the config hash, so window focus refreshes the catalog.
   const refreshOnFocus = () => {
     const connection = catalogState.connection;
     if (connection?.client && connection.connected) {
@@ -430,8 +405,6 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     if (intent && intent.gatewayUrl !== gatewayUrl) {
       setModelDefaultResetIntent(null);
     }
-    // connecting -> connected keeps the same client object; keying only on the
-    // client would leave a page mounted mid-handshake without a catalog.
     if (
       catalogState.connection?.gatewayUrl === gatewayUrl &&
       catalogState.connection.client === client &&
@@ -440,7 +413,9 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
       return;
     }
     catalogState.connection = connection;
-    setModelKeyProviders(undefined);
+    streamingOwner = mediaOwner = undefined;
+    setModelCapabilities(undefined);
+    setMediaCapabilities(undefined);
     catalogState.value = { kind: client && connected ? "loading" : "unavailable" };
     if (!client || !connected) {
       catalogState.read = catalogState.value;
@@ -451,7 +426,6 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   }
 
   function loadCatalog(client: GatewayClient, connection: CatalogConnection) {
-    loadModelKeyProviders(client, connection);
     const read = (async (): Promise<TalkCatalogState> => {
       const result = await client.request<TalkCatalogResult>("talk.catalog", {});
       return {
@@ -467,57 +441,80 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     catalogSource.publish();
     void read.then(
       (value) => {
-        if (catalogState.connection !== connection) {
+        if (catalogState.connection !== connection || catalogState.read !== read) {
           return;
         }
-        // Same-connection completions remain best effort, including overlapping focus reads.
+        loadModelCapabilities(client, connection, value);
         catalogState.value = value;
         catalogState.read = value;
         catalogSource.publish();
         acknowledgeModelDefaultReset(connection);
       },
       () => {
-        if (catalogState.connection !== connection) {
+        if (catalogState.connection !== connection || catalogState.read !== read) {
           return;
         }
         catalogState.value = { kind: "unavailable" };
         catalogState.read = read;
-        // Errored renders raw configured values; mutation policy has no provider facts.
         catalogSource.publish();
       },
     );
   }
 
-  /**
-   * Media-only providers (Deepgram, ElevenLabs) have no Models entry, so the
-   * voice-notes key hint links to Models only for providers it lists. Read on
-   * its own: the Talk catalog never waits for Models.
-   */
-  function loadModelKeyProviders(client: GatewayClient, connection: CatalogConnection) {
-    const agentId = context.gateway.snapshot.assistantAgentId;
-    if (!agentId) {
-      return;
-    }
-    void loadModelAuthStatus(client, { agentId }).then(
-      (modelAuth) => {
-        if (catalogState.connection === connection && modelAuth.providerCapabilities) {
-          setModelKeyProviders(
-            modelAuth.providerCapabilities.map(({ provider }) =>
-              canonicalModelAuthProviderId(provider),
-            ),
-          );
+  function loadModelCapabilities(
+    client: GatewayClient,
+    connection: CatalogConnection,
+    loaded: TalkCatalogState,
+    retry?: "streaming" | "media",
+  ) {
+    const group = loaded.kind === "ready" ? loaded.transcription : undefined;
+    const streaming = group?.keyOwnerAgentId || context.gateway.snapshot.assistantAgentId;
+    const media = group?.mediaOwnerAgentId || streaming;
+    const targets = retry ? [retry === "media" ? media : streaming] : [streaming, media];
+    for (const agentId of new Set(targets)) {
+      if (agentId === streaming && (retry || agentId !== streamingOwner)) {
+        streamingOwner = agentId ?? undefined;
+        setModelCapabilities(undefined);
+        setSetupFailed(!streaming);
+      }
+      if (agentId === media && (retry || agentId !== mediaOwner)) {
+        mediaOwner = agentId ?? undefined;
+        setMediaCapabilities(undefined);
+        setMediaSetupFailed(!media);
+      }
+      if (!agentId) {
+        continue;
+      }
+      const publish = (capabilities: ModelAuthStatusResult["providerCapabilities"]) => {
+        if (catalogState.connection !== connection || catalogState.value !== loaded) {
+          return;
         }
-      },
-      () => {},
-    );
+        if (agentId === streaming) {
+          setModelCapabilities((previous) => capabilities ?? previous);
+          setSetupFailed(!capabilities && !modelCapabilities());
+        }
+        if (agentId === media) {
+          setMediaCapabilities((previous) => capabilities ?? previous);
+          setMediaSetupFailed(!capabilities && !mediaCapabilities());
+        }
+      };
+      void loadModelAuthStatus(client, { agentId, refresh: Boolean(retry) }).then(
+        (result) => publish(result.providerCapabilities),
+        () => publish(undefined),
+      );
+    }
+  }
+
+  function retrySetup(target: "streaming" | "media") {
+    const connection = catalogState.connection;
+    if (connection?.client && connection.connected && catalogState.value.kind === "ready") {
+      loadModelCapabilities(connection.client, connection, catalogState.value, target);
+    }
   }
 
   function acknowledgeModelDefaultReset(connection: CatalogConnection) {
-    // An async catalog receipt acknowledges the current intent once.
     const intent = modelDefaultResetIntent();
     const configRevision = lastCatalogConfigRevision;
-    // Without a public revision token, a ready catalog cannot prove the reset
-    // was applied; retain provider-default metadata until an authoritative ack.
     if (configRevision == null) {
       return;
     }
@@ -526,13 +523,6 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     }
   }
 
-  /**
-   * Readiness can change on the same connection when a config write lands (the
-   * gateway may hot-apply talk config without dropping the socket), so the
-   * catalog re-reads whenever the public config revision advances. The revision
-   * is the durable ack signal; transient saving flags can be skipped entirely
-   * by a fast save.
-   */
   function refreshCatalogOnConfigChange(configState: ApplicationContext["runtimeConfig"]["state"]) {
     const configRevision = configRevisionToken(configState.configSnapshot);
     if (lastCatalogConfigRevision === undefined) {
@@ -549,13 +539,6 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     }
   }
 
-  /**
-   * The pickers advertise "Provider default", so a null pick must clear every
-   * key that could keep supplying the old value: the top-level override, the
-   * legacy speakerVoiceId spelling, and the selected provider's own entry
-   * (matched by configured spelling, canonical id, and aliases). Removing only
-   * the top-level key would make Default a no-op over provider-level config.
-   */
   function changeModel(model: string | null) {
     if (props.mutationDisabled) {
       return;
@@ -572,8 +555,6 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
         transport !== null &&
         (family?.unsupportedTransports.some((candidate) => candidate === transport) ||
           talkProviderRejectsTransport(provider?.transports, transport));
-      // Preserve configured transports unless the selected provider positively
-      // advertises that it cannot serve them.
       if (family && rejectsTransport) {
         runtimeConfig.removeFormValue(["talk", "realtime", "transport"]);
       } else if (
@@ -618,22 +599,11 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     return talkProviderConfigKeys(selection, option);
   }
 
-  /**
-   * Mutation helpers must read the live form draft, not the configObject prop:
-   * the form updates immutably and the prop only refreshes on the next render,
-   * so a same-tick read through the prop sees pre-write values.
-   */
   function liveSelection() {
     const form = context.runtimeConfig.state.configForm;
     return resolveTalkRealtimeSelection(form ?? props.configObject ?? {});
   }
 
-  /**
-   * Model and voice picks are provider-coupled, so a provider switch clears
-   * those top-level overrides. Transport survives when the target provider
-   * advertises it; an unavailable catalog is not evidence of incompatibility.
-   * Each provider's own entry survives and supplies its fallback values.
-   */
   function changeProvider(providerId: string | null) {
     if (props.mutationDisabled) {
       return;
@@ -645,9 +615,6 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
       runtimeConfig.removeFormValue(["talk", "realtime", key]);
     }
     if (providerId === null) {
-      // Auto keeps the current transport: it was valid for the configuration
-      // auto-selection will re-derive from (clearing it would strand a
-      // relay-only provider on the client-owned default).
       runtimeConfig.removeFormValue(["talk", "realtime", "provider"]);
       return;
     }
@@ -671,8 +638,6 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
       runtimeConfig.removeFormValue(["talk", "realtime", "transport"]);
     }
     runtimeConfig.patchForm(["talk", "realtime", "provider"], providerId);
-    // A relay-only provider (no client-owned transport) needs the transport
-    // written explicitly when the current selection cannot carry across.
     const relayOnly =
       option?.transports !== undefined &&
       option.transports.length > 0 &&
@@ -692,9 +657,7 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   }
   onSettled(() => {
     const stops = [
-      // Retire catalog reads on every connection transition, even within one render.
       context.gateway.subscribe(() => syncCatalog(catalogConnection(context.gateway))),
-      // Config receipts acknowledge model resets and admit a fresh catalog read.
       context.runtimeConfig.subscribe(() =>
         refreshCatalogOnConfigChange(context.runtimeConfig.state),
       ),
@@ -711,7 +674,11 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     catalog,
     catalogScope,
     modelDefaultResetIntent,
-    modelKeyProviders,
+    modelCapabilities,
+    setupFailed,
+    mediaCapabilities,
+    mediaSetupFailed,
+    retrySetup,
     changeModel,
     changeVoice,
     changeProvider,
@@ -737,7 +704,6 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
     runtime.read().state.configApplying;
   const voiceWake = voiceWakeOwner(context.gateway);
   const voiceWakeState = projectOwner(voiceWake, (owner) => owner);
-  // Only a new read receipt starts async work; draft and write updates stay synchronous.
   const voiceWakeRequest = createMemo(() => voiceWakeState.read().readReceipt);
   const voiceWakeRead = createMemo(async () => voiceWakeRequest()?.promise);
   const [voiceWakeSaving, setVoiceWakeSaving] = createOptimistic(false);
@@ -750,7 +716,6 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
     const completion = start();
     if (completion && completion !== presentedVoiceWakeWrite) {
       presentedVoiceWakeWrite = completion;
-      // Publish the owner's draft before joining its transition.
       void Promise.resolve()
         .then(() => presentVoiceWakeWrite(completion))
         .catch(() => {});
@@ -803,7 +768,12 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
           <TalkTranscriptionSection
             configObject={props.configObject ?? {}}
             catalog={transcriptionCatalog(catalog())}
-            modelKeyProviders={settings.modelKeyProviders()}
+            modelCapabilities={settings.modelCapabilities()}
+            mediaCapabilities={settings.mediaCapabilities()}
+            retryMediaSetup={
+              settings.mediaSetupFailed() ? () => settings.retrySetup("media") : undefined
+            }
+            retrySetup={settings.setupFailed() ? () => settings.retrySetup("streaming") : undefined}
             configBusy={configBusy()}
             showTalkRows={parts.talk}
             showVoiceNotes={parts.voiceNotes}

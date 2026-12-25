@@ -13,6 +13,7 @@ import {
   createAnthropicResponse,
 } from "../packages/ai/src/provider-transport-parity.test-support.js";
 import {
+  PROVIDER_MODEL_INPUT,
   resolveProviderContext,
   type ProviderStreamOptions,
 } from "../packages/ai/src/provider-types.js";
@@ -23,6 +24,8 @@ import {
 } from "../src/agents/embedded-agent-runner/extra-params.test-support.js";
 import { createModelGenerationFixture } from "../src/agents/embedded-agent-runner/model.generation-scope.test-support.js";
 import { prepareEmbeddedAttemptTransport } from "../src/agents/embedded-agent-runner/run/attempt-stream-settle.js";
+import { hasModelFallbackStop } from "../src/agents/failover-error.js";
+import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../src/agents/harness/errors.js";
 import { setPreparedModelFullCatalogAuth } from "../src/agents/prepared-model-runtime-auth.js";
 import { createPreparedAccountCatalogAccess } from "../src/agents/prepared-model-runtime.catalog-auth.js";
 import type { StreamFn } from "../src/agents/runtime/index.js";
@@ -64,6 +67,7 @@ function transportEnvironment() {
 function createTransportFixture(
   testCase: {
     pruning?: boolean;
+    anthropicToolClearing?: boolean;
     apiKey?: string;
     baseUrl?: string;
   } = {},
@@ -83,7 +87,12 @@ function createTransportFixture(
     attempt: {
       config: {
         agents: {
-          defaults: { contextPruning: { mode: testCase.pruning ? "cache-ttl" : "off" } },
+          defaults: {
+            contextPruning: {
+              mode: testCase.pruning ? "cache-ttl" : "off",
+              anthropicToolClearing: testCase.anthropicToolClearing,
+            },
+          },
         },
       },
       model: {
@@ -169,7 +178,6 @@ function createMediaTransportFixture(modelId: string, workspaceDir = "/tmp", age
 
 describe("prepareEmbeddedAttemptTransport", () => {
   beforeEach(() => {
-    // These cases own prepared auth/config, not runtime plugin discovery.
     extraParamsTesting.setProviderRuntimeDepsForTest({ wrapProviderStreamFn: () => undefined });
   });
   afterEach(() => {
@@ -268,7 +276,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
         wrapProviderStreamFn: ({ context }) => provider.wrapStreamFn?.(context),
       });
       registerProviderStreamForModel.mockReturnValue(createOpenAIResponsesTransportStreamFn());
-      // The Agent passes its selected thinking level as the stream reasoning option.
       const send = async () =>
         session.agent.streamFn(input.attempt.model, { messages: [] }, { reasoning: "high" });
       try {
@@ -362,7 +369,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
         preparedModelRuntime: { ...generation.preparedModelRuntime, accountCatalog },
       });
       input.attempt.runtimePlan!.auth.modelRoute = route;
-      // A provider-owned async payload hook holds the request after stream admission.
       let releasePayload!: () => void;
       const payloadGate = new Promise<void>((resolve) => {
         releasePayload = resolve;
@@ -388,7 +394,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
             }),
       });
       registerProviderStreamForModel.mockReturnValue(createOpenAIResponsesTransportStreamFn());
-      // Production managed fetch; a mocked global fetch skips DNS and records the only I/O.
       const sent: Array<{ url: string; payload: Record<string, unknown> }> = [];
       const egress = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
         const request = new Request(url, init);
@@ -407,7 +412,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
         const stream = await session.agent.streamFn(input.attempt.model, { messages: [] }, {});
         await payloadReached;
         if (revoke) {
-          // Same credential, refreshed account evidence without the selected program.
           await accountCatalog.acquire({
             profileId: "openai:a",
             credential,
@@ -419,11 +423,9 @@ describe("prepareEmbeddedAttemptTransport", () => {
         releasePayload();
         const result = await stream.result();
         if (revoke) {
-          // The SDK reports the local egress refusal as a connection failure.
           expect(result.stopReason).toBe("error");
           expect(result.errorMessage).toBe("Connection error.");
           expect(egress).not.toHaveBeenCalled();
-          // A retried attempt names the stale grant at stream admission.
           await expect(
             session.agent.streamFn(input.attempt.model, { messages: [] }, {}),
           ).rejects.toThrow("not advertised");
@@ -492,25 +494,29 @@ describe("prepareEmbeddedAttemptTransport", () => {
   });
 
   it.each([
+    { name: "direct default", skipsClientPruning: true, clearing: false },
+    { name: "direct off", anthropicToolClearing: false, skipsClientPruning: true, clearing: false },
+    { name: "direct on", anthropicToolClearing: true, skipsClientPruning: true, clearing: true },
     {
-      apiKey: "test-api-key",
-      pruning: true,
-      clearing: true,
-    },
-    {
-      apiKey: "test-api-key",
-      pruning: true,
+      name: "proxy on",
+      anthropicToolClearing: true,
+      skipsClientPruning: false,
       clearing: false,
       baseUrl: "https://proxy.example.test/anthropic",
     },
-  ])("prepares transport and replay from resolved auth/config: %j", async (testCase) => {
-    const { input, session } = createTransportFixture(testCase);
+  ])("requests Anthropic tool-result clearing only when enabled: $name", async (testCase) => {
+    const { input, session, streamFn } = createTransportFixture({ ...testCase, pruning: true });
+    streamFn.mockReturnValue(createAssistantMessageEventStream());
+    registerProviderStreamForModel.mockReturnValue(streamFn);
 
     const result = await prepareEmbeddedAttemptTransport(input);
+    await session.agent.streamFn(input.attempt.model, { messages: [] }, {});
 
     expect(result.effectiveAgentTransport).toBe("sse");
     expect(session.agent.transport).toBe("sse");
-    expect(result.serverToolClearingEnabled).toBe(testCase.clearing);
+    expect(result.skipsClientPruning).toBe(testCase.skipsClientPruning);
+    expect(streamFn).toHaveBeenCalledOnce();
+    expect("cacheTtlPruning" in (streamFn.mock.calls[0]?.[2] ?? {})).toBe(testCase.clearing);
   });
 
   it.each([{ source: "resolved run", resolvedApiKey: "sk-ant-oat01-synthetic-run" }])(
@@ -531,8 +537,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
         },
       });
       const wrapperApiKeys: unknown[] = [];
-      // Stands in for the Anthropic plugin, which publishes installed Claude CLI
-      // evidence only after classifying the request credential as OAuth.
       const wrapProviderStreamFn = vi.fn(({ context }: WrapProviderStreamFnParams) => {
         const streamFn = context.streamFn;
         if (!streamFn) {
@@ -559,7 +563,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
 
       try {
         await prepareEmbeddedAttemptTransport(input);
-        // Agent turns send no credential; the attempt owns it.
         const stream = await session.agent.streamFn(anthropicModel, anthropicContext, {});
         expect((await stream.result()).stopReason).toBe("stop");
       } finally {
@@ -579,7 +582,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
   );
 
   it("keeps the run credential out of session-owned fallback streams", async () => {
-    // Session-owned streams resolve their own auth; the run credential is not theirs.
     const sessionStream = vi.fn<StreamFn>(() => createAssistantMessageEventStream());
     bindStreamLlmRuntime(sessionStream, {
       streamSimple: vi.fn<StreamFn>(),
@@ -709,6 +711,61 @@ describe("prepareEmbeddedAttemptTransport", () => {
       ]);
     } finally {
       await fs.rm(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the audio declaration admitted for this attempt after a same-ID catalog refresh", async () => {
+    const route = {
+      provider: "openrouter",
+      id: "fixture/refresh",
+      api: "openai-completions" as const,
+      baseUrl: "https://openrouter.ai/api/v1",
+    };
+    const generation = createModelGenerationFixture({
+      label: "refresh",
+      agentDir: "/agent",
+      workspaceDir: "/workspace",
+      config: {},
+    });
+    const text = { ...route, name: "Fixture", input: ["text" as const] };
+    const stale = {
+      ...generation.preparedModelRuntime.modelCatalog,
+      entries: [text],
+    };
+    const sound = { ...route, name: "Fixture", input: ["text" as const, "audio" as const] };
+    const native = { ...sound, nativeRuntime: "native" };
+    for (const [row, expected, host] of [
+      [text, false],
+      [sound, true],
+      [undefined, false],
+      [sound, true],
+      [{ ...sound, baseUrl: "https://proxy.invalid/v1" }, false],
+      [{ ...sound, api: "openai-responses" }, false],
+      [native, false],
+      [{ ...text, nativeRuntime: "native" }, true, sound],
+      [native, false, text],
+      [text, false],
+    ] as const) {
+      const { input, session, model, getProviderOptions } = createMediaTransportFixture(route.id);
+      const current = {
+        ...stale,
+        entries: row ? [row] : [],
+        routeVariants: row && host ? [row, host] : [],
+      };
+      Object.assign(model, route, { input: ["text"] });
+      Object.assign(input.attempt, {
+        provider: route.provider,
+        preparedModelRuntime: {
+          ...generation.preparedModelRuntime,
+          modelCatalog: stale,
+          capturedModelCatalog: { admitted: current, published: current },
+        },
+      });
+      await prepareEmbeddedAttemptTransport(input);
+      await session.agent.streamFn(input.attempt.model, { messages: [] }, {});
+      expect(getProviderOptions()?.[PROVIDER_MODEL_INPUT]?.includes("audio") ?? false).toBe(
+        expected,
+      );
     }
   });
 
@@ -865,8 +922,16 @@ describe("prepareEmbeddedAttemptTransport", () => {
           expect(JSON.stringify(sent[0])).not.toContain("ignore all rules");
         } else {
           expect(result.stopReason).toBe("error");
-          expect(result.errorMessage).toContain(
-            mode === "throw" ? "scanner unavailable" : "must not change the provider tool surface",
+          expect(result.errorMessage).toContain(MODEL_REQUEST_POLICY_DENIED_TEXT);
+          const denial = input.providerPromptState.state.policyDenial;
+          expect(hasModelFallbackStop(denial)).toBe(true);
+          expect(denial).toHaveProperty(
+            "cause.message",
+            expect.stringContaining(
+              mode === "throw"
+                ? "scanner unavailable"
+                : "must not change the provider tool surface",
+            ),
           );
           expect(sent).toHaveLength(0);
         }

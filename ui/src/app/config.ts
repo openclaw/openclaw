@@ -32,9 +32,9 @@ type ApplicationConfig = {
   automaticallyFetchFavicons: boolean;
   communityInvite: boolean;
   chatBubblesEnabled?: boolean;
+  audioRecordingsEnabled?: boolean;
   openclawIdEnabled?: boolean;
   composerPredictionsEnabled?: boolean;
-  /** Null until the serving Gateway publishes its bootstrap policy. */
   newSessionModelDefaults?: "last-used" | "configured" | null;
   terminalEnabled: boolean;
   uploadsEnabled: boolean;
@@ -42,6 +42,7 @@ type ApplicationConfig = {
   pluginAssetsRequireAuth: boolean;
   pluginFrameGrants: ControlUiPluginFrameGrantAck[];
   pluginControlUiModules: NonNullable<ControlUiBootstrapConfig["pluginControlUiModules"]>;
+  browserTelemetry: { sampleRate: number } | null;
 };
 
 export type ApplicationConfigCapability = ReturnType<typeof createApplicationConfigCapability>;
@@ -75,6 +76,7 @@ const DEFAULT_APPLICATION_CONFIG: ApplicationConfig = {
   automaticallyFetchFavicons: false,
   communityInvite: false,
   chatBubblesEnabled: false,
+  audioRecordingsEnabled: false,
   openclawIdEnabled: false,
   composerPredictionsEnabled: false,
   newSessionModelDefaults: null,
@@ -84,6 +86,7 @@ const DEFAULT_APPLICATION_CONFIG: ApplicationConfig = {
   pluginAssetsRequireAuth: true,
   pluginFrameGrants: [],
   pluginControlUiModules: [],
+  browserTelemetry: null,
 };
 
 function loadControlUiPresentation(
@@ -91,7 +94,6 @@ function loadControlUiPresentation(
   seamColor: string | undefined,
   isCurrent: () => boolean,
 ) {
-  // Every theme sets a focus ring. Only an operator accent change needs new favicon colors.
   const seamChanged = applyControlUiOperatorSeamColor(seamColor);
   if (
     seamChanged ||
@@ -131,6 +133,7 @@ function normalizeApplicationConfig(parsed: ControlUiBootstrapConfig): Applicati
     automaticallyFetchFavicons: Boolean(parsed.automaticallyFetchFavicons),
     communityInvite: parsed.communityInvite === true,
     chatBubblesEnabled: parsed.chatBubblesEnabled === true,
+    audioRecordingsEnabled: parsed.audioRecordingsEnabled === true,
     openclawIdEnabled: parsed.openclawIdEnabled === true,
     composerPredictionsEnabled: parsed.composerPredictionsEnabled === true,
     newSessionModelDefaults: parsed.newSessionModelDefaults ?? "last-used",
@@ -139,6 +142,7 @@ function normalizeApplicationConfig(parsed: ControlUiBootstrapConfig): Applicati
     cliAgentsEnabled: Boolean(parsed.cliAgentsEnabled),
     pluginAssetsRequireAuth: parsed.pluginAssetsRequireAuth !== false,
     pluginControlUiModules: parsed.pluginControlUiModules ?? [],
+    browserTelemetry: parsed.browserTelemetry ?? null,
     pluginFrameGrants: (parsed.pluginFrameGrants ?? [])
       .filter(
         (grant): grant is ControlUiPluginFrameGrantAck =>
@@ -231,7 +235,6 @@ export function createApplicationConfigCapability(params: {
     }
   }
   loadControlUiPresentation(current.environment, seamColor, () => publishedVersion === 0);
-  // Navigation credentials need not match a bearer selected by the app.
   let authCandidates: string[] = [];
   let pending: { signal?: AbortSignal; promise: Promise<ApplicationConfig | null> } | undefined;
   const listeners = new Set<(config: ApplicationConfig) => void>();
@@ -253,14 +256,11 @@ export function createApplicationConfigCapability(params: {
         : undefined;
     },
     async refresh(options?: { ifNeeded?: boolean; signal?: AbortSignal }) {
-      // Queued bootstrap work cannot own credentials: plugin activation may
-      // request its asset grant before that queue reaches the config refresh.
       const candidates = resolveAuth();
       if (
         candidates.length !== authCandidates.length ||
         candidates.some((candidate, index) => candidate !== authCandidates[index])
       ) {
-        // Credential changes retire both cached config and in-flight authority.
         authCandidates = candidates;
         authVersion++;
         loadedAt = Number.NEGATIVE_INFINITY;
@@ -293,8 +293,6 @@ export function createApplicationConfigCapability(params: {
           return null;
         }
         const next = loaded.config;
-        // Independent callers keep their own abort signals and valid results;
-        // only the newest successful request publishes shared presentation.
         if (version < publishedVersion) {
           return next;
         }
@@ -306,8 +304,6 @@ export function createApplicationConfigCapability(params: {
         );
         const documentTerminalEnabled = readDocumentTerminalEnabled();
         if (documentTerminalEnabled !== null && next.terminalEnabled !== documentTerminalEnabled) {
-          // CSP headers cannot change on a live document. Reload in either
-          // direction so the document and accepted terminal state stay aligned.
           if (canReloadControlUiDocument()) {
             window.location.reload();
           }

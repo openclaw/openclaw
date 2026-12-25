@@ -5,7 +5,7 @@ scenario:
   surface: runtime
   coverage:
     primary:
-      - agent-runtime.hosted-tool-use
+      - agent-runtime.tool-search-discovery
       - plugins.plugin-tools
     secondary:
       - plugins.tool-plugin-invocation

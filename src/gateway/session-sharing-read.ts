@@ -1,4 +1,5 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import type { SessionMemberPermissionLevel } from "../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
@@ -103,7 +104,6 @@ export function canReceiveSessionEvent(params: {
       : undefined;
   return sessionKeys.every((sessionKey) => {
     const target = params.prepared.target(sessionKey, params.agentId);
-    // Deleted rows fail closed; their unscoped catalog invalidation still refreshes readers.
     if (!target) {
       return false;
     }
@@ -126,7 +126,6 @@ export function canReceiveSessionEvent(params: {
   });
 }
 
-/** Share caller facts across synchronous selection/role projection, never across an await. */
 export function prepareSessionSharing(
   params: Pick<SessionSharingRoleParams, "cfg" | "client">,
   prepared?: {
@@ -254,7 +253,6 @@ export type PreparedSessionSharingTargetFacts = {
   memberAccess?: Readonly<Record<string, SessionMemberPermissionLevel>>;
 };
 
-/** Consume live authority or borrow prepared source facts in one synchronous frame. */
 export function createSessionSharingConsumption(params: {
   client: GatewayClient | null;
   sharing: PreparedMutationSharing | undefined;
@@ -321,7 +319,6 @@ export function createSessionSharingConsumption(params: {
         try {
           profiles?.readCurrent();
           if (typeof prepared === "function") {
-            // The reader validates its owner after the caller check, in this consuming frame.
             current.sharing = prepared();
           } else {
             prepared?.assertCurrent();
@@ -338,7 +335,6 @@ export function createSessionSharingConsumption(params: {
   });
 }
 
-/** Worker authorization also serves callers without a connection-owned profile projection. */
 export async function prepareSessionSharingProfiles(
   client: GatewayClient | null,
   mode: "selection" | "custody" = "selection",
@@ -422,7 +418,6 @@ export async function prepareSessionSharingProfiles(
   };
 }
 
-/** Refresh changed profile facts only before the synchronous consumer has begun effects. */
 async function withCurrentSessionSharingProfiles<T>(
   client: GatewayClient | null,
   read: (profiles: PreparedSessionSharingProfiles, beginConsume: () => void) => Promise<T>,
@@ -456,7 +451,6 @@ export function createSessionSharingInputAuthority(
     return undefined;
   }
   return {
-    // Transport/source custody owns lifetime; profile selection ends at input acceptance.
     assertLifetimeCurrent: () => {},
     prepareForSourceScope: () =>
       withCurrentSessionSharingProfiles(ownedParams.client, async (profiles) => {
@@ -510,7 +504,6 @@ export function prepareProjectedSessionSharing(params: {
     identityId: string,
   ) => SessionMemberPermissionLevel | undefined;
   profiles?: Pick<PreparedSessionSharingProfiles, "readCurrent">;
-  /** Retained consumers lend current membership; viewer facts still revalidate on every call. */
   owner?: object;
 }): ProjectedSessionSharing {
   const { cfg, client, isMember } = params;
@@ -563,7 +556,6 @@ export function prepareProjectedSessionSharing(params: {
     const viewer = params.owner ?? client ?? cfg;
     const previous = projectedSharingKeys.get(viewer);
     const facts = previous?.facts;
-    // Compare live authority directly; only misses need a new fact snapshot.
     if (
       facts &&
       facts[0] === cfg &&
@@ -640,7 +632,6 @@ export function prepareProjectedSessionSharing(params: {
       },
     ),
     policy,
-    /** Connection facts follow config/access publications, independently of row revisions. */
     getCacheKey() {
       snapshot ??= readSnapshot();
       return (snapshot.key ??= JSON.stringify([
@@ -655,7 +646,6 @@ export function prepareProjectedSessionSharing(params: {
         profile && [...profile.aliases].sort(),
         policy,
         rolesEnforced,
-        // Equal effective scopes can retain different source sharing authority.
         ownerEquivalent,
       ]));
     },
@@ -692,13 +682,14 @@ export function resolveSessionListBoundary(
 export function createSessionListEntryFilter(
   params: Pick<SessionSharingRoleParams, "cfg" | "client"> & {
     membership?: ReadonlySet<string>;
+    pluginOwnerId?: string;
   },
   isCreator?: ReturnType<typeof prepareSessionCreatorProfile>,
   prepared?: { sessionCap: ReturnType<typeof operatorSessionCap> },
 ):
   | ((
       sessionKey: string | undefined,
-      entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito">,
+      entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito" | "pluginOwnerId">,
       isMember?: boolean,
     ) => boolean)
   | undefined {
@@ -707,7 +698,15 @@ export function createSessionListEntryFilter(
     return undefined;
   }
   if (boundary === "none") {
-    return () => false;
+    const pluginOwnerId = normalizeOptionalString(params.pluginOwnerId);
+    if (!pluginOwnerId) {
+      return () => false;
+    }
+    return (sessionKey, entry) =>
+      normalizeOptionalString(entry.pluginOwnerId) === pluginOwnerId &&
+      entry.createdActor?.type !== "human" &&
+      entry.incognito !== true &&
+      !isIncognitoSessionKey(sessionKey);
   }
   return createProfileSessionEntryFilter({ ...boundary, membership: params.membership }, isCreator);
 }
@@ -720,7 +719,6 @@ export function createProfileSessionEntryFilter(
   },
   isCreator?: ReturnType<typeof prepareSessionCreatorProfile>,
 ) {
-  // Unprepared filters (notably preview) may survive yields and must read current aliases.
   const creatorMatches = isCreator ?? ((actor) => isSessionCreatorProfile(actor, params.profileId));
   return (
     sessionKey: string | undefined,
@@ -732,7 +730,6 @@ export function createProfileSessionEntryFilter(
     !isIncognitoSessionKey(sessionKey) &&
     (creatorMatches(entry.createdActor) ||
       (params.sessionCap !== "none" &&
-        // Projection callbacks may pass metadata as the third argument; only true grants membership.
         (params.sessionCap !== "invited" || isMember === true) &&
         resolveSessionVisibility(entry) !== "draft"));
 }

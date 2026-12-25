@@ -8,6 +8,10 @@ export type PreparedStreamRuntime = {
   normalizeToolCallIds?: ReturnType<
     typeof installEmbeddedAttemptStreamGuards
   >["normalizeToolCallIds"];
+  measureRequestBoundaryCompaction?: ReturnType<
+    typeof installEmbeddedAttemptStreamGuards
+  >["measureRequestBoundaryCompaction"];
+  startProviderRequestPreparation?: () => void;
   cache: {
     onModelRequest?: ReturnType<typeof installEmbeddedAttemptStreamGuards>["onModelRequest"];
     getObservation?: ReturnType<
@@ -16,9 +20,7 @@ export type PreparedStreamRuntime = {
   };
   history: Awaited<ReturnType<typeof prepareEmbeddedAttemptHistory>>;
   isProbeSession: boolean;
-  /** Whether stopping at the current request boundary leaves the tool batch continuable. */
   isToolBoundarySafe?: () => boolean;
-  /** The tool named by a text call that ended the newest model reply and was scrubbed, not run. */
   lastReplyScrubbedEndingToolName?: ReturnType<
     typeof installEmbeddedAttemptStreamGuards
   >["lastReplyScrubbedEndingToolName"];

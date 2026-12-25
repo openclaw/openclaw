@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkboardAutomationNudgeService } from "./automation-nudge.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
@@ -628,7 +629,6 @@ describe("Workboard lifecycle service", () => {
           original.stop();
           await replacement.start(context);
         } else {
-          // The interval is armed only after the admitted sweep settles.
           await vi.advanceTimersByTimeAsync(60_000);
         }
         expect(runOperation).toHaveBeenCalled();
@@ -695,8 +695,6 @@ describe("Workboard lifecycle session discovery", () => {
   });
 
   it("treats a full legacy lookup page as possibly ambiguous", async () => {
-    // Keep a full page conservative even when a mock or older peer omits pagination
-    // metadata, or absent sessions could be marked missing.
     const request = vi.fn().mockResolvedValue({
       sessions: Array.from({ length: 2 }, (_, index) => ({
         key: `agent:main:dashboard:${index}`,
@@ -710,6 +708,43 @@ describe("Workboard lifecycle session discovery", () => {
     );
     expect(snapshot.complete).toBe(false);
     expect(snapshot.sessions).toHaveLength(2);
+  });
+});
+
+it("keeps a live worker start pending across an empty recovery sweep", async () => {
+  resetStore();
+  const card = await store.create({
+    title: "Slow worker admission",
+    status: "ready",
+    workspaceAccess: { unrestricted: true },
+  });
+  const requested = Promise.withResolvers<void>();
+  const accepted = Promise.withResolvers<{ runId: string }>();
+  const dispatch = dispatchAndStartWorkboardCards({
+    store,
+    subagent: {
+      run: () => {
+        requested.resolve();
+        return accepted.promise;
+      },
+    },
+    options: { maxStarts: 1 },
+  });
+  try {
+    await requested.promise;
+    await runSessionSweep({ sessions: [] });
+    await expect(store.get(card.id)).resolves.toMatchObject({
+      status: "running",
+      metadata: { automation: { launch: { phase: "prepared" } } },
+    });
+  } finally {
+    accepted.resolve({ runId: "accepted-run" });
+    await dispatch;
+  }
+  await expect(store.get(card.id)).resolves.toMatchObject({
+    status: "running",
+    runId: "accepted-run",
+    metadata: { attempts: [{ status: "running", runId: "accepted-run" }] },
   });
 });
 
@@ -854,4 +889,150 @@ describe("Workboard prepared launch restart recovery", () => {
       });
     },
   );
+});
+
+describe("Workboard lifecycle scoped reads", () => {
+  beforeEach(resetStore);
+
+  it("lists only cards linked to the requested session", async () => {
+    const linkedCard = await createLinkedCard(store, { sessionKey: "agent:main:linked" });
+    await store.create({
+      title: "Other session",
+      status: "ready",
+      sessionKey: "agent:main:other",
+    });
+
+    const cards = await store.list({ sessionKey: "agent:main:linked" });
+
+    expect(cards.map((card) => card.id)).toEqual([linkedCard.id]);
+  });
+
+  it("matches a lifecycle event by a bare subagent session suffix", async () => {
+    const linkedCard = await createLinkedCard(store, {
+      sessionKey: "subagent:workboard-suffix",
+    });
+
+    const cards = await store.list({ sessionKey: "agent:alpha:subagent:workboard-suffix" });
+
+    expect(cards.map((card) => card.id)).toEqual([linkedCard.id]);
+  });
+
+  it("matches an execution-only session by its bare suffix", async () => {
+    const linkedCard = await createLinkedCard(store, {
+      execution: execution("subagent:workboard-exec", "run-exec"),
+    });
+
+    const cards = await store.list({ sessionKey: "agent:alpha:subagent:workboard-exec" });
+
+    expect(cards.map((card) => card.id)).toEqual([linkedCard.id]);
+  });
+
+  it("retains an archived worktree with an outstanding cleanup obligation", async () => {
+    const card = await store.create({
+      title: "Archived worktree",
+      status: "done",
+      workspace: {
+        kind: "worktree",
+        path: "/tmp/managed-worktree",
+        sourcePath: "/tmp/source-worktree",
+        sourceBranch: "main",
+      },
+    });
+    await store.archive(card.id, true);
+
+    const candidateIds = (await store.list({ lifecycle: true })).map((entry) => entry.id);
+
+    expect(candidateIds).toContain(card.id);
+  });
+
+  it("excludes a worktree whose cleanup obligation is already discharged", async () => {
+    const card = await store.create({
+      title: "Discharged worktree",
+      status: "done",
+      workspace: {
+        kind: "worktree",
+        path: "/tmp/managed-worktree",
+        sourcePath: "/tmp/source-worktree",
+        sourceBranch: "main",
+      },
+    });
+    await store.update(card.id, {
+      workspace: { kind: "worktree", path: "/tmp/source-worktree" },
+    });
+
+    const candidateIds = (await store.list({ lifecycle: true })).map((entry) => entry.id);
+
+    expect(candidateIds).not.toContain(card.id);
+  });
+
+  it("preserves board filtering for lifecycle candidate reads", async () => {
+    const ops = await store.create({ title: "Ops active", status: "running", boardId: "ops" });
+    await store.create({ title: "Default active", status: "running", boardId: "default" });
+
+    const ids = (await store.list({ boardId: "ops", lifecycle: true })).map((card) => card.id);
+
+    expect(ids).toEqual([ops.id]);
+  });
+
+  it("preserves board filtering for lifecycle event reads", async () => {
+    const sessionKey = "agent:main:shared-board";
+    const ops = await createLinkedCard(store, { boardId: "ops", sessionKey });
+    await createLinkedCard(store, { boardId: "default", sessionKey });
+
+    const ids = (await store.list({ boardId: "ops", sessionKey })).map((card) => card.id);
+
+    expect(ids).toEqual([ops.id]);
+  });
+
+  it("does not hydrate provisional history from another session", async () => {
+    const { store: isolated, dbPath } = createWorkboardSqliteTestHarness();
+    try {
+      const activeKey = "agent:main:active";
+      const historyKey = "agent:main:history";
+      const active = await isolated.create({
+        title: "Active provisional card",
+        status: "running",
+        sessionKey: activeKey,
+      });
+      const history = await isolated.create({
+        title: "Settled provisional history",
+        status: "done",
+        sessionKey: historyKey,
+      });
+      const activeRunId = `workboard:${active.id}:active`;
+      await isolated.update(active.id, { runId: activeRunId });
+      await isolated.update(history.id, { runId: `workboard:${history.id}:history` });
+      const db = new DatabaseSync(dbPath);
+      db.prepare(
+        "INSERT INTO workboard_card_comments (id, card_id, ordinal, body, created_at) VALUES (?, ?, 0, '', ?)",
+      ).run("empty-provisional-history", history.id, Date.now());
+      db.close();
+
+      const cards = await isolated.list({ sessionKey: activeKey, runId: activeRunId });
+
+      expect(cards.map((card) => card.id)).toEqual([active.id]);
+    } finally {
+      await isolated.close();
+    }
+  });
+
+  it("does not decode child rows of settled history", async () => {
+    const { store: isolated, dbPath } = createWorkboardSqliteTestHarness();
+    try {
+      const active = await isolated.create({ title: "Active card", status: "running" });
+      const history = await isolated.create({ title: "Settled history", status: "done" });
+      const db = new DatabaseSync(dbPath);
+      // Full hydration would reject this empty required body; a bounded read never sees it.
+      db.prepare(
+        "INSERT INTO workboard_card_comments (id, card_id, ordinal, body, created_at) VALUES (?, ?, 0, '', ?)",
+      ).run("empty-history-body", history.id, Date.now());
+      db.close();
+
+      const candidates = await isolated.list({ lifecycle: true });
+
+      expect(candidates.map((card) => card.id)).toEqual([active.id]);
+    } finally {
+      await isolated.close();
+    }
+  });
 });

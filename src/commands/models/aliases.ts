@@ -1,6 +1,6 @@
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../../cli/command-format.js";
-import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
+import { captureRuntimeConfigAsyncReader, readConfigFileSnapshot } from "../../config/config.js";
 import { DEFAULT_MODEL_ALIASES } from "../../config/defaults.js";
 import { logConfigUpdated } from "../../config/logging.js";
 import { normalizeAgentModelMapForConfig } from "../../config/model-input.js";
@@ -63,7 +63,6 @@ export async function modelsAliasesAddCommand(
   let warning: string | undefined;
   await updateConfig(
     (cfgLocal, context) => {
-      // Alias resolution must share the snapshot whose hash fences this write.
       const resolved = resolveModelTarget({ raw: modelRaw, cfg: context.runtimeConfig });
       warning = requireKnownModelProvider(
         context.runtimeConfig,
@@ -73,7 +72,6 @@ export async function modelsAliasesAddCommand(
       const nextModels = { ...cfgLocal.agents?.defaults?.models };
       const modelKey = upsertCanonicalModelConfigEntry(nextModels, resolved, context);
       target = modelKey;
-      // Model selection folds alias case, so case variants must not collide.
       for (const [key, entry] of Object.entries(nextModels)) {
         const existing = entry?.alias?.trim();
         if (existing && existing.toLowerCase() === normalizedAlias && key !== modelKey) {
@@ -97,8 +95,18 @@ export async function modelsAliasesAddCommand(
 }
 
 export async function modelsAliasesRemoveCommand(aliasRaw: string, runtime: RuntimeEnv) {
-  const alias = normalizeAlias(aliasRaw);
-  const normalizedAlias = alias.toLowerCase();
+  const normalizedAlias = aliasRaw.trim().toLowerCase();
+  try {
+    normalizeAlias(aliasRaw);
+  } catch (err) {
+    const snap = normalizedAlias ? await readConfigFileSnapshot() : undefined;
+    const models = snap?.valid ? (snap.sourceConfig ?? snap.config).agents?.defaults?.models : {};
+    if (
+      !Object.values(models ?? {}).some((e) => e?.alias?.trim().toLowerCase() === normalizedAlias)
+    ) {
+      throw err;
+    }
+  }
   const updated = await updateConfig((cfg) => {
     const nextModels = { ...cfg.agents?.defaults?.models };
     let found = false;
@@ -109,8 +117,7 @@ export async function modelsAliasesRemoveCommand(aliasRaw: string, runtime: Runt
       }
     }
     if (!found) {
-      // Built-in aliases are runtime defaults, not authored config. Match list output's
-      // normalized model keys while retaining explicit alias opt-outs.
+      const alias = normalizeAlias(aliasRaw);
       const builtinTarget = DEFAULT_MODEL_ALIASES[normalizedAlias];
       const normalizedModels = normalizeAgentModelMapForConfig(nextModels);
       if (

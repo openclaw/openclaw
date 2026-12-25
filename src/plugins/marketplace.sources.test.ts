@@ -216,7 +216,6 @@ describe("marketplace plugins", () => {
 
   it.each([false, true])("loads a symlinked manifest with oversized=%s", async (oversized) => {
     if (process.platform === "win32") {
-      // Windows CI does not guarantee symlink support.
       return;
     }
     const manifestPath = path.join(rootDir, ".claude-plugin", "marketplace.json");
@@ -356,7 +355,6 @@ describe("marketplace plugins", () => {
       for (let read = 0; read <= Object.keys(marketplaces).length; read += 1) {
         registryRead.mockResolvedValueOnce(marketplaces);
       }
-      // Bound the unfixed recursive loader so the regression never leaves a runaway task.
       registryRead.mockResolvedValueOnce({});
       try {
         expect(await listMarketplacePlugins({ marketplace })).toEqual({
@@ -422,7 +420,9 @@ describe("marketplace plugins", () => {
       manifest: manifestFor(`${relativePlugin}${extension}`),
     });
     if (commit) {
-      runCommandWithTimeoutMock.mockResolvedValueOnce(commandSuccess);
+      runCommandWithTimeoutMock
+        .mockResolvedValueOnce(commandSuccess)
+        .mockResolvedValueOnce({ ...commandSuccess, stdout: commit });
     }
     mockSuccessfulMarketplaceInstall();
     expectMarketplaceInstallSuccess(await remoteInstall(marketplace), {

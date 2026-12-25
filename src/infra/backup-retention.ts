@@ -45,7 +45,6 @@ export function createRemoteBackupKey(nowMs = Date.now()): string {
     .replace(/\.\d{3}Z$/, "Z")}-${randomBytes(4).toString("hex")}.tar.gz`;
 }
 
-/** Only consumer-owned keys with real UTC timestamps participate in listing or deletion. */
 export function parseRemoteBackupTimestamp(key: string): number | undefined {
   const match = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-[a-f0-9]{8}\.tar\.gz$/.exec(key);
   if (!match) {
@@ -58,14 +57,13 @@ export function parseRemoteBackupTimestamp(key: string): number | undefined {
     : undefined;
 }
 
-/** Keep the newest snapshot in each selected nonempty UTC calendar bucket (Monday weeks). */
 export function selectBackupRetention(keys: readonly string[], options: BackupRetention) {
   const backups = [...new Set(keys)]
     .flatMap((key) => {
       const timestamp = parseRemoteBackupTimestamp(key);
       return timestamp === undefined ? [] : [{ key, timestamp }];
     })
-    .toSorted((a, b) => b.timestamp - a.timestamp || b.key.localeCompare(a.key));
+    .toSorted((a, b) => b.timestamp - a.timestamp);
   if (Object.values(options).every((value) => value === undefined)) {
     return { kept: backups.map(({ key }) => key), deleted: [] };
   }

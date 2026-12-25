@@ -33,6 +33,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import {
   disposeSessionReadContexts,
   identifiedClient,
@@ -53,7 +54,14 @@ type RecordedRequest = {
   body: unknown;
 };
 
-it.each([false, true])("forks a managed worktree with sandbox=%s", async (required) => {
+const modes = [
+  { required: false, native: false },
+  { required: true, native: false },
+  { required: false, native: true },
+  { required: true, native: true },
+];
+it.each(modes)("forks a managed worktree (sandbox=$required native=$native)", async (mode) => {
+  const { required, native } = mode;
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const providerDir = state.path("provider");
     fs.mkdirSync(providerDir);
@@ -61,10 +69,26 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
       rootDir: providerDir,
       pluginId: "isolated-fork-fixture",
       providerId: "isolated-fork-provider",
+      manifest: native ? { activation: { onAgentHarnesses: ["isolated-fork-fixture"] } } : {},
     });
     fs.writeFileSync(
       fixture.runtimeSource,
       `module.exports = { id: ${JSON.stringify(fixture.pluginId)}, register(api) {
+          if (${native}) {
+            api.registerAgentHarness({
+              id: ${JSON.stringify(fixture.pluginId)},
+              label: "Native side question",
+              supports: () => ({ supported: true }),
+              runAttempt: async () => { throw new Error("Unexpected turn"); },
+              runSideQuestion: async ({ sandbox, workspaceDir, preparedModelRuntime }) => {
+                if (Boolean(sandbox) !== ${required} || workspaceDir !== ${JSON.stringify(state.workspaceDir)} ||
+                    preparedModelRuntime.workspaceDir !== workspaceDir) {
+                  throw new Error("Unexpected native workspace");
+                }
+                return { text: "native-ok" };
+              },
+            });
+          }
           api.registerProvider({
             id: ${JSON.stringify(fixture.providerId)}, label: "Isolated fork transport", auth: [],
           });
@@ -75,8 +99,6 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
       offsets: [0],
       createListener: () =>
         createServer((request, response) => {
-          // Host services probe new loopback listeners (for example `GET /` from a local Go
-          // daemon); only provider-route traffic is a request this test observes.
           if (request.method !== "POST" || !request.url?.startsWith("/v1/")) {
             request.resume();
             response.writeHead(404).end();
@@ -108,8 +130,6 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
           });
         }),
     });
-    // The fork runs the parent's turn setup, which acquires the session MCP runtime the
-    // Gateway would bind.
     await bindSessionMcpRuntimeTestScheduler();
     const lifetime = new AbortController();
     try {
@@ -128,8 +148,7 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
           NO_PROXY: "127.0.0.1,localhost,::1",
         },
         async () => {
-          // Keep Vitest's lazy module transformation outside the fork's request deadline.
-          await import("../agents/btw.js");
+          await import("../agents/session-side-fork.js");
           const baseUrl = `http://127.0.0.1:${claim.port}`;
           const model = makeProviderModelFixture<"anthropic-messages">({
             provider: fixture.providerId,
@@ -138,7 +157,6 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
             api: "anthropic-messages",
             baseUrl,
             reasoning: true,
-            // The fork runs the parent's full turn setup, so it needs a real turn's window.
             contextWindow: 200_000,
             maxTokens: 4096,
           });
@@ -156,7 +174,9 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
                   prune: { idleHours: 0, maxAgeDays: 0 },
                 },
                 models: {
-                  [`${fixture.providerId}/fork-model`]: { agentRuntime: { id: "openclaw" } },
+                  [`${fixture.providerId}/fork-model`]: {
+                    agentRuntime: { id: native ? fixture.pluginId : "openclaw" },
+                  },
                 },
               },
               entries: { research: { model: `${fixture.providerId}/fork-model` } },
@@ -180,18 +200,11 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
                 [PLUGIN_ID]: { hooks: { allowConversationAccess: true } },
               },
             },
-            gateway: {
-              roles: {
-                default: "limited",
-                definitions: {
-                  limited: {
-                    agents: ["research"],
-                    scopes: ["operator.read", "operator.write"],
-                    sessions: { others: "none" },
-                  },
-                },
-              },
-            },
+            gateway: gatewayWithRole("limited", {
+              agents: ["research"],
+              scopes: ["operator.read", "operator.write"],
+              sessions: { others: "none" },
+            }),
           };
           await state.writeConfig(config);
           setRuntimeConfigSnapshot(config);
@@ -240,7 +253,6 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
           await initializeSessionReadContext(context);
           const runtime = createGatewaySubagentRuntime(() => context, {}, lifetime.signal);
           try {
-            // A persisted conversation remains forkable without any process-local parent request.
             const transcript = await SessionManager.openAsync(
               {
                 agentId: "research",
@@ -263,8 +275,6 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
               100,
             );
             await appendUser("OUTSIDE_HISTORY_WINDOW_1672", 2);
-            // A completed parent turn: the run appends its user message, then its prompt
-            // checkpoint, then the reply. A running parent is replayed from its live request.
             await appendUser("Parent question", 3);
             await transcript.appendCustomEntryAsync("openclaw.system-prompt", {
               prefix: "Stable parent instructions",
@@ -305,9 +315,15 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
             );
             expect(requests).toHaveLength(0);
 
-            await expect(forkAs(owner.id)).resolves.toMatchObject({ text: "fork-ok" });
+            const reply = await forkAs(owner.id);
             const projection = await readLocalWorkspaceProjection(worktree.id);
             expect(Boolean(projection)).toBe(required);
+            if (native) {
+              expect(reply.text).toBe("native-ok");
+              expect(requests).toHaveLength(0);
+              return;
+            }
+            expect(reply.text).toBe("fork-ok");
             expect(requests).toHaveLength(1);
             const sent = JSON.stringify(requests[0]?.body);
             expect(sent).not.toContain("DISCARDED_PRE_COMPACTION_1672");
@@ -319,7 +335,6 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
               body: {
                 model: "fork-model",
                 thinking: { type: "enabled" },
-                // The session's pinned prefix, not a prompt rebuilt for the fork.
                 system: [expect.objectContaining({ text: "Stable parent instructions" })],
                 messages: [
                   user(
@@ -327,7 +342,6 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
                   ),
                   { role: "user", content: "[Thu 1970-01-01 00:00 UTC] Parent question" },
                   { role: "assistant", content: [{ type: "text", text: "Parent answer" }] },
-                  // The question is a real turn on that prefix, sent like the parent's turns.
                   {
                     role: "user",
                     content: [

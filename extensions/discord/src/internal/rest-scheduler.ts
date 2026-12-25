@@ -11,10 +11,6 @@ import {
 export type RequestPriority = "critical" | "standard" | "background";
 export type RequestQuery = Record<string, string | number | boolean>;
 
-/**
- * Cancellation drops an attempt only while it is queued. A dispatched write
- * keeps its normal outcome, including when its caller aborts.
- */
 type ScheduledRequestState = "queued" | "dispatched" | "settled";
 
 type ScheduledRequest<TData> = {
@@ -124,7 +120,6 @@ export class RestScheduler<TData> {
     });
   }
 
-  /** Settles each request once, whether it completed, failed, or was cancelled. */
   private settleRequest(request: ScheduledRequest<TData>): void {
     if (request.state === "settled") {
       return;
@@ -135,7 +130,6 @@ export class RestScheduler<TData> {
     this.queuedRequests = Math.max(0, this.queuedRequests - 1);
   }
 
-  /** Drops a queued attempt; dispatched work settles normally. */
   private cancelQueuedRequest(request: ScheduledRequest<TData>): void {
     if (request.state !== "queued") {
       return;
@@ -328,8 +322,6 @@ export class RestScheduler<TData> {
       if (error instanceof RateLimitError && this.requeueRateLimitedRequest(queued)) {
         return;
       }
-      // A caller that cancelled during the issued attempt still learns the real
-      // transport outcome rather than a synthetic abort.
       queued.reject(error instanceof Error ? error : new Error(String(error)));
     } finally {
       bucket.active = Math.max(0, bucket.active - 1);
@@ -339,8 +331,6 @@ export class RestScheduler<TData> {
   }
 
   private requeueRateLimitedRequest(queued: ScheduledRequest<TData>): boolean {
-    // A caller that aborted while the attempt was in flight must not have its
-    // never-issued retry queued again.
     if (queued.signal?.aborted || queued.retryCount >= MAX_RATE_LIMIT_RETRIES) {
       return false;
     }
@@ -353,7 +343,6 @@ export class RestScheduler<TData> {
   }
 }
 
-/** Promise rejections always carry an Error; a non-Error abort reason uses the standard shape. */
 function abortReason(signal?: AbortSignal): Error {
   const reason = signal?.reason;
   return reason instanceof Error

@@ -17,7 +17,15 @@ import {
   readClaudeCliCredentialsCached as readClaude,
 } from "./provider-auth.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    const { closeOpenClawAgentDatabasesAsync } = await vi.importActual<
+      typeof import("../state/openclaw-agent-db-lifecycle.js")
+    >("../state/openclaw-agent-db-lifecycle.js");
+    await closeOpenClawAgentDatabasesAsync();
+    cleanup();
+  }),
+);
 
 async function writeJson(file: string, value: unknown) {
   await fs.writeFile(file, JSON.stringify(value));
@@ -441,7 +449,6 @@ describe("Copilot domain normalization", () => {
       "github.com",
       "acme.ghe.com",
     ]);
-    // Service subdomains would produce broken token-exchange hosts such as api.api.acme.ghe.com.
     const rejected = [
       "api.acme.ghe.com",
       "copilot-api.acme.ghe.com",

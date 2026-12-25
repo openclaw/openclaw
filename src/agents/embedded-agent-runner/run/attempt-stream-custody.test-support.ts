@@ -86,8 +86,6 @@ export async function createStreamCustodyFixture(
   };
   activeSession.agent.streamFn = provider;
   const repaired = vi.fn();
-  // Only preparation facts are supplied here; the installed stream, persistence,
-  // cancellation, and work owners remain the production implementations.
   const input = {
     attempt: {
       config: {},
@@ -104,7 +102,13 @@ export async function createStreamCustodyFixture(
       sessionRuntime: {
         agentSession: { activeSession },
         sessionManager: manager,
-        contextGuards: { observeRequestPressure: async () => 0, recordCacheTouch: () => {} },
+        contextGuards: {
+          observeRequestPressure: async () => ({
+            estimatedPromptTokens: 0,
+            source: "transcript_estimate",
+          }),
+          recordCacheTouch: () => {},
+        },
         isOpenAIResponsesApi: !options.thinkingRecovery,
         state: { systemPromptText: "Synthetic system prompt" },
         transcriptPolicy: options.thinkingRecovery ? { preserveSignatures: true } : {},

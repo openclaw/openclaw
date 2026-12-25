@@ -7,7 +7,6 @@ import { createTypingKeepaliveLoop } from "./typing-lifecycle.js";
 export type TypingCallbacks = {
   onReplyStart: () => Promise<void>;
   onIdle?: () => void;
-  /** Called when the typing controller is cleaned up (e.g. on NO_REPLY). */
   onCleanup?: () => void;
 };
 
@@ -17,9 +16,8 @@ export type CreateTypingCallbacksParams = {
   onStartError: (err: unknown) => void;
   onStopError?: (err: unknown) => void;
   keepaliveIntervalMs?: number;
-  /** Stop keepalive after this many consecutive start() failures. Default: 2 */
+  resolveNextKeepaliveDelayMs?: () => number | undefined;
   maxConsecutiveFailures?: number;
-  /** Maximum duration for typing indicator before auto-cleanup (safety TTL). Default: 60s */
   maxDurationMs?: number;
 };
 
@@ -59,8 +57,6 @@ export function createTypingCallbacks(params: CreateTypingCallbacksParams): Typi
       }
     }
   };
-  // Explicit refreshes and keepalive ticks share this gate so one stalled
-  // provider request cannot fan out into unbounded concurrent starts.
   let startInFlight: Promise<void> | undefined;
 
   const fireStart = async (): Promise<void> => {
@@ -77,6 +73,7 @@ export function createTypingCallbacks(params: CreateTypingCallbacksParams): Typi
   const keepaliveLoop = createTypingKeepaliveLoop({
     intervalMs: keepaliveIntervalMs,
     onTick: fireStart,
+    resolveNextDelayMs: params.resolveNextKeepaliveDelayMs,
   });
 
   const startTtlTimer = () => {
@@ -98,20 +95,17 @@ export function createTypingCallbacks(params: CreateTypingCallbacksParams): Typi
   };
 
   const onReplyStart = async () => {
-    // An explicit start opens a new cycle: a queued turn reuses these callbacks after stop.
     closed = false;
     consecutiveFailures = 0;
     tripped = false;
     clearTtlTimer();
+    const startedAt = Date.now();
     const startPromise = fireStart();
     void startPromise.then(() => {
       if (closed || tripped) {
         return;
       }
-      // Core can refresh an active reply independently of this channel loop.
-      // Restarting the interval here shifts its deadline and can outlive a
-      // provider's visible typing window between consecutive renewals.
-      keepaliveLoop.start();
+      keepaliveLoop.start(startedAt);
       startTtlTimer();
     });
     await Promise.resolve();
@@ -127,8 +121,6 @@ export function createTypingCallbacks(params: CreateTypingCallbacksParams): Typi
     if (!stop) {
       return;
     }
-    // An admitted start may publish activity after cleanup. Its terminal stop
-    // must follow that work so late acknowledgments cannot leave typing visible.
     void (async () => {
       try {
         if (startInFlight) {

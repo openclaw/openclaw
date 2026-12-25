@@ -19,7 +19,6 @@ import type { InternalSessionEntry } from "./types.js";
 type Target = { agentId: string; sessionKey: string; storePath: string; env?: NodeJS.ProcessEnv };
 type Marker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
 
-/** Check whether restart recovery has custody of the interrupted reply. */
 export async function hasSessionRestartResume(
   target: Target & { sessionId: string },
   runId: string | undefined,
@@ -41,10 +40,6 @@ export async function hasSessionRestartResume(
   );
 }
 
-/**
- * The session still names this run as its unfinished lifecycle: startup restart recovery has
- * not ruled on it yet, and always ends or resumes it when it does.
- */
 export function isRestartRecoveryPending(
   entry:
     | Pick<InternalSessionEntry, "sessionId" | "lifecycleRunId" | "status" | "endedAt">
@@ -67,7 +62,6 @@ export async function acknowledgeRestartResumeMarker(
   assertCurrent: () => void,
   refused: boolean,
 ) {
-  // A second shutdown can replace custody without rotating the chat or changing the original run.
   await patchSessionEntryCore(
     target,
     (current) => {
@@ -109,7 +103,6 @@ type InterruptedShellTarget = {
   assertCurrent: () => void;
 };
 
-/** The writer checks accepted terminal results before the Gateway continues the turn. */
 export async function reconcileInterruptedShellCalls({
   target,
   entry,
@@ -165,11 +158,11 @@ export async function recordInterruptedShellNotice(
       check: () => void,
     ) => Promise<void>;
   },
-): Promise<boolean> {
+): Promise<number> {
   const { target, entry, marker, assertCurrent } = params;
   const checked = await reconcileInterruptedShellCalls(params);
   if (!checked?.pendingShellCalls?.calls.length) {
-    return false;
+    return 0;
   }
   const pending = checked.pendingShellCalls;
   const { runId } = pending;
@@ -211,7 +204,6 @@ export async function recordInterruptedShellNotice(
       await params.deliver?.(route, idempotencyKey, check);
     }
     check();
-    // Revalidate the exact pending set and marker in the acknowledgement transaction.
     const acknowledged = await applySessionEntryOperation(
       target,
       { kind: "shell-call", runId, expected, acknowledged: { marker, pending } },
@@ -231,7 +223,7 @@ export async function recordInterruptedShellNotice(
     ) {
       throw new Error("The interrupted turn no longer owns its acknowledgement");
     }
-    return true;
+    return pending.calls.length;
   } finally {
     await prepared.release?.();
   }

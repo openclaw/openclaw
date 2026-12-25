@@ -11,9 +11,10 @@ import {
   type Accessor,
 } from "solid-js";
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
-import { isMobileBrowserPlatform, keepMobileReturnNative } from "../lib/browser-platform.ts";
+import { isMobileBrowserPlatform } from "../lib/browser-platform.ts";
 import { MAX_HUMAN_MENTIONS } from "../lib/chat/human-mentions.ts";
 import { preserveComposerActionTarget } from "../lib/composer-input.ts";
+import { clearCompositionEnd, isComposingKeyboardEvent, recordCompositionEnd } from "../lib/ime.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
@@ -53,6 +54,7 @@ import {
 } from "./command-palette-input.tsx";
 import { createPaletteResults, matchesFilter } from "./command-palette-matches.ts";
 import { createModeGlide } from "./command-palette-mode-glide.ts";
+import { keepPaletteReturnNative } from "./command-palette-mode.ts";
 import { pageDestination, selectItem } from "./command-palette-navigation.ts";
 import { CommandPaletteResult } from "./command-palette-result.tsx";
 import type { CommandPaletteState } from "./command-palette-state.ts";
@@ -82,19 +84,17 @@ function handleKeydown(
   if (event.defaultPrevented) {
     return;
   }
-  if (props.composing || event.isComposing || event.keyCode === 229) {
+  if (props.composing || isComposingKeyboardEvent(event)) {
     event.stopPropagation();
     return;
   }
-  // Picker controls keep their own Enter, arrows, and Escape. Only the shared
-  // prompt field turns a key into palette navigation or background creation.
   if (
     !(event.target instanceof HTMLTextAreaElement) ||
     event.target.id !== COMMAND_PALETTE_INPUT_ID
   ) {
     return;
   }
-  if (keepMobileReturnNative(event)) {
+  if (keepPaletteReturnNative(event, props.mode)) {
     return;
   }
   if (event.key === "Enter" && event.repeat) {
@@ -143,13 +143,11 @@ function handleKeydown(
   }
   if (event.key === "Enter" && props.searchDebouncing) {
     props.onFlushSearch();
-    // Read the applied query and retired rows, not the previous render snapshot.
     props = readProps();
   }
   const items = props.searchDebouncing ? [] : readResults(props).items;
   const activeIndex = selectedIndex(items, props.activeId);
   if (event.key === "Enter") {
-    // No matches never turns Enter into Send (or a hidden blank line).
     event.preventDefault();
     const item = items[activeIndex];
     if (item) {
@@ -171,7 +169,6 @@ function getOptionId(index: number): string {
 }
 
 function selectedIndex(items: CommandPaletteItem[], activeId: string | null) {
-  // An absent choice highlights the first current row.
   return Math.max(
     0,
     items.findIndex((item) => item.id === activeId),
@@ -190,7 +187,6 @@ function PaletteSearch(props: {
 }) {
   const current = () => props.readProps();
   const sessionSearchPending = () => isPending(props.sessionRead);
-  // A cold receipt can suspend a pending probe; owner facts keep filtering live.
   const catalogSearchPending = () =>
     Boolean(current().searchQuery.trim()) &&
     current().mode !== "compose" &&
@@ -212,11 +208,13 @@ function PaletteSearch(props: {
       pluginSearchFailed() ? t("palette.pluginSearchFailed") : null,
       current().sessionSearchFailed
         ? t("palette.searchFailed")
-        : current().sessionSearchIndexing
-          ? t("palette.searchIndexing")
-          : current().sessionSearchPartial
-            ? t("palette.searchPartial")
-            : null,
+        : current().sessionSearchPartial
+          ? t("palette.searchPartial")
+          : current().sessionSearchTruncation === "more"
+            ? t("palette.searchMore")
+            : current().sessionSearchTruncation === "none-recent"
+              ? t("palette.searchNoneRecent")
+              : null,
     ].filter((notice): notice is string => Boolean(notice));
   const searchSettled = () =>
     Boolean(current().searchQuery.trim()) &&
@@ -233,7 +231,7 @@ function PaletteSearch(props: {
   return (
     <>
       {(latest(props.sessionRead), null)}
-      {/* A cold catalog read must not hide already available commands. */}
+      {}
       <Loading>{readCatalog()}</Loading>
       <Show when={current().searchQuery.trim() && current().onSelectSession}>
         <div class="cmd-palette__filters" role="group" aria-label={t("palette.filterLabel")}>
@@ -252,11 +250,6 @@ function PaletteSearch(props: {
               </button>
             )}
           </For>
-        </div>
-      </Show>
-      <Show when={sessionSearchPending() || catalogSearchPending()}>
-        <div class="cmd-palette__empty" role="status">
-          {t(sessionSearchPending() ? "palette.searchingSessions" : "palette.searchingCommands")}
         </div>
       </Show>
       <div
@@ -399,7 +392,6 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
   let initialInput!: HTMLTextAreaElement;
   let stack!: HTMLDivElement;
   const [image, setImage] = createSignal<ImageLightboxItem | null>(null);
-  // Share one presentation snapshot; event handlers retain synchronous owner reads.
   const current = createMemo(() => props.readProps());
   const readCurrent = () => props.readProps();
   const drop = PaletteSessionDraft.createDropHandlers(() => readCurrent().draft);
@@ -411,7 +403,6 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
     (failure) => readCurrent().draft.setSubmissionError(failure),
   );
   const hideSearch = () => current().mode === "compose";
-  // The collapsing search remains mounted with its last presented projection.
   const search = createParkedProjection(current, () => !hideSearch());
   const readResults = createPaletteResults();
   const results = createMemo(() => readResults(search()));
@@ -420,7 +411,6 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
   const sessionRequest = createMemo(() => search().sessionSearchRead);
   const sessionRead = createMemo(() => sessionRequest()?.promise);
   const catalogRequest = createMemo(() => search().catalogSearchRead);
-  // Readiness may lag; it must never hold synchronous catalog invalidation.
   const catalogRead = createDeferred(() => catalogRequest()?.promise);
   const modelRequest = createMemo(() => search().modelSearchRead);
   const modelRead = createDeferred(() => modelRequest()?.promise);
@@ -462,7 +452,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
           snapshot.onToggle();
         }}
       >
-        {/* The dialog relocates its direct children; conditional rows need a stable parent. */}
+        {}
         <div ref={(element) => (stack = element)} class="cmd-palette-stack">
           <div
             id="cmd-palette-panel"
@@ -471,6 +461,9 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
             class={["cmd-palette agent-chat__input", { "cmd-palette--prompt": hideSearch() }]}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => handleKeydown(event, readCurrent, readResults, activeElement)}
+            onKeyUp={clearCompositionEnd}
+            onCompositionEnd={recordCompositionEnd}
+            onFocusOut={clearCompositionEnd}
             onDragEnter={drop.onDragenter}
             onDragLeave={drop.onDragleave}
             onDragOver={drop.onDragover}
@@ -567,13 +560,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     </div>
                   )}
                 >
-                  <Loading
-                    fallback={
-                      <div class="cmd-palette__empty" role="status">
-                        {t("palette.searchingSessions")}
-                      </div>
-                    }
-                  >
+                  <Loading>
                     <PaletteSearch
                       readProps={search}
                       readCurrentProps={readCurrent}
@@ -598,8 +585,16 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     <PaletteSessionModel draft={current().draft} revision={current()} />
                   </div>
                   <div class="agent-chat__composer-actions">
-                    <openclaw-tooltip prop:content={reason()} placement="bottom-end">
-                      <Show when={!reason()}>
+                    <openclaw-tooltip
+                      prop:content={
+                        reason() ??
+                        (isMobileBrowserPlatform()
+                          ? t("palette.startSessionBackground")
+                          : undefined)
+                      }
+                      placement="bottom-end"
+                    >
+                      <Show when={!reason() && !isMobileBrowserPlatform()}>
                         <span slot="content">
                           <ShortcutHint
                             label={t("palette.startSessionBackground")}
@@ -623,7 +618,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                           }
                         }}
                       >
-                        {/* Separate elements so the busy spin ends with its svg; see StartControl. */}
+                        {}
                         <Show when={current().draft.submitting} fallback={<Icon name="arrowUp" />}>
                           <Icon name="loader" />
                         </Show>
@@ -656,19 +651,19 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     shortcut={<Kbd keys={["↑", "↓"]} />}
                     label={t("palette.footer.navigate")}
                   />
-                  <Show when={!isMobileBrowserPlatform()}>
-                    <CommandPaletteHint
-                      shortcut={<Kbd keys="↵" />}
-                      label={t("palette.footer.select")}
-                    />
-                  </Show>
+                  <CommandPaletteHint
+                    shortcut={<Kbd keys="↵" />}
+                    label={t("palette.footer.select")}
+                  />
                 </Show>
               }
             >
-              <CommandPaletteHint
-                shortcut={<KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.modifiedEnter} />}
-                label={t("palette.footer.send")}
-              />
+              <Show when={!isMobileBrowserPlatform()}>
+                <CommandPaletteHint
+                  shortcut={<KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.modifiedEnter} />}
+                  label={t("palette.footer.send")}
+                />
+              </Show>
             </Show>
           </CommandPaletteDock>
         </div>

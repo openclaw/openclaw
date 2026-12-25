@@ -24,7 +24,6 @@ import {
 } from "./github-publication.test-support.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
-// Real Git against a local bare remote; only the GitHub REST API is simulated.
 const mocks = githubPublicationTestMocks();
 const WORKTREE_ID = "8a82bd5e-7c41-4f0e-9d2a-3b6f1c0e9a11";
 const FALLBACK = "openclaw/crisp-shrimp-8a82bd";
@@ -33,7 +32,6 @@ const READABLE = "openclaw/fix-the-publish-button-for-renamed-8a82bd";
 
 async function fallbackSession(entry: Partial<SessionEntry>) {
   let persisted: () => SessionEntry | undefined = () => undefined;
-  // The registry records the real checkout root; the session entry must name the same one.
   let repoRoot = "/repo";
   const worktree = { ...publicationWorktree(), id: WORKTREE_ID, branch: FALLBACK };
   mocks.findWorktree.mockImplementation(() => worktree);
@@ -49,7 +47,6 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
           id: WORKTREE_ID,
           branch: FALLBACK,
           repoRoot,
-          // The PR a first publication binds, as the persisted session row carries it.
           githubPullRequest: persisted()?.worktree?.githubPullRequest,
         },
       },
@@ -101,7 +98,6 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
         ? commandResult(`refs/heads/${branch}\n`)
         : { ...commandResult("", 1), stderr: Buffer.from("gh: Not Found (HTTP 404)") };
     }
-    // Binding the PR inspects the repository and the PR as GitHub returns them.
     const repository = { id: 1, full_name: "openclaw/openclaw", private: false };
     if (
       argv.includes("GET") &&
@@ -154,6 +150,9 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
     const lookup = argv.find((arg) => arg.includes("pulls?head="));
     if (lookup) {
       const head = decodeURIComponent(/head=([^&]+)/u.exec(lookup)![1]!);
+      const workspaceHead = (await workspace.git("ls-remote", remote, head.split(":")[1]!)).split(
+        /\s/u,
+      )[0];
       return commandResult(
         JSON.stringify(
           pulls
@@ -162,13 +161,16 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
                 pull.head === head &&
                 !(lookup.includes("state=open") && github.merged.has(pull.url)),
             )
-            .map((pull) => ({ html_url: pull.url, base: { ref: "main" } })),
+            .map((pull) => ({
+              html_url: pull.url,
+              head: { ref: head.split(":")[1], sha: workspaceHead, repo: repository },
+              base: { ref: "main", repo: repository },
+            })),
         ),
       );
     }
     if (argv.includes("POST") && argv.some((arg) => arg.endsWith("/pulls"))) {
       if (github.stopBeforeCreate) {
-        // The Gateway stops after the push, before GitHub sees the create request.
         github.stopBeforeCreate = false;
         throw Object.assign(new Error("Gateway stopping"), { name: "AbortError" });
       }
@@ -189,15 +191,12 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
       placements: createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() }),
     });
   const coordinator = start();
-  // The worktree, its session binding and the local branch never change name.
   const recorded = async () => ({
     registry: (await readRegistryWorktrees(process.env)).find((row) => row.id === WORKTREE_ID)
       ?.branch,
     session: session.read().worktree?.branch,
     local: await workspace.git("symbolic-ref", "--short", "HEAD"),
   });
-  // What status and the publish options show for this session. Imported after the harness:
-  // a static import loads the real GitHub identity module before the harness mocks it.
   const shown = async () => {
     const { readSharedGitHubPublication } = await import("./github-publication-shared-read.js");
     return (
@@ -231,7 +230,6 @@ describe("first publication of a generated fallback branch", () => {
 
   it("publishes to the titled branch and reuses it on the next publication", async () => {
     const f = await fallbackSession({ displayName: TITLE });
-    // The Gateway method holds the session across the request and checks it afterwards.
     const { prepareGitHubPublicationSession } =
       await import("./github-publication-availability.js");
     using held = await prepareGitHubPublicationSession(SESSION_KEY, { agentId: "main" });
@@ -241,8 +239,6 @@ describe("first publication of a generated fallback branch", () => {
     expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
     expect(await f.recorded()).toEqual(UNCHANGED);
     expect(f.titles).toEqual([`Publish ${READABLE}`]);
-    // A reload reads the persisted binding: the chat PR panel keeps the PR, not a branch offer
-    // for the fallback checkout.
     expect(f.session.read().worktree?.githubPullRequest).toMatchObject({
       url: f.pulls[0]!.url,
       head: { branch: READABLE },
@@ -284,6 +280,80 @@ describe("first publication of a generated fallback branch", () => {
     expect(await f.recorded()).toEqual(UNCHANGED);
   });
 
+  it.each(["first", "post-merge", "access denied"])(
+    "checks lost create recovery: %s",
+    async (scenario) => {
+      const f = await fallbackSession({ displayName: TITLE });
+      if (scenario !== "first") {
+        expect(await f.publish("previous")).toMatchObject({ status: "published" });
+        f.github.merged.add(f.pulls[0]!.url);
+        await f.write("next change\n");
+      }
+      const previous = f.pulls.length;
+      const transport = mocks.runCommand.getMockImplementation()!;
+      let offline = true;
+      mocks.runCommand.mockImplementation(async (args: string[], options) => {
+        const result = await transport(args, options);
+        if (offline && f.pulls.length > previous && args[0] === "gh") {
+          if (scenario === "access denied" && args.includes("repos/openclaw/openclaw")) {
+            return { ...commandResult("", 1), stderr: Buffer.from("gh: Forbidden (HTTP 403)") };
+          }
+          const reason = args.includes("POST")
+            ? "Gateway Timeout (HTTP 504)"
+            : "API rate limit exceeded (HTTP 403)";
+          return { ...commandResult("", 1), stderr: Buffer.from(reason) };
+        }
+        return result;
+      });
+      const first = await f.publish("lost-create");
+      const headCommit = await f.git("rev-parse", "HEAD");
+      expect(first.status).toBe("publishing");
+      const restarted = f.start();
+      await restarted.resumeSessionRequests();
+      if (scenario === "access denied") {
+        expect(await restarted.readAsync(first.requestId)).toMatchObject({
+          status: "failed",
+          code: "identity_changed",
+        });
+        expect(f.pulls).toHaveLength(previous + 1);
+        return;
+      }
+      expect(await restarted.readAsync(first.requestId)).toMatchObject({ status: "publishing" });
+      await f.write("new unrequested changes\n");
+      offline = false;
+      await restarted.resumeSessionRequests();
+      expect(await restarted.readAsync(first.requestId)).toMatchObject({
+        status: "published",
+        branch: READABLE,
+        headCommit,
+        url: f.pulls[previous]!.url,
+      });
+      expect(f.pulls).toHaveLength(previous + 1);
+      expect(mocks.runCommand.mock.calls.filter(([args]) => args.includes("push"))).toHaveLength(
+        previous + 1,
+      );
+    },
+  );
+
+  it("keeps a rejected create terminal even when the follow-up lookup fails", async () => {
+    const f = await fallbackSession({ displayName: TITLE });
+    f.github.refuseCreate = true;
+    let sent = false;
+    overrideCommands((args) => {
+      if (sent && args.some((arg) => arg.includes("pulls?head="))) {
+        return commandResult("", 1);
+      }
+      sent ||= args.includes("POST");
+      return undefined;
+    });
+    expect(await f.publish("rejected")).toMatchObject({
+      status: "failed",
+      code: "github_rejected",
+      nextAction: expect.stringContaining("HTTP 422"),
+    });
+    expect(f.pulls).toHaveLength(0);
+  });
+
   it("replays a failed first publication", async () => {
     const f = await fallbackSession({ displayName: TITLE });
     f.github.refuseCreate = true;
@@ -300,7 +370,6 @@ describe("first publication of a generated fallback branch", () => {
   });
 
   it("never names a branch from a chat subject, channel or space", async () => {
-    // As group ingress projects it: the group's name also becomes the session's displayName.
     const group = { subject: "Private deal room", space: "acme-internal" };
     const f = await fallbackSession({
       ...group,

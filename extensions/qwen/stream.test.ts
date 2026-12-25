@@ -1,6 +1,13 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import type { Model } from "openclaw/plugin-sdk/llm";
-import { describe, expect, it } from "vitest";
+import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
+import { describe, expect, it, vi } from "vitest";
+import { QWEN_38_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-3-8-flash.generated.js";
+import { QWEN_38_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-3-8-max.generated.js";
+import { QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-4-max.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_38_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-3-8-flash.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_38_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-3-8-max.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-4-max.generated.js";
+import { QWEN_TOKEN_PLAN_CN_BASE_URL, QWEN_TOKEN_PLAN_GLOBAL_BASE_URL } from "./models.js";
 import { createQwenThinkingWrapper, wrapQwenProviderStream } from "./stream.js";
 
 type ThinkingLevel = Parameters<typeof wrapQwenProviderStream>[0]["thinkingLevel"];
@@ -54,7 +61,7 @@ function captureProviderPayload(
   model: Model,
   thinkingLevel: ThinkingLevel,
   payload: Record<string, unknown> = {},
-  options: NonNullable<Parameters<StreamFn>[2]> & { reasoningEffort?: ThinkingLevel } = {},
+  options: NonNullable<Parameters<StreamFn>[2]> & { reasoningEffort?: ThinkingLevel | "none" } = {},
   modelId = model.id,
 ): Record<string, unknown> {
   let captured: Record<string, unknown> | undefined;
@@ -103,6 +110,94 @@ function readToolMessage(id = "call_1", reasoningContent?: string) {
 }
 
 describe("Qwen streams", () => {
+  it.each([
+    ["qwen", "qwen3.8-max", QWEN_38_MAX_DEFAULT_THINKING_LEVELS],
+    ["qwen", "qwen3.8-flash", QWEN_38_FLASH_DEFAULT_THINKING_LEVELS],
+    ["qwen-token-plan", "qwen3.8-max", QWEN_TOKEN_PLAN_QWEN_38_MAX_DEFAULT_THINKING_LEVELS],
+    ["qwen-token-plan", "qwen3.8-flash", QWEN_TOKEN_PLAN_QWEN_38_FLASH_DEFAULT_THINKING_LEVELS],
+  ] as const)(
+    "uses the generated default for omitted effort on %s/%s",
+    (provider, logical, defaults) => {
+      using lookup = vi
+        .spyOn(defaults, "get")
+        .mockImplementation((id) => (defaults.has(id) ? "low" : undefined));
+      const model = createModel("proxy/physical", { provider });
+      const payload = (level?: ThinkingLevel) =>
+        captureProviderPayload(model, level, {}, {}, logical);
+      expect(payload()).toEqual({ enable_thinking: true, reasoning_effort: "low" });
+      expect(payload("medium")).toEqual({ enable_thinking: true, reasoning_effort: "medium" });
+      lookup.mockReturnValue("off");
+      expect(payload()).toEqual({ enable_thinking: false });
+      for (const [authored, selected] of [
+        ["minimal", "low"],
+        ["high", "medium"],
+        ["max", "xhigh"],
+      ] as const) {
+        lookup.mockReturnValue(authored);
+        expect(payload()).toEqual({ enable_thinking: true, reasoning_effort: selected });
+      }
+    },
+  );
+
+  it.each([
+    ["qwen", "qwen-token-plan", QWEN_4_MAX_DEFAULT_THINKING_LEVELS],
+    ["qwen-token-plan", "qwen", QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS],
+  ] as const)(
+    "applies the authored Qwen4 %s default before caller payload overrides",
+    (provider, other, defaults) => {
+      using lookup = vi
+        .spyOn(defaults, "get")
+        .mockImplementation((id) => (defaults.has(id) ? "low" : undefined));
+      const selected = createModel("proxy/physical", { provider });
+      const logical = "qwen4-max";
+      expect(
+        captureProviderPayload(
+          selected,
+          undefined,
+          {},
+          {
+            onPayload: (payload) => {
+              expect(payload).toEqual({ enable_thinking: true, reasoning_effort: "low" });
+              if (!payload || typeof payload !== "object") {
+                throw new Error("Expected Qwen payload");
+              }
+              Object.assign(payload, { enable_thinking: false });
+            },
+          },
+          logical,
+        ),
+      ).toEqual({ enable_thinking: false });
+      expect(captureProviderPayload(selected, undefined, {}, {}, logical)).toEqual({
+        enable_thinking: true,
+        reasoning_effort: "low",
+      });
+      for (const level of ["medium", "high"] as const) {
+        expect(captureProviderPayload(selected, level, {}, {}, logical)).toEqual({
+          enable_thinking: true,
+          reasoning_effort: "high",
+        });
+      }
+      expect(
+        captureProviderPayload(selected, undefined, {}, { reasoningEffort: "none" }, logical),
+      ).toEqual({ enable_thinking: false });
+      for (const peer of [other, "bailian-token-plan"]) {
+        expect(captureProviderPayload(createModel(logical, { provider: peer }), undefined)).toEqual(
+          {
+            enable_thinking: true,
+            reasoning_effort: "high",
+          },
+        );
+      }
+      expect(captureProviderPayload(selected, undefined, {}, {}, " QWEN4-MAX ")).toEqual({
+        enable_thinking: true,
+        reasoning_effort: "high",
+      });
+      lookup.mockReturnValue("off");
+      expect(captureProviderPayload(selected, undefined, {}, {}, logical)).toEqual({
+        enable_thinking: false,
+      });
+    },
+  );
   it("preserves Qwen4-Max effort tiers through both payload passes", () => {
     const model = tokenPlanModel("qwen4-max");
     for (const [level, effort] of [
@@ -218,6 +313,86 @@ describe("Qwen streams", () => {
     });
   });
 
+  it.each(["max", "custom-tier"])(
+    "preserves an admitted %s hook edit without generating it",
+    async (effort) => {
+      for (const provider of ["qwen", "qwen-token-plan"]) {
+        const model = createModel("qwen3.8-flash", {
+          provider,
+          compat: { supportedReasoningEfforts: [effort] },
+        });
+        const send = createAsyncPayloadCapture(model, "high", () => ({}));
+        expect(await send(undefined)).toEqual({ enable_thinking: true });
+        const edited = await send(overridePayload({ reasoning_effort: effort }).onPayload);
+        expect(edited).toEqual({ enable_thinking: true, reasoning_effort: effort });
+        expect(await send(overridePayload({ reasoning_effort: "unlisted" }).onPayload)).toEqual({
+          enable_thinking: true,
+        });
+        const body = {};
+        const stream: StreamFn = (wire, _context, options) => {
+          options?.onPayload?.(body, wire);
+          return createAssistantMessageEventStream();
+        };
+        await createQwenThinkingWrapper(stream, "high")(
+          model,
+          { messages: [] },
+          overridePayload({ reasoning_effort: effort }),
+        );
+        expect(body).toEqual(edited);
+      }
+    },
+  );
+
+  it("applies the standalone model's account constraints before and after a payload hook", () => {
+    const model = createModel("qwen3.8-max", { compat: { supportedReasoningEfforts: ["low"] } });
+    const body = {};
+    const stream: StreamFn = (wire, _context, options) => {
+      options?.onPayload?.(body, wire);
+      return {} as ReturnType<StreamFn>;
+    };
+    void createQwenThinkingWrapper(stream, "max")(
+      model,
+      { messages: [] },
+      {
+        onPayload: (payload) => {
+          expect(payload).toEqual({ enable_thinking: true, reasoning_effort: "low" });
+          Object.assign(body, { reasoning_effort: "xhigh" });
+        },
+      },
+    );
+    expect(body).toEqual({ enable_thinking: true, reasoning_effort: "low" });
+  });
+
+  it.each(["in place", "returned", "replacement"] as const)(
+    "keeps a disabled Qwen alias across a switch-only hook (%s)",
+    async (kind) => {
+      const model = createModel("qwen3.8-max", {
+        compat: { reasoningEffortMap: { high: "none" } },
+      });
+      let body: unknown;
+      const stream: StreamFn = async (wire, _context, options) => {
+        const payload = {};
+        body = (await options?.onPayload?.(payload, wire)) ?? payload;
+        return createAssistantMessageEventStream();
+      };
+      await createQwenThinkingWrapper(stream, "high")(
+        model,
+        { messages: [] },
+        {
+          onPayload: (payload) => {
+            expect(payload).toEqual({ enable_thinking: false });
+            if (kind === "replacement") {
+              return { enable_thinking: true };
+            }
+            Object.assign(payload as object, { enable_thinking: true });
+            return kind === "returned" ? payload : undefined;
+          },
+        },
+      );
+      expect(body).toEqual({ enable_thinking: false });
+    },
+  );
+
   it("does not apply Qwen payload policy to an unrelated custom endpoint", () => {
     expect(wrap(createModel("qwen3.8-flash", { provider: "custom-provider" }))).toBeUndefined();
   });
@@ -236,6 +411,96 @@ describe("Qwen streams", () => {
       chat_template_kwargs: { enable_thinking: false, preserve_thinking: true },
     });
   });
+  it.each([QWEN_TOKEN_PLAN_GLOBAL_BASE_URL, QWEN_TOKEN_PLAN_CN_BASE_URL])(
+    "keeps Token Plan Flash budgets and pinned tool choices authoritative on %s",
+    (baseUrl) => {
+      const model = tokenPlanModel("proxy/selected-flash", { baseUrl });
+      const modelId = "qwen3.8-flash";
+      const capture = (options: NonNullable<Parameters<StreamFn>[2]> = {}) =>
+        captureProviderPayload(model, "xhigh", {}, options, modelId);
+      const ordinary = { enable_thinking: true, reasoning_effort: "xhigh" };
+      expect(capture()).toStrictEqual(ordinary);
+      expect(captureProviderPayload(model, undefined, {}, {}, modelId)).toStrictEqual(ordinary);
+      expect(capture({ reasoning: "low" })).toStrictEqual({
+        enable_thinking: true,
+        reasoning_effort: "low",
+      });
+      expect(capture({ reasoning: "off" })).toStrictEqual({ enable_thinking: false });
+      expect(capture(overridePayload({ thinking_budget: 512 }))).toStrictEqual({
+        enable_thinking: true,
+        thinking_budget: 512,
+      });
+      const tool = { type: "function", function: { name: "read" } };
+      expect(capture(overridePayload({ tool_choice: tool }))).toStrictEqual({
+        enable_thinking: false,
+        tool_choice: tool,
+      });
+    },
+  );
+
+  it.each([
+    ["qwen", "qwen3.8-max", "medium"],
+    ["qwen", "qwen3.8-flash", "medium"],
+    ["qwen-token-plan", "qwen3.8-max", "medium"],
+    ["qwen-token-plan", "qwen3.8-flash", "medium"],
+    ["qwen", "qwen4-max", "high"],
+  ] as const)("limits both payload passes for %s/%s", async (provider, id, next) => {
+    const model = createModel("proxy/selected", { provider, thinkingLevelMap: { xhigh: null } });
+    const capture = createAsyncPayloadCapture(model, "max", () => ({}), id);
+    const expected = { enable_thinking: true, reasoning_effort: next };
+    expect(
+      await capture((body) => {
+        expect(body).toEqual(expected);
+        Object.assign(body as object, { reasoning_effort: "xhigh" });
+      }),
+    ).toEqual(expected);
+    expect(await capture(async () => ({ reasoning_effort: "xhigh" }))).toEqual(expected);
+    const declared = createAsyncPayloadCapture(
+      { ...model, compat: { supportedReasoningEfforts: ["low", next, "xhigh"] } },
+      "low",
+      () => ({}),
+      id,
+    );
+    expect(await declared(overridePayload({ reasoning_effort: "xhigh" }).onPayload)).toEqual(
+      expected,
+    );
+    expect(await capture(async () => ({ thinking_budget: 512 }))).toEqual({
+      enable_thinking: true,
+      thinking_budget: 512,
+    });
+    const remapped = { ...model, compat: { reasoningEffortMap: { max: "low" } } };
+    const disabled = { ...model, compat: { reasoningEffortMap: { max: "none" } } };
+    const sendDisabled = createAsyncPayloadCapture(disabled, "max", () => ({}), id);
+    expect(
+      await sendDisabled(async () => ({ enable_thinking: true, reasoning_effort: "xhigh" })),
+    ).toEqual({ enable_thinking: false });
+    expect(captureProviderPayload(remapped, "max", {}, {}, id)).toEqual({
+      enable_thinking: true,
+      reasoning_effort: "low",
+    });
+    const alias = { ...model, thinkingLevelMap: { max: "xhigh", xhigh: null } };
+    expect(captureProviderPayload(alias, "max", {}, {}, id)).toEqual({
+      enable_thinking: true,
+      reasoning_effort: "xhigh",
+    });
+    for (const compat of [
+      { supportsReasoningEffort: false },
+      { supportedReasoningEfforts: [] },
+      { supportedReasoningEfforts: ["low"] },
+    ]) {
+      const limited = { ...alias, compat };
+      const send = createAsyncPayloadCapture(limited, "max", () => ({}), id);
+      const allowed = compat.supportedReasoningEfforts?.length
+        ? { enable_thinking: true, reasoning_effort: "low" }
+        : { enable_thinking: true };
+      expect(await send(overridePayload({ reasoning_effort: "xhigh" }).onPayload)).toEqual(allowed);
+      expect(await send(async () => ({ reasoning_effort: "max" }))).toEqual(allowed);
+      expect(captureProviderPayload(limited, "off", {}, {}, id)).toEqual({
+        enable_thinking: false,
+      });
+    }
+  });
+
   it("maps qwen-token-plan/qwen3.8-flash medium without changing reasoning replay", () => {
     const messages = [
       { role: "assistant", content: "done", reasoning_content: "original reasoning" },
@@ -296,6 +561,26 @@ describe("Qwen streams", () => {
     expect(wrap(createModel("gpt-5.4", { provider: "openai" }))).toBeUndefined();
   });
 
+  it("preserves Token Plan Max budgets and pinned tools across a different wire model", () => {
+    const model = tokenPlanModel("qwen4-max");
+    const capture = (options: NonNullable<Parameters<StreamFn>[2]> = {}) =>
+      captureProviderPayload(model, "xhigh", {}, options, "qwen3.8-max");
+    expect(capture()).toStrictEqual({ enable_thinking: true, reasoning_effort: "xhigh" });
+    expect(capture({ reasoning: "medium" })).toStrictEqual({
+      enable_thinking: true,
+      reasoning_effort: "medium",
+    });
+    expect(capture(overridePayload({ thinking_budget: 512 }))).toStrictEqual({
+      enable_thinking: true,
+      thinking_budget: 512,
+    });
+    const tool = { type: "function", function: { name: "read" } };
+    expect(capture(overridePayload({ tool_choice: tool }))).toStrictEqual({
+      enable_thinking: false,
+      tool_choice: tool,
+    });
+  });
+
   it("strips DeepSeek V4 replay reasoning when Token Plan thinking is off", () => {
     const captured = captureProviderPayload(tokenPlanModel("deepseek-v4-pro"), "off", {
       messages: [
@@ -310,6 +595,255 @@ describe("Qwen streams", () => {
       enable_thinking: false,
     });
   });
+
+  it.each(["deepseek-v4-pro", "glm-5", "glm-5.1", "glm-5.2"])(
+    "keeps %s thinking binary when the model disallows scalar effort",
+    async (id) => {
+      for (const compat of [
+        { supportsReasoningEffort: false },
+        { supportedReasoningEfforts: [] },
+      ]) {
+        const model = tokenPlanModel(id, { compat });
+        const capture = createAsyncPayloadCapture(model, "high", () => ({
+          reasoning_effort: "high",
+        }));
+        const enabled = { enable_thinking: true };
+        expect(
+          await capture(async (payload) => {
+            expect(payload).toEqual(enabled);
+            return { reasoning_effort: "max" };
+          }),
+        ).toEqual(enabled);
+        expect(captureProviderPayload(model, "off")).toEqual({ enable_thinking: false });
+      }
+    },
+  );
+
+  it.each([
+    ["deepseek-v4-pro", "xhigh", "high"],
+    ["glm-5", "high", "low"],
+    ["glm-5.1", "xhigh", "high"],
+    ["glm-5.2", "high", "max"],
+  ] as const)("maps %s effort once across payload hooks", async (id, requested, expected) => {
+    const map = { [requested]: expected, [expected]: requested };
+    for (const fields of [{ thinkingLevelMap: map }, { compat: { reasoningEffortMap: map } }]) {
+      const model = tokenPlanModel(id, fields);
+      const capture = createAsyncPayloadCapture(model, requested, () => ({}));
+      const mapped = { enable_thinking: true, reasoning_effort: expected };
+      expect(
+        await capture((payload) => {
+          expect(payload).toEqual(mapped);
+          return payload;
+        }),
+      ).toEqual(mapped);
+      expect(await capture(async () => ({}))).toEqual(mapped);
+    }
+  });
+
+  it.each(["deepseek-v4-pro", "glm-5.2"])(
+    "keeps an excluded %s level unavailable even with a conflicting effort map",
+    (id) => {
+      const model = tokenPlanModel(id, {
+        thinkingLevelMap: { xhigh: null, max: "max" },
+        compat: { reasoningEffortMap: { xhigh: "max" } },
+      });
+      expect(captureProviderPayload(model, "xhigh")).toEqual({
+        enable_thinking: true,
+        reasoning_effort: "high",
+      });
+    },
+  );
+
+  it("honors the declared GLM effort ladder and allowed caller replacements", async () => {
+    const model = tokenPlanModel("glm-5.2", {
+      compat: { supportedReasoningEfforts: ["low", "medium"] },
+    });
+    const capture = createAsyncPayloadCapture(model, "max", () => ({}));
+    expect(
+      await capture(async (payload) => {
+        expect(payload).toEqual({ enable_thinking: true, reasoning_effort: "medium" });
+        return { reasoning_effort: "low" };
+      }),
+    ).toEqual({ enable_thinking: true, reasoning_effort: "low" });
+  });
+
+  it.each(["deepseek-v4-pro", "glm-5.2"])(
+    "distinguishes native none from logical off for %s",
+    (id) => {
+      const model = tokenPlanModel(id, {
+        compat: {
+          supportedReasoningEfforts: ["none", "high", "max"],
+          reasoningEffortMap: { off: "high" },
+        },
+      });
+      expect(captureProviderPayload(model, "high", {}, { reasoningEffort: "none" })).toEqual({
+        enable_thinking: false,
+      });
+      expect(captureProviderPayload(model, "high", {}, { reasoning: "off" })).toEqual({
+        enable_thinking: true,
+        reasoning_effort: "high",
+      });
+      const mapped = tokenPlanModel(id, {
+        compat: { reasoningEffortMap: { off: "max", none: "low" } },
+      });
+      expect(captureProviderPayload(mapped, "high", {}, { reasoningEffort: "none" })).toEqual({
+        enable_thinking: true,
+        reasoning_effort: id === "deepseek-v4-pro" ? "high" : "low",
+      });
+    },
+  );
+
+  it.each(["deepseek-v4-pro", "glm-5.1", "glm-5.2"])(
+    "clamps only logical %s levels at a null cap",
+    (id) => {
+      const model = tokenPlanModel("proxy/alias", { thinkingLevelMap: { max: null } });
+      expect(captureProviderPayload(model, "high", {}, { reasoning: "max" }, id)).toEqual({
+        enable_thinking: true,
+        reasoning_effort: "high",
+      });
+      const binary = { enable_thinking: true };
+      expect(
+        captureProviderPayload(
+          model,
+          "high",
+          {},
+          {
+            reasoningEffort: "max",
+            onPayload: (payload) => {
+              expect(payload).toEqual(binary);
+            },
+          },
+          id,
+        ),
+      ).toEqual(binary);
+    },
+  );
+
+  it.each(["deepseek-v4-pro", "glm-5.2"])(
+    "rejects a hook-injected excluded %s effort but keeps authorized wire aliases",
+    async (id) => {
+      const model = tokenPlanModel(id, { thinkingLevelMap: { xhigh: null, max: "max" } });
+      const override = { reasoning_effort: "xhigh" };
+      const capture = createAsyncPayloadCapture(model, "high", () => ({}));
+      expect(await capture(overridePayload(override).onPayload)).toEqual({ enable_thinking: true });
+      expect(await capture(async () => override)).toEqual({ enable_thinking: true });
+      const alias = tokenPlanModel(id, { thinkingLevelMap: { xhigh: "max", max: null } });
+      expect(captureProviderPayload(alias, "xhigh")).toEqual({
+        enable_thinking: true,
+        reasoning_effort: "max",
+      });
+    },
+  );
+
+  it.each(["glm-5", "glm-5.1"])(
+    "checks %s downgrade targets while preserving mapped aliases",
+    async (id) => {
+      const model = tokenPlanModel(id, { thinkingLevelMap: { xhigh: null, max: "max" } });
+      const capture = createAsyncPayloadCapture(model, "high", () => ({}));
+      expect(await capture(async () => ({ reasoning_effort: "max" }))).toEqual({
+        enable_thinking: true,
+      });
+      const mapped = tokenPlanModel(id, { thinkingLevelMap: { high: "xhigh", xhigh: null } });
+      expect(captureProviderPayload(mapped, "high")).toEqual({
+        enable_thinking: true,
+        reasoning_effort: "xhigh",
+      });
+    },
+  );
+
+  it("keeps response options when a disabled alias restores the template after a hook", async () => {
+    const model = tokenPlanModel("qwen3.8-flash", {
+      compat: {
+        thinkingFormat: "qwen-chat-template",
+        reasoningEffortMap: { high: "none" },
+      },
+    });
+    const capture = createAsyncPayloadCapture(model, "high", () => ({}));
+    const reasoning = { enabled: true, effort: "high", max_tokens: 128, exclude: true };
+    const body = await capture(overridePayload({ reasoning }).onPayload);
+    expect(body.reasoning).toEqual({ exclude: true });
+    expect(body).toHaveProperty("chat_template_kwargs.enable_thinking", false);
+    expect(reasoning.effort).toBe("high");
+  });
+
+  it("disables a selected Qwen alias even if the chat template receives a different level", () => {
+    const model = tokenPlanModel("qwen3.8-flash", {
+      compat: {
+        thinkingFormat: "qwen-chat-template",
+        supportedReasoningEfforts: ["high"],
+        reasoningEffortMap: { xhigh: "none" },
+      },
+    });
+    expect(
+      captureProviderPayload(
+        model,
+        "xhigh",
+        { chat_template_kwargs: { enable_thinking: true, reasoning_effort: "high" } },
+        { reasoning: "max" },
+      ),
+    ).toEqual({
+      chat_template_kwargs: { enable_thinking: false, preserve_thinking: true },
+    });
+  });
+
+  it("keeps DeepSeek's top-level encoding out of chat-template effort checks", async () => {
+    const model = tokenPlanModel("deepseek-v4-pro", {
+      thinkingLevelMap: { low: "low", high: null },
+      compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts: ["low", "high"] },
+    });
+    const capture = createAsyncPayloadCapture(model, "low", () => ({
+      chat_template_kwargs: { reasoning_effort: "low" },
+    }));
+    expect(
+      await capture(async (payload) => {
+        expect(payload).toMatchObject({ chat_template_kwargs: { reasoning_effort: "low" } });
+        return { chat_template_kwargs: { reasoning_effort: "high" } };
+      }),
+    ).toEqual({ chat_template_kwargs: { enable_thinking: true, preserve_thinking: true } });
+  });
+
+  it("resolves mapped effort against the logical Token Plan model on a physical alias", () => {
+    const model = tokenPlanModel("gpt-5.1", { thinkingLevelMap: { high: "max" } });
+    expect(captureProviderPayload(model, "high", {}, {}, "glm-5.2")).toEqual({
+      enable_thinking: true,
+      reasoning_effort: "max",
+    });
+  });
+
+  it.each(["deepseek-v4-pro", "glm-5.2"])(
+    "keeps %s explicit Qwen formats free of top-level effort",
+    (id) => {
+      const binary = tokenPlanModel(id, { compat: { thinkingFormat: "qwen" } });
+      expect(
+        captureProviderPayload(binary, "high", {}, overridePayload({ reasoning_effort: "max" })),
+      ).toEqual({ enable_thinking: true });
+      const template = tokenPlanModel(id, {
+        compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts: ["high"] },
+      });
+      expect(
+        captureProviderPayload(template, "high", {
+          chat_template_kwargs: { reasoning_effort: "high" },
+        }),
+      ).toEqual({
+        chat_template_kwargs: {
+          enable_thinking: true,
+          preserve_thinking: true,
+          reasoning_effort: "high",
+        },
+      });
+      const disabled = tokenPlanModel(id, {
+        compat: { thinkingFormat: "qwen-chat-template", supportsReasoningEffort: false },
+      });
+      expect(
+        captureProviderPayload(
+          disabled,
+          "high",
+          {},
+          overridePayload({ chat_template_kwargs: { reasoning_effort: "high" } }),
+        ),
+      ).toEqual({ chat_template_kwargs: { enable_thinking: true, preserve_thinking: true } });
+    },
+  );
 
   it("backfills Kimi thinking tool-call replay", () => {
     const user = { role: "user", content: "continue" };
@@ -397,6 +931,42 @@ describe("Qwen streams", () => {
       baseStreamFn,
     );
   });
+
+  it.each([
+    ["glm-5", QWEN_TOKEN_PLAN_GLOBAL_BASE_URL, "xhigh"],
+    ["glm-5", QWEN_TOKEN_PLAN_CN_BASE_URL, "xhigh"],
+    ["glm-5.2", QWEN_TOKEN_PLAN_GLOBAL_BASE_URL, "max"],
+    ["glm-5.2", QWEN_TOKEN_PLAN_CN_BASE_URL, "max"],
+  ] as const)("preserves %s wire controls with a physical alias on %s", (modelId, baseUrl, max) => {
+    const model = tokenPlanModel("proxy/selected-glm", { baseUrl });
+    expect(captureProviderPayload(model, "max", {}, {}, modelId)).toStrictEqual({
+      enable_thinking: true,
+      reasoning_effort: max,
+    });
+    expect(captureProviderPayload(model, "high", {}, {}, modelId)).toStrictEqual({
+      enable_thinking: true,
+      reasoning_effort: "high",
+    });
+    const low = captureProviderPayload(model, "high", {}, { reasoning: "low" }, modelId);
+    expect(low).toStrictEqual({
+      enable_thinking: true,
+      reasoning_effort: "low",
+    });
+    const off = captureProviderPayload(model, "high", {}, { reasoning: "off" }, modelId);
+    expect(off).toStrictEqual({ enable_thinking: false });
+    expect(captureProviderPayload(model, undefined, {}, {}, modelId)).toStrictEqual({
+      enable_thinking: true,
+    });
+  });
+
+  it.each(["glm-5", "glm-5.2"])(
+    "leaves %s routes without compatible reasoning controls alone",
+    (modelId) => {
+      expect(wrap(tokenPlanModel(modelId, { api: "anthropic-messages" }))).toBeUndefined();
+      const disabled = tokenPlanModel(modelId, { reasoning: false });
+      expect(captureProviderPayload(disabled, "high")).toStrictEqual({});
+    },
+  );
 
   it("forces GLM tool streaming after caller hooks", () => {
     const tools = [{ type: "function", function: { name: "read", parameters: {} } }];

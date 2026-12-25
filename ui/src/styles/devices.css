@@ -1,4 +1,3 @@
-/* A device is one row: who it is and how it is, with the rest on demand. */
 .device-entry {
   --device-fact-label: 9rem;
   min-width: 0;
@@ -16,7 +15,6 @@
   transform: rotate(180deg);
 }
 
-/* Alerts follow the description on one line and wrap as a whole when they must. */
 .device-entry__line {
   display: flex;
   flex-wrap: wrap;
@@ -33,7 +31,6 @@
   white-space: normal;
 }
 
-/* A separator leads its part in the gap; at a line start it falls outside and clips away. */
 .device-entry__meta {
   display: flex;
   flex-wrap: wrap;
@@ -59,23 +56,6 @@
 
 .device-fact__line {
   display: block;
-}
-
-/* With no description the heading shares a line with its actions, at every width. */
-.settings-section__header.settings-section__header:has(.device-entry__pair) {
-  flex-flow: row wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2) var(--space-5);
-
-  .settings-section__copy {
-    flex: 0 1 auto;
-  }
-
-  .settings-section__actions {
-    width: auto;
-    margin-inline-start: auto;
-  }
 }
 
 .device-entry__body {
@@ -123,7 +103,6 @@
   font-size: var(--control-ui-text-xs);
 }
 
-/* Value and meter share one line, so meters line up down the facts. */
 .device-meter {
   display: grid;
   grid-template-columns: minmax(0, 9rem) minmax(0, 10rem);
@@ -157,7 +136,6 @@
   white-space: nowrap;
 }
 
-/* A quiet icon that fits the line, so an id row is as tall as its neighbours. */
 .device-entry .btn.chat-copy-btn {
   flex: none;
   width: 26px;
@@ -213,7 +191,6 @@
   padding-block-end: var(--space-2);
 }
 
-/* A request reads top to bottom: who and why, the decision, then what it asks for. */
 .device-entry--pending {
   flex-wrap: wrap;
   align-items: flex-start;
@@ -227,7 +204,6 @@
   flex: 1 0 100%;
 }
 
-/* An open scope hangs off its title, a step quieter, so it's clear where the scope ends. */
 .device-policy__fields,
 .device-allowlist {
   margin-inline-start: calc(var(--list-row-icon-size) + var(--space-2));
@@ -291,8 +267,6 @@ textarea.device-allowlist__input.settings-input {
   font-size: var(--control-ui-text-xs);
 }
 
-/* Save stays in reach down a long allowlist: content fades into it instead of meeting a
-   line, and its cover keeps content from showing through the scroller's bottom padding. */
 .settings-group:has(> .device-policy__save) {
   overflow: clip;
 }
@@ -342,7 +316,6 @@ textarea.device-allowlist__input.settings-input {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 
-  /* Width is scarce here: enough to show the parent, and the fields keep the rest. */
   .device-policy__fields,
   .device-allowlist {
     margin-inline-start: var(--space-3);
@@ -365,7 +338,6 @@ textarea.device-allowlist__input.settings-input {
     width: auto;
   }
 
-  /* Token rows need the width their actions take; the label sits above them. */
   .device-fact--wide > dt,
   .device-fact--wide > dd {
     grid-column: 1 / -1;
@@ -374,4 +346,60 @@ textarea.device-allowlist__input.settings-input {
   .device-fact--wide > dd {
     margin-block-start: calc(-1 * var(--space-1));
   }
+}
+
+.device-pair-setup > [hidden] {
+  display: none;
+}
+
+.device-connection-method {
+  grid-column: 1 / -1;
+  width: 100%;
+  margin-top: var(--space-3);
+}
+
+.device-connection-method .settings-segmented__btn {
+  flex: 1;
+  gap: var(--space-2);
+}
+
+.device-connection-method svg,
+.ssh-machine-note svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.ssh-machine-form {
+  display: grid;
+  gap: var(--space-4);
+  width: 100%;
+}
+
+.ssh-machine-form .field,
+.ssh-machine-form .settings-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.ssh-machine-form small {
+  font-size: var(--control-ui-text-sm);
+  color: var(--muted);
+}
+
+.ssh-machine-address {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 88px;
+  gap: var(--space-3);
+}
+
+.ssh-machine-note {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-hover);
+  color: var(--text);
+  font-size: var(--control-ui-text-sm);
+  line-height: 1.5;
 }

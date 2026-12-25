@@ -126,7 +126,6 @@ describe("gateway register option collisions", () => {
       throw new Error("gateway request aborted");
     });
     await work.run(() => parse("call", "system-presence", "--json"));
-    // Ctrl+C owns the exit; an aborted read neither prints a reply nor exits nonzero.
     expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
     expect(defaultRuntime.exit).not.toHaveBeenCalled();
   });
@@ -224,6 +223,14 @@ describe("gateway register option collisions", () => {
     await parse("call", "health", "--url", "ws://127.0.0.1:19084", "--port", "19084", "--json");
 
     expectCliError("Use either --url or --port, not both.");
+  });
+
+  it("keeps --url for text gateway health auth diagnostics", async () => {
+    const url = "ws://127.0.0.1:19084";
+    callGatewayCli.mockRejectedValueOnce(new Error("gateway auth required"));
+    emitReachableGatewayAuthDiagnostic.mockResolvedValueOnce(true);
+    await parse("health", "--url", url);
+    expect(emitReachableGatewayAuthDiagnostic.mock.calls[0]?.[0]).toMatchObject({ url });
   });
 
   it("uses the effective local port and timeout for gateway health auth diagnostics", async () => {

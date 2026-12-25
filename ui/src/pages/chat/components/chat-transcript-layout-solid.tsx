@@ -15,6 +15,7 @@ import {
   type SolidRenderLifecycle,
 } from "../solid-render-lifecycle.ts";
 import { yieldChatTask } from "../yield-chat-task.ts";
+import { createTranscriptPluginCards, TranscriptPluginCards } from "./chat-clawhub-card-updates.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import {
   TranscriptRowKeyContext,
@@ -60,7 +61,6 @@ function NativeRow(props: { value: NativeTranscriptView }): JSX.Element {
 }
 
 function RowContent(props: { value: TranscriptContent }): JSX.Element {
-  // Cut off unchanged rows before the content-kind branch and its child bindings.
   const current = createMemo(() => props.value, {
     equals: (before, next) =>
       before instanceof GuardedTranscriptItem && next instanceof GuardedTranscriptItem
@@ -120,7 +120,7 @@ function TranscriptRows(props: {
   };
   return (
     <>
-      {/* Live controls can retire before a gesture releases the accepted row model. */}
+      {}
       <div style={{ height: `${props.snapshot.headerHeight}px`, "transition-property": "none" }}>
         {props.snapshot.header}
       </div>
@@ -128,7 +128,6 @@ function TranscriptRows(props: {
         <div
           class="chat-virtual-block"
           style={{
-            // WebKit 26.4 omits ancestor transforms from top-layer CSS anchor coordinates.
             top: `${blockStart() - props.snapshot.virtualizer.options.scrollMargin}px`,
           }}
         >
@@ -137,7 +136,6 @@ function TranscriptRows(props: {
               const index = createMemo(() => virtualRow().index);
               const row = createMemo(() => props.snapshot.rows[index()]);
               const content = createMemo(() => {
-                // Content rows may replace their DOM without replacing the row model.
                 const source = row()?.kind === "content" ? props.snapshot.getContent : getContent();
                 return source(index());
               });
@@ -170,14 +168,10 @@ function TranscriptRows(props: {
                     style={{
                       "min-height":
                         active() || preparing()
-                          ? `${props.snapshot.layout.rowMinimum(index())}px`
+                          ? `var(--chat-virtual-row-minimum, ${props.snapshot.layout.rowMinimum(index())}px)`
                           : "0",
-                      // Chromium keeps a parked box for timely forecast paint; WebKit
-                      // releases it in CSS to avoid restyling hidden subtrees.
                       height: active() || preparing() ? undefined : "0",
                       position: active() ? undefined : "absolute",
-                      // A forecast row before the flow hangs above the rows between, painted
-                      // or not; one after it sits at its slot once painted.
                       top:
                         active() || (paintPreparing() && geometry().first)
                           ? undefined
@@ -193,8 +187,6 @@ function TranscriptRows(props: {
                       "margin-top":
                         !active() && paintPreparing() && gap() > 0 ? `${gap()}px` : undefined,
                       opacity: active() || paintPreparing() ? undefined : "0",
-                      // Incoming forecast rows paint at their slots while native measurement
-                      // runs; only admitted rows affect normal flow.
                       clip:
                         !active() && paintPreparing() && !before()
                           ? `rect(0, auto, ${virtualRow().size}px, auto)`
@@ -227,7 +219,6 @@ function TranscriptRows(props: {
   );
 }
 
-/** One Solid root per session, independent of the caller's render computation. */
 export class ChatTranscriptRenderer {
   private contentSource?: {
     rows: readonly TranscriptRow[];
@@ -254,7 +245,6 @@ export class ChatTranscriptRenderer {
     rows: readonly TranscriptRow<T>[],
     renderer: (row: TranscriptRow<T>) => TranscriptContent,
   ) {
-    // Geometry commits reuse content; a replaced row or renderer still refreshes it.
     if (this.contentSource?.rows !== rows || this.contentSource.renderer !== renderer) {
       this.prewarming = undefined;
       this.contentSource = { rows, renderer, getContent: (index) => renderer(rows[index]!) };
@@ -269,9 +259,7 @@ export class ChatTranscriptRenderer {
       return false;
     }
     if (!prewarmModule) {
-      // Pending code yields the current preparation slice; visible rows still render normally.
       void prewarmImport.load().catch(() => {
-        // Visible rendering remains available; the shared loader retries when online.
         prewarmModule = null;
       });
       return undefined;
@@ -307,7 +295,6 @@ export class ChatTranscriptRenderer {
     for (const retire of this.mediaDisconnect) {
       retire();
     }
-    // Moving a retained pane disconnects and reconnects within one task.
     queueMicrotask(() => {
       if (!isConnected()) {
         this.dispose();
@@ -338,10 +325,7 @@ export class ChatTranscriptRenderer {
       this.layoutEffects.delete(effect);
     };
     this.lifecycle.afterCommit((done) => {
-      // The initial tail ladder can yield between rows. Position restoration
-      // and other geometry effects keep their before-paint microtask timing.
       if (!yieldToBrowser) {
-        // Nested row islands finish their commits before geometry is read.
         queueMicrotask(() => {
           release();
           if (this.isPresented()) {
@@ -384,8 +368,6 @@ export class ChatTranscriptRenderer {
           return;
         }
         this.committed = current;
-        // Keep layout measurable, but do not paint the initial estimated range
-        // before the session owner has placed it at the correct reading edge.
         this.syncInitialPosition();
         current.layout.commitRange(
           this.element,
@@ -414,8 +396,6 @@ export class ChatTranscriptRenderer {
       element.className = "chat-thread-inner chat-thread-inner--virtual";
       element.style.visibility = next.initialPositionPending() ? "hidden" : "";
       this.element = element;
-      // This retained transcript island outlives the computation that introduces its DOM.
-      // Its session owner disposes the detached root, including while the pane is parked.
       this.disposeRoot = runWithOwner(null, () =>
         render(() => {
           const [presented, setPresented] = createSignal(this.isPresented(), { ownedWrite: true });
@@ -429,7 +409,6 @@ export class ChatTranscriptRenderer {
           });
           const lifecycle = createSolidRenderLifecycle({
             host: this,
-            // The plain owner state also fences callbacks before the signal flushes.
             presented: active,
             read: source.read,
           });
@@ -452,19 +431,21 @@ export class ChatTranscriptRenderer {
               </TranscriptMediaDisconnect>
             </TranscriptMessageElementsContext>
           );
-          // Keep the session root independent while retaining its application capabilities.
           return (
             <Show when={snapshot().applicationContext} fallback={content()} keyed>
-              {(application) => (
-                <ApplicationProvider value={application}>{content()}</ApplicationProvider>
-              )}
+              {(application) => {
+                const cards = createTranscriptPluginCards(application.gateway);
+                return (
+                  <ApplicationProvider value={application}>
+                    <TranscriptPluginCards value={cards}>{content()}</TranscriptPluginCards>
+                  </ApplicationProvider>
+                );
+              }}
             </Show>
           );
         }, element),
       );
     } else {
-      // Read the native offset before row mutations dirty layout. The later
-      // commit still accepts any sizes discovered while mounting those rows.
       next.layout.commitRange(this.element, next.virtualizer.getTotalSize() + next.headerHeight);
       this.publishPresentation?.();
       this.publish?.();

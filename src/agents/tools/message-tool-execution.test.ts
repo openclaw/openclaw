@@ -227,7 +227,6 @@ describe("registered message action source completion", () => {
         requesterAccountId: "default",
         toolContext: source,
       });
-      // The turn's reply operation keeps this fact so a later stall cannot answer again.
       const operation = createReplyOperation({
         sessionKey: identity.sessionKey,
         sessionId,
@@ -401,7 +400,8 @@ describe("message tool queued gateway delivery", () => {
   it.each([true, false])("preserves retry ownership for queued=%s", async (queued) => {
     const error = new GatewayClientRequestError({
       code: ErrorCodes.UNAVAILABLE,
-      message: "connect ECONNREFUSED",
+      message:
+        "No active WhatsApp Web listener (account: default). The connection is reconnecting and did not become ready within 10s.",
       ...(queued ? { details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED } } : {}),
     });
     const { tool, runMessageAction } = createFailingMessageTool(error);
@@ -415,7 +415,7 @@ describe("message tool queued gateway delivery", () => {
         status: "delivery_queued",
         delivered: false,
         message:
-          "Delivery is pending: connect ECONNREFUSED. The gateway owns retry or reconciliation; delivery is not yet confirmed. Do not resend it.",
+          "Delivery is pending: No active WhatsApp Web listener (account: default). The connection is reconnecting and did not become ready within 10s. Do not resend it.",
       },
     });
     await tool.execute("send-again", { action: "send", message: "hello" });
@@ -759,10 +759,16 @@ describe("message tool group thread replies", () => {
     expect(received).toEqual([expect.objectContaining({ message: "", location })]);
   });
 
-  it.each(["telegram", "slack", "discord"] as const)(
-    "labels source replies and observes only successful final text in the originating %s thread",
-    async (channel) => {
+  it.each([
+    ["telegram", undefined, undefined],
+    ["slack", "all", true],
+    ["slack", "off", false],
+    ["discord", undefined, undefined],
+  ] as const)(
+    "labels source replies and observes only successful final text in the originating %s thread (replies %s)",
+    async (channel, replyToMode, sameChannelThreadRequired) => {
       const sourceThread = channel === "discord" ? "123" : "42";
+      const sentThread = replyToMode === "off" ? undefined : sourceThread;
       registerMessageChannel({
         ...createChannelTestPluginBase({ id: channel }),
         threading: { threadAddressing: channel === "slack" ? "message" : "address" },
@@ -806,7 +812,7 @@ describe("message tool group thread replies", () => {
                   ? {}
                   : {
                       [channel === "slack" ? "replyToId" : "threadId"]:
-                        typeof params.threadId === "string" ? params.threadId : sourceThread,
+                        typeof params.threadId === "string" ? params.threadId : sentThread,
                     }),
               },
               { channelId: channel },
@@ -830,7 +836,7 @@ describe("message tool group thread replies", () => {
               ok: true,
               messageId: hookResult?.cancel ? "suppressed" : "outbound-1",
               receipt: {
-                threadId: params.threadId === null ? undefined : (params.threadId ?? sourceThread),
+                threadId: params.threadId === null ? undefined : (params.threadId ?? sentThread),
               },
             },
             dryRun: false,
@@ -845,13 +851,31 @@ describe("message tool group thread replies", () => {
             : { ...common, kind: "action", action };
         },
       );
+      const identity = {
+        agentId: "reviewer",
+        runId: `group-${channel}-${replyToMode}`,
+        sessionKey: `agent:reviewer:${channel}:group:123:thread:${sourceThread}`,
+      };
       const tool = createMessageTool({
         config: {},
-        agentSessionKey: `agent:reviewer:${channel}:group:123:thread:${sourceThread}`,
+        agentSessionKey: identity.sessionKey,
+        runId: identity.runId,
+        messageActionTurnCapability: mintMessageActionTurnCapability({
+          ...identity,
+          toolContext: {
+            currentChannelProvider: channel,
+            currentChannelId: "123",
+            currentMessagingTarget: "123",
+            currentThreadTs: sourceThread,
+            replyToMode,
+            sameChannelThreadRequired,
+          },
+        }),
         currentChannelProvider: channel,
         currentChannelId: "123",
         currentMessagingTarget: "123",
         currentThreadTs: sourceThread,
+        replyToMode,
       });
       const participant = { agentId: "reviewer", name: "Reviewer" };
       await withGroupThreadTurn(
@@ -873,6 +897,7 @@ describe("message tool group thread replies", () => {
           await send({ message: "Other room", target: "999" });
           await send({ message: "Other thread", target: "123", threadId: "99" });
           await send({ message: "Top-level send", target: "123", threadId: null });
+          await send({ message: "Source-thread send", target: "123", threadId: sourceThread });
           await send({ message: "Redirected reply" });
           await send({ message: "NO_REPLY" });
           await send({ mediaUrl: "https://example.com/group-thread.png" });
@@ -901,7 +926,8 @@ describe("message tool group thread replies", () => {
         `**Reviewer**\n${"a".repeat(3_986)}🥐 Pass-through hook`,
         "Other room",
         "Other thread",
-        "Top-level send",
+        replyToMode === "off" ? "**Reviewer**\nTop-level send" : "Top-level send",
+        "**Reviewer**\nSource-thread send",
         "**Reviewer**\nRedirected reply",
         "**Reviewer**\nNO_REPLY",
         "**Reviewer**\n",
@@ -912,6 +938,8 @@ describe("message tool group thread replies", () => {
         [{ text: "Final reply" }],
         [{ text: "**Reviewer**\nRewritten visible final" }],
         [{ text: `**Reviewer**\n${"a".repeat(3_986)}` }],
+        ...(replyToMode === "off" ? [[{ text: "Top-level send" }]] : []),
+        [{ text: "Source-thread send" }],
         [{ text: "NO_REPLY" }],
         [{ mediaUrl: "https://example.com/group-thread.png" }],
         [{ text: "Edited final" }],
