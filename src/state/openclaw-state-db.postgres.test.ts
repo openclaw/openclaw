@@ -346,8 +346,10 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         outcome: "destroyed",
         chargedSeconds: 12,
       } as const;
-      await store.guestTicket({ kind: "settle", receipt }, admit);
-      await store.guestTicket({ kind: "settle", receipt }, admit);
+      const [settled] = await store.guestTicket({ kind: "settle", receipt }, admit);
+      expect(settled).toMatchObject({ changed: true, heldSeconds: 0, chargedSeconds: 12 });
+      const [settledReplay] = await store.guestTicket({ kind: "settle", receipt }, admit);
+      expect(settledReplay).not.toHaveProperty("changed");
       expect(
         (
           await client.query(
@@ -372,6 +374,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       const ids = (tickets: readonly { operationId: string }[]) =>
         tickets.map((t) => t.operationId);
       expect(ids(first.head)).toEqual(ids(waiting.slice(0, 64)));
+      expect(ids(await store.guestTicket({ kind: "head" }, admit))).toEqual(ids(first.head));
       expect(ids(second.head)).toEqual(ids(first.head));
       expect(ids([...first.backlog, ...second.backlog])).toEqual(
         ids(waiting.slice(64).toReversed()),

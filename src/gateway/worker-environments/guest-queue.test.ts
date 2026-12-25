@@ -456,6 +456,204 @@ describe("guest worker queue", () => {
       heldSeconds: 0,
     });
   });
+  it.each(["empty", "cancelled"] as const)(
+    "admits a short waiter after a receipt from a sweep with a stale %s head",
+    async (head) => {
+      const first = job(1),
+        old = job(2);
+      const clock = createGatewaySchedulerClock(testState.nowMs);
+      const entered = createDeferred(),
+        terminal = createDeferred();
+      const inspect = vi.fn<GuestWorkerRoute["reconcile"]>(async (ticket) => {
+        if (ticket.operationId !== first.operationId) {
+          return undefined;
+        }
+        entered.resolve();
+        await terminal.promise;
+        return receipt(ticket, 5);
+      });
+      const launch = vi.fn<GuestWorkerRoute["launch"]>(async () => {});
+      const service = createService(createProvider(), {
+        scheduler: createTestGatewayScheduler(clock.clock),
+        reconcileIntervalMs: undefined,
+        guestWorkers: {
+          limits: { slots: 1, queueSeconds: 10, leaseSeconds: 120, dailySeconds: 240 },
+          isCurrent: () => true,
+          launch,
+          reconcile: inspect,
+        },
+      });
+      const queue = service.guestQueue!,
+        passes = vi.spyOn(queue, "reconcile");
+      await queue.submit(first);
+      service.start();
+      await passes.mock.results[0]!.value;
+      if (head === "empty") {
+        testState.nowMs += 60_000;
+        await clock.advanceBy(60_000);
+      } else {
+        await queue.submit(old);
+      }
+      const waiter = job(3);
+      try {
+        await entered.promise;
+        if (head === "cancelled") {
+          await queue.cancel(old);
+        }
+        await queue.submit(waiter);
+        await passes.mock.results.at(-1)!.value;
+        expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([first.operationId]);
+        expect(inspect).toHaveBeenCalledTimes(1);
+      } finally {
+        terminal.resolve();
+      }
+      for (const [i, p] of passes.mock.results.entries()) {
+        expect(i).toBeLessThan(6);
+        await p.value;
+      }
+      expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([
+        first.operationId,
+        waiter.operationId,
+      ]);
+      expect(inspect).toHaveBeenCalledTimes(1);
+      expect(await queue.submit(first)).toMatchObject({
+        outcome: "destroyed",
+        heldSeconds: 0,
+        chargedSeconds: 5,
+      });
+    },
+  );
+  it("coalesces concurrent settlements behind a captured FIFO read and finishes manual handoff", async () => {
+    const workers = Array.from({ length: 4 }, (_, i) => job(i));
+    const waiters = Array.from({ length: 4 }, (_, i) => job(i + 4));
+    const gates = new Map(workers.map((request) => [request.operationId, createDeferred()]));
+    const lookup = vi.fn<GuestWorkerRoute["reconcile"]>(async (ticket) => {
+      const gate = gates.get(ticket.operationId);
+      if (!gate) {
+        return undefined;
+      }
+      await gate.promise;
+      return receipt(ticket, 7);
+    });
+    const { queue, launch } = setup({
+      limits: { slots: 4, queueSeconds: 10, leaseSeconds: 120, dailySeconds: 240 },
+      reconcile: lookup,
+    });
+    for (const worker of workers) {
+      await queue.submit(worker);
+    }
+    await queue.reconcile();
+    const captured = createDeferred(),
+      release = createDeferred();
+    let reads = 0,
+      settlements = 0;
+    const real = testState.store.guestTicket.bind(testState.store);
+    vi.spyOn(testState.store, "guestTicket").mockImplementation(async (input, admit) => {
+      const result = await real(input, admit);
+      if (input.kind === "head" && ++reads === 1) {
+        captured.resolve();
+        await release.promise;
+      }
+      if (input.kind === "settle" && result[0]?.changed) {
+        settlements++;
+      }
+      return result;
+    });
+    const manual = queue.reconcile();
+    try {
+      gates.get(workers[0]!.operationId)!.resolve();
+      await captured.promise;
+      for (const waiter of waiters) {
+        await queue.submit(waiter);
+      }
+      for (const gate of gates.values()) {
+        gate.resolve();
+      }
+      await vi.waitFor(() => expect(settlements).toBe(workers.length));
+      expect(launch).toHaveBeenCalledTimes(4);
+    } finally {
+      for (const gate of gates.values()) {
+        gate.resolve();
+      }
+      release.resolve();
+      await manual;
+    }
+    expect(reads).toBe(2);
+    expect(lookup).toHaveBeenCalledTimes(workers.length);
+    expect(launch.mock.calls.map(([ticket]) => ticket.operationId)).toEqual(
+      [...workers, ...waiters].map((r) => r.operationId),
+    );
+  });
+  it("keeps capacity held on settlement failure and admits from FIFO on a successful retry", async () => {
+    const first = job(1),
+      waiter = job(2);
+    const { queue, launch } = setup({
+      limits: { slots: 1, queueSeconds: 10, leaseSeconds: 120, dailySeconds: 240 },
+      reconcile: async (t) => receipt(t, 8),
+    });
+    await queue.submit(first);
+    await queue.submit(waiter);
+    await queue.reconcile();
+    let fail = true;
+    const read = vi.fn();
+    const real = testState.store.guestTicket.bind(testState.store);
+    vi.spyOn(testState.store, "guestTicket").mockImplementation(async (input, admit) => {
+      if (input.kind === "settle" && fail) {
+        fail = false;
+        throw new Error("settlement unavailable");
+      }
+      if (input.kind === "head") {
+        read();
+      }
+      return real(input, admit);
+    });
+    await expect(queue.reconcile()).rejects.toThrow(/settlement unavailable/);
+    expect(read).not.toHaveBeenCalled();
+    expect(await queue.submit(first)).toMatchObject({
+      outcome: null,
+      heldSeconds: 120,
+      chargedSeconds: 0,
+    });
+    expect(launch).toHaveBeenCalledTimes(1);
+    await queue.reconcile();
+    expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([
+      first.operationId,
+      waiter.operationId,
+    ]);
+    expect(await queue.submit(first)).toMatchObject({ outcome: "destroyed", chargedSeconds: 8 });
+  });
+  it("does not admit a waiter when close precedes the committed settlement reply", async () => {
+    const first = job(1),
+      waiter = job(2);
+    const committed = createDeferred(),
+      release = createDeferred();
+    const { queue, service, launch } = setup({
+      limits: { slots: 1, queueSeconds: 10, leaseSeconds: 120, dailySeconds: 240 },
+      reconcile: async (t) => receipt(t, 3),
+    });
+    await queue.submit(first);
+    const passes = vi.spyOn(queue, "reconcile");
+    service.start();
+    await passes.mock.results[0]!.value;
+    const real = testState.store.guestTicket.bind(testState.store);
+    vi.spyOn(testState.store, "guestTicket").mockImplementation(async (input, admit) => {
+      const result = await real(input, admit);
+      if (input.kind === "settle") {
+        committed.resolve();
+        await release.promise;
+      }
+      return result;
+    });
+    try {
+      await queue.submit(waiter);
+      await committed.promise;
+      service.beginClose();
+    } finally {
+      release.resolve();
+      await Promise.allSettled(passes.mock.results.map((p) => p.value));
+    }
+    expect(launch.mock.calls.map(([ticket]) => ticket.operationId)).toEqual([first.operationId]);
+  });
   it("leaves ordinary worker profiles outside guest admission", () => {
     expect(createService(createProvider()).guestQueue).toBeUndefined();
   });

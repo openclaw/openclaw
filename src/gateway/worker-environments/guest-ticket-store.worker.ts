@@ -8,7 +8,11 @@ import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-
 import { createSqliteSchemaEnsurer } from "../../infra/sqlite-schema-ensure.js";
 import { ensureStatePostgresFragment } from "../../state/openclaw-state-db-engine.js";
 import { getOpenClawStateFeatureSchemaSql } from "../../state/openclaw-state-feature-schema.js";
-import type { GuestTicketCommand, GuestWorkerTicket } from "./guest-ticket.js";
+import {
+  guestTicketPageSize,
+  type GuestTicketCommand,
+  type GuestWorkerTicket,
+} from "./guest-ticket.js";
 
 const table = "worker_guest_tickets";
 const dayMs = 86_400_000;
@@ -93,16 +97,21 @@ export function sweepGuestTickets(db: EngineConnection, now: number, beforeSeque
 
   const live = query.selectFrom(table).where("settled_at_ms", "is", null);
   const waiting = live.where("granted_at_ms", "is", null).selectAll();
-  const pageSize = 64;
-  const head = executeSqliteQuerySync(db, waiting.orderBy("sequence").limit(pageSize)).rows;
-  const boundary = head.at(pageSize - 1);
+  const head = executeSqliteQuerySync(
+    db,
+    waiting.orderBy("sequence").limit(guestTicketPageSize),
+  ).rows;
+  const boundary = head.at(guestTicketPageSize - 1);
   let backlog: typeof head = [];
   if (boundary) {
     let page = waiting.where("sequence", ">", boundary.sequence);
     if (beforeSequence !== undefined) {
       page = page.where("sequence", "<", beforeSequence);
     }
-    backlog = executeSqliteQuerySync(db, page.orderBy("sequence", "desc").limit(pageSize)).rows;
+    backlog = executeSqliteQuerySync(
+      db,
+      page.orderBy("sequence", "desc").limit(guestTicketPageSize),
+    ).rows;
   }
   return {
     active: executeSqliteQuerySync(
@@ -110,9 +119,8 @@ export function sweepGuestTickets(db: EngineConnection, now: number, beforeSeque
       live.where("granted_at_ms", "is not", null).selectAll(),
     ).rows.map(ticket),
     head: head.map(ticket),
-    fullHead: boundary !== undefined,
     backlog: backlog.map(ticket),
-    nextBefore: backlog.at(pageSize - 1)?.sequence,
+    nextBefore: backlog.at(guestTicketPageSize - 1)?.sequence,
   };
 }
 
@@ -136,6 +144,11 @@ export function applyGuestTicketCommand(
       query.updateTable(table).set(patch).where("operation_id", "=", id).returningAll(),
     ).rows.map(project);
 
+  if (command.kind === "head") {
+    return executeSqliteQuerySync(db, waiting.selectAll().limit(guestTicketPageSize)).rows.map(
+      ticket,
+    );
+  }
   if (command.kind === "submit") {
     expireWaiting(db, query, now);
   }
@@ -250,11 +263,15 @@ export function applyGuestTicketCommand(
     }
     return [ticket(current)];
   }
-  return update(operationId, {
-    outcome,
-    settled_at_ms: now,
-    receipt_id: receiptId,
-    charged_seconds: chargedSeconds,
-    held_seconds: 0,
-  });
+  return update(
+    operationId,
+    {
+      outcome,
+      settled_at_ms: now,
+      receipt_id: receiptId,
+      charged_seconds: chargedSeconds,
+      held_seconds: 0,
+    },
+    changedTicket,
+  );
 }
