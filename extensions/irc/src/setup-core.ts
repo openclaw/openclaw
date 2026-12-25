@@ -93,24 +93,9 @@ export function setIrcGroupAccess(
   });
 }
 
-function findSavedAccountKey(cfg: CoreConfig, accountId: string): string | undefined {
-  return accountId === DEFAULT_ACCOUNT_ID
-    ? undefined
-    : resolveAccountKey(cfg.channels?.irc?.accounts, accountId, normalizeAccountId, undefined, {
-        channelId: channel,
-      });
-}
-
 export const ircSetupAdapter: ChannelSetupAdapter = {
   singleAccountKeysToMove: ["password"],
   resolveAccountId: ({ accountId }) => normalizeAccountId(accountId),
-  prepareAccountConfigInput: ({ cfg, accountId, input }) => {
-    const savedKey = findSavedAccountKey(cfg, accountId);
-    const keepsPassword =
-      accountId === DEFAULT_ACCOUNT_ID ||
-      (savedKey && cfg.channels?.irc?.accounts?.[savedKey]?.password);
-    return keepsPassword ? input : { password: "", ...input };
-  },
   applyAccountName: ({ cfg, accountId, name }) =>
     applyAccountNameToChannelSection({
       cfg,
@@ -120,7 +105,7 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
     }),
   validateInput: (params) =>
     validateIrcRequiredSetupInput(params) ?? validateIrcPortInput(params.input),
-  applyAccountConfig: ({ cfg, accountId, input }) => {
+  applyAccountConfig: ({ cfg, previousCfg = cfg, accountId, input }) => {
     const setupInput = input as IrcSetupInput;
     const namedConfig = applyAccountNameToChannelSection({
       cfg,
@@ -140,7 +125,7 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
       nick: setupInput.nick?.trim(),
       username: setupInput.username?.trim(),
       realname: setupInput.realname?.trim(),
-      password: setupInput.password?.trim() || undefined,
+      password: setupInput.password?.trim(),
       channels: setupInput.channels,
     };
     const { host, port, tls, ...settings }: Partial<IrcAccountConfig> = Object.fromEntries(
@@ -148,10 +133,14 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
         ([key]) => key === "enabled" || setupInput[key as keyof IrcSetupInput] !== undefined,
       ),
     );
-    const irc = cfg.channels?.irc;
+    const irc = previousCfg.channels?.irc;
     const isDefault = accountId === DEFAULT_ACCOUNT_ID;
-    const savedKey = findSavedAccountKey(cfg, accountId);
-    const saved = isDefault ? irc : mergeIrcAccountConfig(cfg, accountId);
+    const savedKey = isDefault
+      ? undefined
+      : resolveAccountKey(irc?.accounts, accountId, normalizeAccountId, undefined, {
+          channelId: channel,
+        });
+    const saved = isDefault ? irc : mergeIrcAccountConfig(previousCfg, accountId);
     const keepsConnection =
       (isDefault || savedKey) &&
       !setupInput.useEnv &&

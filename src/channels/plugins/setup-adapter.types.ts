@@ -25,6 +25,7 @@ export type ChannelSetupAdapter<Input extends { name?: string } = ChannelSetupIn
   }) => OpenClawConfig;
   applyAccountConfig: (params: {
     cfg: OpenClawConfig;
+    previousCfg?: OpenClawConfig;
     accountId: string;
     input: Input;
   }) => OpenClawConfig;
