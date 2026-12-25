@@ -502,45 +502,70 @@ describe("progress card model selection", () => {
     expect(routes).toEqual([backup]);
     expect(loadSessionEntry(scope())?.quotaSuspension).toBeUndefined();
   });
-  it.each(["notice", "pending", "answered primary", "denied origin", "denied fallback"])(
-    "respects operator model limits: %s",
-    async (state) => {
-      if (state === "answered primary") {
-        await send();
-        await drain();
-        expect(routes).toEqual([primary]);
-        routes.length = 0;
-      } else if (state === "notice" || state === "denied fallback") {
-        await fallback();
-      } else {
-        await pick(backup);
-        if (state === "pending") {
-          await pick(primary);
-        }
+  const limited = ["role default", "forbidden pick", "role fallback", "locked chat"];
+  it.each([
+    "notice",
+    "pending",
+    "answered primary",
+    "denied origin",
+    "denied fallback",
+    ...limited,
+  ])("respects operator model limits: %s", async (state) => {
+    const other = "openai/gpt-4.1-mini";
+    const roleFallback = state === "role fallback";
+    if (roleFallback) {
+      testState.agentConfig = { model: { primary, fallbacks: [other, backup] } };
+      await prepareGatewayReplyRuntimeForTest({ force: true });
+    } else if (state === "answered primary") {
+      await send();
+      await drain();
+      expect(routes).toEqual([primary]);
+      routes.length = 0;
+    } else if (state === "notice" || state === "denied fallback") {
+      await fallback();
+    } else if (!limited.includes(state)) {
+      await pick(backup);
+      if (state === "pending") {
+        await pick(primary);
       }
-      const allowPrimary = state === "denied origin" || state === "denied fallback";
-      if (!allowPrimary) {
-        expect(loadSessionEntry(scope())?.modelOverride).toBeUndefined();
+    }
+    const allowPrimary = state === "denied origin" || state === "denied fallback";
+    if (!allowPrimary) {
+      expect(loadSessionEntry(scope())?.modelOverride).toBeUndefined();
+    }
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "limited-operator",
+      scopes: ["operator.read", "operator.write"],
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg: getRuntimeConfig(),
+        policy: { allow: roleFallback ? [other, backup] : [allowPrimary ? primary : backup] },
+      }),
+    });
+    gatewayReplyMock.mockImplementation((ctx, opts, cfg) =>
+      getReplyFromConfig(
+        ctx,
+        { ...opts, operatorAuthority },
+        withFullRuntimeReplyConfig(cfg ?? getRuntimeConfig()),
+      ),
+    );
+    if (limited.includes(state)) {
+      if (state === "forbidden pick") {
+        await pick(other);
       }
-      const operatorAuthority = createTestOperatorAuthority({
-        profileId: "limited-operator",
-        scopes: ["operator.read", "operator.write"],
-        modelPolicy: prepareOperatorModelPolicy({
-          cfg: getRuntimeConfig(),
-          policy: { allow: [allowPrimary ? primary : backup] },
-        }),
-      });
-      gatewayReplyMock.mockImplementation((ctx, opts, cfg) =>
-        getReplyFromConfig(
-          ctx,
-          { ...opts, operatorAuthority },
-          withFullRuntimeReplyConfig(cfg ?? getRuntimeConfig()),
-        ),
-      );
-      await refresh();
-      expect(routes).toEqual(state === "notice" ? [backup] : []);
-    },
-  );
+      if (roleFallback) {
+        failureReason = "model_not_found";
+      }
+      await send();
+      await drain();
+      expect(routes.splice(0)).toEqual(roleFallback ? [other, backup] : [backup]);
+      if (state === "locked chat") {
+        await patchSessionEntryCore(scope(), () => ({ modelSelectionLocked: true }));
+      }
+    }
+    await refresh();
+    const allowed = state === "notice" || (limited.includes(state) && state !== "locked chat");
+    expect(routes).toEqual(allowed ? [backup] : []);
+  });
   it("uses the primary after chat recovers", async () => {
     await fallback();
     failureReason = undefined;

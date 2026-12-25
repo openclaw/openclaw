@@ -476,10 +476,37 @@ export async function createModelSelectionState(params: {
     }
     ({ provider, model } = allowedInitialSelection);
   }
+  let operatorModelOverride = false;
+  const operatorDefault = (modelId: string) =>
+    resolveOperatorModelDefault({
+      cfg,
+      agentId: params.agentId,
+      manifestPlugins: runtimeModelNormalization.manifestPlugins,
+      policy: operatorAuthority?.modelPolicy,
+      model: { provider, model: modelId },
+      allows: visibilityPolicy.allows,
+    });
   let refreshProfileId: string | undefined;
   let refreshFallbackSelected = false;
   if (refresh && model) {
     const { agentId } = params;
+    const lastStart =
+      refresh.fallbackNotice?.selectedModel ??
+      (refresh.modelProvider &&
+        refresh.model &&
+        buildModelCatalogRef(refresh.modelProvider, refresh.model));
+    const role = !sessionEntry?.modelSelectionLocked && operatorDefault(model);
+    if (
+      role &&
+      lastStart &&
+      (role.provider !== provider || role.model !== model) &&
+      areRuntimeModelRefsEquivalent(buildModelCatalogRef(role.provider, role.model), lastStart, {
+        config: cfg,
+      })
+    ) {
+      ({ provider, model } = role);
+      operatorModelOverride = true;
+    }
     const origin = { provider, model };
     const policy = resolveSessionModelFallbackAvailability(
       cfg,
@@ -532,22 +559,12 @@ export async function createModelSelectionState(params: {
     }
   }
 
-  let operatorModelOverride = false;
   if (model && (refresh || !params.hasModelDirective)) {
     const selection =
-      refresh || modelSelectionLocked
-        ? { provider, model }
-        : resolveOperatorModelDefault({
-            cfg,
-            agentId: params.agentId,
-            manifestPlugins: runtimeModelNormalization.manifestPlugins,
-            policy: operatorAuthority?.modelPolicy,
-            model: { provider, model },
-            allows: visibilityPolicy.allows,
-          });
+      refresh || modelSelectionLocked ? { provider, model } : operatorDefault(model);
     admitOperatorTurnModel(operatorAuthority, selection);
     assertOperatorModelAllowed(operatorAuthority, selection);
-    operatorModelOverride = selection.provider !== provider || selection.model !== model;
+    operatorModelOverride ||= selection.provider !== provider || selection.model !== model;
     ({ provider, model } = selection);
   }
 
