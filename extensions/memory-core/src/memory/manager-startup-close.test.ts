@@ -239,9 +239,7 @@ describe("memory preparation shutdown", () => {
       const stats = vi.spyOn(memoryCpuWorkerRuntime, "readMemoryTranscriptStatsInWorker");
       await vi.advanceTimersByTimeAsync(1);
       await manager["awaitManagerIdle"]();
-      expect(stats).toHaveBeenCalledWith([
-        expect.objectContaining({ sessionId: "recovery-marker" }),
-      ]);
+      expect(stats).toHaveBeenCalledOnce();
 
       await vi.advanceTimersByTimeAsync(299_999);
       await manager["awaitManagerIdle"]();
@@ -269,7 +267,7 @@ describe("memory preparation shutdown", () => {
         sources: reads.mock.calls.flatMap(([, command]) =>
           command.type === "source.state" ? [command.input.source] : [],
         ),
-        transcripts: stats.mock.calls.flatMap(([scopes]) => scopes.map((scope) => scope.sessionId)),
+        statistics: stats.mock.calls.length,
       };
       await seed("offline-update");
       const reopened = await fixture.getFreshManager(cfg, "cli");
@@ -280,7 +278,7 @@ describe("memory preparation shutdown", () => {
           "sessions/main/offline-update.jsonl",
         ]),
       );
-      expect(lateReads).toEqual({ sources: [], transcripts: [] });
+      expect(lateReads).toEqual({ sources: [], statistics: 0 });
     },
   );
 

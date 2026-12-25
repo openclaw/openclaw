@@ -24,6 +24,7 @@ export type SessionTranscriptCorpusEntry = {
   storePath?: string;
   transcriptSource?: "sqlite";
   updatedAtMs?: number;
+  transcriptUpdatedAtMs?: number;
   generatedByDreamingNarrative?: boolean;
   generatedByCronRun?: boolean;
   sessionKind?: MemorySessionKind;

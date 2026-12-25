@@ -1,6 +1,10 @@
+import { basename, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import { deleteSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { publishSessionTranscriptUpdateByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import * as cpuRuntime from "./manager-cpu-worker-runtime.js";
 import {
   createManagerIndexFixture,
   readPublishedSessionIndex,
@@ -13,6 +17,80 @@ const memoryIndex = await import("./index.js");
 describe("memory session delta publication", () => {
   const fixture = createManagerIndexFixture(memoryIndex);
   const { createConfig, getFreshManager, seedSessionTranscript } = fixture;
+
+  it("reads statistics only for changed sessions when it looks for missed updates", async () => {
+    const sessionKey = (name: string) => `agent:main:chat:${name}`;
+    const seed = (sessionId: string, content: string, key = sessionKey(sessionId)) =>
+      seedSessionTranscript({
+        sessionId,
+        sessionKey: key,
+        messages: [{ role: "user", timestamp: Date.now(), content }],
+      });
+    for (const name of ["quiet", "appended", "deleted", "restarted"]) {
+      await seed(name, `missedproof ${name} original`);
+    }
+    const cfg = createConfig({ provider: "none", sources: ["sessions"], sessionMemory: true });
+    const initial = await getFreshManager(cfg, "cli");
+    await initial.sync({ reason: "cli", force: true });
+    await initial.close();
+
+    const statistics = vi.spyOn(cpuRuntime, "readMemoryTranscriptStatsInWorker");
+    onTestFinished(() => statistics.mockRestore());
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const manager = await getFreshManager(cfg);
+    onTestFinished(() => manager.close());
+    const database = Reflect.get(manager, "db") as DatabaseSync;
+    const indexed = () =>
+      database
+        .prepare(
+          "SELECT path, text FROM memory_index_chunks WHERE source = 'sessions' ORDER BY path, start_line",
+        )
+        .all()
+        .map((row) => `${basename(String(row.path), ".jsonl")}: ${String(row.text)}`);
+    const settle = async () => {
+      await (manager as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+      expect(statistics).toHaveBeenCalled();
+      const sessionIds = statistics.mock.calls.flatMap(([scopes]) =>
+        scopes.map((scope) => scope.sessionId),
+      );
+      statistics.mockClear();
+      return sessionIds;
+    };
+    const lookForMissedUpdates = async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      return settle();
+    };
+    const original = indexed();
+    expect(original).toHaveLength(4);
+    await expect(settle()).resolves.toEqual([]);
+
+    await expect(lookForMissedUpdates()).resolves.toEqual([]);
+    expect(indexed()).toEqual(original);
+
+    await seed("appended", "missedproof appended later");
+    await seed("added", "missedproof added");
+    await seed("restarted-next", "missedproof restarted next", sessionKey("restarted"));
+    await deleteSessionEntry({
+      agentId: "main",
+      sessionKey: sessionKey("deleted"),
+      storePath: join(resolveSessionTranscriptsDirForAgent("main"), "sessions.json"),
+    });
+    const changed = await lookForMissedUpdates();
+    expect(changed).toContain("appended");
+    expect(changed).not.toContain("quiet");
+    const current = indexed().join("\n");
+    for (const text of ["quiet original", "appended original", "appended later", "added"]) {
+      expect(current).toContain(`missedproof ${text}`);
+    }
+    expect(current).toContain("restarted: User: missedproof restarted original");
+    expect(current).toContain("restarted-next: User: missedproof restarted next");
+    expect(current).not.toContain("missedproof deleted");
+
+    await expect(lookForMissedUpdates()).resolves.toEqual([]);
+  });
 
   it("yields an interrupted pass and indexes every pending session after the next quiet period", async () => {
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
