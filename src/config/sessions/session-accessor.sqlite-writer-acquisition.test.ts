@@ -2,7 +2,11 @@ import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { expect, it as baseIt, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   openOpenClawAgentDatabase,
@@ -18,6 +22,7 @@ import {
   settleSessionEntryExactReplacements,
 } from "./session-accessor.sqlite-replacement-projection.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
+import * as sqliteScope from "./session-accessor.sqlite-scope.js";
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 
 const it = baseIt.extend<{ state: OpenClawTestState }>({
@@ -27,7 +32,10 @@ const it = baseIt.extend<{ state: OpenClawTestState }>({
   ],
 });
 
-it("cancels exact settlement before reading rows from a queued writer", async ({ state }) => {
+it("cancels exact settlement before reading rows from a queued writer", async ({
+  state,
+  signal,
+}) => {
   const storePath = state.statePath("cancelled.sqlite");
   const database = openOpenClawAgentDatabase({ agentId: "main", path: storePath, env: state.env });
   const entered = createDeferred();
@@ -40,6 +48,17 @@ it("cancels exact settlement before reading rows from a queued writer", async ({
   const controller = new AbortController();
   const update = vi.fn(() => []);
   const reason = new Error("archive cancelled");
+  const queued = createDeferred();
+  const reserve = sqliteScope.runExclusiveSqliteSessionWrite;
+  using _ = vi
+    .spyOn(sqliteScope, "runExclusiveSqliteSessionWrite")
+    .mockImplementation((...args) => {
+      const writing = reserve(...args);
+      if (args[2] === "session.entry-replacements") {
+        queued.resolve();
+      }
+      return writing;
+    });
   const pending = settleSessionEntryExactReplacements({
     agentId: "main",
     storePath,
@@ -49,11 +68,18 @@ it("cancels exact settlement before reading rows from a queued writer", async ({
     assertCommitAllowed: () => controller.signal.throwIfAborted(),
     update,
   });
-  controller.abort(reason);
-  release.resolve();
-  await hold;
-  await expect(pending).rejects.toBe(reason);
-  expect(update).not.toHaveBeenCalled();
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(queued.promise, pending, "Did not queue settlement"),
+      signal,
+    );
+    controller.abort(reason);
+    await expect(withinTest(pending, signal)).rejects.toBe(reason);
+    expect(update).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    await Promise.allSettled([hold, pending]);
+  }
 });
 
 it("does not recapture synchronous filesystem identity during a public replacement", async ({
