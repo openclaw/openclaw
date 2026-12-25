@@ -278,56 +278,71 @@ describe("browser Talk provider item ordering", () => {
     expect(call.writes()).toHaveLength(0);
   });
 
-  it("saves the delegation item when the answer binding arrives after turn.done", async () => {
-    const call = await start(undefined, "gpt-live-test");
-    const turn = { id: "turn_late", role: "assistant", transcript: "Open on Sundays." };
-    const itemId = "item_late";
-    emit(call.peer, { type: "delegation.context.appended", delegation_item_id: itemId });
-    emit(call.peer, { type: "turn.created", turn });
-    emit(call.peer, { type: "turn.done", turn });
-    await waitForFast(() => expect(call.writes()).toHaveLength(1));
-    expect(call.writes()[0]?.params).toMatchObject({
-      text: turn.transcript,
-      delegationItemId: itemId,
-    });
-    const binding = { runId: "consult-run", messageId: "consult-reply" };
-    call.dispatch({
-      event: "talk.event",
-      payload: {
-        voiceSessionId: "voice-1",
-        talkEvent: {
-          sessionId: "voice-1",
-          type: "tool.result",
-          itemId,
-          final: true,
-          payload: { name: "openclaw_agent_consult", result: binding },
+  it.each([
+    { created: true, finalId: "turn_late" },
+    { created: false, finalId: "turn_late" },
+    { created: true, finalId: undefined },
+  ])(
+    "saves a late binding after turn.done (start: $created, final ID: $finalId)",
+    async ({ created, finalId }) => {
+      const call = await start(undefined, "gpt-live-test");
+      const turn = { id: "turn_late", role: "assistant", transcript: "Open on Sundays." };
+      const itemId = "item_late";
+      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: itemId });
+      if (created) {
+        emit(call.peer, { type: "turn.created", turn });
+      }
+      emit(call.peer, { type: "turn.done", turn: { ...turn, id: finalId } });
+      await waitForFast(() => expect(call.writes()).toHaveLength(1));
+      expect(call.writes()[0]?.params).toMatchObject({
+        text: turn.transcript,
+        delegationItemId: itemId,
+      });
+      const binding = { runId: "consult-run", messageId: "consult-reply" };
+      call.dispatch({
+        event: "talk.event",
+        payload: {
+          voiceSessionId: "voice-1",
+          talkEvent: {
+            sessionId: "voice-1",
+            type: "tool.result",
+            itemId,
+            final: true,
+            payload: { name: "openclaw_agent_consult", result: binding },
+          },
         },
-      },
-    });
-    const messages = [
-      {
-        role: "assistant",
-        content: "Library hours",
-        __openclaw: {
-          id: binding.messageId,
-          runId: binding.runId,
-          spokenResponse: turn.transcript,
+      });
+      const messages = [
+        {
+          role: "assistant",
+          content: "Library hours",
+          __openclaw: {
+            id: binding.messageId,
+            runId: binding.runId,
+            spokenResponse: turn.transcript,
+          },
         },
-      },
-    ];
-    expect(call.entryStates().at(-1)?.findConsultReply?.(messages)).toEqual({
-      id: binding.messageId,
-      hasSpeech: true,
-    });
-    expect(call.writes()).toHaveLength(1);
-  });
+      ];
+      expect(call.entryStates().at(-1)?.findConsultReply?.(messages)).toEqual({
+        id: binding.messageId,
+        hasSpeech: true,
+      });
+      expect(call.writes()).toHaveLength(1);
+    },
+  );
 
   it.each([
     { name: "finishes", ackDoneBeforeAppend: true },
     { name: "is still speaking", ackDoneBeforeAppend: false },
+    { name: "starts with a delta alone", ackDoneBeforeAppend: false, deltaAck: true },
+    {
+      name: "finishes and the readback skips turn.created",
+      ackDoneBeforeAppend: true,
+      snapshotOnly: true,
+    },
   ])(
     "tags the GPT Live turn after a delegation result when the acknowledgement $name",
-    async ({ ackDoneBeforeAppend }) => {
+    async ({ ackDoneBeforeAppend, snapshotOnly = false, deltaAck = false }) => {
       const call = await start(undefined, "gpt-live-1.1-codex");
       const runId = "consult-run-for-delegation";
       const binding = { runId, messageId: "consult-reply" };
@@ -385,7 +400,11 @@ describe("browser Talk provider item ordering", () => {
         target: "client",
       });
       turn("done", "turn_user", "user", " Can you check what files are in your workspace folder?");
-      turn("created", "turn_ack", "assistant", " Sure, I\u2019ll");
+      if (deltaAck) {
+        emit(call.peer, { type: "output_transcript.added", item: { text: " Sure," } });
+      } else {
+        turn("created", "turn_ack", "assistant", " Sure, I\u2019ll");
+      }
       call.onTalkEvent.mockClear();
       const announce = (voiceSessionId: string, name: string) =>
         call.dispatch({
@@ -423,7 +442,9 @@ describe("browser Talk provider item ordering", () => {
       expect(call.transcripts.at(-1)?.consultDelivery).toEqual(
         ackDoneBeforeAppend ? binding : undefined,
       );
-      turn("created", "turn_delivery", "assistant", " I found");
+      if (!snapshotOnly) {
+        turn("created", "turn_delivery", "assistant", " I found");
+      }
       if (!ackDoneBeforeAppend) {
         bind("item_delegation");
       }
@@ -435,6 +456,10 @@ describe("browser Talk provider item ordering", () => {
         runId,
       });
       turn("done", "turn_delivery", "assistant", ` ${delivery}`);
+      expect(call.transcripts.at(-1)?.consultDelivery).toEqual(binding);
+      turn("created", "turn_extra", "assistant", " More");
+      turn("done", "turn_extra", "assistant", " More details?");
+      expect(call.transcripts.at(-1)?.consultDelivery).toBeUndefined();
       bind("item_expired", { voiceSessionId: "other-voice-session" });
       bind("item_expired", { final: false });
       bind("item_expired", { name: "describe_view" });
@@ -460,11 +485,12 @@ describe("browser Talk provider item ordering", () => {
       turn("created", "turn_welcome", "assistant", " You\u2019re welcome.");
       turn("done", "turn_welcome", "assistant", " You\u2019re welcome.");
 
-      await waitForFast(() => expect(call.writes()).toHaveLength(6));
+      await waitForFast(() => expect(call.writes()).toHaveLength(7));
       expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
         ["Can you check what files are in your workspace folder?", undefined],
         [ack, undefined],
         [delivery, "item_delegation"],
+        ["More details?", undefined],
         ["Could you repeat that?", "item_expired"],
         ["Thanks.", undefined],
         ["You\u2019re welcome.", undefined],
