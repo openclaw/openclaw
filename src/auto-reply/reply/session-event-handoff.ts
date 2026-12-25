@@ -632,16 +632,20 @@ export function enqueueSessionEventForHost(
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliver = delivery.deliver;
-  // Read once: a wake that yields again answers after its own command has settled.
   let yieldedSourceReply: YieldedSourceReply | undefined;
   const sourceReply = () => (yieldedSourceReply ??= options.readYieldedSourceReply?.());
+  let handedOff = false;
   const answerSourceOr = (fallback: QueuedFollowupReplyDelivery): QueuedFollowupReplyDelivery =>
     Object.assign(
-      async (batch: QueuedFollowupReplyBatch) => (sourceReply()?.deliver ?? fallback)(batch),
+      async (batch: QueuedFollowupReplyBatch) =>
+        ((handedOff && sourceReply()?.deliver) || fallback)(batch),
       {
         ownsCompletion: (channel: string | undefined) =>
           sourceReply()?.deliver.ownsCompletion?.(channel) === true,
-        onYielded: (runId: string) => sourceReply()?.deliver.onYielded?.(runId),
+        onYielded: (runId: string) => {
+          handedOff = true;
+          sourceReply()?.deliver.onYielded?.(runId);
+        },
       },
     );
   signal.addEventListener("abort", onAbort, { once: true });
@@ -844,6 +848,7 @@ export function enqueueSessionEventForHost(
         admittedSessionSettings: settings,
         senderPermissionMode: readSessionEventTargetPermissionCeiling(target),
         ...projectToolGrant(toolsAllow),
+        ...(sourceReply() && { disableBlockStreaming: true }),
         onDeliberateSilentTerminalReply: () => {
           deliverySuppressionReason = "silent";
         },

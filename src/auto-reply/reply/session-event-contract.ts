@@ -74,10 +74,10 @@ export type SessionEventOutcome = {
   admissionDeferred?: boolean;
   admissionDeferredReason?: CronRunOutcome["admissionDeferredReason"];
 };
-/** Returns the wake's answer to the request that yielded for it. */
 export type YieldedSourceReply = {
   deliver: QueuedFollowupReplyDelivery;
   finals: ReplyPayload[];
+  joined: QueuedFollowupReplyDelivery[];
 };
 export type SessionEventReceipt = {
   id: string;

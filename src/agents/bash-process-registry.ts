@@ -378,7 +378,7 @@ export function waitForExecYieldWake(
   const listenerSets: Set<(adopted: boolean) => void>[] = [];
   const wake = createDeferredCore<boolean>();
   const waiting = Array.from(sessions.keys());
-  let pending = waiting.length;
+  let pending = sessions.size;
   const finish = (adopted: boolean) => {
     abortListener[Symbol.dispose]();
     for (const listeners of listenerSets) {
@@ -397,11 +397,16 @@ export function waitForExecYieldWake(
     }
   };
   const abortListener = addAbortListener(signal, () => finish(false));
-  for (const session of waiting) {
+  for (const session of sessions.keys()) {
     const listeners = (session.yieldWakeListeners ??= new Set());
     listeners.add(settled);
     listenerSets.push(listeners);
-    session.yieldedSourceReply = sourceReply;
+    const earlier = session.yieldedSourceReply;
+    if (sourceReply && earlier && earlier !== sourceReply) {
+      sourceReply.joined.push(earlier.deliver);
+      earlier.deliver.onYielded?.(runId);
+    }
+    session.yieldedSourceReply = sourceReply ?? earlier;
   }
   return wake.promise;
 }
@@ -426,7 +431,6 @@ function detachYieldWaiter(session: ProcessSession) {
     yieldWaiters.delete(runId);
   }
   delete session.yieldWaiterRunId;
-  delete session.yieldedSourceReply;
 }
 
 export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
