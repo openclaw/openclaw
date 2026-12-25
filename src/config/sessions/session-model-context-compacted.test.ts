@@ -158,6 +158,7 @@ const cases = [
   "no-boundary",
   "forward-thinking-warm",
   "forward-thinking-append",
+  "forward-thinking-leaf",
 ] as const;
 it.each(cases)("preserves exact model bytes for %s and bounds eligible navigation", (kind) =>
   withOpenClawTestState({ label: `compacted-model-${kind}` }, async (state) => {
@@ -499,6 +500,16 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 thinkingLevel: "low",
               });
             }
+            if (kind === "forward-thinking-leaf") {
+              append({
+                type: "leaf",
+                id: "append-leaf",
+                parentId: "forward-p",
+                targetId: "latest",
+                appendParentId: "forward-p",
+                timestamp,
+              });
+            }
             if (kind === "fence-forward") {
               append({
                 type: "message",
@@ -669,7 +680,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     const actual = await readWorker(
       { scope, requests },
       async (index) => {
-        if (kind === "forward-thinking-append" && index === 0) {
+        if (forward && kind !== "forward-thinking-warm" && index === 0) {
           await appendStep("Reply");
           expected[1] = fresh(1);
         }
@@ -759,7 +770,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (kind === "forward-thinking-warm") {
       expect(actual[1]!.navigationRows).toBe(0);
     }
-    if (kind === "forward-thinking-append") {
+    if (forward && kind !== "forward-thinking-warm") {
       expect(actual[1]!.navigationRows).toBeGreaterThan(0);
       expect(actual[1]!.navigationRows).toBeLessThanOrEqual(2);
     }

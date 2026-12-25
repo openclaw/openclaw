@@ -552,24 +552,10 @@ export function readCompactedModelContextNavigation(
         prefixes.set(sessionId, { token, start, version: projection.version, thinking });
         pruneMapToMaxSize(prefixes, MAX_VERIFIED_PREFIXES);
       }
-      const newest =
-        fence || through
-          ? undefined
-          : executeSqliteQueryTakeFirstSync(
-              database.db,
-              db
-                .selectFrom("transcript_event_identities")
-                .select(["seq", "event_id", "event_type"])
-                .where("session_id", "=", sessionId)
-                .where("seq", "<=", indexedSeq)
-                .orderBy("seq", "desc")
-                .limit(1),
-            );
       return {
         rows,
         entries,
-        appendParentId:
-          newest?.seq === indexedSeq && newest.event_type !== "leaf" ? newest.event_id : undefined,
+        appendParentId: fence || through ? undefined : projection.state.leafEventId,
         observedSeqs:
           kind === "messages"
             ? []
