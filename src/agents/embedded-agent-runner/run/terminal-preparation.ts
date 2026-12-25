@@ -1,4 +1,3 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -35,7 +34,7 @@ import {
 } from "../../failover/user-copy.js";
 import { isProviderModelRerouted } from "../../provider-model-route.js";
 import type { ReplyDeliveryState } from "../../reply-completion.js";
-import { isExecLikeToolName } from "../../tool-error-summary.js";
+import { resolveCronExecDenial } from "../../tool-error-summary.js";
 import { getCoreTtsAttemptResultMediaUrls } from "../../tools/tts-tool-result-provenance.js";
 import type { NormalizedUsage } from "../../usage.js";
 import {
@@ -44,11 +43,7 @@ import {
   resolveSourceReplyDelivery,
 } from "../delivery-evidence.js";
 import { resolveEmbeddedRunTerminalToolFailure } from "../terminal-tool-failure.js";
-import type {
-  EmbeddedAgentMeta,
-  EmbeddedAgentRunResult,
-  EmbeddedRunFailureSignal,
-} from "../types.js";
+import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../types.js";
 import { buildRunToolSummary, type UsageAccumulator } from "../usage-accumulator.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import type { EmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
@@ -401,22 +396,11 @@ export function prepareEmbeddedRunTerminal(input: {
     payloads: recoveredFinalAssistantPayloadsAfterPromptTimeout ?? payloadsWithToolMedia,
   });
   const attemptToolSummary = buildTraceToolSummary(attempt);
-  let failureSignal: EmbeddedRunFailureSignal | undefined;
-  const lastToolError = attempt.lastToolError;
-  if (runParams.trigger === "cron" && lastToolError && isExecLikeToolName(lastToolError.toolName)) {
-    const code = normalizeOptionalString(lastToolError.errorCode);
-    if (code === "SYSTEM_RUN_DENIED" || code === "INVALID_REQUEST") {
-      const message = normalizeOptionalString(lastToolError.error) ?? code;
-      failureSignal = {
-        kind: "execution_denied",
-        source: "tool",
-        toolName: lastToolError.toolName,
-        code,
-        message,
-        fatalForCron: true,
-      };
-    }
-  }
+  const failureSignal =
+    runParams.trigger === "cron"
+      ? (resolveCronExecDenial(attempt.lastToolError) ??
+        runParams.modelWorkState?.pendingCronExecDenial)
+      : undefined;
   const terminalToolFailure = resolveEmbeddedRunTerminalToolFailure({
     trigger: runParams.trigger,
     codeModeEngaged: attempt.codeModeEngaged,

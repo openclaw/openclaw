@@ -48,6 +48,7 @@ export async function createEmbeddedFallbackEntryRunner() {
     workspace: Workspace,
     name: string,
     options: {
+      trigger?: "cron";
       primaryProvider?: string;
       runPrimary?: (options: RunEntryCandidateOptions) => Promise<EmbeddedAgentRunResult>;
       runId?: string;
@@ -101,6 +102,7 @@ export async function createEmbeddedFallbackEntryRunner() {
             ...embeddedParams({ ...workspace, runId, sessionKey }, cfg, sessionId),
             ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
             preparedRunAdmission,
+            trigger: options.trigger,
             ...(modelFallbackAvailability ? { modelFallbackAvailability } : {}),
             provider,
             model,
