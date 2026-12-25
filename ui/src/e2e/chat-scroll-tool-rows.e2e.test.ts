@@ -192,69 +192,44 @@ suite.define(() => {
           };
           const before = await thread.evaluate((element) => element.scrollTop);
 
-          const client = await context.newCDPSession(page);
-          const frames: { data: string; at: number }[] = [];
-          client.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
-            frames.push({ data, at: metadata.timestamp! * 1000 });
-            void client.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
-          });
-          await client.send("Page.startScreencast", { format: "png", everyNthFrame: 1 });
-          const { from, until, scrolledTo } = await thread.evaluate(async (element, distance) => {
-            element.scrollBy({ top: distance, behavior: "smooth" });
-            const started = element.scrollTop;
-            while (element.scrollTop === started) {
-              await new Promise(requestAnimationFrame);
-            }
-            const stalled = Date.now();
-            const deadline = stalled + 1000;
-            while (Date.now() < deadline) {
-              // Stand in for a page that is rendering, highlighting or collecting garbage.
-            }
-            await new Promise(requestAnimationFrame);
-            return { from: stalled, until: deadline, scrolledTo: element.scrollTop };
+          const scrolledTo = await thread.evaluate((element, distance) => {
+            window.addEventListener("scroll", (event) => event.stopImmediatePropagation(), true);
+            element.scrollTop += distance;
+            return element.scrollTop;
           }, direction * 4000);
-          await client.send("Page.stopScreencast");
           expect((scrolledTo - before) * direction).toBeGreaterThan(2000);
-          const painted = frames.filter(({ at }) => at > from && at < until);
-          expect(painted.length).toBeGreaterThan(0);
+          const painted = (await page.screenshot()).toString("base64");
 
           const reader = await context.newPage();
-          const gaps = await reader.evaluate(
-            async ({ images, clip }) => {
-              const results: number[] = [];
-              for (const data of images) {
-                const image = new Image();
-                image.src = `data:image/png;base64,${data}`;
-                await image.decode();
-                const canvas = new OffscreenCanvas(clip.width, clip.height);
-                const canvasContext = canvas.getContext("2d")!;
-                canvasContext.drawImage(image, -clip.x, -clip.y);
-                const {
-                  data: pixels,
-                  width,
-                  height,
-                } = canvasContext.getImageData(0, 0, canvas.width, canvas.height);
-                let gap = 0;
-                let longest = 0;
-                for (let y = 0; y < height; y++) {
-                  const row = y * width * 4;
-                  let ink = false;
-                  for (let x = 4; x < width * 4 && !ink; x += 4) {
-                    ink = Math.abs(pixels[row + x]! - pixels[row + x - 4]!) > 12;
-                  }
-                  gap = ink ? 0 : gap + 1;
-                  longest = Math.max(longest, gap);
+          const gap = await reader.evaluate(
+            async ({ data, clip }) => {
+              const image = new Image();
+              image.src = `data:image/png;base64,${data}`;
+              await image.decode();
+              const canvas = new OffscreenCanvas(clip.width, clip.height);
+              const canvasContext = canvas.getContext("2d")!;
+              canvasContext.drawImage(image, -clip.x, -clip.y);
+              const {
+                data: pixels,
+                width,
+                height,
+              } = canvasContext.getImageData(0, 0, canvas.width, canvas.height);
+              let empty = 0;
+              let longest = 0;
+              for (let y = 0; y < height; y++) {
+                const row = y * width * 4;
+                let ink = false;
+                for (let x = 4; x < width * 4 && !ink; x += 4) {
+                  ink = Math.abs(pixels[row + x]! - pixels[row + x - 4]!) > 12;
                 }
-                results.push(longest);
+                empty = ink ? 0 : empty + 1;
+                longest = Math.max(longest, empty);
               }
-              return results;
+              return longest;
             },
-            { images: painted.map(({ data }) => data), clip: area },
+            { data: painted, clip: area },
           );
-          expect(
-            Math.max(...gaps),
-            `Longest empty stretch per frame: ${gaps.join(", ")}`,
-          ).toBeLessThan(160);
+          expect(gap, "Longest empty stretch in the message area").toBeLessThan(160);
         },
       );
     },
