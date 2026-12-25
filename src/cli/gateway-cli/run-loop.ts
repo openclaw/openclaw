@@ -10,6 +10,7 @@ import { createGatewayActiveWorkSnapshot } from "../../infra/gateway-active-work
 import type { GatewayBootLifecycleCompletion } from "../../infra/gateway-boot-lifecycle.js";
 import { consumeGatewaySuspendHandoff } from "../../infra/gateway-suspend-coordinator.js";
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
+import { onReplacedSqliteDatabaseStop } from "../../infra/sqlite-replaced-database-stop.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { isTailscaleServeAuthenticationRequiredError } from "../../infra/tailscale-backend-ready.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -91,6 +92,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
   let hostExitReason: GatewayDrainReason | undefined;
   let releaseHostLifeline: (() => void) | undefined;
   let releaseOutputOwner: (() => void) | undefined;
+  let releaseReplacedDatabaseStop: (() => void) | undefined;
   const requestWatchdogs = new Set<() => void>();
   let forcedExitStarted = false;
   let restartResolver: (() => void) | null = null;
@@ -135,6 +137,8 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     releaseHostLifeline = undefined;
     releaseOutputOwner?.();
     releaseOutputOwner = undefined;
+    releaseReplacedDatabaseStop?.();
+    releaseReplacedDatabaseStop = undefined;
     releaseInstallationObserver();
     releaseRuntimeRecovery();
     signals.close();
@@ -1062,6 +1066,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
           hostExitRequested = true;
           request("stop", "process exit", reason);
         }
+      });
+      releaseReplacedDatabaseStop = onReplacedSqliteDatabaseStop(() => {
+        hostExitCode ||= 1;
       });
     }
     releaseHostLifeline = installGatewayHostLifeline(() => {

@@ -26,6 +26,7 @@ import {
 import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
 import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
 import { observeSqliteNativeClose } from "./sqlite-native-observer.js";
+import { stopForReplacedSqliteDatabase } from "./sqlite-replaced-database-stop.js";
 import { schemaAdmission } from "./sqlite-schema-admission.js";
 import {
   createSqliteWalCheckpoint,
@@ -378,7 +379,7 @@ export function guardSqliteWalWriteback(
             databasePath: databaseFile,
           },
         );
-        process.kill(process.pid, "SIGTERM");
+        stopForReplacedSqliteDatabase();
       }
       return;
     }

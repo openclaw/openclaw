@@ -195,6 +195,33 @@ export function registerNaturalExitTests(waitForLoopTurn: () => Promise<void>) {
     }
   });
 
+  it("exits nonzero after a clean stop for a replaced database so on-failure supervisors restart it", async () => {
+    const { onReplacedSqliteDatabaseStop, stopForReplacedSqliteDatabase } =
+      await import("../../infra/sqlite-replaced-database-stop.js");
+    const closeGate = createLifecycleGate();
+    const delivered = createDeferredCore();
+    const release = onReplacedSqliteDatabaseStop(() => delivered.resolve());
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    try {
+      await f.withRunningGateway(async ({ captureSignal, close, start, exited }) => {
+        close.mockImplementationOnce(closeGate.wait);
+        stopForReplacedSqliteDatabase();
+        expect(kill).toHaveBeenCalledExactlyOnceWith(process.pid, "SIGTERM");
+        captureSignal("SIGTERM")();
+        await closeGate.entered;
+        await delivered.promise;
+        await waitForLoopTurn();
+        closeGate.release();
+        await expect(exited).resolves.toBe(1);
+        expect(start).toHaveBeenCalledOnce();
+      }, true);
+    } finally {
+      kill.mockRestore();
+      release();
+      closeGate.release();
+    }
+  });
+
   it.each(["running", "restarting", "stopping", "updating-close", "updating-handoff"] as const)(
     "settles unhandled rejection without rewriting a retired boot while %s",
     async (phase) => {
