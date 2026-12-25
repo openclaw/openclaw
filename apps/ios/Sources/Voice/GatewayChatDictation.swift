@@ -19,7 +19,27 @@ final class GatewayChatDictation {
     private var failure: Failure?
     @ObservationIgnored private var deadline: Task<Void, Never>?
     private var activated = false
-    private(set) var level = 0.0
+    private var meter = Meter()
+    var level: Double {
+        self.meter.level
+    }
+
+    struct Meter {
+        private(set) var level = 0.0
+        private var stopped = false
+
+        mutating func update(rms: Float) {
+            guard !self.stopped else { return }
+            let target = rms.isFinite ? TalkAudioLevel.normalized(rms: Double(rms)) : 0
+            self.level = max(target, self.level * 0.65)
+            if self.level < 0.001 { self.level = 0 }
+        }
+
+        mutating func stop() {
+            self.stopped = true
+            self.level = 0
+        }
+    }
 
     func finish() {
         guard self.phase == .listening else { return }
@@ -32,6 +52,7 @@ final class GatewayChatDictation {
     }
 
     private func stopAudio() {
+        self.meter.stop()
         if self.activated {
             self.capture.stop()
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -122,7 +143,10 @@ final class GatewayChatDictation {
         self.activated = true
         try self.capture.start(
             targetSampleRate: Double(ChatDictationRelay.AudioEncoder.captureRate),
-            onAudio: { [continuation = self.frames.continuation] frame in continuation.yield(frame) },
+            onAudio: { [weak self, continuation = self.frames.continuation] frame in
+                continuation.yield(frame)
+                Task { @MainActor [weak self, rms = frame.rms] in self?.meter.update(rms: rms) }
+            },
             onFailure: { [weak self] _ in self?.fail(.unavailable) })
         self.phase = .listening
         let limit = Task {
@@ -157,7 +181,6 @@ final class GatewayChatDictation {
         }
         for try await frame in self.frames.stream {
             try self.check()
-            self.level = Double(frame.rms)
             pending.append(encoder.append(frame.data))
             if pending.count >= 1280 { try await upload() }
         }

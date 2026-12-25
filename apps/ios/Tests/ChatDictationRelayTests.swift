@@ -1,6 +1,9 @@
 import Foundation
+import OpenClawKit
+import SwiftUI
 import Testing
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 struct ChatDictationRelayTests {
     private func event(_ json: String) throws -> ChatDictationRelay.Event {
@@ -99,4 +102,101 @@ struct ChatDictationRelayTests {
         #expect(first.isEmpty)
         #expect(second == Data([255]))
     }
+
+    @Test @MainActor func `quiet gateway speech raises real bars and stop rejects late frames`() {
+        var meter = GatewayChatDictation.Meter()
+        func height(_ level: Double) -> CGFloat {
+            ChatDictationWaveformRenderer.barHeight(level: level, serial: 0)
+        }
+        meter.update(rms: 0.001)
+        #expect(height(meter.level) == height(0))
+        meter.update(rms: 0.01)
+        #expect(height(meter.level) > height(0))
+        let quiet = meter.level
+        meter.update(rms: 0.06)
+        let loud = meter.level
+        #expect(loud > quiet)
+        meter.update(rms: 0)
+        #expect(meter.level > 0 && meter.level < loud)
+        for _ in 0..<6 {
+            meter.update(rms: 0)
+        }
+        #expect(height(meter.level) == height(0))
+        meter.update(rms: 0.1)
+        meter.stop()
+        meter.update(rms: 0.1)
+        #expect(meter.level == 0)
+    }
+
+    @Test @MainActor func `gateway draft or send is decided once after final text`() {
+        for send in [true, false] {
+            for draft in ["", "Before"] {
+                let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+                model.input = draft
+                let session = model.currentSessionSnapshot()
+                var delivery = ChatDictationDelivery()
+                let first = delivery.request(send: send)
+                let second = delivery.request(send: true)
+                #expect(first && !second)
+                delivery.complete("Hello", for: session, in: model)
+                #expect(model.input == (draft.isEmpty ? "Hello" : "Before Hello"))
+                let accepted = delivery.consume(for: model)
+                let repeated = delivery.consume(for: model)
+                #expect(accepted == send && !repeated)
+            }
+        }
+    }
+
+    @Test @MainActor func `empty busy and switched dictation never send old drafts`() {
+        for event in ["empty", "busy", "switch", "late switch"] {
+            let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+            model.input = "Before"
+            let session = model.currentSessionSnapshot()
+            var delivery = ChatDictationDelivery()
+            _ = delivery.request(send: true)
+            if event == "switch" { model.switchSession(to: "other") }
+            delivery.complete(event == "empty" ? "  " : "Hello", for: session, in: model)
+            if event == "late switch" { model.switchSession(to: "other") }
+            if event == "busy" { model.isSending = true }
+            let accepted = delivery.consume(for: model)
+            #expect(!accepted)
+        }
+    }
+
+    @Test @MainActor func `gateway completion requires fresh speech even with a pending attachment`() async {
+        for outcome in ["error", "cancel", "success"] {
+            let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+            model.input = "Before"
+            let item = OpenClawPendingAttachment(
+                url: nil, data: Data([1]), fileName: "note.txt", mimeType: "text/plain", preview: nil)
+            model.attachments = [item]
+            @Bindable var state = CaptureState()
+            let control = OpenClawChatDictationControl(
+                phase: .listening,
+                isAvailable: true,
+                allowsSendWithoutPreview: true,
+                partialTranscript: "",
+                level: 0,
+                start: {
+                    if outcome == "error" { throw ChatDictationRelay.Failure.unavailable }
+                    return "Hello"
+                },
+                finish: {}, cancel: {})
+            ChatDictationActions.start(control, task: $state.task, delivery: $state.delivery, viewModel: model)
+            _ = state.delivery.request(send: true)
+            if outcome == "cancel" { ChatDictationActions.cancel(task: $state.task, control: control) }
+            await state.task?.value
+            let send = state.delivery.consume(for: model)
+            #expect(send == (outcome == "success"))
+            #expect(model.input == (outcome == "success" ? "Before Hello" : "Before"))
+            #expect(model.attachments.map(\.id) == [item.id])
+        }
+    }
+}
+
+@MainActor
+@Observable
+private final class CaptureState {
+    var task: Task<Void, Never>?
+    var delivery = ChatDictationDelivery()
 }

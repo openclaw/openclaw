@@ -85,30 +85,42 @@ extension OpenClawChatComposer {
         return dictationControl.partialTranscript
     }
 
+    private func canRequestDictationSend(_ control: OpenClawChatDictationControl) -> Bool {
+        guard self.dictationTask != nil, self.dictationDelivery.pending == nil,
+              control.phase == .listening,
+              control.allowsSendWithoutPreview || self.viewModel.hasDraftToSend || !control.partialTranscript.isEmpty,
+              self.isComposerEnabled, self.inputModel === self.viewModel,
+              self.voiceNoteControl?.recorder.ownsPendingChatAttachment != true,
+              self.isAttachmentInputEnabled ||
+              (self.viewModel.composerAttachments.isEmpty && self.viewModel.composerPreparingAttachments.isEmpty)
+        else { return false }
+        return self.viewModel.usesSuggestionComposer ? self.viewModel.canSend : self.viewModel.canAcceptDraft
+    }
+
     /// The level, stop (keep the words) and send. Send stops first and goes once the final words arrive.
     private func dictationTrailingControls(_ control: OpenClawChatDictationControl) -> some View {
-        HStack(spacing: 0) {
+        let enabled = self.canRequestDictationSend(control)
+        return HStack(spacing: 0) {
             ChatDictationWaveform(phase: control.phase) { control.resolvedLevel }
                 .frame(maxWidth: .infinity)
                 .padding(.trailing, ChatDictationFooterMetrics.waveformTrailingGap)
             ChatDictationFinishButton(phase: control.phase) {
-                control.finish()
+                if self.dictationDelivery.request(send: false) { control.finish() }
             }
             ChatComposerPrimaryButton(
                 role: .send,
                 send: .init(
-                    isEnabled: control.allowsSendWhileDictating && !self.sendsAfterDictation &&
-                        control.phase != .processing &&
-                        (self.viewModel.hasDraftToSend || !control.partialTranscript.isEmpty),
+                    isEnabled: enabled,
                     isReplyRunning: false,
                     keepsReply: true,
                     fill: self.sendButtonFill,
                     disabledFill: self.disabledSendButtonFill,
-                    ink: self.sendButtonForeground,
-                    borderOpacity: self.sendButtonBorderOpacity,
+                    ink: CleanChatComposerMetrics.sendInk(enabled: enabled),
+                    borderOpacity: CleanChatComposerMetrics.sendBorderOpacity(enabled: enabled),
                     queueModes: [],
                     action: { _ in
-                        self.sendsAfterDictation = true
+                        guard self.canRequestDictationSend(control),
+                              self.dictationDelivery.request(send: true) else { return }
                         control.finish()
                     }),
                 stop: .init(canStop: false, isAborting: false, ink: .clear, action: {}),
@@ -552,6 +564,7 @@ extension OpenClawChatComposer {
                         ChatDictationActions.start(
                             dictationControl,
                             task: self.$dictationTask,
+                            delivery: self.$dictationDelivery,
                             viewModel: self.viewModel)
                     }
                 })

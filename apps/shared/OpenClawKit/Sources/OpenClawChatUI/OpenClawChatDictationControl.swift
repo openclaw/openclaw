@@ -19,7 +19,7 @@ public struct OpenClawChatDictationControl {
 
     public var phase: Phase
     public var isAvailable: Bool
-    public var allowsSendWhileDictating: Bool
+    public var allowsSendWithoutPreview: Bool
     public var partialTranscript: String
     public var level: Double
     public var start: @MainActor () async throws -> String?
@@ -32,7 +32,7 @@ public struct OpenClawChatDictationControl {
     public init(
         phase: Phase,
         isAvailable: Bool,
-        allowsSendWhileDictating: Bool = true,
+        allowsSendWithoutPreview: Bool = false,
         partialTranscript: String,
         level: Double,
         levelProvider: (@MainActor () -> Double)? = nil,
@@ -42,7 +42,7 @@ public struct OpenClawChatDictationControl {
     {
         self.phase = phase
         self.isAvailable = isAvailable
-        self.allowsSendWhileDictating = allowsSendWhileDictating
+        self.allowsSendWithoutPreview = allowsSendWithoutPreview
         self.partialTranscript = partialTranscript
         self.level = level
         self.levelProvider = levelProvider
@@ -75,5 +75,34 @@ extension OpenClawChatViewModel {
     func setDictationError(_ error: Error, for session: SessionSnapshot) {
         guard self.isCurrentSession(session) else { return }
         self.errorText = error.localizedDescription
+    }
+}
+
+@MainActor
+struct ChatDictationDelivery {
+    private(set) var pending: Bool?
+    private var ready: OpenClawChatViewModel.SessionSnapshot?
+
+    mutating func request(send: Bool) -> Bool {
+        guard self.pending == nil else { return false }
+        self.pending = send
+        return true
+    }
+
+    mutating func complete(
+        _ text: String,
+        for session: OpenClawChatViewModel.SessionSnapshot,
+        in model: OpenClawChatViewModel)
+    {
+        guard model.isCurrentSession(session), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return }
+        model.appendDictationTranscript(text, for: session)
+        if self.pending == true, model.canSend { self.ready = session }
+    }
+
+    mutating func consume(for model: OpenClawChatViewModel) -> Bool {
+        defer { self = Self() }
+        guard let ready else { return false }
+        return model.isCurrentSession(ready) && model.canSend
     }
 }

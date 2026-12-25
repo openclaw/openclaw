@@ -918,8 +918,8 @@ final class NodeAppModel {
         self.gatewayDictation != nil || self.chatDictationCaptureId != nil
     }
 
-    var allowsSendDuringChatDictation: Bool {
-        self.chatDictationCaptureId != nil
+    var allowsSendWithoutPreview: Bool {
+        self.gatewayDictation?.phase == .listening
     }
 
     var chatDictationPhase: OpenClawChatDictationControl.Phase {

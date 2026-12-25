@@ -106,7 +106,7 @@ struct OpenClawChatComposer: View {
     @State private var slashHighlightIndex = 0
     @State var dictationTask: Task<Void, Never>?
     /// Send was tapped while dictating: it goes once the final words are in the field.
-    @State var sendsAfterDictation = false
+    @State var dictationDelivery = ChatDictationDelivery()
     /// Set on the tap that sends a message expecting a reply; see `ChatComposerPrimaryButton.swift`.
     @State var primaryReplyMark: UUID?
     @State private var signInContext: OpenClawChatModelSignInContext?
@@ -788,8 +788,8 @@ struct OpenClawChatComposer: View {
             // One tap as dictation starts and one as it ends; nothing while the microphone listens.
                 .sensoryFeedback(trigger: self.isDictatingInComposer) { _, dictating in dictating ? .start : .stop }
                 .onChange(of: self.dictationTask == nil) { _, ended in
-                    guard ended, self.sendsAfterDictation else { return }
-                    self.sendsAfterDictation = false
+                    guard ended, self.dictationDelivery.consume(for: self.viewModel),
+                          self.inputModel === self.viewModel, self.canSendMessage else { return }
                     self.sendDraftAfterDictation()
                 }
                 .background {

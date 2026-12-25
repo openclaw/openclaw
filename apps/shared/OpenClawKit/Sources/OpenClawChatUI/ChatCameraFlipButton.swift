@@ -249,16 +249,18 @@ enum ChatDictationActions {
     static func start(
         _ control: OpenClawChatDictationControl,
         task: Binding<Task<Void, Never>?>,
+        delivery: Binding<ChatDictationDelivery>,
         viewModel: OpenClawChatViewModel)
     {
         guard task.wrappedValue == nil else { return }
+        delivery.wrappedValue = ChatDictationDelivery()
         let session = viewModel.currentSessionSnapshot()
         task.wrappedValue = Task { @MainActor in
             defer { task.wrappedValue = nil }
             do {
                 guard let transcript = try await control.start(), !transcript.isEmpty else { return }
                 try Task.checkCancellation()
-                viewModel.appendDictationTranscript(transcript, for: session)
+                delivery.wrappedValue.complete(transcript, for: session, in: viewModel)
             } catch is CancellationError {
                 return
             } catch {

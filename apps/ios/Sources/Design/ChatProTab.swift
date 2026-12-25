@@ -1142,7 +1142,7 @@ struct ChatProTab: View {
         OpenClawChatDictationControl(
             phase: appModel.chatDictationPhase,
             isAvailable: !appModel.isTalkCaptureActive || appModel.chatDictationPhase != .idle,
-            allowsSendWhileDictating: appModel.allowsSendDuringChatDictation,
+            allowsSendWithoutPreview: appModel.allowsSendWithoutPreview,
             partialTranscript: appModel.chatDictationPartialTranscript,
             level: 0,
             levelProvider: { appModel.chatDictationLevel },
