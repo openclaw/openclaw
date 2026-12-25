@@ -10,8 +10,14 @@ import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.j
 import { createTelegramCallbackContext } from "./bot.test-helpers.js";
 import { buildTelegramOpaqueCallbackData } from "./native-command-callback-data.js";
 
-const { editMessageReplyMarkupSpy, getLoadConfigMock, getOnHandler, replySpy, sendMessageSpy } =
-  await import("./bot.create-telegram-bot.test-harness.js");
+const {
+  dispatchReplyWithBufferedBlockDispatcher,
+  editMessageReplyMarkupSpy,
+  getLoadConfigMock,
+  getOnHandler,
+  replySpy,
+  sendMessageSpy,
+} = await import("./bot.create-telegram-bot.test-harness.js");
 const { createTelegramBotCore } = await import("./bot-core.js");
 
 const AGENT_CALLBACK = "::/pick a|1";
@@ -131,4 +137,32 @@ it.each([
     "This action is no longer available.",
     undefined,
   );
+});
+
+it.each([
+  { data: "tgcmd:/stop", sid: "callback:cbq-agent-choice", secondsBeforeArrival: 1 },
+  { data: "tgcmd:/status", sid: "cbq-agent-choice", secondsBeforeArrival: 0 },
+])("stamps a tapped $data with its arrival time", async ({ data, sid, secondsBeforeArrival }) => {
+  vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_500);
+  await tap(data);
+
+  const ctx = dispatchReplyWithBufferedBlockDispatcher.mock.calls[0]?.[0].ctx;
+  expect(ctx?.MessageSid).toBe(sid);
+  expect(ctx?.Timestamp).toBe((1_800_000_000 - secondsBeforeArrival) * 1000);
+});
+
+it("stamps a /stop submitted by a plugin button like a tapped one", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_500);
+  registerPluginInteractiveHandler("pick-owner", {
+    channel: "telegram",
+    namespace: "pick",
+    handler: async () => ({ handled: true, submitText: "/stop" }),
+  });
+  await tap("::pick:a");
+
+  const ctx = dispatchReplyWithBufferedBlockDispatcher.mock.calls[0]?.[0].ctx;
+  expect(ctx).toMatchObject({
+    MessageSid: "callback:cbq-agent-choice",
+    Timestamp: 1_799_999_999_000,
+  });
 });
