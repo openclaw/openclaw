@@ -530,6 +530,68 @@ describe("browser Talk provider item ordering", () => {
     },
   );
 
+  it("settles a retired readback only once without disturbing the next turn", async () => {
+    const { call, itemId } = await startHoursReadback();
+    const speak = (id: string, text: string) => {
+      emit(call.peer, { type: "turn.created", turn: { role: "assistant", id } });
+      emit(call.peer, { type: "output_transcript.added", item: { text } });
+    };
+    const done = (id: string, transcript: string) =>
+      emit(call.peer, { type: "turn.done", turn: { role: "assistant", id, transcript } });
+    const append = (id: string) =>
+      emit(call.peer, { type: "delegation.context.appended", delegation_item_id: id });
+
+    speak("hours", "Open");
+    append("weather");
+    speak("forecast", "Sunny");
+    done("hours", "Open on Sundays.");
+    expect(call.entryStates()).toMatchObject([
+      { text: "Open", isStreaming: false },
+      { text: "Sunny", isStreaming: true },
+    ]);
+    speak("scores", "Two.");
+    done("forecast", "Sunny tomorrow.");
+    done("scores", "Two.");
+    append("travel");
+    done("hours", "Open on Sundays.");
+    done("forecast", "Sunny tomorrow.");
+    done("traffic", "Clear.");
+    await call.session.stop();
+    expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+      ["Open", itemId],
+      ["Sunny", "weather"],
+      ["Two.", undefined],
+      ["Clear.", "travel"],
+    ]);
+  });
+
+  it("saves the first words of a retired readback through its original delivery", async () => {
+    const { call, itemId, binding } = await startHoursReadback();
+    const turn = { id: "hours", role: "assistant" };
+    emit(call.peer, { type: "turn.created", turn });
+    emit(call.peer, { type: "turn.created", turn: { id: "forecast", role: "assistant" } });
+    emit(call.peer, { type: "output_transcript.added", item: { text: "Sunny." } });
+    const done = { type: "turn.done", turn: { ...turn, transcript: "Open on Sundays." } };
+    emit(call.peer, done);
+    emit(call.peer, done);
+    expect(call.transcripts.at(-1)).toMatchObject({
+      text: done.turn.transcript,
+      textMode: "standalone",
+      delegationItemId: itemId,
+      consultDelivery: binding,
+    });
+    expect(call.entryStates()[0]).toMatchObject({ text: "Sunny.", isStreaming: true });
+    emit(call.peer, {
+      type: "turn.done",
+      turn: { id: "forecast", role: "assistant", transcript: "Sunny." },
+    });
+    await call.session.stop();
+    expect(call.writes().map(({ params }) => [params.text, params.delegationItemId])).toEqual([
+      [done.turn.transcript, itemId],
+      ["Sunny.", undefined],
+    ]);
+  });
+
   it("saves an interruption before turn.created without reusing the retired binding", async () => {
     const { call, itemId, binding } = await startHoursReadback();
     emit(call.peer, { type: "output_transcript.added", item: { text: "Open" } });
