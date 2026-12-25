@@ -374,6 +374,10 @@ async function runVideoGeneration(
         if (!Array.isArray(result.videos) || result.videos.length === 0) {
           throw new Error("Video generation provider returned no videos.");
         }
+        const appliedSize = result.metadata?.normalizedSize;
+        if (params.size && typeof appliedSize === "string") {
+          normalization.size = { requested: params.size, applied: appliedSize };
+        }
         const reportedDuration = result.metadata?.normalizedDurationSeconds;
         const appliedDurationSeconds =
           typeof reportedDuration === "number" && Number.isFinite(reportedDuration)
