@@ -34,6 +34,15 @@ it("focuses each pending decision once and returns focus after keyboard completi
     confirmation.update();
     expect(document.activeElement).toBe(cancel);
     strip.focus();
+    const repeat = new KeyboardEvent("keydown", {
+      key: "Enter",
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    strip.dispatchEvent(repeat);
+    expect(repeat.defaultPrevented).toBe(true);
+    expect(confirmation.read()).not.toBeNull();
     strip.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     expect(document.activeElement).toBe(frame);
     await expect(decision).resolves.toBe(key === "Enter");
