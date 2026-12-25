@@ -77,7 +77,7 @@ export function openTranscriptExportInSlices<
         return;
       }
       const next = transaction((database) =>
-        isSameTranscriptContextVersion(
+        isSameTranscriptHistory(
           readTranscriptContextVersionInTransaction(database, sessionId),
           deferred.version,
         )
@@ -162,6 +162,15 @@ function readTranscriptPayloadSlice(
     }
     return slice;
   });
+}
+
+function isSameTranscriptHistory(
+  left: SessionTranscriptContextVersion,
+  right: SessionTranscriptContextVersion,
+): boolean {
+  return left.generation === null
+    ? isSameTranscriptContextVersion(left, right)
+    : left.generation === right.generation;
 }
 
 function isSameTranscriptContextVersion(
