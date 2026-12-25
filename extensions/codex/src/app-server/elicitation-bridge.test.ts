@@ -698,6 +698,27 @@ describe("Codex app-server elicitation bridge", () => {
     expectApprovalRoundtrip();
   });
 
+  it("asks once for an unattributed hosted-app approval even with full MCP permission", async () => {
+    mockApprovalDecision("plugin:unattributed-hosted", "allow-always");
+    const result = await handleCodexAppServerElicitationRequest({
+      requestParams: buildCurrentCodexApprovalElicitation(
+        { serverName: "codex_apps" },
+        { persist: ["session", "always"] },
+      ),
+      autoApproveMcpTools: true,
+      getActiveMcpToolCall: (server) => ({
+        id: "hosted-call",
+        server,
+        tool: "write",
+        arguments: {},
+        pluginId: null,
+      }),
+    });
+    expect(result).toEqual({ action: "accept", content: null, _meta: null });
+    expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
+    expectApprovalRoundtrip();
+  });
+
   it("requires dedicated Computer Use consent even when its native policy allows actions", async () => {
     const computerUse = {
       mcpServerName: "cua_repl",
@@ -1018,7 +1039,7 @@ describe("Codex app-server elicitation bridge", () => {
       expect(request?.isMcpToolApprovalActive?.()).toBe(false);
     }
     expect(result?.action).toBe("accept");
-    if (testCase.missingItem) {
+    if (testCase.missingItem || testCase.apps) {
       expect(result?._meta).toBeNull();
       expect(request?.allowedDecisions).toEqual(["allow-once", "deny"]);
     } else if (!testCase.prompt) {

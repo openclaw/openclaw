@@ -373,14 +373,15 @@ when `appServer.approvalPolicy` is `"never"`. This does not enable shell approva
 | `"auto"`                    | Destructive actions are eligible. Approval requests become OpenClaw plugin approvals.                                                                                                                                                                       |
 | `"ask"`                     | Like `"auto"`, but replaces saved approval settings for non-read-only tools with native `"auto"` and a human reviewer for the thread, and offers only one-shot approval or denial. Saved native settings do not change. Reads do not always prompt.         |
 
-Requests with a missing or ambiguous plugin identity, a missing or mismatched turn
-id, or an unsafe schema are declined under every value.
+OpenClaw declines approvals that name an unknown or ambiguous plugin or app,
+identify a different turn, or use an unsafe schema. Plugin and app policy also
+requires the active turn ID.
 
-OpenClaw checks native MCP approvals against registered plugins and declared servers.
-It declines requests for unlisted, inactive or unidentified plugins and undeclared servers.
+Native MCP approvals require a registered, active plugin and declared server.
 Codex controls native calls that skip approval.
-Other unverified requests require one-time consent in chat. Custom forms must offer
-a single-use choice. One-time responses omit unrelated fields and decline incompatible
+Unattributed hosted-app approvals and other unverified requests require one-time
+chat consent. Custom forms must offer a single-use choice. One-time responses
+omit unrelated fields and decline incompatible
 required fields. Configured MCP servers and Computer Use keep separate policies.
 `/btw` uses the parent’s and current approval limits. Use a normal turn for new access.
 

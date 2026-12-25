@@ -198,7 +198,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
   if (oneTimeResponse.action !== "accept") {
     return handled(oneTimeResponse);
   }
-  const unverifiedOrigin = serverName !== CODEX_APPS_SERVER_NAME && activePluginId === undefined;
+  const unverifiedOrigin = activePluginId === undefined;
   if (unverifiedOrigin) {
     approvalPrompt.allowedDecisions = ["allow-once", "deny"];
   }
