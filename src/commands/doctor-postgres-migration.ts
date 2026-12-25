@@ -221,8 +221,8 @@ export async function backupDoctorPostgresMigration(
     if (retry !== "retirement") {
       advice.push(
         retry === "both"
-          ? "Published copies are reconsidered at the next Doctor capture of this store."
-          : `The next ${update ? "standalone Doctor" : "Doctor"} capture of this store retries it.`,
+          ? "Published copies are reconsidered at the next standalone Doctor capture of this store."
+          : "The next standalone Doctor capture of this store retries it.",
       );
     }
     cleanupWarnings.push(

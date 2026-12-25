@@ -672,7 +672,7 @@ it.skipIf(!connection)("keeps the new Doctor capture and warns when retention cl
     }
     expect(newest.cleanupWarnings).toEqual([
       expect.stringMatching(
-        /permission denied\. The next Doctor capture of this store retries it\.$/,
+        /permission denied\. The next standalone Doctor capture of this store retries it\.$/,
       ),
     ]);
     expect(newest.changes).toContainEqual(expect.stringContaining(`backup ${older.directory} (`));
@@ -1067,7 +1067,7 @@ it
       expect(saved.cleanupWarnings).toEqual([expect.stringContaining(dependent)]);
       expect(saved.cleanupWarnings[0]).toContain(
         phase === "published" || phase === "quoted names"
-          ? "next Doctor capture"
+          ? "next standalone Doctor capture"
           : "openclaw doctor --fix",
       );
       expect(saved.changes).toEqual([
@@ -1538,7 +1538,7 @@ it
           expect(saved.cleanupWarnings[0]).toContain(
             noSlot ? "no connection" : "second connection",
           );
-          expect(saved.cleanupWarnings[0]).toContain("next Doctor capture");
+          expect(saved.cleanupWarnings[0]).toContain("next standalone Doctor capture");
         }
         if (staged) {
           expect(saved.cleanupWarnings[0]).toContain("openclaw doctor --fix");
@@ -1825,7 +1825,7 @@ it.skipIf(!connection)("requires sync on retry even after removing the staged di
       const saved = await withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
       expect(saved.cleanupWarnings).toEqual([expect.stringContaining("ENOTSUP")]);
       expect(saved.cleanupWarnings[0]).toContain("openclaw doctor --fix");
-      expect(saved.cleanupWarnings[0]).not.toContain("next Doctor capture");
+      expect(saved.cleanupWarnings[0]).not.toContain("next standalone Doctor capture");
       expect(saved.changes).not.toContainEqual(expect.stringContaining("Removed pre-migration"));
       expect(
         (
