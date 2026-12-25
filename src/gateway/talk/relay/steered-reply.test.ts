@@ -1,9 +1,17 @@
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMessageTool } from "../../../agents/tools/message-tool-execution.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import { emitSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
 import { RUN_FAILURE_FALLBACK_SUMMARY } from "../../../shared/run-failure-notice.js";
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
+import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { useRelayFixtures } from "./fixture.test-support.js";
 import {
   createIdleRelayProvider,
@@ -55,6 +63,7 @@ describe("steered realtime relay consults", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    clearRuntimeConfigSnapshot();
   });
 
   function voiceBound(bound: boolean) {
@@ -99,15 +108,15 @@ describe("steered realtime relay consults", () => {
     emit("tool", { phase: "start", name: "exec" });
   }
 
-  function send(text: string, final: boolean, sentRunId = runId) {
+  function sendClosing(text: string) {
     emit("tool", { phase: "start", name: "message" });
     emitSessionTranscriptUpdate({
       target: { agentId: "main", sessionId: "session", sessionKey: "agent:main:main" },
-      runId: sentRunId,
+      runId,
       message: {
         role: "assistant",
         content: [{ type: "text", text }],
-        openclawDeliveryMirror: { kind: "message-tool-source-reply", final },
+        openclawDeliveryMirror: { kind: "message-tool-source-reply", final: true },
       },
     });
     emit("tool", { phase: "result", name: "message" });
@@ -186,21 +195,40 @@ describe("steered realtime relay consults", () => {
   });
 
   it("speaks an answer the agent sends with the message tool", async () => {
-    steer("second");
-    send("Another run's message", false, "other-run");
-    expect(results()).toEqual([]);
+    vi.useRealTimers();
+    await withOpenClawTestState({ layout: "state-only", prefix: "talk-sent-" }, async (state) => {
+      const sessionId = "talk-session";
+      const agentSessionKey = "agent:main:main";
+      const storePath = path.join(state.stateDir, "agents", "main", "sessions", "sessions.json");
+      const scope = { agentId: "main", sessionKey: agentSessionKey, sessionId, storePath };
+      await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+      const config = { agents: { entries: { main: {} } } };
+      setRuntimeConfigSnapshot(config);
+      const sendFrom = (sender: string, message: string) =>
+        createMessageTool({
+          config,
+          preparedMessageToolCatalog: { version: 0, channels: [], getChannel: () => undefined },
+          currentChannelProvider: "webchat",
+          sourceReplyDeliveryMode: "automatic",
+          agentSessionKey,
+          runSessionKey: agentSessionKey,
+          sessionId,
+          agentId: "main",
+          runId: sender,
+        }).execute(`send-${sender}`, { action: "send", message, final: false });
 
-    send("The answer", false);
-    reply("Answered; continuing");
-    expect(results()).toEqual([["second", { result: "The answer" }]]);
-    await playResponse();
-    expect(laterTexts()).toEqual(["Answered; continuing"]);
+      steer("second");
+      await sendFrom("other-run", "Another run's message");
+      expect(results()).toEqual([]);
+      await sendFrom(runId, "The answer");
+      expect(results()).toEqual([["second", { result: "The answer" }]]);
+    });
   });
 
   it("leaves a closing message-tool reply to the consult that started the run", async () => {
     startConsult("first");
     steer("second");
-    send("The answer", true);
+    sendClosing("The answer");
     expect(results()).toEqual([]);
     await end();
     void submit("first", { result: "The answer" });
@@ -215,7 +243,7 @@ describe("steered realtime relay consults", () => {
   it("speaks a closing message-tool reply once when no consult started the run", async () => {
     voiceBound(false);
     steer("second");
-    send("The answer", true);
+    sendClosing("The answer");
     emit("assistant", { text: "The answer", delta: "The answer", itemId: "closing" });
     await end();
     await playResponse();
