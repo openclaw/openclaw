@@ -789,6 +789,54 @@ it("keeps a long transcript readable when a revision takes back the newest answe
   ]);
 });
 
+it("keeps a leaf control's selected target and append parent distinct across reopen", async () => {
+  const { dir, scope, openDatabase } = await createSessionScope("revision-distinct-parent");
+  const manager = await SessionManager.openAsync(scope, dir);
+  const prompt = await manager.appendMessageAsync(makeUserMessage("retained prompt", 1));
+  const answer = await manager.appendMessageAsync(buildAssistantMessage("retained append parent"));
+  if (!prompt || !answer) {
+    throw new Error("Missing message id");
+  }
+  await manager.appendLeafControlAsync({ targetId: prompt, appendParentId: answer });
+  await reconcile(scope);
+
+  const stored = () =>
+    openDatabase()
+      .db.prepare(
+        "SELECT needs_rebuild, active_event_count, active_message_count, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
+      )
+      .get(scope.sessionId) as
+      | {
+          needs_rebuild: number;
+          active_event_count: number;
+          active_message_count: number;
+          leaf_event_id: string;
+        }
+      | undefined;
+  expect(stored()).toMatchObject({
+    needs_rebuild: 0,
+    active_event_count: 1,
+    active_message_count: 1,
+    leaf_event_id: answer,
+  });
+  const reopened = await SessionManager.openAsync(scope, dir);
+  expect(reopened.getLeafId()).toBe(prompt);
+  expect(reopened.buildSessionContext().messages).toMatchObject([
+    { role: "user", content: "retained prompt" },
+  ]);
+  const continued = await reopened.appendMessageAsync(buildAssistantMessage("continued reply"));
+  if (!continued) {
+    throw new Error("Missing continued id");
+  }
+  expect(stored()).toMatchObject({ needs_rebuild: 0, leaf_event_id: continued });
+  const latest = openDatabase()
+    .db.prepare(
+      "SELECT event_json FROM transcript_events WHERE session_id = ? ORDER BY seq DESC LIMIT 1",
+    )
+    .get(scope.sessionId) as { event_json: string };
+  expect(JSON.parse(latest.event_json)).toMatchObject({ id: continued, parentId: answer });
+});
+
 it("buffers a revision leaf control with its payloads in one import batch", async () => {
   const { scope, openDatabase } = await createSessionScope("revision-batch");
   const transcriptScope = resolveSqliteTranscriptScope(scope);

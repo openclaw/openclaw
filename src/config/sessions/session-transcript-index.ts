@@ -38,7 +38,10 @@ import {
 } from "./session-transcript-projection-rebuild.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE, transcriptPredicateSql } from "./transcript-payload.js";
-import { isSessionTranscriptLeafControl } from "./transcript-tree.js";
+import {
+  isSessionTranscriptLeafControl,
+  parseSessionTranscriptTreeEntry,
+} from "./transcript-tree.js";
 type TranscriptIndexDatabase = Pick<
   OpenClawAgentKyselyDatabase,
   | "session_windows"
@@ -406,6 +409,9 @@ export function createTranscriptIndexAppenderInTransaction(
     if (typeof targetId !== "string" || targetId.length === 0) {
       return false;
     }
+    if (parseSessionTranscriptTreeEntry(params.event)?.appendParentId !== targetId) {
+      return false;
+    }
     // Buffered batch rows have not been inserted yet; keep their payload-first order.
     if (pendingActiveRows.length > 0 || pendingFtsRows.length > 0) {
       return false;
@@ -517,6 +523,7 @@ export function createTranscriptIndexAppenderInTransaction(
           active.delete(key);
         }
       }
+      actor.transcript.active = active;
       actor.transcript.contextStats = undefined;
       actor.transcript.projection = { ...nextWatermark, hasUnclassifiedEvents: false };
     }

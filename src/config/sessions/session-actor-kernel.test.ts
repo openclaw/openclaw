@@ -30,7 +30,10 @@ import {
   readTranscriptVisibleTailEntryIdInTransaction,
   resolveTranscriptMessageAppendParent,
 } from "./session-accessor.sqlite-transcript-parent.js";
-import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import {
+  appendTranscriptEventInTransaction,
+  appendTranscriptEventsInTransaction,
+} from "./session-accessor.sqlite-transcript-store.js";
 import { applySessionActorAppend } from "./session-actor-append.worker.js";
 import { initializeSessionActorContextStats } from "./session-actor-context-stats.worker.js";
 import type { SessionActorAppend } from "./session-actor-contract.js";
@@ -805,6 +808,49 @@ it("keeps partial actor appends after a reset when a leaf targets older history"
       });
     });
     expect(f.events().at(-1)).toMatchObject({ id: "continued", parentId: "after-reset" });
+  }));
+
+it("publishes a trailing leaf rewind into the resident actor's active map", () =>
+  withKernel((f) => {
+    const { database } = f;
+    const scope = { ...f.scope, path: database.path };
+    f.seedWindow([
+      header(scope.sessionId),
+      timedMessageEvent("prompt", null, "2026-01-01T00:00:01.000Z", user("retained prompt")),
+      timedMessageEvent(
+        "answer",
+        "prompt",
+        "2026-01-01T00:00:02.000Z",
+        assistant("rejected answer"),
+      ),
+    ]);
+    const resident = f.hydrate();
+    expect(resident.transcript.complete).toBe(true);
+    const working = forkSessionActorStoredState(resident);
+    f.inState(working, () => {
+      expect(
+        appendTranscriptEventInTransaction(database, scope, {
+          type: "leaf",
+          id: "leaf-rewind",
+          parentId: "answer",
+          targetId: "prompt",
+          appendParentId: "prompt",
+        }),
+      ).not.toBe(false);
+      expect(
+        readSessionTranscriptAnchorFactsInDatabase(database, scope, {
+          entryIds: ["prompt", "answer"],
+        }).anchors,
+      ).toMatchObject([{ entryId: "prompt" }]);
+    });
+    expect(working.transcript.active.size).toBe(1);
+    expect(working.transcript.active.has(1)).toBe(true);
+    expect(working.transcript.projection).toMatchObject({
+      needsRebuild: false,
+      activeEventCount: 1,
+      activeMessageCount: 1,
+      leafEventId: "prompt",
+    });
   }));
 
 it("bounds committed actor growth across the window limit without retaining rolled-back events", () =>
