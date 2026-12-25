@@ -28,8 +28,95 @@ import {
   historySessionId,
   resolveChatHistoryPagination,
 } from "./chat-history-snapshot.ts";
+import {
+  materializeVisibleAssistantStreamMessages,
+  historyStreamVisibility,
+} from "./chat-history-stream.ts";
+import {
+  reconcileNativeToolPreambles,
+  persistedCurrentToolStreamIds,
+} from "./chat-history-tool-reconciliation.ts";
+import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
-import { getChatSessionProjection } from "./history-merge.ts";
+import { getChatSessionProjection, publishChatSessionProjectionMessages } from "./history-merge.ts";
+import { retainPersistedStreamPrefix } from "./stream-causal-boundary.ts";
+import {
+  historyReplacedVisibleStream,
+  visibleAssistantStreamParts,
+  visibleCurrentAssistantStreamTail,
+} from "./stream-reconciliation.ts";
+import {
+  prunePersistedAssistantStreamSegments,
+  prunePersistedToolStreamMessages,
+} from "./stream-segment-pruning.ts";
+import { resetToolStream } from "./tool-stream-state.ts";
+
+export function reconcileHistoryStream(
+  state: ChatHistoryHost,
+  res: ChatHistoryResult,
+  retainsTranscriptIdentity: boolean,
+) {
+  const streamReconciliation = historyStreamVisibility(state, state.chatRunId ? true : undefined);
+  const pruneKeyed = () => {
+    if (!state.chatStreamSegments.length) {
+      return;
+    }
+    for (const message of state.chatMessages) {
+      prunePersistedAssistantStreamSegments(state, message);
+    }
+  };
+  const publishStream = (opts?: Parameters<typeof materializeVisibleAssistantStreamMessages>[2]) =>
+    publishChatSessionProjectionMessages(
+      state,
+      materializeVisibleAssistantStreamMessages(state.chatMessages, state, opts),
+    );
+  pruneKeyed();
+  if (retainsTranscriptIdentity && state.chatRunId) {
+    reconcileNativeToolPreambles(state, state.chatRunId);
+  }
+  const parts = visibleAssistantStreamParts(state, streamReconciliation);
+  const historyReplacedStream =
+    !res.inFlightRun &&
+    historyReplacedVisibleStream(state.chatMessages, parts, streamReconciliation);
+  const liveToolIds = state.toolStreamOrder ?? [];
+  if (
+    state.chatRunId &&
+    (parts.length > 0 ||
+      liveToolIds.some((id) => state.toolStreamById.get(id)?.runId === state.chatRunId)) &&
+    !isChatRunRecoveryStatus(state.chatRunStartup)
+  ) {
+    reconcileChatRunStartup(state, { state: "activity", runId: state.chatRunId });
+  }
+  const persistedToolStreamIds = persistedCurrentToolStreamIds(state.chatMessages, state);
+  const allToolsPersisted = liveToolIds.every((id) => persistedToolStreamIds.has(id));
+  const reconcileToolStream = () => {
+    if (allToolsPersisted) {
+      resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });
+    } else {
+      prunePersistedToolStreamMessages(state, persistedToolStreamIds);
+    }
+  };
+  if (!parts.length || historyReplacedStream) {
+    if (state.chatRunId && historyReplacedStream) {
+      retainPersistedStreamPrefix(state);
+    }
+    reconcileToolStream();
+  } else if (!state.chatRunId) {
+    publishStream();
+    resetToolStream(state);
+  } else if (persistedToolStreamIds.size) {
+    publishStream({
+      includeCurrent: false,
+      requirePersistedTool: !allToolsPersisted,
+      persistCommentary: true,
+    });
+    if (!visibleCurrentAssistantStreamTail(state, streamReconciliation.isHiddenStreamText)) {
+      state.chatStreamStartedAt = null;
+    }
+    pruneKeyed();
+    reconcileToolStream();
+  }
+}
 
 function oldestPositionedHistoryMessage(messages: unknown[]) {
   let oldest: { message: unknown; position: TranscriptDisplayPosition } | undefined;

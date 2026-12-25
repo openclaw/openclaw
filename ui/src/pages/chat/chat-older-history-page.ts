@@ -32,6 +32,7 @@ import {
   type ChatHistoryResult,
 } from "./chat-history-snapshot.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
+import { reconcileNativeToolPreambles } from "./chat-history-tool-reconciliation.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { requiresChatHistoryReload } from "./chat-older-history-reload.ts";
 import { projectChatReasoning } from "./chat-reasoning.ts";
@@ -47,10 +48,7 @@ import {
 } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
-import {
-  prunePersistedAssistantStreamSegments,
-  reconcileNativeToolPreambles,
-} from "./stream-segment-pruning.ts";
+import { prunePersistedAssistantStreamSegments } from "./stream-segment-pruning.ts";
 import { loadNoticeContent } from "./system-notice-kinds.ts";
 import { yieldChatTask } from "./yield-chat-task.ts";
 
