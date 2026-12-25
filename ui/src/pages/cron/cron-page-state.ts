@@ -195,12 +195,10 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     const target = draftAccountTarget(job);
     return target
-      ? Boolean(
-          draftAccountCheck?.job === job &&
+      ? draftAccountCheck?.job === job &&
           draftAccountCheck.target === JSON.stringify(target) &&
           gateway.isCurrent(draftAccountCheck.scope) &&
-          draftAccountCheck.allowed,
-        )
+          draftAccountCheck.allowed
       : job.canUseOwnAccount === true;
   };
   const deliveryDirectory = createDeliveryConversations({

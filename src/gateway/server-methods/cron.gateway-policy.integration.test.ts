@@ -25,9 +25,11 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
 import { cronJobDefinitionFromReadView, cronJobReadView } from "../../cron/job-read-view.js";
 import { buildCronCommandBody } from "../../cron/run-prompt.js";
@@ -2162,7 +2164,7 @@ it("offers account recovery only when the current sign-in can authorize future r
 });
 
 it("requires target access to offer account recovery and paused execution authorization", async () => {
-  await withSharedOwner(async ({ cron, rpc, source, context, stateDir }) => {
+  await withSharedOwner(async ({ cron, rpc, source, context, stateDir, readJobs }) => {
     const cfg = rolePolicyConfig();
     cfg.agents = { entries: { main: {}, other: {} } };
     const email = "target-access-owner@example.test";
@@ -2315,6 +2317,85 @@ it("requires target access to offer account recovery and paused execution author
       ),
     ).resolves.toMatchObject({ id: own.id, canUseOwnAccount: false });
     await expectEligibility(true);
+    const privateSessionKey = "agent:main:another-persons-draft";
+    const privateOwner = expectDefined(
+      roleClient("write", "private-conversation-owner").authenticatedUserProfile,
+      "private conversation owner",
+    ).profileId;
+    await replaceSessionEntry(
+      { sessionKey: privateSessionKey },
+      {
+        sessionId: "private-conversation-id",
+        updatedAt: 1,
+        visibility: "draft",
+        createdActor: profileActor(privateOwner),
+      },
+    );
+    const privateJob = await cron.add(
+      {
+        ...jobInput,
+        name: "Pending authorization for a private conversation",
+        owner: { agentId: "main", accountId: "default", sessionKey: privateSessionKey },
+      },
+      ownedBy("gateway-owner", source),
+    );
+    const privatePending = await cron.update(privateJob.id, { ownerProfileId: profileId });
+    expect(privatePending).toMatchObject({
+      enabled: false,
+      ownerTransferPending: true,
+      owner: { sessionKey: privateSessionKey },
+    });
+    await expect(rpc(client, { id: privateJob.id }, "cron.get")).resolves.toMatchObject({
+      pendingOwnerAuthorization: { canAuthorize: false },
+    });
+    const before = await readJobs();
+    const expectedConfigRevision = resolveCronJobConfigRevision(privatePending);
+    for (const authorization of [
+      { patch: { enabled: true } },
+      { patch: {}, authorizeOwnerExecution: true },
+    ]) {
+      await expect(
+        rpc(client, { id: privateJob.id, expectedConfigRevision, ...authorization }),
+      ).rejects.toThrow("session is draft for this connection");
+      expect(await readJobs()).toEqual(before);
+    }
+    const missingConversation = {
+      sessionKey: "agent:main:removed-conversation",
+      sessionId: "removed-conversation-id",
+    };
+    const missingParentJob = await cron.add(
+      { ...jobInput, name: "Recovery with a removed parent" },
+      { ...ownedBy(profileId, source), sourceConversation: missingConversation },
+    );
+    await expect(rpc(client, { id: missingParentJob.id }, "cron.get")).resolves.toMatchObject({
+      canUseOwnAccount: true,
+    });
+    await rpc(client, {
+      id: missingParentJob.id,
+      expectedConfigRevision: resolveCronJobConfigRevision(missingParentJob),
+      executionAccount: "self",
+      patch: {},
+    });
+    const recovered = expectDefined(cron.getJob(missingParentJob.id), "recovered job");
+    expect(recovered).toMatchObject({
+      enabled: false,
+      operatorSource: { source: { kind: "gateway", snapshot: { profileId } } },
+      sourceConversation: missingConversation,
+    });
+    const occurrence = await admitScheduledOccurrence({
+      cfg,
+      job: recovered,
+      agentId: "main",
+      trigger: "cron",
+    });
+    try {
+      expect(occurrence.pause).toEqual({
+        reason: "removed",
+        parentSessionKey: missingConversation.sessionKey,
+      });
+    } finally {
+      occurrence.release();
+    }
   });
 });
 
