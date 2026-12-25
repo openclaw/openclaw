@@ -325,8 +325,10 @@ test("one requester who cannot start does not hold up another", async () => {
       throw new Error("access is temporarily unavailable");
     },
   });
+  // By now the guest's result is only tried once a minute.
+  await vi.advanceTimersByTimeAsync(200_000);
   owed("ready");
-  await vi.advanceTimersByTimeAsync(3_000);
+  await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["ready"]);
   expect(rows.has("blocked")).toBe(true);
   blocked.withdraw();

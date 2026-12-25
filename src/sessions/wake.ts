@@ -2,7 +2,8 @@
  * The one owner that wakes a chat for results it is owed.
  *
  * A result is a stored row (see owed.ts). This file only decides when to start a turn for it.
- * Each chat has one loop: take what is waiting, start one turn, look at the row again.
+ * Each requester in a chat has one loop: take what is waiting, start one turn, look at the row
+ * again. One requester who cannot start therefore never delays another.
  * A turn that fails before it reads the row changes nothing; the loop tries again later.
  * Nothing here is saved. After a restart, startup hands the stored rows back to wakeForOwed.
  */
@@ -83,19 +84,20 @@ type Waiting = OwedWake & {
 
 const log = createSubsystemLogger("sessions/wake");
 /** Loops by Gateway start: a restart inside this process must not join a loop of the old Gateway. */
-const chatsByGateway = new WeakMap<AbortSignal, Map<string, Waiting[]>>();
+const loopsByGateway = new WeakMap<AbortSignal, Map<string, Waiting[]>>();
 
 export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
   const key = JSON.stringify([
     wake.owed.to.storePath,
     wake.owed.to.agentId,
     wake.owed.to.sessionKey,
+    wake.requester,
   ]);
   const part: Part = { withdrawn: false, settled: createDeferredCore() };
   const gateway = getGatewayRestartDrainSignal();
-  const chats = chatsByGateway.get(gateway) ?? new Map<string, Waiting[]>();
-  chatsByGateway.set(gateway, chats);
-  const waiting = chats.get(key) ?? [];
+  const loops = loopsByGateway.get(gateway) ?? new Map<string, Waiting[]>();
+  loopsByGateway.set(gateway, loops);
+  const waiting = loops.get(key) ?? [];
   // Startup may scan a chat twice; the same result must not be folded into itself.
   const same = waiting.find((item) => item.owed.id === wake.owed.id);
   if (same) {
@@ -110,9 +112,9 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
       ),
     });
   }
-  if (!chats.has(key)) {
-    chats.set(key, waiting);
-    void runInDetachedAsyncContext(() => wakeUntilEmpty(waiting, gateway, () => chats.delete(key)));
+  if (!loops.has(key)) {
+    loops.set(key, waiting);
+    void runInDetachedAsyncContext(() => wakeUntilEmpty(waiting, gateway, () => loops.delete(key)));
   }
   return { withdraw: () => withdraw(waiting, part), settled: part.settled.promise };
 }
@@ -147,12 +149,6 @@ async function wakeUntilEmpty(waiting: Waiting[], gateway: AbortSignal, onEnd: (
         log.warn(
           `result ${head.owed.id} is still waiting (${formatErrorMessage(error)}); trying again in ${delayMs / 1_000}s`,
         );
-      }
-      // Another requester's results must not wait behind one that cannot start.
-      if (waiting[0] === head) {
-        const blocked = waiting.filter((item) => item.requester === head.requester);
-        const others = waiting.filter((item) => item.requester !== head.requester);
-        waiting.splice(0, waiting.length, ...others, ...blocked);
       }
     }
   }
