@@ -413,6 +413,24 @@ export function observeQualificationAdmission(
   record: DispatchRecord,
   client: QualificationDispatchClient,
 ) {
+  const observed = readQualificationAdmission(record, client);
+  if (
+    record.request.inputs.rerun_group === "all" &&
+    observed?.authenticated.coverage.profile === "beta" &&
+    !record.request.effectiveSoak
+  ) {
+    const independent = observed.authenticated.coverage.children.find(
+      (child) => child.key === "releaseChecksIndependent",
+    );
+    requireDispatch(
+      !independent?.requiredJobs.some(isReleaseUiMatrixJob),
+      `Admission SHA ${observed.authenticated.producer.workflowSha} requires unscheduled UI jobs for beta without soak; select a soak-aware admission revision and start a new request`,
+    );
+  }
+  return observed;
+}
+
+function readQualificationAdmission(record: DispatchRecord, client: QualificationDispatchClient) {
   const admission = record.admission;
   requireDispatch(
     admission && admission.phase !== "prepared" && admission.phase !== "rejected",
@@ -618,19 +636,6 @@ export async function qualifyAdmission(
   do {
     const observed = observeQualificationAdmission(record, client);
     if (observed) {
-      if (
-        record.request.inputs.rerun_group === "all" &&
-        observed.authenticated.coverage.profile === "beta" &&
-        !record.request.effectiveSoak
-      ) {
-        const independent = observed.authenticated.coverage.children.find(
-          (child) => child.key === "releaseChecksIndependent",
-        );
-        requireDispatch(
-          !independent?.requiredJobs.some(isReleaseUiMatrixJob),
-          `Admission SHA ${admission.workflowSha} requires unscheduled UI jobs for beta without soak; select a soak-aware admission revision and start a new request`,
-        );
-      }
       if (admission.phase === "observed") {
         return { record, authenticated: observed.authenticated };
       }

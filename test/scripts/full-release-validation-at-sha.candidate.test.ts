@@ -737,11 +737,25 @@ describe("candidate-owned full release dispatch entry point", () => {
         }
       }
       const refs = f.refs();
+      const compatible = scenario === "compatible" || group === "build-only";
+      const before = readFileSync(f.requestPath(), "utf8");
+      const start = f.calls().length;
+      const reconcile = f.run(["--reconcile-request", f.requestPath()], true);
+      expect(
+        f
+          .calls()
+          .slice(start)
+          .every((args) => ghApiMethod(args) === "GET"),
+      ).toBe(true);
+      expect(readFileSync(f.requestPath(), "utf8")).toBe(before);
+      expect(reconcile.stdout.includes("--resume-request")).toBe(compatible);
       const resumed = resumeRequest(f);
-      if (scenario === "compatible" || group === "build-only") {
+      if (compatible) {
+        expect(reconcile.status, reconcile.stderr).toBe(0);
         expect(resumed.status, resumed.stderr).toBe(0);
         expect(dispatches(f)).toEqual([P, Q]);
       } else {
+        expectDispatchFailure(reconcile, "select a soak-aware admission revision");
         expectDispatchFailure(resumed, "select a soak-aware admission revision");
         expect(dispatches(f)).toEqual([P]);
         expect(f.refs()).toEqual(refs);
