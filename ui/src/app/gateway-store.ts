@@ -726,6 +726,7 @@ export function createApplicationGateway(
       connect,
       isStopped: () => stopped,
       retireOfflineAccess: () => {
+        credentials.retire(true);
         client?.retireOfflineRecoveryScope?.();
         deferredIntents.discard();
         everConnected = false;
