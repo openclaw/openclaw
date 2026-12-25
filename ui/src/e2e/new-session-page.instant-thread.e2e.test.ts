@@ -20,6 +20,7 @@ import {
   navigateInApp,
   waitForCommittedChatRoute,
 } from "./new-session-page.test-support.ts";
+import { waitForMobileSidebarDrawerOpen } from "./session-management.test-support.ts";
 
 declare global {
   interface Window {
@@ -157,6 +158,8 @@ suite.define(() => {
             await expect
               .poll(() => navigationDrawerToggle(page).getAttribute("aria-expanded"))
               .toBe("true");
+            await waitForMobileSidebarDrawerOpen(page);
+            await page.locator(".shell-nav:focus, .shell-nav :focus").waitFor();
             await page.keyboard.press("Escape");
             await expect
               .poll(() => navigationDrawerToggle(page).getAttribute("aria-expanded"))
