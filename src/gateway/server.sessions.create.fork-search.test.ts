@@ -70,10 +70,10 @@ test("only an explicit side chat fork carries its origin and skips compacted his
     createdSurface: "side-chat",
     forkSource: { sessionKey: parentSessionKey, sessionId },
   });
-  const forkNormally = async (parent: string) => {
+  const forkNormally = async (sourceKey: string) => {
     const normal = await rpcReq<{ key: string }>(ws, "sessions.create", {
       agentId: "main",
-      parentSessionKey: parent,
+      parentSessionKey: sourceKey,
       fork: true,
     });
     expect(normal.ok, JSON.stringify(normal.error)).toBe(true);
