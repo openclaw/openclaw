@@ -204,9 +204,7 @@ export async function fetchNpmPackageTargetStatus(params: {
       params.runCommand ??
       (params.command
         ? runCommandWithTimeout
-        : params.registryUrl
-          ? undefined
-          : createNpmMetadataCommandRunner());
+        : !params.registryUrl && createNpmMetadataCommandRunner());
     if (!runCommand) {
       const json = await fetchRegistryPackageDocument<{
         version?: unknown;
