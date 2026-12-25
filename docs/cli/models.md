@@ -123,7 +123,7 @@ openclaw models list --agent <agentId> --refresh
 
 The command reads the catalog of the running local Gateway or the selected remote Gateway. If no local Gateway is running, it says so and shows the local cached catalog. If the selected Gateway rejects the connection or cannot be reached, the command fails with that error and shows no cached models. If the Gateway does not support `published-model-catalog`, update or restart it.
 
-Without `--refresh` you see saved results, which the Gateway refreshes in the background when they expire. If a refresh fails, the saved models stay listed and the command warns you.
+Without `--refresh` you see saved results, which the Gateway refreshes in the background when they expire. With `--refresh`, the command waits for providers to answer, for up to 210 seconds. If a refresh fails or takes longer, the command warns you and lists the saved models. If the Gateway cannot return those either, the command fails with the refresh error.
 
 Before you use a new model with `openclaw agent --local`, run `openclaw models list --refresh --provider <id>`.
 
