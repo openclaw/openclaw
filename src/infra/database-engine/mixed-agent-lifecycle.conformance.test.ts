@@ -8,6 +8,7 @@ import { withAgentDeletion } from "../../agents/agent-lifecycle-registry.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import { loadSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { appendExpectedSessionTranscriptTurn } from "../../config/sessions/session-accessor.sqlite-transcript-turn.js";
 import { purgeDeletedAgentSessionEntries } from "../../config/sessions/session-agent-purge.js";
 import { createNativeBindingFixture } from "../../config/sessions/session-native-binding.test-support.js";
 import { assertPluginStatePublicationSettled } from "../../plugin-state/plugin-state-publication.js";
@@ -23,6 +24,19 @@ import {
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
+import {
+  areDiagnosticsEnabledForProcess,
+  registerDiagnosticExporterListener,
+  setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticExporterPrivateData,
+} from "../diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../diagnostic-otel-listener-provenance.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../diagnostic-trace-propagation.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { PostgresSyncConnection } from "../postgres-sync/connection.js";
 import { isPostgresSqlConnection } from "../sql-connection.js";
@@ -79,6 +93,66 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
         await fixture.harness.dispose?.();
       }
     };
+
+    it("attributes session writes to the agent store even without statement capture", async () => {
+      await captureRuntimeConfigAsyncReader()();
+      const enabled = areDiagnosticsEnabledForProcess();
+      setDiagnosticsEnabledForProcess(true);
+      const trace = createDiagnosticTraceContext();
+      const events: { request: string; engine: unknown; statements?: number }[] = [];
+      const stop = registerDiagnosticExporterListener(
+        markTrustedOtelDiagnosticListener(
+          (event, _metadata, data: DiagnosticExporterPrivateData) => {
+            if (
+              event.type === "worker.request" &&
+              event.phase === "completed" &&
+              event.trace?.traceId === trace.traceId
+            ) {
+              events.push({
+                request: event.requestClass,
+                engine: event.databaseEngine,
+                statements: data.postgres?.statements.length,
+              });
+            }
+          },
+        ),
+        { include: ["worker.request"] },
+      );
+      let sampled = false;
+      const unregister = registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => (sampled ? trace : undefined),
+      });
+      try {
+        const scope = { agentId: "traced", env: env(), sessionKey: "agent:traced:main" };
+        const write = (updatedAt: number) =>
+          runWithDiagnosticTraceContext(trace, () =>
+            upsertSessionEntryCore(scope, { sessionId: "traced-session", updatedAt }),
+          );
+        await write(1);
+        sampled = true;
+        await write(2);
+        await runWithDiagnosticTraceContext(trace, () =>
+          appendExpectedSessionTranscriptTurn(scope, {
+            expectedSessionId: "traced-session",
+            sessionFile: "synthetic-session.jsonl",
+            messages: [{ message: { role: "user", content: "test" }, shouldAppend: () => true }],
+          }),
+        );
+        await waitForDiagnosticEventsDrained();
+        const writes = events.filter((e) => e.request.startsWith("session."));
+        const captured = agentEngine === "postgres" ? expect.any(Number) : undefined;
+        expect(writes).toEqual([
+          { request: "session.entry.patch.commit", engine: agentEngine, statements: undefined },
+          { request: "session.entry.patch.commit", engine: agentEngine, statements: captured },
+          { request: "session.turn.prepare", engine: agentEngine, statements: captured },
+          { request: "session.turn.commit", engine: agentEngine, statements: captured },
+        ]);
+      } finally {
+        unregister();
+        stop();
+        setDiagnosticsEnabledForProcess(enabled);
+      }
+    });
 
     it("records agent leases in the selected shared owner and releases them on close", () => {
       inAdmission(() => {

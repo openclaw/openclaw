@@ -1,4 +1,5 @@
 import type { HeapSpaceInfo } from "node:v8";
+import type { DatabaseEngineId } from "./database-engine/types.js";
 import type { getSessionRowSelectionMetrics } from "./gateway-work-metrics.js";
 import type { GcSample } from "./gc-observer.js";
 import type { WorkerMessageMetric } from "./worker-message-metrics.js";
@@ -80,6 +81,7 @@ export type PostgresStatementBatch = {
 export type DiagnosticWorkerRequestFields = {
   type: "worker.request";
   kind: WorkerRequestKind;
+  databaseEngine?: DatabaseEngineId;
   requestClass: string;
   phase: "queued" | "started" | "completed";
   queueDepth: number;

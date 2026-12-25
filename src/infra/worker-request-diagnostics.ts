@@ -38,6 +38,7 @@ export function captureWorkerStartObserver(url: URL): (() => void) | undefined {
 }
 
 export type WorkerRequestObservation = {
+  databaseEngine?: DiagnosticWorkerRequestFields["databaseEngine"];
   postgresTrace?: PostgresTrace;
   postgresStatements?: PostgresStatementBatch;
   requestClass?: string;
@@ -155,6 +156,9 @@ export function trackWorkerRequest(
       queueDepth,
       ...(queueWaitMs === undefined ? {} : { queueWaitMs }),
       ...(durationMs === undefined ? {} : { durationMs }),
+      ...(phase === "completed" && observation.databaseEngine
+        ? { databaseEngine: observation.databaseEngine }
+        : {}),
       ...(completedTiming ? { timing: completedTiming } : {}),
       ...(lockHolderOperation ? { lockHolderOperation } : {}),
     } satisfies DiagnosticWorkerRequestFields;

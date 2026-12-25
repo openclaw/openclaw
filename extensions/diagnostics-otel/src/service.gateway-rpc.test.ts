@@ -1000,6 +1000,73 @@ async function startPostgresRpc() {
   return { rpc, worker, traceparent, resolve, emitHostPostgres };
 }
 
+test("labels a PostgreSQL writer without a statement batch and keeps the next SQLite request separate", async () => {
+  const { rpc, worker } = await startPostgresRpc();
+  emit({
+    ...worker,
+    durationMs: 2,
+    databaseEngine: "postgres",
+    requestClass: "session.turn.prepare",
+  });
+  emit({ ...worker, durationMs: 2, databaseEngine: "sqlite" });
+  emit({ ...rpc, ...dispatched(5) });
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter.getFinishedSpans();
+  const parent = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!.spanContext().spanId;
+  expect(
+    spans
+      .filter((s) => s.parentSpanContext?.spanId === parent)
+      .map((s) => [s.name, s.attributes["db.system.name"]]),
+  ).toEqual([
+    ["openclaw.postgresql.request", "postgresql"],
+    ["openclaw.sqlite.request", "sqlite"],
+  ]);
+  expect(spans).toHaveLength(3);
+});
+
+test("traces writer statements under the enclosing harness when the current child has no exported span", async () => {
+  const { rpc, worker, resolve, emitHostPostgres } = await startPostgresRpc();
+  const harness = {
+    runId: "run",
+    harnessId: "openclaw",
+    trace: createChildDiagnosticTraceContext(rpc.trace),
+  };
+  emit({ ...harness, type: "harness.run.started" });
+  const child = createChildDiagnosticTraceContext(harness.trace);
+  expect(runWithDiagnosticTraceContext(child, getActiveDiagnosticTraceContext)).toBeUndefined();
+  const traceparent = formatDiagnosticTraceparent(resolve?.(child));
+  expect(traceparent).toBeDefined();
+  emitHostPostgres(
+    { ...worker, trace: child, requestClass: "session.entry.patch.commit" },
+    {
+      postgres: {
+        traceparent: traceparent!,
+        dropped: 0,
+        statements: [
+          {
+            operation: "UPDATE",
+            store: "agent",
+            startedAt: Date.now(),
+            durationMs: 0.2,
+            outcome: "ok",
+          },
+        ],
+      },
+    },
+  );
+  emit({ ...harness, type: "harness.run.completed", ...completed });
+  emit({ ...rpc, ...dispatched(5) });
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter.getFinishedSpans();
+  const database = spanNamed(spans, "openclaw.postgresql.request")!;
+  expect(database.parentSpanContext?.spanId).toBe(
+    spanNamed(spans, "openclaw.harness.run")!.spanContext().spanId,
+  );
+  expect(spanNamed(spans, "UPDATE agent")?.parentSpanContext?.spanId).toBe(
+    database.spanContext().spanId,
+  );
+});
+
 test("keeps live and retained PostgreSQL dispatch parents out of the plugin trace getter", async () => {
   const { rpc, traceparent, resolve } = await startPostgresRpc();
   const pluginTrace = () =>

@@ -87,8 +87,9 @@ export async function openEngineWorkerStore<Operations extends SqliteWorkerOpera
   if (input) {
     getPostgresPool();
   }
-  const captured = {
+  const captured: EngineStoreOptions = {
     ...options,
+    databaseEngine: input ? "postgres" : "sqlite",
     moduleUrl: new URL(options.moduleUrl),
     input: deserialize(serialize(options.input)),
   };

@@ -2,6 +2,7 @@ import { isMainThread } from "node:worker_threads";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { hydrateOpenClawStateWorkerError } from "../state/openclaw-state-worker-error.js";
+import { getDatabaseEngineSelection } from "./database-engine/context.js";
 import { SqliteWorkerBroker } from "./sqlite-worker-broker.js";
 import type {
   SqliteWorkerInputPreparation,
@@ -215,7 +216,12 @@ export function openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWork
   custody.assertCurrent();
   return withCallerErrors(
     resolveSqliteWorkerBroker().open<Operations>(
-      options,
+      {
+        ...options,
+        databaseEngine:
+          (custody.stateContext?.databaseEngineSelection ?? getDatabaseEngineSelection())
+            ?.effectiveEngines.agent ?? "sqlite",
+      },
       custody.stateContext,
       () => custody.assertCurrent(),
       {
@@ -243,7 +249,13 @@ export function openSharedStateSqliteWorkerStore<Operations extends SqliteWorker
   }
   return withCallerErrors(
     resolveSqliteWorkerBroker().open<Operations>(
-      { ...options, input: undefined },
+      {
+        ...options,
+        input: undefined,
+        databaseEngine:
+          (stateContext.databaseEngineSelection ?? getDatabaseEngineSelection())?.effectiveEngines
+            .state ?? "sqlite",
+      },
       stateContext,
       assertCurrent,
       { ...lifecycle, carrierClass: "shared-state" },
