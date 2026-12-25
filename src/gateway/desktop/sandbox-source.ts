@@ -29,6 +29,8 @@ import { mintDesktopObserverToken } from "./observe-bridge.js";
 import type { DesktopObserveRequester } from "./observe-requester.js";
 import type { DesktopSessionRegistry } from "./session-registry.js";
 
+export { SandboxBrowserLookupError } from "../../agents/sandbox/browser-observer.js";
+
 export async function resolveSandboxDesktopTarget(params: {
   config: OpenClawConfig;
   agentId: string;

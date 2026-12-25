@@ -135,7 +135,7 @@ describe("session desktop connection", () => {
               ["environments.session.status", { sessionKey, agentId }],
               ["environments.session.status", { sessionKey, agentId, includeSandboxBrowser: true }],
             ]
-          : [],
+          : [["environments.session.status", { sessionKey, agentId }]],
       );
       expect(request).toHaveBeenLastCalledWith("desktop.observe", { source, control: false });
       clickPanelButton(panel, 'button[aria-label="Take control"]');
@@ -306,6 +306,51 @@ describe("session desktop connection", () => {
       source: { kind: "host" },
       control: false,
     });
+    // Back on the chat's own source, a new window gets the choice too.
+    expect(onFocusTargetChange).toHaveBeenLastCalledWith({
+      kind: "desktop",
+      session: sessionKey,
+      control: false,
+    });
+  });
+
+  it.each([
+    ["Host Desktop", { attachment: null }, { kind: "host" }],
+    [
+      "the attached machine",
+      { attachment: { sessionId: "s" }, closed: false, environment: desktopEnvironment },
+      { kind: "environment", environmentId: desktopEnvironment.id },
+    ],
+  ])("offers %s in a window opened on the sandbox browser", async (_name, status, other) => {
+    const sessionKey = "agent:main:preview";
+    const sandbox = { source: { kind: "sandbox", sessionKey }, control: false };
+    const request = requests({
+      "environments.session.status": () => status,
+      "environments.status": () => ({
+        id: "gateway",
+        type: "local",
+        status: "available",
+        desktop: true,
+      }),
+    });
+    const { panel, connect } = await mount(request, {
+      embedded: false,
+      documentMode: true,
+      sessionKey: null,
+      requestedSource: `sandbox:${sessionKey}`,
+    });
+    const sandboxToggle = () =>
+      panel.querySelector<HTMLButtonElement>('button[aria-label="Sandbox browser"]');
+    await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
+    expect(request).toHaveBeenCalledWith("desktop.observe", sandbox);
+    await waitForSolid(() => expect(sandboxToggle()?.disabled).toBe(false));
+    expect(sandboxToggle()?.getAttribute("aria-pressed")).toBe("true");
+    sandboxToggle()?.click();
+    await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(2));
+    expect(request).toHaveBeenLastCalledWith("desktop.observe", { source: other, control: false });
+    sandboxToggle()?.click();
+    await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(3));
+    expect(request).toHaveBeenLastCalledWith("desktop.observe", sandbox);
   });
 
   it("follows the session's sandbox browser through later session changes", async () => {
@@ -356,7 +401,7 @@ describe("session desktop connection", () => {
     hostDesktop = false;
     gateway.emit("sessions.changed", { sessionKey, reason: "placement" });
     await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(3));
-    expect(request).toHaveBeenLastCalledWith("desktop.observe", {
+    expect(request).toHaveBeenCalledWith("desktop.observe", {
       source: { kind: "sandbox", sessionKey },
       control: false,
     });

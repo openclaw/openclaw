@@ -340,10 +340,10 @@ export function createDesktopPanel(
         environments = listed;
         notify();
         refreshed = true;
-        void inventory.findSandboxBrowser?.().then(
-          (browser) => {
-            if (browser && environments === listed) {
-              environments = [...listed, browser];
+        void inventory.findOtherSource?.().then(
+          (other) => {
+            if (other && environments === listed) {
+              environments = [...listed, other];
               notify();
             }
           },
@@ -697,6 +697,12 @@ export function createDesktopPanel(
           onRefresh: recheck,
           onConnect: (environmentId) => {
             selection = "explicit";
+            notify();
+            void connectEnvironment(environmentId, false);
+          },
+          onSandboxToggle: (environmentId) => {
+            // The other source is the chat's own default, so the view follows the chat again.
+            selection = sandboxDesktopSource(environmentId) ? "explicit" : "resolved";
             notify();
             void connectEnvironment(environmentId, false);
           },

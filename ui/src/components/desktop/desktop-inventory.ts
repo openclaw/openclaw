@@ -26,8 +26,8 @@ export function sandboxDesktopSource(
 
 export type DesktopTargetResolution = {
   target: EnvironmentSummary | string | null | undefined;
-  /** Finds the browser to offer beside the target. Docker can be slow, so the target never waits. */
-  findSandboxBrowser?: () => Promise<EnvironmentSummary | undefined>;
+  /** Finds the source to offer beside the target. Docker can be slow, so the target never waits. */
+  findOtherSource?: () => Promise<EnvironmentSummary | undefined>;
 };
 
 export async function requestDesktopEnvironments(
@@ -84,11 +84,11 @@ export async function loadDesktopEnvironments(
       selectedSource: string | undefined;
       pendingSource?: string;
       hostSetup?: EnvironmentSummary;
-      findSandboxBrowser?: DesktopTargetResolution["findSandboxBrowser"];
+      findOtherSource?: DesktopTargetResolution["findOtherSource"];
     }
   | undefined
 > {
-  const { target: source, findSandboxBrowser } = await options.resolution;
+  const { target: source, findOtherSource } = await options.resolution;
   if (!options.isCurrent()) {
     return undefined;
   }
@@ -150,7 +150,7 @@ export async function loadDesktopEnvironments(
     selectedSource,
     environments: environments.filter((environment) => environment.desktop === true),
     ...(hostSetup ? { hostSetup } : {}),
-    ...(findSandboxBrowser ? { findSandboxBrowser } : {}),
+    ...(findOtherSource ? { findOtherSource } : {}),
   };
 }
 

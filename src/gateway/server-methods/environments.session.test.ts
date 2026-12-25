@@ -303,12 +303,31 @@ it("discovers and observes an existing sandbox browser through the session opera
     }
 
     const inspectDocker = execute.getMockImplementation()!;
+    let dockerFailure = "";
     execute.mockImplementation(async (engine, args, options) =>
       args[0] === "inspect"
-        ? { code: 1, stdout: "", stderr: "Cannot connect to the Docker daemon" }
+        ? { code: 1, stdout: "", stderr: dockerFailure }
         : inspectDocker(engine, args, options),
     );
-    await expectWorkerStatusWithoutSandbox();
+    for (const [failure, reason] of [
+      ["Cannot connect to the Docker daemon at unix:///example.sock", "not running"],
+      [
+        "permission denied while trying to connect to the Docker daemon socket at unix:///example.sock",
+        "Docker refused access",
+      ],
+    ] as const) {
+      dockerFailure = failure;
+      await expectWorkerStatusWithoutSandbox();
+      const [reached, , denied] = await invokeEnvironment(
+        "desktop.observe",
+        { source: { kind: "sandbox", sessionKey: identity.sessionKey } },
+        context,
+        client,
+      );
+      expect(reached).toBe(false);
+      expect(denied.message).toContain(reason);
+      expect(denied.message).not.toContain("example.sock");
+    }
     execute.mockRejectedValueOnce(Object.assign(new Error("docker not found"), { code: "ENOENT" }));
     await expectWorkerStatusWithoutSandbox();
     execute.mockRejectedValueOnce(new Error("docker inspect timed out"));

@@ -706,10 +706,10 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         return;
       }
       await respondUnavailableOnThrow(respond, async () => {
+        const { SandboxBrowserLookupError, resolveSandboxDesktopTarget, observeSandboxDesktop } =
+          await import("../desktop/sandbox-source.js");
         const caller = await resolveSessionEnvironmentCaller(options, params.source);
         try {
-          const { resolveSandboxDesktopTarget, observeSandboxDesktop } =
-            await import("../desktop/sandbox-source.js");
           const entry = await caller.loadEntry();
           const target = await resolveSandboxDesktopTarget({
             config: context.getRuntimeConfig(),
@@ -734,6 +734,12 @@ export const environmentsHandlers: GatewayRequestHandlers = {
           });
           caller.assertCurrent();
           respond(true, observed);
+        } catch (error) {
+          if (!(error instanceof SandboxBrowserLookupError)) {
+            throw error;
+          }
+          context.logGateway.warn(`sandbox browser lookup failed: ${formatForLog(error)}`);
+          respondError(respond, ErrorCodes.UNAVAILABLE, error.message);
         } finally {
           caller.release();
         }

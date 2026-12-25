@@ -35,6 +35,7 @@ type DesktopViewFacts = {
 type DesktopViewActions = {
   onRefresh: () => void;
   onConnect: (environmentId: string) => void;
+  onSandboxToggle: (environmentId: string) => void;
   onCredentialsSubmit: (event: SubmitEvent) => void;
   onBack: (() => void) | undefined;
   onRetry: () => void;
@@ -91,14 +92,16 @@ export function projectDesktopPanelView(facts: DesktopViewFacts, actions: Deskto
         );
   const sessionScoped =
     host.sessionKey !== null ||
-    (host.requestedSource !== null && typeof host.requestedSource !== "string");
+    (typeof host.requestedSource === "string"
+      ? sandboxDesktopSource(host.requestedSource) !== undefined
+      : host.requestedSource !== null);
   return {
     // Any session can get a sandbox browser, so its controls keep a place from the first frame.
     sandboxChoice: sessionScoped
       ? {
           available: otherSource !== undefined,
           shown: sandboxShown,
-          onToggle: () => otherSource && actions.onConnect(otherSource.id),
+          onToggle: () => otherSource && actions.onSandboxToggle(otherSource.id),
         }
       : null,
     clipboardText: facts.clipboardText,

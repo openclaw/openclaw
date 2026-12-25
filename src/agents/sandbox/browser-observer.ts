@@ -1,5 +1,6 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { computeSandboxBrowserRuntimeHash } from "./browser-config-hash.js";
 import { resolveSandboxBrowserDockerCreateConfig } from "./config.js";
@@ -14,6 +15,27 @@ import { prepareSandboxMountPlanFilesystem } from "./mount-plan.prepare.js";
 import { isNoVncEnabled, NOVNC_PASSWORD_ENV_KEY } from "./novnc-auth.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
+
+/** Docker gave no answer. The message is safe to show; Docker's own text stays in the cause. */
+export class SandboxBrowserLookupError extends Error {}
+
+function describeDockerFailure(causes: unknown[]): string | undefined {
+  const messages = causes.flatMap((cause) => (cause instanceof Error ? [cause.message] : []));
+  if (
+    messages.some((text) => /permission denied while trying to connect to the docker/iu.test(text))
+  ) {
+    return "Docker refused access, so the Gateway cannot check for a sandbox browser. Give the Gateway's user access to Docker, then reopen Desktop.";
+  }
+  if (
+    messages.some(isDockerDaemonUnavailable) ||
+    causes.some((cause) => cause instanceof SandboxContainerEngineNotFoundError)
+  ) {
+    return "Docker is not installed or not running, so the Gateway cannot check for a sandbox browser. Start Docker, then reopen Desktop.";
+  }
+  return causes.some(isAbortError)
+    ? "Docker did not answer in time, so the Gateway cannot check for a sandbox browser. Reopen Desktop to retry."
+    : undefined;
+}
 
 export async function readSandboxBrowserObserverTarget(params: {
   cfg: SandboxConfig;
@@ -123,14 +145,13 @@ export async function readSandboxBrowserObserverTarget(params: {
     }
     return { containerId: state.id, noVncHost: address.host, noVncPort: address.port, password };
   } catch (error) {
-    if (
-      collectNestedErrorCandidates(error).some(
-        (cause) =>
-          cause instanceof SandboxContainerEngineNotFoundError ||
-          hasErrnoCode(cause, "ENOENT") ||
-          (cause instanceof Error && isDockerDaemonUnavailable(cause.message)),
-      )
-    ) {
+    const causes = collectNestedErrorCandidates(error);
+    const reason = describeDockerFailure(causes);
+    if (reason) {
+      throw new SandboxBrowserLookupError(reason, { cause: error });
+    }
+    // A workspace that is gone has no matching browser.
+    if (causes.some((cause) => hasErrnoCode(cause, "ENOENT"))) {
       return undefined;
     }
     throw error;
