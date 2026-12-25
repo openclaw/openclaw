@@ -765,8 +765,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
             await waitForBotApiCall(
               (call) =>
                 call.method === "editMessageText" &&
-                JSON.stringify(call.fields.reply_markup)?.includes('"callback_data":"retry"') ===
-                  true,
+                JSON.stringify(call.fields.reply_markup)?.includes('"callback_data":"retry"'),
             );
             expect(visibleMarkup.get(1)).toMatchObject({
               inline_keyboard: expect.arrayContaining([

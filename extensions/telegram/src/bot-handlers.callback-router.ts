@@ -175,7 +175,7 @@ export function createTelegramCallbackRouter({
         return;
       }
       if (!liveTelegramStopButtons.has(`${accountId}:${chatId}:${base.message_id}`)) {
-        answerText = "This Stop button is no longer active.";
+        answerText = "This Stop button is out of date.";
         return;
       }
       const { threadSpec, storeAllowFrom } = gate.context;

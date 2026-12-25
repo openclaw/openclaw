@@ -230,7 +230,7 @@ it.each([
   );
 
   expect(answerCallbackQuerySpy.mock.calls).toEqual([
-    ["cbq-agent-choice", { text: "This Stop button is no longer active." }],
+    ["cbq-agent-choice", { text: "This Stop button is out of date." }],
   ]);
   expect(editMessageReplyMarkupSpy).not.toHaveBeenCalled();
   expect(sendMessageSpy).not.toHaveBeenCalled();
