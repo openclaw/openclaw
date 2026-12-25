@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
+import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "../agents/bash-process-durable-notify.js";
 import { addSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
@@ -651,6 +652,22 @@ describe("configured channel owner's saved work after a restart", () => {
       }
       const wakes = await wakesDuring(restart);
       expect(wakes.map((wake) => wake.text)).toEqual([text("exec:first")]);
+    }));
+
+  it("lets Stop end a result that waits for its turn after a restart", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec } = await ownerFixture(stateDir);
+      await oweExec("exec:first", source);
+      const wakes = await wakesDuring(async () => {
+        await scan(exec);
+        const { agentId, sessionKey } = exec.target;
+        const stop = captureExecRequestCancellation({ agentId, sessionKey });
+        expect(stop.cancel()).toBe(true);
+        await stop.settle();
+        const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
+        expect(row).toMatchObject({ state: "cancelled", endCause: "user-stop" });
+      });
+      expect(wakes).toEqual([]);
     }));
 
   it("leaves the result owed when the Gateway shuts down first", () =>

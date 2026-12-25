@@ -218,6 +218,22 @@ test("a restart right after Stop does not bring the result back", async () => {
   expect([...rows.keys()]).toEqual([]);
 });
 
+test("Stop also ends the result of a command that is still finishing", async () => {
+  const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
+  const finishing = createDeferredCore();
+  request.pendingProcesses.set(finishing.promise, finishing.promise);
+  owed("a", { request });
+
+  const stop = captureExecRequestCancellation({ agentId: "main", sessionKey });
+  stop.cancel();
+  const settled = stop.settle();
+  await vi.advanceTimersByTimeAsync(0);
+  owed("b", { request });
+  finishing.resolve();
+  await settled;
+  expect([...rows.keys()]).toEqual([]);
+});
+
 test("a result the agent already read starts no turn", async () => {
   const first = owed("a");
   owed("b");
