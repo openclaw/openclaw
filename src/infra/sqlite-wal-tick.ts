@@ -22,7 +22,10 @@ function createTickPool() {
   );
 }
 
-export async function runWalTick(input: WalTick) {
+export async function runWalTick(signal: AbortSignal, prepare: () => WalTick | undefined) {
+  if (signal.aborted) {
+    return undefined;
+  }
   const state = resolveGlobalSingleton<{
     pool?: ReturnType<typeof createTickPool>;
     reusable: boolean;
@@ -34,13 +37,33 @@ export async function runWalTick(input: WalTick) {
   if (!state.pool || state.pool.isClosed) {
     state.pool = createTickPool();
   }
-  const task = state.pool.runTask(input, {});
+  const pending = new AbortController();
+  const skipped = new Error("SQLite checkpoint no longer scheduled");
+  const cancel = () => pending.abort(skipped);
+  signal.addEventListener("abort", cancel, { once: true });
+  const task = state.pool.runTask(
+    () => {
+      signal.removeEventListener("abort", cancel);
+      const input = prepare();
+      if (!input) {
+        throw skipped;
+      }
+      return input;
+    },
+    { signal: pending.signal },
+  );
   let reuse = false;
   try {
     const result = await task.result;
     reuse = state.reusable;
     return result;
+  } catch (error) {
+    if (error === skipped) {
+      return undefined;
+    }
+    throw error;
   } finally {
+    signal.removeEventListener("abort", cancel);
     await task.close(reuse ? undefined : { retire: true });
   }
 }

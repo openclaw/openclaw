@@ -2,7 +2,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
-import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { createEnteredGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as sqliteLibrary from "./bun-sqlite-library.js";
 import {
   sqliteMaintenanceFixture,
@@ -25,43 +25,74 @@ function createDatabase() {
   return { db, dbPath, pragma };
 }
 
-describe("sqlite WAL checkpoint tick", () => {
-  it("keeps small checkpoints off the writer and joins worker exit when native close is unqualified", async () => {
-    vi.spyOn(sqliteLibrary, "captureSqliteWorkerClosePolicy").mockReturnValue(false);
-    const exit = createEnteredGate();
-    const terminate = vi.spyOn(Worker.prototype, "terminate");
-    terminate.mockImplementationOnce(async function (this: Worker) {
-      await exit.wait();
-      terminate.mockRestore();
-      return this.terminate();
-    });
-    const clock = sqliteSchedulerClock();
-    const { db, dbPath } = createDatabase();
-    const maintenance = resources.maintain(db, {
-      databasePath: dbPath,
-      checkpointWorker: readDatabasePathIdentitySync(dbPath),
-    });
-    const { counts } = resources.count(db, "inline", /wal_checkpoint/iu);
-    db.exec("CREATE TABLE events(value TEXT); INSERT INTO events VALUES ('one')");
-    const tick = Promise.resolve(clock.advanceBy(10_000));
-    const stopped = vi.fn();
-    let stopping: Promise<void>;
-    try {
-      await exit.waitForEntry(tick, "The checkpoint completed before worker exit");
-      stopping = maintenance.stop().then(stopped);
-      await nextTurn();
-      expect(stopped).not.toHaveBeenCalled();
-      expect(maintenance.health).toBeUndefined();
-    } finally {
-      exit.release();
-    }
-    await Promise.all([tick, stopping]);
-    expect(stopped).toHaveBeenCalledOnce();
-    expect(maintenance.health?.state).toBe("complete");
-    expect(maintenance.health?.checkpointedFrames).toBeGreaterThan(0);
-    expect(maintenance.health?.walBytes).toBeLessThan(4 * 1024 * 1024);
-    expect(counts.inline).toBe(0);
+function startWorkerTick(isScheduledMaintenanceSuspended?: () => boolean) {
+  const clock = sqliteSchedulerClock();
+  const { db, dbPath } = createDatabase();
+  const maintenance = resources.maintain(db, {
+    databasePath: dbPath,
+    isScheduledMaintenanceSuspended,
+    checkpointWorker: readDatabasePathIdentitySync(dbPath),
   });
+  clock.restore();
+  const { counts } = resources.count(db, "inline", /wal_checkpoint/iu);
+  db.exec("CREATE TABLE events(value TEXT); INSERT INTO events VALUES ('one')");
+  return { maintenance, counts, tick: Promise.resolve(clock.advanceBy(10_000)) };
+}
+
+describe("sqlite WAL checkpoint tick", () => {
+  it.each(["close", "suspend"])(
+    "skips a queued checkpoint on %s and joins the active worker exit",
+    async (action) => {
+      vi.spyOn(sqliteLibrary, "captureSqliteWorkerClosePolicy").mockReturnValue(false);
+      const exit = createEnteredGate();
+      const terminate = vi.spyOn(Worker.prototype, "terminate");
+      terminate.mockImplementationOnce(async function (this: Worker) {
+        await exit.wait();
+        terminate.mockRestore();
+        return this.terminate();
+      });
+      const { maintenance, counts, tick } = startWorkerTick();
+      const stopped = vi.fn();
+      let stopping: Promise<void>;
+      let second: ReturnType<typeof startWorkerTick>;
+      let suspended = false;
+      try {
+        await exit.waitForEntry(tick, "The checkpoint completed before worker exit");
+        const queued = createTestCheckpoint();
+        const run = walTick.runWalTick;
+        vi.spyOn(walTick, "runWalTick").mockImplementationOnce((...args) => {
+          const result = run(...args);
+          queued.resolve();
+          return result;
+        });
+        second = startWorkerTick(() => suspended);
+        await queued.waitBefore(second.tick, "The second tick never queued");
+        if (action === "close") {
+          const retired = vi.fn();
+          const retiring = second.maintenance.stop().then(retired);
+          await nextTurn();
+          expect(retired).toHaveBeenCalledOnce();
+          await retiring;
+        } else {
+          suspended = true;
+        }
+        stopping = maintenance.stop().then(stopped);
+        await nextTurn();
+        expect(stopped).not.toHaveBeenCalled();
+        expect(maintenance.health).toBeUndefined();
+      } finally {
+        exit.release();
+      }
+      await Promise.all([tick, stopping, second.tick]);
+      expect(second.maintenance.health).toBeUndefined();
+      expect(second.counts.inline).toBe(0);
+      expect(stopped).toHaveBeenCalledOnce();
+      expect(maintenance.health?.state).toBe("complete");
+      expect(maintenance.health?.checkpointedFrames).toBeGreaterThan(0);
+      expect(maintenance.health?.walBytes).toBeLessThan(4 * 1024 * 1024);
+      expect(counts.inline).toBe(0);
+    },
+  );
 
   it.each([false, true])(
     "recycles on the writer only if PASSIVE is current (new save: %s)",
@@ -76,8 +107,8 @@ describe("sqlite WAL checkpoint tick", () => {
       });
       db.exec("CREATE TABLE events(value TEXT); INSERT INTO events VALUES ('one')");
       const run = walTick.runWalTick;
-      vi.spyOn(walTick, "runWalTick").mockImplementationOnce(async (input) => {
-        const result = await run(input);
+      vi.spyOn(walTick, "runWalTick").mockImplementationOnce(async (...args) => {
+        const result = expectDefined(await run(...args), "worker checkpoint");
         result.checkpoint.health.walBytes = EMERGENCY_SQLITE_WAL_BYTES;
         if (save) {
           db.exec("INSERT INTO events VALUES ('two')");

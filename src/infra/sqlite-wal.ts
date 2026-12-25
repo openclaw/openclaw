@@ -708,16 +708,19 @@ function configureSqliteWalMaintenanceInternal(
   const runWorkerTick =
     workerIdentity &&
     (async (request: SqliteWalPeriodicRequest) => {
-      const plan = preparePeriodic(request);
-      if (plan.skipped || !plan.checkpointOnly) {
-        return;
-      }
       const { runWalTick } = await import("./sqlite-wal-tick.js");
-      if (!db.isOpen || !canSchedule()) {
-        return;
-      }
-      const result = await runWalTick({ identity: workerIdentity, checkpoint: request.checkpoint });
-      if (db.isOpen) {
+      let plan: ReturnType<typeof preparePeriodic> | undefined;
+      const result = await runWalTick(scope.signal, () => {
+        if (!db.isOpen || !canSchedule() || isSqliteWalWorkerMaintained(db)) {
+          return undefined;
+        }
+        plan = preparePeriodic(request);
+        if (plan.skipped || !plan.checkpointOnly) {
+          return undefined;
+        }
+        return { identity: workerIdentity, checkpoint: checkpointOwner.snapshot };
+      });
+      if (result && plan && db.isOpen) {
         maintainPeriodic(request, undefined, undefined, false, { plan, result });
       }
     });
