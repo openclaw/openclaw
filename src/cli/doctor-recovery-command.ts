@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { resolveStateDir, stateDirectoryEnvironmentKeys } from "../config/state-dir.js";
-import { resolveConfigDir } from "../infra/config-dir.js";
+import { stateDirectoryEnvironmentKeys } from "../config/state-dir.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { formatRecoveryCommand } from "./command-format.js";
 import { isValidProfileName } from "./profile-name.js";
@@ -9,10 +8,6 @@ type DoctorSelection = {
   explicitProfile?: string | null;
   inheritedOverrides: string[];
   profile?: string;
-  stateDir: string;
-  configDir: string;
-  configPath?: string;
-  gatewayPort?: string;
 };
 
 const recovery = new AsyncLocalStorage<DoctorSelection>();
@@ -41,10 +36,6 @@ export function withDoctorRecoveryContext<T>(
       explicitProfile,
       inheritedOverrides,
       profile: process.env.OPENCLAW_PROFILE?.trim(),
-      stateDir: resolveStateDir(),
-      configDir: resolveConfigDir(),
-      configPath: process.env.OPENCLAW_CONFIG_PATH,
-      gatewayPort: process.env.OPENCLAW_GATEWAY_PORT,
     },
     run,
   );
@@ -56,18 +47,10 @@ export function formatDoctorRecoveryCommand(
 ): string {
   const profile = env.OPENCLAW_PROFILE?.trim();
   const initial = recovery.getStore();
-  // A sibling .env can set OPENCLAW_STATE_DIR to the existing default,
-  // hiding its own lookup directory. Compare the paths from before loading it.
+  // Adding --profile sets paths before config expansion. Even a path equal
+  // to the default changes the meaning of an unset variable in a template.
   const preserveProfileEnv =
-    initial &&
-    !initial.explicitProfile &&
-    profile &&
-    isValidProfileName(profile) &&
-    (!initial.profile ||
-      initial.stateDir !== resolveStateDir(env) ||
-      initial.stateDir !== initial.configDir ||
-      initial.configPath !== env.OPENCLAW_CONFIG_PATH ||
-      (profile === "dev" && initial.gatewayPort !== env.OPENCLAW_GATEWAY_PORT));
+    initial && !initial.explicitProfile && profile && isValidProfileName(profile);
   const inheritedDev = profile === "dev" && !env.OPENCLAW_GATEWAY_PORT?.trim();
   const targeted = formatRecoveryCommand(command, {
     OPENCLAW_CONTAINER_HINT: env.OPENCLAW_CONTAINER_HINT,
