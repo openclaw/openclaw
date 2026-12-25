@@ -1,4 +1,4 @@
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { runOwnedReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type {
@@ -54,7 +54,7 @@ export function readTranscriptRawDeltaInDatabase(
   };
   return database.db.isTransaction
     ? readSnapshot()
-    : runSqliteReadSnapshotSync(database.db, readSnapshot, {
+    : runOwnedReadSnapshotSync(database.db, readSnapshot, {
         databaseLabel: database.path,
         operationLabel: "session transcript raw delta",
       });

@@ -164,7 +164,7 @@ describe.skipIf(!connection)("PostgreSQL admitted read facts", () => {
       });
       expect(exec.mock.calls).toEqual([
         ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"],
-        ["COMMIT"],
+        ["ROLLBACK"],
       ]);
       expect(reader.isTransaction).toBe(false);
       expect(metadataReads()).toHaveLength(1);
@@ -241,7 +241,7 @@ describe.skipIf(!connection)("PostgreSQL admitted read facts", () => {
         const expected = failureAt === "callback" ? ["durable", null] : [null, null];
         const failure = new Error("snapshot failure");
         using close =
-          failureAt === "close" ? failAfterStatement(reader, "COMMIT", failure) : undefined;
+          failureAt === "close" ? failAfterStatement(reader, "ROLLBACK", failure) : undefined;
         expect(() =>
           snapshot(() => {
             expectRows(read(), ...expected);

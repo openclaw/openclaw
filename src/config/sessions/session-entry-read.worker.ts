@@ -13,7 +13,7 @@ import {
 } from "../../infra/kysely-sync.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { withSqlitePostCommitPublications } from "../../infra/sqlite-post-commit.js";
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { runOwnedReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentitySync,
@@ -690,7 +690,7 @@ export function readSessionRowDatabaseFacts(
           };
         };
         return withSqlitePostCommitPublications(sqlPublicationAnchor(database.db), () =>
-          database.db.isTransaction ? read() : runSqliteReadSnapshotSync(database.db, read),
+          database.db.isTransaction ? read() : runOwnedReadSnapshotSync(database.db, read),
         );
       }),
     { ...request.database, env: request.env },

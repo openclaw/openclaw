@@ -74,12 +74,10 @@ export type BridgeWorkerData = {
 export function preparePostgresQuery(sql: string): {
   sql: string;
   mutation?: PostgresResult["mutation"];
-  requiresReadRollback: boolean;
 } {
   let result = "";
   let parameter = 0;
   let statementStart = true;
-  let requiresReadRollback = false;
   let previousToken: string | undefined;
   let mutation: PostgresResult["mutation"];
   for (let i = 0; i < sql.length;) {
@@ -113,9 +111,6 @@ export function preparePostgresQuery(sql: string): {
       previousToken = undefined;
       statementStart = false;
     } else if (quoted) {
-      if (quoted[0] === '"set_config"' || quoted[0] === '"pg_notify"') {
-        requiresReadRollback = true;
-      }
       result += quoted[0];
       i += quoted[0].length;
       if (!quoted[0].startsWith("--")) {
@@ -137,15 +132,6 @@ export function preparePostgresQuery(sql: string): {
       const word = /^[A-Za-z_][A-Za-z_0-9$]*/.exec(rest)?.[0];
       if (word) {
         const keyword = word.toUpperCase();
-        if (
-          keyword === "SET_CONFIG" ||
-          keyword === "PG_NOTIFY" ||
-          (statementStart &&
-            !/^(?:SELECT|WITH|VALUES|SHOW|SAVEPOINT|RELEASE)$/.test(keyword) &&
-            !/^SET\s+(?:LOCAL\s+statement_timeout|TRANSACTION\s+SNAPSHOT)\b/i.test(rest))
-        ) {
-          requiresReadRollback = true;
-        }
         if (previousToken !== "AS" && previousToken !== ".") {
           if (keyword === "INTO" && previousToken !== "INSERT" && previousToken !== "MERGE") {
             mutation = "unscoped";
@@ -184,7 +170,7 @@ export function preparePostgresQuery(sql: string): {
       }
     }
   }
-  return { sql: result, mutation, requiresReadRollback };
+  return { sql: result, mutation };
 }
 
 export function validatePostgresBindings(parameters: readonly unknown[]): void {

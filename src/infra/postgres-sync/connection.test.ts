@@ -9,6 +9,7 @@ import { readSqliteNativeMutationRevision as readRevision } from "../sqlite-sche
 import {
   runSqliteImmediateTransaction as prepared,
   runSqliteImmediateTransactionSync as immediate,
+  runOwnedReadSnapshotSync as snapshot,
   runSqliteReservedTransactionSync as reserved,
   runSqliteWorkerTransactionSync as worker,
 } from "../sqlite-transaction.js";
@@ -99,17 +100,13 @@ it.each([
   { readOnly: false, fail: true, close: "ROLLBACK" },
 ])("closes with $close (readOnly=$readOnly, fail=$fail)", ({ readOnly, fail, close }) => {
   const { db, statements } = transactionFixture();
-  const run = () =>
-    db.runTransaction(
-      () => {
-        if (fail) {
-          throw new Error("operation failed");
-        }
-        return 42;
-      },
-      undefined,
-      readOnly,
-    );
+  const operation = () => {
+    if (fail) {
+      throw new Error("operation failed");
+    }
+    return 42;
+  };
+  const run = () => (readOnly ? snapshot(db, operation) : db.runTransaction(operation));
   if (fail) {
     expect(run).toThrow("operation failed");
   } else {
@@ -565,7 +562,7 @@ it.each(["callback", "held", "stream"] as const)(
     const before = readToken(fixture.db.anchor, "entry");
     expect(() => {
       if (lifetime === "callback") {
-        fixture.db.runTransaction(fixture.dropReplies, undefined, true);
+        snapshot(fixture.db, fixture.dropReplies);
         return;
       }
       const close = beginPostgresReadOnlyTransaction(fixture.db, lifetime);

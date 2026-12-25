@@ -32,6 +32,25 @@ export function runPostgresTransactionSync<T>(
   readOnly = false,
   reserved = false,
 ): T {
+  return runTransaction(db, operation, options, readOnly ? "isolated" : "write", reserved);
+}
+
+export function runPostgresReadSnapshotSync<T>(
+  db: PostgresSqlConnection,
+  operation: () => T,
+  options?: PostgresTransactionOptions,
+): T {
+  return runTransaction(db, operation, options, "snapshot", false);
+}
+
+function runTransaction<T>(
+  db: PostgresSqlConnection,
+  operation: () => T,
+  options: PostgresTransactionOptions | undefined,
+  mode: "write" | "isolated" | "snapshot",
+  reserved: boolean,
+): T {
+  const readOnly = mode !== "write";
   assertPostgresOperationCurrent();
   const anchor = sqlPublicationAnchor(db);
   return withSqlitePostCommitPublications(anchor, () => {
@@ -71,7 +90,7 @@ export function runPostgresTransactionSync<T>(
           if (!readOnly) {
             prepareSqliteTransactionCommit(db);
           }
-          db.exec("COMMIT");
+          db.exec(mode === "isolated" ? "ROLLBACK" : "COMMIT");
           writeCommitted = !readOnly;
         };
         if (options?.withCommit) {

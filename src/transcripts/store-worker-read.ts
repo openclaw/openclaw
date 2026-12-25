@@ -1,5 +1,5 @@
 import type { EngineConnection } from "../infra/sql-connection.js";
-import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
+import { runOwnedReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { WorkerWriteOperationContext } from "../state/worker-operation-registry.js";
 import { transcriptReadResult } from "./library-read.read.worker.js";
 import { ensureMeetingTranscriptsSchema } from "./sqlite-schema.js";
@@ -65,7 +65,7 @@ export const transcriptReadOperations = {
   ),
   "transcripts.summarySnapshot": readTranscript<"transcripts.summarySnapshot">(
     (db, { session, maxUtterances, minimumNextSequence }) =>
-      runSqliteReadSnapshotSync(db, () =>
+      runOwnedReadSnapshotSync(db, () =>
         readTranscriptSummarySnapshot(db, session, maxUtterances, minimumNextSequence),
       ),
   ),
@@ -73,7 +73,7 @@ export const transcriptReadOperations = {
     readTranscriptSessionEntries,
   ),
   "transcripts.matches": readTranscript<"transcripts.matches">((db, { value }) =>
-    runSqliteReadSnapshotSync(db, () => readTranscriptSessionMatches(db, value)),
+    runOwnedReadSnapshotSync(db, () => readTranscriptSessionMatches(db, value)),
   ),
   "transcripts.session": readTranscript<"transcripts.session">((db, { session }) =>
     readTranscriptSessionByIdentity(db, session),
@@ -86,7 +86,7 @@ export const transcriptReadOperations = {
     readStoredTranscriptNotes(db, session),
   ),
   "transcripts.libraryEntry": readTranscript<"transcripts.libraryEntry">((db, params) =>
-    runSqliteReadSnapshotSync(db, () => readTranscriptLibraryEntry(db, params)),
+    runOwnedReadSnapshotSync(db, () => readTranscriptLibraryEntry(db, params)),
   ),
   "transcripts.recentStopped": readTranscript<"transcripts.recentStopped">(
     (db, { source, stoppedAfter, stoppedBefore }) =>

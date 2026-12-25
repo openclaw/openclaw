@@ -9,6 +9,7 @@ import {
 } from "./database-engine/observation.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "./kysely-sync-cache-state.js";
 import { runWithMainThreadTask } from "./main-thread-stall.js";
+import { runPostgresReadSnapshotSync } from "./postgres-sync/transaction.js";
 import {
   assertSyncTransactionResult,
   isPostgresSqlConnection,
@@ -508,6 +509,17 @@ export function runSqliteDeferredTransactionSync<T>(
   return withSqlitePostCommitPublications(db, () =>
     runSqliteTransactionSync(db, operation, "deferred", options),
   );
+}
+
+export function runOwnedReadSnapshotSync<T>(
+  db: DatabaseSync | PostgresSqlConnection,
+  operation: () => T,
+  options?: SqliteTransactionOptions,
+): T {
+  if (isPostgresSqlConnection(db) && !db.isTransaction) {
+    return runPostgresReadSnapshotSync(db, operation, options);
+  }
+  return runSqliteReadSnapshotSync(db, operation, options);
 }
 
 export function runSqliteReadSnapshotSync<T>(

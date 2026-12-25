@@ -24,7 +24,7 @@ import {
   readSqliteDatabaseWriteTokenForPath,
 } from "../../infra/sqlite-database-admission.js";
 import { readSqliteTextEncoding } from "../../infra/sqlite-schema-admission.js";
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { runOwnedReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
 import {
@@ -531,7 +531,7 @@ export function readSessionEntryList(
         ) {
           return { entries: [], source, revision, unchanged: true as const };
         }
-        const page = runSqliteReadSnapshotSync(database.db, () => {
+        const page = runOwnedReadSnapshotSync(database.db, () => {
           assertCanonicalSqliteSessionKeysCurrent(database);
           return readSessionEntryPage(database, scope, snapshots);
         });
