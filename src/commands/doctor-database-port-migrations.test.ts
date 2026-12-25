@@ -4,17 +4,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { seedClaim } from "../config/sessions/legacy-main-session-migration.test-support.js";
 import type { OpenClawConfig } from "../config/types.js";
-import { createSqliteFamilyEngines } from "../infra/database-engine/selection-fixture.test-support.js";
 import { runPluginDoctorStateMigrationPlans } from "../infra/state-migrations.plugin-doctor.js";
 import type {
   PluginDoctorStateMigration,
   PluginDoctorStateMigrationEntry,
 } from "../plugins/doctor-contract-module.js";
 import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
-import { writeConfigMachineState } from "../state/config-machine-state-write.js";
-import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -23,12 +19,8 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import {
-  assertDatabasePortPluginMigrationsComplete,
-  inspectDatabasePortSources,
-} from "./doctor-database-port-migrations.js";
+import { assertDatabasePortPluginMigrationsComplete } from "./doctor-database-port-migrations.js";
 import { doctorDatabasePort } from "./doctor-database-port.js";
-import { repairReservedIncognitoSessionKeys } from "./doctor-session-incognito-key-repair.js";
 
 const controls = vi.hoisted(() => ({ entries: [] as PluginDoctorStateMigrationEntry[] }));
 
@@ -216,108 +208,6 @@ describe("database port legacy import preflight", () => {
       await expect(portGate(state, config)()).resolves.toBeUndefined();
     });
   });
-
-  it.each(["agent", "state"] as const)(
-    "names a former agent directory database whose reserved keys block a %s port",
-    async (family) => {
-      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-        const config: OpenClawConfig = {
-          ...sqlitePortConfig(),
-          agents: { entries: { main: {} } },
-        };
-        await state.writeConfig(config);
-        const former = {
-          databaseAgentId: "main",
-          databasePath: path.join(state.agentDir("former"), "openclaw-agent.sqlite"),
-          key: "agent:main:dashboard:incognito-closed",
-        };
-        const current = {
-          ...former,
-          databasePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite"),
-        };
-        const close = async () => {
-          await closeOpenClawAgentDatabasesAsync();
-          await closeOpenClawStateDatabaseAsync();
-        };
-        const port = async (source = config) => {
-          await close();
-          return inspectDatabasePortSources(
-            {
-              family,
-              stateDir: state.stateDir,
-              configPath: state.configPath,
-              env: state.env,
-              engineSelection: { effectiveEngines: createSqliteFamilyEngines() },
-              assertCurrent: () => undefined,
-              phase: "preflight",
-              target: state.stateDir,
-              directory: "",
-              prepared: [],
-            },
-            source,
-            "sqlite",
-            "postgres",
-          ).then(
-            () => "ready",
-            (error: unknown) => {
-              if ((error as { code?: string }).code !== "RESERVED_INCOGNITO_SESSION_KEYS") {
-                throw error;
-              }
-              return String(error);
-            },
-          );
-        };
-        const doctor = () =>
-          repairReservedIncognitoSessionKeys({ apply: true, cfg: config, env: state.env });
-        seedClaim(former);
-        expect(await port()).toContain(
-          family === "agent" ? await fs.realpath(former.databasePath) : "ready",
-        );
-
-        openOpenClawStateDatabase({ env: state.env })
-          .db.prepare(
-            "INSERT INTO subagent_runs (run_id, child_session_key, requester_session_key, requester_store_path, created_at) VALUES (?, ?, ?, ?, 1)",
-          )
-          .run("former", "agent:main:run", former.key, await fs.realpath(former.databasePath));
-        expect(await port()).toContain(await fs.realpath(former.databasePath));
-        await doctor();
-        expect(await port()).toContain(await fs.realpath(former.databasePath));
-        await fs.rename(state.agentDir("former"), state.path("former-backup"));
-        await doctor();
-        expect(await port()).toBe("ready");
-        await fs.rename(state.path("former-backup"), state.agentDir("former"));
-        expect(await port()).toContain(await fs.realpath(former.databasePath));
-
-        writeConfigMachineState("tui.lastSession.main", former.key, { env: state.env });
-        await doctor();
-        seedClaim({
-          ...current,
-          key: "agent:main:child",
-          entry: { sessionId: "child", updatedAt: 1, parentSessionKey: former.key },
-        });
-        await doctor();
-        const refusal = await port();
-        expect(refusal).toContain(await fs.realpath(former.databasePath));
-        expect(refusal).toContain("move it out of the state directory, run openclaw doctor --fix");
-
-        await close();
-        await fs.rename(state.agentDir("former"), state.path("former-backup"));
-        expect(await port()).toContain("found unrepaired");
-        await doctor();
-        expect(await port()).toBe("ready");
-
-        seedClaim(current);
-        writeConfigMachineState("tui.lastSession.main", former.key, { env: state.env });
-        await close();
-        await fs.rename(state.path("former-backup"), state.agentDir("former"));
-        expect(await port()).toContain(await fs.realpath(former.databasePath));
-
-        const configured = await port({ ...config, session: { store: former.databasePath } });
-        expect(configured).toContain("found unrepaired");
-        expect(configured).not.toContain("move it out of the state directory");
-      });
-    },
-  );
 
   it("detects only families whose effective engine moves from SQLite to PostgreSQL", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

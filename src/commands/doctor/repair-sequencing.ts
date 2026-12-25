@@ -494,8 +494,7 @@ async function hasRepairsAwaitingPluginConvergence(params: {
   const steps = [
     (cfg: OpenClawConfig) => params.repairStalePluginConfig(cfg),
     (cfg: OpenClawConfig) => preserveImplicitOpenAIPrimary(cfg, { env: params.env }),
-    (cfg: OpenClawConfig) =>
-      repairGoogleAdaptiveConfig(cfg, { env: params.env, deferForFormerStores: true }),
+    (cfg: OpenClawConfig) => repairGoogleAdaptiveConfig(cfg, { env: params.env }),
     (cfg: OpenClawConfig) =>
       params.runWithCurrentPluginMetadata(() =>
         repairStaleAgentModelRefs(cfg, {

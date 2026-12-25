@@ -87,66 +87,6 @@ describe("legacy main session migration", () => {
     expect(inspectionCounts[1]).toBeLessThanOrEqual(inspectionCounts[0]! * 2);
   });
 
-  it.each([
-    ["no legacy row", "agent:scribe:retained", true],
-    ["a legacy row", "agent:main:chat", false],
-  ] as const)(
-    "leaves a former agent directory with %s in place and accounts for it",
-    async (_name, key, complete) => {
-      const fixture = createFixture({ agents: { entries: { scribe: {} } } });
-      const former = claim("scribe", databasePath(fixture.stateDir, "former"), key);
-      const recoveryKey = "agent:scribe:legacy-main-conflict-1";
-      const historical = { ...former, key: recoveryKey };
-      const current = claim("scribe", databasePath(fixture.stateDir, "scribe"), recoveryKey);
-      seedClaim({ ...former, entry: { sessionId: "former", updatedAt: 300 } });
-      seedClaim({ ...historical, entry: { sessionId: "historical", updatedAt: 300 } });
-      seedClaim({ ...current, entry: { sessionId: "current", updatedAt: 100 } });
-      const claims = [former, historical, current];
-      const before = claims.map(readClaim);
-
-      for (let run = 0; run < 2; run += 1) {
-        const result = await migrate(fixture, "doctor-fix");
-        expect(result).toMatchObject({ changes: [], complete, ledgerComplete: complete });
-        expect(result.warnings.some((warning) => warning.includes(former.databasePath))).toBe(
-          !complete,
-        );
-      }
-
-      expect(claims.map(readClaim)).toEqual(before);
-      const reads = recordRetirementReads();
-      await expect(migrate(fixture, "detect")).resolves.toMatchObject({
-        ledgerComplete: complete,
-      });
-      expect(reads.filter((read) => read.operation !== "agent-key")).toEqual([]);
-    },
-  );
-
-  it("inspects registered former directories linearly", async () => {
-    const inspectionCounts: number[] = [];
-    for (const size of [8, 16]) {
-      const fixture = createFixture({ agents: { entries: { scribe: {} } } });
-      const paths = new Set(
-        Array.from({ length: size }, (_, index) =>
-          databasePath(fixture.stateDir, `former-${index}`),
-        ),
-      );
-      for (const pathname of paths) {
-        seedClaim({ ...claim("scribe", pathname), events: [] });
-      }
-      await closeOpenClawAgentDatabasesAsync();
-      const realpath = vi.spyOn(fs.realpathSync, "native");
-      try {
-        await expect(migrate(fixture)).resolves.toMatchObject({ complete: true });
-        inspectionCounts.push(
-          realpath.mock.calls.filter(([pathname]) => paths.has(String(pathname))).length,
-        );
-      } finally {
-        realpath.mockRestore();
-      }
-    }
-    expect(inspectionCounts[1]).toBeLessThanOrEqual(inspectionCounts[0]! * 2);
-  });
-
   it("migrates an in-place alias atomically to the owner key", async () => {
     const storePath = path.join(tempDirs.make("in-place-migration-"), "sessions.sqlite");
     const fixture = storeFixture(storePath);

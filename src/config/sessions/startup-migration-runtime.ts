@@ -20,11 +20,9 @@ import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { gatewayDiscoveryReadOptions } from "./combined-store-paths.js";
-import { createFormerDirectoryOwnerResolver } from "./former-directory-owner.js";
 import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { isCanonicalSqliteSessionMainKeyCurrent } from "./session-canonical-key-read.js";
 import { setCanonicalSqliteSessionMainKey } from "./session-canonical-key.js";
-import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import { assertSessionStoreMigrationComplete } from "./startup-migration.js";
 import {
   isConfiguredAgentDatabaseTarget,
@@ -53,9 +51,10 @@ export async function runSessionStartupMigration(params: {
   const discovery = gatewayDiscoveryReadOptions(params.cfg, { env, snapshot });
   const registeredDatabaseRows = discovery.registeredDatabases ?? [];
   const legacyOnly: SessionStoreTarget[] = [];
-  const discoveredTargets = resolveAllAgentSessionStoreTargetsSync(params.cfg, {
+  const targets = resolveAllAgentSessionStoreTargetsSync(params.cfg, {
     ...discovery,
     onLegacyOnlyTarget: (target) => legacyOnly.push(target),
+    onForeignTarget: (_target, warning) => params.log.warn(`session: ${warning}`),
     agentIds: params.agentIds,
     excludeTarget: (target) => {
       if (discovery.excludeTarget(target)) {
@@ -71,21 +70,9 @@ export async function runSessionStartupMigration(params: {
     assertSessionStoreMigrationComplete({
       cfg: params.cfg,
       env,
-      targets: [...discoveredTargets, ...legacyOnly],
+      targets: [...targets, ...legacyOnly],
       registeredDatabases: registeredDatabaseRows,
     }),
-  );
-  const resolveFormerDirectoryOwner = createFormerDirectoryOwnerResolver(
-    env,
-    params.cfg,
-    registeredDatabaseRows,
-  );
-  const targets = discoveredTargets.filter(
-    (target) =>
-      !resolveFormerDirectoryOwner(
-        target,
-        resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).path,
-      ),
   );
   const { assertAcpSessionKeysMigratedForStartup, assertEmbeddedAcpMetadataMigratedForStartup } =
     await import("../../acp/runtime/session-meta-startup.js");

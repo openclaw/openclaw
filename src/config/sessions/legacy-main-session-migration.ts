@@ -15,7 +15,6 @@ import type { DB as OpenClawStateKyselyDatabase } from "../../state/openclaw-sta
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { resolveStateDir } from "../paths.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
-import { createFormerDirectoryOwnerResolver } from "./former-directory-owner.js";
 import {
   inspectSessionStorePath,
   resolveMissingPhysicalPath,
@@ -35,13 +34,12 @@ import {
   warningForDivergence,
 } from "./legacy-main-session-migration-operations.js";
 import { restoreColdSessionClaims } from "./legacy-main-session-migration-restore.js";
-import {
-  isBlockingLegacyMainSessionOutcome,
-  type LegacyMainSessionMigrationMode,
-  type LegacyMainSessionMigrationOutcome,
-  type LegacyMainSessionMigrationResult,
-  type PhysicalStore,
-  type SessionComparisonClaim,
+import type {
+  LegacyMainSessionMigrationMode,
+  LegacyMainSessionMigrationOutcome,
+  LegacyMainSessionMigrationResult,
+  PhysicalStore,
+  SessionComparisonClaim,
 } from "./legacy-main-session-migration.contract.js";
 import { resolveSessionArtifactDirectory, resolveSessionStorePathCore } from "./paths.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
@@ -144,11 +142,6 @@ function resolvePhysicalStores(params: {
       paths: [storePath],
     });
   };
-  const resolveFormerDirectoryOwner = createFormerDirectoryOwnerResolver(
-    params.env,
-    params.cfg,
-    undefined,
-  );
   const candidates = logicalTargets.flatMap((target) => {
     try {
       const resolved = resolveSqliteTargetFromSessionStorePath(target.storePath, {
@@ -180,12 +173,10 @@ function resolvePhysicalStores(params: {
       ) {
         jsonPaths.add(path.resolve(target.storePath));
       }
-      const owner = resolveFormerDirectoryOwner(target, resolved.path);
       const physical: PhysicalStore = {
-        databaseAgentId: normalizeAgentId(owner ?? resolved.agentId ?? target.agentId),
-        ownerStorePath: owner ? resolved.path : target.storePath,
+        databaseAgentId: normalizeAgentId(resolved.agentId ?? target.agentId),
+        ownerStorePath: target.storePath,
         path: resolved.path,
-        ...(owner ? { formerDirectory: true as const } : {}),
       };
       resolvePhysicalPathIdentity(physical.path);
       const key = physicalStoreKey(physical.path);
@@ -364,6 +355,15 @@ function describeDivergentClaims(
   };
 }
 
+function isBlockingOutcome(outcome: LegacyMainSessionMigrationOutcome): boolean {
+  return (
+    outcome.kind === "legacy-json-store" ||
+    outcome.kind === "store-unreadable" ||
+    ((outcome.kind === "divergent-aliases" || outcome.kind === "divergent-canonical") &&
+      outcome.resolved !== true)
+  );
+}
+
 async function migrateLegacyMainSessionKeysInternal(
   params: Parameters<typeof migrateLegacyMainSessionKeys>[0],
 ): Promise<LegacyMainSessionMigrationResult> {
@@ -452,13 +452,11 @@ async function migrateLegacyMainSessionKeysInternal(
       `session: deferred legacy-main session migration for JSON store ${pathname}; run openclaw doctor --fix`,
     );
   }
-  const currentStores = resolved.stores.filter((store) => !store.formerDirectory);
-  const formerStores = resolved.stores.filter((store) => store.formerDirectory);
   const scanParams = {
     env,
     legacyAgentId,
     ownerAgentId,
-    stores: currentStores,
+    stores: resolved.stores,
     onUnreadable: (store: PhysicalStore, error: unknown) => {
       if (params.mode === "doctor-fix") {
         throw new Error(`cannot read legacy session store ${store.path}: ${String(error)}`, {
@@ -509,26 +507,6 @@ async function migrateLegacyMainSessionKeysInternal(
     }
   }
 
-  for (const store of formerStores) {
-    let hasLegacyRows: boolean;
-    try {
-      hasLegacyRows = await storesHaveLegacyAgentSessionKey({
-        env,
-        legacyAgentId,
-        stores: [store],
-      });
-    } catch (error) {
-      scanParams.onUnreadable(store, error);
-      continue;
-    }
-    if (hasLegacyRows) {
-      outcomes.push({ kind: "former-directory-store", paths: [store.path] });
-      warnings.push(
-        `session: legacy ${legacyAgentId} sessions remain in ${store.path}, a database under a former agent directory; Doctor does not move them`,
-      );
-    }
-  }
-
   const destinationLogical = resolveSessionStorePathCore(params.cfg.session?.store, {
     agentId: ownerAgentId,
     env,
@@ -538,7 +516,7 @@ async function migrateLegacyMainSessionKeysInternal(
     defaultAgentId: ownerAgentId,
     env,
   });
-  const destination: PhysicalStore = currentStores.find((store) =>
+  const destination: PhysicalStore = resolved.stores.find((store) =>
     isSameOpenClawAgentDatabasePath(store.path, destinationResolved.path),
   ) ?? {
     databaseAgentId: normalizeAgentId(destinationResolved.agentId ?? ownerAgentId),
@@ -580,7 +558,7 @@ async function migrateLegacyMainSessionKeysInternal(
     if (legacy.length === 0 && outcomes.length === 0) {
       outcomes.push({ kind: "no-legacy-rows" });
     }
-    const complete = !outcomes.some(isBlockingLegacyMainSessionOutcome);
+    const complete = !outcomes.some(isBlockingOutcome);
     return {
       ...base,
       armed: true,
@@ -663,7 +641,7 @@ async function migrateLegacyMainSessionKeysInternal(
   if (allLegacy.length === 0 && outcomes.length === 0) {
     outcomes.push({ kind: "no-legacy-rows" });
   }
-  const blocking = outcomes.some(isBlockingLegacyMainSessionOutcome);
+  const blocking = outcomes.some(isBlockingOutcome);
   const complete = !blocking;
   const changes =
     params.mode !== "doctor-fix"

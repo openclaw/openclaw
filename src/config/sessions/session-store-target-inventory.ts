@@ -23,7 +23,6 @@ import {
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import { resolveSessionStoreCompatibilityAgentId } from "../legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
-import { createFormerDirectoryOwnerResolver } from "./former-directory-owner.js";
 import { resolveSqliteAgentId } from "./session-accessor.sqlite-scope-helpers.js";
 import {
   listSqliteTargetCandidatePathsForSessionStorePath,
@@ -566,11 +565,6 @@ export function readSessionStoreTargetInventory(
         SessionStoreTargetInventoryResult,
         { kind: "session-target-inventory" }
       >["agents"] = [];
-      const resolveFormerDirectoryOwner = createFormerDirectoryOwnerResolver(
-        env,
-        config,
-        request.registeredDatabases,
-      );
       const options = {
         defaultAgentId: resolveSessionStoreCompatibilityAgentId(config),
         env,
@@ -585,12 +579,6 @@ export function readSessionStoreTargetInventory(
             request.selection === "recovery" &&
             request.recoveryExclusions &&
             !statSync(physical.storePath, { throwIfNoEntry: false })
-          ) {
-            return;
-          }
-          if (
-            request.selection === "recovery" &&
-            resolveFormerDirectoryOwner(target, physical.storePath)
           ) {
             return;
           }

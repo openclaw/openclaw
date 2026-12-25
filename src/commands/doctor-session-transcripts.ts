@@ -6,7 +6,6 @@ import { repairAcpSessionMetaKeysForDoctor } from "../acp/runtime/session-meta-d
 import { resolveAgentSessionDirs } from "../agents/session-dirs.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
-import { currentStoresHaveLegacyMainSessions } from "../config/sessions/legacy-main-session-migration.contract.js";
 import {
   normalizeLegacyOpenAICodexTranscriptMetadata,
   selectActivePath,
@@ -252,7 +251,8 @@ export async function noteSessionTranscriptHealth(options?: {
     });
     const worktreeWorkspaceReport = await repairLegacySessionWorktreeWorkspaces({
       ...rowRepairParams,
-      apply: params.shouldRepair && !currentStoresHaveLegacyMainSessions(legacyMainSessionResult),
+      apply:
+        params.shouldRepair && (!legacyMainSessionResult.armed || legacyMainSessionResult.complete),
     });
     if (
       !isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS) &&
@@ -360,6 +360,7 @@ export async function noteSessionTranscriptHealth(options?: {
         apply: false,
         cfg: params.cfg ?? {},
         env: params.env,
+        targets: previewTargets,
       });
       if (entryStateReport.found > 0) {
         return { entryStateReport };

@@ -167,6 +167,62 @@ it("inspects current stores on ordinary boot without allocating a private whole-
   expect(prepare).not.toHaveBeenCalled();
 });
 
+it("upgrades an older agent store in another folder for the agent it belongs to", async () => {
+  const root = dirs.make("state-boundary-owner-");
+  const files = ["former", "unnamed"].map((folder) => {
+    const file = path.join(root, "agents", folder, "agent", "openclaw-agent.sqlite");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    using db = new DatabaseSync(file);
+    if (folder === "former") {
+      seedLegacyAgentFixture(db, "scribe");
+    } else {
+      db.exec("PRAGMA user_version = 1");
+    }
+    return file;
+  });
+  const { targets } = await discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root });
+  expect(targets.filter(({ kind }) => kind === "agent")).toEqual([
+    expect.objectContaining({ path: files[0], agentId: "scribe" }),
+    expect.objectContaining({ path: files[1], agentId: "unnamed" }),
+  ]);
+});
+
+it("leaves a deleted agent's kept store alone in another folder", async () => {
+  const root = dirs.make("state-boundary-deleted-owner-");
+  const shared = path.join(root, "state", "openclaw.sqlite");
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  {
+    using db = new DatabaseSync(shared);
+    db.exec(OPENCLAW_STATE_SCHEMA_SQL);
+    db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+    db.prepare(
+      `INSERT INTO agent_deletion_journal
+       (agent_id, agent_dir, workspace_dir, sessions_dir, created_at, cleanup_completed, delete_files)
+       VALUES ('scribe', '', '', '', 1, 1, 0)`,
+    ).run();
+  }
+  const [writer] = [
+    ["writer", "writer"],
+    ["former", "scribe"],
+  ].map(([folder, owner]) => {
+    const file = path.join(root, "agents", folder!, "agent", "openclaw-agent.sqlite");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    using db = new DatabaseSync(file);
+    seedLegacyAgentFixture(db, owner!);
+    return file;
+  });
+
+  const { targets } = await discoverDatabases(
+    root,
+    { agents: { entries: { writer: {} } } },
+    { OPENCLAW_STATE_DIR: root },
+  );
+
+  expect(targets.filter(({ kind }) => kind === "agent")).toEqual([
+    expect.objectContaining({ path: writer, agentId: "writer" }),
+  ]);
+});
+
 function seedCorruptAgentStore(prefix: string) {
   const root = dirs.make(prefix);
   const env = { OPENCLAW_STATE_DIR: root };

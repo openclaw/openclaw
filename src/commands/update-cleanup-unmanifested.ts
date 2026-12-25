@@ -13,6 +13,7 @@ import { resolveTargetSqlitePath } from "../infra/session-sqlite-migration-reade
 import { resolveSqliteDatabaseFilePaths, SQLITE_SIDECAR_SUFFIXES } from "../infra/sqlite-files.js";
 import { isUpdateRecoveryPending } from "../infra/update-run-recovery-schema.js";
 import { inspectUpdateRecoveries } from "../infra/update-run-recovery.js";
+import { listOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db.js";
 import { withSynchronousArtifactPreservingStateSnapshot } from "../state/openclaw-state-db-readonly.js";
 import {
   summarizeRecoveryCleanup,
@@ -69,6 +70,7 @@ function activePaths(cfg: OpenClawConfig, env: NodeJS.ProcessEnv, inventory: Inv
   const paths = [
     path.join(inventory.report.stateDir, "state", "openclaw.sqlite"),
     ...absolutePaths(cfg, env),
+    ...listOpenClawRegisteredAgentDatabases({ env }).map((entry) => entry.path),
     ...resolveAllAgentSessionStoreCandidateTargetsSync(cfg, { env }).flatMap((target) => [
       target.storePath,
       resolveTargetSqlitePath(target, env),

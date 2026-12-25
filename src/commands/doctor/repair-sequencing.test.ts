@@ -26,7 +26,6 @@ import { createAuthProfileImportResult } from "./auth-profile-repair.test-suppor
 import { mocks } from "./repair-sequencing-mocks.test-support.js";
 import { runDoctorRepairSequence } from "./repair-sequencing.js";
 import { registerSharedRuntimeReaderDoctorTests } from "./repair-sequencing.shared-runtime.test-support.js";
-import * as googleAdaptiveConfig from "./shared/google-adaptive-config-repair.js";
 
 const hasDeferredRetirement = vi.hoisted(() => vi.fn(() => false));
 // mock-isolation: Sequencing fixtures own the deferred receipt; never read or write the process update ledger.
@@ -700,27 +699,6 @@ describe("doctor repair sequencing", () => {
         expect(deferrals()).toStrictEqual([]);
       },
     );
-
-    it("leaves former directory sessions to the explicit Doctor run", async () => {
-      mocks.repairMissingConfiguredPluginInstalls.mockResolvedValueOnce({
-        changes: [],
-        warnings: [],
-        records: {},
-      });
-      const repair = vi
-        .spyOn(googleAdaptiveConfig, "repairGoogleAdaptiveConfig")
-        .mockImplementation(async (config, options) => ({
-          ...unchanged(config),
-          warnings: options?.deferForFormerStores ? ["Kept adaptive thinking"] : [],
-        }));
-      try {
-        const result = await runRepairs(modelConfig(), { env: swapEnv });
-        expect(deferrals()).toHaveLength(1);
-        expect(result.state.candidate).toStrictEqual(modelConfig());
-      } finally {
-        repair.mockRestore();
-      }
-    });
 
     it("does not wait for plugin convergence when it has nothing to change", async () => {
       mocks.repairMissingConfiguredPluginInstalls.mockResolvedValueOnce({

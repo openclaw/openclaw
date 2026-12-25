@@ -1,10 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  databasePath,
-  readClaim,
-  seedClaim,
-} from "../config/sessions/legacy-main-session-migration.test-support.js";
-import {
   replaceSessionEntrySync,
   listCanonicalSessionRepairFacts,
   loadCanonicalSessionRepairEntries,
@@ -40,36 +35,6 @@ function withFixture(
 }
 
 describe("doctor canonical session-key repair", () => {
-  it.each([
-    "agent:scribe:retained",
-    "agent:scribe:legacy-main-conflict-1",
-    "legacy-main-conflict-1 ",
-  ])("does not consolidate %j from a former agent directory", async (key) => {
-    await withStateDirEnv("openclaw-doctor-former-directory-", async ({ stateDir }) => {
-      const claim = (directory: string, sessionKey: string) => ({
-        databaseAgentId: "scribe",
-        databasePath: databasePath(stateDir, directory),
-        key: sessionKey,
-      });
-      const current = claim("scribe", "agent:scribe:legacy-main-conflict-1");
-      const former = claim("former", key);
-      seedClaim({ ...current, entry: { sessionId: "current", updatedAt: 100 } });
-      seedClaim({ ...former, entry: { sessionId: "historical", updatedAt: 300 } });
-      const before = [readClaim(current), readClaim(former)];
-      closeOpenClawAgentDatabasesForTest();
-
-      await expect(
-        repairCanonicalSessionKeys({
-          apply: true,
-          cfg: { agents: { entries: { scribe: {} } } },
-          env: { ...process.env, OPENCLAW_AGENT_DIR: undefined },
-        }),
-      ).resolves.toMatchObject({ foundGroups: 0, scannedStores: 1 });
-
-      expect([readClaim(current), readClaim(former)]).toEqual(before);
-    });
-  });
-
   it("keeps an unchanged main-key contract read-only and persists a changed key", async () => {
     await withFixture(async ({ cfg, env, scope, database, expectRepair }) => {
       const { storePath } = scope();

@@ -3,7 +3,6 @@ import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { buildRuntimeContextCustomMessage } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { sliceToolResultTextToBudget } from "../agents/embedded-agent-runner/tool-result-text-budget.js";
-import { createFormerDirectoryDatabaseMatcher } from "../config/sessions/former-directory-owner.js";
 import {
   evaluateSessionFreshness,
   resolveSessionResetPolicy,
@@ -56,14 +55,12 @@ async function readPendingHeartbeatOutcomes(
 }
 
 export async function hasPendingHeartbeatOutcomes(
-  cfg: OpenClawConfig,
   targets: readonly ExistingAgentDatabaseTarget[],
   env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
-  const isFormerDirectoryDatabase = createFormerDirectoryDatabaseMatcher(env, cfg);
   for (const target of targets) {
     const read = await readPendingHeartbeatOutcomes(target, env);
-    if (read.found && read.value.length > 0 && !isFormerDirectoryDatabase(target.sqlitePath)) {
+    if (read.found && read.value.length > 0) {
       return true;
     }
   }

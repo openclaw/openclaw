@@ -3,6 +3,7 @@ import path from "node:path";
 import { resolvePathPrefixSync } from "@openclaw/fs-safe/advanced";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   listAgentDatabaseAdmissionRefusals,
   readAgentDatabaseAdmissionRefusal,
@@ -11,7 +12,7 @@ import {
   withOpenClawAgentDatabaseReadOnly,
   type OpenClawAgentReadOnlyDatabase,
 } from "../../state/openclaw-agent-db-readonly.js";
-import { legacyAgentKeyPrefix, readClaim } from "./legacy-main-session-migration-claims.js";
+import { readClaim } from "./legacy-main-session-migration-claims.js";
 import type {
   LegacyMainSessionMigrationResult,
   PhysicalStore,
@@ -73,6 +74,15 @@ export function resolveSourceLayout(resolved: {
       ...resolved.jsonPaths.map((pathname) => `json:${resolvePhysicalPathIdentity(pathname)}`),
     ]),
   ].toSorted();
+}
+
+function legacyAgentKeyPrefix(key: string, legacyAgentId: string): string | null {
+  const parsed = parseAgentSessionKey(key);
+  if (!parsed || normalizeAgentId(parsed.agentId) !== legacyAgentId) {
+    return null;
+  }
+  const prefix = `agent:${parsed.agentId}:`;
+  return key.startsWith(prefix) ? prefix : null;
 }
 
 function canonicalKeyFor(key: string, legacyAgentId: string, ownerAgentId: string): string | null {
@@ -189,24 +199,9 @@ export function prepareComparisonClaimsFromStores(params: {
       failed.add(store);
       params.onUnreadable(store, error);
     };
-    let hasLegacyKey = false;
     for (const { store, reader, error: preparationError } of readers) {
       if (!reader) {
         unreadable(store, preparationError);
-        continue;
-      }
-      try {
-        const { key } = await reader.read({
-          operation: "agent-key",
-          agentId: params.legacyAgentId,
-        });
-        hasLegacyKey ||= key !== undefined;
-      } catch (error) {
-        unreadable(store, error);
-      }
-    }
-    for (const { store, reader } of hasLegacyKey ? readers : []) {
-      if (!reader || failed.has(store)) {
         continue;
       }
       try {
@@ -278,8 +273,8 @@ export async function storesHaveLegacyAgentSessionKey(params: {
   });
   return withSessionRetirementReaders(readers, async () => {
     for (const reader of readers) {
-      const { key } = await reader.read({ operation: "agent-key", agentId: params.legacyAgentId });
-      if (key !== undefined) {
+      const result = await reader.read({ operation: "keys" });
+      if (result.keys.some((key) => legacyAgentKeyPrefix(key, params.legacyAgentId) !== null)) {
         return true;
       }
     }

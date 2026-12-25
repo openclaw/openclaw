@@ -1,13 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as notes from "../../packages/terminal-core/src/note.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  databasePath,
-  readClaim,
-  seedClaim,
-} from "../config/sessions/legacy-main-session-migration.test-support.js";
 import { listSessionEntriesCore as listEntries } from "../config/sessions/session-accessor.js";
 import { loadExactSessionEntryReadOnly as loadEntry } from "../config/sessions/session-accessor.sqlite-exact-read.js";
 import { deriveSessionPredicateColumns } from "../config/sessions/session-predicate-columns.js";
@@ -37,8 +31,6 @@ function readEntry(sql: ReturnType<typeof sessionSqlFixture>, key: string): unkn
   return JSON.parse(row.entry_json);
 }
 afterEach(async () => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
   await closeAgentDatabases();
   closeAgentHandles();
   await closeStateDatabaseForTest();
@@ -46,178 +38,6 @@ afterEach(async () => {
 });
 
 describe("doctor reserved incognito session key repair", () => {
-  it("keeps reserved keys that only a former agent directory stores", async () => {
-    const { stateDir, env } = createState("openclaw-doctor-incognito-former-");
-    const note = vi.spyOn(notes, "note").mockImplementation(() => {});
-    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-    const key = "agent:scribe:dashboard:incognito-closed";
-    const claimAt = (directory: string, sessionKey: string) => ({
-      databaseAgentId: "scribe",
-      databasePath: databasePath(stateDir, directory),
-      key: sessionKey,
-    });
-    const former = claimAt("former", key);
-    seedClaim({ ...former, entry: { sessionId: "historical", updatedAt: 1 } });
-    seedClaim({
-      ...claimAt("scribe", "agent:scribe:main"),
-      entry: { sessionId: "current", updatedAt: 1 },
-    });
-    writeConfigMachineState("tui.lastSession.scribe", key, { env });
-    const before = readClaim(former);
-    const params = { cfg: { agents: { entries: { scribe: {} } } }, env };
-
-    expect(await repairKeys({ ...params, apply: false })).toEqual({ found: 0, repaired: 0 });
-    expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 0, repaired: 0 });
-
-    expect(readClaim(former)).toEqual(before);
-    expect(readConfigMachineState<string>("tui.lastSession.scribe", { env })).toBe(key);
-    expect(note).not.toHaveBeenCalled();
-  });
-
-  it("keeps parent links between current sessions and a former agent directory", async () => {
-    const { stateDir, env } = createState("openclaw-doctor-incognito-former-links-");
-    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-    const formerParent = "agent:scribe:dashboard:incognito-former";
-    const currentParent = "agent:scribe:dashboard:incognito-current";
-    const renamedParent = "agent:scribe:dashboard:legacy-incognito-current";
-    const claim = (directory: string, key: string) => ({
-      databaseAgentId: "scribe",
-      databasePath: databasePath(stateDir, directory),
-      key,
-    });
-    const seed = (target: ReturnType<typeof claim>, parentSessionKey?: string) =>
-      seedClaim({
-        ...target,
-        entry: {
-          sessionId: target.key,
-          updatedAt: 1,
-          ...(parentSessionKey && { parentSessionKey }),
-        },
-      });
-    const currentChild = claim("scribe", "agent:scribe:current-child");
-    const formerChild = claim("former", "agent:scribe:former-child");
-    const retainedChild = claim("former", "agent:scribe:retained-child");
-    seed(claim("former", formerParent));
-    seed(claim("scribe", currentParent));
-    seed(currentChild, formerParent);
-    seed(formerChild, currentParent);
-    seed(retainedChild, formerParent);
-    const params = { cfg: { agents: { entries: { scribe: {} } } }, env };
-
-    expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 1, repaired: 1 });
-
-    expect(readClaim(claim("former", formerParent))).toBeTruthy();
-    expect(readClaim(claim("scribe", renamedParent))).toBeTruthy();
-    for (const [child, parent] of [
-      [currentChild, formerParent],
-      [formerChild, renamedParent],
-      [retainedChild, formerParent],
-    ] as const) {
-      expect(readClaim(child)?.entry.parentSessionKey).toBe(parent);
-      expect(
-        openAgentDatabase({ agentId: "scribe", env, path: child.databasePath })
-          .db.prepare("SELECT parent_session_key FROM session_nodes WHERE session_key = ?")
-          .get(child.key),
-      ).toEqual({ parent_session_key: parent });
-    }
-    expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 0, repaired: 0 });
-  });
-
-  it("renames a key that a former agent directory also stores only after that directory is moved", async () => {
-    const { stateDir, env } = createState("openclaw-doctor-incognito-shared-key-");
-    const note = vi.spyOn(notes, "note").mockImplementation(() => {});
-    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-    const shared = "agent:scribe:dashboard:incognito-closed";
-    const renamedShared = "agent:scribe:dashboard:legacy-incognito-closed";
-    const other = "agent:scribe:dashboard:incognito-other";
-    const renamedOther = "agent:scribe:dashboard:legacy-incognito-other";
-    const claim = (directory: string, key: string) => ({
-      databaseAgentId: "scribe",
-      databasePath: databasePath(stateDir, directory),
-      key,
-    });
-    const seed = (target: ReturnType<typeof claim>, parentSessionKey?: string) =>
-      seedClaim({
-        ...target,
-        entry: {
-          sessionId: `${path.basename(path.dirname(path.dirname(target.databasePath)))}-${target.key}`,
-          updatedAt: 1,
-          ...(parentSessionKey && { parentSessionKey, spawnedBy: parentSessionKey }),
-        },
-      });
-    const currentChild = claim("scribe", "agent:scribe:child");
-    const formerChild = claim("former", "agent:scribe:child");
-    seed(claim("former", shared));
-    seed(claim("scribe", shared));
-    seed(claim("scribe", other));
-    seed(currentChild, shared);
-    seed(formerChild, shared);
-    writeConfigMachineState("tui.lastSession.scribe", shared, { env });
-    const stateSql = () => sessionSqlFixture(openStateDatabase({ env }).db);
-    for (const [id, storePath] of [
-      ["current", databasePath(stateDir, "scribe")],
-      ["former", databasePath(stateDir, "former")],
-      ["unscoped", null],
-    ] as const) {
-      stateSql()`INSERT INTO subagent_runs (run_id, child_session_key, controller_session_key, controller_store_path, requester_session_key, requester_store_path, created_at) VALUES (${id}, ${`agent:scribe:run-${id}`}, ${shared}, ${storePath}, ${shared}, ${storePath}, 1)`.run();
-      stateSql()`INSERT INTO session_watch_cursors (watcher_session_key, watcher_store_path, target_session_key, updated_at) VALUES (${shared}, ${storePath}, ${`agent:scribe:run-${id}`}, 1)`.run();
-    }
-    const readReferences = () =>
-      stateSql()`SELECT run_id, controller_session_key, requester_session_key, watcher_session_key FROM subagent_runs JOIN session_watch_cursors ON target_session_key = child_session_key ORDER BY run_id`.all();
-    const references = (current: string) =>
-      [
-        ["current", current],
-        ["former", shared],
-        ["unscoped", current],
-      ].map(([id, key]) => ({
-        run_id: id,
-        controller_session_key: key,
-        requester_session_key: key,
-        watcher_session_key: key,
-      }));
-    const kept = [claim("former", shared), claim("scribe", shared), currentChild, formerChild];
-    const before = kept.map(readClaim);
-    const params = { cfg: { agents: { entries: { scribe: {} } } }, env };
-
-    expect(await repairKeys({ ...params, apply: false })).toEqual({ found: 1, repaired: 0 });
-    expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 1, repaired: 1 });
-
-    expect(readClaim(claim("scribe", renamedOther))).toBeTruthy();
-    expect(kept.map(readClaim)).toEqual(before);
-    expect(readConfigMachineState<string>("tui.lastSession.scribe", { env })).toBe(shared);
-    expect(readReferences()).toEqual(references(shared));
-    expect(note).toHaveBeenLastCalledWith(
-      expect.stringContaining(path.dirname(formerChild.databasePath)),
-      "Doctor warnings",
-    );
-    expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 0, repaired: 0 });
-
-    await closeAgentDatabases();
-    closeAgentHandles();
-    const formerDirectory = path.join(stateDir, "agents", "former");
-    const backup = path.join(tempDirs.make("openclaw-doctor-incognito-backup-"), "former");
-    fs.renameSync(formerDirectory, backup);
-    note.mockClear();
-
-    expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 1, repaired: 1 });
-
-    expect(readClaim(claim("scribe", renamedShared))).toBeTruthy();
-    expect(readClaim(currentChild)?.entry).toMatchObject({
-      parentSessionKey: renamedShared,
-      spawnedBy: renamedShared,
-    });
-    expect(readConfigMachineState<string>("tui.lastSession.scribe", { env })).toBe(renamedShared);
-    expect(readReferences()).toEqual(references(renamedShared));
-    expect(note).not.toHaveBeenCalled();
-
-    expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 0, repaired: 0 });
-    fs.renameSync(backup, formerDirectory);
-    expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 0, repaired: 0 });
-    expect(readReferences()).toEqual(references(renamedShared));
-    expect(readClaim(claim("former", shared))).toEqual(before[0]);
-    expect(note).not.toHaveBeenCalled();
-  });
-
   it("renames durable collisions and every key-bearing linkage idempotently", async () => {
     const { stateDir, env } = createState("openclaw-doctor-incognito-key-");
     const database = openAgentDatabase({ agentId: "main", env });
@@ -414,63 +234,6 @@ describe("doctor reserved incognito session key repair", () => {
       expect(
         stateSql`SELECT scope FROM state_leases WHERE owner = 'openclaw-doctor'`.get(),
       ).toBeUndefined();
-    },
-  );
-
-  it.each([
-    { state: "started", started: true },
-    { state: "not started", started: false },
-  ])(
-    "keeps a restored former directory out of a saved repair that had $state",
-    async ({ started }) => {
-      const { stateDir, env } = createState("openclaw-doctor-incognito-restored-");
-      const note = vi.spyOn(notes, "note").mockImplementation(() => {});
-      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-      const oldKey = "agent:scribe:dashboard:incognito-closed";
-      const newKey = "agent:scribe:dashboard:legacy-incognito-closed";
-      const claim = (directory: string, key: string) => ({
-        databaseAgentId: "scribe",
-        databasePath: databasePath(stateDir, directory),
-        key,
-      });
-      const child = "agent:scribe:child";
-      for (const directory of ["former", "scribe"]) {
-        seedClaim({
-          ...claim(directory, oldKey),
-          entry: { sessionId: `${directory}-parent`, updatedAt: 1 },
-        });
-        seedClaim({
-          ...claim(directory, child),
-          entry: { sessionId: `${directory}-child`, updatedAt: 1, parentSessionKey: oldKey },
-        });
-      }
-      writeConfigMachineState("tui.lastSession.scribe", started ? newKey : oldKey, { env });
-      const stateSql = sessionSqlFixture(openStateDatabase({ env }).db);
-      stateSql`INSERT INTO subagent_runs (run_id, child_session_key, requester_session_key, requester_store_path, created_at) VALUES ('former', 'agent:scribe:run', ${oldKey}, ${databasePath(stateDir, "former")}, 1)`.run();
-      stateSql`INSERT INTO state_leases (scope, lease_key, owner, payload_json, created_at, updated_at) VALUES ('doctor-session-key-migration', 'reserved-incognito-v1', 'openclaw-doctor', ${JSON.stringify({ version: 1, renames: [{ from: oldKey, to: newKey }] })}, 1, 1)`.run();
-      const former = [claim("former", oldKey), claim("former", child)];
-      const before = former.map(readClaim);
-      const params = { cfg: { agents: { entries: { scribe: {} } } }, env };
-      const count = started ? 1 : 0;
-      const currentKey = started ? newKey : oldKey;
-
-      expect(await repairKeys({ ...params, apply: true })).toEqual({
-        found: count,
-        repaired: count,
-      });
-
-      expect(former.map(readClaim)).toEqual(before);
-      expect(
-        stateSql`SELECT requester_session_key FROM subagent_runs WHERE run_id = 'former'`.get(),
-      ).toEqual({ requester_session_key: oldKey });
-      expect(readClaim(claim("scribe", currentKey))).toBeTruthy();
-      expect(readClaim(claim("scribe", child))?.entry.parentSessionKey).toBe(currentKey);
-      expect(readConfigMachineState<string>("tui.lastSession.scribe", { env })).toBe(currentKey);
-      expect(note).toHaveBeenCalledTimes(started ? 0 : 1);
-      expect(
-        stateSql`SELECT scope FROM state_leases WHERE owner = 'openclaw-doctor'`.get(),
-      ).toBeUndefined();
-      expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 0, repaired: 0 });
     },
   );
 

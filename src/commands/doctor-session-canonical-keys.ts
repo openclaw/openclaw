@@ -1,4 +1,3 @@
-import { note } from "../../packages/terminal-core/src/note.js";
 import {
   applySessionEntryLifecycleMutation,
   copySessionOwnedStateForCanonicalRepair,
@@ -598,12 +597,6 @@ export async function repairCanonicalSessionKeys(params: {
     }
   }
   let plan = collectCanonicalSessionRepairPlan({ cfg: params.cfg, env }, stores);
-  if (plan.retainedKeys.length > 0) {
-    note(
-      `- Left ${plan.retainedKeys.length} session(s) in place because the directory for their agent name holds another agent's database: ${plan.retainedKeys.toSorted().slice(0, 3).join(", ")}${plan.retainedKeys.length > 3 ? ", ..." : ""}`,
-      "Doctor warnings",
-    );
-  }
   const foundGroups = plan.groups.length;
   const removedRows = plan.groups.reduce((total, group) => total + group.removedRows, 0);
   const skipped = new Set<string>();

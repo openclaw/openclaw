@@ -4,10 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import { createAgentPatchedSessionModelRunGuard } from "../../../agents/session-model-auto-revert.js";
 import { hashConfigRaw } from "../../../config/io.read-helpers.js";
 import {
-  readClaim,
-  seedClaim,
-} from "../../../config/sessions/legacy-main-session-migration.test-support.js";
-import {
   loadSessionEntry,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
@@ -19,10 +15,6 @@ import { runInitialConfigWriteHealth } from "../../../flows/doctor-health-contri
 import { runCodexSessionRouteHealth } from "../../../flows/doctor-health-contribution-runners.state.js";
 import type { DoctorHealthFlowContext } from "../../../flows/doctor-health-contribution-types.js";
 import { acquireGatewayStateOwner } from "../../../infra/gateway-state-owner.js";
-import {
-  closeOpenClawAgentDatabasesAsync,
-  openOpenClawAgentDatabase,
-} from "../../../state/openclaw-agent-db.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-state-db-async-lifecycle.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import {
@@ -31,10 +23,7 @@ import {
 } from "../../../test-utils/openclaw-test-state.js";
 import { createDoctorPrompter } from "../../doctor-prompter.js";
 import { createTestModelDefinition } from "../../test-runtime-config-helpers.js";
-import {
-  listDeferredProviderRenameStores,
-  maybeRepairCodexSessionRoutes,
-} from "./codex-route-session-repair.js";
+import { maybeRepairCodexSessionRoutes } from "./codex-route-session-repair.js";
 import { migrateLegacyOpenAICodexProvider } from "./legacy-config-migrations.runtime.models.codex.js";
 import { maybeRepairProviderRenameCronJobs } from "./provider-rename-state.js";
 import {
@@ -193,204 +182,6 @@ describe("persisted provider rename", () => {
         modelOverrideSource: "user",
       });
       expect(readSession("legacy")).toMatchObject(selection("openai", defaultModel));
-    });
-  });
-
-  it.each([
-    { name: "defers", formerProvider: "ollama" },
-    { name: "does not defer", formerProvider: "custom" },
-  ])(
-    "$name the rename when a former directory with an outdated key uses $formerProvider",
-    async ({ formerProvider }) => {
-      await withOpenClawTestState({ label: "provider-rename-deferred" }, async (state) => {
-        const cfg = sourceConfig();
-        cfg.models!.providers!.ollama!.apiKey = "${OLLAMA_API_KEY}";
-        const { context, cron, readConfig, readSession, writeSession } = await fixture(state, cfg);
-        await writeSession("current", selection("ollama", "previous"));
-        await cron.write(
-          makeCronJob({
-            id: "rename",
-            payload: { kind: "agentTurn", message: "run", model: "ollama/previous" },
-          }),
-        );
-        const former = path.join(state.agentDir("former"), "openclaw-agent.sqlite");
-        const claims = ["agent:main:retained", "legacy-main-conflict-1"].map((key) => ({
-          databaseAgentId: "main",
-          databasePath: former,
-          key,
-        }));
-        for (const claim of claims) {
-          seedClaim({
-            ...claim,
-            entry: { sessionId: claim.key, updatedAt: 1, ...selection(formerProvider, "previous") },
-          });
-        }
-        const formerBefore = claims.map(readClaim);
-        const sessionBefore = readSession("current");
-        const resolved = structuredClone(cfg);
-        resolved.models!.providers!.ollama!.apiKey = "resolved-test-value";
-        const candidate = structuredClone(resolved);
-        candidate.gateway = { port: 19_001 };
-        const run = async () => {
-          const ctx = context(
-            {
-              shouldWriteConfig: true,
-              referenceSource: { authored: cfg, resolved, parsed: cfg },
-              confirmedConfigSource: {
-                path: state.configPath,
-                hash: hashConfigRaw(await fs.readFile(state.configPath, "utf8")),
-              },
-            },
-            candidate,
-          );
-          const db = openOpenClawStateDatabase();
-          const owner = acquireGatewayStateOwner({ databasePath: db.path });
-          const maintenance = createOpenClawDatabaseMaintenanceScope({
-            schemaMaintenance: true,
-            assertOwnerCurrent: owner.assertCurrent,
-            assertDatabaseAccess: owner.assertDatabaseAccess,
-          });
-          try {
-            await maintenance.run(async () => {
-              await runInitialConfigWriteHealth(ctx);
-            });
-          } finally {
-            await maintenance.close();
-            owner.release();
-          }
-          return ctx;
-        };
-
-        const deferred = formerProvider === "ollama";
-        const ctx = await run();
-        const provider = deferred ? "ollama" : "ollama-cloud";
-        const saved = await readConfig();
-        expect(saved.gateway).toEqual({ port: 19_001 });
-        expect(saved.models.providers).toEqual({
-          [provider]: { ...cfg.models!.providers!.ollama, apiKey: "${OLLAMA_API_KEY}" },
-        });
-        expect((await loadCronJobsStore(cron.path())).jobs[0]?.payload).toMatchObject({
-          model: `${provider}/previous`,
-        });
-        expect(claims.map(readClaim)).toEqual(formerBefore);
-        expect(ctx.configResult.providerRenames).toBeUndefined();
-        expect(ctx.updateWarnings ?? []).toEqual(deferred ? [expect.stringContaining(former)] : []);
-        if (deferred) {
-          expect(readSession("current")).toEqual(sessionBefore);
-          await closeOpenClawAgentDatabasesAsync(state.root);
-          await fs.rename(state.agentDir("former"), path.join(state.root, "former-backup"));
-          expect((await run()).updateWarnings ?? []).toEqual([]);
-          expect(Object.keys((await readConfig()).models.providers)).toEqual(["ollama-cloud"]);
-          expect(readSession("current")).toMatchObject({ modelProvider: "ollama-cloud" });
-        } else {
-          expect(readSession("current")).toMatchObject({ modelProvider: provider });
-        }
-      });
-    },
-  );
-
-  it("reports an invalid row in a former directory instead of outdated keys", async () => {
-    await withOpenClawTestState({ label: "provider-rename-invalid-row" }, async (state) => {
-      const { cfg } = await fixture(state, sourceConfig());
-      const former = {
-        databaseAgentId: "main",
-        databasePath: path.join(state.agentDir("former"), "openclaw-agent.sqlite"),
-      };
-      for (const key of ["agent:main:retained", "agent:main:mismatched"]) {
-        seedClaim({
-          ...former,
-          key,
-          entry: { sessionId: key, updatedAt: 1, ...selection("ollama", "previous") },
-        });
-      }
-      openOpenClawAgentDatabase({ agentId: "main", path: former.databasePath })
-        .db.prepare("UPDATE session_nodes SET parent_session_key = ? WHERE session_key = ?")
-        .run("agent:main:retained", "agent:main:mismatched");
-      const invalid = "invalid persisted session row requires repair for agent:main:mismatched";
-
-      await expect(
-        listDeferredProviderRenameStores({ cfg, env: state.env, providerRenames: renames }),
-      ).rejects.toThrow(invalid);
-      const unusedRename = {
-        cfg,
-        env: state.env,
-        providerRenames: [{ ...renames[0]!, from: "custom" }],
-      };
-      await expect(listDeferredProviderRenameStores(unusedRename)).rejects.toThrow(invalid);
-      const renameOnly = await maybeRepairCodexSessionRoutes({
-        ...unusedRename,
-        providerRenameOnly: true,
-        shouldRepair: true,
-      });
-      expect(renameOnly.warnings).toEqual([expect.stringContaining(invalid)]);
-      const { warnings } = await maybeRepairCodexSessionRoutes({
-        cfg,
-        env: state.env,
-        shouldRepair: true,
-      });
-      expect(warnings.join("\n")).toContain(invalid);
-      expect(warnings.join("\n")).not.toContain("outdated session keys");
-
-      seedClaim({
-        ...former,
-        key: "aaa-legacy",
-        entry: { sessionId: "aaa-legacy", updatedAt: 1, ...selection("ollama", "previous") },
-      });
-      await expect(
-        listDeferredProviderRenameStores({ cfg, env: state.env, providerRenames: renames }),
-      ).rejects.toThrow(invalid);
-      const mixed = await maybeRepairCodexSessionRoutes({
-        cfg,
-        env: state.env,
-        shouldRepair: true,
-      });
-      expect(mixed.warnings.join("\n")).toContain(invalid);
-      expect(mixed.warnings.join("\n")).not.toContain("outdated session keys");
-    });
-  });
-
-  it("keeps the provider name everywhere when a former directory has an invalid row on another provider", async () => {
-    await withOpenClawTestState({ label: "provider-rename-invalid-other" }, async (state) => {
-      const cfg = sourceConfig();
-      const { context, cron, readConfig, readSession, writeSession } = await fixture(state, cfg);
-      await writeSession("current", selection("ollama", "previous"));
-      await cron.write(
-        makeCronJob({
-          id: "rename",
-          payload: { kind: "agentTurn", message: "run", model: "ollama/previous" },
-        }),
-      );
-      const former = {
-        databaseAgentId: "main",
-        databasePath: path.join(state.agentDir("former"), "openclaw-agent.sqlite"),
-      };
-      for (const key of ["agent:main:retained", "agent:main:mismatched"]) {
-        seedClaim({
-          ...former,
-          key,
-          entry: { sessionId: key, updatedAt: 1, ...selection("custom", "previous") },
-        });
-      }
-      openOpenClawAgentDatabase({ agentId: "main", path: former.databasePath })
-        .db.prepare("UPDATE session_nodes SET parent_session_key = ? WHERE session_key = ?")
-        .run("agent:main:retained", "agent:main:mismatched");
-      const configBefore = await readConfig();
-      const sessionBefore = readSession("current");
-
-      const failure = await runInitialConfigWriteHealth(context()).then(
-        () => "",
-        (error: unknown) => String(error),
-      );
-      expect(failure).toContain(
-        `invalid persisted session row requires repair for agent:main:mismatched in ${former.databasePath}`,
-      );
-      expect(failure).toContain("restore the database from a verified backup");
-      expect(failure).not.toContain("stop the Gateway and run openclaw doctor --fix");
-      expect(await readConfig()).toEqual(configBefore);
-      expect(readSession("current")).toEqual(sessionBefore);
-      expect((await loadCronJobsStore(cron.path())).jobs[0]?.payload).toMatchObject({
-        model: "ollama/previous",
-      });
     });
   });
 

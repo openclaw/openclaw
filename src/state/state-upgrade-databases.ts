@@ -176,6 +176,7 @@ export async function discoverDatabases(
       return runSqliteReadSnapshotSync(db, () => ({
         anchor: readEngineAnchorIdentity(db, pathname),
         ...readVersion(db, kind),
+        owner: (kind === "agent" && readExistingAgentSchemaMeta(db)?.agentId) || agentId,
         minReader:
           kind === "state"
             ? readStateSchemaMinReader(db)
@@ -266,7 +267,11 @@ export async function discoverDatabases(
       }));
     }
     const { version, minReader } = physical ?? image;
-    targets.push({ kind, agentId, path: pathname, version, minReader, engine: anchor.engine });
+    if (image.owner && retainedAgentIds.has(image.owner)) {
+      return;
+    }
+    const target = { kind, agentId: image.owner, path: pathname, engine: anchor.engine };
+    targets.push({ ...target, version, minReader });
   };
   await add("state", path.join(stateDir, "state", "openclaw.sqlite"));
   let agents: string[] = [];

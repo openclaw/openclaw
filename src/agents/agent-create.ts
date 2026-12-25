@@ -176,8 +176,6 @@ function describeLegacySessionOutcome(outcome: LegacyMainSessionMigrationOutcome
     case "divergent-aliases":
     case "divergent-canonical":
       return `${outcome.kind} for ${outcome.canonicalKey ?? "the current session"}; preserved claims ${claims.join(", ") || "could not be reconciled"} must be quarantined`;
-    case "former-directory-store":
-      return `legacy main sessions in a former agent directory: ${outcome.paths?.join(", ") ?? "unknown"}`;
     case "legacy-json-store":
       return `legacy JSON session store ${outcome.paths?.join(", ") ?? "requires import"}`;
     case "store-unreadable":
@@ -219,16 +217,9 @@ async function evaluateMainCreationGate(
   const blocked = migration.armed ? !migration.ledgerComplete : !provenClean;
   if (blocked) {
     const details = migration.outcomes.map(describeLegacySessionOutcome).join("; ");
-    const onlyFormerDirectories =
-      migration.outcomes.length > 0 &&
-      migration.outcomes.every((outcome) => outcome.kind === "former-directory-store");
     return createError(
       "legacy-session-migration-required",
-      `Cannot create agent "main": ${details}. ${
-        onlyFormerDirectories
-          ? "Doctor keeps these sessions in place, so use a different agent name."
-          : "Run openclaw doctor --fix, then retry."
-      }`,
+      `Cannot create agent "main": ${details}. Run openclaw doctor --fix, then retry.`,
       agentId,
     );
   }

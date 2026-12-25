@@ -13,6 +13,7 @@ import {
   normalizeAgentIdSelectorStrict,
   normalizeAgentIdStrict,
 } from "../../routing/session-key.js";
+import { agentEngineInput } from "../../state/openclaw-agent-db-engine.js";
 import {
   includesOpenClawAgentDatabasePath,
   isSameOpenClawAgentDatabasePath,
@@ -23,12 +24,14 @@ import {
 } from "../legacy.default-agent-owner.js";
 import { resolveStateDir } from "../paths.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
+import { hasLegacySessionHistory } from "./legacy-store-inspection.js";
 import { resolveAgentsDirFromSessionStorePath, resolveSessionStorePathCore } from "./paths.js";
 import {
   listSqliteTargetCandidatePathsForSessionStorePath,
   resolveUnsuffixedSqliteTargetFromSessionStorePath,
 } from "./session-sqlite-target-paths.js";
 import {
+  resolveDatabaseOwner,
   resolveSqliteTargetFromSessionStorePath,
   type SessionStoreRegistryRead,
 } from "./session-sqlite-target.js";
@@ -150,6 +153,7 @@ export function resolveAllAgentSessionStoreTargetsSync(
     agentIds?: ReadonlySet<string>;
     fixedStoreAgentIds?: ReadonlySet<string>;
     onLegacyOnlyTarget?: (target: SessionStoreTarget) => void;
+    onForeignTarget?: (target: SessionStoreTarget, warning: string) => void;
     registeredDatabases?: SessionStoreRegistryRead;
     readCandidates?: readonly SessionStoreReadCandidate[];
     readPaths?: CapturedSessionStorePaths;
@@ -167,11 +171,7 @@ export function resolveAllAgentSessionStoreCandidateTargetsSync(
     registeredDatabases?: SessionStoreRegistryRead;
   } = {},
 ): SessionStoreTarget[] {
-  return resolveAllAgentSessionStoreTargets(
-    cfg,
-    { env: params.env, registeredDatabases: params.registeredDatabases },
-    true,
-  );
+  return resolveAllAgentSessionStoreTargets(cfg, params, true);
 }
 
 function resolveAllAgentSessionStoreTargets(
@@ -247,16 +247,29 @@ function resolveAllAgentSessionStoreTargets(
         if (!valid) {
           return [];
         }
-        if (!recoveryCandidates) {
-          nativeOwners ??= resolveConfiguredAgentDatabaseOwners(cfg, env, false);
-          const database = resolveUnsuffixedSqliteTargetFromSessionStorePath(discovered.storePath);
-          const nativeOwner = nativeOwners.get(database.path);
-          if (nativeOwner && nativeOwner !== discovered.agentId) {
-            params.onLegacyOnlyTarget?.(discovered);
-            return [];
-          }
+        nativeOwners ??= resolveConfiguredAgentDatabaseOwners(cfg, env, false);
+        const database = resolveUnsuffixedSqliteTargetFromSessionStorePath(discovered.storePath);
+        const configured = nativeOwners.has(database.path);
+        const owner =
+          configured || agentEngineInput() || !fsSync.existsSync(database.path)
+            ? nativeOwners.get(database.path)
+            : resolveDatabaseOwner(database.path, params.readCandidates);
+        if (!owner || owner === discovered.agentId || (configured && recoveryCandidates)) {
+          return [discovered];
         }
-        return [discovered];
+        if (configured) {
+          params.onLegacyOnlyTarget?.(discovered);
+        } else if (params.onForeignTarget) {
+          const folder = path.dirname(database.path);
+          const history = hasLegacySessionHistory(discovered.storePath)
+            ? ` Older chats in ${sessionsDir} were not imported and are kept.`
+            : "";
+          params.onForeignTarget(
+            discovered,
+            `Agent folder ${folder} belongs to agent "${owner}", but no configured agent uses it, so OpenClaw skips it. Any chats in it are kept but hidden, and new messages are not saved there.${history} Don't set agentDir to this folder to get the chats back: after one new message in such a chat, the Gateway may no longer start. Deleting agent "${owner}" also removes the chats in ${folder}.`,
+          );
+        }
+        return [];
       });
     } catch (err) {
       if (shouldSkipDiscoveryError(err)) {

@@ -39,11 +39,6 @@ import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { loadCombinedSessionStoreForGatewayCore } from "./combined-store-gateway.native.js";
 import * as legacyMainMigration from "./legacy-main-session-migration.js";
-import {
-  databasePath,
-  readClaim,
-  seedClaim,
-} from "./legacy-main-session-migration.test-support.js";
 import { replaceSessionEntry } from "./session-accessor.js";
 import { withSqliteCanonicalValidationWorker } from "./session-accessor.sqlite-reclamation-worker.js";
 import {
@@ -127,30 +122,6 @@ it("starts with a retained schema-41 agent without touching its database", async
   for (const agentId of ["claude", "codex", "visitors"]) {
     expect(fs.readdirSync(path.join(stateDir, "agents", agentId, "agent"))).toEqual([]);
   }
-});
-
-it("starts with a registered database in a former agent directory", async () => {
-  const { stateDir, env, options } = fixture("openclaw-former-directory-startup-");
-  const cfg = mainConfig();
-  openOpenClawAgentDatabase(options);
-  const former = {
-    databaseAgentId: "main",
-    databasePath: databasePath(stateDir, "former"),
-    key: "agent:main:retained",
-  };
-  await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
-    seedClaim({ ...former, entry: { sessionId: "retained", updatedAt: 1 } });
-  });
-  const before = readClaim(former);
-  await closeAgents(stateDir);
-  const log = logger();
-  const handoffDatabase = vi.fn(async (_options: OpenClawAgentDatabaseOptions) => {});
-
-  await runSessionStartupMigration({ cfg, env, log, handoffDatabase });
-
-  expect(handoffDatabase.mock.calls.map(([database]) => database.agentId)).toEqual(["main"]);
-  expect(log.warn).not.toHaveBeenCalledWith(expect.stringContaining("maintenance failed"));
-  expect(readClaim(former)).toEqual(before);
 });
 
 function fixture(prefix: string) {

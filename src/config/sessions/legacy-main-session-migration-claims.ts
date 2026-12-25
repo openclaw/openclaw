@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
-import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type {
@@ -20,15 +19,6 @@ import { readSessionNodeArtifactFingerprint } from "./session-accessor.sqlite-no
 import { collectSessionStateIdsForEntry } from "./session-accessor.sqlite-references.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import type { SessionEntry } from "./types.js";
-
-export function legacyAgentKeyPrefix(key: string, legacyAgentId: string): string | null {
-  const parsed = parseAgentSessionKey(key);
-  if (!parsed || normalizeAgentId(parsed.agentId) !== legacyAgentId) {
-    return null;
-  }
-  const prefix = `agent:${parsed.agentId}:`;
-  return key.startsWith(prefix) ? prefix : null;
-}
 
 function projectEntryIdentity(entry: SessionEntry): SessionEntry {
   const projected: SessionEntry & {

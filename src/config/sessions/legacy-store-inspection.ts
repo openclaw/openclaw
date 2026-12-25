@@ -29,6 +29,17 @@ export function listLegacySessionTranscriptFiles(directory: string): string[] {
     .map((item) => path.join(directory, item.name));
 }
 
+export function hasLegacySessionHistory(storePath: string): boolean {
+  try {
+    return (
+      (fs.existsSync(storePath) && !isEmptyLegacySessionIndex(storePath)) ||
+      listLegacySessionTranscriptFiles(path.dirname(storePath)).length > 0
+    );
+  } catch {
+    return true;
+  }
+}
+
 export function isEmptyLegacySessionIndex(storePath: string): boolean {
   const issues: DoctorSessionSqliteIssue[] = [];
   const source = readLegacySessionStoreEntries({ storePath }, issues, { allowMissingStore: true });

@@ -12,7 +12,6 @@ import {
   type SessionFileEntryMigrationState,
 } from "../agents/sessions/session-manager-codec.js";
 import type { FileEntry } from "../agents/sessions/session-manager-types.js";
-import { createFormerDirectoryOwnerResolver } from "../config/sessions/former-directory-owner.js";
 import { extractGeneratedTranscriptSessionId } from "../config/sessions/generated-transcript-session-id.js";
 import type { TranscriptEvent } from "../config/sessions/session-accessor.js";
 import {
@@ -25,11 +24,11 @@ import {
   parseOpaqueLeafEntry,
   parseParentLinkedOpaqueEntry,
 } from "../config/sessions/session-entry-codec.js";
-import type { SessionStoreRegistryRead } from "../config/sessions/session-sqlite-target.js";
 import { transcriptEventReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
 import type { SessionStoreTarget as ResolvedSessionStoreTarget } from "../config/sessions/targets.js";
 import {
   resolveAllAgentSessionStoreCandidateTargetsSync,
+  resolveConfiguredAgentDatabaseCandidates,
   resolveConfiguredAgentDatabaseTargets,
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -45,10 +44,7 @@ import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
 
 type SessionStoreTarget = ResolvedSessionStoreTarget & { sqlitePath?: string };
 
-export type ExistingAgentDatabaseTarget = SessionStoreTarget & {
-  formerDirectory?: true;
-  sqlitePath: string;
-};
+export type ExistingAgentDatabaseTarget = SessionStoreTarget & { sqlitePath: string };
 
 export type ReadOnlySqliteValidationSnapshot = {
   sessionIdsBySessionKey: ReadonlyMap<string, string>;
@@ -597,20 +593,12 @@ export function projectExistingAgentDatabaseTargets(
   targets: readonly SessionStoreTarget[],
   env: NodeJS.ProcessEnv,
   cfg: OpenClawConfig,
-  options: {
-    includeFormerDirectories?: boolean;
-    registeredDatabases?: SessionStoreRegistryRead;
-  } = {},
 ): ExistingAgentDatabaseTarget[] {
-  const resolveFormerDirectoryOwner = createFormerDirectoryOwnerResolver(
-    env,
-    cfg,
-    options.registeredDatabases,
-  );
   const seenPaths = new Set<string>();
   const isRetained = createRetainedAgentDatabaseMatcher(env, () =>
     resolveConfiguredAgentDatabaseTargets(cfg, { env }),
   );
+  const owners = resolveConfiguredAgentDatabaseCandidates(cfg, { env }).nativeAgentDatabaseOwners;
   return targets.flatMap((target) => {
     if (
       isRetained(target.storePath, target.agentId) ||
@@ -620,27 +608,15 @@ export function projectExistingAgentDatabaseTargets(
     }
     const sqlitePath = resolveTargetSqlitePath(target, env);
     if (
+      (owners.get(sqlitePath) ?? target.agentId) !== target.agentId ||
       isRetained(sqlitePath, target.agentId) ||
       seenPaths.has(sqlitePath) ||
       !fs.existsSync(sqlitePath)
     ) {
       return [];
     }
-    const owner = resolveFormerDirectoryOwner(target, sqlitePath);
-    if (
-      owner &&
-      (!options.includeFormerDirectories ||
-        isRetained(sqlitePath, owner) ||
-        readAgentDatabaseAdmissionRefusal(owner, { env }))
-    ) {
-      return [];
-    }
     seenPaths.add(sqlitePath);
-    return [
-      owner
-        ? { agentId: owner, formerDirectory: true as const, sqlitePath, storePath: sqlitePath }
-        : { agentId: target.agentId, sqlitePath, storePath: target.storePath },
-    ];
+    return [{ agentId: target.agentId, sqlitePath, storePath: target.storePath }];
   });
 }
 
@@ -653,18 +629,6 @@ export function listExistingAgentDatabaseTargets(
     env,
     cfg,
   );
-}
-
-export function listFormerDirectoryDatabaseTargets(
-  cfg: OpenClawConfig,
-  env: NodeJS.ProcessEnv,
-): ExistingAgentDatabaseTarget[] {
-  return projectExistingAgentDatabaseTargets(
-    resolveAllAgentSessionStoreCandidateTargetsSync(cfg, { env }),
-    env,
-    cfg,
-    { includeFormerDirectories: true },
-  ).filter((target) => target.formerDirectory);
 }
 
 export function* iterateJsonlLinesSync(filePath: string): Generator<string> {

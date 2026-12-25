@@ -20,13 +20,6 @@ import {
   scanDoctorSessionEntriesStrict,
   scanDoctorSessionEntriesTolerant,
 } from "../../../config/sessions/session-accessor.js";
-import {
-  assertDoctorSessionRowsValid,
-  loadDoctorSessionEntryTolerant,
-  someDoctorSessionEntryTolerant,
-  type DoctorSessionScanScope,
-} from "../../../config/sessions/session-accessor.sqlite-canonical-inventory.js";
-import { SessionCanonicalKeyMigrationRequiredError } from "../../../config/sessions/session-canonical-key-error.js";
 import { prepareSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -518,137 +511,6 @@ function resolveVerifiedSessionAuthProfileIdMap(params: {
   );
 }
 
-function hasProviderRenameSessionRoutes(
-  scope: DoctorSessionScanScope,
-  providerRenames: readonly ProviderRename[],
-): boolean {
-  return someDoctorSessionEntryTolerant(
-    scope,
-    ({ entry, sessionKey }) =>
-      repairCodexSessionStoreRoutes({
-        store: { [sessionKey]: structuredClone(entry) },
-        providerRenameOnly: true,
-        providerRenames,
-      }).length > 0,
-  );
-}
-
-function readInvalidSessionRowMessage(scope: DoctorSessionScanScope): string | undefined {
-  try {
-    assertDoctorSessionRowsValid(scope);
-    return undefined;
-  } catch (error) {
-    if (!(error instanceof SessionCanonicalKeyMigrationRequiredError)) {
-      throw error;
-    }
-    return `${error.detail} in ${scope.storePath}, a database under a former agent directory. Doctor cannot repair that row. Stop the Gateway and back up that agent directory. Then restore the database from a verified backup, or move the directory out of the state directory, and rerun openclaw doctor --fix`;
-  }
-}
-
-async function listOutdatedFormerSessionStores(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
-  await getActiveOpenClawStateDatabaseReadSnapshotAsync({ env });
-  const stores: Array<{
-    agentId: string;
-    scope: DoctorSessionScanScope;
-    storePath: string;
-    invalidRow?: string;
-    cause: SessionCanonicalKeyMigrationRequiredError;
-  }> = [];
-  for (const target of resolveDoctorModelSessionTargets(cfg, env)) {
-    if (!target.formerDirectory) {
-      continue;
-    }
-    const scope = { ...target, env };
-    if (isArtifactPreservingStateRead("agent") && fs.existsSync(target.storePath)) {
-      await prepareArtifactPreservingSqliteRead(target.storePath);
-    }
-    try {
-      scanDoctorSessionEntriesStrict(scope, () => {});
-    } catch (error) {
-      if (!(error instanceof SessionCanonicalKeyMigrationRequiredError)) {
-        throw error;
-      }
-      stores.push({
-        agentId: target.agentId,
-        scope,
-        storePath: target.storePath,
-        invalidRow: readInvalidSessionRowMessage(scope),
-        cause: error,
-      });
-    }
-  }
-  return stores;
-}
-
-export async function listDeferredProviderRenameStores(params: {
-  cfg: OpenClawConfig;
-  env?: NodeJS.ProcessEnv;
-  providerRenames: readonly ProviderRename[];
-}): Promise<string[]> {
-  const stores = await listOutdatedFormerSessionStores(params.cfg, params.env ?? process.env);
-  return stores.flatMap(({ scope, storePath, invalidRow, cause }) => {
-    if (invalidRow) {
-      throw new Error(invalidRow, { cause });
-    }
-    return hasProviderRenameSessionRoutes(scope, params.providerRenames) ? [storePath] : [];
-  });
-}
-
-function resolveGoogleSessionDefaultModelRef(
-  cfg: OpenClawConfig,
-  agentId: string,
-): string | undefined {
-  const raw = resolveAgentEffectiveModelPrimary(cfg, agentId);
-  if (!raw) {
-    return undefined;
-  }
-  const resolved = resolveRuntimeModelRef({ cfg, modelRef: raw, agentId });
-  const profile = splitTrailingAuthProfile(raw.trim()).profile;
-  return resolved && profile && !splitTrailingAuthProfile(resolved).profile
-    ? `${resolved}@${profile}`
-    : (resolved ?? raw);
-}
-
-export async function listDeferredGoogleAdaptiveStores(params: {
-  cfg: OpenClawConfig;
-  preMigrationCfg: OpenClawConfig;
-  env: NodeJS.ProcessEnv;
-}): Promise<string[]> {
-  const { cfg, preMigrationCfg, env } = params;
-  const stores = await listOutdatedFormerSessionStores(cfg, env);
-  if (stores.length === 0) {
-    return [];
-  }
-  const resolveGoogleAdaptiveRoute = createGoogleAdaptiveRouteResolver({
-    cfg,
-    env,
-    authStores: await preloadGoogleAdaptiveAuthStores(
-      cfg,
-      env,
-      stores.map(({ agentId }) => agentId),
-    ),
-  });
-  return stores.flatMap(({ agentId, scope, storePath }) => {
-    const googleDefaultModelRef = resolveGoogleSessionDefaultModelRef(cfg, agentId);
-    const found = someDoctorSessionEntryTolerant(scope, ({ entry, sessionKey }) => {
-      const inheritsFrom = (sourceCfg: OpenClawConfig) =>
-        repairCodexSessionStoreRoutes({
-          store: { [sessionKey]: structuredClone(entry) },
-          googleAdaptiveInheritedOnly: true,
-          googleDefaultModelRef,
-          cfg,
-          preMigrationCfg: sourceCfg,
-          env,
-          agentId,
-          resolveGoogleAdaptiveRoute,
-          loadSessionEntry: (key) => loadDoctorSessionEntryTolerant(scope, key),
-        }).length > 0;
-      return inheritsFrom(preMigrationCfg) && !inheritsFrom(cfg);
-    });
-    return found ? [storePath] : [];
-  });
-}
-
 export async function maybeRepairCodexSessionRoutes(params: {
   cfg: OpenClawConfig;
   preMigrationCfg?: OpenClawConfig;
@@ -718,7 +580,15 @@ export async function maybeRepairCodexSessionRoutes(params: {
           agentId: target.agentId,
         })
       : undefined;
-    const googleDefaultModelRef = resolveGoogleSessionDefaultModelRef(params.cfg, target.agentId);
+    const rawDefaultProfile = rawDefaultModelRef
+      ? splitTrailingAuthProfile(rawDefaultModelRef.trim()).profile
+      : undefined;
+    const googleDefaultModelRef: GoogleAdaptiveSessionDefaultModel | undefined =
+      resolvedDefaultModelRef
+        ? rawDefaultProfile && !splitTrailingAuthProfile(resolvedDefaultModelRef).profile
+          ? `${resolvedDefaultModelRef}@${rawDefaultProfile}`
+          : resolvedDefaultModelRef
+        : rawDefaultModelRef;
     const retirement = resolveRetired
       ? {
           agentId: target.agentId,
@@ -788,32 +658,9 @@ export async function maybeRepairCodexSessionRoutes(params: {
         staleSqliteSessionKeys.push(sessionKey);
       }
     };
-    let sqliteEntryCount: number;
-    try {
-      sqliteEntryCount = shouldRepair
-        ? scanDoctorSessionEntriesStrict(sessionScope, scanEntry)
-        : scanDoctorSessionEntriesTolerant(sessionScope, scanEntry);
-    } catch (error) {
-      if (
-        !target.formerDirectory ||
-        !(error instanceof SessionCanonicalKeyMigrationRequiredError)
-      ) {
-        throw error;
-      }
-      const invalidRow = readInvalidSessionRowMessage(sessionScope);
-      if (
-        invalidRow ||
-        !params.providerRenameOnly ||
-        hasProviderRenameSessionRoutes(sessionScope, providerRenames ?? [])
-      ) {
-        warnings.push(
-          invalidRow
-            ? `- Left model routes unchanged: ${invalidRow}.`
-            : `- Left model routes unchanged in ${target.storePath}, a database under a former agent directory with outdated session keys.`,
-        );
-      }
-      return [];
-    }
+    const sqliteEntryCount = shouldRepair
+      ? scanDoctorSessionEntriesStrict(sessionScope, scanEntry)
+      : scanDoctorSessionEntriesTolerant(sessionScope, scanEntry);
     const hasLegacyStore =
       !target.storePath.endsWith(".sqlite") &&
       fs.existsSync(target.storePath) &&

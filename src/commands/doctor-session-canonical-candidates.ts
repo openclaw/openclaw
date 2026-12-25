@@ -1,6 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { listAgentIds } from "../agents/agent-scope-config.js";
-import { createFormerDirectoryOwnerResolver } from "../config/sessions/former-directory-owner.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -231,12 +230,6 @@ export function collectCanonicalSessionRepairPlan(
     return `${candidate.canonicalKey}\0${sentinelOwner}`;
   });
   const placementKeys = new Map<string, CanonicalPlacementKey | null>();
-  const resolveFormerDirectoryOwner = createFormerDirectoryOwnerResolver(
-    params.env,
-    params.cfg,
-    undefined,
-  );
-  const retainedKeys: string[] = [];
   const groups: CanonicalSessionRepairGroup[] = [...byCanonicalKey].flatMap(([groupKey, group]) => {
     const first = group[0]!;
     const destination = resolveCanonicalSessionDestination({
@@ -245,10 +238,6 @@ export function collectCanonicalSessionRepairPlan(
       env: params.env,
       sourceAgentId: first.agentId,
     });
-    if (resolveFormerDirectoryOwner(destination, destination.sqlitePath)) {
-      retainedKeys.push(first.canonicalKey);
-      return [];
-    }
     const { agentId, canonicalKey, sessionKey, inventoryFact } = first;
     const id = inventoryFact.ownedSessionId;
     if (
@@ -287,5 +276,5 @@ export function collectCanonicalSessionRepairPlan(
       { groupKey, candidates: group, removedRows: group.length - (canonicalRowSurvives ? 1 : 0) },
     ];
   });
-  return { groups, placementKeys, retainedKeys };
+  return { groups, placementKeys };
 }

@@ -1,10 +1,6 @@
 import path from "node:path";
 import type { Compilable } from "kysely";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  readClaim,
-  seedClaim,
-} from "../config/sessions/legacy-main-session-migration.test-support.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import {
@@ -16,10 +12,8 @@ import {
   resolveSqliteScope,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
-import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
-import { listExistingAgentDatabaseTargets } from "../infra/session-sqlite-migration-readers.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import {
@@ -27,17 +21,11 @@ import {
   useSessionStoreTempDirs,
 } from "../test-utils/session-state-cleanup.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
-import {
-  hasPendingHeartbeatOutcomes,
-  migrateHeartbeatOutcomes,
-} from "./doctor-heartbeat-outcome-migration.js";
+import { migrateHeartbeatOutcomes } from "./doctor-heartbeat-outcome-migration.js";
 import { insertLegacySession } from "./doctor-session-canonical-keys.test-support.js";
 
 const roots = useSessionStoreTempDirs(afterEach, "doctor-outcomes-");
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(() => vi.restoreAllMocks());
 
 async function fixture(store: "canonical" | "shared" | "partitioned" = "canonical") {
   const root = roots.make();
@@ -99,85 +87,6 @@ async function fixture(store: "canonical" | "shared" | "partitioned" = "canonica
 }
 
 describe("Doctor pending heartbeat context", () => {
-  it("leaves an outcome in a former agent directory and imports the current one", async () => {
-    const f = await fixture();
-    vi.stubEnv("OPENCLAW_STATE_DIR", f.env.OPENCLAW_STATE_DIR);
-    const former = {
-      databaseAgentId: "main",
-      databasePath: path.join(
-        f.env.OPENCLAW_STATE_DIR,
-        "agents",
-        "former",
-        "agent",
-        "openclaw-agent.sqlite",
-      ),
-      key: "agent:main:retained",
-    };
-    seedClaim({ ...former, entry: { sessionId: "retained", updatedAt: f.now } });
-    const historical = openOpenClawAgentDatabase({
-      agentId: "main",
-      env: f.env,
-      path: former.databasePath,
-    }).db;
-    executeSqliteQuerySync(
-      historical,
-      getNodeSqliteKysely<Pick<DB, "heartbeat_outcomes">>(historical)
-        .insertInto("heartbeat_outcomes")
-        .values({ ...f.row, session_key: former.key, run_session_key: former.key }),
-    );
-    const before = readClaim(former);
-    const databases = [
-      resolveSqliteTargetFromSessionStorePath(f.scope.storePath, { agentId: "main", env: f.env })
-        .path,
-      former.databasePath,
-    ].map((pathname) => ({ agentId: "main", storePath: pathname, sqlitePath: pathname }));
-    expect(await hasPendingHeartbeatOutcomes(f.cfg, databases, f.env)).toBe(true);
-
-    await migrateHeartbeatOutcomes(f.cfg, f.env);
-
-    expect(f.pending()).toEqual([]);
-    expect(await hasPendingHeartbeatOutcomes(f.cfg, databases, f.env)).toBe(false);
-    expect(readClaim(former)).toEqual(before);
-    expect(historical.prepare("SELECT session_key FROM heartbeat_outcomes").all()).toEqual([
-      { session_key: former.key },
-    ]);
-  });
-
-  it("keeps an outcome pending when its former agent directory database is the configured store", async () => {
-    const f = await fixture();
-    vi.stubEnv("OPENCLAW_STATE_DIR", f.env.OPENCLAW_STATE_DIR);
-    const databasePath = path.join(
-      f.env.OPENCLAW_STATE_DIR,
-      "agents",
-      "former",
-      "agent",
-      "openclaw-agent.sqlite",
-    );
-    const key = "agent:main:retained";
-    seedClaim({
-      databaseAgentId: "main",
-      databasePath,
-      key,
-      entry: { sessionId: "retained", updatedAt: f.now },
-    });
-    const { db } = openOpenClawAgentDatabase({ agentId: "main", env: f.env, path: databasePath });
-    executeSqliteQuerySync(
-      db,
-      getNodeSqliteKysely<Pick<DB, "heartbeat_outcomes">>(db)
-        .insertInto("heartbeat_outcomes")
-        .values({ ...f.row, session_key: key, run_session_key: key }),
-    );
-    const databases = [{ agentId: "main", storePath: databasePath, sqlitePath: databasePath }];
-    const configured = { ...f.cfg, session: { store: databasePath } };
-    expect(await hasPendingHeartbeatOutcomes(f.cfg, databases, f.env)).toBe(false);
-    expect(await hasPendingHeartbeatOutcomes(configured, databases, f.env)).toBe(true);
-    expect(
-      listExistingAgentDatabaseTargets(configured, f.env).filter(
-        (target) => target.sqlitePath === databasePath,
-      ),
-    ).toEqual([{ agentId: "main", sqlitePath: databasePath, storePath: databasePath }]);
-  });
-
   it("imports each logical agent's outcome from one shared physical store", async () => {
     const f = await fixture("shared");
     const ops = { ...f.scope, agentId: "ops", sessionKey: "agent:ops:main" };

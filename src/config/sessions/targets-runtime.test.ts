@@ -69,23 +69,6 @@ it("does not discover a nested native database as another agent's session store"
   });
 });
 
-it("does not offer a former agent directory's registered database to background work", async () => {
-  await withOpenClawTestState({ label: "former-directory-discovery" }, async (state) => {
-    const cfg = config({ main: {} });
-    await write("main", {
-      env: state.env,
-      storePath: state.statePath("agents", "main", "sessions", "sessions.json"),
-    });
-    const former = state.statePath("agents", "former", "agent", "openclaw-agent.sqlite");
-    openOpenClawAgentDatabase({ agentId: "main", env: state.env, path: former });
-    await closeOpenClawAgentDatabasesAsync(state.stateDir);
-    fs.mkdirSync(state.statePath("agents", "former", "sessions"), { recursive: true });
-
-    expect((await allTargets(cfg, state)).map((target) => target.agentId)).toEqual(["main"]);
-    expect(fs.existsSync(former)).toBe(true);
-  });
-});
-
 it("discovers committed owners and stores without executing host SQL", async () => {
   await withOpenClawTestState({ label: "target-discovery-worker" }, async (state) => {
     const storePath = state.path("shared.sqlite");

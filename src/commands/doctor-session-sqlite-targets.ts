@@ -73,9 +73,7 @@ export async function prepareDoctorSessionSqliteTargets(
       cfg: params.cfg,
       env: params.env,
       authority: params.authority,
-      targets: projectExistingAgentDatabaseTargets(targets, params.env, params.cfg, {
-        includeFormerDirectories: true,
-      }),
+      targets: projectExistingAgentDatabaseTargets(targets, params.env, params.cfg),
       deferSchemaRepair: params.mode === "import",
       integrityCheck: params.mode === "import" ? params.integrityCheck : "full",
     });

@@ -148,8 +148,8 @@ async function planConfigRepair(
       ? await preserveImplicitOpenAIPrimary(normalized, { env })
       : { config: normalized, changes: [] };
   const googleAdaptive = pluginContracts
-    ? await repairGoogleAdaptiveConfig(primary.config, { env, deferForFormerStores: true })
-    : { config: primary.config, changes: [], warnings: undefined };
+    ? await repairGoogleAdaptiveConfig(primary.config, { env })
+    : { config: primary.config, changes: [] };
   const config = backupDiscovery
     ? tryProjectRetiredHeartbeatConfig(googleAdaptive.config)
     : googleAdaptive.config;
@@ -230,10 +230,7 @@ async function planConfigRepair(
       config: runtimeConfig,
       warnings: [
         ...validation.warnings,
-        ...[...(migration.warnings ?? []), ...(googleAdaptive.warnings ?? [])].map((message) => ({
-          path: "",
-          message,
-        })),
+        ...(migration.warnings ?? []).map((message) => ({ path: "", message })),
       ],
       valid: true,
       issues: [],

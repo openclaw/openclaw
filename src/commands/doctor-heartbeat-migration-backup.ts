@@ -157,7 +157,7 @@ async function hasPendingHeartbeatMigration(
       (!isDeepStrictEqual(projected, sourceConfig) ||
         (await hasPendingHeartbeatCadenceMigration(sourceConfig, env)) ||
         (await collectHeartbeatScratchMigrationFindings(sourceConfig, env)).length > 0 ||
-        (await hasPendingHeartbeatOutcomes(sourceConfig, targets, env))),
+        (await hasPendingHeartbeatOutcomes(targets, env))),
     );
   } catch (error) {
     if (
