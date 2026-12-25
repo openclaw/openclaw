@@ -372,9 +372,13 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           },
         });
       const authority = { assertCurrent, authorize: assertCurrent };
+      const mayRefresh = retryMutationConflicts && expectedMutationAt === undefined;
+      const followActiveBranch = mayRefresh && appendIntent === "active-branch" && !header;
       let mutationAt =
         expectedMutationAt !== undefined ? expectedMutationAt : this.transcriptMutationAt;
-      if (retryMutationConflicts && expectedMutationAt === undefined) {
+      if (followActiveBranch) {
+        mutationAt = undefined;
+      } else if (mayRefresh) {
         const current = actor.snapshot(authority);
         if (current) {
           mutationAt = current.transcript.version.updatedAt;
@@ -385,8 +389,8 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
         outcome = await append(mutationAt);
       } catch (error) {
         if (
-          !retryMutationConflicts ||
-          expectedMutationAt !== undefined ||
+          !mayRefresh ||
+          followActiveBranch ||
           !(error instanceof SqliteTranscriptMutationConflictError)
         ) {
           throw error;

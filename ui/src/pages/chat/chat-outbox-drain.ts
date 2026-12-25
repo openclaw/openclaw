@@ -201,7 +201,8 @@ async function reconcileStoredChatOutboxHead(
   if (!requiresIdle && !verifyRetry) {
     return { status: "send", item };
   }
-  if (requiresIdle && !reconcileActiveRun) {
+  const visible = visibleDeliverySessionMatches(host, outbox, routingSessionKey);
+  if (requiresIdle && !reconcileActiveRun && visible) {
     const row =
       !isUiGlobalSessionKey(outbox.sessionKey) || host.sessions.state.agentId === outbox.agentId
         ? host.sessions.state.result?.sessions.find((session) => keysMatch(session.key, route))
@@ -209,12 +210,7 @@ async function reconcileStoredChatOutboxHead(
     if (
       row &&
       isSessionRunStateActive(row) &&
-      occupiesForeground(
-        row.activeRunIds,
-        visibleDeliverySessionMatches(host, outbox, routingSessionKey)
-          ? chatBackgroundRuns(host)
-          : undefined,
-      )
+      occupiesForeground(row.activeRunIds, chatBackgroundRuns(host))
     ) {
       return "blocked";
     }
@@ -232,7 +228,7 @@ async function reconcileStoredChatOutboxHead(
     !item.localCommandName &&
     !/^\s*[!/]/u.test(item.text) &&
     !host.chatRunId &&
-    visibleDeliverySessionMatches(host, outbox, routingSessionKey),
+    visible,
   );
   if (anchored && isGatewayCapabilityAdvertised(host, CHAT_SEND_REQUIRE_IDLE)) {
     return isChatBusy(host) ? "blocked" : { status: "send", item, admission: "guarded" };

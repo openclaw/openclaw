@@ -2166,7 +2166,7 @@ describe("handleSendChat", () => {
     }
   });
 
-  it("sends a queued message when the active request moves to the background", async () => {
+  it.each([false, true])("sends queued input after a move (switched: %s)", async (switched) => {
     const sessionKey = "agent:main:dashboard";
     const sessionId = "order-session";
     const runId = "orders";
@@ -2196,6 +2196,12 @@ describe("handleSendChat", () => {
     await handleSendChat(host);
     expectItems(host.chatQueue, { text: "Check the stock", sendState: "waiting-idle" });
     expectNoRpc(host.request, "chat.send");
+    if (switched) {
+      host.sessionKey = "agent:main:other";
+      host.currentSessionId = "another-chat";
+      host.chatRunId = null;
+      chatOutboxOwner(host).syncHost(host);
+    }
     handlePageGatewayEvent(
       asChatPageHost(host),
       gatewayEventFrame("sessions.changed", { sessionKey, sessionId, reason: "chat.background" }),

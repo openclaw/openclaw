@@ -1,4 +1,5 @@
 import { toUSVString } from "node:util";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import {
@@ -236,11 +237,11 @@ export function readClosedTranscriptTurnInDatabase(
       ) {
         return { kind: "stale" } as const;
       }
-      const admissionEvent = JSON.parse(admissionRow!.event_json) as {
-        message?: { role?: unknown };
-        type?: unknown;
+      const readMessage = (json: string) => {
+        const event = asOptionalRecord(JSON.parse(json));
+        return event?.type === "message" ? asOptionalRecord(event.message) : undefined;
       };
-      if (admissionEvent.type !== "message" || admissionEvent.message?.role !== "user") {
+      if (readMessage(admissionRow!.event_json)?.role !== "user") {
         return { kind: "stale" } as const;
       }
       const ancestry = validateTerminalAncestry({
@@ -261,10 +262,11 @@ export function readClosedTranscriptTurnInDatabase(
         start,
         endExclusive: end + 1,
       });
-      const terminal = (JSON.parse(terminalRow!.event_json) as { message?: AgentMessage }).message;
-      const writer = terminal && readTranscriptInputRunId(terminal);
+      const terminal = readMessage(terminalRow!.event_json);
+      const writer = readTranscriptInputRunId(terminal);
       if (writer && end > start + 1) {
-        const moved = terminal?.role === "assistant" && terminal.openclawDelivery?.replyToId;
+        const moved =
+          terminal?.role === "assistant" && asOptionalRecord(terminal.openclawDelivery)?.replyToId;
         const positions = [start];
         const middle = selected
           .where("active.message_position", ">", start)
@@ -274,8 +276,7 @@ export function readClosedTranscriptTurnInDatabase(
             transcriptEventNavigationSql(connection, "event").as("navigation"),
           ]);
         for (const row of iterateSqliteQuerySync(connection, middle)) {
-          const message = (JSON.parse(row.navigation) as { message?: AgentMessage }).message;
-          const owner = message && readTranscriptInputRunId(message);
+          const owner = readTranscriptInputRunId(readMessage(row.navigation));
           if (row.message_position !== null && (owner ? owner === writer : !moved)) {
             positions.push(row.message_position);
           }

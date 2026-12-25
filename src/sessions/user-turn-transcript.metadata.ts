@@ -25,11 +25,10 @@ export function normalizePersistedSteerTargetRunId(value: unknown): string | und
   return normalized && normalized.length <= STEER_TARGET_RUN_ID_MAX_CHARS ? normalized : undefined;
 }
 
-export function readTranscriptInputRunId(message: AgentMessage) {
-  return message.role === "user"
-    ? normalizePersistedSteerTargetRunId(
-        asOptionalRecord(Reflect.get(message, "__openclaw"))?.steerTargetRunId,
-      )
+export function readTranscriptInputRunId(message: unknown) {
+  const input = asOptionalRecord(message);
+  return input?.role === "user"
+    ? normalizePersistedSteerTargetRunId(asOptionalRecord(input["__openclaw"])?.steerTargetRunId)
     : readSessionTranscriptRunId(message);
 }
 

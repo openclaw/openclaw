@@ -3,6 +3,7 @@ import { serialize } from "node:v8";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   loadTranscriptEvents,
@@ -23,8 +24,10 @@ import {
 } from "../../infra/diagnostic-events.js";
 import { SessionManager } from "../../plugin-sdk/agent-sessions.js";
 import { withPluginRuntimePluginScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { readModelPromptProjection } from "../../sessions/user-turn-transcript.message.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createRunToolUsageRecorder } from "../tool-usage-recorder.js";
+import { sessionManagerAppendPromptContext } from "./model-prompt-projection-append.js";
 import { withSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
 import * as actorAppend from "./session-manager-actor-append.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
@@ -150,6 +153,54 @@ function entryCases(manager: SessionManager, seed: string) {
     label: () => manager.appendLabelChangeAsync(seed, "bookmark"),
   }).map(([type, append]) => ({ type, append }));
 }
+
+it("keeps the question and command output when saves overlap prompt preparation", () =>
+  withFixture("overlapping-prompt", ({ target, manager, reopen }) =>
+    withSelectedTranscriptReader(
+      target,
+      async () => {
+        const question = makeUserMessage("Which city?", 2);
+        const saved = await manager.appendMessageWithTranscriptAnchorAsync(question);
+        const anchor = expectDefined(saved.anchor, "saved question");
+        const other = await reopen();
+        const output = makeTextToolResult("shell", "exec", "37 orders", false, 3);
+        const append = actorAppend.appendSessionManagerActor;
+        const saves = [
+          () => other.appendMessageAsync(output),
+          () => other.appendCustomEntryAsync("openclaw.cache-ttl", { timestamp: 4 }),
+        ];
+        vi.spyOn(actorAppend, "appendSessionManagerActor").mockImplementation(async (input) => {
+          if (input.append.modelPromptProjection) {
+            await saves.shift()?.();
+          }
+          return append(input);
+        });
+        const id = await manager[sessionManagerAppendPromptContext](
+          {
+            role: "custom",
+            customType: "openclaw.runtime-context",
+            content: "Use the shipping address.",
+            display: false,
+            timestamp: 5,
+          },
+          async () => ({
+            intent: { anchor, text: question.content },
+            onCommitted: async () => question,
+          }),
+        );
+        const stored = await reopen();
+        const entry = stored.getEntry(saved.entryId);
+        expect(entry?.type === "message" && readModelPromptProjection(entry.message)).toBe(
+          question.content,
+        );
+        expect(stored.getEntries().slice(-2)).toMatchObject([
+          { type: "message", message: output },
+          { type: "custom_message", id },
+        ]);
+      },
+      true,
+    ),
+  ));
 
 it("commits every awaited entry family in call order with stable ids, ancestry, and reopened state", async () => {
   await withFixture("family", async ({ manager, seed, reopen }) => {
