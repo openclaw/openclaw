@@ -49,6 +49,8 @@ export const REALTIME_VOICE_AGENT_CONSULT_TOOL: RealtimeVoiceTool = {
   },
 };
 
+export const REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT = "OpenClaw finished with no text.";
+
 export const REALTIME_VOICE_AGENT_CONSULT_STILL_WORKING_RESULT = {
   result:
     "OpenClaw is still working on this. The result will be spoken when it is ready. Do not start it again.",

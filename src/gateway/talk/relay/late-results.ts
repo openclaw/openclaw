@@ -12,6 +12,7 @@ import {
 import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import {
   buildRealtimeVoiceAgentConsultSpeechPrompt,
+  REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT,
   REALTIME_VOICE_AGENT_CONSULT_NO_ANSWER_TEXT,
   REALTIME_VOICE_AGENT_CONSULT_STILL_WORKING_RESULT,
 } from "../../../talk/agent-consult-tool.js";
@@ -31,6 +32,7 @@ type FollowedRun = {
 export class RelayLateResults {
   private readonly runs = new Map<string, FollowedRun>();
   private waiting: string[] = [];
+  private speaking = false;
   private readonly unsubscribe = onInternalSessionTranscriptUpdate((update) =>
     this.observe(update),
   );
@@ -46,6 +48,7 @@ export class RelayLateResults {
   discard(): void {
     this.runs.clear();
     this.waiting = [];
+    this.speaking = false;
   }
 
   close(): void {
@@ -68,8 +71,12 @@ export class RelayLateResults {
       return { result };
     }
     const failed = error !== undefined;
+    const answered =
+      (readSpeakableRealtimeVoiceToolResult(result) ?? REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT) !==
+      REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT;
     const late =
-      !run.reply && (failed ? registration.isRunning() : hasPendingExecResultFromRun(runId));
+      !run.reply &&
+      (failed ? registration.isRunning() : !answered && hasPendingExecResultFromRun(runId));
     const answer = failed && run.reply ? { result: run.reply } : result;
     return {
       result: late ? REALTIME_VOICE_AGENT_CONSULT_STILL_WORKING_RESULT : answer,
@@ -95,17 +102,21 @@ export class RelayLateResults {
     };
   }
 
-  flush(): void {
+  onIdle(): void {
+    this.speaking = false;
+    this.flush();
+  }
+
+  private flush(): void {
     const session = this.getSession();
     if (!session) {
       return;
     }
     const continuous = session.bridge.bridge.outputAudioMode === "continuous";
-    const canSpeak = () => continuous || session.outputOwnership.phase === "unowned";
+    const canSpeak = () =>
+      continuous || (session.outputOwnership.phase === "unowned" && !this.speaking);
     while (this.waiting.length > 0 && canSpeak()) {
-      if (this.send(session, this.waiting.shift()!) && !continuous) {
-        return;
-      }
+      this.speaking = this.send(session, this.waiting.shift()!);
     }
   }
 

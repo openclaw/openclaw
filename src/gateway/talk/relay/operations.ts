@@ -338,7 +338,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
 
   const final = params.options?.willContinue !== true;
   const { result, onAccepted: onLateResultAccepted } =
-    final && !cancelledAgentCall
+    final && !cancelledAgentCall && params.options?.suppressResponse !== true
       ? session.lateResults.settle(session.activeAgentToolCalls.get(params.callId), params.result)
       : { result: params.result, onAccepted: undefined };
 
@@ -617,13 +617,14 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   const session = getRelaySession(params.relaySessionId, params.connId);
   const reason = params.reason ?? "client-cancelled";
   const turnId = session.harness.talk.activeTurnId;
+  const requestedTurnId = normalizeOptionalString(params.turnId);
   if (!turnId) {
-    if (reason !== "barge-in") {
+    const lastTurnId = session.harness.talk.recentEvents.findLast((event) => event.turnId)?.turnId;
+    if (reason !== "barge-in" && (!requestedTurnId || requestedTurnId === lastTurnId)) {
       session.lateResults.discard();
     }
     return { status: "idle" as const };
   }
-  const requestedTurnId = normalizeOptionalString(params.turnId);
   if (requestedTurnId && turnId !== requestedTurnId) {
     return { status: "stale" as const };
   }
