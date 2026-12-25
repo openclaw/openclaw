@@ -771,7 +771,6 @@ export class RealtimeCallHandler {
         harness,
         initialGreetingInstructions,
         hostOwnsOpening,
-        finishGreetingOnQuietOutput: handlesAgentConsult,
         holdOpeningMaxMs: this.holdOpeningMaxMs,
         idleHangupMs: this.config.idleHangupMs,
         getSession: () => nativeConsultOwner,
@@ -1248,7 +1247,6 @@ export class RealtimeCallHandler {
     if (!candidate) {
       harness.close();
       audioPacer.close();
-      audioController.close();
       outboundGreeting.close();
       hostSpeech.close();
       activity.close();
@@ -1276,7 +1274,6 @@ export class RealtimeCallHandler {
         return;
       }
       outboundGreeting.noteInputAudio(audio);
-      // Withhold overlapping input so neither local nor provider VAD cuts off the opening.
       if (outboundGreeting.isBlocked() || hostSpeech.isActive()) {
         return;
       }
@@ -1284,12 +1281,6 @@ export class RealtimeCallHandler {
         audioController.holdCallerAudio(audio);
         return;
       }
-      for (const held of audioController.takeHeldCallerAudio()) {
-        forwardCallerAudio(held);
-      }
-      forwardCallerAudio(audio);
-    };
-    const forwardCallerAudio = (audio: Buffer) => {
       const inputRms = calculateMulawRms(audio);
       if (inputRms >= CALLER_SPEECH_RMS_THRESHOLD) {
         activity.noteSpeech();
@@ -1318,7 +1309,6 @@ export class RealtimeCallHandler {
       activity.close();
       this.cancelConsultSession(callId, session, harness.forcedConsults);
       audioPacer.close();
-      audioController.close();
       sessionClosePromise = drainProviderClose(closeSession).finally(() => {
         for (const key of [callId, callSid]) {
           if (this.activeBridgesByCallId.get(key) === session) {

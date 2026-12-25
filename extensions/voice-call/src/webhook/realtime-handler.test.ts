@@ -247,31 +247,44 @@ function parseWebSocketMessage(data: RawData): Record<string, unknown> {
   return JSON.parse(rawDataToString(data, "utf8")) as Record<string, unknown>;
 }
 
+async function syncOpeningCarrier(ws: WebSocket) {
+  const pong = once(ws, "pong");
+  ws.ping();
+  await pong;
+}
+
 async function bargeInHarness(params: {
   initialGreeting?: string;
-  bridgeHandlesInputAudioBargeIn?: boolean;
+  handlesAgentConsult?: boolean;
+  idleHangupMs?: number;
+  bridge?: Pick<RealtimeVoiceBridge, "handlesInputAudioBargeIn" | "outputAudioMode">;
   handlesProviderBargeIn?: boolean;
   interruptResponseOnInputAudio?: boolean;
-  nativeConsult?: boolean;
   providerCallId: string;
 }) {
+  const triggerGreeting = vi.fn();
   const sendAudio = vi.fn();
   const handleBargeIn = vi.fn();
   const fixture = makeCallHarness(
     {
       handleBargeIn,
       sendAudio,
-      ...(params.bridgeHandlesInputAudioBargeIn === undefined
-        ? {}
-        : {
-            handlesInputAudioBargeIn: params.bridgeHandlesInputAudioBargeIn,
-          }),
+      triggerGreeting,
+      ...params.bridge,
     },
     {
+      config: params.idleHangupMs ? { idleHangupMs: params.idleHangupMs } : undefined,
       call: makeCallRecord(params.providerCallId, {
         metadata: { initialMessage: params.initialGreeting },
       }),
       deps: {
+        capabilities: params.handlesAgentConsult
+          ? {
+              ...PROVIDER_BARGE_IN_CAPABILITIES,
+              handlesAgentConsult: true,
+              supportsToolCalls: false,
+            }
+          : undefined,
         providerConfig: {
           apiKey: "test-key",
           interruptResponseOnInputAudio: params.interruptResponseOnInputAudio,
@@ -282,22 +295,13 @@ async function bargeInHarness(params: {
             : PROVIDER_WITH_LOCAL_BARGE_IN_CAPABILITIES,
           id: params.handlesProviderBargeIn ? "openai" : "test",
         }),
-        ...(params.nativeConsult
-          ? {
-              capabilities: {
-                ...PROVIDER_BARGE_IN_CAPABILITIES,
-                handlesAgentConsult: true,
-                supportsToolCalls: false,
-              },
-            }
-          : {}),
       },
     },
   );
   const { ws, callbacks } = await fixture.start();
   const outboundMessages: Array<Record<string, unknown>> = [];
   ws.on("message", (data) => outboundMessages.push(parseWebSocketMessage(data)));
-  return { ...fixture, ws, callbacks, sendAudio, handleBargeIn, outboundMessages };
+  return { ...fixture, ws, callbacks, triggerGreeting, sendAudio, handleBargeIn, outboundMessages };
 }
 
 function recentTalkEvents(call: CallRecord): RecentTalkEvent[] {
@@ -780,23 +784,21 @@ describe("RealtimeCallHandler path routing", () => {
   );
 
   it.each([false, true])(
-    "ends an opening without response receipts once played-out audio goes quiet (native consult=%s)",
-    async (nativeConsult) => {
-      const { callbacks, sendAudio, ws } = await bargeInHarness({
-        providerCallId: `CA-quiet-opening-${nativeConsult}`,
+    "ends an opening without response receipts once played-out audio goes quiet (continuous audio=%s)",
+    async (continuous) => {
+      const { callbacks, sendAudio, triggerGreeting, ws } = await bargeInHarness({
+        providerCallId: `CA-quiet-opening-${continuous}`,
         initialGreeting: "Hello, how can I help?",
         handlesProviderBargeIn: true,
-        nativeConsult,
+        handlesAgentConsult: continuous,
+        bridge: continuous ? { outputAudioMode: "continuous" } : {},
       });
       vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-      const syncCarrier = async () => {
-        const pong = once(ws, "pong");
-        ws.ping();
-        await pong;
-      };
+      callbacks.onReady?.();
+      expect(triggerGreeting).toHaveBeenCalledOnce();
       const callerSpeaks = async () => {
         sendMedia(ws, Buffer.alloc(160, 0x00));
-        await syncCarrier();
+        await syncOpeningCarrier(ws);
       };
       // GPT-Live streams its opening, then continuous silence, and never sends response.done.
       callbacks.onAudio(Buffer.alloc(160 * 50, 0x80));
@@ -809,7 +811,7 @@ describe("RealtimeCallHandler path routing", () => {
         }
       }
       await callerSpeaks();
-      if (nativeConsult) {
+      if (continuous) {
         expect(sendAudio).toHaveBeenCalledOnce();
       } else {
         expect(sendAudio).not.toHaveBeenCalled();
@@ -820,21 +822,19 @@ describe("RealtimeCallHandler path routing", () => {
   it.each([
     { name: "replays caller audio from the quiet wait", resumes: false },
     { name: "drops caller audio held in a pause the opening resumes after", resumes: true },
-  ])("$name once a native-delegation opening ends", async ({ resumes }) => {
+  ])("$name once a continuous opening ends", async ({ resumes }) => {
     const { callbacks, sendAudio, ws } = await bargeInHarness({
       providerCallId: `CA-held-caller-audio-${resumes}`,
       initialGreeting: "Hello, how can I help?",
       handlesProviderBargeIn: true,
-      nativeConsult: true,
+      bridge: { outputAudioMode: "continuous" },
     });
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     onTestFinished(() => log.mockRestore());
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const callerSays = async (audio: Buffer) => {
       sendMedia(ws, audio);
-      const pong = once(ws, "pong");
-      ws.ping();
-      await pong;
+      await syncOpeningCarrier(ws);
     };
     const inPause = Buffer.alloc(160, 0x01);
     const afterOpening = Buffer.alloc(160, 0x02);
@@ -850,7 +850,8 @@ describe("RealtimeCallHandler path routing", () => {
         }
       }
     }
-    expect(sendAudio).not.toHaveBeenCalled();
+    // The caller may have finished answering. No new media frame should be needed.
+    expect(sendAudio.mock.calls).toEqual(resumes ? [] : [[inPause]]);
     await callerSays(afterOpening);
     expect(sendAudio.mock.calls.map(([audio]) => audio)).toEqual(
       resumes ? [afterOpening] : [inPause, afterOpening],
@@ -862,47 +863,143 @@ describe("RealtimeCallHandler path routing", () => {
     );
   });
 
-  it("clears an armed quiet-opening timer when the call closes", async () => {
-    const { callbacks, ws } = await bargeInHarness({
-      providerCallId: "CA-quiet-opening-teardown",
+  it("keeps only the last 1.5 seconds of caller audio even across a single oversized frame", async () => {
+    const { callbacks, sendAudio, ws } = await bargeInHarness({
+      providerCallId: "CA-bounded-opening",
       initialGreeting: "Hello, how can I help?",
       handlesProviderBargeIn: true,
-      nativeConsult: true,
+      bridge: { outputAudioMode: "continuous" },
     });
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    onTestFinished(() => log.mockRestore());
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-    // Audible opening audio played out to the carrier arms the quiet-output timer.
-    callbacks.onAudio(Buffer.alloc(160 * 5, 0x80));
+    callbacks.onAudio(Buffer.alloc(160, 0x80));
     await vi.advanceTimersByTimeAsync(100);
-    const pong = once(ws, "pong");
-    ws.send(JSON.stringify({ event: "stop" }));
-    ws.ping();
-    await pong;
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(log.mock.calls.flat().join("\n")).not.toContain("realtime opening greeting finished");
+    const answer = Buffer.alloc(11_840, 0x02);
+    const end = Buffer.alloc(160, 0x03);
+    sendMedia(ws, Buffer.concat([Buffer.alloc(480, 0x01), answer]));
+    sendMedia(ws, end);
+    await syncOpeningCarrier(ws);
+    expect(sendAudio).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(sendAudio.mock.calls.map(([audio]) => audio)).toEqual([answer, end]);
   });
 
-  it("releases a native-delegation opening that never becomes audible", async () => {
+  it.each(["continuity", "host", "stop", "disconnect"])(
+    "discards the held answer and cancels the opening timer on %s",
+    async (reset) => {
+      const { call, handler, callbacks, sendAudio, ws } = await bargeInHarness({
+        providerCallId: `CA-reset-opening-${reset}`,
+        initialGreeting: "Hello, how can I help?",
+        handlesProviderBargeIn: true,
+        bridge: { outputAudioMode: "continuous" },
+      });
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      onTestFinished(() => log.mockRestore());
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      callbacks.onAudio(Buffer.alloc(160 * 5, 0x80));
+      await vi.advanceTimersByTimeAsync(100);
+      sendMedia(ws, Buffer.alloc(160, 0x01));
+      await syncOpeningCarrier(ws);
+      expect(sendAudio).not.toHaveBeenCalled();
+      if (reset === "continuity") {
+        resetContinuity(callbacks);
+      } else if (reset === "host") {
+        const voicemail = expectDefined(
+          handler.playVoicemail(call.callId, "Leave a message."),
+          "host speech",
+        );
+        callbacks.onAudio(Buffer.alloc(160, 0x80));
+        await vi.advanceTimersByTimeAsync(1_600);
+        await voicemail;
+      } else if (reset === "stop") {
+        ws.send(JSON.stringify({ event: "stop" }));
+        await syncOpeningCarrier(ws);
+      } else {
+        const closed = waitForClose(ws);
+        ws.close();
+        await closed;
+      }
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sendAudio).not.toHaveBeenCalled();
+      expect(log.mock.calls.flat().join("\n")).not.toContain("realtime opening greeting finished");
+      if (reset === "host" || reset === "continuity") {
+        const fresh = Buffer.alloc(160, 0x02);
+        sendMedia(ws, fresh);
+        await syncOpeningCarrier(ws);
+        expect(sendAudio.mock.calls).toEqual([[fresh]]);
+      }
+    },
+  );
+
+  it("protects an answer until replay even when the idle timeout is shorter than the pause", async () => {
+    const { callbacks, sendAudio, triggerGreeting, ws } = await bargeInHarness({
+      providerCallId: "CA-idle-during-opening",
+      initialGreeting: "Hello, how can I help?",
+      bridge: { outputAudioMode: "continuous" },
+      handlesProviderBargeIn: true,
+      idleHangupMs: 1_000,
+    });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    callbacks.onReady?.();
+    callbacks.onAudio(Buffer.alloc(160, 0x80));
+    const answer = Buffer.alloc(160, 0x02);
+    await vi.advanceTimersByTimeAsync(500);
+    sendMedia(ws, answer);
+    await syncOpeningCarrier(ws);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(sendAudio).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(triggerGreeting).toHaveBeenCalledOnce();
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    expect(sendAudio.mock.calls).toEqual([[answer]]);
+  });
+
+  it("keeps the opening protected across silence with speech still in the playback queue", async () => {
+    const { callbacks, sendAudio, ws } = await bargeInHarness({
+      providerCallId: "CA-queued-opening",
+      initialGreeting: "Hello, how can I help?",
+      bridge: { outputAudioMode: "continuous" },
+      handlesProviderBargeIn: true,
+    });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    callbacks.onReady?.();
+    callbacks.onAudio(Buffer.alloc(160 * 260, 0xff));
+    callbacks.onAudio(Buffer.alloc(160, 0x80));
+    sendMedia(ws, Buffer.alloc(160, 0x01));
+    await syncOpeningCarrier(ws);
+    await vi.advanceTimersByTimeAsync(5_300);
+    expect(sendAudio).not.toHaveBeenCalled();
+    const answer = Buffer.alloc(160, 0x02);
+    sendMedia(ws, answer);
+    await syncOpeningCarrier(ws);
+    expect(sendAudio).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(sendAudio.mock.calls).toEqual([[answer]]);
+  });
+
+  it("releases a continuous opening that never becomes audible", async () => {
     const { callbacks, sendAudio, ws } = await bargeInHarness({
       providerCallId: "CA-silent-opening",
       initialGreeting: "Hello, how can I help?",
       handlesProviderBargeIn: true,
-      nativeConsult: true,
+      bridge: { outputAudioMode: "continuous" },
     });
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-    for (let elapsedMs = 0; elapsedMs < 5_200; elapsedMs += 100) {
-      callbacks.onAudio(Buffer.alloc(800, 0xff));
-      await vi.advanceTimersByTimeAsync(100);
-    }
-    sendMedia(ws, Buffer.alloc(160, 0x00));
-    await waitForCalls(sendAudio);
+    callbacks.onReady?.();
+    callbacks.onAudio(Buffer.alloc(160 * 260, 0xff));
+    await vi.advanceTimersByTimeAsync(4_900);
+    const answer = Buffer.alloc(160, 0x00);
+    sendMedia(ws, answer);
+    await syncOpeningCarrier(ws);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(sendAudio).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sendAudio.mock.calls).toEqual([[answer]]);
   });
 
   it("lets a session bridge override provider-level barge-in capabilities", async () => {
     const { callbacks, call, handleBargeIn, outboundMessages, sendAudio, ws } =
       await bargeInHarness({
-        bridgeHandlesInputAudioBargeIn: false,
+        bridge: { handlesInputAudioBargeIn: false },
         handlesProviderBargeIn: true,
         providerCallId: "CA-bridge-local-barge-in",
       });

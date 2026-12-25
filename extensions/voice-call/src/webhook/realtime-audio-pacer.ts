@@ -184,7 +184,12 @@ export class RealtimeAudioPacer {
   }
 
   /** True while queued audio or a paced send timer can still reach the telephony stream. */
-  hasPendingAudio(): boolean {
+  hasPendingAudio(matches?: (chunk: Buffer) => boolean): boolean {
+    if (matches) {
+      return this.queue.some(
+        (item, index) => index >= this.queueHead && item.type === "audio" && matches(item.chunk),
+      );
+    }
     return !this.closed && (this.queuedAudioBytes > 0 || this.timer !== null);
   }
 

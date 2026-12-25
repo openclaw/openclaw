@@ -14,12 +14,13 @@ import type { RealtimeAudioPacer } from "./realtime-audio-pacer.js";
 const OUTBOUND_GREETING_FALLBACK_MS = 3_000;
 export const REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS = 30_000;
 export const REALTIME_DISCONNECT_HANGUP_GRACE_MS = 2_000;
-const ASSISTANT_SPEECH_RMS_THRESHOLD = 0.035;
+export const isAudible = (audio: Buffer) => audio.length > 0 && calculateMulawRms(audio) >= 0.035;
 const ASSISTANT_ECHO_TAIL_MS = 400;
-// Models without response receipts (GPT-Live) stream continuous audio, so the opening ends on played-out quiet.
+// Continuous audio has no turn receipt. Wait for quiet after carrier speech,
+// but bound the mute even if the bridge sends only silence.
 const GREETING_QUIET_OUTPUT_MS = 1_500;
 const GREETING_AUDIBLE_START_TIMEOUT_MS = 5_000;
-// Caller audio in that quiet wait is held, then replayed once the opening ends (8 kHz mu-law).
+// One byte per 8 kHz mu-law sample. Keep at most the last quiet window.
 const GREETING_HELD_CALLER_AUDIO_MAX_BYTES = 8 * GREETING_QUIET_OUTPUT_MS;
 
 export type RealtimeCallControlResult = {
@@ -149,7 +150,7 @@ export function createOutboundGreetingController(params: {
       if (closed || !readySession || !isBlocked() || machineDetected || acknowledged) {
         return;
       }
-      if (calculateMulawRms(audio) >= ASSISTANT_SPEECH_RMS_THRESHOLD) {
+      if (isAudible(audio)) {
         speechMs += audio.length / 8;
         silenceMs = 0;
       } else {
@@ -285,48 +286,59 @@ export function createRealtimeCallAudioController(params: {
   isOpen: () => boolean;
   isBlocked?: () => boolean;
   isOpening?: () => boolean;
+  replayCallerAudio?: (frames: Buffer[]) => void;
+  onOpeningGateChange?: () => void;
   onAudibleOutput?: () => void;
   pendingMarkAcks: Map<string, () => void>;
   providerCallId: string;
-  /** Finish the opening from played-out audio instead of a response receipt. */
-  finishGreetingOnQuietOutput?: boolean;
 }) {
   let callerSpeechDetected = false;
   let greetingPending = true;
   let greetingResponseDone = false;
-  let greetingAudible = false;
   let greetingQuietTimer: ReturnType<typeof setTimeout> | undefined;
-  let closed = false;
+  let greetingAudible = false;
   let heldCallerAudio: Buffer[] = [];
   let heldCallerAudioBytes = 0;
-  let heldCallerSpeech = false;
   let loggedHeldCallerSpeechDrop = false;
-  const dropHeldCallerAudio = (reason?: string) => {
-    // Held line silence is routine; the first dropped caller speech per call is worth a line.
-    if (reason && heldCallerSpeech && !loggedHeldCallerSpeechDrop) {
-      loggedHeldCallerSpeechDrop = true;
-      console.log(
-        `[voice-call] realtime dropped held caller audio (${reason}) callId=${params.callId} providerCallId=${params.providerCallId} bytes=${heldCallerAudioBytes}`,
-      );
-    }
+
+  const takeHeldCallerAudio = () => {
+    const held = heldCallerAudio;
     heldCallerAudio = [];
     heldCallerAudioBytes = 0;
-    heldCallerSpeech = false;
+    return held;
   };
-  const scheduleQuietGreetingFinish = (delayMs: number, reason: string) => {
-    clearTimeout(greetingQuietTimer);
-    greetingQuietTimer = setTimeout(() => {
-      if (!greetingPending) {
-        return;
-      }
-      greetingPending = false;
+
+  const finishQuietOpening = () => {
+    // A long pause can already have speech queued behind it. Keep the gate
+    // armed until that speech reaches the carrier or playback resets.
+    if (params.audioPacer.hasPendingAudio(isAudible)) {
+      return;
+    }
+    // Retire the opening before replay re-enters the normal input gate. A caller
+    // who has finished answering may never send another frame to wake it up.
+    greetingQuietTimer = undefined;
+    greetingPending = false;
+    const held = takeHeldCallerAudio();
+    params.onOpeningGateChange?.();
+    if (!params.isOpen() || !params.isOpening?.()) {
+      return;
+    }
+    const reason = greetingAudible ? "quiet output" : "no audible output";
+    console.log(
+      `[voice-call] realtime opening greeting finished (${reason}) callId=${params.callId} providerCallId=${params.providerCallId}`,
+    );
+    if (held.length > 0) {
       console.log(
-        `[voice-call] realtime opening greeting finished (${reason}) callId=${params.callId} providerCallId=${params.providerCallId}`,
+        `[voice-call] realtime replaying caller audio held during the opening callId=${params.callId} providerCallId=${params.providerCallId} frames=${held.length}`,
       );
-    }, delayMs);
-    greetingQuietTimer.unref?.();
+      params.replayCallerAudio?.(held);
+    }
   };
+
   const isGreetingPlaying = (): boolean => {
+    if (greetingQuietTimer) {
+      return true;
+    }
     const playing = params.harness.talk.outputAudioActive || params.audioPacer.hasPlaybackAudio(0);
     if (greetingResponseDone && !playing) {
       greetingPending = false;
@@ -377,7 +389,7 @@ export function createRealtimeCallAudioController(params: {
       // Retire a drained opening before admitting audio for a later response.
       isGreetingPlaying();
       // Silent model frames do not count as the assistant speaking.
-      if (muLaw.length > 0 && calculateMulawRms(muLaw) >= ASSISTANT_SPEECH_RMS_THRESHOLD) {
+      if (isAudible(muLaw)) {
         params.onAudibleOutput?.();
       }
       params.harness.recordOutputAudio(muLaw);
@@ -418,60 +430,70 @@ export function createRealtimeCallAudioController(params: {
         greetingResponseDone = true;
       }
     },
-    /** Played-out carrier audio; native-delegation openings end after audible speech goes quiet. */
-    noteCarrierAudio(audible: boolean) {
-      if (
-        closed ||
-        !params.finishGreetingOnQuietOutput ||
-        !greetingPending ||
-        params.isOpening?.() !== true
-      ) {
+    // The pacer reports sent audio, not model output queued ahead of the call.
+    noteContinuousOutput(audible: boolean) {
+      if (!greetingPending || !params.isOpening?.() || (!audible && greetingQuietTimer)) {
         return;
       }
       if (audible) {
-        // Speech held before or inside the opening overlapped it.
-        dropHeldCallerAudio(greetingAudible ? "opening resumed" : "opening started");
+        // Anything held before this frame overlaps the greeting, including a
+        // pause in the middle of a sentence. Report only the first speech loss.
+        if (heldCallerAudioBytes > 0) {
+          const held = takeHeldCallerAudio();
+          if (!loggedHeldCallerSpeechDrop && held.some(isAudible)) {
+            loggedHeldCallerSpeechDrop = true;
+            const reason = greetingAudible ? "opening resumed" : "opening started";
+            console.log(
+              `[voice-call] realtime dropped held caller audio (${reason}) callId=${params.callId} providerCallId=${params.providerCallId}`,
+            );
+          }
+        }
         greetingAudible = true;
-        scheduleQuietGreetingFinish(GREETING_QUIET_OUTPUT_MS, "quiet output");
-      } else if (!greetingAudible && !greetingQuietTimer) {
-        scheduleQuietGreetingFinish(GREETING_AUDIBLE_START_TIMEOUT_MS, "no audible output");
+      }
+      clearTimeout(greetingQuietTimer);
+      greetingQuietTimer = setTimeout(
+        finishQuietOpening,
+        audible ? GREETING_QUIET_OUTPUT_MS : GREETING_AUDIBLE_START_TIMEOUT_MS,
+      ).unref();
+      // Audible frames already reset the idle clock in the playback handler.
+      if (!audible) {
+        params.onOpeningGateChange?.();
+      }
+    },
+    waitsForOpeningQuiet: () => Boolean(greetingQuietTimer),
+    holdCallerAudio(audio: Buffer) {
+      if (!greetingQuietTimer || !audio.length) {
+        return;
+      }
+      // An oversized carrier frame must not pin its original backing buffer.
+      const frame = Buffer.from(audio.subarray(-GREETING_HELD_CALLER_AUDIO_MAX_BYTES));
+      heldCallerAudio.push(frame);
+      heldCallerAudioBytes += frame.length;
+      while (heldCallerAudioBytes > GREETING_HELD_CALLER_AUDIO_MAX_BYTES) {
+        const first = heldCallerAudio[0];
+        const excess = heldCallerAudioBytes - GREETING_HELD_CALLER_AUDIO_MAX_BYTES;
+        if (excess < first.length) {
+          heldCallerAudio[0] = first.subarray(excess);
+          heldCallerAudioBytes -= excess;
+        } else {
+          heldCallerAudio.shift();
+          heldCallerAudioBytes -= first.length;
+        }
+      }
+    },
+    // A playback reset includes host interruption, continuity loss and close.
+    // An AMD acknowledgement before the opening has no timer to retire.
+    resetQuietOpening() {
+      if (greetingQuietTimer) {
+        clearTimeout(greetingQuietTimer);
+        greetingQuietTimer = undefined;
+        greetingPending = false;
+        takeHeldCallerAudio();
+        params.onOpeningGateChange?.();
       }
     },
     noteCallerSpeech: () => {
       callerSpeechDetected = true;
-    },
-    /** Hold caller audio withheld while a quiet-output opening waits to end. */
-    holdCallerAudio(audio: Buffer) {
-      if (closed || !params.finishGreetingOnQuietOutput) {
-        return;
-      }
-      heldCallerAudio.push(audio);
-      heldCallerAudioBytes += audio.length;
-      heldCallerSpeech ||= calculateMulawRms(audio) >= ASSISTANT_SPEECH_RMS_THRESHOLD;
-      while (
-        heldCallerAudioBytes > GREETING_HELD_CALLER_AUDIO_MAX_BYTES &&
-        heldCallerAudio.length > 1
-      ) {
-        heldCallerAudioBytes -= heldCallerAudio.shift()?.length ?? 0;
-      }
-    },
-    /** Held caller audio, in arrival order, for replay once input is admitted again. */
-    takeHeldCallerAudio(): Buffer[] {
-      const held = heldCallerAudio;
-      if (held.length > 0) {
-        console.log(
-          `[voice-call] realtime replaying caller audio held during the opening callId=${params.callId} providerCallId=${params.providerCallId} bytes=${heldCallerAudioBytes}`,
-        );
-      }
-      dropHeldCallerAudio();
-      return held;
-    },
-    /** Idempotent; call teardown must not leave the opening timer armed. */
-    close() {
-      closed = true;
-      clearTimeout(greetingQuietTimer);
-      greetingQuietTimer = undefined;
-      dropHeldCallerAudio();
     },
     acceptUserTranscript(isFinal: boolean) {
       const accept =

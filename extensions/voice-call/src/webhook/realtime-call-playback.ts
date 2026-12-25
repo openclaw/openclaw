@@ -1,8 +1,7 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import {
-  calculateMulawRms,
-  type RealtimeVoiceBridgeSession,
-  type RealtimeVoiceSessionHarness,
+import type {
+  RealtimeVoiceBridgeSession,
+  RealtimeVoiceSessionHarness,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { CallRecord } from "../types.js";
@@ -11,6 +10,7 @@ import {
   createOutboundGreetingController,
   createRealtimeCallAudioController,
   createRealtimeCallActivityController,
+  isAudible,
   REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS,
   REALTIME_DISCONNECT_HANGUP_GRACE_MS,
 } from "./realtime-call-session-control.js";
@@ -27,8 +27,6 @@ export function createRealtimeCallPlayback(params: {
   initialGreetingInstructions?: string;
   /** True when the host, not the bridge's ready trigger, decides when the opening is spoken. */
   hostOwnsOpening: boolean;
-  /** The bridge sends no response receipts, so the opening ends on played-out quiet. */
-  finishGreetingOnQuietOutput?: boolean;
   holdOpeningMaxMs?: number;
   idleHangupMs?: number;
   getSession: () => RealtimeVoiceBridgeSession | undefined;
@@ -58,12 +56,15 @@ export function createRealtimeCallPlayback(params: {
   const audioPacer = new RealtimeAudioPacer({
     // Every pacer reset discards queued marks, so their stored provider
     // acknowledgements can never fire and must be retired with them.
-    onPlaybackReset: () => pendingMarkAcks.clear(),
-    // Model audio can arrive long before the callee hears it; host speech and the
-    // speech-idle timer follow what is actually played out on the call.
+    onPlaybackReset: () => {
+      pendingMarkAcks.clear();
+      audioController.resetQuietOpening();
+    },
     onAudioSent: (audio) => {
-      const audible = calculateMulawRms(audio) >= 0.035;
-      audioController.noteCarrierAudio(audible);
+      const audible = isAudible(audio);
+      if (params.getSession()?.bridge.outputAudioMode === "continuous") {
+        audioController.noteContinuousOutput(audible);
+      }
       if (audible) {
         hostSpeech.noteAudibleOutput();
         activity.noteSpeech();
@@ -160,16 +161,41 @@ export function createRealtimeCallPlayback(params: {
     isOpen: () => !params.isClosed() && ws.readyState === WebSocket.OPEN,
     isBlocked: () => outboundGreeting.isBlocked() && !hostSpeech.isActive(),
     isOpening: () => Boolean(initialGreetingInstructions) && !outboundGreeting.isBlocked(),
+    // A short idle deadline must not hang up or replace an answer waiting
+    // for the greeting to finish. Restart the clock when the gate opens.
+    onOpeningGateChange: (): void => activity.noteSpeech(),
+    replayCallerAudio: (frames) => {
+      const session = params.getSession();
+      if (!session) {
+        return;
+      }
+      // Timer delivery runs outside the websocket's input error handler.
+      try {
+        for (const frame of frames) {
+          session.sendAudio(frame);
+        }
+      } catch (error) {
+        console.error(
+          "[voice-call] Failed to deliver held caller audio:",
+          formatErrorMessage(error),
+        );
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.close(1011, "Caller audio delivery failed");
+        }
+      }
+    },
     onAudibleOutput: outboundGreeting.claim,
     pendingMarkAcks,
     providerCallId: callSid,
-    finishGreetingOnQuietOutput: params.finishGreetingOnQuietOutput,
   });
   const idleHangupMs =
     params.idleHangupMs ?? (callRecord.direction === "outbound" ? 30_000 : undefined);
   const activity = createRealtimeCallActivityController({
     idleHangupMs,
-    isPaused: () => outboundGreeting.isBlocked() || hostSpeech.isActive(),
+    isPaused: (): boolean =>
+      outboundGreeting.isBlocked() ||
+      hostSpeech.isActive() ||
+      audioController.waitsForOpeningQuiet(),
     onIdle: () => {
       console.warn(
         `[voice-call] Realtime speech idle timeout callId=${callId} providerCallId=${callSid} timeoutMs=${idleHangupMs}`,
