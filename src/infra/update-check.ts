@@ -565,7 +565,8 @@ async function checkDepsStatus(params: {
 
 function summarizeNpmViewError(error: string): string {
   const failure = /npm view (?:failed|returned invalid JSON)/u.exec(error)?.[0];
-  return failure ? [failure, parseNpmErrorCode(error)].filter(Boolean).join(": ") : error;
+  const code = /failed: (E[A-Z0-9_]+)$/mu.exec(error)?.[1] ?? parseNpmErrorCode(error);
+  return failure ? [failure, code].filter(Boolean).join(": ") : error;
 }
 
 export async function fetchNpmTagVersion(

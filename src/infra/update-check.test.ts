@@ -193,32 +193,39 @@ it.each([
 });
 
 it.each([
-  {
-    name: "package status",
-    lookup: async () => (await checkUpdateStatus({ root: null, includeRegistry: true })).registry,
-  },
-  {
-    name: "Gateway and scheduled checks",
-    lookup: async () => await resolveNpmChannelTag({ channel: "stable" }),
-  },
-])("asks a failing registry once and keeps its address out of $name", async ({ lookup }) => {
+  { status: 401, expected: /^npm view failed: E401$/u },
+  { status: 404, expected: /^npm view failed: E404$/u },
+  { status: 503, expected: /^npm view failed: E503$/u },
+  { status: "timeout", expected: /^TimeoutError: request timed out$/u },
+  { status: "unknown host", expected: /^npm view failed: (?:ENOTFOUND|EAI_AGAIN)$/u },
+])("keeps private registry details out of a $status failure", async ({ status, expected }) => {
   let requests = 0;
   await using mirror = http.createServer((_req, res) => {
     requests += 1;
-    res.statusCode = 503;
-    res.end();
+    if (typeof status === "number") {
+      res.statusCode = status;
+      res.end();
+    }
   });
   await new Promise<void>((resolve) => {
     mirror.listen(0, "127.0.0.1", resolve);
   });
   const { port } = mirror.address() as AddressInfo;
-  vi.stubEnv("npm_config_registry", `http://127.0.0.1:${port}/`);
+  const host = status === "unknown host" ? "registry.invalid" : `127.0.0.1:${port}`;
+  vi.stubEnv("npm_config_registry", `http://mirror-user:mirror-token@${host}/`);
+  const timeoutMs = status === "timeout" ? 3000 : undefined;
 
-  const status = await lookup();
+  const { registry } = await checkUpdateStatus({ root: null, includeRegistry: true, timeoutMs });
+  const background = await resolveNpmChannelTag({ channel: "stable", timeoutMs });
+  mirror.closeAllConnections();
 
-  expect(status?.error).toBe("npm view failed: E503");
-  expect(JSON.stringify(status)).not.toContain(String(port));
-  expect(requests).toBe(1);
+  for (const result of [registry, background]) {
+    expect(result?.error).toMatch(expected);
+    expect(JSON.stringify(result)).not.toMatch(
+      /mirror-user|mirror-token|registry\.invalid|127\.0/u,
+    );
+  }
+  expect(requests).toBe(status === "unknown host" ? 0 : 2);
 });
 
 it("stops the npm lookup when the caller cancels", async () => {
