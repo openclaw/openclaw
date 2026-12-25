@@ -31,6 +31,17 @@ import androidx.core.graphics.drawable.IconCompat
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
+import org.commonmark.Extension
+import org.commonmark.ext.autolink.AutolinkExtension
+import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
+import org.commonmark.ext.gfm.tables.TablesExtension
+import org.commonmark.ext.task.list.items.TaskListItemsExtension
+import org.commonmark.node.Code
+import org.commonmark.node.Link
+import org.commonmark.parser.Parser
+import org.commonmark.renderer.text.CoreTextContentNodeRenderer
+import org.commonmark.renderer.text.TextContentNodeRendererContext
+import org.commonmark.renderer.text.TextContentRenderer
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -353,6 +364,39 @@ private suspend fun boundedConversationReplyStep(
     null
   }
 
+private val notificationMarkdownExtensions: List<Extension> =
+  listOf(
+    AutolinkExtension.create(),
+    StrikethroughExtension.create(),
+    TablesExtension.create(),
+    TaskListItemsExtension.create(),
+  )
+
+private val notificationMarkdownParser: Parser by lazy {
+  Parser.builder().extensions(notificationMarkdownExtensions).build()
+}
+
+private val notificationPlainTextRenderer: TextContentRenderer by lazy {
+  TextContentRenderer
+    .builder()
+    .extensions(notificationMarkdownExtensions)
+    .nodeRendererFactory { context: TextContentNodeRendererContext ->
+      object : CoreTextContentNodeRenderer(context) {
+        // The stock renderer quotes inline code and link text; a notification
+        // preview should read like the reply itself, without formatting marks.
+        override fun visit(code: Code) {
+          context.writer.write(code.literal)
+        }
+
+        override fun visit(link: Link) {
+          visitChildren(link)
+        }
+      }
+    }.build()
+}
+
+internal fun conversationNotificationPlainText(markdown: String): String = notificationPlainTextRenderer.render(notificationMarkdownParser.parse(markdown)).trim()
+
 internal class ConversationReplyNotifier(
   private val context: Context,
 ) {
@@ -364,7 +408,10 @@ internal class ConversationReplyNotifier(
   ): Boolean =
     synchronized(publicationLock) {
       val target = ConversationNotificationTarget.from(owner, runId) ?: return@synchronized false
-      val text = assistantText.trim().takeIf(String::isNotEmpty) ?: return@synchronized false
+      val trimmed = assistantText.trim().takeIf(String::isNotEmpty) ?: return@synchronized false
+      // Both notification fields show this preview, so render Markdown to
+      // plain text once instead of leaking ** and backticks into the shade.
+      val text = conversationNotificationPlainText(trimmed).takeIf(String::isNotEmpty) ?: trimmed
       if (!canPostNotifications()) return@synchronized false
       val generation = checkNotNull(publicationGeneration(target, PendingIntent.FLAG_CANCEL_CURRENT))
       try {
