@@ -6,6 +6,7 @@ import {
   readMemoryFile,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createMemoryScopeMatcher } from "./memory/manager-memory-scope.js";
 import { resolveMemoryPathClassification } from "./memory/memory-path-provenance.js";
 
 describe.skipIf(process.platform !== "win32")("Windows explicit memory extra-file casing", () => {
@@ -52,6 +53,15 @@ describe.skipIf(process.platform !== "win32")("Windows explicit memory extra-fil
       ).resolves.toMatchObject({ text: "shared Windows memory" });
     },
   );
+
+  it("keeps notes in scope when the configured folder uses other casing", () => {
+    const inScope = createMemoryScopeMatcher(workspaceDir, {
+      extraPaths: [path.dirname(configuredAlias).toUpperCase()],
+      multimodal: { enabled: false, modalities: [], maxFileBytes: 1024 },
+    });
+    expect(inScope("../shared-notes.md")).toBe(true);
+    expect(inScope("../../elsewhere/shared-notes.md")).toBe(false);
+  });
 
   it("keeps the external file untrusted and built-in discovery case-exact", async () => {
     await expect(

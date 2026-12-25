@@ -17,6 +17,7 @@ import {
   runMemoryRecallMetadata,
   runMemoryVectorFallback,
 } from "./manager-cpu-worker-runtime.js";
+import { createMemoryScopeMatcher } from "./manager-memory-scope.js";
 import { MemoryProviderLifecycle } from "./manager-provider-lifecycle.js";
 import type { MemoryRecallData, MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
 import { admitMemoryVectorIndex, searchMemoryVectorIndex } from "./manager-search-knn.js";
@@ -57,6 +58,7 @@ type KeywordSearchOptions = {
   signal?: AbortSignal;
   fuseRecallMetadata?: boolean;
   excludedSessionPaths?: readonly string[];
+  excludedMemoryPaths?: readonly string[];
 };
 
 function projectRecallMetadata(
@@ -152,7 +154,9 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
         });
         return [];
       }
-      return result.rows.map((row): MemorySearchResult => {
+      const inScope = createMemoryScopeMatcher(this.workspaceDir, this.settings);
+      const rows = result.rows.filter((row) => inScope(row.path));
+      return rows.map((row): MemorySearchResult => {
         const candidate: MemorySearchResult = {
           path: row.path,
           startLine: row.start_line,
@@ -291,6 +295,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
           undefined,
           sourceFilterList,
           options?.excludedSessionPaths,
+          options?.excludedMemoryPaths,
         ),
         boostFallbackRanking: options?.boostFallbackRanking,
       },
@@ -305,6 +310,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
           PATH_FTS_TABLE,
           sourceFilterList,
           options?.excludedSessionPaths,
+          options?.excludedMemoryPaths,
         ),
       },
     };
@@ -492,9 +498,16 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     providerIdentity: { model: string; aliases: string[] },
     indexState: MemoryRetrievalIndexState,
     keywordCandidateIds: string[],
-    excludedSessionPaths: readonly string[],
+    excluded: Pick<KeywordSearchOptions, "excludedSessionPaths" | "excludedMemoryPaths">,
     signal?: AbortSignal,
   ): Promise<{ results: VectorSearchHit[]; candidates: VectorSearchHit[] }> {
+    const sourceFilter = (alias?: string) =>
+      this.buildSourceFilter(
+        alias,
+        sourceFilterList,
+        excluded.excludedSessionPaths,
+        excluded.excludedMemoryPaths,
+      );
     const query = {
       providerModel: providerIdentity.model,
       providerModelAliases: providerIdentity.aliases,
@@ -509,7 +522,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
           ...query,
           candidateIds,
           limit: candidateIds?.length ?? limit,
-          sourceFilter: this.buildSourceFilter(undefined, sourceFilterList, excludedSessionPaths),
+          sourceFilter: sourceFilter(),
         },
         signal,
       );
@@ -528,7 +541,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
         ...query,
         signal,
         ensureVectorReady: async () => {
-          if (excludedSessionPaths.length > 0) {
+          if (excluded.excludedSessionPaths?.length || excluded.excludedMemoryPaths?.length) {
             return false;
           }
           if (!this.vector.enabled) {
@@ -562,7 +575,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
           }
           return response;
         },
-        sourceFilterVec: this.buildSourceFilter("c", sourceFilterList, excludedSessionPaths),
+        sourceFilterVec: sourceFilter("c"),
       });
     }
     const candidates = [...results];
