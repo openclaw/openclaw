@@ -142,7 +142,12 @@ async function resolveChannelDriveId(
     parentReference?: { driveId?: string };
   }>(params, {
     path: `${params.channelPath}/filesFolder`,
-    error: "Resolve Teams channel files folder failed",
+    error: (res) =>
+      `Resolve Teams channel files folder failed; ${
+        res.status === 403
+          ? "grant the app admin-consented Sites.ReadWrite.All"
+          : "check that the channel's Files tab opens in Teams"
+      }, and for a shared channel send from the team that hosts it`,
     label: "msteams.graph-upload.channelFilesFolder",
   });
   const driveId = folder.parentReference?.driveId?.trim();

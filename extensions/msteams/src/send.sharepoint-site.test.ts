@@ -59,12 +59,13 @@ function fixture() {
     id: "channel-root",
     parentReference: { driveId: "b!channel-drive" },
   };
+  let filesFolderStatus = 200;
   const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     requests.push(url);
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer graph-token");
     if (url.includes("/filesFolder")) {
-      return Response.json(filesFolder);
+      return Response.json(filesFolder, { status: filesFolderStatus });
     }
     if (url.includes("/channels/")) {
       return Response.json({ membershipType });
@@ -98,8 +99,9 @@ function fixture() {
     setMembership: (value: string) => {
       membershipType = value;
     },
-    setFilesFolder: (value: Record<string, unknown>) => {
+    setFilesFolder: (value: Record<string, unknown>, status = 200) => {
       filesFolder = value;
+      filesFolderStatus = status;
     },
   };
 }
@@ -220,21 +222,39 @@ describe.each(["proactive", "reply"])("%s channel file sends", (lane) => {
     }
   });
 
+  const incomplete =
+    "(missing id or driveId), so the file was not sent. Check that the channel's Files tab opens in Teams; for a shared channel, send from the team that hosts it.";
+  const rejected = (advice: string, status: number) =>
+    `Resolve Teams channel files folder failed; ${advice}, and for a shared channel send from the team that hosts it (${status})`;
+  const denied = (code: string) => ({ error: { code, message: "synthetic" } });
   it.each([
-    ["id", { parentReference: { driveId: "b!channel-drive" } }],
-    ["driveId", { id: "channel-root", parentReference: {} }],
-  ])("fails closed when the channel files folder has no %s", async (_missing, folder) => {
-    const f = fixture();
-    f.setMembership("private");
-    f.setFilesFolder(folder);
-    await expect(sendFile(lane, f)).rejects.toThrow(
-      "no usable Files folder for this Teams channel (missing id or driveId), so the file was not sent",
-    );
-    expect(f.requests.some((url) => url.includes("/content") || url.includes("/items/"))).toBe(
-      false,
-    );
-    expect(f.activities).toEqual([]);
-  });
+    ["has no id", { parentReference: { driveId: "b!channel-drive" } }, 200, incomplete],
+    ["has no driveId", { id: "channel-root", parentReference: {} }, 200, incomplete],
+    [
+      "is forbidden",
+      denied("accessDenied"),
+      403,
+      rejected("grant the app admin-consented Sites.ReadWrite.All", 403),
+    ],
+    [
+      "is not found",
+      denied("itemNotFound"),
+      404,
+      rejected("check that the channel's Files tab opens in Teams", 404),
+    ],
+  ])(
+    "fails closed with advice when the channel files folder %s",
+    async (_case, folder, status, advice) => {
+      const f = fixture();
+      f.setMembership("private");
+      f.setFilesFolder(folder, status);
+      await expect(sendFile(lane, f)).rejects.toThrow(advice);
+      expect(f.requests.some((url) => url.includes("/content") || url.includes("/items/"))).toBe(
+        false,
+      );
+      expect(f.activities).toEqual([]);
+    },
+  );
 
   it("retains explicit sites", async () => {
     const f = fixture();
