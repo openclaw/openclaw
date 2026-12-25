@@ -21,7 +21,7 @@ import { captureConfigWriteLockGuard, withConfigWriteLock } from "./write-lock.j
 
 function skipJson5Trivia(raw: string, start: number): number | null {
   for (let pos = start; pos < raw.length;) {
-    if (/\s/.test(raw[pos])) {
+    if (/\s/.test(raw.charAt(pos))) {
       pos += 1;
     } else if (raw.startsWith("//", pos)) {
       pos = raw.indexOf("\n", pos + 2) + 1 || raw.length;
@@ -61,8 +61,14 @@ export function findJsonRootSuffix(raw: string): { raw: string; parsed: unknown 
       const line = raw.slice(tokenOffset, lineEnd);
       const array = parseConfigJson5(line);
       const isArray = array.ok && Array.isArray(array.parsed);
+      const close = line.indexOf("]");
+      const leadingArray =
+        !isArray && close !== -1 ? parseConfigJson5(line.slice(0, close + 1)) : null;
+      const isLeadingArray = Boolean(leadingArray?.ok && Array.isArray(leadingArray.parsed));
+      const lineStart = tokenOffset === 0 ? 0 : raw.lastIndexOf("\n", tokenOffset - 1) + 1;
       const isTag =
-        !raw.slice(offset, tokenOffset).trim() &&
+        !isLeadingArray &&
+        !raw.slice(lineStart, tokenOffset).trim() &&
         /^\[(?:(?!\/\/|\/\*)[^"'`{[\],])+\](?:\s|$)/.test(line);
       if (isArray ? !hasPrefix : !isTag) {
         return null;

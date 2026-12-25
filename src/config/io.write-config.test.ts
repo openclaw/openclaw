@@ -688,7 +688,9 @@ it.each([
   ["[openclaw] warning", ""],
   ["[state/agent-db] notice", ""],
   ['warn\n[1, 2]\n["text"]', ""],
+  ['warn\n[1, [2]]\n["a]b"]', ""],
   ["warning", "/* site settings\n */\n"],
+  ["/* site note */\n[openclaw] warning", "/* site settings\n */\n"],
 ])(
   "recovers the config after prefix %j retaining suffix comment %j",
   inHome(async (home, prefix: string, comment: string) => {
@@ -706,6 +708,9 @@ it.each([
   "warn\n[1, 2]",
   '[1, 2]\n{"gateway":{"mode":"local"}}',
   '[1]\n{"gateway":{"mode":"local"}}',
+  '[1] /* note\n */\n{"gateway":{"mode":"local"}}',
+  '/* site note */\n[1] /* note\n */\n{"gateway":{"mode":"local"}}',
+  '/* site note */ [openclaw] warning\n{"gateway":{"mode":"local"}}',
   '/* note */\n[1, 2]\n{"gateway":{"mode":"local"}}',
   "[\n{}\n]",
   '["[x]",\n{"gateway":{"mode":"local"}}',
