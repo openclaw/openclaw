@@ -280,19 +280,22 @@ export async function runCronSessionTurn(
         readOwnerReadOnly:
           policy?.mode === "account"
             ? async () => {
+                // Resolve main aliases relative to the creator, not the retargeted job.
+                const ownerAgentId =
+                  parseAgentSessionKey(policy.ownerSessionKey)?.agentId ?? job.owner?.agentId;
                 const sessionKey =
                   policy.ownerSessionKey === "global" && params.cfg.session?.scope === "global"
                     ? "global"
                     : resolveCronAgentSessionKey({
                         sessionKey: policy.ownerSessionKey,
-                        agentId: params.agentId,
+                        agentId: ownerAgentId ?? params.agentId,
                         cfg: params.cfg,
                         mainKey: params.cfg.session?.mainKey,
                       });
                 const agentId =
                   sessionKey === "global"
-                    ? resolveSessionStoreAgentId(params.cfg, sessionKey, job.owner?.agentId)
-                    : (parseAgentSessionKey(sessionKey)?.agentId ?? params.agentId);
+                    ? resolveSessionStoreAgentId(params.cfg, sessionKey, ownerAgentId)
+                    : (parseAgentSessionKey(sessionKey)?.agentId ?? ownerAgentId ?? params.agentId);
                 const owner = await readSessionEntryInWorker({
                   agentId,
                   sessionKey,
