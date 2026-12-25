@@ -2508,11 +2508,12 @@ Before a scheduled agent-database checkpoint, and before session page reclamatio
 for the writer, a WAL holding at least 4 MiB of current frames is copied and synced with
 `PASSIVE` checkpoints on a separate worker connection. Writers keep running, and the
 checkpoint under the writer copies what remains. The time limit for reclamation starts
-after the copy, so that a disk that needs longer than the limit still frees pages. The
+after the first copy, so that a disk that needs longer than the limit still frees pages. The
 copy ends at once if another checkpoint is running. If it fails, it is logged and leaves
 that work to the checkpoint under the writer. A scheduled copy keeps the database handle
 from closing as idle, and `maintenance.stop()` joins it. Page reclamation that finds another checkpoint running releases
-the writer and retries every 100 ms, for up to 30 seconds or its own time limit.
+the writer, waits 100 ms, copies a large WAL again and retries, for up to 30 seconds or
+its own time limit. These repeated copies count toward that limit.
 Archive pruning drains its initially observed free pages in these units and stops
 before deleting archives when checkpointing is incomplete. Its outcome records
 completion, checkpoint facts, and physical bytes before and after. Budget cleanup

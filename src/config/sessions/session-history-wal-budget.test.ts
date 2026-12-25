@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { getNodeSqliteKysely, iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
@@ -14,6 +15,7 @@ import {
   publishSqliteWalCheckpointObservation,
   type SqliteWalCheckpointSnapshot,
 } from "../../infra/sqlite-wal-checkpoint.js";
+import * as walFlush from "../../infra/sqlite-wal-flush.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
@@ -567,8 +569,10 @@ it("waits for a checkpoint running on another connection instead of giving up", 
   const last = { ...complete, freePagesBefore: 1, remainingFreePages: 0 };
   const results = [complete, ...Array.from({ length: 6 }, () => running), last];
   const reclaimPages = vi.fn(async () => results.shift() ?? last);
+  const flush = vi.spyOn(walFlush, "flushLargeSqliteWal");
   await expect(reclaimSqliteFreePages(options, undefined, { reclaimPages })).resolves.toBe(true);
   expect(reclaimPages).toHaveBeenCalledTimes(8);
+  expect(flush).toHaveBeenCalledTimes(7);
 
   const diagnostics: SqliteSessionArchivePruningDiagnostics = { trigger: "initial" };
   await expect(
@@ -578,6 +582,18 @@ it("waits for a checkpoint running on another connection instead of giving up", 
     }),
   ).resolves.toBe(false);
   expect(diagnostics.checkpointIncomplete).toBe(1);
+
+  flush.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+    await delay(300);
+  });
+  const expired = { ...running, checkpoint: undefined, vacuumPasses: 0, vacuumPagesRequested: 0 };
+  const beforeDeadline = [{ ...running, vacuumPasses: 1, vacuumPagesRequested: 1 }];
+  await expect(
+    reclaimSqliteFreePages(options, undefined, {
+      reclaimPages: async () => beforeDeadline.shift() ?? expired,
+      maxElapsedMs: 250,
+    }),
+  ).resolves.toBe(false);
 
   const freed = { ...running, freePagesBefore: 100, remainingFreePages: 100 };
   const limited = [

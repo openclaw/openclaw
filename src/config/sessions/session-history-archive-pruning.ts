@@ -92,8 +92,8 @@ export async function reclaimSqliteFreePages(
   let retries = 0;
   let runningCheckpointSince: number | undefined;
   let checkpointPending = false;
-  if (remaining === undefined || remaining > 0) {
-    await flushLargeSqliteWal(
+  const flushLog = () =>
+    flushLargeSqliteWal(
       resolveOpenClawAgentSqlitePath(databaseOptions),
       limits?.databaseIdentity,
       () => {
@@ -101,6 +101,8 @@ export async function reclaimSqliteFreePages(
         return () => {};
       },
     );
+  if (remaining === undefined || remaining > 0) {
+    await flushLog();
   }
   const deadline =
     limits?.maxElapsedMs === undefined ? undefined : performance.now() + limits.maxElapsedMs;
@@ -110,7 +112,7 @@ export async function reclaimSqliteFreePages(
       await setImmediate();
     }
     limits?.assertCurrent?.();
-    if (pass > 0 && deadline !== undefined && performance.now() >= deadline) {
+    if (pass > 0 && !checkpointPending && deadline !== undefined && performance.now() >= deadline) {
       break;
     }
     const result = await reclaimPages(remaining, deadline);
@@ -157,6 +159,7 @@ export async function reclaimSqliteFreePages(
       );
       if (now + RUNNING_CHECKPOINT_RETRY_MS < waitUntil) {
         await delay(RUNNING_CHECKPOINT_RETRY_MS);
+        await flushLog();
         continue;
       }
     }
