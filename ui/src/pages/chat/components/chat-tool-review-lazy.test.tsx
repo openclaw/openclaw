@@ -15,13 +15,7 @@ import {
 } from "./chat-message.test-support.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
-it("shows reviews for separate results from the same tool without loading the card module", async () => {
-  const load = vi.fn(() => {
-    throw new Error("Tool cards unavailable");
-  });
-  // mock-isolation: standalone reviews must survive a failed tool-card download.
-  vi.doMock("./chat-tool-cards.solid.tsx", load);
-  onTestFinished(() => vi.doUnmock("./chat-tool-cards.solid.tsx"));
+it("shows reviews for separate results from the same tool as standalone rows", async () => {
   const result = (id: string, details?: unknown) =>
     prepareChatMessageRender(createToolResultMessage(id, "exec", "hello", { details }));
   const [message, setMessage] = createSignal(result("first"));
@@ -60,7 +54,6 @@ it("shows reviews for separate results from the same tool without loading the ca
   expect(view.getAllByText("Review by Guardian timed out")).toHaveLength(2);
   expect(view.getByText("First result")).toBeTruthy();
   expect(view.getByText("Second result")).toBeTruthy();
-  expect(load).not.toHaveBeenCalled();
   setMessage(result("first"));
   flush();
   expect(view.queryByText("First result")).toBeNull();
@@ -98,10 +91,10 @@ it("identifies each failed activity row even when the same tool runs twice", asy
 
 it("keeps failed reads distinct across visible assistant text", async () => {
   // mock-isolation: every deferred operation shares the unavailable module.
-  vi.doMock("./chat-message-activity-operation.tsx", () => {
+  vi.doMock("./chat-tool-card-row.solid.tsx", () => {
     throw new Error("Activity unavailable");
   });
-  onTestFinished(() => vi.doUnmock("./chat-message-activity-operation.tsx"));
+  onTestFinished(() => vi.doUnmock("./chat-tool-card-row.solid.tsx"));
   const read = (id: string) =>
     createMessageEntry(id, createAssistantMessage([createToolCall(id, "read", { path: id })]));
   const group = createToolGroup("sources", [
@@ -123,12 +116,12 @@ it("keeps failed reads distinct across visible assistant text", async () => {
   expect(view.getByRole("button", { name: "Retry · Read (3)" })).toBeTruthy();
 });
 
-it("keeps reviews and retry labels on failed inline tools while hiding routine widget receipts", async () => {
+it("keeps permissions, reviews and retry labels available when inline tool cards fail", async () => {
   // mock-isolation: reject the shared module before any inline card can render.
-  vi.doMock("./chat-tool-cards.solid.tsx", () => {
+  vi.doMock("./chat-tool-card-row.solid.tsx", () => {
     throw new Error("Tool cards unavailable");
   });
-  onTestFinished(() => vi.doUnmock("./chat-tool-cards.solid.tsx"));
+  onTestFinished(() => vi.doUnmock("./chat-tool-card-row.solid.tsx"));
   const { InlineToolCards } = await import("./chat-message-bubble-tools.tsx");
   const permissionMissing = {
     nodeId: "example-mac",
@@ -161,17 +154,27 @@ it("keeps reviews and retry labels on failed inline tools while hiding routine w
         { id: "hidden", name: "show_widget" },
         { id: "failed", name: "show_widget", isError: true },
         { id: "permission", name: "show_widget", details: { permissionMissing } },
+        {
+          id: "progress",
+          name: "progress_card",
+          completed: true,
+          args: { plan: [{ step: "Check news sources", status: "completed" }] },
+        },
       ]}
       options={{ messageKey: "inline" }}
     />
   ));
   onTestFinished(view.unmount);
-  await waitForSolid(() => expect(view.getAllByRole("alert")).toHaveLength(4));
+  await waitForSolid(() => expect(view.getByText("Grant Screen Recording")).toBeTruthy());
+  expect(view.getByText(/OpenClaw needs access on Example Mac/)).toBeTruthy();
+  expect(view.getByText(/Grant access in the OpenClaw Mac app/)).toBeTruthy();
+  expect(view.getByRole("status").textContent).toContain("Check news sources");
+  await waitForSolid(() => expect(view.getAllByRole("alert")).toHaveLength(3));
   expect(view.getByText("Guardian denied")).toBeTruthy();
   expect(view.getByText("Private file")).toBeTruthy();
   expect(view.getByText("Review by Guardian timed out")).toBeTruthy();
   expect(view.getByText("No decision")).toBeTruthy();
-  for (const label of ["Read (1)", "Read (2)", "Show Widget (4)", "Show Widget (5)"]) {
+  for (const label of ["Read (1)", "Read (2)", "Show Widget (4)"]) {
     expect(view.getByRole("button", { name: `Retry · ${label}` })).toBeTruthy();
   }
 });

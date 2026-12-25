@@ -10,7 +10,7 @@ import { createSolidApplicationContextProvider } from "../../../test-helpers/sol
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { ChatNoticeDetails } from "./chat-divider.tsx";
 import { prepareGroupedMessage } from "./chat-message-bubble-presentation.ts";
-import { ToolMessage } from "./chat-message-bubble-tools.tsx";
+import { InlineToolCards, ToolMessage } from "./chat-message-bubble-tools.tsx";
 import { ToolPreview } from "./chat-message-deferred.tsx";
 import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
 
@@ -83,6 +83,10 @@ it("loads permission recovery for tool cards, tool messages, and notices with cu
         );
       return (
         <>
+          <InlineToolCards
+            cards={[card()]}
+            options={{ messageKey: "inline-permission", onPermissionRetry: retry() }}
+          />
           <ChatToolCard
             card={card()}
             options={{
@@ -119,7 +123,7 @@ it("loads permission recovery for tool cards, tool messages, and notices with cu
   replaceRequest();
   flush();
   await waitForSolid(() =>
-    expect(view.getAllByRole("button", { name: "Try again" })).toHaveLength(3),
+    expect(view.getAllByRole("button", { name: "Try again" })).toHaveLength(4),
   );
   expect(view.container.textContent).not.toContain("Retired Mac");
   for (const button of view.getAllByRole("button", { name: "Try again" })) {
@@ -127,6 +131,7 @@ it("loads permission recovery for tool cards, tool messages, and notices with cu
   }
   expect(previousRetry).not.toHaveBeenCalled();
   expect(currentRetry.mock.calls).toEqual([
+    ["I granted Screen Recording, try again."],
     ["I granted Screen Recording, try again."],
     ["I granted Screen Recording, try again."],
     ["I granted Screen Recording, try again."],
