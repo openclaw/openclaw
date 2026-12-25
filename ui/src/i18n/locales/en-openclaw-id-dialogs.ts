@@ -50,6 +50,9 @@ const enOpenClawIdDialogs = {
       "Your devices will appear as the shared owner here, not as you, because OpenClaw couldn’t match this OpenClaw ID to your profile. Remote access still works.",
     remoteResumeAccount:
       "A different OpenClaw ID started this setup. Sign in with that one to finish.",
+    remoteUpgradeAccount: "This OpenClaw ID doesn’t own this claw. Sign in with the one that does.",
+    remoteUpgradeProfile:
+      "This OpenClaw ID doesn’t match your profile here. Upgrade on the computer that runs this claw instead.",
     remoteProfilesChanged:
       "A profile on this Gateway changed during setup, so nothing was saved. Start again and save the new recovery kit.",
     remoteAddress: "Your address",
@@ -100,11 +103,13 @@ const enOpenClawIdDialogs = {
     remoteUnknown: "Couldn’t check progress. Refresh to check again.",
     remoteDeviceHelp:
       "Your address hasn’t changed. Open it on each remote device, sign in, then compare codes and approve the request here.",
+    remoteKitHelp: "To approve people, the claw’s owner connects with their recovery kit.",
+    remoteOpenAddress: "Open your address",
     remoteInvite: "Invite again",
     remotePair: "Pair again",
     remoteUnassigned: "Unassigned",
     remoteAssignLater:
-      "For members without an eligible role, choose a role in Reconnect people after the switch.",
+      "For members without an eligible role, choose a role when you invite them after the switch.",
     remoteChooseRole: "Choose role",
     remoteRoleFor: "Role for {name}",
     remoteRole: "This role isn’t available. Review roles in Access.",

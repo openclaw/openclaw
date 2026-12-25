@@ -25,7 +25,7 @@ The Gateway starts a new file each day.
 
 - `OPENCLAW_STATE_DIR` moves the logs together with the state.
 - Log files are deleted after 24 hours.
-- A file that reaches `logging.maxFileBytes` (default 100 MB) is renamed, for example to `openclaw-YYYY-MM-DD.1.log`. OpenClaw keeps five of these.
+- A file that reaches `logging.maxFileBytes` (default 100 MiB) is renamed, for example to `openclaw-YYYY-MM-DD.1.log`. OpenClaw keeps five of these.
 - `logging.file` overrides the path. Give each Gateway its own.
 - If `logs/` is not safe or writable, logs go to `tmp/openclaw-<uid>` in the state directory. If neither works, a warning names the directory to fix. Remove write access for others with `chmod go-w`, or set the sticky bit on a shared temp directory with `chmod +t`. Logging then continues without a restart.
 
@@ -103,7 +103,7 @@ All logging configuration lives under `logging` in `~/.openclaw/openclaw.json`:
 | ------------------------ | ------------------ | --------------------------------- | ---------------------------------------------------------------------------- |
 | `logging.level`          | level              | `info`                            | File log (JSONL) level                                                       |
 | `logging.file`           | string             | dated file under the state dir    | Fixed log file path                                                          |
-| `logging.maxFileBytes`   | positive integer   | 100 MB                            | Rotate the active file before it exceeds this size                           |
+| `logging.maxFileBytes`   | positive integer   | 100 MiB                           | Rotate the active file before it exceeds this size                           |
 | `logging.consoleLevel`   | level              | `info`                            | Console verbosity                                                            |
 | `logging.consoleStyle`   | `pretty` \| `json` | `pretty` on a TTY, else `compact` | Console format; see [Console output](#console-output)                        |
 | `logging.redactPatterns` | string array       | built-in list                     | Regexes that replace the default redaction list; see [Redaction](#redaction) |
