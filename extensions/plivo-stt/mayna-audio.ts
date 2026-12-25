@@ -12,7 +12,7 @@ import {
   normalizeMaynaLanguage,
   normalizeMaynaLanguageList,
   plivoBasicAuth,
-  resolvePlivoCredentialsFromApiKey,
+  requirePlivoCredentialsFromApiKey,
 } from "./mayna-shared.js";
 
 // Mayna batch accepts WAV, MP3 and raw linear16/mulaw/alaw. Ogg, WebM, FLAC and MP4 are rejected.
@@ -54,10 +54,7 @@ export async function transcribeMaynaAudio(
     throw new Error("Plivo Mayna batch transcription accepts up to 10 MB of audio");
   }
 
-  const credentials = resolvePlivoCredentialsFromApiKey(params.apiKey);
-  if (!credentials) {
-    throw new Error("Plivo auth ID and auth token missing (PLIVO_AUTH_ID, PLIVO_AUTH_TOKEN)");
-  }
+  const credentials = requirePlivoCredentialsFromApiKey(params.apiKey);
 
   const model = params.model?.trim() || DEFAULT_MAYNA_MODEL;
   // The host can pass a base URL, headers and auth inherited from another audio provider's

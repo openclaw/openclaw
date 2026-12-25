@@ -18,6 +18,7 @@ import {
   normalizeMaynaLanguage,
   normalizeMaynaLanguageList,
   plivoBasicAuth,
+  plivoCredentialsError,
   readPlivoSttConfig,
   resolvePlivoSttCredentials,
 } from "./mayna-shared.js";
@@ -137,15 +138,19 @@ export function buildMaynaRealtimeTranscriptionProvider({
 >): RealtimeTranscriptionProviderPlugin {
   const isConfigured: NonNullable<RealtimeTranscriptionProviderPlugin["isConfigured"]> = ({
     providerConfig,
-  }) => Boolean(resolveConfiguredCredentials(normalizeProviderConfig(providerConfig)));
+    selectedExplicitly,
+  }) =>
+    // Live call audio goes to Mayna only when the user picks it. Installing the plugin for files,
+    // with Plivo credentials in the environment, must not send calls there.
+    selectedExplicitly === true &&
+    Boolean(resolveConfiguredCredentials(normalizeProviderConfig(providerConfig)));
 
   return {
     id: "plivo",
     label: "Plivo Mayna Realtime Transcription",
     aliases: ["mayna", "plivo-mayna", "mayna-streaming"],
     defaultModel: DEFAULT_MAYNA_MODEL,
-    // No autoSelectOrder: providers without one sort last, so existing setups keep their
-    // current transcription provider and users pick Mayna explicitly.
+    // No autoSelectOrder: isConfigured turns down automatic selection.
     resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
@@ -265,17 +270,13 @@ export function buildMaynaRealtimeTranscriptionProvider({
         callbacks: config,
         url: () => {
           if (!credentials) {
-            throw new Error(
-              "Plivo auth ID and auth token missing (PLIVO_AUTH_ID, PLIVO_AUTH_TOKEN)",
-            );
+            throw plivoCredentialsError(normalized.authId);
           }
           return buildMaynaRealtimeUrl({ authId: credentials.authId, ...config });
         },
         headers: async () => {
           if (!credentials) {
-            throw new Error(
-              "Plivo auth ID and auth token missing (PLIVO_AUTH_ID, PLIVO_AUTH_TOKEN)",
-            );
+            throw plivoCredentialsError(normalized.authId);
           }
           return { Authorization: plivoBasicAuth(credentials) };
         },

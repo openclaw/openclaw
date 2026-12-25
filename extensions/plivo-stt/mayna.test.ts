@@ -1,3 +1,4 @@
+import { resolveConfiguredCapabilityProviderAsync } from "openclaw/plugin-sdk/provider-selection-runtime";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { readMaynaTranscript, transcribeMaynaAudio } from "./mayna-audio.js";
@@ -106,25 +107,28 @@ describe("Mayna batch transcript", () => {
 
 describe("Plivo credentials from one key", () => {
   it("accepts id:token, an ID with the env token, or a token with the env ID", async () => {
-    const { resolvePlivoCredentialsFromApiKey } = await import("./mayna-shared.js");
+    const { requirePlivoCredentialsFromApiKey } = await import("./mayna-shared.js");
     const saved = { id: process.env.PLIVO_AUTH_ID, token: process.env.PLIVO_AUTH_TOKEN };
     try {
       process.env.PLIVO_AUTH_ID = AUTH_ID;
       process.env.PLIVO_AUTH_TOKEN = "env-token";
-      expect(resolvePlivoCredentialsFromApiKey(`${AUTH_ID}:key-token`)).toEqual({
+      expect(requirePlivoCredentialsFromApiKey(`${AUTH_ID}:key-token`)).toEqual({
         authId: AUTH_ID,
         authToken: "key-token",
       });
-      expect(resolvePlivoCredentialsFromApiKey(AUTH_ID)).toEqual({
+      expect(requirePlivoCredentialsFromApiKey(AUTH_ID)).toEqual({
         authId: AUTH_ID,
         authToken: "env-token",
       });
-      expect(resolvePlivoCredentialsFromApiKey("only-token")).toEqual({
+      expect(requirePlivoCredentialsFromApiKey("only-token")).toEqual({
         authId: AUTH_ID,
         authToken: "only-token",
       });
       delete process.env.PLIVO_AUTH_ID;
-      expect(resolvePlivoCredentialsFromApiKey("only-token")).toBeUndefined();
+      expect(() => requirePlivoCredentialsFromApiKey("only-token")).toThrow(/missing/);
+      expect(() => requirePlivoCredentialsFromApiKey("not-an-id:key-token")).toThrow(
+        /auth ID is invalid/,
+      );
     } finally {
       process.env.PLIVO_AUTH_ID = saved.id;
       process.env.PLIVO_AUTH_TOKEN = saved.token;
@@ -213,9 +217,31 @@ describe("Mayna realtime credentials", () => {
 
       vi.stubEnv("PLIVO_AUTH_ID", undefined);
       vi.stubEnv("PLIVO_AUTH_TOKEN", undefined);
-      expect(provider.isConfigured?.({ cfg: {}, providerConfig })).toBe(true);
+      expect(provider.isConfigured({ cfg: {}, providerConfig, selectedExplicitly: true })).toBe(
+        true,
+      );
     },
   );
+
+  it("takes live calls only when the user picks Mayna", async () => {
+    vi.stubEnv("PLIVO_AUTH_ID", AUTH_ID);
+    vi.stubEnv("PLIVO_AUTH_TOKEN", "env-token");
+    const select = (configuredProviderId?: string) =>
+      resolveConfiguredCapabilityProviderAsync({
+        configuredProviderId,
+        providerConfigs: {},
+        cfg: {},
+        cfgForResolve: {},
+        getConfiguredProvider: () => provider,
+        listProviders: () => [provider],
+        resolveProviderConfig: ({ cfg, rawConfig }) =>
+          provider.resolveConfig?.({ cfg, rawConfig }) ?? rawConfig,
+        isProviderConfigured: ({ provider: candidate, ...ctx }) =>
+          candidate.isConfiguredAsync?.(ctx) ?? false,
+      });
+    expect(await select()).toMatchObject({ ok: false, code: "provider-not-configured" });
+    expect(await select("plivo")).toMatchObject({ ok: true });
+  });
 });
 
 describe("Plivo STT manifest", () => {

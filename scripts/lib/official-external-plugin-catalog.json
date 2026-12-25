@@ -404,7 +404,7 @@
           {
             "id": "firecrawl-free",
             "label": "Firecrawl Search (Free)",
-            "hint": "Free web search via Firecrawl's hosted starter tier \u2014 no API key required",
+            "hint": "Free web search via Firecrawl's hosted starter tier — no API key required",
             "onboardingScopes": [
               "text-inference"
             ],
@@ -714,7 +714,7 @@
           {
             "id": "parallel-free",
             "label": "Parallel Search (Free)",
-            "hint": "Free web search via Parallel's hosted Search MCP \u2014 no API key required",
+            "hint": "Free web search via Parallel's hosted Search MCP — no API key required",
             "onboardingScopes": [
               "text-inference"
             ],
@@ -749,28 +749,21 @@
             "id": "perplexity-decisions",
             "name": "Perplexity Decisions",
             "docs": "/providers/perplexity-provider",
-            "categories": [
-              "cloud",
-              "llm"
-            ],
-            "envVars": [
-              "PERPLEXITY_API_KEY"
-            ]
+            "categories": ["cloud", "llm"],
+            "envVars": ["PERPLEXITY_API_KEY"]
           }
         ],
         "contracts": {
           "webSearchProviders": [
             "perplexity"
           ],
-          "decisionProviders": [
-            "perplexity-decisions"
-          ]
+          "decisionProviders": ["perplexity-decisions"]
         },
         "webSearchProviders": [
           {
             "id": "perplexity",
             "label": "Perplexity Search",
-            "hint": "Requires Perplexity API key or OpenRouter API key \u00b7 structured results",
+            "hint": "Requires Perplexity API key or OpenRouter API key · structured results",
             "onboardingScopes": [
               "text-inference"
             ],

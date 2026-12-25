@@ -47,23 +47,40 @@ export function resolvePlivoSttCredentials(
   return { authId, authToken };
 }
 
+/** Says which credential to fix: a malformed auth ID, or a missing ID or token. */
+export function plivoCredentialsError(authIdFromConfig: unknown): Error {
+  const authId =
+    normalizeOptionalString(authIdFromConfig) ?? normalizeOptionalString(process.env.PLIVO_AUTH_ID);
+  return new Error(
+    authId && !PLIVO_AUTH_ID_PATTERN.test(authId)
+      ? "Plivo auth ID is invalid: expected 20 uppercase letters and digits"
+      : "Plivo auth ID and auth token missing (PLIVO_AUTH_ID, PLIVO_AUTH_TOKEN)",
+  );
+}
+
 /**
  * Reads Plivo credentials from the single key the media-understanding host passes.
  * Accepts "authId:authToken", an auth ID alone (token from PLIVO_AUTH_TOKEN), or a token
  * alone (ID from PLIVO_AUTH_ID), since hosts resolve the key from either env var.
  */
-export function resolvePlivoCredentialsFromApiKey(
-  apiKey: string | undefined,
-): PlivoCredentials | undefined {
-  const key = normalizeOptionalString(apiKey);
-  if (key?.includes(":")) {
+export function requirePlivoCredentialsFromApiKey(apiKey: string | undefined): PlivoCredentials {
+  const raw = splitPlivoApiKey(normalizeOptionalString(apiKey));
+  const credentials = resolvePlivoSttCredentials(raw, "apiKey");
+  if (!credentials) {
+    throw plivoCredentialsError(raw.authId);
+  }
+  return credentials;
+}
+
+function splitPlivoApiKey(key: string | undefined): { authId?: string; authToken?: string } {
+  if (!key) {
+    return {};
+  }
+  if (key.includes(":")) {
     const [authId, ...rest] = key.split(":");
-    return resolvePlivoSttCredentials({ authId, authToken: rest.join(":") }, "apiKey");
+    return { authId, authToken: rest.join(":") };
   }
-  if (key && PLIVO_AUTH_ID_PATTERN.test(key)) {
-    return resolvePlivoSttCredentials({ authId: key }, "apiKey");
-  }
-  return resolvePlivoSttCredentials(key ? { authToken: key } : undefined, "apiKey");
+  return PLIVO_AUTH_ID_PATTERN.test(key) ? { authId: key } : { authToken: key };
 }
 
 export function plivoBasicAuth(credentials: PlivoCredentials): string {
