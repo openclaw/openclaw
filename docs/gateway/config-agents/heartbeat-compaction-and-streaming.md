@@ -111,6 +111,7 @@ Prunes **old tool results** from in-memory context before sending to the LLM. Do
         mode: "cache-ttl", // off (default) | cache-ttl
         ttl: "1h", // duration string; bare numbers are minutes (default 5m)
         tools: { allow: [], deny: [] }, // tool names eligible for / excluded from pruning
+        anthropicToolClearing: false, // true lets Anthropic clear old results (direct API key only)
         hardClear: {
           enabled: true, // false skips the hard-clear step
           placeholder: "[Old tool result content cleared]",
