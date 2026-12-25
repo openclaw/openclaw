@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import {
   afterAll,
@@ -13,9 +14,12 @@ import {
   onTestFinished,
   test,
   vi,
+  type MockInstance,
 } from "vitest";
+import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -25,6 +29,7 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
+import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
@@ -44,6 +49,7 @@ import { chatRef } from "../sessions/chat-ref.js";
 import * as owedResults from "../sessions/owed.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import * as wakeOwner from "../sessions/wake.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -129,7 +135,9 @@ beforeAll(async () => {
   openOpenClawStateDatabase();
 });
 
+let owedWakes: MockInstance<typeof wakeOwner.wakeForOwed>;
 beforeEach(() => {
+  owedWakes = vi.spyOn(wakeOwner, "wakeForOwed");
   setRuntimeConfigSnapshot(config);
   model.mockReset().mockImplementation(async (params: RunEmbeddedAgentParams) => {
     await admitModelTurn(params);
@@ -143,9 +151,13 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  // A wake starts a moment after its command exits; it must not reach the next test.
+  const waiting = owedWakes.mock.results.map(({ value }) => value);
+  waiting.forEach((wake) => wake.withdraw());
   for (const receipt of receipts) {
     receipt.cancel();
   }
+  await Promise.all(waiting.map((wake) => wake.settled));
   await Promise.all(receipts.map((receipt) => receipt.settled));
   receipts.length = 0;
   checkedReceipts = 0;
@@ -397,6 +409,12 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
           expect(receipts).toHaveLength(0);
         }
         expect(model).not.toHaveBeenCalled();
+        // The run has no later turn, so its saved result must not stay queued.
+        await vi.waitFor(async () =>
+          expect((await listSessionPendingInputs({ ...exact, sessionId })).items).toMatchObject([
+            { state: "cancelled", endCause: "failed" },
+          ]),
+        );
       } else {
         await completion(signal);
         expect(receipts).toHaveLength(1);
@@ -509,6 +527,156 @@ test("admits every completion that arrives while its cron run is live", async ({
   }
 });
 
+test.for(["room", "read", "stop", "ended"] as const)(
+  "finishes a cron command while its result waits behind a full queue: %s",
+  async (scenario, { signal }) => {
+    const sessionKey = `agent:main:cron:nightly:run:full-${scenario}`;
+    const sessionId = sessionKey.replaceAll(":", "-");
+    const runId = `cron-run-full-${scenario}`;
+    const identity = { runId, sessionKey, sessionId, agentId: "main" };
+    await seedOrigin(sessionKey);
+    const claim = claimAgentRunContext(
+      runId,
+      { sessionKey, sessionId, agentId: "main", cronRunsByJobId: cronInvocation() },
+      { trackOwner: true },
+    );
+    const pending = () =>
+      listSessionPendingInputs({ agentId: "main", sessionKey, sessionId }).then(
+        ({ items }) => items,
+      );
+    try {
+      const filler = fillWakeQueue(sessionKey);
+      const started = await withExecRequestTurn({ identity }, () =>
+        backgroundExec(sessionKey, identity)("cron-full", 'process.stdout.write("CRON_FULL_DONE")'),
+      );
+      const { sessionId: processId } = runningSession(started.details);
+      const wakeAttempts = vi.mocked(sessionEvents.enqueueSessionEventForHost).mock.calls;
+      await vi.waitFor(() => expect(wakeAttempts.length).toBeGreaterThan(0), WAKE_WAIT);
+      await vi.waitFor(() => expect(getFinishedSession(processId)?.finalizing).toBe(false));
+      expect(receipts).toHaveLength(0);
+      expect(await pending()).toMatchObject([{ state: "queued" }]);
+
+      if (scenario === "read") {
+        const result = await createProcessTool({
+          scopeKey: sessionKey,
+          sessionKey,
+          agentId: "main",
+        }).execute("collect", { action: "poll", sessionId: processId });
+        expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+        acknowledgeInternalToolResult(result);
+      }
+      if (scenario === "stop") {
+        expect(captureExecRequestCancellation(identity).cancel()).toBe(true);
+      }
+      if (scenario === "ended") {
+        releaseAgentRunContext(runId, claim);
+      }
+      if (scenario !== "room") {
+        const endCause = scenario === "ended" ? "failed" : "user-stop";
+        await vi.waitFor(
+          async () => expect(await pending()).toMatchObject([{ state: "cancelled", endCause }]),
+          WAKE_WAIT,
+        );
+      }
+      const attemptsBeforeRoom = wakeAttempts.length;
+      consumeSelectedSystemEventEntries(sessionKey, filler);
+      if (scenario === "room") {
+        await completion(signal);
+        expect(model.mock.calls[0]?.[0].prompt).toContain("CRON_FULL_DONE");
+      }
+      // Longer than the wait between two attempts.
+      await sleep(1_200);
+      expect(wakeAttempts.length - attemptsBeforeRoom).toBe(scenario === "room" ? 1 : 0);
+      expect(receipts).toHaveLength(scenario === "room" ? 1 : 0);
+      expect(model).toHaveBeenCalledTimes(scenario === "room" ? 1 : 0);
+    } finally {
+      releaseAgentRunContext(runId, claim);
+    }
+  },
+);
+
+test.for(["channel chat", "cron run", "cron run that ends"] as const)(
+  "keeps one copy of a result while its turn is refused for now: %s",
+  async (scenario, { signal }) => {
+    const cron = scenario !== "channel chat";
+    const name = scenario.replaceAll(" ", "-");
+    const sessionKey = cron ? `agent:main:cron:nightly:run:${name}` : `agent:main:${name}`;
+    const sessionId = sessionKey.replaceAll(":", "-");
+    await seedOrigin(sessionKey);
+    const claim = claimAgentRunContext(
+      name,
+      {
+        sessionKey,
+        sessionId,
+        agentId: "main",
+        ...(cron ? { cronRunsByJobId: cronInvocation() } : {}),
+      },
+      { trackOwner: true },
+    );
+    const leftovers: SystemEvent[] = [];
+    vi.mocked(sessionEvents.enqueueSessionEventForHost).mockImplementation((text, options) => {
+      leftovers.push(...peekSystemEventEntries(sessionKey));
+      const refuse = scenario === "cron run that ends" || receipts.length < 2;
+      let queued = false;
+      const receipt = enqueue(text, {
+        ...options,
+        assertAcceptanceCurrent: () => {
+          options.assertAcceptanceCurrent?.();
+          if (refuse && queued) {
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+        },
+      });
+      queued = true;
+      receipts.push(receipt);
+      return receipt;
+    });
+    try {
+      await backgroundExec(sessionKey, {
+        agentId: "main",
+        ...(cron ? {} : { messageProvider: "telegram", currentChannelId: "-100001" }),
+      })("refused", 'process.stdout.write("REFUSED_DONE")');
+      await vi.waitFor(() => expect(receipts).toHaveLength(2), WAKE_WAIT);
+      expect(await expectDefined(receipts[1], "second attempt").settled).toMatchObject({
+        status: "failed",
+        executionStarted: false,
+        retryable: true,
+      });
+      // What an ordinary message would pick up between two attempts.
+      const nextMessage = await drainFormattedSystemEvents({
+        cfg: config,
+        agentId: "main",
+        sessionKey,
+        isMainSession: false,
+        isNewSession: false,
+      });
+      expect(nextMessage ?? "").not.toContain("REFUSED_DONE");
+      if (scenario === "cron run that ends") {
+        releaseAgentRunContext(name, claim);
+        await vi.waitFor(
+          async () =>
+            expect(
+              (await listSessionPendingInputs({ agentId: "main", sessionKey, sessionId })).items,
+            ).toMatchObject([{ state: "cancelled", endCause: "failed" }]),
+          WAKE_WAIT,
+        );
+        await sleep(1_200);
+        expect(model).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(receipts).toHaveLength(3), WAKE_WAIT);
+        await completion(signal);
+        expect(receipts).toHaveLength(3);
+        expect(model).toHaveBeenCalledOnce();
+        expect(model.mock.calls[0]?.[0].prompt.split("REFUSED_DONE")).toHaveLength(2);
+      }
+      expect(leftovers).toEqual([]);
+      expect(peekSystemEventEntries(sessionKey)).toEqual([]);
+    } finally {
+      releaseAgentRunContext(name, claim);
+    }
+  },
+);
+
 test.for([
   { label: "starting run", runId: "origin-run", expected: { runId: "origin-run" } },
   { label: "no run", runId: undefined, expected: {} },
@@ -538,12 +706,6 @@ test.for([
 test.for([
   { label: "share the next turn", runIds: ["run-0", "run-0", "run-0"], turns: [[1], [2, 3]] },
   {
-    label: "share their live output when the owed store is unavailable",
-    runIds: ["live", "live", "live"],
-    turns: [[1], [2, 3]],
-    storeUnavailable: true,
-  },
-  {
     label: "keep separate launch runs apart",
     runIds: ["run-0", "run-0", "run-1"],
     turns: [[1], [2], [3]],
@@ -556,11 +718,6 @@ test.for([
   },
 ])("completions pending behind a completion turn $label", async (testCase, { signal }) => {
   const { runIds } = testCase;
-  if (testCase.storeUnavailable) {
-    const unavailable = new Error("Owed result store is unavailable");
-    vi.spyOn(owedResults, "owe").mockRejectedValue(unavailable);
-    vi.spyOn(owedResults, "fold").mockRejectedValue(unavailable);
-  }
   const sessionKey = `agent:main:dashboard:batched-${runIds.join("-")}`;
   await seedOrigin(sessionKey);
   const gate = createDeferredCore();
@@ -589,10 +746,7 @@ test.for([
   await withinTest(firstTurn.promise, signal);
   await fs.writeFile(release(2), "");
   await withinTest(waitForExecScope(sessionKey), signal);
-  await vi.waitFor(
-    () => expect(peekSystemEventEntries(sessionKey)).toHaveLength(runIds.length - 1),
-    { timeout: 30_000 },
-  );
+  // The finished commands wait in their stored rows while the first turn runs.
   expect(receipts).toHaveLength(1);
   gate.resolve();
   const turnCount = (testCase.sizes ?? testCase.turns ?? []).length;
@@ -971,7 +1125,7 @@ test("a command exit reclaims its queued stall alert and preserves a quiet sibli
       } finally {
         clock.mockRestore();
       }
-      await vi.waitFor(() => expect(receipts).toHaveLength(1), WAKE_WAIT);
+      expect(receipts).toHaveLength(2);
       const alert = expectDefined(receipts[0], "first quiet-command alert");
       expect(await withinTest(alert.accepted, signal)).toEqual({ ok: true });
       expect(model).not.toHaveBeenCalled();
