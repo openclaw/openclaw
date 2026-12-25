@@ -91,15 +91,15 @@ export const registerTelegramNativeCommands = async ({
       (command) => normalizeTelegramCommandName(command.name),
     ),
   );
-  for (const command of skillCommands) {
-    reservedCommands.add(normalizeTelegramCommandName(command.name));
-  }
   const customResolution = resolveTelegramCustomCommands({
     commands: telegramCfg.customCommands,
     reservedCommands,
   });
   for (const issue of customResolution.issues) {
     runtime.error?.(danger(issue.message));
+  }
+  for (const command of skillCommands) {
+    reservedCommands.add(normalizeTelegramCommandName(command.name));
   }
   const pluginCatalog = buildPluginTelegramMenuCommands({
     specs: pluginCommandSpecs,

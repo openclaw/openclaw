@@ -144,7 +144,7 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
 
     Rules: names are normalized (strip leading `/`, lowercase); valid pattern `a-z`, `0-9`, `_`, length 1-32; custom commands cannot override native commands; conflicts/duplicates are skipped and logged.
 
-    Custom commands are menu entries only; they add no behavior. To put a plugin command in the menu, add a custom command with the same name.
+    Custom commands are menu entries only; they add no behavior. To put a plugin command or a skill in the menu, add a custom command with the same name.
 
     Common setup failures:
 
