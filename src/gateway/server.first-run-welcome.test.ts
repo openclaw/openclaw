@@ -17,6 +17,7 @@ import { setupSessionCreateTestHarness } from "./server.sessions.create.test-sup
 import {
   dispatchInboundMessageMock,
   gatewayReplyMock,
+  onceMessage,
   prepareGatewayReplyRuntimeForTest,
   rpcReq,
   testState,
@@ -127,6 +128,47 @@ test("a name chosen during setup is kept and the welcome speaks as that agent", 
     await closeGatewayTestWebSocket(ws);
   }
 });
+
+test.each([false, true])(
+  "acknowledges welcome requests only after session admission (opt-in: %s)",
+  async (offered) => {
+    const { storePath } = await createSessionStoreDir();
+    const sessionKey = "agent:main:dashboard:welcome";
+    await writeSessionStore({
+      storePath,
+      entries: { [sessionKey]: sessionStoreEntry("completed-welcome") },
+    });
+    const { ws } = await openClient({ caps: offered ? ["long-operation-receipts-v1"] : [] });
+    try {
+      const method = "openclaw.setup.welcome.start";
+      expect(await rpcReq(ws, method, { sessionKey: "demo" })).toMatchObject({
+        ok: false,
+        error: { code: ErrorCodes.FORBIDDEN },
+      });
+      const frames: unknown[] = [];
+      const finished = onceMessage<{
+        type: string;
+        id: string;
+        ok: boolean;
+        payload?: { status?: string };
+      }>(ws, (frame) => {
+        if (frame.type !== "res" || frame.id !== "welcome") {
+          return false;
+        }
+        frames.push({ ok: frame.ok, payload: frame.payload });
+        return frame.payload?.status !== "accepted";
+      });
+      ws.send(JSON.stringify({ type: "req", id: "welcome", method, params: { sessionKey } }));
+      await finished;
+      expect(frames).toEqual([
+        ...(offered ? [{ ok: true, payload: { status: "accepted" } }] : []),
+        { ok: true, payload: { started: false } },
+      ]);
+    } finally {
+      await closeGatewayTestWebSocket(ws);
+    }
+  },
+);
 
 test("a welcome turn the Gateway refuses stays saved for the next attempt", async () => {
   await createSessionStoreDir();
@@ -259,6 +301,7 @@ test("matched cards persist in display history but not model content", async () 
       [0, 1].map(() => rpcReq(ws, "openclaw.setup.welcome.start", { sessionKey }, 30_000)),
     );
     expect(gatewayReplyMock.mock.settledResults).toMatchObject([{ type: "fulfilled" }]);
+    expect(gatewayReplyMock.mock.calls[0]?.[1]?.disableTools).toBe(true);
     expect(starts).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ ok: true, payload: { started: true } }),

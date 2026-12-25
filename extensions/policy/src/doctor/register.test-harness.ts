@@ -430,6 +430,20 @@ export const teardownPolicyDoctorTest = async () => {
   clearHealthChecksForTest();
 };
 
+export function expectFindingsToEqual(
+  actual: readonly HealthFinding[],
+  ...findings: Partial<HealthFinding>[]
+) {
+  expect(actual).toEqual(findings.map((finding) => expect.objectContaining(finding)));
+}
+
+export function expectNoMatchingFinding(
+  actual: readonly HealthFinding[],
+  finding: Partial<HealthFinding>,
+) {
+  expect(actual).not.toEqual(expect.arrayContaining([expect.objectContaining(finding)]));
+}
+
 export function expectFindingsToInclude(
   actual: readonly HealthFinding[],
   ...findings: Partial<HealthFinding>[]

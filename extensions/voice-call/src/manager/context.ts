@@ -37,6 +37,10 @@ export type CallManagerContext = {
   onCallUpdated?: (call: CallRecord) => void | Promise<void>;
   beforeCallEnd?: (call: CallRecord) => Promise<void>;
   playRealtimeVoicemail?: (callId: CallId, instructions: string) => Promise<void> | undefined;
+  getRealtimeConversationUnavailableReason?: (
+    agentId: string,
+    hasOpening: boolean,
+  ) => Promise<string | undefined>;
   beforeCarrierPlayback?: (callId: CallId) => Promise<void>;
   onCallAnswered?: (call: CallRecord) => void;
   onCallerSpeech?: (call: CallRecord) => void;

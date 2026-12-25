@@ -146,6 +146,24 @@ describe("skill commands", () => {
     ).toContain("is not available for this agent");
   });
 
+  it("expands positional bundle arguments once and preserves the original argument string", () => {
+    const command: SkillCommandSpec = { ...makeCommand("diffdocs"), bundleFormat: "claude" };
+    const promptTemplate = "Compare $ARGUMENTS[0] against $ARGUMENTS[1].";
+    expect(expand("/diffdocs old.md new.md", [{ ...command, promptTemplate }]).body).toBe(
+      "Compare old.md against new.md.",
+    );
+    const args = '"old $1.md" new\\ file.md "" #123';
+    expect(
+      expand(`/skill diffdocs ${args}`, [
+        { ...command, promptTemplate: "$0 / $1 / $2 / $3 / $4\n$ARGUMENTS" },
+      ]).body,
+    ).toBe(`old $1.md / new file.md /  / #123 / $4\n${args}`);
+    const escaped = String.raw`Cost: \$1.00. Path: \\$1. Input: $ARGUMENTS`;
+    expect(expand("/diffdocs old.md new.md", [{ ...command, promptTemplate: escaped }]).body).toBe(
+      String.raw`Cost: $1.00. Path: \\new.md. Input: old.md new.md`,
+    );
+  });
+
   it("leaves unknown leading slash commands byte-identical", () => {
     const text = "/compact with $demo_skill";
     expect(expand(text, [makeCommand("demo_skill", "demo-skill")])).toEqual({
@@ -221,14 +239,24 @@ describe("skill commands", () => {
 
   it("skips agents with missing workspaces gracefully", async () => {
     const validWorkspace = await workspace("research");
+    const cfg = agentConfig({
+      valid: { workspace: validWorkspace },
+      broken: { workspace: path.join(validWorkspace, "nonexistent") },
+    });
     const commands = listSkillCommandsForAgents({
-      cfg: agentConfig({
-        valid: { workspace: validWorkspace },
-        broken: { workspace: path.join(validWorkspace, "nonexistent") },
-      }),
+      cfg,
       agentIds: ["valid", "broken"],
     });
     expect(commands.map((entry) => entry.skillName)).toContain("demo-skill");
+    resolveNodeExecEligibilityMock.mockClear();
+    expect(
+      listSkillCommandsForAgents({
+        cfg,
+        agentIds: ["broken"],
+        sessionEntry: { skillLibrarySelections: [] },
+      }),
+    ).toEqual([]);
+    expect(resolveNodeExecEligibilityMock).not.toHaveBeenCalled();
   });
   it("inherits defaults while preserving session context and the admitted plugin generation", async () => {
     const sharedWorkspace = await workspace("shared-defaults");

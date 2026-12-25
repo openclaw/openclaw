@@ -27,7 +27,11 @@ import {
   hasOrphanedSqliteSidecars,
   resolveSqliteDatabaseFilePaths,
 } from "../infra/sqlite-files.js";
-import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentIdStrict } from "../routing/session-key.js";
+import {
+  LEGACY_IMPLICIT_AGENT_ID,
+  normalizeAgentIdSelectorStrict,
+  normalizeAgentIdStrict,
+} from "../routing/session-key.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type { HistoricalArchiveSources } from "./doctor-session-sqlite-discovery.js";
 import type {
@@ -113,6 +117,17 @@ export function createMigrationTargetInput(
   };
 }
 
+export function resolveStrictDoctorSessionSqliteStorePath(
+  store: string | undefined,
+): string | undefined {
+  if (store !== undefined && !store.trim()) {
+    throw new Error(
+      "--session-sqlite-store must not be empty. Supply a store path or omit --session-sqlite-store.",
+    );
+  }
+  return store;
+}
+
 export function resolveStrictDoctorSessionSqliteAgentId(
   agent: string | undefined,
 ): string | undefined {
@@ -125,7 +140,7 @@ export function resolveStrictDoctorSessionSqliteAgentId(
       "--session-sqlite-agent must not be empty. Supply an agent ID or omit --session-sqlite-agent.",
     );
   }
-  const normalized = normalizeAgentIdStrict(trimmed);
+  const normalized = normalizeAgentIdSelectorStrict(trimmed);
   if (!normalized.ok) {
     throw new Error(
       `Unknown agent id "${trimmed}". Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
@@ -146,7 +161,7 @@ export function resolveDoctorSessionSqliteConfig(
   if (options.agent === undefined) {
     return { agents: { entries: { [LEGACY_IMPLICIT_AGENT_ID]: {} } } };
   }
-  const normalized = normalizeAgentIdStrict(options.agent.trim());
+  const normalized = normalizeAgentIdSelectorStrict(options.agent.trim());
   return normalized.ok
     ? { agents: { entries: { [normalized.value]: {} } } }
     : { agents: { entries: {} } };
@@ -206,11 +221,12 @@ export function resolveDoctorSessionSqliteTargets(params: {
   store?: string;
 }): { targets: SessionStoreTarget[]; knownTargets?: SessionStoreTarget[] } {
   const strictAgentId = resolveStrictDoctorSessionSqliteAgentId(params.agent);
-  if (params.store) {
+  const store = resolveStrictDoctorSessionSqliteStorePath(params.store);
+  if (store !== undefined) {
     return {
       targets: resolveSessionStoreTargets(
         params.cfg,
-        { store: params.store, agent: params.agent, allAgents: params.allAgents },
+        { store, agent: params.agent, allAgents: params.allAgents },
         { env: params.env },
       ),
     };

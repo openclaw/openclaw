@@ -123,11 +123,20 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         return clawID
     }
 
-    func descriptorAndSnapshot(_ session: OpenClawIDDiscoverySession, clawID: String) async throws -> Data {
-        let descriptor = try await OpenClawIDCanonicalJSON.parse(
-            self.call("GET", "/v1/claws/\(clawID)/descriptor", bearer: session.token)).fields(["descriptor"])
-        let snapshot = try await OpenClawIDCanonicalJSON.parse(
-            self.call("GET", "/v1/claws/\(clawID)/snapshot", bearer: session.token)).fields(["snapshot"])
+    /// `gone` receives the body of a 410, which can carry the claw's signed retirement.
+    func descriptorAndSnapshot(
+        _ session: OpenClawIDDiscoverySession,
+        clawID: String,
+        gone: (Data) throws -> Never = { _ in throw OpenClawIDNodeEnrollmentError.discoveryRejected(410) }) async throws
+        -> Data
+    {
+        func read(_ name: String) async throws -> OpenClawIDCanonicalJSON {
+            let response = try await self.exchange("GET", "/v1/claws/\(clawID)/\(name)", bearer: session.token)
+            if response.status == 410 { try gone(response.body) }
+            return try OpenClawIDCanonicalJSON.parse(Self.accepted(response))
+        }
+        let descriptor = try await read("descriptor").fields(["descriptor"])
+        let snapshot = try await read("snapshot").fields(["snapshot"])
         return OpenClawIDCanonicalJSON.object([
             "descriptor": descriptor["descriptor"]!,
             "snapshot": snapshot["snapshot"]!,
@@ -196,12 +205,34 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         return (parsed, root["cursor"] as? String)
     }
 
-    private func call(
+    func call(
         _ method: String,
         _ path: String,
         body: Data? = nil,
-        bearer: String,
-        device: OpenClawIDNodeIdentity? = nil) async throws -> Data
+        bearer: String?,
+        device: OpenClawIDNodeIdentity? = nil,
+        expectedStatus: Int? = nil) async throws -> Data
+    {
+        try await Self.accepted(
+            self.exchange(method, path, body: body, bearer: bearer, device: device), expectedStatus: expectedStatus)
+    }
+
+    private static func accepted(
+        _ response: OpenClawIDNodeEnrollmentHTTPResponse,
+        expectedStatus: Int? = nil) throws -> Data
+    {
+        guard (200...299).contains(response.status), expectedStatus == nil || expectedStatus == response.status else {
+            throw OpenClawIDNodeEnrollmentError.discoveryRejected(response.status)
+        }
+        return response.body
+    }
+
+    private func exchange(
+        _ method: String,
+        _ path: String,
+        body: Data? = nil,
+        bearer: String?,
+        device: OpenClawIDNodeIdentity? = nil) async throws -> OpenClawIDNodeEnrollmentHTTPResponse
     {
         guard let url = URL(string: path, relativeTo: self.origin)?.absoluteURL else {
             throw OpenClawIDNodeEnrollmentError.invalidLink
@@ -210,7 +241,7 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         request.httpMethod = method
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "authorization")
+        if let bearer { request.setValue("Bearer \(bearer)", forHTTPHeaderField: "authorization") }
         if let device {
             try request.setValue(
                 OpenClawIDNodeEnrollmentClient.discoverySignature(
@@ -220,10 +251,7 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         try Task.checkCancellation()
         let response = try await self.http.send(request)
         try Task.checkCancellation()
-        guard (200...299).contains(response.status) else {
-            throw OpenClawIDNodeEnrollmentError.discoveryRejected(response.status)
-        }
-        return response.body
+        return response
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {

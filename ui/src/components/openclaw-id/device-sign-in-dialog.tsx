@@ -25,8 +25,9 @@ export function showDeviceSignInDialog(params: {
   client: GatewayBrowserClient;
   basePath: string;
   link?: boolean;
+  signal?: AbortSignal;
 }): Promise<{ signedIn: OpenClawIdSignedIn; link?: OpenClawIdLinkOutcome } | null> {
-  const lifetime = { signal: openClawIdFeatureSignal(), value: null };
+  const lifetime = { signal: params.signal ?? openClawIdFeatureSignal(), value: null };
   return withPromiseModalHost<{
     signedIn: OpenClawIdSignedIn;
     link?: OpenClawIdLinkOutcome;

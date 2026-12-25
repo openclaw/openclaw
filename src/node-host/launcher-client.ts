@@ -1,4 +1,5 @@
 import type { EventEmitter } from "node:events";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 const CHANNEL_MARKER = Symbol.for("openclaw.node-host.launcher-channel");
 const CHILD_MARKER = Symbol.for("openclaw.node-host.launcher-child");
@@ -92,11 +93,36 @@ export function requestNodeHostLauncherBootstrap(params: {
 export function requestNodeHostLauncherRestart(params: {
   runtimeRoot: string;
   version: string;
+  /** Set for an explicit update, which skips the launcher's 12-hour restart interval. */
+  requestId?: string;
 }): Promise<void> {
   return requestLauncherReply(
     { type: "openclaw.node.restart", ...params },
     "openclaw.node.restart-result",
   );
+}
+
+export type NodeUpdateOutcome = { requestId: string; version: string; error?: string };
+
+/** The launcher sends this once, to the process that connects after an explicit update. */
+export function onNodeHostLauncherUpdateOutcome(
+  listener: (outcome: NodeUpdateOutcome) => void,
+): void {
+  const target: EventEmitter = launcherChannel() ?? process;
+  target.on("message", (message: unknown) => {
+    if (
+      isRecord(message) &&
+      message.type === "openclaw.node.update-outcome" &&
+      typeof message.requestId === "string" &&
+      typeof message.version === "string"
+    ) {
+      listener({
+        requestId: message.requestId,
+        version: message.version,
+        ...(typeof message.error === "string" ? { error: message.error } : {}),
+      });
+    }
+  });
 }
 
 function requestLauncherReply(request: object, responseType: string): Promise<void> {

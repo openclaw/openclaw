@@ -49,6 +49,7 @@ export function createPluginPromptLaunch(host: {
     rowKey: string;
     isCurrent: () => boolean;
     opening: boolean;
+    linked: boolean;
     confirmation: AbortController | null;
   } | null = null;
   const selected = () => {
@@ -99,7 +100,13 @@ export function createPluginPromptLaunch(host: {
     intent.opening = true;
     host.publish();
     try {
-      await openPluginPromptChat(host.context, result.plugin.id, intent.prompt, intent.isCurrent);
+      await openPluginPromptChat(
+        host.context,
+        result.plugin.id,
+        intent.prompt,
+        intent.isCurrent,
+        intent.linked,
+      );
     } catch (error) {
       if (intent.isCurrent()) {
         setMessage(pluginRowKey(result.plugin.id), { kind: "error", text: formatUiError(error) });
@@ -151,6 +158,7 @@ export function createPluginPromptLaunch(host: {
         host.context.router.getState().location.pathname === pathname &&
         host.context.agentSelection.intentRevision === agentIntent,
       opening: false,
+      linked,
       confirmation,
     };
     pending = intent;
@@ -255,10 +263,7 @@ export function createPluginPromptLaunch(host: {
       if (example === undefined) {
         return;
       }
-      params.delete("tryPrompt");
-      const search = params.toString();
       const { pathname } = location;
-      host.context.replace("plugins", { ...location, search: search ? `?${search}` : "" });
       if (
         !host.state.result ||
         !catalogId?.startsWith("ch_") ||
@@ -278,6 +283,7 @@ export function createPluginPromptLaunch(host: {
         host.isActive() &&
         host.gateway().isCurrent(scope) &&
         host.context.router.getState().location.pathname === pathname &&
+        host.context.router.getState().location.search === location.search &&
         host.context.agentSelection.intentRevision === agentIntent;
       const reportLookupFailure = () => {
         if (isCurrent()) {

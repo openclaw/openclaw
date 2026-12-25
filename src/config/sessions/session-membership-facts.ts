@@ -5,8 +5,12 @@ import {
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
-import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { SQLITE_BYTE_PAGE_ROWS } from "../../infra/sqlite-byte-page.js";
+import {
+  readSqliteDatabaseWriteRevision,
+  readSqliteDatabaseWriteTokenForPath,
+} from "../../infra/sqlite-database-admission.js";
 import { withSqlitePostCommitPublications } from "../../infra/sqlite-post-commit.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
@@ -21,14 +25,16 @@ import { readSessionMemberAccess } from "./session-member-access-facts.js";
 import type {
   SessionMembershipFact,
   SessionMembershipFacts,
+  SessionMembershipSeed,
   SessionParticipantProjection,
 } from "./session-membership-facts.types.js";
 
 export function readSessionMembershipFactsInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
   sessionKeys?: readonly string[],
+  seed?: SessionMembershipSeed,
 ): SessionMembershipFacts {
-  const { identity, birthtime } = readOpenClawAgentDatabaseIdentity(database);
+  const { identity, birthtime, filename } = readOpenClawAgentDatabaseIdentity(database);
   if (typeof identity !== "string") {
     throw new Error("Durable session membership requires a physical database");
   }
@@ -36,13 +42,15 @@ export function readSessionMembershipFactsInDatabase(
     kind: "session-membership-facts",
     identity,
     birthtime,
-    facts: readSessionMembershipRowsInDatabase(database, sessionKeys),
+    facts: readSessionMembershipRowsInDatabase(database, sessionKeys, filename, seed),
   };
 }
 
 function readSessionMembershipRowsInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
-  sessionKeys?: readonly string[],
+  sessionKeys: readonly string[] | undefined,
+  filename: string,
+  seed?: SessionMembershipSeed,
 ): SessionMembershipFact[] {
   if (sessionKeys?.length === 0) {
     return [];
@@ -68,9 +76,25 @@ function readSessionMembershipRowsInDatabase(
       const noMembership: readonly string[] = [];
       const noParticipants: SessionParticipantProjection = {};
       const readableKeys: string[] = [];
+      const memberRows = executeSqliteQuerySync(database.db, members).rows;
+      const currentSeed =
+        seed &&
+        sessionKeys === undefined &&
+        !isPostgresSqlConnection(database.db) &&
+        readSqliteDatabaseWriteRevision(database.db, { requireSettled: true }) !== undefined &&
+        seed.writeToken === readSqliteDatabaseWriteTokenForPath(filename)
+          ? seed
+          : undefined;
+      if (currentSeed) {
+        for (const [sessionKey, category, sessionId] of currentSeed.entries) {
+          readableKeys.push(sessionKey);
+          facts.set(sessionKey, [sessionKey, category, noMembership, noParticipants, sessionId]);
+        }
+        entries = entries.where("session_key", "in", sqliteStringSet(currentSeed.unseededKeys));
+      }
       let after: string | undefined;
-      let count: number;
-      do {
+      let count = currentSeed?.unseededKeys.length === 0 ? 0 : SQLITE_BYTE_PAGE_ROWS;
+      while (count === SQLITE_BYTE_PAGE_ROWS) {
         count = 0;
         const page = after === undefined ? entries : entries.where("session_key", ">", after);
         for (const row of iterateSqliteQuerySync(database.db, page)) {
@@ -93,10 +117,10 @@ function readSessionMembershipRowsInDatabase(
             entry.sessionId,
           ]);
         }
-      } while (count === SQLITE_BYTE_PAGE_ROWS);
+      }
       const memberships = new Map<string, string[]>();
       const levels = new Map<string, Record<string, SessionMemberPermissionLevel>>();
-      for (const row of executeSqliteQuerySync(database.db, members).rows) {
+      for (const row of memberRows) {
         const values = memberships.get(row.session_key) ?? [];
         values.push(row.identity_id);
         memberships.set(row.session_key, values);

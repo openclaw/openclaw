@@ -1,5 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { cloneTranscriptEnvelope } from "../../config/sessions/transcript-json.js";
+import {
+  cloneTranscriptEnvelope,
+  isOwnedTranscriptPayload,
+  retainOwnedTranscriptPayload,
+} from "../../config/sessions/transcript-json.js";
 import { LruCache } from "../../infra/lru-cache.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { FileEntry } from "./session-manager-types.js";
@@ -39,8 +43,12 @@ export function shareSessionSystemPrompt<T extends FileEntry>(entry: T): T {
   if (typeof shared.renderedPrefix === "string") {
     shared.renderedPrefix = shareSystemPromptPrefix(shared.renderedPrefix);
   }
-  return {
+  const prepared = {
     ...entry,
     data: Object.freeze(shared),
   };
+  if (isOwnedTranscriptPayload(entry)) {
+    retainOwnedTranscriptPayload(Object.freeze(prepared));
+  }
+  return prepared;
 }

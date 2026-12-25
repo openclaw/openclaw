@@ -1,8 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
   errorShape,
@@ -127,7 +124,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       mode,
       brain,
       transport,
-      wantsGatewayControl,
       wantsCameraFrames,
     });
     if (transportError) {
@@ -163,6 +159,13 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       clientControl,
     });
     const providerCapabilities = resolution.capabilities;
+    const protocol = providerCapabilities?.browserSessionProtocol;
+    if (protocol && !client?.connect.caps?.includes(protocol)) {
+      return rejectRequest(
+        ErrorCodes.UNAVAILABLE,
+        `This client cannot use the configured realtime browser protocol "${protocol}". Update the client or select gateway-relay for audio.`,
+      );
+    }
     const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
       providerCapabilities,
       "browser-session",
@@ -179,7 +182,11 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         `Realtime provider "${resolution.provider.id}" does not support gateway-control-v1 with its configured authentication`,
       );
     }
-    if (wantsCameraFrames && providerCapabilities?.supportsVideoFrames !== true) {
+    if (
+      wantsCameraFrames &&
+      providerCapabilities?.supportsWebRTCVideo !== true &&
+      (wantsGatewayControl || providerCapabilities?.supportsVideoFrames !== true)
+    ) {
       return rejectRequest(
         ErrorCodes.INVALID_REQUEST,
         `Realtime provider ${resolution.provider.id} does not support browser video frames`,
@@ -201,7 +208,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         effectiveBrain === "none" || providerCapabilities?.supportsToolCalls === false
           ? []
           : [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL];
-      if (wantsCameraFrames && tools.length > 0) {
+      if (wantsCameraFrames && providerCapabilities?.supportsVideoFrames && tools.length > 0) {
         tools.push(REALTIME_VOICE_DESCRIBE_VIEW_TOOL);
       }
       const instructions =
@@ -486,10 +493,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         assertCommitAllowed();
         if (
           (session.transport === "webrtc" || session.transport === "provider-websocket") &&
-          !(
-            session.transport === "webrtc" &&
-            normalizeLowercaseStringOrEmpty(session.provider) === "google"
-          ) &&
+          (session.transport !== "webrtc" || session.protocol === protocol) &&
           (!transport || session.transport === transport)
         ) {
           const sessionEntryDeadlineAt =

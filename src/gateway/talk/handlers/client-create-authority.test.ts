@@ -454,7 +454,7 @@ describe("voice creation authority", () => {
       const grantQueries: string[] = [];
       observeAdmission = (request, run) => {
         if (creatingVoice) {
-          if (revoked && !resetSource && request.stage === "prepare") {
+          if (revoked && !resetSource && request.stage === "transaction") {
             replaceSessionEntrySync(scope, {
               sessionId: "reset-voice-source",
               updatedAt: Date.now(),

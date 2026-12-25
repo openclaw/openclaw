@@ -426,6 +426,28 @@ describe("attempt result projection", () => {
     expect(result.preparedTerminalReply?.text).toBe(example);
   });
 
+  it.each([false, true])(
+    "keeps history out of llm_output (completion received: %s)",
+    (completed) => {
+      const previous = textAssistant("older reply", { stopReason: "aborted" });
+      const current = completed ? textAssistant("new reply") : undefined;
+      const fixture = createResultFixture({
+        messagesSnapshot: [previous],
+        currentAttemptCompletedAssistant: current,
+        terminal: completed
+          ? { kind: "ok" }
+          : { kind: "failed", source: "precheck", error: new Error("precheck") },
+      });
+      fixture.settled.lastAssistant = previous;
+      vi.spyOn(fixture.hookRunner, "hasHooks").mockReturnValue(true);
+      const output = vi.spyOn(fixture.hookRunner, "runLlmOutput").mockResolvedValue(undefined);
+
+      expect(completeFixture(fixture).lastAssistant).toBe(previous);
+      expect(output).toHaveBeenCalledOnce();
+      expect(output.mock.calls[0]?.[0].lastAssistant).toBe(current);
+    },
+  );
+
   it("keeps the settled result snapshot when an output hook replaces live state", () => {
     const assistant = makeAssistantMessageFixture({ content: [{ type: "text", text: "settled" }] });
     const fixture = createResultFixture({

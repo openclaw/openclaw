@@ -207,6 +207,8 @@ export type SessionTranscriptHistoryWorkerInput = {
   request: SessionHistoryWorkerRequest;
   target: Omit<PreparedSessionHistoryReadTarget, "database">;
   admission?: UserTurnTranscriptAdmissionReceipt;
+  /** Set only while the request is traced; the reply then carries `readAt`. */
+  timed?: true;
 };
 
 export type SessionPreviewWorkerInput = {
@@ -358,6 +360,14 @@ export type SessionHistoryWorkerInput =
   | SessionColdMetadataWorkerInput
   | SessionColdStorageInventoryWorkerInput
   | {
+      kind: "cold-store-idle";
+      database: { agentId: string; path: string };
+      env: NodeJS.ProcessEnv;
+      beforeMs: number;
+      cleanupIdleFingerprint?: string;
+      deferIdlePageReclamation: boolean;
+    }
+  | {
       kind: "session-maintenance-usage";
       database: { agentId: string; path: string };
       env: NodeJS.ProcessEnv;
@@ -434,6 +444,7 @@ export type SessionHistoryWorkerRequestOptions = {
   timeoutMs?: number;
   pointRead?: true;
   diagnosticOperation?: string;
+  onReadTiming?: (timing: SessionHistoryReadTiming) => void;
 };
 
 export type SessionHistoryWorkerPreparedInput =
@@ -511,6 +522,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
       result: { event: TranscriptEvent } | undefined;
     };
     "cold-metadata": SessionColdMetadataWorkerResult;
+    "cold-store-idle": { kind: "cold-store-idle"; idle: boolean };
     "cold-storage-inventory": {
       kind: "cold-storage-inventory";
       hotTranscripts: number;
@@ -601,9 +613,13 @@ export type SessionTranscriptWorkerError =
   | SessionTranscriptWorkerReadError
   | { kind: "delta-visibility"; partial: SessionHistoryDelta };
 
+/** When the worker started and finished a read, on the clock shared by all threads. */
+export type SessionHistoryReadTiming = { startedAt: number; endedAt: number };
+
 export type SessionTranscriptWorkerSuccess<Value> = {
   ok: true;
   value: Value;
+  readAt?: SessionHistoryReadTiming;
   closedHistoryDatabase?: SessionTranscriptHistoryWorkerInput["database"];
 };
 
@@ -612,6 +628,7 @@ export type SessionTranscriptWorkerReply<Kind extends keyof SessionTranscriptWor
   | {
       ok: false;
       error: SessionTranscriptWorkerError;
+      readAt?: SessionHistoryReadTiming;
     };
 
 type SessionHistoryReader<
@@ -677,6 +694,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readColdMetadata: CancellableSessionHistoryReader<"cold-metadata">;
     readRuntimeTarget: SessionHistoryReader<"session-runtime-target", "target">;
     readColdStorageInventory: SessionHistoryReader<"cold-storage-inventory">;
+    isColdStoreIdle: CancellableSessionHistoryReader<"cold-store-idle", "idle">;
     readMaintenanceUsage: CancellableSessionHistoryReader<"session-maintenance-usage">;
     searchTranscripts: (
       params: SessionTranscriptSearchWorkerInput["params"],
@@ -688,6 +706,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     run: (
       prepare: () => Omit<SessionTranscriptHistoryWorkerInput, "database">,
       inputBytes: number,
+      onReadTiming?: (timing: SessionHistoryReadTiming) => void,
     ) => Promise<SessionHistoryWorkerResult>;
     readPreview: SessionHistoryReader<"session-preview", "items">;
     readTitleFields: SessionHistoryReader<"session-title-fields", "fields">;

@@ -208,7 +208,9 @@ it.for(["compatible", "raised"] as const)(
     renameSync(replacement, first.path);
     using observation = observeReads();
     if (floor === "raised") {
-      expect(() => openReader(options)).toThrow(/OpenClaw 2026\.10\.8;.*doctor --fix/isu);
+      expect(() => openReader(options)).toThrow(
+        /OpenClaw 2026\.10\.8, a different build with a newer schema/u,
+      );
     } else {
       expect(
         withFreshOpenClawAgentDatabaseReadOnly(
