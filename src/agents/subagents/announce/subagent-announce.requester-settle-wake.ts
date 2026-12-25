@@ -6,7 +6,7 @@ import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authorit
 import { getSharedGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
 import { chatRef } from "../../../sessions/chat-ref.js";
-import { endQueuedInput } from "../../../sessions/owed.js";
+import { retireUnusedInput } from "../../../sessions/owed.js";
 import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
   retireSessionControllerInput,
@@ -140,7 +140,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     requesterSessionKey,
     pause,
   });
-  const endSavedInput = async (
+  const retireSavedInput = async (
     runId: string,
     { agentId, canonicalKey, storePath }: Awaited<ReturnType<typeof loadRequesterSessionEntry>>,
   ) => {
@@ -148,7 +148,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       return false;
     }
     const to = chatRef({ agentId, storePath, sessionKey: canonicalKey });
-    return endQueuedInput({ id: `${runId}:user`, to }, "restart-unrecoverable");
+    return retireUnusedInput({ id: `${runId}:user`, to });
   };
   const settleCoveredBatch = async (
     batch: readonly SubagentRunRecord[],
@@ -158,7 +158,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       batch.flatMap((entry) => entry.requesterSettleWake?.privateInput?.runId ?? []),
     );
     for (const runId of inputRunIds) {
-      await endSavedInput(runId, requester);
+      await retireSavedInput(runId, requester);
     }
     await completeBatch(batch, readSharedBatchState(batch), { delivered: true, path: "direct" });
   };
@@ -450,7 +450,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       if (covered.length === 0 || !savedRunId) {
         coveredBatches = covered;
       } else {
-        if (!parentOnly && (await endSavedInput(savedRunId, requester))) {
+        if (!parentOnly && (await retireSavedInput(savedRunId, requester))) {
           state = {
             ...state,
             status: "pending",

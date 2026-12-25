@@ -5,7 +5,11 @@ import type { SessionPendingInputEndCause } from "../config/sessions/session-pen
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
-import { readOwedKind, type OwedKind } from "../config/sessions/session-pending-input-value.js";
+import {
+  isFinalInputCompletion,
+  readOwedKind,
+  type OwedKind,
+} from "../config/sessions/session-pending-input-value.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import type { ChatRef } from "./chat-ref.js";
@@ -25,7 +29,7 @@ export type Owed = {
 
 type OwedTarget = Pick<Owed, "id" | "to">;
 
-async function openOwed(item: OwedTarget) {
+async function openOwed(item: OwedTarget, trackCompletion = false) {
   const entry = await readSessionEntryReadOnlyInWorker({ ...item.to });
   if (!entry) {
     return undefined;
@@ -40,7 +44,7 @@ async function openOwed(item: OwedTarget) {
       sessionId: entry.sessionId,
       idempotencyKey: item.id,
     };
-    const snapshot = await store.read({ ...identity, kind: "stage", trackCompletion: false });
+    const snapshot = await store.read({ ...identity, kind: "stage", trackCompletion });
     if (snapshot.kind !== "stage" || !snapshot.current) {
       throw new Error("Owed result lost its chat");
     }
@@ -140,48 +144,66 @@ export async function retireOwedOutput(
   );
 }
 
+type OpenOwed = NonNullable<Awaited<ReturnType<typeof openOwed>>>;
+
+async function closeQueued(
+  { store, identity, pending }: OpenOwed,
+  cause: SessionPendingInputEndCause,
+  disposition: "cancelled" | "interrupted",
+): Promise<void> {
+  if (!pending) {
+    return;
+  }
+  await store.mutate(
+    {
+      ...identity,
+      kind: "finish",
+      runId: pending.run_id,
+      requestHash: pending.request_hash,
+      lifecycleGeneration: pending.lifecycle_generation,
+      inputId: pending.input_id,
+      disposition,
+      endCause: cause,
+    },
+    () => {},
+  );
+}
+
 export async function withhold(
   item: Owed,
   cause: SessionPendingInputEndCause,
   disposition: "cancelled" | "interrupted" = "cancelled",
 ): Promise<void> {
-  await endQueuedInput(item, cause, disposition);
+  const opened = await openOwed(item);
+  if (!opened) {
+    return;
+  }
+  try {
+    await closeQueued(opened, cause, disposition);
+  } finally {
+    await opened.store.release();
+  }
 }
 
-export async function endQueuedInput(
-  item: OwedTarget,
-  cause: SessionPendingInputEndCause,
-  disposition: "cancelled" | "interrupted" = "cancelled",
-): Promise<boolean> {
-  const opened = await openOwed(item);
+export async function retireUnusedInput(item: OwedTarget): Promise<boolean> {
+  const opened = await openOwed(item, true);
   if (!opened) {
     return false;
   }
-  const { store, identity, snapshot, pending } = opened;
+  const { existing, previous, committed } = opened.snapshot;
   try {
-    if (!pending) {
-      return (
-        !snapshot.committed &&
-        snapshot.existing?.consumed_event_id == null &&
-        snapshot.existing?.end_cause !== "user-stop"
-      );
+    if (
+      committed ||
+      existing?.consumed_event_id != null ||
+      existing?.end_cause === "user-stop" ||
+      (previous && isFinalInputCompletion(previous.outcome))
+    ) {
+      return false;
     }
-    await store.mutate(
-      {
-        ...identity,
-        kind: "finish",
-        runId: pending.run_id,
-        requestHash: pending.request_hash,
-        lifecycleGeneration: pending.lifecycle_generation,
-        inputId: pending.input_id,
-        disposition,
-        endCause: cause,
-      },
-      () => {},
-    );
+    await closeQueued(opened, "restart-unrecoverable", "cancelled");
     return true;
   } finally {
-    await store.release();
+    await opened.store.release();
   }
 }
 

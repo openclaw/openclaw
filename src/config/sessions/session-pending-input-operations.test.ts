@@ -12,7 +12,7 @@ import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { endQueuedInput, fold, owe, withhold } from "../../sessions/owed.js";
+import { fold, owe, retireUnusedInput, withhold } from "../../sessions/owed.js";
 import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -255,27 +255,46 @@ it.each(["first", "last"])("refuses a shared exec turn after its %s result is st
 );
 
 it.each([
-  { row: "queued", unused: true },
-  { row: "missing", unused: true },
-  { row: "failed", unused: true },
-  { row: "user-stop", unused: false },
-] as const)("reports whether a $row input can be replaced", ({ row, unused }) =>
+  { input: "queued", unused: true },
+  { input: "missing", unused: true },
+  { input: "failed", unused: true },
+  { input: "user-stop", unused: false },
+] as const)("reports whether a $input input can be replaced", ({ input, unused }) =>
   withFixture(async ({ rows }) => {
     const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
-    const input = {
+    const saved = {
       id: "wake:user",
       to: chatRef({ ...scope, storePath }),
       kind: "exec" as const,
       text: "Saved wake",
     };
-    if (row !== "missing") {
-      await owe(input);
+    if (input !== "missing") {
+      await owe(saved);
     }
-    if (row === "failed" || row === "user-stop") {
-      await withhold(input, row);
+    if (input === "failed" || input === "user-stop") {
+      await withhold(saved, input);
     }
-    expect(await endQueuedInput(input, "restart-unrecoverable")).toBe(unused);
+    expect(await retireUnusedInput(saved)).toBe(unused);
     expect(rows("session_pending_inputs WHERE state = 'queued'")).toEqual([]);
+  }),
+);
+
+it.each([
+  { stopReason: "rpc", unused: false },
+  { stopReason: "restart", unused: true },
+])("replaces an input cancelled by $stopReason: $unused", ({ stopReason, unused }) =>
+  withFixture(async ({ stage, completions }) => {
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
+    const input = await stage("wake", undefined, true);
+    await input.completeAsync!(
+      buildAgentRunTerminalOutcome({ status: "error", error: "cancelled", stopReason }),
+    );
+    input.finish("cancelled", "restart-unrecoverable");
+    await input.settled?.();
+    expect(completions()).toHaveLength(1);
+    expect(await retireUnusedInput({ id: "wake:user", to: chatRef({ ...scope, storePath }) })).toBe(
+      unused,
+    );
   }),
 );
 
