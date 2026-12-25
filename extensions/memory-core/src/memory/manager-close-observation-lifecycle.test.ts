@@ -69,6 +69,7 @@ const observerFailure = new Error("observer retirement failed");
 describe("MemoryIndexManager observation close lifecycle", () => {
   let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
   const managers: MemoryIndexManager[] = [];
+  let openedManagers = 0;
   beforeAll(async () => {
     state = await createOpenClawTestState({ label: "memory-manager-observation-close" });
     await configureMemoryCoreDreamingStateForTests();
@@ -82,19 +83,19 @@ describe("MemoryIndexManager observation close lifecycle", () => {
     embedding.embedBatch.mockReset().mockImplementation(async (inputs) => inputs.map(() => [1, 0]));
     vi.stubEnv("CHOKIDAR_USEPOLLING", "false");
   });
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    // An open manager keeps the shared workspace watcher, which the next test would join.
+    await Promise.allSettled(managers.splice(0).map((manager) => manager.close()));
   });
   afterAll(async () => {
-    // Sticky physical failures keep these managers owned by the isolated process.
-    await Promise.allSettled(managers.map((manager) => manager.close()));
     resetMemoryCoreDreamingStateForTests();
     await state.cleanup();
   });
 
   async function open(beforeWorkerClose: (fields: CloseFields) => void | Promise<void>) {
-    const agentId = `observation-close-${managers.length}`;
+    const agentId = `observation-close-${openedManagers++}`;
     const cfg: OpenClawConfig = {
       plugins: { enabled: false },
       agents: { defaults: { workspace: state.workspaceDir }, entries: { [agentId]: {} } },
