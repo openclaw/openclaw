@@ -152,6 +152,9 @@ const MEMORY_SQL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** Caller-supplied table names are interpolated into DDL, so they cannot carry SQL. */
 export function assertSafeMemorySqlIdentifier(name: string, label: string): string {
+  if (typeof name !== "string") {
+    throw new Error(`Memory ${label} is not a safe SQL identifier`);
+  }
   if (!MEMORY_SQL_IDENTIFIER.test(name)) {
     throw new Error(`Memory ${label} "${name}" is not a safe SQL identifier`);
   }
