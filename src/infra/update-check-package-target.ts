@@ -185,7 +185,9 @@ function parseNpmViewFailure(
   const code = summary
     ? toOptionalTrimmedString(jsonError?.code)
     : lines.find((line) => /^npm (?:ERR!|error) code E(?:404|TARGET)\b/u.test(line));
-  const raw = (reason ? [code, reason].filter(Boolean) : lines.slice(-3)).join("\n");
+  const raw = (reason ? [code, reason].filter(Boolean) : lines.slice(-3))
+    .join("\n")
+    .replace(/(:\/\/)[^/@\s]+@/gu, "$1");
   return {
     error: raw ? `npm view failed: ${raw}` : "npm view failed",
     ...(reason && UNPUBLISHED_NPM_VERSION.test(reason) ? { versionMissing: true } : {}),

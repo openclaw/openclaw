@@ -412,6 +412,15 @@ it.each([
     { stdout: "", stderr: "npm ERR! 404 Not Found", code: 1 },
     "npm view failed: npm ERR! 404 Not Found",
   ],
+  [
+    "a registry address with credentials",
+    {
+      stdout: "",
+      stderr: "npm error 401 Unauthorized - GET https://mirror-user:***@mirror.test/openclaw",
+      code: 1,
+    },
+    "npm view failed: npm error 401 Unauthorized - GET https://mirror.test/openclaw",
+  ],
 ] as const)("reports npm view errors for %s", async (_name, reply, error) => {
   expectPackageError(
     await packageTarget({ target: "openclaw", runCommand: async () => reply }),
