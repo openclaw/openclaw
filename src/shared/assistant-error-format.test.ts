@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import {
   captureApiRejection,
   extractErrorHttpStatus,
+  extractProviderWrappedHttpStatus,
   formatProviderRefusalText as formatRefusal,
   formatRawAssistantErrorForUi as formatError,
   formatTransportErrorCopy as transportError,
@@ -269,4 +270,28 @@ it("does not attach invalid status prefixes to API payloads", () => {
     expect(parseError(`${code} ${payload}`)).toBeNull();
     expect(formatError(`${code} ${payload}`)).toBe(`${code} ${payload}`);
   }
+});
+
+it("unwraps provider HTTP error prefixes and preserves Retry-After tails for display only", () => {
+  const googleQuota =
+    'Google Interactions API error HTTP 429: {"error":{"message":"Quota exceeded."}}';
+  expect(formatError(googleQuota)).toBe("HTTP 429: Quota exceeded.");
+  expect(formatError(`429: ${googleQuota}`)).toBe("HTTP 429: Quota exceeded.");
+  expect(formatError(`429: ${googleQuota}; Retry-After: 30 seconds`)).toBe(
+    "HTTP 429: Quota exceeded.; Retry-After: 30 seconds",
+  );
+  expect(
+    formatError(
+      '429: {"error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}; Retry-After: 30 seconds',
+    ),
+  ).toBe("HTTP 429 rate_limit_error: Rate limit exceeded; Retry-After: 30 seconds");
+  expect(formatError("429 Too Many Requests; Retry-After: 30 seconds")).toBe(
+    "HTTP 429: Too Many Requests; Retry-After: 30 seconds",
+  );
+
+  const invalidStatus =
+    'Google Interactions API error HTTP 999: {"error":{"message":"Quota exceeded."}}';
+  expect(formatError(invalidStatus)).toBe(invalidStatus);
+  expect(extractProviderWrappedHttpStatus(googleQuota)).toBeNull();
+  expect(extractErrorHttpStatus(googleQuota)).toBeNull();
 });

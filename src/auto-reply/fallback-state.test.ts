@@ -100,6 +100,20 @@ it.each([
   ],
   ["Unauthorized: invalid API key", ["rate limit"]],
   [`429 ${"x".repeat(68)}😀tail`, [`HTTP 429: ${"x".repeat(68)}…`]],
+  [
+    '429: Google Interactions API error HTTP 429: {"error":{"message":"You\'ve reached your monthly Google AI Ultra allowance in third-party apps."}}',
+    [
+      expect.stringContaining("HTTP 429: You've reached your monthly Google AI Ultra allowance"),
+      expect.not.stringContaining('{"error"'),
+    ],
+  ],
+  [
+    '429: {"error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}; Retry-After: 30 seconds',
+    [
+      "HTTP 429 rate_limit_error: Rate limit exceeded; Retry-After: 30 seconds",
+      expect.not.stringContaining('{"error"'),
+    ],
+  ],
 ] as const)("formats transient details without exposing auth errors: %s", (error, expected) => {
   const { reasonSummary } = transition({ attempts: [{ ...attempt, error }] });
   for (const value of expected) {

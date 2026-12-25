@@ -300,19 +300,42 @@ export function formatGatewayCredentialError(
   return failure && GATEWAY_CREDENTIAL_COPY[failure];
 }
 
+const DISPLAY_PROVIDER_HTTP_WRAPPER_RE =
+  /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error(?:\s+http\s+(\d{3})|\s*\((\d{3})\))\s*:\s*([\s\S]+)$/i;
+
+function extractDisplayProviderHttpWrapper(raw: string): { code: number; rest: string } | null {
+  const match = raw.match(DISPLAY_PROVIDER_HTTP_WRAPPER_RE);
+  if (!match) {
+    return null;
+  }
+  const code = Number(match[1] ?? match[2]);
+  if (!Number.isInteger(code) || code < 100 || code > 599) {
+    return null;
+  }
+  return { code, rest: (match[3] ?? "").trim() };
+}
+
 export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?: string): string {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) {
     return "LLM request failed with an unknown error.";
   }
 
-  const leading = extractLeadingHttpStatus(trimmed);
-  const candidate = leading?.rest ?? trimmed;
+  const withoutRetryAfter = stripRetryTiming(trimmed);
+  const retryAfterSuffix = trimmed.slice(withoutRetryAfter.length);
+
+  const leading = extractLeadingHttpStatus(withoutRetryAfter);
+  const afterLeading = leading?.rest ?? withoutRetryAfter;
+  const wrapped = afterLeading.startsWith("{")
+    ? null
+    : extractDisplayProviderHttpWrapper(afterLeading);
+  const candidate = wrapped?.rest ?? afterLeading;
+  const statusCode = leading?.code ?? wrapped?.code;
   const json = candidate.startsWith("{");
   const payload = json ? readDiagnostic(candidate) : undefined;
   const gateway = json
-    ? gatewayFailureFromPayload(payload, code, body, leading?.code)
-    : readGatewayCredentialFailure(trimmed, code, leading?.code, body);
+    ? gatewayFailureFromPayload(payload, code, body, statusCode)
+    : readGatewayCredentialFailure(withoutRetryAfter, code, leading?.code, body);
   if (gateway) {
     return GATEWAY_CREDENTIAL_COPY[gateway];
   }
@@ -325,26 +348,29 @@ export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?
     return GENERIC_PROVIDER_INTERNAL_ERROR_USER_MESSAGE;
   }
 
-  if ((!json || (leading && leading.code >= 500)) && isCloudflareOrHtmlErrorPage(trimmed)) {
+  if (
+    (!afterLeading.startsWith("{") || (leading && leading.code >= 500)) &&
+    isCloudflareOrHtmlErrorPage(trimmed)
+  ) {
     return "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
-  }
-
-  if (!json) {
-    const httpMatch = extractSingleLineHttpStatus(trimmed);
-    if (httpMatch && !httpMatch.rest.startsWith("{")) {
-      return `HTTP ${httpMatch.code}: ${httpMatch.rest}`;
-    }
   }
 
   const info = json
     ? isErrorPayloadObject(payload)
-      ? apiErrorInfo(payload, leading?.code)
+      ? apiErrorInfo(payload, statusCode)
       : null
-    : parseApiErrorInfo(trimmed);
+    : parseApiErrorInfo(withoutRetryAfter);
   if (info?.message) {
     const prefix = info.httpCode ? `HTTP ${info.httpCode}` : "LLM error";
     const type = info.type ? ` ${info.type}` : "";
-    return `${prefix}${type}: ${info.message}`;
+    return `${prefix}${type}: ${info.message}${retryAfterSuffix}`;
+  }
+
+  if (!afterLeading.startsWith("{")) {
+    const httpMatch = extractSingleLineHttpStatus(trimmed);
+    if (httpMatch && !httpMatch.rest.startsWith("{")) {
+      return `HTTP ${httpMatch.code}: ${httpMatch.rest}`;
+    }
   }
 
   return trimmed.length > 600 ? `${truncateUtf16Safe(trimmed, 600)}…` : trimmed;
