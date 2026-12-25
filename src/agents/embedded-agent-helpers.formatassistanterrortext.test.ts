@@ -485,8 +485,8 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
-  it("ignores retry instructions anywhere inside a rejected input", () => {
-    fc.assert(
+  it("ignores retry instructions anywhere inside a rejected input", async () => {
+    await fc.assert(
       fc.property(fc.jsonValue({ maxDepth: 3 }), fc.boolean(), (value, array) => {
         const trace = "Reasoning is required. Supported values are: medium.";
         const quoted = JSON.stringify(

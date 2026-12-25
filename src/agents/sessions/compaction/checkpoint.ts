@@ -24,6 +24,8 @@ import type {
 } from "@openclaw/llm-core";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CompactionPreparation,
@@ -54,6 +56,7 @@ import type { AgentMessage } from "../../../../packages/agent-core/src/types.js"
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import { dropStaleOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
 import {
@@ -700,6 +703,46 @@ function nativeToolNames(
     resolveFailedAssistantReplay(assistant, { pairingAware: false }) === "keep";
 }
 
+function readSentReasoning(payload: unknown): Set<unknown> {
+  const input = isRecord(payload) && Array.isArray(payload.input) ? payload.input : [];
+  return new Set(
+    input.flatMap((item: unknown) =>
+      isRecord(item) && item.type === "reasoning" && typeof item.encrypted_content === "string"
+        ? [item.encrypted_content]
+        : [],
+    ),
+  );
+}
+
+function sentReasoningTokens(message: AgentMessage, sent: ReadonlySet<unknown>): number {
+  return message.role === "assistant" &&
+    Array.isArray(message.content) &&
+    message.content.some(
+      (block) =>
+        block.type === "thinking" &&
+        sent.has(safeParseJsonRecord(block.thinkingSignature ?? "")?.encrypted_content),
+    )
+    ? (normalizeUsage(message.usage)?.reasoningTokens ?? 0)
+    : 0;
+}
+
+function shortenSentReasoning(
+  messages: AgentMessage[],
+  sent: ReadonlySet<unknown>,
+): AgentMessage[] {
+  const costs = messages.map((message) => sentReasoningTokens(message, sent));
+  let tokens = costs.reduce((sum, cost) => sum + cost, 0);
+  const maxTokens = tokens / SAFETY_MARGIN;
+  return messages.flatMap((message, index) => {
+    const cost = costs[index]!;
+    if (cost === 0 || tokens <= maxTokens) {
+      return [message];
+    }
+    tokens -= cost;
+    return dropStaleOpenAIReasoning([message], Number.POSITIVE_INFINITY);
+  });
+}
+
 export function createColdCheckpointRequest(params: {
   pathEntries: readonly SessionEntry[];
   model: Model;
@@ -722,6 +765,7 @@ export function createColdCheckpointRequest(params: {
     },
   );
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
+  let refusedReasoning: ReadonlySet<unknown> | undefined;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
       role: "user",
@@ -738,7 +782,10 @@ export function createColdCheckpointRequest(params: {
       paired,
       Math.min(retryHistoryLimit, params.promptTokens - estimateMessageTokenPressure(request)),
     );
-    const messages = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
+    const shortened = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
+    const messages = refusedReasoning
+      ? shortenSentReasoning(shortened, refusedReasoning)
+      : shortened;
     if (messages.length === 0 && paired.length > 0) {
       throw new Error(
         "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
@@ -752,13 +799,15 @@ export function createColdCheckpointRequest(params: {
     };
     let requestKey: string | undefined;
     let requestApi: string | undefined;
+    let sentReasoning: ReadonlySet<unknown> | undefined;
+    const onPayload = options.onPayload;
+    options.onPayload = markModelPayloadObserver((payload, target) => {
+      requestApi = target.api;
+      sentReasoning = readSentReasoning(payload);
+      return onPayload?.(payload, target);
+    }, onPayload);
     const { rejectedRequests } = params;
     if (rejectedRequests) {
-      const onPayload = options.onPayload;
-      options.onPayload = markModelPayloadObserver((payload, target) => {
-        requestApi = target.api;
-        return onPayload?.(payload, target);
-      }, onPayload);
       modelRequestBodyState(options).onRequestDigest = (digest) => {
         requestKey = undefined;
         if (!digest || !requestApi) {
@@ -801,6 +850,7 @@ export function createColdCheckpointRequest(params: {
         0,
       );
       retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
+      refusedReasoning = sentReasoning;
     }
     const reply = dropped ? { ...response, historyDropped: true } : response;
     return requestKey && response.stopReason === "error" && response.api === requestApi
