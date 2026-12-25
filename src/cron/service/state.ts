@@ -3,6 +3,7 @@ import type { ExecutionIdentityAdmissionFacts } from "../../audit/execution-iden
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { SessionEventTarget } from "../../auto-reply/reply/session-event-contract.js";
 import type { CronConfig } from "../../config/types.cron.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "../../infra/gateway-scheduler.js";
 import { LEGACY_IMPLICIT_AGENT_ID } from "../../routing/session-key.js";
 import type { ReplyOperationObservation } from "../../sessions/reply-operation-state.js";
@@ -118,6 +119,7 @@ export type CronServiceDeps = {
   storePath: string;
   cronEnabled: boolean;
   cronConfig?: CronConfig;
+  getRuntimeConfig?: () => OpenClawConfig;
   hostExecutionDisabled?: boolean;
   resolveUserTimezone?: () => string | undefined;
   isExecutionIdle?: (

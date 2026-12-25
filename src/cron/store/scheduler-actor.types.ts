@@ -25,6 +25,7 @@ export type CronSchedulerConfig = {
   memoryAllowsExtraRun?: boolean;
   providerBackoff?: CronProviderBackoffSnapshot;
   cronConfig?: CronConfig;
+  openClawIdEnabled?: boolean;
   userTimezone?: string;
   defaultAgentId?: string;
   configuredChannels?: string[];

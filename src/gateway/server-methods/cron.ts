@@ -23,7 +23,6 @@ import {
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
-import { resolveScheduledPrincipal } from "../../cron/execution-context.js";
 import {
   assertCronOwnerAccountReplacementSupported,
   clearCronOwnerAccountPins,
@@ -32,6 +31,7 @@ import {
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
+  cronOperatorSnapshotCanSupplyFirstSignIn,
   cronOperatorSnapshotMatchesOwner,
   cronPersonalProfileMatchesOwner,
 } from "../../cron/operator-source-retention.js";
@@ -56,6 +56,7 @@ import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
+import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { readResidentUserProfileId } from "../../state/user-profile-list.js";
 import {
@@ -876,21 +877,17 @@ export const cronHandlers: GatewayRequestHandlers = {
         !transferredCreator &&
         (!keepExecutionSource || captureNativeStreamSource)
       ) {
-        const ownerEditPrincipal =
+        const firstSignIn =
           !sealed &&
           (executionChanged || patch.enabled === true) &&
           callerScope?.manageAll &&
           !creatorScope &&
-          cronOperatorSnapshotMatchesOwner(
+          cronOperatorSnapshotCanSupplyFirstSignIn(
             inheritedSignIn,
             currentJob.ownerProfileId,
             readResidentUserProfileId,
-          )
-            ? resolveScheduledPrincipal(currentJob, {
-                trigger: "cron",
-                agentId: callerScope.agentId,
-              })
-            : undefined;
+            isOpenClawIdEnabled(cfg.gateway?.openclawId),
+          );
         operatorCapture ??= await captureCronCreatorSession(
           nextJob,
           creatorScope,
@@ -912,9 +909,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             captureIndependentOperatorSource:
               takingOwnership ||
               acceptingPendingOwner ||
-              (ownerEditPrincipal &&
-                "kind" in ownerEditPrincipal &&
-                ownerEditPrincipal.kind === "operator") ||
+              firstSignIn ||
               (personalEdit &&
                 !currentJob.owner?.sessionKey &&
                 client?.internal?.operatorRunAuthority?.recoverySnapshot)

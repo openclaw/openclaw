@@ -14,6 +14,7 @@ import { isAbortError } from "../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import { readResidentUserProfileId } from "../state/user-profile-list.js";
 import { assertProfileSignInRemains } from "./operator-admission.js";
 import {
@@ -255,6 +256,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     executionChanged: params.executionChanged,
     fresh: params.capture.operatorSource,
     operatorSourceCaller: params.capture.operatorSourceCaller,
+    openClawIdEnabled: isOpenClawIdEnabled(params.context.getRuntimeConfig().gateway?.openclawId),
     resolveProfileId: readResidentUserProfileId,
     ownerDeviceAction: params.ownerDeviceAction,
     renewSignIn: params.renewSignIn,

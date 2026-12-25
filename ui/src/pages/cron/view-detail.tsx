@@ -237,7 +237,7 @@ function DetailHeader(
             {t(
               props.selectedJob &&
                 !props.selectedJob.pendingOwnerAuthorization?.canAuthorize &&
-                !canExecuteCronJob(null, props.selectedJob)
+                !canExecuteCronJob(props.gateway, props.selectedJob)
                 ? "cron.form.pendingOwnerHostAuthorization"
                 : "cron.form.pendingOwnerAuthorization",
             )}

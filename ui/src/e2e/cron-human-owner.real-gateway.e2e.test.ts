@@ -48,6 +48,7 @@ const people = [
   { name: "Administrator", email: "admin@example.test", role: "administrator" },
   { name: "Alice Owner", email: "alice@example.test", role: "member" },
   { name: "Bob Recipient", email: "bob@example.test", role: "member" },
+  { name: "Morgan", email: "morgan@example.test", role: "administrator" },
 ];
 let instance: OpenClawTestInstance;
 const proxies: ViteDevServer[] = [];
@@ -71,6 +72,7 @@ const memberRecoveryJobId = "member-account-recovery";
 const endedMemberSignInJobId = "ended-member-sign-in";
 const mergedOwnerJobId = "merged-owner-first-sign-in";
 const mergedRecipientJobId = "merged-recipient-pending-host";
+const liveOnlyHostJobId = "live-only-pending-host";
 const chatEditRequest = "Change the morning garden reminder to check the soil first.";
 const chatEditPrompt = "Check the soil before watering.";
 const chatEditOriginalPrompt = "Check the water level in the garden.";
@@ -511,6 +513,15 @@ const suite = createControlUiE2eSuite({
             ownerTransferPending: true,
             payload: { kind: "command", argv: [process.execPath, "--version"] },
           });
+          jobs.push({
+            ...memberRecovery,
+            id: liveOnlyHostJobId,
+            name: "Workshop reminder awaiting authorization",
+            ownerProfileId: profiles[3],
+            operatorSource: undefined,
+            ownerTransferPending: true,
+            payload: { kind: "command", argv: [process.execPath, "--version"] },
+          });
           await saveCronStore(instance.state.statePath("cron", "jobs.json"), { version: 1, jobs });
         } finally {
           closeOpenClawStateDatabaseForTest();
@@ -519,6 +530,41 @@ const suite = createControlUiE2eSuite({
       const config = JSON.parse(await readFile(instance.configPath, "utf8"));
       delete config.gateway.auth.token;
       config.gateway.controlUi.allowedOrigins = urls.map((url) => new URL(url).origin);
+      const pluginId = "live-only-automation-access";
+      const pluginDir = instance.state.statePath("plugins", pluginId);
+      await mkdir(pluginDir, { recursive: true, mode: 0o700 });
+      await writeFile(
+        path.join(pluginDir, "package.json"),
+        JSON.stringify({
+          name: pluginId,
+          version: "1.0.0",
+          openclaw: { extensions: ["./index.cjs"] },
+        }),
+      );
+      await writeFile(
+        path.join(pluginDir, "openclaw.plugin.json"),
+        JSON.stringify({
+          id: pluginId,
+          activation: { onStartup: true },
+          configSchema: { type: "object", properties: {} },
+        }),
+      );
+      await writeFile(
+        path.join(pluginDir, "index.cjs"),
+        [
+          "module.exports = { id: 'live-only-automation-access', name: 'Live-only automation access', register(api) {",
+          "const signal = new AbortController().signal;",
+          "api.registerGatewayAccessPolicy({ authorize({ profile }) {",
+          "if (!profile.emails.includes('morgan@example.test')) return undefined;",
+          "return { signal, assertCurrent() { signal.throwIfAborted(); } };",
+          "} }); } };",
+        ].join("\n"),
+      );
+      config.plugins = {
+        allow: [pluginId],
+        load: { paths: [pluginDir] },
+        entries: { [pluginId]: { enabled: true } },
+      };
       await instance.state.writeConfig(config);
       await instance.startGateway();
       return { baseUrl: urls[0]!, close };
@@ -1108,6 +1154,24 @@ suite.define(() => {
         return { enabled: saved.enabled, pending: saved.pendingOwnerAuthorization };
       })
       .toEqual({ enabled: false, pending: undefined });
+  });
+
+  it("shows pending host authorization to an administrator with live-only Gateway access", async () => {
+    const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const page = await context.newPage();
+    await page.goto(new URL("automations?job=" + liveOnlyHostJobId, urls[3]).toString());
+    await waitForControlUiGatewayReady(page);
+    const job = await rpc<CronJob>(page, "cron.get", { id: liveOnlyHostJobId });
+    expect(job.pendingOwnerAuthorization).toEqual({ canAuthorize: false });
+    const notice = page.locator('[data-test-id="cron-owner-authorization-pending"]');
+    await notice.waitFor();
+    await captureAccountProof(page, notice, "live-only-host");
+    expect(await notice.textContent()).toContain("The owner must authorize future runs");
+    expect(await notice.textContent()).not.toContain("needs administrator access");
+    expect(await page.locator('[data-test-id="cron-authorize-owner-execution"]').count()).toBe(0);
+    expect(await page.locator('[data-test-id="cron-toggle-enabled"] input').isDisabled()).toBe(
+      true,
+    );
   });
 
   it("authorizes and runs a paused host command after the assigned administrator’s profile merges", async () => {

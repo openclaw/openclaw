@@ -83,7 +83,7 @@ function applyCronStreamOperatorSource(params: {
 
 type CronJobMutationContext = Pick<
   CronSchedulerConfig,
-  "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone"
+  "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone" | "openClawIdEnabled"
 > & {
   nowMs: number;
   runtimeAuthorityPending?: boolean;
@@ -682,6 +682,7 @@ export function planCronJobMutation(
             : previousAuthorityJob,
         captured: options.operatorSource,
         operatorSourceCaller: options.operatorSourceCaller,
+        openClawIdEnabled: snapshot.openClawIdEnabled,
         capturedFresh: mutation.kind === "add" || options.operatorSourceCaptured === true,
         directGatewayCapture: options.directGatewayCapture,
         requestedExecutionRevision,

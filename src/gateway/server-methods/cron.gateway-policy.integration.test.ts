@@ -199,6 +199,7 @@ function createPolicyFixture(storePath: string) {
     storePath,
     cronEnabled: false,
     defaultAgentId: "main",
+    getRuntimeConfig: () => context.getRuntimeConfig(),
     log: createNoopLogger(),
     enqueueSystemEvent,
     runIsolatedAgentJob: agentRunner,
@@ -1636,12 +1637,36 @@ it("requires the original conversation for an OpenClaw ID owner's first sign-in,
     };
     const declared = await cron.add({ ...declaration, owner }, { createdActor });
     const independent = await cron.add(jobInput, { createdActor });
+    const boundOnly = await cron.add(jobInput, {
+      createdActor,
+      sourceConversation: {
+        sessionKey: original.target.sessionKey,
+        sessionId: original.entry.sessionId,
+        lifecycleRevision: original.entry.lifecycleRevision,
+      },
+    });
+    const group = await recovery("agent:main:discord:group:ops");
+    const legacy = await cron.add(
+      {
+        ...jobInput,
+        owner: { agentId: "main", sessionKey: group.target.sessionKey },
+      },
+      {
+        createdActor,
+        sourceConversation: {
+          sessionKey: group.target.sessionKey,
+          sessionId: group.entry.sessionId,
+          lifecycleRevision: group.entry.lifecycleRevision,
+        },
+      },
+    );
     let sequence = 0;
     const request = async (
       from: typeof original,
       method: "cron.update" | "cron.add",
       params: Record<string, unknown>,
       management = method === "cron.update",
+      accountId?: string,
     ) => {
       const { operationalRunInstance } = createTestAdmittedRunContext(`owner-first-${++sequence}`);
       const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
@@ -1662,6 +1687,7 @@ it("requires the original conversation for an OpenClaw ID owner's first sign-in,
             kind: "agentRuntime",
             agentId: "main",
             sessionKey: from.target.sessionKey,
+            turnSourceAccountId: accountId,
             operationalRunInstance,
             delegatedAuthority: { kind: "local", ...authority },
             cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(
@@ -1690,8 +1716,13 @@ it("requires the original conversation for an OpenClaw ID owner's first sign-in,
         releaseAgentRunDelegatedAuthority(authority);
       }
     };
-    const update = (from: typeof original, id: string, patch: CronJobPatch, management = true) =>
-      request(from, "cron.update", { id, patch }, management);
+    const update = (
+      from: typeof original,
+      id: string,
+      patch: CronJobPatch,
+      management = true,
+      accountId?: string,
+    ) => request(from, "cron.update", { id, patch }, management, accountId);
     const prompt = {
       payload: { kind: "agentTurn", message: "Review the revised garden plan" },
     } as const;
@@ -1716,9 +1747,21 @@ it("requires the original conversation for an OpenClaw ID owner's first sign-in,
     });
     const enabled = await update(token, independent.id, { enabled: true });
     expect(enabled[0], enabled[2]?.message).toBe(true);
+    expectDenied(await update(token, boundOnly.id, prompt), "original requester");
+    const tokenOriginal = await recoveryFixture(stateDir, profileId, {
+      config,
+      context,
+      sessionKey: original.target.sessionKey,
+      sessionId: original.entry.sessionId,
+    });
+    const bound = await update(tokenOriginal, boundOnly.id, prompt);
+    expect(bound[0], bound[2]?.message).toBe(true);
+    expectDenied(await update(other, legacy.id, prompt, true, "work"), "original requester");
+    const inGroup = await update(group, legacy.id, prompt, true, "work");
+    expect(inGroup[0], inGroup[2]?.message).toBe(true);
     const stored = (await readJobs()).jobs;
-    expect(stored).toHaveLength(3);
-    for (const id of [linked.id, declared.id, independent.id]) {
+    expect(stored).toHaveLength(5);
+    for (const id of [linked.id, declared.id, independent.id, boundOnly.id, legacy.id]) {
       expect(stored.find((job) => job.id === id)?.operatorSource?.source.snapshot.profileId).toBe(
         profileId,
       );
@@ -1728,6 +1771,76 @@ it("requires the original conversation for an OpenClaw ID owner's first sign-in,
     );
   });
 });
+
+it.each(["token", "password"] as const)(
+  "allows a local administrator's first Shared sign-in with the standalone Gateway %s",
+  async (method) => {
+    await withSharedOwner(async ({ cron, rpc, stateDir, context, readJobs }) => {
+      const config: OpenClawConfig = {
+        gateway: {
+          auth: { mode: method, [method]: "fixture-local-recovery" },
+          openclawId: { enabled: false },
+        },
+      };
+      const generation = "local-recovery-generation";
+      context.sharedGatewaySessionGenerationState = new SharedGatewaySessionGenerationState({
+        current: generation,
+        required: null,
+      });
+      const signIn = async (overrides: Partial<Parameters<typeof recoveryFixture>[2]> = {}) => {
+        const { client } = await recoveryFixture(stateDir, "gateway-owner", {
+          config,
+          context,
+          localOperator: true,
+          sharedGeneration: generation,
+          ...overrides,
+        });
+        client.authPolicy = captureGatewayAuthPolicy(config, {
+          role: "operator",
+          authMethod: method,
+        });
+        client.internal = {
+          ...client.internal,
+          authenticatedControlUi: true,
+          operatorAccessAuthority: null,
+        };
+        return client;
+      };
+      const job = await cron.add(jobInput, { createdActor: profileActor("gateway-owner") });
+      const request = { id: job.id, patch: { enabled: true } };
+      const before = await readJobs();
+      await expect(rpc(await signIn({ localOperator: false }), request)).rejects.toThrow(
+        "original requester",
+      );
+      await expect(rpc(await signIn({ sharedGeneration: undefined }), request)).rejects.toThrow(
+        "original requester",
+      );
+      await expect(
+        rpc(await signIn({ scopes: ["operator.read", "operator.write"] }), request),
+      ).rejects.toThrow();
+      expect(await readJobs()).toEqual(before);
+      expectDefined(config.gateway, "Gateway").openclawId = { enabled: true };
+      await expect(rpc(await signIn(), request)).rejects.toThrow("original requester");
+      expect(await readJobs()).toEqual(before);
+      expectDefined(config.gateway, "Gateway").openclawId = { enabled: false };
+      await rpc(await signIn(), request);
+      expect((await readJobs()).jobs[0]).toMatchObject({
+        enabled: true,
+        ownerProfileId: "gateway-owner",
+        operatorSource: {
+          source: {
+            snapshot: {
+              profileId: "gateway-owner",
+              localOperator: true,
+              sharedGeneration: generation,
+              authPolicy: { authMethod: method },
+            },
+          },
+        },
+      });
+    });
+  },
+);
 
 it("requires the verified Shared owner to supply the first sign-in for a Shared job", async () => {
   await withSharedOwner(async ({ cron, rpc, admin, tokenAdmin, readJobs }) => {
@@ -4742,11 +4855,12 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
             const update = cron.updateWithPrecondition.bind(cron);
             vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce(async (...args) => {
               await edit({ ownerProfileId: aliceId });
+              expect(resolveCronJobConfigRevision(saved())).toBe(request.expectedConfigRevision);
               return update(...args);
             });
             await expect(rpc(admin, request)).rejects.toThrow();
             expect(saved().ownerProfileId).toBe(aliceId);
-            expect(await renewOffer()).toBe(request.expectedConfigRevision);
+            request.expectedConfigRevision = await renewOffer();
           }
           await expect(rpc(admin, request)).resolves.toMatchObject(destination);
         }

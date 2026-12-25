@@ -1399,4 +1399,8 @@ it("lets the owner pause a host command while only administrators can enable or 
   gateway.emitSnapshot({ hello: operatorHello(["operator.admin"]) });
   await page.settle();
   expect(await controls(paused)).toEqual({ disabled: false, run: true });
+  expect(await controls(pending)).toEqual({ disabled: true, run: false });
+  expect(page.textContent).toContain("The owner must authorize future runs using their account");
+  expect(page.textContent).not.toContain("The owner needs administrator access");
+  expect(page.querySelector('[data-test-id="cron-authorize-owner-execution"]')).toBeNull();
 });

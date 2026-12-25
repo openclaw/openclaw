@@ -1,5 +1,6 @@
 import { readProcessMemory } from "../../infra/host-memory.js";
 import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
+import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import { listAgentDatabaseAdmissionRefusals } from "../../state/agent-database-admission.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { currentPluginCommandHostProcessId } from "../plugin-command-schedule.js";
@@ -54,6 +55,9 @@ export async function captureCronSchedulerSnapshot(
       memoryAllowsExtraRun: cronMemoryAllowsExtraRun(state),
       providerBackoff: captureCronProviderBackoff(),
       cronConfig: state.deps.cronConfig,
+      openClawIdEnabled: state.deps.getRuntimeConfig
+        ? isOpenClawIdEnabled(state.deps.getRuntimeConfig().gateway?.openclawId)
+        : undefined,
       userTimezone: state.deps.resolveUserTimezone?.(),
       defaultAgentId: preparedOwner
         ? preparedOwner.defaultAgentId

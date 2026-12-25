@@ -19,6 +19,7 @@ export async function withLocalCronService<T>(
     storePath,
     cronEnabled: cfg.cron?.enabled ?? DEFAULT_CRON_ENABLED,
     cronConfig: cfg.cron,
+    getRuntimeConfig,
     log: toPinoLikeLogger(
       getChildLogger({ module: "cron", storeKey: storePath }),
       getFileLogLevel(),
