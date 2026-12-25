@@ -143,9 +143,7 @@ async function sendLineProviderMessages(
   } catch (error) {
     if (
       !isDefinitiveLineBadRequest(error) ||
-      (operation === "push" &&
-        request.messages.length > 1 &&
-        request.messages.some((message) => message.type !== "text"))
+      (operation === "push" && request.messages.some((message) => message.type !== "text"))
     ) {
       throw error;
     }
@@ -305,18 +303,31 @@ export async function pushMessageLine(
   const chatId = normalizeTarget(to);
   const messages: Message[] = [];
 
+  const caption = text?.trim();
   const mediaUrl = opts.mediaUrl?.trim();
+  let preparationError: Error | undefined;
   if (mediaUrl) {
-    messages.push(await buildLineMediaMessage(mediaUrl, opts, chatId));
+    try {
+      messages.push(await buildLineMediaMessage(mediaUrl, opts, chatId));
+    } catch (error) {
+      if (!caption) {
+        throw error;
+      }
+      preparationError =
+        error instanceof Error
+          ? error
+          : new Error("LINE media preparation failed", { cause: error });
+    }
   }
 
-  if (text?.trim()) {
-    messages.push({ type: "text", text: text.trim() });
+  if (caption) {
+    messages.push({ type: "text", text: caption });
   }
 
   const { quoteToken, ...pushOptions } = opts;
   return deliverLinePushBatches({
     messages: applyLineQuoteToken(messages, quoteToken),
+    preparationError,
     push: (batch) => pushMessagesLine(chatId, batch, pushOptions),
   });
 }

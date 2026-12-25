@@ -1,9 +1,5 @@
 import type { messagingApi } from "@line/bot-sdk";
-import {
-  createAcceptedChannelDeliveryResult,
-  createChannelPartialDeliveryError,
-  isChannelPartialDeliveryError,
-} from "openclaw/plugin-sdk/channel-inbound";
+import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { createChannelMessageAdapterFromOutbound } from "openclaw/plugin-sdk/channel-outbound";
 import {
   createAttachedChannelResultAdapter,
@@ -181,6 +177,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       result = await deliverLinePushBatches({
         messages: applyLineQuoteToken(messages, quoteToken),
         quickReplyLabels,
+        preparationError: mediaError,
         push: (batch) => outboundRuntime.pushMessagesLine(to, batch, sendOptions),
         onAccepted: (accepted) =>
           onDeliveryResult?.(createEmptyChannelResult("line", { ...accepted })),
@@ -196,12 +193,6 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
             retryable: refusal.retryable,
           })
         : error;
-    }
-    if (mediaError) {
-      throw createChannelPartialDeliveryError(
-        mediaError,
-        createAcceptedChannelDeliveryResult({ results: [result] }),
-      );
     }
     return createEmptyChannelResult("line", { ...result });
   },

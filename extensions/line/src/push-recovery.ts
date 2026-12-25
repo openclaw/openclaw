@@ -36,6 +36,7 @@ export function getLineRecoveryText(
 export async function deliverLinePushBatches(params: {
   messages: readonly Message[];
   quickReplyLabels?: readonly string[];
+  preparationError?: Error;
   push: (batch: Message[]) => Promise<LineSendResult>;
   onAccepted?: (result: LineSendResult) => void | Promise<void>;
 }): Promise<LineSendResult> {
@@ -92,6 +93,9 @@ export async function deliverLinePushBatches(params: {
   const last = accepted.at(-1);
   if (!last) {
     throw new Error("Message must be non-empty for LINE sends");
+  }
+  if (params.preparationError) {
+    throw createChannelPartialDeliveryError(params.preparationError, acceptedDelivery());
   }
   return accepted.length === 1 ? last : { ...last, receipt: acceptedDelivery().receipt };
 }

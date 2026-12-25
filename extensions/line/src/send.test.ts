@@ -421,6 +421,61 @@ describe("LINE send helpers", () => {
   const caption = { type: "text" as const, text: "Image caption" };
   const quotedCaption = { ...caption, quoteToken: "stale-quote" };
 
+  it("does not resend a single rejected sticker without its quote", async () => {
+    const sticker = { type: "sticker" as const, packageId: "1", stickerId: "1" };
+    const quoteToken = "sticker-quote";
+    fetchLine.mockResolvedValueOnce(new Response("invalid sticker", { status: 400 }));
+    await expect(
+      send.pushMessagesLine("U123", [sticker], { ...options, quoteToken }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(sentMessageBatches()).toEqual([[{ ...sticker, quoteToken }]]);
+  });
+
+  it("reports the accepted caption when standalone media preparation fails", async () => {
+    const assertDirectAdapterHandoff = vi.fn<() => void>();
+    const authorize = vi.fn(() => true);
+    client.pushMessage.mockResolvedValueOnce({ sentMessages: [{ id: "caption-only" }] });
+    const error = await capturePartialDelivery(() =>
+      send.pushMessageLine("U123", caption.text, {
+        ...options,
+        mediaUrl: "http://example.test/invalid.jpg",
+        quoteToken: quotedCaption.quoteToken,
+        authorize,
+        assertDirectAdapterHandoff,
+      }),
+    );
+    expect(sentMessageBatches()).toEqual([[quotedCaption]]);
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(assertDirectAdapterHandoff).toHaveBeenCalledOnce();
+    expect(error).toMatchObject({
+      cause: { message: "LINE outbound media URL must use HTTPS" },
+      deliveryResult: {
+        visibleReplySent: true,
+        messageIds: ["caption-only"],
+        receipt: {
+          platformMessageIds: ["caption-only"],
+          parts: [{ platformMessageId: "caption-only", kind: "text" }],
+        },
+      },
+    });
+  });
+
+  it.each([
+    { text: "  ", reason: "LINE outbound media URL must use HTTPS", checks: 0 },
+    { text: "Caption", reason: "LINE send authorization denied", checks: 1 },
+  ])("does not send after a preparation failure with $reason", async ({ text, reason, checks }) => {
+    const authorize = vi.fn(() => false);
+    await expect(
+      send.pushMessageLine("U123", text, {
+        ...options,
+        mediaUrl: "http://example.test/invalid.jpg",
+        authorize,
+      }),
+    ).rejects.toThrow(reason);
+    expect(authorize).toHaveBeenCalledTimes(checks);
+    expect(fetchLine).not.toHaveBeenCalled();
+  });
+
   it("retains the image when retrying a rejected reply token request without its quote", async () => {
     fetchLine.mockResolvedValueOnce(new Response("invalid quote", { status: 400 }));
     await send.replyMessageLine("reply-token", [image, caption], {
