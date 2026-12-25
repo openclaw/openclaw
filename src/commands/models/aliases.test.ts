@@ -137,6 +137,35 @@ it.each(["json", "plain", "text"] as const)(
   },
 );
 
+it("removes a configured slash-form alias while preserving model settings", async () => {
+  const params = { temperature: 0.2 };
+  configureModels({
+    "openai/fixture": { alias: "team/fast", params },
+    "openai/other": { alias: "steady" },
+  });
+  await modelsAliasesRemoveCommand(" Team/Fast ", runtime);
+  expect(writtenConfig().agents?.defaults?.models).toEqual({
+    "openai/fixture": { params },
+    "openai/other": { alias: "steady" },
+  });
+});
+
+it("rejects blank removal before opening a config write", async () => {
+  configureModels({ "openai/gpt-5.4": { alias: "" } });
+  await expect(modelsAliasesRemoveCommand("  ", runtime)).rejects.toThrow("Alias cannot be empty");
+  expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
+  expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+});
+
+it("rejects unmatched out-of-syntax removal before opening a config write", async () => {
+  configureModels({ "openai/fixture": { alias: "team/fast" } });
+  await expect(modelsAliasesRemoveCommand("team/missing", runtime)).rejects.toThrow(
+    "Alias must use letters, numbers, dots, underscores, colons, or dashes.",
+  );
+  expect(mocks.readConfigFileSnapshot).toHaveBeenCalledOnce();
+  expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+});
+
 it("removes every case-colliding user alias even when it shadows a built-in", async () => {
   configureModels({
     "openai/gpt-5.4-mini": { alias: "Gpt-Mini" },
@@ -205,4 +234,16 @@ it("resolves alias targets from the CAS-fenced snapshot", async () => {
     "anthropic/claude-opus-5": { alias: "new-alias" },
   });
   expect(runtime.logs).toContain("Alias new-alias -> anthropic/claude-opus-5");
+});
+
+it("removes a saved space-form alias but does not relax add or write on missing names", async () => {
+  configureModels({ "openai/fixture": { alias: "Team Fast" } });
+  await expect(modelsAliasesAddCommand("Team Fast", "openai/fixture", runtime)).rejects.toThrow(
+    "Alias must use",
+  );
+  await expect(modelsAliasesRemoveCommand("not-saved", runtime)).rejects.toThrow("Alias not found");
+  expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+  await modelsAliasesRemoveCommand("team fast", runtime);
+  expect(mocks.replaceConfigFile).toHaveBeenCalledOnce();
+  expect(writtenConfig().agents?.defaults?.models).toEqual({ "openai/fixture": {} });
 });
