@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import { expectDefined } from "@openclaw/normalization-core";
 import {
   readSessionRuntimeOwnershipAsync,
@@ -11,6 +12,7 @@ import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-tr
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { capturePluginStateReadDependencies } from "../plugin-state/plugin-state-publication.js";
+import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { isColdArchivedSessionRow } from "./session-row-projection-archive.js";
@@ -25,8 +27,11 @@ import {
   type SessionRowStore,
 } from "./session-row-projection-record.js";
 import { prepareSessionRowSharedFacts } from "./session-row-projection-shared-facts.js";
+import { owesSessionRowTranscriptFacts } from "./session-row-transcript-preview.js";
 
-/** Worker read owners retain each physical source through current row-facts installation. */
+const projectionWork = channel("openclaw.session.projection");
+const noDependencies = Object.freeze([]);
+
 export async function withSessionRowDatabaseFacts(
   owner: {
     rows: ReadonlyMap<string, Row>;
@@ -37,6 +42,8 @@ export async function withSessionRowDatabaseFacts(
     cfg: OpenClawConfig;
     env: NodeJS.ProcessEnv;
     selected?: ReadonlySet<string>;
+    transcript?: boolean;
+    reusePreparedArchiveAcp?: boolean;
   },
   consume: {
     refreshPending: (ids: readonly string[]) => boolean;
@@ -53,7 +60,6 @@ export async function withSessionRowDatabaseFacts(
       break;
     }
   }
-  // New dirty keys append after this batch; finish its accepted rows before another read.
   if (consume.refreshPending(ids)) {
     return;
   }
@@ -63,13 +69,13 @@ export async function withSessionRowDatabaseFacts(
     if (
       facts &&
       isPreparedSessionRowDatabaseFacts(facts) &&
-      canRetainSessionRowRuntimeOwnership(facts)
+      canRetainSessionRowRuntimeOwnership(facts) &&
+      !(owner.transcript && owesSessionRowTranscriptFacts(facts))
     ) {
       retained.set(id, facts);
     }
   }
   if (retained.size > 0) {
-    // Related-row changes retain stored facts but still need current lineage.
     consume.accept([...retained.keys()], retained);
     return;
   }
@@ -106,16 +112,20 @@ export async function withSessionRowDatabaseFacts(
       };
       groups.set(key, group);
     }
-    if (!row.retainedDatabaseFacts) {
+    const previous = row.retainedDatabaseFacts;
+    if (!previous || (owner.transcript && owesSessionRowTranscriptFacts(previous))) {
       const facts = readSessionActorRowFacts({
         path: group.database.path,
         sessionKey: row.key,
       });
-      if (facts?.transcriptHasMessages !== undefined) {
+      if (
+        facts &&
+        (owner.transcript
+          ? !owesSessionRowTranscriptFacts(facts)
+          : facts.transcriptHasMessages !== undefined)
+      ) {
         actorFacts.set(identity(row), facts);
       } else {
-        // Entry-only actor receipts do not cover history presence. Prepare that
-        // required row fact here rather than publishing it later as enrichment.
         group.rows.push(row);
       }
     }
@@ -125,6 +135,7 @@ export async function withSessionRowDatabaseFacts(
     string,
     Awaited<ReturnType<typeof capturePluginStateReadDependencies>>
   >();
+  let ownershipAttempts = 0;
   try {
     await withSessionHistoryWorkerDatabases(
       readGroups.map(({ database }) => database),
@@ -149,12 +160,15 @@ export async function withSessionRowDatabaseFacts(
         for (const [id, row] of actorFacts) {
           facts.set(id, row);
         }
-        // Finish each accepted read before releasing any captured database owner on failure.
         for (const [index, group] of readGroups.entries()) {
           const databaseOwner = expectDefined(owners[index], "captured session row database");
+          if (projectionWork.hasSubscribers) {
+            projectionWork.publish({ reads: group.rows.map((row) => row.generation) });
+          }
           const reply = await databaseOwner.readRowFacts({
             env,
             sessionKeys: [...new Set(group.rows.map((row) => row.key))],
+            ...(owner.transcript ? { transcript: true as const } : {}),
           });
           const byKey = new Map(reply.rows.map((row) => [row.sessionKey, row]));
           for (const row of group.rows) {
@@ -164,14 +178,26 @@ export async function withSessionRowDatabaseFacts(
             }
           }
         }
-        const sharedRead = prepareSessionRowSharedFacts({ rows, facts, env, shared });
+        const sharedRead = prepareSessionRowSharedFacts({
+          rows,
+          facts,
+          env,
+          shared,
+          reusePreparedArchiveAcp: owner.reusePreparedArchiveAcp,
+        });
         if (sharedRead) {
           await sharedRead.accept(await sharedRead.reply);
         }
         for (const row of rows) {
           const prepared = facts.get(identity(row));
           if (prepared && prepared.runtimeOwnership === undefined) {
+            if (!resolveSessionPinnedHarnessId(prepared.entry)) {
+              prepared.runtimeOwnership = null;
+              prepared.runtimeOwnershipDependencies = noDependencies;
+              continue;
+            }
             try {
+              ownershipAttempts++;
               const ownership = await capturePluginStateReadDependencies(() =>
                 readSessionRuntimeOwnershipAsync({
                   config: owner.cfg,
@@ -189,7 +215,6 @@ export async function withSessionRowDatabaseFacts(
               if (!(error instanceof SessionRuntimeOwnershipChanged)) {
                 throw error;
               }
-              // Descriptive ownership may be absent until this row's next invalidation.
               prepared.runtimeOwnership = null;
               prepared.runtimeOwnershipDependencies = [];
             }
@@ -201,8 +226,6 @@ export async function withSessionRowDatabaseFacts(
             preparedFacts.set(id, row);
           }
         }
-        // Registry renewal changes presentation, not the captured SQLite facts.
-        // Prepare the current lineage before accepting those facts instead of reading them again.
         await owner.prepareRegistryFacts();
         for (const databaseOwner of owners) {
           databaseOwner.assertCurrent();
@@ -226,11 +249,6 @@ export async function withSessionRowDatabaseFacts(
               continue;
             }
             if (live.databaseFactsRevision !== rowRevisions.get(id)) {
-              // A publication during the read wins with its committed entry. This request still
-              // serves the facets the read derived for the same session and runtime owner, but
-              // they are not retained: facets such as the transcript preview may have changed
-              // meanwhile, so the next request reads again. Without a published entry
-              // (uncertain facts), the row stays dirty for the next read.
               const read = preparedFacts.get(id);
               const entry = live.storedEntry;
               if (
@@ -238,7 +256,6 @@ export async function withSessionRowDatabaseFacts(
                 !entry ||
                 entry === rowEntries.get(id) ||
                 !hasSameSessionRowFactsOwner(read.entry, entry) ||
-                // As at publication: a summary needs the watermark its read prepared.
                 (readSessionActivitySummary(entry) && !read.activitySummaryWatermark)
               ) {
                 continue;
@@ -263,6 +280,9 @@ export async function withSessionRowDatabaseFacts(
   } finally {
     for (const ownership of ownershipReads.values()) {
       ownership.release();
+    }
+    if (ownershipAttempts && projectionWork.hasSubscribers) {
+      projectionWork.publish({ ownershipReads: ownershipAttempts });
     }
   }
 }

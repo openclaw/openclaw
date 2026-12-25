@@ -1,6 +1,9 @@
 {
   "id": "openrouter",
   "categories": ["models"],
+  "homepage": "https://openrouter.ai/",
+  "privacyPolicyUrl": "https://openrouter.ai/privacy",
+  "termsOfServiceUrl": "https://openrouter.ai/terms",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "activation": {
     "onStartup": false
@@ -17,6 +20,7 @@
     },
     "providers": {
       "openrouter": {
+        "api": "openai-completions",
         "models": [
           {
             "id": "parallel/decisions-fast",

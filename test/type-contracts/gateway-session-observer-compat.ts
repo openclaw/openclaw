@@ -5,7 +5,6 @@ import { expectTypeOf } from "vitest";
 import type { SessionObserverDigest } from "../../packages/gateway-protocol/src/schema/sessions.js";
 import type { AgentEventPayload } from "../../src/infra/agent-events.js";
 
-// Preserve the synchronous v2026.9.8 observer contract and its awaited companions.
 type Context = CoreHandler["context"];
 expectTypeOf<RuntimeHandler["context"]>().toEqualTypeOf<Context>();
 expectTypeOf<

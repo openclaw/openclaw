@@ -2,30 +2,19 @@ import { describe, expect, it } from "vitest";
 import { resolveDiscordPresenceUpdate } from "./presence.js";
 
 describe("resolveDiscordPresenceUpdate", () => {
-  it("returns online presence when no config is provided", () => {
-    expect(resolveDiscordPresenceUpdate({})).toEqual({
-      status: "online",
-      activities: [],
-      since: null,
-      afk: false,
-    });
-  });
+  const online = { status: "online", activities: [], since: null, afk: false };
 
-  it("uses configured status", () => {
-    expect(resolveDiscordPresenceUpdate({ status: "dnd" })).toEqual({
-      status: "dnd",
-      activities: [],
-      since: null,
-      afk: false,
-    });
+  it.each([
+    { config: {}, expected: online },
+    { config: { status: "dnd" }, expected: { ...online, status: "dnd" } },
+  ] as const)("sets $expected.status presence without activity", ({ config, expected }) => {
+    expect(resolveDiscordPresenceUpdate(config)).toEqual(expected);
   });
 
   it("includes custom activity by default", () => {
     expect(resolveDiscordPresenceUpdate({ activity: "Helping humans" })).toEqual({
-      status: "online",
+      ...online,
       activities: [{ type: 4, name: "Custom Status", state: "Helping humans" }],
-      since: null,
-      afk: false,
     });
   });
 
@@ -43,10 +32,8 @@ describe("resolveDiscordPresenceUpdate", () => {
         activityUrl: "https://twitch.tv/test",
       }),
     ).toEqual({
-      status: "online",
+      ...online,
       activities: [{ type: 1, name: "Live", url: "https://twitch.tv/test" }],
-      since: null,
-      afk: false,
     });
   });
 });

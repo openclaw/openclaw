@@ -51,6 +51,7 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     status: { enabled: true, triggersEnabled: true, jobs: overrides.jobs?.length ?? 0 },
     jobs: [],
     error: null,
+    statusError: null,
     notice: null,
     busy: false,
     form: { ...DEFAULT_CRON_FORM },
@@ -70,7 +71,6 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     runsState: "ready",
     runsError: null,
     runsHasMore: false,
-    scriptOffer: null,
     runsLoadingMore: false,
     runsStatuses: [],
     runsDeliveryStatuses: [],
@@ -92,7 +92,7 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     onClone: () => undefined,
     onToggle: () => undefined,
     onRun: () => undefined,
-    onSwitchToScript: () => undefined,
+    onApplyReviewOffer: () => undefined,
     onRemove: async () => undefined,
     onLoadMoreRuns: () => undefined,
     onRetryRuns: () => undefined,
@@ -149,7 +149,6 @@ const SENTENCE_FREQUENCY: Record<string, string> = {
   event: "event",
 };
 
-/** Chooses a schedule kind from the frequency menu. */
 export function chooseSchedule(root: Pick<ParentNode, "querySelector">, kind: string) {
   getElement(root, '[data-test-id="cron-schedule-frequency"]', HTMLElement).click();
   getElement(

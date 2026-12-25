@@ -62,7 +62,7 @@ export type SessionUsageRollupData = {
   untimestamped: SessionUsageUntimestampedRollup;
 };
 
-type SessionUsageRollupContribution = {
+export type SessionUsageRollupContribution = {
   timestamp?: number;
   role?: "user" | "assistant";
   durationMs?: number;
@@ -72,9 +72,7 @@ type SessionUsageRollupContribution = {
   toolNames: string[];
   toolResultCounts: { total: number; errors: number };
   usageTotals?: CostUsageTotals;
-  /** True when the scan resolved canonical navigation and owns the cursor. */
   navigated?: boolean;
-  /** This row's own user turn on its canonical path, when navigation named one. */
   userTimestamp?: number;
 };
 
@@ -195,8 +193,21 @@ function mergeModels(target: Map<string, SessionModelUsage>, models: SessionMode
 export function appendSessionUsageRollupContribution(
   rollup: SessionUsageRollupData,
   contribution: SessionUsageRollupContribution,
+  sink?: (contribution: SessionUsageRollupContribution) => void,
 ): void {
   const timestamp = contribution.timestamp;
+  const userTimestamp = contribution.navigated
+    ? contribution.userTimestamp
+    : rollup.lastUserTimestamp;
+  if (!contribution.navigated && contribution.role === "user" && timestamp !== undefined) {
+    rollup.lastUserTimestamp = timestamp;
+  }
+  if (sink) {
+    contribution.navigated = true;
+    contribution.userTimestamp = userTimestamp;
+    sink(contribution);
+    return;
+  }
   const timedBucket =
     timestamp === undefined
       ? undefined
@@ -245,32 +256,17 @@ export function appendSessionUsageRollupContribution(
     return;
   }
   if (contribution.role === "assistant") {
-    // Latency follows the turn this reply answers: its own canonical user ancestor,
-    // whichever branch it belongs to. A flat transcript and an appended tail have
-    // no navigation to resolve, so they measure from the running cursor.
-    const sourceUserTimestamp =
-      contribution.durationMs !== undefined
-        ? undefined
-        : contribution.navigated === true
-          ? contribution.userTimestamp
-          : rollup.lastUserTimestamp;
     const latencyMs =
       contribution.durationMs ??
-      (sourceUserTimestamp !== undefined
-        ? Math.max(0, timedBucket.timestampMs - sourceUserTimestamp)
+      (userTimestamp !== undefined
+        ? Math.max(0, timedBucket.timestampMs - userTimestamp)
         : undefined);
     if (latencyMs !== undefined && Number.isFinite(latencyMs) && latencyMs <= MAX_LATENCY_MS) {
       addLatencyValue(timedBucket.latency, latencyMs, contribution.usageTotals);
     }
   }
-  if (contribution.role === "user" && contribution.navigated !== true) {
-    // Without navigation facts the file order is the branch; a navigated scan
-    // publishes the active path's own cursor once it has read every row.
-    rollup.lastUserTimestamp = timedBucket.timestampMs;
-  }
 }
 
-/** Fold already parsed contributions without retaining their event timestamps. */
 export function mergeSessionUsageRollupBucket(
   target: SessionUsageRollupBucket,
   source: SessionUsageRollupBucket,
@@ -350,6 +346,8 @@ function addQuarterHourTokens(
   target.output += source.output;
   target.cacheRead += source.cacheRead;
   target.cacheWrite += source.cacheWrite;
+  target.cacheUnmeasuredInput =
+    (target.cacheUnmeasuredInput ?? 0) + (source.cacheUnmeasuredInput ?? 0);
   target.totalTokens += source.totalTokens;
   target.totalCost += source.totalCost;
 }
@@ -451,7 +449,6 @@ function mergeMessageCountSummaries(
 
 type LatencyFields = Omit<SessionLatencyStats, "p95Ms"> & { p95Ms?: number };
 
-// Daily rows carry no p95, so their merge has none either.
 function mergeLatencyStats(
   left: SessionLatencyStats | undefined,
   right: SessionLatencyStats | undefined,
@@ -549,7 +546,6 @@ export function createSessionCostSummaryAccumulator(
       dailyModels.add(source.dailyModelUsage);
       target.messageCounts = mergeMessageCountSummaries(target.messageCounts, source.messageCounts);
 
-      // Later count ties inherit the preceding ranking, so tools still fold after each instance.
       const tools = new Map<string, number>();
       mergeTools(tools, target.toolUsage?.tools ?? []);
       mergeTools(tools, source.toolUsage?.tools ?? []);
@@ -631,9 +627,19 @@ export function buildSessionCostSummaryFromRollup(params: {
 
     dailyMessages.add([{ date: dayKey, ...bucket.messageCounts }]);
     quarterMessages.add([{ ...quarter, ...bucket.messageCounts }]);
-    const { input, output, cacheRead, cacheWrite, totalTokens, totalCost } = bucket.totals;
+    const { input, output, cacheRead, cacheWrite, cacheUnmeasuredInput, totalTokens, totalCost } =
+      bucket.totals;
     quarterTokens.add([
-      { ...quarter, input, output, cacheRead, cacheWrite, totalTokens, totalCost },
+      {
+        ...quarter,
+        input,
+        output,
+        cacheRead,
+        cacheWrite,
+        cacheUnmeasuredInput,
+        totalTokens,
+        totalCost,
+      },
     ]);
     dailyModels.add(
       bucket.models.map((model) => ({

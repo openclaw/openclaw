@@ -56,7 +56,6 @@ const readyResult = (sessionKey: unknown) => ({
   created: true,
 });
 
-/** In-memory Gateway with the create-or-adopt and replay semantics of the real methods. */
 async function welcomeHarness(grants: VisitorGrant[], config: OpenClawConfig = gatewayConfig) {
   const fixture = visitorFixture({ grants, gatewayConfig: config, emails: [EMAIL] });
   await fixture.service.initialize();
@@ -158,7 +157,6 @@ describe("visitor-access.welcome.ensure", () => {
       mentions: [{ profileId: JOSH.profileId, start: 50, end: 55 }],
       idempotencyKey: `visitor-welcome:${grant.grantId}`,
     });
-    expect(message.text.slice(50, 55)).toBe("@Josh");
     expect(message.text).toBe(
       [
         "Hi, I'm Mantis. Welcome to OpenClaw, Sam Rivera.",
@@ -182,7 +180,6 @@ describe("visitor-access.welcome.ensure", () => {
       updatedAt: NOW + 2,
     });
 
-    // Reloads, a restart, and renewal return the same session without setting it up again.
     await expect(h.restart().ensure(guestClient(grant.grantId!))).resolves.toEqual({
       ...result,
       created: false,
@@ -270,7 +267,6 @@ describe("visitor-access.welcome.ensure", () => {
   });
 
   it("gives a grant recorded by v2026.10.6, without inviter or onboarding, a generic welcome", async () => {
-    // Shape the v2026.10.6 visitor_invite tool recorded before onboarding metadata existed.
     const legacy = visitorGrant(EMAIL, { invitedVia: "agent:main:maintainer", expiresAt: null });
     const h = await welcomeHarness([legacy], {
       gateway: {
@@ -315,7 +311,6 @@ describe("visitor-access.welcome.ensure", () => {
     await gate.entered;
     const reserved = h.fixture.grants.get(EMAIL)?.onboarding;
     expect(reserved).toMatchObject({ state: "pending", welcomeSessionKey: expect.any(String) });
-    // Renewal mid-setup keeps the reservation, so the in-flight setup can still record it.
     await h.fixture.invite({ email: EMAIL, days: 30 });
     expect(h.fixture.grants.get(EMAIL)).toMatchObject({
       grantId: grant.grantId,
@@ -351,7 +346,6 @@ describe("visitor-access.welcome.ensure", () => {
       h.gateway.appendAgentMessage.mockImplementationOnce(async (message) => {
         await gate.wait();
         if (step === "append") {
-          // The Gateway refuses the guest's writes once the admitted grant ends.
           throw new Error("Visitor access ended. Ask a maintainer to renew access.");
         }
         return await append(message);
@@ -369,7 +363,6 @@ describe("visitor-access.welcome.ensure", () => {
       expect(reinvited.grantId).not.toBe(grant.grantId);
       expect(reinvited.onboarding).toEqual({ state: "pending", updatedAt: NOW });
       expect(await h.ensure(reinvited)).toMatchObject({ status: "ready", created: true });
-      // The session created before revocation stays the guest's; the new invitation gets its own.
       expect(h.sessions.size).toBe(2);
       expect(h.messages.size).toBe(step === "append" ? 1 : 2);
     },
@@ -383,7 +376,6 @@ describe("visitor-access.welcome.ensure", () => {
 
     h.sessions.clear();
     expect(await h.ensure()).toEqual({ status: "not_applicable" });
-    // The guest role holds only session scopes; the read it implies must be requested.
     expect(h.gateway.request).toHaveBeenLastCalledWith(
       "sessions.describe",
       { key: first.status === "ready" ? first.sessionKey : "", agentId: "main" },

@@ -76,7 +76,6 @@ async function fixture(
   });
   const copiedPlugin = resolveUpdateCandidatePluginPath(sourceState, stateDir, plugin);
   const copiedShared = resolveUpdateCandidatePluginPath(sourceState, stateDir, shared);
-  // Released 9.4 copied the selected package but omitted this relative sibling.
   await fs.cp(plugin, copiedPlugin, { recursive: true });
   let locator = locatorKind === "file" ? path.join(copiedPlugin, "index.mjs") : copiedPlugin;
   if (locatorKind === "alias") {
@@ -343,7 +342,6 @@ it.each(["undeclared", "dependencies"])(
         `Plugin dependency ${name} is unresolvable inside the temporary update copy`,
       ),
     ]);
-    // Rehearsal inspection must never acquire or parse unrelated ancestor source.
     await fs.writeFile(path.join(ancestor, "index.cjs"), "invalid JavaScript {{{");
     expect(await f.repair()).toEqual(result);
 
@@ -561,7 +559,6 @@ it.each([
       const locator = config.plugins!.load!.paths![0]!;
       const copiedEntry = fileLocator ? locator : path.join(locator, basename);
       expect(await fs.readFile(dependency, "utf8")).toBe(dependencyText);
-      // Removing the original tree makes a live-source fallback fail this proof.
       await fs.rename(repository, path.join(root, "retained-original"));
       await expectExecutable(copiedEntry);
       await expectMissing(path.resolve(path.dirname(copiedEntry), "..", "unrelated.txt"));

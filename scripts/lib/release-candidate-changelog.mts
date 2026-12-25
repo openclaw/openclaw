@@ -1,7 +1,3 @@
-// Owns the release-notes and contribution-record gates a candidate must pass
-// before publication. pnpm release:candidate and the SHA-pinned Full Release
-// Validation dispatch helper both run them; the helper runs under native Node,
-// so this module must stay resolvable without workspace package aliases.
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   CHANGELOG_ATTRIBUTION_NEXT_STEP,
@@ -40,6 +36,16 @@ export function gitIsAncestor(ancestor: string, target: string, cwd = process.cw
     return true;
   }
   if (result.status === 1) {
+    const shallow = execFileSync("git", ["rev-parse", "--is-shallow-repository"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    if (shallow === "true") {
+      throw new Error(
+        `could not establish git ancestry ${ancestor}..${target}: repository is shallow; fetch complete history (git fetch --unshallow) and retry`,
+      );
+    }
     return false;
   }
   throw new Error(
@@ -56,7 +62,6 @@ export function validateCandidateReleaseNotes({
   contributionRecordPath,
 }: StringFields<"changelog" | "repository" | "tag"> & { contributionRecordPath?: string }) {
   if (/-beta\.[1-9][0-9]*$/u.test(tag)) {
-    // New candidates cannot silently reuse cumulative or earlier-beta prose.
     extractChangelogSection(changelog, tag.slice(1));
   }
   const rendered = renderGithubReleaseNotes({
@@ -93,7 +98,6 @@ export function validateCandidateChangelogProvenance({
   loadShippedBaseline?: (ref: string) => { pullRequests: Set<number>; diagnostics?: string[] };
   loadShippedHistoryPullRequests?: (ref: string) => Set<number>;
 }) {
-  // Beta and correction tags may carry their own changelog heading.
   let section: string | undefined;
   let sectionVersion = version;
   const dedicatedVersion = dedicatedSectionVersionForTag(tag);
@@ -101,9 +105,7 @@ export function validateCandidateChangelogProvenance({
     try {
       section = extractChangelogSection(changelog, dedicatedVersion);
       sectionVersion = dedicatedVersion;
-    } catch {
-      // No dedicated section; validate the base section.
-    }
+    } catch {}
   }
   if (section === undefined) {
     section = extractChangelogSection(changelog, version);
@@ -148,15 +150,11 @@ export function validateCandidateChangelogProvenance({
       `CHANGELOG.md contribution record base ${base} is not an ancestor of recorded target ${recordedTarget}`,
     );
   }
-  // The record is generated before its own changelog/finalization commit. Require
-  // reachability so the tag can contain that bounded release-only follow-up.
   if (!isAncestor(recordedTarget, targetSha)) {
     throw new Error(
       `CHANGELOG.md contribution record target ${recordedTarget} is not reachable from release tag ${targetSha}`,
     );
   }
-  // The verifier persists associated and text-linked PR exclusions together.
-  // Revalidate that exact inventory here instead of rediscovering a narrower set from git text.
   const diagnostics: string[] = [];
   const excludedPullRequests = new Set<number>();
   let baselineEvidence: Set<number>[] | undefined;
@@ -180,9 +178,6 @@ export function validateCandidateChangelogProvenance({
         `release contribution record repeats shipped PR exclusions across baselines: ${duplicateExclusions.map((number) => `#${number}`).join(", ")}`,
       );
     }
-    // Stable records can omit work that reached a stable tag through a backport carrier.
-    // Accept the exclusion only when a commit in one of the record's immutable stable
-    // baseline tags cites the PR; the work then shipped and cannot vanish from notes.
     const absent = baseline.pullRequests.filter(
       (number) => !loaded.pullRequests.has(number) && !shippedInAnyBaseline(number),
     );
@@ -217,8 +212,6 @@ export function validateCandidateChangelogProvenance({
   };
 }
 
-// Apply the shared attribution policy only to the selected publication inputs.
-// The standalone repository checker still owns linting the complete archive.
 function validateCandidateChangelogLints(
   releaseChangelog: ReturnType<typeof loadReleaseNotesForTag>,
 ) {
@@ -250,7 +243,6 @@ export function inspectCandidateChangelogRange({
   const git = (...args: string[]) => execFileSync("git", args, { cwd: rootDir, encoding: "utf8" });
   const revList = (...args: string[]) => git("rev-list", ...args).trim();
   const commitCount = recordedTarget === targetSha ? 0 : Number(revList("--count", range));
-  // Walk the commits, including merged branches. A tip-to-tip diff hides reverted changes.
   const excludedPaths = ["CHANGELOG.md", ...changelogPaths].map(
     (path) => `:(exclude,literal)${path}`,
   );
@@ -268,16 +260,16 @@ export function inspectCandidateChangelogRange({
   return { candidate: targetSha, commitCount, latestChangeOutsideChangelog, compareUrl, summary };
 }
 
-export function validateCandidateChangelog({
+export function validateCandidateChangelogSource({
   rootDir,
-  repository,
   tag,
   targetSha,
-}: StringFields<"rootDir" | "repository" | "tag" | "targetSha">) {
+  currentLatest,
+}: StringFields<"rootDir" | "tag" | "targetSha"> & { currentLatest?: string }) {
   const version = releaseNotesVersionForTag(tag);
   const releaseChangelog = loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
   const record = releaseChangelog.record ?? releaseChangelog.section;
-  const previous = frozenStableBaseline(tag, record);
+  const previous = frozenStableBaseline(tag, record, currentLatest);
   if (previous) {
     for (const diagnostic of validateStableCarry({ rootDir, tag, targetSha, previous, record })) {
       console.warn(diagnostic);
@@ -285,20 +277,30 @@ export function validateCandidateChangelog({
   }
   const changelogPaths = validateCandidateChangelogLints(releaseChangelog);
   return {
-    releaseNotesText: releaseChangelog.section,
+    releaseChangelog,
     changelogPaths,
-    releaseNotesCheck: validateCandidateReleaseNotes({
-      changelog: releaseChangelog.section,
-      repository,
-      tag,
-      contributionRecordPath: releaseChangelog.recordPath ?? undefined,
-    }),
     releaseNotesProvenance: validateCandidateChangelogProvenance({
       changelog: releaseChangelog.record ?? releaseChangelog.section,
       version,
       tag,
       targetSha,
       rootDir,
+    }),
+  };
+}
+
+export function validateCandidateChangelog(
+  input: StringFields<"rootDir" | "repository" | "tag" | "targetSha"> & { currentLatest?: string },
+) {
+  const { releaseChangelog, ...source } = validateCandidateChangelogSource(input);
+  return {
+    ...source,
+    releaseNotesText: releaseChangelog.section,
+    releaseNotesCheck: validateCandidateReleaseNotes({
+      changelog: releaseChangelog.section,
+      repository: input.repository,
+      tag: input.tag,
+      contributionRecordPath: releaseChangelog.recordPath ?? undefined,
     }),
   };
 }

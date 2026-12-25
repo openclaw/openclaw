@@ -1,6 +1,13 @@
 import fs from "node:fs/promises";
+import path from "node:path";
+import { DEFAULT_REQUEST_TIMEOUT_MSEC } from "@modelcontextprotocol/client";
+import { detectMime } from "openclaw/plugin-sdk/media-mime";
 import { addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
-import { withTempDownloadPath } from "openclaw/plugin-sdk/temp-path";
+import {
+  resolvePreferredOpenClawTmpDir,
+  withTempDownloadPath,
+  withTempWorkspace,
+} from "openclaw/plugin-sdk/temp-path";
 import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
 import {
   rethrowChromeMcpDocumentError,
@@ -12,6 +19,7 @@ import {
 } from "./chrome-mcp-contracts.js";
 import { extractJsonMessage, extractSnapshot } from "./chrome-mcp-result.js";
 import {
+  ChromeMcpInspectionTimeout,
   callTargetTool,
   getChromeMcpRoutingState,
   resolveChromeMcpSnapshotRef,
@@ -19,30 +27,60 @@ import {
   withChromeMcpTarget,
   type ChromeMcpPinnedTarget,
 } from "./chrome-mcp-routing.js";
+import { buildChromeMcpRouteSnapshot } from "./chrome-mcp.snapshot-result.js";
 import type { ChromeMcpSnapshotNode } from "./chrome-mcp.snapshot.js";
+import { resolveStrictExistingUploadPaths } from "./paths.js";
 import {
-  findValuedSnapshotFields,
+  SNAPSHOT_FIELD_EXPRESSION,
+  SensitiveSnapshotValues,
+  type FieldDescriptor,
+  findSnapshotFields,
+  isPasswordPlaceholder,
   isSensitiveFieldDescriptor,
+  redactSnapshotLabels,
   parseFieldDescriptor,
   redactSnapshotFieldValue,
 } from "./sensitive-field-values.js";
 
 async function redactChromeMcpSensitiveFieldValues(
   target: ChromeMcpPinnedTarget,
-  targetId: string,
+  params: ChromeMcpTargetOperation,
   root: ChromeMcpSnapshotNode,
+  sensitive: SensitiveSnapshotValues,
+  maskedAnchorRefs?: Set<string>,
 ): Promise<void> {
+  const { targetId, signal, timeoutMs } = params;
+  const deadline =
+    performance.now() + (timeoutMs && timeoutMs > 0 ? timeoutMs : DEFAULT_REQUEST_TIMEOUT_MSEC);
+  let retries = 32;
+  const anchors = new Set<ChromeMcpSnapshotNode>();
+  const fieldsToMask: ChromeMcpSnapshotNode[] = [];
+  const collect = (node: ChromeMcpSnapshotNode, descriptor: FieldDescriptor | null = null) => {
+    // Before first fill, an uninspected password looks like any other empty textbox.
+    if (
+      !descriptor &&
+      (isPasswordPlaceholder(node.value) ||
+        (node.role?.trim().toLowerCase() === "textbox" && !String(node.value ?? "")))
+    ) {
+      throw new Error(
+        "Could not inspect a possible password field. Retry the snapshot before revealing any password.",
+      );
+    }
+    if (sensitive.addField(node, descriptor)) {
+      fieldsToMask.push(node);
+    }
+  };
   const groups = new Map<string, Array<{ node: ChromeMcpSnapshotNode; uid: string }>>();
-  for (const node of findValuedSnapshotFields(root)) {
+  for (const node of findSnapshotFields(root)) {
     const ref = node.id;
     if (!ref) {
-      redactSnapshotFieldValue(node);
+      collect(node);
       continue;
     }
     const binding = resolveChromeMcpSnapshotRef(target.session, targetId, ref);
     const documentUid = binding.documentUid;
     if (!documentUid) {
-      redactSnapshotFieldValue(node);
+      collect(node);
       continue;
     }
     const group = groups.get(documentUid) ?? [];
@@ -51,37 +89,90 @@ async function redactChromeMcpSensitiveFieldValues(
   }
 
   for (const [documentUid, group] of groups) {
-    let rawDescriptors: unknown;
-    try {
-      rawDescriptors = extractJsonMessage(
-        await target.callTool("evaluate_script", {
-          pageId: target.pageId,
-          function: `(documentRoot, ...elements) => elements.map((element) => {
-            if (!element || element.nodeType !== 1) return null;
-            return {
-              tagName: element.tagName,
-              type: element.getAttribute("type"),
-              autocomplete: element.getAttribute("autocomplete"),
-            };
-          })`,
-          args: [documentUid, ...group.map(({ uid }) => uid)],
-          waitForStableDom: false,
-        }),
-      );
-    } catch (error) {
-      if (target.session.transport.pid === null) {
-        throw error;
-      }
-      rawDescriptors = null;
+    if (documentUid !== target.capturedDocument?.uid) {
+      await target.assertDocumentAllowed?.(documentUid, undefined, deadline);
     }
-    const descriptors = Array.isArray(rawDescriptors) ? rawDescriptors : [];
+    const inspect = async (uids: string[]): Promise<unknown[]> => {
+      signal?.throwIfAborted();
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) {
+        return uids.map(() => null);
+      }
+      try {
+        const result = extractJsonMessage(
+          await target.callTool(
+            "evaluate_script",
+            {
+              pageId: target.pageId,
+              function: `(documentRoot, ...elements) => elements.map(${SNAPSHOT_FIELD_EXPRESSION})`,
+              args: [documentUid, ...uids],
+              waitForStableDom: false,
+            },
+            { signal, timeoutMs: remaining, preserveSessionOnTimeout: true },
+          ),
+        );
+        if (Array.isArray(result)) {
+          return result;
+        }
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (target.session.transport.pid === null) {
+          throw error;
+        }
+        if (error instanceof ChromeMcpInspectionTimeout) {
+          return uids.map(() => null);
+        }
+      }
+      if (uids.length === 1 || retries < 2) {
+        return uids.map(() => null);
+      }
+      retries -= 2;
+      const mid = Math.floor(uids.length / 2);
+      return [...(await inspect(uids.slice(0, mid))), ...(await inspect(uids.slice(mid)))];
+    };
+    const descriptors = await inspect(group.map(({ uid }) => uid));
     for (const [index, { node }] of group.entries()) {
       const descriptor = parseFieldDescriptor(descriptors[index]);
+      if (
+        maskedAnchorRefs &&
+        documentUid === target.capturedDocument?.uid &&
+        (!descriptor ||
+          descriptor.tagName.toLowerCase() === "a" ||
+          node.role?.toLowerCase() === "link")
+      ) {
+        anchors.add(node);
+      }
       if (!descriptor || isSensitiveFieldDescriptor(descriptor)) {
-        redactSnapshotFieldValue(node);
+        collect(node, descriptor);
       }
     }
   }
+  for (const field of fieldsToMask) {
+    redactSnapshotFieldValue(field, sensitive);
+  }
+  redactSnapshotLabels(
+    [root],
+    sensitive,
+    (node) => {
+      if (typeof node.value === "string") {
+        node.value = sensitive.redactSelection(node.role, node.value);
+      }
+      if (node.description) {
+        node.description = sensitive.redact(node.description);
+      }
+      return {
+        role: node.role?.toLowerCase() ?? "",
+        name: node.name ?? "",
+        children: node.children ?? [],
+      };
+    },
+    (node, name) => {
+      if (node.id && anchors.has(node)) {
+        maskedAnchorRefs?.add(node.id);
+      }
+      node.name = name;
+    },
+  );
 }
 
 export async function focusChromeMcpTab(
@@ -117,9 +208,6 @@ export async function closeChromeMcpTab(
     },
     async (target) => {
       await target.callTool("close_page", { pageId: target.pageId });
-      // Retire inside the same operation lock so queued work cannot dispatch
-      // against a closed page id. A later list gets a new opaque handle even if
-      // Chrome reuses that numeric id.
       const routing = getChromeMcpRoutingState(target.session);
       routing.targetIdByPageId.delete(target.pageId);
       routing.snapshotsByTarget.delete(targetId);
@@ -171,28 +259,37 @@ export function resolveChromeMcpNavigateCallTimeoutMs(timeoutMs: number): number
 
 export async function takeChromeMcpSnapshot(
   params: ChromeMcpTargetOperation,
+  sensitive = new SensitiveSnapshotValues(),
+  maskedAnchorRefs?: Set<string>,
 ): Promise<ChromeMcpSnapshotNode> {
   return await withChromeMcpTarget(params, async (target) => {
-    const routing = getChromeMcpRoutingState(target.session);
-    routing.snapshotsByTarget.delete(params.targetId);
-    const result = await target.callTool("take_snapshot", { pageId: target.pageId });
-    const { root, documentUid } = registerChromeMcpSnapshot(
-      target.session,
-      params.targetId,
-      result,
-    );
-    try {
-      await target.assertDocumentAllowed?.(documentUid);
-      await redactChromeMcpSensitiveFieldValues(target, params.targetId, root);
-      return root;
-    } catch (error) {
-      routing.snapshotsByTarget.delete(params.targetId);
-      throw error;
-    }
+    const root = await captureChromeMcpTree(params.targetId, target);
+    await redactChromeMcpSensitiveFieldValues(target, params, root, sensitive, maskedAnchorRefs);
+    return root;
   });
 }
 
-/** Run document-bound evaluations without releasing the target/session lock. */
+export async function captureChromeMcpLabelRefs(targetId: string, target: ChromeMcpPinnedTarget) {
+  const root = await captureChromeMcpTree(targetId, target);
+  const { refs, truncated } = buildChromeMcpRouteSnapshot({ root });
+  return { refs: Object.keys(refs), truncated };
+}
+
+export async function probeChromeMcpSnapshot(params: ChromeMcpTargetOperation): Promise<void> {
+  await withChromeMcpTarget(params, async (target) => {
+    await captureChromeMcpTree(params.targetId, target);
+  });
+}
+
+async function captureChromeMcpTree(targetId: string, target: ChromeMcpPinnedTarget) {
+  const routing = getChromeMcpRoutingState(target.session);
+  routing.snapshotsByTarget.delete(targetId);
+  const result = await target.callTool("take_snapshot", { pageId: target.pageId });
+  const { root, documentUid } = registerChromeMcpSnapshot(target.session, targetId, result);
+  target.capturedDocument = { uid: documentUid };
+  return root;
+}
+
 export async function withChromeMcpDocument<T>(
   params: ChromeMcpTargetOperation,
   task: (document: { evaluate: (fn: string) => Promise<unknown> }) => Promise<T>,
@@ -236,7 +333,6 @@ export type ChromeMcpScreenshotOptions = {
   format?: "png" | "jpeg";
 };
 
-/** Capture within an existing target operation, including its snapshot ref lifetime. */
 export async function takeChromeMcpScreenshotOnTarget(
   params: ChromeMcpTargetOperation & ChromeMcpScreenshotOptions,
   target: ChromeMcpPinnedTarget,
@@ -245,9 +341,6 @@ export async function takeChromeMcpScreenshotOnTarget(
     { prefix: "openclaw-chrome-mcp", fileName: "screenshot" },
     async (filePath) => {
       const format = params.format ?? "png";
-      // A fresh MCP snapshot replaces its UID table, invalidating live clip
-      // refs and label cleanup. Keep the canonical snapshot's document binding.
-      // Quarantine the screenshot until that same document is admitted.
       const documentUid = target.assertDocumentAllowed
         ? (getChromeMcpRoutingState(target.session).snapshotsByTarget.get(params.targetId)
             ?.documentUid ??
@@ -260,7 +353,9 @@ export async function takeChromeMcpScreenshotOnTarget(
           "Could not identify the screenshot page. Take a new snapshot and try again.",
         );
       }
-      await target.assertDocumentAllowed?.(documentUid);
+      if (documentUid) {
+        target.capturedDocument = { uid: documentUid };
+      }
       await target.callTool(
         "take_screenshot",
         {
@@ -276,7 +371,6 @@ export async function takeChromeMcpScreenshotOnTarget(
         },
         params,
       );
-      await target.assertDocumentAllowed?.(documentUid);
       return await fs.readFile(`${filePath}.${format}`);
     },
   );
@@ -316,7 +410,6 @@ export async function clickChromeMcpCoords(
   });
 }
 
-/** Select an HTML option by value; MCP fill selects by visible label instead. */
 export async function selectChromeMcpOption(
   params: ChromeMcpTargetOperation & { uid: string; value: string },
 ): Promise<void> {
@@ -378,10 +471,61 @@ export async function dragChromeMcpElement(
 export async function uploadChromeMcpFile(
   params: ChromeMcpTargetOperation & { uid: string; filePaths: string[] },
 ): Promise<void> {
-  await callTargetTool(params, "upload_file", (session) => ({
-    uid: resolveChromeMcpSnapshotRef(session, params.targetId, params.uid).uid,
-    filePaths: params.filePaths,
-  }));
+  await withChromeMcpTarget(params, async (target) => {
+    const uid = resolveChromeMcpSnapshotRef(target.session, params.targetId, params.uid).uid;
+    if (!target.profileOptions.browserUrl) {
+      await target.callTool("upload_file", {
+        pageId: target.pageId,
+        uid,
+        filePaths: params.filePaths,
+      });
+      return;
+    }
+    const resolved = await resolveStrictExistingUploadPaths({ requestedPaths: params.filePaths });
+    if (!resolved.ok) {
+      throw new Error(resolved.error);
+    }
+    await withTempWorkspace(
+      {
+        rootDir: resolvePreferredOpenClawTmpDir(),
+        prefix: "upload-",
+      },
+      async (workspace) => {
+        const staging = await workspace.store.root();
+        const localFilePaths: string[] = [];
+        const mimeTypes: string[] = [];
+        const prefix = Buffer.allocUnsafe(1024 * 1024);
+        for (const [index, filePath] of resolved.paths.entries()) {
+          params.signal?.throwIfAborted();
+          const relativePath = path.join(String(index), path.basename(filePath));
+          await staging.copyIn(relativePath, filePath, {
+            signal: params.signal,
+            preserveMetadata: true,
+            sourceHardlinks: "reject",
+            mode: 0o600,
+            durable: false,
+          });
+          await using source = await staging.open(relativePath);
+          const { bytesRead } = await source.handle.read(prefix, 0, prefix.length, 0);
+          mimeTypes.push(
+            (await detectMime({ buffer: prefix.subarray(0, bytesRead), filePath })) ??
+              "application/octet-stream",
+          );
+          localFilePaths.push(source.realPath);
+        }
+        await target.callTool("upload_file", {
+          pageId: target.pageId,
+          uid,
+          localFilePaths,
+          mimeTypes,
+          transferTimeoutMs:
+            params.timeoutMs && params.timeoutMs > 0
+              ? params.timeoutMs
+              : DEFAULT_REQUEST_TIMEOUT_MSEC,
+        });
+      },
+    );
+  });
 }
 
 export async function pressChromeMcpKey(
@@ -409,9 +553,6 @@ export async function evaluateChromeMcpScript(
       (ref) => resolveChromeMcpSnapshotRef(target.session, params.targetId, ref).uid,
     );
     const url = await target.assertDocumentAllowed?.(args?.[0]);
-    // The renderer performs the final comparison in the same invocation as
-    // caller code. A navigation during MCP dispatch must not run that code in
-    // a replacement document. UID arguments retain their native frame binding.
     const fn =
       url === undefined
         ? params.fn

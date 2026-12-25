@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Freeze one published stable repository release for both native client builds.
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
@@ -55,8 +54,6 @@ export async function selectStableReleaseSource({
   ) {
     throw new Error("Client source requires a published stable repository release");
   }
-  // Validate the tag before it becomes an API path. Do not use target_commitish:
-  // GitHub commonly stores a moving branch name there, not the released commit.
   validateStableReleaseSource(
     { schema: 1, targetSha, dispatchId, tag: release.tag_name, sourceSha: "0".repeat(40) },
     targetSha,

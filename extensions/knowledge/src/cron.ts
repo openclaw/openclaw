@@ -1,9 +1,3 @@
-/**
- * Five-field cron expressions (minute hour day-of-month month day-of-week)
- * evaluated in an IANA time zone. Supports *, numbers, ranges, lists and
- * steps; day-of-month and day-of-week combine with cron's OR rule when both
- * are restricted. Only the Knowledge maintenance schedule uses this.
- */
 type Field = { values: Set<number>; any: boolean };
 export type Cron = ReturnType<typeof parseCron>;
 type Wall = ReturnType<typeof wall>;
@@ -38,7 +32,6 @@ function field(source: string, [min, max]: [number, number]): Field {
   return { values, any: source === "*" };
 }
 
-/** Parse and validate an expression and time zone; throws a readable error. */
 export function parseCron(expr: string, timeZone: string) {
   const parts = expr.trim().split(/\s+/u);
   if (parts.length !== 5) {
@@ -103,30 +96,18 @@ function dayMatches(cron: Cron, w: Wall) {
   return cron.dom.any || cron.dow.any ? dom && dow : dom || dow;
 }
 
-// Civil date part of a wall key ("YYYY-M-D").
 function civilDay(w: Wall) {
   return w.key.slice(0, w.key.indexOf(" "));
 }
 
-/**
- * First matching minute strictly after `afterMs`, as UTC ms. A wall-clock
- * minute repeated by a daylight-saving fall-back fires once (its first
- * occurrence); a skipped one does not fire. A day skip that lands after
- * local midnight steps back to that midnight.
- */
 export function nextRun(cron: Cron, afterMs: number): number {
   let t = Math.floor(afterMs / MINUTE) * MINUTE + MINUTE;
   const seen = wall(afterMs, cron.timeZone).key;
   for (let i = 0; i < 600_000; i++) {
     const w = wall(t, cron.timeZone);
-    // Skip whole wall days or hours that cannot match.
     if (!dayMatches(cron, w)) {
       t += ((23 - w.hour) * 60 + (60 - w.minute)) * MINUTE;
       const landed = wall(t, cron.timeZone);
-      // A spring-forward civil day is shorter than 24h, so this span lands
-      // after local midnight and would never test that day. Step back when
-      // the date advanced and that midnight exists. A fall-back day stays on
-      // the same date.
       if ((landed.hour !== 0 || landed.minute !== 0) && civilDay(landed) !== civilDay(w)) {
         const midnight = t - (landed.hour * 60 + landed.minute) * MINUTE;
         const mid = wall(midnight, cron.timeZone);

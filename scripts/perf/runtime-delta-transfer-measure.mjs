@@ -1,15 +1,3 @@
-/**
- * Run real generated guest installers over the grant-authorized artifact route, sharing a
- * throttled loopback uplink. Inputs are two adjacent real builds, the older build's
- * credential-free offline setup JSON, and before/after generated online setup JSON.
- * Setup URLs use http://127.0.0.1:1/node and /worker; only origins/tokens are substituted.
- * node --import ./scripts/tsx.mjs scripts/perf/runtime-delta-transfer-measure.mjs \
- *   --artifacts /absolute/builds --before /absolute/before.json --after /absolute/after.json \
- *   --seed /absolute/seed.json --output /absolute/new-results
- * Default: one warm-up pair, five measured pairs, serial ABAB, 1,400,000 bytes/s shared.
- * Acceptance: at least 75% fewer response bytes and lower median wall time, with identical
- * target manifest pins and worker archive hashes. This excludes cloud boot/lazy EBS reads.
- */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -28,6 +16,8 @@ const { values } = parseArgs({
     before: { type: "string" },
     after: { type: "string" },
     seed: { type: "string" },
+    "seed-home": { type: "string" },
+    "bytes-per-second": { type: "string", default: "1400000" },
     output: { type: "string" },
     runs: { type: "string", default: "5" },
     install: { type: "string", default: "bundle" },
@@ -40,6 +30,8 @@ for (const key of ["artifacts", "before", "after", "seed", "output"]) {
 }
 const runs = Number(values.runs);
 assert(Number.isSafeInteger(runs) && runs >= 1);
+const bytesPerSecond = Number(values["bytes-per-second"]);
+assert(Number.isFinite(bytesPerSecond) && bytesPerSecond > 0);
 assert(values.install === "bundle" || values.install === "npm");
 const byteReduction = Number(values["min-byte-reduction"]);
 assert(Number.isFinite(byteReduction) && byteReduction >= 0 && byteReduction < 1);
@@ -126,7 +118,7 @@ const proxy = http.createServer((req, res) => {
       const throttle = new Transform({
         transform(chunk, _encoding, done) {
           const now = performance.now();
-          nextByteAt = Math.max(now, nextByteAt) + (chunk.length / 1_400_000) * 1000;
+          nextByteAt = Math.max(now, nextByteAt) + (chunk.length / bytesPerSecond) * 1000;
           setTimeout(
             () => {
               activeBytes += chunk.length;
@@ -146,6 +138,10 @@ const proxy = http.createServer((req, res) => {
 });
 const origin = await listen(proxy);
 const run = promisify(execFile);
+const copyTree = (source, destination) =>
+  process.platform === "darwin"
+    ? run("/bin/cp", ["-cR", source, destination])
+    : fs.cp(source, destination, { recursive: true });
 const execute = async (setup, home) =>
   run("/bin/sh", ["-c", setup.command], {
     env: { HOME: home, PATH: process.env.PATH, ...setup.forwardedEnv },
@@ -154,13 +150,17 @@ const execute = async (setup, home) =>
 const samples = [];
 try {
   const seedHome = path.join(output, "seed-home");
-  await fs.mkdir(seedHome);
-  const seedResult = await execute(seed, seedHome);
-  await fs.writeFile(path.join(output, "seed.log"), seedResult.stdout + seedResult.stderr);
+  if (values["seed-home"]) {
+    await copyTree(values["seed-home"], seedHome);
+  } else {
+    await fs.mkdir(seedHome);
+    const seedResult = await execute(seed, seedHome);
+    await fs.writeFile(path.join(output, "seed.log"), seedResult.stdout + seedResult.stderr);
+  }
   for (let pair = 0; pair <= runs; pair++) {
     for (const variant of ["before", "after"]) {
       const home = path.join(output, "home-" + pair + "-" + variant);
-      await fs.cp(seedHome, home, { recursive: true });
+      await copyTree(seedHome, home);
       const setup = structuredClone(setups[variant]);
       setup.command = setup.command.replaceAll("http://127.0.0.1:1", origin);
       const owner = new AbortController();
@@ -240,7 +240,7 @@ try {
           JSON.stringify(
             {
               rule: `>=${byteReduction * 100}% fewer response bytes and lower median installer wall time, same runtime verification`,
-              rateBytesPerSecond: 1_400_000,
+              rateBytesPerSecond: bytesPerSecond,
               artifacts: Object.fromEntries(
                 Object.entries(artifacts).map(([key, { manifest: _manifest, ...artifact }]) => [
                   key,

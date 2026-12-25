@@ -30,7 +30,6 @@ let state: OpenClawTestState;
 let getReplyFromConfig: typeof import("./get-reply.js").getReplyFromConfig;
 let resolveAgentWorkspaceDirMock: typeof import("../../agents/agent-scope.js").resolveAgentWorkspaceDir;
 let resolveDefaultModelMock: typeof import("./directive-handling.defaults.js").resolveDefaultModel;
-let resolveChannelModelOverrideMock: typeof import("../../channels/model-overrides.js").resolveChannelModelOverride;
 let resolveModelRefFromStringMock: typeof import("../../agents/model-selection.js").resolveModelRefFromString;
 let runPreparedReplyMock: typeof import("./get-reply-run.js").runPreparedReply;
 
@@ -38,6 +37,7 @@ async function observeReplySelection(
   fixture: Omit<turn.TurnModelDifferentialFixture, "expected">,
   sessionKey: string,
   options?: Parameters<typeof getReplyFromConfig>[1],
+  profilePreparation: "prepared" | "deferred" = "prepared",
 ): Promise<turn.TurnModelSelectionVerdict> {
   const storePath = path.join(state.sessionsDir("main"), "sessions.json");
   expect(
@@ -93,11 +93,15 @@ async function observeReplySelection(
     vi.mocked(runPreparedReplyMock).mock.calls[0]?.[0],
     `reply path did not prepare a run for ${fixture.name}`,
   );
-  expect(selected.preparedModelProfile?.modelProfile.resolved.context).toMatchObject({
-    providerId: selected.provider,
-    canonicalModelId: selected.model,
-    task: "chat",
-  });
+  if (profilePreparation === "deferred") {
+    expect(selected.preparedModelProfile).toBeUndefined();
+  } else {
+    expect(selected.preparedModelProfile?.modelProfile.resolved.context).toMatchObject({
+      providerId: selected.provider,
+      canonicalModelId: selected.model,
+      task: "chat",
+    });
+  }
   return turn.turnModelVerdict(
     { provider: selected.provider, model: selected.model },
     fixture.locked ? "locked" : undefined,
@@ -110,8 +114,6 @@ beforeAll(async () => {
     await import("../../agents/agent-scope.js"));
   ({ resolveDefaultModel: resolveDefaultModelMock } =
     await import("./directive-handling.defaults.js"));
-  ({ resolveChannelModelOverride: resolveChannelModelOverrideMock } =
-    await import("../../channels/model-overrides.js"));
   ({ resolveModelRefFromString: resolveModelRefFromStringMock } =
     await import("../../agents/model-selection.js"));
   ({ runPreparedReply: runPreparedReplyMock } = await import("./get-reply-run.js"));
@@ -122,15 +124,9 @@ beforeEach(async () => {
     label: "turn-model-reply",
     env: { OPENCLAW_TEST_FAST: "1" },
   });
-  const actualChannelModel = await vi.importActual<
-    typeof import("../../channels/model-overrides.js")
-  >("../../channels/model-overrides.js");
   const actualModelSelection = await vi.importActual<
     typeof import("../../agents/model-selection.js")
   >("../../agents/model-selection.js");
-  vi.mocked(resolveChannelModelOverrideMock).mockImplementation(
-    actualChannelModel.resolveChannelModelOverride,
-  );
   vi.mocked(resolveModelRefFromStringMock).mockImplementation(
     actualModelSelection.resolveModelRefFromString,
   );
@@ -178,18 +174,29 @@ afterEach(async () => {
   await state.cleanup();
 });
 
-it("prepares the final reply candidate before requesting its thinking defaults", async () => {
-  const prepareProfile = vi.spyOn(profileSelection, "prepareCandidateModelProfile");
+it("prepares the provisional reply profile before requesting its thinking defaults", async () => {
+  const prepareProfile = vi.spyOn(profileSelection, "prepareProvisionalModelProfile");
   const resolveDirectives = expectDefined(
     mocks.resolveReplyDirectives.getMockImplementation(),
     "directive fixture",
   );
   mocks.resolveReplyDirectives.mockImplementation(async (...args) => {
     const directives = await resolveDirectives(...args);
+    const selectedModel = {
+      provider: directives.result.provider,
+      id: directives.result.model,
+      name: "Selected",
+      parameterCount: 1_000_000_000,
+    };
+    directives.result.modelState.allowedModelCatalog = [selectedModel];
     const resolveLevels = directives.result.resolveModelLevels;
-    directives.result.resolveModelLevels = async () => {
+    directives.result.resolveModelLevels = async (
+      preparedModelProfile: ReturnType<typeof profileSelection.prepareProvisionalModelProfile>,
+    ) => {
       expect(prepareProfile).toHaveBeenCalledOnce();
-      return resolveLevels();
+      expect(prepareProfile.mock.calls[0]?.[0].selectedModel).toBe(selectedModel);
+      expect(preparedModelProfile).toBe(prepareProfile.mock.results[0]?.value);
+      return resolveLevels(preparedModelProfile);
     };
     return directives;
   });
@@ -200,7 +207,8 @@ it("prepares the final reply candidate before requesting its thinking defaults",
 });
 
 it("keeps command-only replies outside profile preparation", async () => {
-  const prepareProfile = vi.spyOn(profileSelection, "prepareCandidateModelProfile");
+  const prepareProfile = vi.spyOn(profileSelection, "prepareProvisionalModelProfile");
+  const prepareCandidate = vi.spyOn(profileSelection, "prepareCandidateModelProfile");
   vi.mocked(runPreparedReplyMock).mockClear();
   mocks.initSessionState.mockResolvedValue(
     replyFixtures.createGetReplySessionState({
@@ -222,6 +230,7 @@ it("keeps command-only replies outside profile preparation", async () => {
     markCompleteReplyConfig({ agents: { defaults: { workspace: state.workspaceDir } } }),
   );
   expect(prepareProfile).not.toHaveBeenCalled();
+  expect(prepareCandidate).not.toHaveBeenCalled();
   expect(runPreparedReplyMock).not.toHaveBeenCalled();
 });
 
@@ -247,6 +256,22 @@ it("selects the live channel exact conversation", async () => {
     turn.turnModelVerdict(turn.TURN_MODEL_LIVE_CHANNEL_REF),
   );
 });
+
+it("uses the channel in the session key after a model reset before the first message", async () => {
+  const model = turn.TURN_MODEL_CHANNEL_REF;
+  await expect(
+    observeReplySelection(
+      {
+        name: "reset before first message",
+        ctx: { Provider: "webchat" },
+        child: { ...turn.createTurnModelEntry({}), modelOverrideSource: "default" },
+        modelByChannel: { discord: { room: turn.turnModelRefLabel(model) } },
+      },
+      "agent:main:discord:channel:room",
+    ),
+  ).resolves.toEqual(turn.turnModelVerdict(model));
+});
+
 const fixtures = turn.TURN_MODEL_DIFFERENTIAL_FIXTURES.filter(
   ({ name }) =>
     name === "explicit turn override" ||
@@ -263,11 +288,16 @@ describe("event turn with its producing run's model", () => {
   const wake = {
     internalEventExecution: { producingRunModel, onStarted: () => {}, onTerminal: () => {} },
   };
-  const observe = (child: SessionEntry, options?: typeof wake) =>
+  const observe = (
+    child: SessionEntry,
+    options?: typeof wake,
+    profilePreparation: "prepared" | "deferred" = "prepared",
+  ) =>
     observeReplySelection(
       { name: "wake", ctx: {}, child, locked: child.modelSelectionLocked },
       "agent:main:wake",
       options,
+      profilePreparation,
     );
 
   it("runs on the producing run's model instead of the agent default", async () => {
@@ -289,6 +319,16 @@ describe("event turn with its producing run's model", () => {
 
   it("keeps a locked session off the producing run's model", async () => {
     const child = turn.createTurnModelEntry({ locked: true });
+    await expect(observe(child, wake, "deferred")).resolves.toMatchObject(
+      turn.TURN_MODEL_DEFAULT_REF,
+    );
+  });
+
+  it("prepares the profile for a plugin-owned locked session", async () => {
+    const child = {
+      ...turn.createTurnModelEntry({ locked: true }),
+      pluginOwnerId: "fixture-plugin",
+    };
     await expect(observe(child, wake)).resolves.toMatchObject(turn.TURN_MODEL_DEFAULT_REF);
   });
 });

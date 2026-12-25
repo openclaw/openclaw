@@ -224,7 +224,6 @@ it.each([
   ["reviews.json", "reviews"],
   ["delivered.json", "delivered"],
 ] as const)("retains malformed UTF-8 in %s before importing", async (filename, target) => {
-  // UTF-8 validation must precede JSON/record parsing for every source owner.
   const filePath = writeLegacy(filename, "");
   const bytes = Buffer.from([0xff]);
   fs.writeFileSync(filePath, bytes);
@@ -396,7 +395,6 @@ it.each([
   await migrateSuccessfully("audit-jsonl");
   expectArchive(filePath, true, source);
   await expectStored("auditMigration", state.REEF_AUDIT_MIGRATION_KEY, undefined);
-  // Runtime readback verifies the head/hash/sequence and entry payloads below.
   await expectStored(
     "head",
     state.REEF_AUDIT_HEAD_KEY,

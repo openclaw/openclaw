@@ -25,7 +25,6 @@ const CLOUD_SETUP_CODE_ENV = "CRABBOX_WORKER_SETUP_CODE";
 const CLOUD_BOOTSTRAP_TOKEN_ENV = "CRABBOX_WORKER_BOOTSTRAP_TOKEN";
 const CLOUD_WORKER_CODEX_ENV = "CRABBOX_WORKER_CODEX_CONFIG";
 
-// Snapshot forks skip profile setup, but providers can inject fresh platform certificates.
 const LINUX_PLATFORM_TRUST_SETUP = `set -eu
 if [ -x /usr/sbin/update-ca-certificates ]; then
   (
@@ -41,8 +40,7 @@ if [ -x /usr/sbin/update-ca-certificates ]; then
   }
 fi
 `;
-// Tolerate brief network pauses while resuming stalls well before the command deadline.
-const CLOUD_BOOTSTRAP_DOWNLOAD_IDLE_TIMEOUT_MS = 2 * 60_000;
+const CLOUD_BOOTSTRAP_DOWNLOAD_IDLE_TIMEOUT_MS = 15_000;
 
 export type CrabboxWorkerNodeEnrollment = Awaited<
   ReturnType<
@@ -60,7 +58,6 @@ export function createCrabboxNodeEnrollmentSetup(params: {
   return createCrabboxNodeSetup({ ...params, nodeBootstrap: params.enrollment.nodeBootstrap });
 }
 
-/** Snapshot-only POSIX command: return the inspection verdict and launch only an exact completion. */
 export function createCrabboxInspectedEnrollmentSetup(params: {
   inspection: string;
   baseCommit: string;
@@ -99,7 +96,6 @@ export function createCrabboxNodeRuntimeSetup(params: {
   return createCrabboxNodeSetup(params);
 }
 
-/** Install verified local runtime archives without enrollment or a logical lease. */
 export function createCrabboxOfflineRuntimeSetup(params: CrabboxOfflineRuntimeSetupOptions): {
   command: string;
   forwardedEnv: Record<string, string>;
@@ -108,7 +104,6 @@ export function createCrabboxOfflineRuntimeSetup(params: CrabboxOfflineRuntimeSe
   return createCrabboxNodeSetup({ ...params, offline: true });
 }
 
-/** Verify the retained cache without repairing, publishing or enrolling it. */
 export function createCrabboxRuntimeCacheVerification(
   params: CrabboxRuntimeInstallationIdentity & { target?: CrabboxOperatingSystem },
 ): { command: string; forwardedEnv: Record<string, string> } {
@@ -178,8 +173,6 @@ function createCrabboxNodeSetup(
           `exec "$1" -e 'process.stdout.write(JSON.stringify({DISPLAY:process.env.DISPLAY,DBUS_SESSION_BUS_ADDRESS:process.env.DBUS_SESSION_BUS_ADDRESS,XDG_RUNTIME_DIR:process.env.XDG_RUNTIME_DIR}))'`,
         ].join("\n")
       : null;
-  // The script receives credentials only through the private forwarded environment.
-  // Its children inherit neither download authority nor the enrollment credential.
   const script = `const fs = require("node:fs");
 const fsp = fs.promises;
 const path = require("node:path");
@@ -328,7 +321,7 @@ setPhase("preparation");
     Object.assign(nodeEnv, JSON.parse(desktop.stdout));
   }
   ${CRABBOX_RUNTIME_VERIFICATION_SOURCE}
-  const runTar = (args) => new Promise((resolve, reject) => {
+  const runTar = (args, packedArchive) => new Promise((resolve, reject) => {
     const child = spawn(process.platform === "win32" ? "tar.exe" : "tar", args, { env: nodeEnv, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
     const output = []; let bytes = 0; let failure;
     const kill = () => {
@@ -346,7 +339,11 @@ setPhase("preparation");
     const timeout = setTimeout(() => { failure = new Error("Cloud worker runtime extraction timed out"); kill(); }, 600000);
     process.once("SIGTERM", cancel); process.once("SIGINT", cancel);
     downloadAbort.signal.addEventListener("abort", stop, { once: true });
-    child.stdout.on("data", (chunk) => {
+    const hash = packedArchive ? crypto.createHash("sha512") : undefined;
+    const compressed = packedArchive ? require("node:zlib").createGzip({ level: 1 }) : undefined;
+    compressed?.on("data", (chunk) => hash.update(chunk));
+    const packing = packedArchive ? require("node:stream/promises").pipeline(child.stdout, compressed, fs.createWriteStream(packedArchive, { flags: "wx", mode: 0o600 }), { signal: downloadAbort.signal }).catch((error) => { failure = error; kill(); }) : undefined;
+    if (!packedArchive) child.stdout.on("data", (chunk) => {
       bytes += chunk.length;
       if (bytes > 32 * 1024 * 1024) { failure = new Error("Cloud worker runtime archive listing exceeds its limit"); kill(); }
       else output.push(chunk);
@@ -354,7 +351,8 @@ setPhase("preparation");
     const stderr = Buffer.alloc(8192); let captured = 0;
     child.stderr.on("data", (chunk) => { captured += chunk.copy(stderr, captured); });
     child.once("error", (error) => { failure = error; });
-    child.once("close", (status, signal) => {
+    child.once("close", async (status, signal) => {
+      await packing;
       clearTimeout(timeout); process.removeListener("SIGTERM", cancel); process.removeListener("SIGINT", cancel);
       downloadAbort.signal.removeEventListener("abort", stop);
       if (failure) return reject(failure);
@@ -363,7 +361,7 @@ setPhase("preparation");
         const end = captured < stderr.length ? captured : Math.max(0, stderr.lastIndexOf("\\n"));
         return reject(subprocessError("Cloud worker runtime archive extraction failed", { status, signal, stderr: stderr.toString("utf8", 0, end) }));
       }
-      resolve(Buffer.concat(output).toString("utf8"));
+      resolve(packedArchive ? hash.digest("base64") : Buffer.concat(output).toString("utf8"));
     });
     if (downloadAbort.signal.aborted) stop();
   });
@@ -405,7 +403,7 @@ setPhase("preparation");
     request.once("response", (response) => response.on("error", () => {}));
     // Observe transport progress without changing when the pinned request may send credentials.
     request.once("socket", (socket) => {
-      socket.setTimeout(${CLOUD_BOOTSTRAP_DOWNLOAD_IDLE_TIMEOUT_MS}, () => request.destroy(Object.assign(new Error("Cloud worker bootstrap download stalled"), { code: "ETIMEDOUT" })));
+      socket.setTimeout(${CLOUD_BOOTSTRAP_DOWNLOAD_IDLE_TIMEOUT_MS}, () => request.destroy(Object.assign(new Error("Cloud worker bootstrap download stalled for 15 seconds without progress"), { code: "ETIMEDOUT" })));
       socket.once("connect", () => { reportPhase(url.protocol === "https:" ? "download TLS" : "download HTTP response"); });
       socket.once("secureConnect", () => { if (!pin) reportPhase("download HTTP response"); });
     });
@@ -600,20 +598,25 @@ setPhase("preparation");
     const downloadedWorker = workerBundle ? path.join(stage, "worker.tgz") : undefined;
     const installDir = existingRuntime ? runtimeDir : path.join(stage, "runtime");
     const overlap = downloadedWorker && !existingRuntime;
+    if (!existingRuntime) fs.mkdirSync(installDir, directoryOptions);
+    // Download only: npm and its scripts still wait for the verified runtime payload.
+    const lockDownload = !existingRuntime && bootstrap.install === "npm" && installLock
+      ? downloadArchive(installLock, tokens.installLock, path.join(installDir, "package-lock.json"), () => {}, true).then(() => undefined, (error) => error)
+      : undefined;
     // Both capabilities expire from issuance; installation must not wait for the worker archive.
     await Promise.allSettled([
       (async () => {
         if (existingRuntime) return;
         const assembledRuntime = await acquireRuntime(archive, stage);
         downloadAbort.signal.throwIfAborted();
-        fs.mkdirSync(installDir, directoryOptions);
         if (bootstrap.install === "npm") {
         let locked = false;
         const warnUnlocked = (reason) => console.error("CRABBOX_WARNING:openclaw-bootstrap-unlocked-install:" + reason);
         if (installLock) {
           try {
             setPhase("lock download");
-            await downloadArchive(installLock, tokens.installLock, path.join(installDir, "package-lock.json"), () => {}, true);
+            const lockError = await lockDownload;
+            if (lockError) throw lockError;
             if (assembledRuntime) {
               const lockPath = path.join(installDir, "package-lock.json");
               const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
@@ -706,6 +709,7 @@ setPhase("preparation");
       }),
       // The runtime branch owns the overlap marker; downloadArchive retains the worker's error phase.
       downloadedWorker ? acquireWorkerArchive(downloadedWorker, overlap ? () => {} : setPhase) : undefined,
+      lockDownload,
     ]);
     // A started npm child must close before either branch can release its staging files.
     if (downloadAbort.signal.aborted) throw downloadAbort.signal.reason;

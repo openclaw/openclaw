@@ -8,7 +8,10 @@ import {
 export type DeferredShellOutcome =
   | { kind: "not-dispatched" }
   | { kind: "exited"; exitCode: number };
-export type RecordDeferredShellOutcome = (outcome: DeferredShellOutcome) => Promise<void>;
+export type RecordDeferredShellOutcome = (
+  outcome: DeferredShellOutcome,
+  options?: { requireAdmittingWriter: true; noticeStored?: boolean },
+) => Promise<void>;
 export type ShellCallReceipt = {
   runId: string;
   callId: string;
@@ -20,8 +23,6 @@ export function bindShellResultObservation<T extends object>(
   result: T,
   receipt: ShellCallReceipt,
 ): T {
-  // Each observation has its own transcript identity, including concurrent or repeated polls.
-  // The shared opaque prefix is the only fact the recovery owner needs.
   const observation = {
     runId: receipt.runId,
     callId: receipt.callId,
@@ -40,7 +41,6 @@ export function shellCallReceipt(runId: string, callId: string): ShellCallReceip
   };
 }
 
-/** Wrappers can carry a child's private provenance; only its own terminal writer may redeem it. */
 export function shellCallResultKey(
   result: unknown,
   runId: string | undefined,

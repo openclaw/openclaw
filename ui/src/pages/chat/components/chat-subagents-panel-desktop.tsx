@@ -39,7 +39,7 @@ function groupLabel(group: Group) {
   );
 }
 
-export type ChatSubagentsPanelDesktopProps = {
+type ChatSubagentsPanelDesktopProps = {
   sessionKey: string;
   agentId: string;
   rows: readonly SubagentsPanelRow[];
@@ -50,14 +50,13 @@ export type ChatSubagentsPanelDesktopProps = {
   nextPageViews: readonly ChildView[];
   canShowEmpty: boolean;
   formatCount: (count: number) => string;
-  pageNotice: JSX.Element;
+  pageNotice: (scrollPort: () => HTMLDivElement) => JSX.Element;
   moreLabel: (view: ChildView) => string;
   loadingMore: boolean;
   onLoadMore: (view: ChildView) => Promise<void>;
   nativeSnapshot?: SubagentsPanelData["nativeSnapshot"];
   nativeError?: SubagentsPanelData["nativeError"];
   active: boolean;
-  /** Whether Show more has revealed all loaded Done families. */
   doneExpanded?: boolean;
   onDoneExpandedChange?: (expanded: boolean) => void;
   onRefresh: () => void;
@@ -77,7 +76,6 @@ function groupFor(row: SubagentsPanelRow): Group {
       : (endedWithoutFinishing(row.session) ?? "done");
 }
 
-/** What a paused subagent waits on; undefined when it is not paused or waits on children. */
 export function pausedSubagentStatus(row: GatewaySessionRow): string | undefined {
   const background = Boolean(row.backgroundProcessCount);
   return row.subagentRunState === "paused" && (background || !row.hasActiveSubagentRun)
@@ -226,11 +224,9 @@ function DesktopRow(props: {
   );
 }
 
-/** Retained by the panel owner while a child is open; execution remains in SubagentsPanelData. */
 export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps) {
   const id = createUniqueId();
   const scope = createMemo(() => JSON.stringify([props.sessionKey, props.agentId]));
-  // Disclosure/reveal and return targets belong to this session's local interaction state.
   const [navigation, setNavigation] = createStore<{
     scope: string;
     doneOpen: boolean;
@@ -261,7 +257,6 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
   createPendingFocus(
     () => {
       const target = navigation.returnTarget;
-      // The focus callback consumes plain facts, not nested store reads.
       return {
         active: props.active,
         target: target && { button: target.button, scrollTop: target.scrollTop },
@@ -273,7 +268,6 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
       focus: ({ target }) => {
         if (target) {
           content.scrollTop = target.scrollTop;
-          // A child may disappear while open; retain a focus destination in the list.
           (target.button.isConnected ? target.button : content).focus({ preventScroll: true });
           setNavigation((draft) => {
             delete draft.returnTarget;
@@ -287,7 +281,6 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
     const layout = new Map<string, { hasChildren: boolean; rails: readonly number[] }>();
     const continuing = new Set<number>();
     let nextDepth = 0;
-    // The rows are in depth-first order. A shallower row ends the deeper sibling rails.
     for (const row of props.rows.toReversed()) {
       const depth = row.depth ?? 0;
       for (const level of continuing) {
@@ -470,7 +463,7 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
             )}
           </For>
         </Show>
-        {props.pageNotice}
+        {props.pageNotice(() => content)}
         <For each={["working", "finished"] as const}>
           {(view) => (
             <Show

@@ -12,9 +12,6 @@ function jwt(claims: Record<string, unknown>): string {
   return `${part({ alg: "EdDSA" })}.${part(claims)}.sig`;
 }
 
-// A fake issuer and Discovery: metadata, token endpoint and enrollment codes. Like a
-// real issuer, the token endpoint remembers the authorization request's nonce and
-// S256 challenge (`authorize`) and redeems the code only with the matching verifier.
 function fakeServices(tokenClaims: (nonce: string) => Record<string, unknown>) {
   let nonce = "";
   let challenge = "";
@@ -48,7 +45,6 @@ function fakeServices(tokenClaims: (nonce: string) => Record<string, unknown>) {
     }
     return new Response("not found", { status: 404 });
   });
-  // Records what the browser's authorization request carried, as the issuer would.
   const authorize = (authorizationUrl: string) => {
     const query = new URL(authorizationUrl).searchParams;
     expect(query.get("code_challenge_method")).toBe("S256");
@@ -121,7 +117,6 @@ describe("createOpenClawIdSignIn", () => {
       accountName: "Owner",
     });
     await unlinked.stop();
-    // The sign-in precedes the local link; registration establishes which subject owns it.
     const claw = await linkedClaw(store);
     await claw.authority.recordDiscovery({ owner_account_id: "acct-1" });
     const restarted = createOpenClawIdAuthority(store);
@@ -195,7 +190,6 @@ describe("createOpenClawIdSignIn", () => {
     const challenge = (started: { authorizationUrl: string }) =>
       new URL(started.authorizationUrl).searchParams.get("code_challenge");
     expect(challenge(first)).not.toBe(challenge(second));
-    // The issuer saw the first request's challenge; the second sign-in's verifier fails it.
     services.authorize(first.authorizationUrl);
     expect(await signIn.complete({ state: second.state, code: "the-code" })).toMatchObject({
       ok: false,
@@ -313,7 +307,6 @@ describe("createOpenClawIdSignIn", () => {
   });
 });
 
-// A fake issuer offering the device grant; `decision` is what the user did on /device.
 function fakeDeviceIssuer(options: { idToken?: Record<string, unknown> } = {}) {
   let decision: "pending" | "approved" | "denied" = "pending";
   let slowDown = false;
@@ -377,7 +370,6 @@ function fakeDeviceIssuer(options: { idToken?: Record<string, unknown> } = {}) {
     slowDown: () => {
       slowDown = true;
     },
-    // The next approved sign-in gets a different ID token.
     issueAs: (sub: string) => {
       claims = { ...claims, sub };
     },
@@ -411,7 +403,6 @@ describe("device sign-in", () => {
       expiresAt: time.now() + 600_000,
     });
 
-    // Polling sooner than the interval never reaches the issuer.
     expect(await signIn.pollDevice({ state: started.state, owner: "p1" })).toEqual({
       pending: true,
       interval: 5,
@@ -434,7 +425,6 @@ describe("device sign-in", () => {
       interval: 10,
     });
 
-    // Another connection identity can neither redeem nor cancel this sign-in.
     issuer.decide("approved");
     time.advance(10_000);
     expect(await signIn.pollDevice({ state: started.state, owner: "p2" })).toMatchObject({
@@ -499,7 +489,6 @@ describe("device sign-in", () => {
     });
 
     const notHeld = { ok: false, code: "sign_in_not_held" };
-    // Another profile, issuer or client; a token with the same claims the issuer never sent.
     for (const other of [
       { ...held, owner: "p2" },
       { ...held, issuerUrl: "https://other-issuer.example.test" },
@@ -511,13 +500,11 @@ describe("device sign-in", () => {
     }
     expect(createOpenClawIdSignIn({ now: time.now }).verifyHeld(held)).toMatchObject(notHeld);
 
-    // Once its exp passes, the held token is refused and forgotten.
     time.advance(36_000_000);
     expect(signIn.verifyHeld(held)).toMatchObject(notHeld);
   });
 
   describe("device sign-in and held-token capacity", () => {
-    // The old global limits were 16 pending device sign-ins and 64 held tokens.
     const OLD_PENDING = 16;
     const OLD_HELD = 64;
     const BACKSTOP = 256;
@@ -655,7 +642,6 @@ describe("device sign-in", () => {
       if (!first) {
         throw new Error("no sign-ins started");
       }
-      // With the expired entry still counted the map is full and the heaviest person's oldest goes.
       expect(await poll(signIn, first.state, "a")).toMatchObject({ pending: true });
     });
   });

@@ -22,7 +22,8 @@ final class IOSDeviceSettingsSnapshotProducer {
 
     func snapshot(
         notificationStatus: UNAuthorizationStatus? = nil,
-        locationServicesEnabled: Bool? = nil) -> DeviceSettingsSnapshot
+        locationServicesEnabled: Bool? = nil,
+        eventKitStatus: IOSDeviceSettingsPermissions.EventKitStatus? = nil) -> DeviceSettingsSnapshot
     {
         let authorization = self.appModel.locationAuthorizationSnapshot
         let locationMode = self.defaults.string(forKey: "location.enabledMode")
@@ -47,7 +48,8 @@ final class IOSDeviceSettingsSnapshotProducer {
                     notificationStatus: notificationStatus,
                     locationAuthorization: authorization.authorizationStatus,
                     locationServicesEnabled: locationServicesEnabled,
-                    photosAuthorization: PhotoLibraryAccess.authorizationStatus()),
+                    photosAuthorization: PhotoLibraryAccess.authorizationStatus(),
+                    eventKitStatus: eventKitStatus),
                 location: .init(
                     mode: DeviceSettingsLocationMode(locationMode),
                     precise: authorization.accuracyAuthorization == .fullAccuracy,

@@ -17,6 +17,7 @@ import {
 } from "../../lib/chat/tool-cards.ts";
 import { chatItemStartsUserTurn, safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { copyLiveTerminalIdentity } from "./terminal-message-identity.ts";
+import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
 export {
@@ -39,8 +40,6 @@ export function appendCanvasBlockToAssistantMessage(
       : typeof raw.text === "string"
         ? [{ type: "text", text: raw.text }]
         : [];
-  // A shortcode carries identity, not the tool's sandbox or App descriptor.
-  // Only an existing structured block can replace the canonical projection.
   if (
     existingContent.some((block) => {
       const existing = readCanvasContentPreview(block);
@@ -77,19 +76,41 @@ export function extractChatMessagePreview(toolMessage: unknown): ChatMessagePrev
   if (cached !== undefined) {
     return cached;
   }
-  // A negative result also belongs to this immutable message snapshot.
   const preview = readChatMessagePreview(message);
   chatMessagePreviews.set(message, preview);
   return preview;
 }
 
 function readChatMessagePreview(toolMessage: Record<string, unknown>) {
-  // Recorded Canvas references are text, not views created by this OpenClaw session.
   if (asRecord(toolMessage["__openclaw"])?.catalogSource === true) {
     return null;
   }
   if (!safeNormalizeMessage(toolMessage)) {
     return null;
+  }
+  const input =
+    toolMessage["__openclawToolStreamLive"] === true
+      ? asRecord(toolMessage["__openclawWidgetInputPreview"])
+      : null;
+  if (typeof input?.identity === "string") {
+    const preview = readCanvasContentPreview({
+      type: "canvas",
+      preview: {
+        kind: "canvas",
+        surface: "assistant_message",
+        render: "input",
+        viewId: `input:${input.identity}`,
+        input,
+      },
+    });
+    if (preview) {
+      return {
+        runId: typeof toolMessage.runId === "string" ? toolMessage.runId : undefined,
+        preview,
+        text: null,
+        timestamp: rawMessageTimestamp(toolMessage),
+      };
+    }
   }
   const cards = extractToolCardsCached(toolMessage);
   for (let index = cards.length - 1; index >= 0; index--) {
@@ -98,7 +119,17 @@ function readChatMessagePreview(toolMessage: Record<string, unknown>) {
       return {
         runId: card.runId,
         parentToolCallId: card.parentToolCallId,
-        preview: card.preview,
+        preview:
+          toolMessage["__openclawToolStreamLive"] === true &&
+          toolMessage["__openclawWidgetInputCompleted"] === true &&
+          card.preview.render === "url" &&
+          card.runId &&
+          card.callId
+            ? {
+                ...card.preview,
+                inputViewId: `input:${buildToolStreamIdentity(card.runId, card.parentToolCallId ?? card.callId)}`,
+              }
+            : card.preview,
         text: card.outputText ?? null,
         timestamp: rawMessageTimestamp(toolMessage),
       };
@@ -116,7 +147,6 @@ export function canvasPreviewBaseIdentity(
   message: unknown,
   source: ChatMessagePreview,
 ): string | null {
-  // A nested result and its wrapper are receipts for the same invocation.
   const toolCallId = source.parentToolCallId ?? resolveMessageToolUseId(asRecord(message) ?? {});
   const previewId = source.preview.viewId
     ? `viewId:${source.preview.viewId}`
@@ -199,19 +229,17 @@ export function findNearestAssistantMessage(
   type Anchor = { index: number; item: Extract<ChatItem, { kind: "message" }> };
   let last: Anchor | null = null;
   let previous: { anchor: Anchor; timestamp: number } | null = null;
-  // Keep stable traversal order: last preceding / first following assistant,
-  // not a timestamp sort that could cross an existing reply.
   for (let index = currentTurnStart; index < currentTurnEnd; index++) {
     const item = items[index];
     if (item?.kind !== "message") {
       continue;
     }
-    const message = asRecord(item.message);
-    if (typeof message?.role !== "string" || message.role.toLowerCase() !== "assistant") {
+    const message = safeNormalizeMessage(item.message);
+    if (!message || normalizeRoleForGrouping(message.role) !== "assistant") {
       continue;
     }
     last = { index, item };
-    const timestamp = safeNormalizeMessage(item.message)?.timestamp;
+    const timestamp = message.timestamp;
     if (toolTimestamp == null || timestamp == null) {
       continue;
     }
@@ -265,6 +293,7 @@ export function resolveToolBlockId(
 }
 
 export function readPendingSendStatus(message: unknown): {
+  awaitingInjection?: true;
   error?: string;
   id: string;
   state:
@@ -278,7 +307,7 @@ export function readPendingSendStatus(message: unknown): {
 } | null {
   const metadata = asRecord(asRecord(message)?.["__openclaw"]);
   const state = metadata?.state;
-  const id = metadata?.id;
+  const id = metadata?.id ?? metadata?.idempotencyKey;
   if (
     metadata?.kind !== "pending-send" ||
     (state !== "failed" &&
@@ -295,6 +324,7 @@ export function readPendingSendStatus(message: unknown): {
   return {
     id,
     state,
+    ...(metadata.awaitingInjection === true ? { awaitingInjection: true } : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
   };
 }
@@ -323,7 +353,7 @@ export function sanitizeStreamText(text: string): string {
   return stripped.trim().length > 0 ? stripped : "";
 }
 
-export function queuedSendThreadMessage(item: ChatQueueItem): Record<string, unknown> | null {
+export function queuedSendThreadMessage(item: ChatQueueItem) {
   return buildLocalUserMessage({
     text: item.text,
     workContext: item.workContext,
@@ -332,6 +362,8 @@ export function queuedSendThreadMessage(item: ChatQueueItem): Record<string, unk
     attachments: item.attachments,
     createdAt: item.createdAt,
     runId: item.sendRunId ?? item.pendingRunId,
+    displayTargetRunId: item.displayTargetRunId,
+    waitingForInjection: item.waitingForInjection,
     replyToId: item.replyToId,
     sender: item.sender,
     pending: {
@@ -384,11 +416,6 @@ export function timestampAfterVisibleItems(items: ChatItem[], desiredTimestamp: 
   return next;
 }
 
-// Insert live tool/stream items into an already-ordered list of stable chat rows
-// (history, queued sends, canvas previews, etc.) by visible timestamp. Stable
-// rows keep their relative order; only tool cards and stream segments are
-// repositioned. This avoids reordering optimistic user bubbles or final
-// assistant replies when their timestamps come from different clocks.
 export type TurnInsertionBounds = { afterKey?: string; beforeKey?: string };
 
 export type ChatProjection<Item extends ChatItem = ChatItem> = {
@@ -418,14 +445,10 @@ export function appendActiveRunItem(
   bounds: TurnInsertionBounds | undefined,
   item: Extract<ChatItem, { kind: "stream" | "reading-indicator" }>,
 ): void {
-  // Queued custody is a ceiling for the whole live response, not just its text.
-  // Moving its working indicator past that ceiling splits and remeasures the run.
   items.splice(insertionIndexesForBounds(items, bounds).maximum, 0, item);
 }
 
 export function insertChatItemsByTimestamp(items: ChatItem[], inserts: ChatProjection[]): void {
-  // Repeated logical keys share the last supplied fact for each field. Keep each
-  // occurrence's own time, but never erase another occurrence's causal constraint.
   type Placement = Pick<ChatProjection, "bounds" | "predecessorKey"> & { timestamp?: number };
   const placements = new Map<string, Placement>();
   const ordered = inserts.map(({ item, bounds, predecessorKey }) => {
@@ -450,7 +473,6 @@ export function insertChatItemsByTimestamp(items: ChatItem[], inserts: ChatProje
       entry.timestamp = Math.max(entry.timestamp, predecessor);
     }
   }
-  // Array.sort is stable: only exact ties linked by a witnessed predecessor move.
   ordered.sort((a, b) => {
     if (a.timestamp == null || b.timestamp == null) {
       return Number(a.timestamp == null) - Number(b.timestamp == null);

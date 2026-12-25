@@ -9,6 +9,8 @@ import {
   loadRatchetSnapshot,
   loadRatchetSources,
   parseRatchetArgs,
+  reportRatchetWarnings,
+  reportsMainRatchets,
   parseRatchetScalar,
   resolveRatchetBase,
 } from "./lib/shrink-ratchet.mts";
@@ -17,7 +19,6 @@ const BUDGET_PATH = "config/env-var-count-budget.txt";
 const SOURCE_ROOTS = ["src", "packages", "extensions"];
 const SOURCE_EXTENSIONS = new Set([".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".ts", ".tsx"]);
 const ENV_VAR_PATTERN = /OPENCLAW_[A-Z0-9_]+/gu;
-// Compiled copies carry their source owner's names; only authored inputs define configuration.
 const generatedScriptArtifacts = new Set<string>(
   Object.values(runtimeProcessScriptEntrypoints).flatMap((entry) =>
     "buildSource" in entry ? [entry.sourceModule] : [],
@@ -87,8 +88,6 @@ export function main(argv: string[] = process.argv.slice(2), root = process.cwd(
   }
   const { staged } = args;
   const budget = loadRatchetSnapshot(root, BUDGET_PATH, staged, parseBudget);
-  // Staging selects the source/budget snapshot, not the allowed budget: that
-  // still belongs to the origin/main fork unless the caller supplies a base.
   const baseRef = resolveRatchetBase(root, {
     ...args,
     base: args.base ?? "origin/main",
@@ -112,12 +111,14 @@ export function main(argv: string[] = process.argv.slice(2), root = process.cwd(
     throw new Error(growth[0]!.message);
   }
   const names = collectEnvVarNames(root, { staged });
-  // The budget must describe the tree in CI too, so unrecorded names cannot reach main
-  // and fail every later local run. Recorded growth follows the limit severity policy.
   if (names.length !== budget) {
-    throw new Error(
-      `OPENCLAW_* count ${names.length} ${names.length < budget ? "is below" : "exceeds"} budget ${budget}; update ${BUDGET_PATH}`,
-    );
+    const message = `OPENCLAW_* count ${names.length} ${names.length < budget ? "is below" : "exceeds"} budget ${budget}; update ${BUDGET_PATH}`;
+    if (reportsMainRatchets(args)) {
+      reportRatchetWarnings(BUDGET_PATH, [
+        { title: "Environment variable count budget", entries: [message] },
+      ]);
+    }
+    throw new Error(message);
   }
   if (growth.length === 0) {
     console.log(`OPENCLAW_* count ${names.length}/${budget}`);

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createCdpObservationSources } from "./cdp-observation-source.js";
+import {
+  createCdpObservationSources,
+  currentBrowserObservationSource,
+  runWithBrowserObservationSource,
+} from "./cdp-observation-source.js";
 
 const denied = "http://127.0.0.1:8080";
 const allowed = "https://93.184.215.14";
@@ -44,6 +48,33 @@ function fixture() {
 }
 
 describe("retained browser observation sources", () => {
+  it("attributes late responses and redirect responses to their producing request", () => {
+    const { event, frame, request } = fixture();
+    frame("page", "old", `${denied}/document`);
+    request("late", "old");
+    frame("page", "new", `${allowed}/next`);
+    const late = event("Network.responseReceived", { requestId: "late" });
+    expect(
+      runWithBrowserObservationSource(late, () => currentBrowserObservationSource("response")),
+    ).toEqual([denied]);
+    request("redirect", "first", undefined, {
+      type: "Document",
+      request: { url: `${denied}/first` },
+    });
+    const next = request("redirect", "second", undefined, {
+      type: "Document",
+      request: { url: `${allowed}/next` },
+      redirectResponse: { status: 302 },
+    });
+    expect(
+      runWithBrowserObservationSource(next, () => currentBrowserObservationSource("response")),
+    ).toEqual([denied]);
+    expect(event("Network.responseReceived", { requestId: "redirect" })?.source).toEqual([
+      denied,
+      allowed,
+    ]);
+    expect(event("Network.responseReceived", { requestId: "missing" })?.source).toBeUndefined();
+  });
   it("keeps old document, opaque descendant, worker, and dialog sources across navigation", () => {
     const { event, attach, frame, context, request } = fixture();
     frame("page", "old", `${denied}/document`);

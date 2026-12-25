@@ -83,16 +83,13 @@ suite.define(() => {
         expect(await panel.evaluate((node) => node.scrollHeight - node.clientHeight)).toBe(0);
         await lastModel.click();
         expect(await trigger.textContent()).toContain("Model 23");
-        if (await panel.isVisible()) {
-          await page.keyboard.press("Escape");
-        }
-        await panel.waitFor({ state: "hidden" });
+        expect(await panel.isVisible()).toBe(false);
       },
     );
   });
 
   it.each(["chromium", "webkit"] as const)(
-    "keeps model and effort reachable when Files narrows the composer in %s",
+    "keeps model and effort targets separate when Files narrows the composer in %s",
     async (engine) => {
       const options = { viewport: { width: 1100, height: 729 }, serviceWorkers: "block" as const };
       const context =
@@ -129,7 +126,6 @@ suite.define(() => {
         };
         await prepareComposer();
 
-        // Files keeps the first two composers narrow; 600 uses the phone touch targets.
         for (const width of [1100, 1280, 560, 600, 900, 393, 320]) {
           if (width === 560) {
             await selectChatLayoutAction(page, /^(Side panel|Minimize side panel)$/);
@@ -138,7 +134,6 @@ suite.define(() => {
           await page.setViewportSize({ width, height: 729 });
           await composer.locator("textarea").click();
           await page.mouse.move(0, 0);
-          // The permission label is whole beside its icon or absent, never clipped.
           await expect
             .poll(() => composer.locator(".chat-controls__permission-label").isVisible())
             .toBe(width === 600 || width === 900);
@@ -228,8 +223,6 @@ suite.define(() => {
           expect(layout.gap).toBeGreaterThanOrEqual(0);
           expect(layout.gap).toBeLessThanOrEqual(8);
           expect(layout.centerOffset).toBeLessThanOrEqual(1);
-          // The third close reproduced the WebKit hang. Exercise every delay with
-          // both dismissal paths without reloading the document between presses.
           const delays =
             width === 560
               ? Array.from({ length: 10 }, (_, i) => [100, 0, 16, 32, 64][i % 5]!)
@@ -239,12 +232,7 @@ suite.define(() => {
               ["model", ".chat-controls__model-menu", ".chat-controls__effort-menu"],
               ["thinking", ".chat-controls__effort-menu", ".chat-controls__model-menu"],
             ] as const) {
-              const separateEffort = composer.locator("[data-chat-thinking-select]");
-              const inSheet = triggerSelector === "thinking" && !(await separateEffort.isVisible());
-              const trigger = composer.locator(
-                `[data-chat-${inSheet ? "model" : triggerSelector}-select="true"]`,
-              );
-              const menu = composer.locator(inSheet ? ".chat-controls__model-menu" : menuSelector);
+              const trigger = composer.locator(`[data-chat-${triggerSelector}-select="true"]`);
               await expect
                 .poll(() =>
                   trigger.evaluate((node) => {
@@ -253,34 +241,22 @@ suite.define(() => {
                   }),
                 )
                 .toBe(true);
-              const overlay = menu.locator("..");
+              const overlay = composer.locator(menuSelector).locator("..");
               await layoutBox(trigger);
               await trigger.click({ delay });
-              await expect.poll(() => menu.isVisible()).toBe(true);
+              await expect.poll(() => composer.locator(menuSelector).isVisible()).toBe(true);
               await expect.poll(() => overlay.getAttribute("data-phase")).toBe("open");
-              if (inSheet) {
-                await menu.locator('[data-tab-value="preferences"]').click();
-              }
-              if (triggerSelector === "thinking") {
-                await menu.getByRole("slider").waitFor();
-              }
-              expect(
-                await composer
-                  .locator(inSheet ? ".chat-controls__effort-menu" : otherMenuSelector)
-                  .isVisible(),
-              ).toBe(false);
+              expect(await composer.locator(otherMenuSelector).isVisible()).toBe(false);
               if (cycle % 2 === 0) {
                 await page.keyboard.press("Escape");
-              } else if (await menu.getByRole("tab", { name: "Models", exact: true }).isVisible()) {
-                // The phone sheet covers its trigger; tap its exposed backdrop instead.
+              } else if (triggerSelector === "model" && width <= 640) {
                 await page.mouse.click(width / 2, 0);
                 await expect.poll(() => overlay.getAttribute("data-phase")).toBe("hidden");
-                // An outside tap also collapses the phone composer; resume editing.
                 await composer.locator("textarea").click();
               } else {
                 await trigger.click();
               }
-              await expect.poll(() => menu.isVisible()).toBe(false);
+              await expect.poll(() => composer.locator(menuSelector).isVisible()).toBe(false);
             }
           }
         }

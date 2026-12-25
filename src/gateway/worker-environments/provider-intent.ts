@@ -20,6 +20,7 @@ import {
 import * as prep from "./preparation-identity.schema.js";
 import * as projects from "./project-preparation.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
+import { assertWorkerProviderEnabled } from "./provider-node-admission.js";
 import type { WorkerProviderRepositorySource } from "./provider-project-preparation.js";
 import {
   prepareWorkerRetentionPolicy,
@@ -60,9 +61,7 @@ export type WorkerProviderIntentPreparationOptions = {
   executionMode?: WorkerExecutionMode;
   projectPath?: string;
   projectCommit?: string;
-  /** Refill only: the retained source already admitted an empty committed workspace. */
   emptyWorkspace?: true;
-  /** Dedicated runtime capacity without repository contents or read authority. */
   imageReserve?: true;
   repository?: {
     agentId: string;
@@ -75,7 +74,6 @@ export type WorkerProviderIntentPreparationOptions = {
   runSetupScript?: boolean;
   signal?: AbortSignal;
   setupAuthorized?: boolean;
-  /** Presence may reuse a reserve's admission for the same repository recipe. */
   reusePreparedSetup?: true;
   beforeProvision?: () => void;
   provisionSource?: QueuedOperatorRecoverySource;
@@ -88,7 +86,6 @@ function allocationSnapshot(
   profile: WorkerProfile,
   { machineClass, os, executionMode }: WorkerProviderIntentPreparationOptions,
 ): WorkerProfile {
-  // A new allocation admits its own project, even when it inherits provider settings.
   const { project: _project, runtimePreparation: _runtimePreparation, ...snapshot } = profile;
   return {
     ...snapshot,
@@ -98,11 +95,7 @@ function allocationSnapshot(
   };
 }
 
-/** Admits one immutable allocation intent before the provider lifecycle can allocate a lease. */
 export function createWorkerProviderIntent(options: WorkerProviderIntentOptions) {
-  // Config publication replaces the source generation. Within it, retain only
-  // immutable content under the exact profile, agent, commit and credential scope.
-  // Allocation selectors do not change repository metadata or recipe contents.
   const repositorySources = new WeakMap<
     ReturnType<typeof options.getConfig>,
     Map<string, RepositorySourceFacts>
@@ -177,6 +170,7 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
       profileSnapshot = validation.snapshotWorkerAllocationProfile(configuredProfile);
     }
     const snapshot = allocationSnapshot(profileSnapshot, createOptions);
+    assertWorkerProviderEnabled(provider, snapshot.executionMode);
     validation.requireWorkerProfile(snapshot);
     return {
       provider,
@@ -254,7 +248,6 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
         "Worker preparation must have exactly one project source",
       );
     }
-    // A session-private retained disk cannot consume a fixed-lease prepared image/reserve.
     const supportsProjectPreparation =
       !retainedPolicy && provider.supportsProjectPreparation?.(profile, machineClass, os);
     if (
@@ -347,12 +340,24 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
         const setupRecipe = recipe?.identity;
         const runSetupScript =
           profile.runSetupScript === false ? false : createOptions.runSetupScript;
+        const inheritedProject =
+          createOptions.reusePreparedSetup && createOptions.inherited
+            ? projects.readWorkerProjectSnapshot(createOptions.inherited.profileSnapshot.project)
+            : undefined;
+        const inheritedPreparation = inheritedProject
+          ? prep.readWorkerProjectPreparation(createOptions.inherited?.profileSnapshot.project)
+          : undefined;
         const setupAuthorized =
           createOptions.setupAuthorized === true ||
           (createOptions.reusePreparedSetup === true &&
             project &&
             "source" in project &&
             setupRecipe !== undefined &&
+            (!createOptions.inherited ||
+              (inheritedProject?.key === project.key &&
+                inheritedProject.baseCommit === project.baseCommit &&
+                inheritedPreparation?.setupRecipe === setupRecipe &&
+                inheritedPreparation.runSetupScript !== false)) &&
             store.list().some((record) => {
               const previous = prep.readWorkerProjectPreparation(record.profileSnapshot.project);
               return (
@@ -361,13 +366,14 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
                 record.preparation?.purpose === "reserve" &&
                 projects.readWorkerProjectSnapshot(record.profileSnapshot.project)?.key ===
                   project.key &&
+                (!createOptions.inherited ||
+                  projects.readWorkerProjectSnapshot(record.profileSnapshot.project)?.baseCommit ===
+                    project.baseCommit) &&
                 previous?.setupRecipe === setupRecipe &&
                 previous.runSetupScript !== false
               );
             }));
         signal?.throwIfAborted();
-        // An executable recipe does not authorize itself. Non-admin callers retain
-        // ordinary checkout preparation without executing it or filling a reserve.
         if (
           target &&
           provider.requiresNodeEnrollment &&
@@ -433,8 +439,6 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
     };
     preparedIntents.set(intent, {
       profileId,
-      // Reusable local artifacts outlive their producer. Repository authority and
-      // runtime-only image policy remain live until the allocation or claim.
       assertCurrent: () => {
         repositoryAdmission?.assertCurrent();
         assertImageCurrent?.();
@@ -444,9 +448,6 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
     return intent;
   };
 
-  // Retention checks immutable contents against local policy/runtime facts.
-  // Unknown observations throw; only confirmed incompatibility returns undefined/false.
-  // This closure cannot authorize an allocation or claim private source.
   const prepareRetention = async (
     record: WorkerEnvironmentRecord,
     preparation: prep.WorkerProjectPreparationIdentity | prep.WorkerRuntimePreparationIdentity,
@@ -642,7 +643,6 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
               "Worker project preparation namespace is unavailable",
             );
           }
-          // Replay identifies the repository; it retains the already-admitted root and commit.
           const { commonDir } = await resolveGitRepositoryPaths(await fsp.realpath(projectPath), {
             signal,
           });
@@ -660,7 +660,6 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
             );
           }
         }
-        // Replay settles this stored allocation, rather than selecting a new image profile.
         const imageReplay = prep.workerPreparationSourceKey(existing.profileSnapshot) === "image";
         if (imageReplay && (projectPath || createOptions.emptyWorkspace)) {
           throw serviceError(
@@ -739,6 +738,7 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
       assertPreparedIntentCurrent(profileId, admitted);
       const { providerId, profileSnapshot } = admitted;
       const provider = providerFor(providerId);
+      assertWorkerProviderEnabled(provider, profileSnapshot.executionMode);
       const intent = await store.createIntent(
         {
           environmentId,

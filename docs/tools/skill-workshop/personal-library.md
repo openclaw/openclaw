@@ -9,42 +9,30 @@ read_when:
 
 ## Personal library authoring
 
-On a shared Gateway, ask the agent normally: **Create a skill for me that
-summarizes a reviewed change list.** The authenticated requester owns the
-result, even when another person created or owns the session. No separate
-authoring mode or identity argument is required.
+On a shared Gateway, ask the agent: **Create a skill in my personal library that summarizes a reviewed
+change list.** You own the result, even in a session that another person created.
 
-The agent authors personal skills with the `skill_library` tool, separate from
-the Workshop `skill_workshop` tool. Human turns with library authority get
-`skill_library`. On a shared Gateway, or for a non-administrator, that is the
-only skill-authoring tool. The administrator of a single-profile Gateway also
-keeps `skill_workshop` for learned skills, so explicitly ask for a
-personal-library skill when that is the intended destination. Tool policy controls `skill_library` like any `group:agents` tool.
+The agent uses the `skill_library` tool for this. Administrators also have `skill_workshop`, which
+changes the agent's shared skills, so say that you want a personal-library skill. Tool policy controls
+`skill_library` like any `group:agents` tool.
 
-Personal create and update operations publish complete managed revisions after
-validation and scanning. The response identifies the skill and revision and
-explains when it becomes available. Publication does not replace the current
-session's selection: ask to attach or refresh it explicitly for the next turn.
-Read before updating: the response includes the human-facing `slug`, generated
-command `name`, revision, and personal edit permission. The update parameter
-`name` means the slug, not the command name. Omit `name` or `proposal_content`
-on update to preserve them.
+A new or updated skill is scanned and then published as a new revision. The current session keeps the
+revision it already uses. Ask the agent to attach or refresh the skill to use the new one from the next
+turn. Published skills do not have drafts.
 
-For personal model operations, `files` contains named support-file upserts;
-omitting it or passing `[]` preserves all other files. Omitted executable flags
-are preserved too. Use `delete_files` to intentionally remove exact supporting
-paths. Duplicate or conflicting edits and removal of `SKILL.md` are rejected;
-change its full body with `proposal_content`. Operator `skills.library.save`
-continues to replace the complete bundle.
+When updating a skill, the agent must read it first. These parameters control what changes:
 
-Use `read` with `artifact_path` to read one whole UTF-8 support file, defaulting
-to `SKILL.md`. Binary or oversized artifacts produce a visible omission and
-direct you to My skills or the CLI; they are never returned as partial
-instructions or a base64 dump. Personal authoring has no pending-draft action:
-unsolicited improvements are suggestions, not publications.
+| Parameter          | Effect                                                                                                                 |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `name`             | The skill's `slug`, not its generated command name. Omit it on update to keep it.                                      |
+| `proposal_content` | The full `SKILL.md`. Omit it on update to keep it.                                                                     |
+| `files`            | Support files to add or replace. All other files stay.                                                                 |
+| `delete_files`     | Exact support-file paths to remove. `SKILL.md` cannot be removed.                                                      |
+| `artifact_path`    | With `read`, the UTF-8 file to read. Defaults to `SKILL.md`. For binary or very large files, use My skills or the CLI. |
 
-Personal mutations require a current, authenticated human turn. Autonomous
-reviews, cron jobs, and child runs do not acquire fresh personal authoring
-permission. If a different person steers an active authoring turn, send a fresh
-attributed message before publishing. Sharing makes a skill usable by the team;
-only an administrator can transfer its management ownership to the team.
+The operator method `skills.library.save` replaces the complete skill instead.
+
+Only a signed-in person's own turn can change personal skills. Background reviews, cron jobs, and child
+runs cannot. If another person has steered the turn, send a new message before you publish.
+
+Sharing a skill lets the team use it. Only an administrator can transfer its management to the team.

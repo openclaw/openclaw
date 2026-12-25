@@ -1,18 +1,18 @@
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
 import { gunzipSync } from "node:zlib";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import * as tar from "tar/raw";
 import { hasErrnoCode, isMissingPathError } from "../infra/errors.js";
 import { FsSafeError, root as fsSafeRoot, type Root } from "../infra/fs-safe.js";
-import {
-  DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS as limits,
-  extractWorkerBundleArchive,
-} from "../shared/worker-bundle-archive.js";
+import { DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS as limits } from "../shared/worker-bundle-archive.js";
 import {
   compareWorkerBundlePaths,
   hashWorkerBundleManifest,
+  WORKER_BUNDLE_ARTIFACT_MODE,
   type WorkerBundleHashEntry,
 } from "../shared/worker-bundle-hash.js";
 import { MAX_WORKER_BUNDLE_ARCHIVE_BYTES } from "../shared/worker-bundle-limits.js";
@@ -22,7 +22,7 @@ export type WorkerBundleRepresentation =
   | { kind: "files"; selection: Buffer };
 
 async function copyVerifiedFile(
-  source: AsyncIterable<Uint8Array>,
+  source: AsyncIterable<Uint8Array> | Uint8Array,
   destination: string,
   entry: WorkerBundleHashEntry,
   signal?: AbortSignal,
@@ -32,7 +32,7 @@ async function copyVerifiedFile(
   try {
     const hash = createHash("sha256");
     let bytes = 0;
-    for await (const chunk of source) {
+    for await (const chunk of source instanceof Uint8Array ? [source] : source) {
       signal?.throwIfAborted();
       bytes += chunk.length;
       if (bytes > entry.size) {
@@ -54,7 +54,6 @@ async function copyVerifiedFile(
   }
 }
 
-/** Retained trees and archives supply bytes, never an inventory or an installation receipt. */
 export async function assembleNodeWorkerBundle(params: {
   bundlesRoot: string;
   packageRoots: readonly string[];
@@ -106,7 +105,6 @@ export async function assembleNodeWorkerBundle(params: {
   if (!retained.length && !archives.length) {
     return undefined;
   }
-  // Older Gateways can return the pinned complete archive for this representation request.
   if ((await params.download(params.archivePath, { kind: "manifest" })) === "archive") {
     return "archive";
   }
@@ -256,7 +254,6 @@ export async function assembleNodeWorkerBundle(params: {
       if (copyError) {
         throw copyError;
       }
-      // A damaged optional archive supplies only the individual bytes already verified above.
     } finally {
       await opened?.handle.close();
     }
@@ -269,19 +266,62 @@ export async function assembleNodeWorkerBundle(params: {
       }
     });
     await params.download(params.archivePath, { kind: "files", selection });
-    const downloaded = params.destination + ".download";
-    await extractWorkerBundleArchive({
-      tarballPath: params.archivePath,
-      destination: downloaded,
-      expectedBundleHash: hashWorkerBundleManifest(sort([...missing.values()])),
-      limits,
-    });
-    for (const entry of missing.values()) {
-      params.signal?.throwIfAborted();
-      await fs.rename(path.join(downloaded, entry.path), path.join(params.destination, entry.path));
+    const copies: Promise<void>[] = [];
+    const settleCopies = async () => {
+      const outcomes = await Promise.allSettled(copies);
+      copies.length = 0;
+      const failure = outcomes.find((outcome) => outcome.status === "rejected");
+      if (failure) {
+        throw failure.reason;
+      }
+    };
+    try {
+      await tar.list({
+        input: createReadStream(params.archivePath, { signal: params.signal }),
+        strict: true,
+        maxDecompressionRatio: 64,
+        async onEntry(entry) {
+          params.signal?.throwIfAborted();
+          const expected = missing.get(entry.path);
+          const mode = process.platform === "win32" ? WORKER_BUNDLE_ARTIFACT_MODE : entry.mode;
+          if (
+            !expected ||
+            entry.type !== "File" ||
+            entry.size !== expected.size ||
+            mode !== expected.mode
+          ) {
+            throw new Error("Worker bundle archive manifest does not match its expected hash");
+          }
+          const small = expected.size <= 256 * 1024;
+          if (!small) {
+            await settleCopies();
+          }
+          const source = small ? await buffer(entry.body) : entry.body;
+          const copy = copyVerifiedFile(
+            source,
+            path.join(params.destination, expected.path),
+            expected,
+            params.signal,
+          ).then((matched) => {
+            if (!matched) {
+              throw new Error("Worker bundle archive manifest does not match its expected hash");
+            }
+          });
+          copies.push(copy);
+          void copy.catch(() => undefined);
+          if (!small || copies.length === 8) {
+            await settleCopies();
+          }
+          missing.delete(entry.path);
+        },
+      });
+    } finally {
+      await settleCopies();
+    }
+    if (missing.size) {
+      throw new Error("Worker bundle archive manifest does not match its expected hash");
     }
   }
-  // Every staged byte now matches the pinned manifest; the caller atomically publishes this tree.
   params.signal?.throwIfAborted();
   return "assembled";
 }

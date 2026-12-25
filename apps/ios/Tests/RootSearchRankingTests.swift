@@ -1,6 +1,8 @@
 import Foundation
+import Observation
 import OpenClawChatUI
 import Testing
+import XCTest
 @testable import OpenClaw
 
 @MainActor
@@ -73,6 +75,31 @@ struct RootSearchRankingTests {
         #expect(model.archivedPhase == .loading && model.serverSearchID != searchID)
     }
 
+    @Test(arguments: [false, true])
+    func `messages arrive before archived titles`(supersedeQuery: Bool) async {
+        let model = RootSearchModel()
+        model.query = "Orchid"
+        let published = XCTestExpectation(description: "Transcript matches appeared")
+        withObservationTracking { _ = model.messages } onChange: { published.fulfill() }
+
+        await model.runServerSearch(agentID: nil) { request in
+            if request.method == "sessions.search" {
+                return Data(#"""
+                {"sessions":[{"key":"a"},{"key":"b"}],"results":[
+                  {"sessionKey":"a","snippet":"Orchid","score":2},{"sessionKey":"b","snippet":"Orchid","score":1}]}
+                """#.utf8)
+            }
+            _ = await XCTWaiter.fulfillment(of: [published], timeout: 3)
+            await MainActor.run {
+                #expect(model.messages.map(\.id) == ["a", "b"])
+                if supersedeQuery { model.query = "Tulip" }
+            }
+            return Data(#"{"sessions":[{"key":"a","label":"Orchid notes","archived":true}]}"#.utf8)
+        }
+        #expect(model.messages.map(\.id) == (supersedeQuery ? [] : ["b"]))
+        #expect(model.archived.map(\.key) == (supersedeQuery ? [] : ["a"]))
+    }
+
     @Test func allResultsShowPagesThenSessionsThenMessages() {
         var results = RootSearchScreen.Results(
             pages: [Self.page("Notes")],
@@ -91,8 +118,8 @@ struct RootSearchRankingTests {
     }
 
     @Test(arguments: [true, false]) func retryOnlyRequestsMessages(archiveHasMatch: Bool) async {
-        let model = RootSearchModel()
         let gateway = SearchGateway(archiveHasMatch: archiveHasMatch)
+        let model = RootSearchModel(debounce: { await gateway.debounce() })
         let request: RootSearchModel.Request = { try await gateway.request($0) }
         let expectedKeys = archiveHasMatch ? ["agent:main:archived"] : []
         model.query = "speech"
@@ -109,6 +136,7 @@ struct RootSearchRankingTests {
         #expect(model.messagePhase == .done)
         #expect(await gateway.archiveCalls == 1)
         #expect(await gateway.messageQueries == ["speech", "speech"])
+        #expect(await gateway.debounceCalls == 1)
 
         let id = model.serverSearchID
         model.refreshServerSearch()
@@ -121,15 +149,60 @@ struct RootSearchRankingTests {
         await model.runServerSearch(agentID: "main", request: request)
         #expect(await gateway.archiveCalls == 2)
         #expect(await gateway.messageQueries == ["speech", "speech", "another query"])
+        #expect(await gateway.debounceCalls == 2)
+    }
+
+    enum RetryInvalidation: CaseIterable, Sendable {
+        case query, offline, authority
+    }
+
+    @Test("Retry discards an obsolete response", arguments: RetryInvalidation.allCases)
+    func retryDiscardsObsoleteResponse(invalidation: RetryInvalidation) async {
+        let gateway = SearchGateway(archiveHasMatch: false)
+        let model = RootSearchModel(debounce: { await gateway.debounce() })
+        model.query = "speech"
+        await model.runServerSearch(agentID: "main") { try await gateway.request($0) }
+        #expect(model.messagePhase == .failed)
+
+        model.retryMessages()
+        await model.runServerSearch(agentID: "main") { request in
+            #expect(request.method == "sessions.search")
+            await MainActor.run {
+                switch invalidation {
+                case .query: model.query = "new query"
+                case .offline: model.setOffline(true)
+                case .authority: model.refreshServerSearch()
+                }
+            }
+            return Data(#"""
+            {"sessions":[{"key":"outside-roster"}],"results":[
+                {"sessionKey":"outside-roster","snippet":"speech","score":1}]}
+            """#.utf8)
+        }
+
+        #expect(model.messages.isEmpty)
+        #expect(model.messagePhase == (invalidation == .offline ? .idle : .loading))
+        #expect(await gateway.debounceCalls == 1)
+        if invalidation == .offline {
+            await model.runServerSearch(agentID: "main") { _ in
+                Issue.record("Offline search must not send a request")
+                return Data()
+            }
+        }
     }
 
     private actor SearchGateway {
         let archiveHasMatch: Bool
         private(set) var archiveCalls = 0
+        private(set) var debounceCalls = 0
         private(set) var messageQueries: [String] = []
 
         init(archiveHasMatch: Bool) {
             self.archiveHasMatch = archiveHasMatch
+        }
+
+        func debounce() {
+            self.debounceCalls += 1
         }
 
         func request(_ request: OpenClawChatGatewayRequest) throws -> Data {

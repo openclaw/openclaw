@@ -7,6 +7,7 @@ import { findNormalizedProviderValue } from "openclaw/plugin-sdk/model-ref-parse
 import type {
   OpenClawConfig,
   ProviderRuntimeModel,
+  ProviderPlugin,
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -15,13 +16,22 @@ import {
   resolveMoonshotThinkingType,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
-import { isOllamaCloudOrigin, OLLAMA_CLOUD_PROVIDER_ID } from "./defaults.js";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  isOllamaCloudOrigin,
+  OLLAMA_CLOUD_BASE_URL,
+  OLLAMA_CLOUD_PROVIDER_ID,
+} from "./defaults.js";
 import {
   readOllamaThinkingMapValue,
   supportsOllamaCloudFullThinkingEffort,
   type OllamaThinkValue,
 } from "./model-reasoning.js";
-import { readProviderBaseUrl, resolveOllamaBaseUrlForRun } from "./provider-base-url.js";
+import {
+  readProviderBaseUrl,
+  resolveOllamaBaseUrlForRun,
+  resolveOllamaChatUrl,
+} from "./provider-base-url.js";
 import { isOllamaCloudKimiModelRef } from "./sanitizers/kimi-inline-reasoning.js";
 
 export type { OllamaThinkValue } from "./model-reasoning.js";
@@ -60,6 +70,28 @@ export function resolveConfiguredOllamaProviderConfig(params: {
   return providers?.[providerId] ?? findNormalizedProviderValue(providers, providerId);
 }
 
+export function resolveOllamaProviderBaseUrlForRun(params: {
+  config?: OpenClawConfig;
+  providerId: string;
+  modelId: string;
+}): string | undefined {
+  const provider = resolveConfiguredOllamaProviderConfig(params);
+  const model = provider?.models?.find((entry) => entry.id === params.modelId);
+  const providerBaseUrl =
+    readProviderBaseUrl(provider) ??
+    (normalizeProviderId(params.providerId) === OLLAMA_CLOUD_PROVIDER_ID
+      ? OLLAMA_CLOUD_BASE_URL
+      : undefined);
+  if (
+    model?.baseUrl?.trim() &&
+    (!providerBaseUrl ||
+      resolveOllamaChatUrl(model.baseUrl) !== resolveOllamaChatUrl(providerBaseUrl))
+  ) {
+    return undefined;
+  }
+  return providerBaseUrl;
+}
+
 export function isOllamaCompatProvider(model: {
   provider?: string;
   baseUrl?: string;
@@ -80,8 +112,6 @@ export function isOllamaCompatProvider(model: {
     return true;
   }
 
-  // Allow remote/LAN Ollama OpenAI-compatible endpoints when the provider id
-  // itself indicates Ollama usage (for example "my-ollama").
   const providerHintsOllama = providerId.includes("ollama");
   const isOllamaPort = parsed.port === "11434";
   const isOllamaCompatPath = parsed.pathname === "/" || /^\/v1\/?$/i.test(parsed.pathname);
@@ -143,29 +173,23 @@ function normalizeOllamaThinkValue(
     return value;
   }
   if (value === "max") {
-    // Verified full-effort Cloud families accept native max. Keep the shipped
-    // high fallback for local and model-specific contracts without that tier.
     return nativeMax ? "max" : "high";
   }
   if (value === "minimal") {
     return "low";
   }
   if (value === "xhigh" || value === "adaptive") {
-    // Without discovered tiers, preserve the legacy high mapping.
     return "high";
   }
   return undefined;
 }
 
 function supportsNativeOllamaMax(
-  model: Pick<ProviderRuntimeModel, "id" | "provider">,
+  model: Pick<ProviderRuntimeModel, "id">,
   baseUrl: string | undefined,
   providerId?: string,
 ): boolean {
-  // Gate on the server receiving the request, not where the model runs: ollama.com
-  // accepts max, but Ollama 0.21.2 and earlier reject it, also when relaying `:cloud`.
   const sendsToOllamaCloud =
-    normalizeProviderId(model.provider) === OLLAMA_CLOUD_PROVIDER_ID ||
     normalizeProviderId(providerId ?? "") === OLLAMA_CLOUD_PROVIDER_ID ||
     isOllamaCloudOrigin(baseUrl);
   return sendsToOllamaCloud && supportsOllamaCloudFullThinkingEffort(model.id);
@@ -175,8 +199,6 @@ function shouldForwardNativeOllamaThink(
   model: ProviderRuntimeModel | undefined,
   think: OllamaThinkValue,
 ): boolean {
-  // Ollama accepts top-level `think` as the native chat contract, but rejects
-  // truthy values for models known not to expose thinking support.
   return think === false || model?.reasoning !== false;
 }
 
@@ -193,7 +215,6 @@ export function resolveOllamaThink(
     model,
   );
   const requested = normalizeOllamaThinkValue(level, nativeMax, model);
-  // Off is also the implicit agent default; keep the configured value in that case.
   const candidates = level === "off" ? [configured, requested] : [requested, configured];
   return candidates.find(
     (think) => think !== undefined && shouldForwardNativeOllamaThink(model, think),
@@ -204,7 +225,7 @@ export function resolveOllamaConfiguredNumCtx(
   model: Pick<ProviderRuntimeModel, "params">,
 ): number | undefined {
   const raw = model.params?.num_ctx;
-  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 1) {
     return undefined;
   }
   return Math.floor(raw);
@@ -221,6 +242,7 @@ export function createConfiguredOllamaCompatStreamWrapper(
   ctx: ProviderWrapStreamFnContext,
 ): StreamFn | undefined {
   let streamFn = ctx.streamFn;
+  let numCtx: number | undefined;
   const model = ctx.model;
 
   if (model) {
@@ -232,21 +254,34 @@ export function createConfiguredOllamaCompatStreamWrapper(
         providerId,
       })
     ) {
-      streamFn = wrapOllamaCompatNumCtx(streamFn, resolveOllamaNumCtx(model));
+      numCtx = resolveOllamaNumCtx(model);
+      streamFn = wrapOllamaCompatNumCtx(streamFn, numCtx);
     }
   }
 
   if (model?.api === "ollama" && ctx.thinkingLevel !== undefined) {
+    const providerBaseUrl = resolveOllamaProviderBaseUrlForRun({
+      config: ctx.config,
+      providerId: ctx.provider,
+      modelId: model.id,
+    });
     const baseUrl = resolveOllamaBaseUrlForRun({
       modelBaseUrl: model.baseUrl,
-      providerBaseUrl: readProviderBaseUrl(
-        resolveConfiguredOllamaProviderConfig({ config: ctx.config, providerId: ctx.provider }),
-      ),
+      providerBaseUrl,
     });
-    const think = resolveOllamaThink(model, baseUrl, ctx.thinkingLevel, ctx.provider);
+    const think = resolveOllamaThink(
+      model,
+      baseUrl,
+      ctx.thinkingLevel,
+      providerBaseUrl ? ctx.provider : undefined,
+    );
     if (think !== undefined) {
-      streamFn = createLazyPayloadPatchStreamWrapper(streamFn, ({ payload }) => {
-        payload.think = think;
+      streamFn = createLazyPayloadPatchStreamWrapper(streamFn, ({ payload, options }) => {
+        // The native serializer already maps a per-call level, including
+        // intentional omission for a model that cannot enable thinking.
+        if (options?.reasoning === undefined) {
+          payload.think = think;
+        }
       });
     }
   }
@@ -264,12 +299,38 @@ export function createConfiguredOllamaCompatStreamWrapper(
     const loadStream = createLazyRuntimeSurface(loadToolNameAliases, (runtime) =>
       runtime.wrapOllamaToolNames(underlying),
     );
-    return async (selectedModel, context, options) => {
+    const wrapped: StreamFn & Pick<ProviderPlugin, "resolveRequestOutputTokens"> = async (
+      selectedModel,
+      context,
+      options,
+    ) => {
       options?.signal?.throwIfAborted();
       const stream = await loadStream();
       options?.signal?.throwIfAborted();
       return stream(selectedModel, context, options);
     };
+    wrapped.resolveRequestOutputTokens = (_model, { extraBody }, transportLimit) => {
+      const payloadOptions = extraBody?.options;
+      if (payloadOptions === undefined && numCtx === undefined) {
+        return transportLimit;
+      }
+      const params = isRecord(payloadOptions) ? payloadOptions : undefined;
+      const contextWindow =
+        payloadOptions === undefined ? numCtx : resolveOllamaConfiguredNumCtx({ params });
+      if (!contextWindow) {
+        return null;
+      }
+      const budget =
+        transportLimit && typeof transportLimit === "object"
+          ? transportLimit
+          : { maxTokens: transportLimit };
+      return {
+        ...budget,
+        maxTokens: params?.num_predict === undefined ? budget.maxTokens : null,
+        contextWindow,
+      };
+    };
+    return wrapped;
   }
   return streamFn;
 }

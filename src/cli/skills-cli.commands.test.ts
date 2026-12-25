@@ -59,14 +59,9 @@ vi.mock("../runtime.js", async (importOriginal) => ({
 vi.mock("./one-shot-exit.js", () => ({
   exitCliAfterOutput: (runtime: typeof mocks.runtime, code: number) => runtime.exit(code),
 }));
-vi.mock("../gateway/call.js", () => ({
+vi.mock("../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/call.js")>()),
   callGateway: mocks.gateway,
-  isGatewayClientRequestError: (error: unknown) =>
-    error instanceof Error && error.name === "GatewayClientRequestError",
-  isGatewayCredentialsRequiredError: (error: unknown) =>
-    error instanceof Error && error.name === "GatewayCredentialsRequiredError",
-  isImplicitLocalGatewayTarget: async ({ config }: { config?: { gateway?: { mode?: string } } }) =>
-    !process.env.OPENCLAW_GATEWAY_URL && config?.gateway?.mode !== "remote",
 }));
 vi.mock("../utils.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../utils.js")>()),
@@ -98,10 +93,8 @@ vi.mock("../skills/lifecycle/clawhub.js", () => ({
   resolveClawHubSkillVerificationTarget: mocks.target,
   verifySkillWithClawHub: mocks.verify,
 }));
-vi.mock("../infra/clawhub-skills.js", () => ({
-  CLAWHUB_SKILLS_SH_REF_PREFIX: "skills-sh:",
-  CLAWHUB_SKILLS_SH_TRUST_LABEL: "Not scanned by ClawHub",
-  CLAWHUB_SKILLS_SH_TRUST_STATE: "not-scanned-by-clawhub",
+vi.mock("../infra/clawhub-skills.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/clawhub-skills.js")>()),
   fetchClawHubSkillCard: mocks.card,
 }));
 // mock-isolation: Exercise command routing without filesystem or network skill installation.
@@ -268,9 +261,21 @@ describe("skills cli commands", () => {
 
   it.each([
     ["install skills-sh/invalid", "Invalid skills.sh skill reference: skills-sh/invalid", false],
+    ["install . --global --agent main --json", "Use either --global or --agent, not both.", true],
+    ["install . --json", "source install disabled in test", true],
+    ["install blocked --json", "Blocked", true, 1],
     ["update", "Provide a skill slug or use --all.", false],
+    ["update --json", "Provide a skill slug or use --all.", true],
+    ["update calendar --all --json", "Use either a skill slug or --all.", true],
     ["verify weather --global --agent main", "Use either --global or --agent, not both.", true],
-  ])("preserves terminal failures for %s", async (argv, message, json) => {
+  ])("preserves terminal failures for %s", async (argv, message, json, installs = 0) => {
+    setTty(true);
+    mocks.install.mockResolvedValue({
+      ok: false,
+      code: "clawhub_download_blocked",
+      warning: "Audit",
+      error: "Blocked",
+    });
     const exit = new ExitError(1);
     await runtime.exit.withImplementation(
       () => {
@@ -283,7 +288,8 @@ describe("skills cli commands", () => {
     expect(stdout).toEqual(
       json ? [JSON.stringify({ ok: false, error: { type: "cli_error", message } }, null, 2)] : [],
     );
-    expectUnused(mocks.install, mocks.update, mocks.verify, mocks.target);
+    expectUnused(mocks.gateway, mocks.update, mocks.verify, mocks.target);
+    expect(mocks.install).toHaveBeenCalledTimes(installs);
   });
 
   beforeEach(() => {
@@ -348,6 +354,14 @@ describe("skills cli commands", () => {
     expectUnused(mocks.install, mocks.sourceInstall);
   });
   it.each([
+    ["./local-skill", ""],
+    ["git:owner/tools", "   "],
+    ["@owner/calendar", ""],
+  ])("rejects a blank --as before a forced install of %s", async (spec, alias) => {
+    await expectFailure(["install", spec, "--as", alias, "--force"], "--as must not be blank");
+    expectUnused(mocks.install, mocks.sourceInstall);
+  });
+  it.each([
     ["git:owner/tools", "git"],
     [".", "path"],
     ["..", "path"],
@@ -375,6 +389,24 @@ describe("skills cli commands", () => {
     );
     expect(runtime.exit).not.toHaveBeenCalled();
   });
+  it("reports local and ClawHub installs as JSON without prompting", async () => {
+    setTty(true);
+    const local = { slug: "tools", source: "path", targetDir: "/tmp/workspace/skills/tools" };
+    mocks.sourceInstall.mockResolvedValue(local);
+    await run("--json install . --as tools");
+    expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ ok: true, ...local });
+    expect(mocks.sourceInstall.mock.calls[0]?.[0]).not.toHaveProperty("onInstallPolicyWarning");
+
+    runtime.writeJson.mockClear();
+    mocks.install.mockResolvedValue(installedCalendar());
+    await run("install calendar --json");
+    expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(installedCalendar());
+    const call = mocks.install.mock.calls[0]?.[0];
+    expect(call?.confirmInstall).toBeUndefined();
+    call?.logger?.info("Audit notice");
+    expect(runtime.log).toHaveBeenCalledWith("Audit notice");
+    expect(runtime.error).not.toHaveBeenCalled();
+  });
   it("keeps a local install from refreshing a configured remote Gateway", async () => {
     mocks.config.mockReturnValue({ gateway: { mode: "remote" } });
     mocks.install.mockResolvedValue(installedCalendar());
@@ -389,6 +421,45 @@ describe("skills cli commands", () => {
       'ClawHub blocked artifact download for "calendar@1.2.3"; install was not started.';
     mocks.install.mockResolvedValue({ ok: false, code: "clawhub_download_blocked", error });
     await expectFailure("install calendar", error);
+  });
+  it("handles JSON update reports, force hints, interrupts, and acknowledgements", async () => {
+    const expectJson = (value: unknown) => {
+      expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(value);
+      runtime.writeJson.mockClear();
+    };
+    await run("--json update --all");
+    expectJson({ ok: true, results: [] });
+    expectUnused(mocks.update, runtime.log);
+    setTty(true);
+    const forced = { ok: false, code: "force_required", error: "Local skill files changed." };
+    mocks.tracked.mockResolvedValue(["calendar", "notes"]);
+    mocks.update.mockResolvedValue([installedCalendar(), forced]);
+    runtime.exit.mockImplementationOnce(() => {
+      throw new ExitError(1);
+    });
+    await expect(run("update --all --json")).rejects.toMatchObject({ code: 1 });
+    expect(mocks.update.mock.calls[0]?.[0]).not.toHaveProperty("onInstallPolicyWarning");
+    expectJson({
+      ok: false,
+      results: [
+        installedCalendar(),
+        { ...forced, hint: expect.stringMatching(/--force.*discards local changes/) },
+      ],
+    });
+    runtime.exit.mockClear();
+    const scope = new AsyncWorkScope();
+    mocks.update.mockImplementationOnce(async () => {
+      scope.beginClose(new DOMException("interrupted", "AbortError"));
+      return [installedCalendar()];
+    });
+    await scope.run(() => run("update --all --json"));
+    expectJson({ ok: false, interrupted: true, results: [installedCalendar()] });
+    expect(runtime.exit).not.toHaveBeenCalled();
+    setTty(false);
+    mocks.update.mockRejectedValue(new Error("Update failed"));
+    await expectFailure("--json update calendar --acknowledge-install-policy-warning");
+    expectOptions(mocks.update, { onInstallPolicyWarning: expect.any(Function) });
+    expectJson({ ok: false, error: { type: "cli_error", message: "Update failed" } });
   });
   it("updates tracked skills with the requested force options", async () => {
     mocks.tracked.mockResolvedValue(["calendar"]);

@@ -20,24 +20,26 @@ export async function startControlUi(
   initial: ReturnType<typeof prepareApplicationStartup>,
   earlyGateway?: EarlyApplicationGateway,
 ): Promise<void> {
-  // HTML paints the critical frame without waiting for CSS. The interactive
-  // application still needs its stylesheet, just as it did with a blocking link.
+  const waitForAsset = (asset: Element) =>
+    new Promise<void>((resolve) => {
+      const ready = () => {
+        stopLoad();
+        stopError();
+        resolve();
+      };
+      const stopLoad = listen(asset, "load", ready);
+      const stopError = listen(asset, "error", ready);
+    });
   const bootStyles = document.getElementById("openclaw-boot-styles");
   if (bootStyles instanceof HTMLLinkElement && bootStyles.media === "print") {
-    // A stricter embedder CSP can block the inline activation script. Its sheet
-    // may already have loaded by the time this module runs.
     if (!bootStyles.sheet && document.readyState !== "complete") {
-      await new Promise<void>((resolve) => {
-        const ready = () => {
-          stopLoad();
-          stopError();
-          resolve();
-        };
-        const stopLoad = listen(bootStyles, "load", ready);
-        const stopError = listen(bootStyles, "error", ready);
-      });
+      await waitForAsset(bootStyles);
     }
     bootStyles.media = "all";
+  }
+  const palette = document.getElementById("openclaw-boot-theme");
+  if (palette) {
+    await waitForAsset(palette);
   }
   document.documentElement.toggleAttribute(
     "data-ipad-browser",
@@ -51,8 +53,6 @@ export async function startControlUi(
   const isProd = import.meta.env.PROD;
   const currentControlUiBuildId = CONTROL_UI_BUILD_INFO.buildId;
 
-  // Share the exact keyboard-hint rules with shadow roots without making renderers
-  // depend on bundler-only CSS imports (they are also imported by Node consumers).
   const keyboardHintStyles = document.createElement("style");
   keyboardHintStyles.textContent = kbdStyles;
   document.head.append(keyboardHintStyles);
@@ -79,20 +79,17 @@ export async function startControlUi(
       refreshControlUiServiceWorker().catch((error: unknown) => {
         console.warn("OpenClaw service worker refresh failed.", error);
       });
-    // Non-DOM platform listener: document lifetime owns it; no removal is needed.
     listen(navigator.serviceWorker, "message", (event) => {
       if (
         event.source === navigator.serviceWorker.controller &&
         controlUiWorkerActivationRetires(event.data)
       ) {
-        // A fresh document can still be controlled by the preceding build.
         void refresh();
       }
       if (event.data?.type === "sw-version-probe") {
         event.ports[0]?.postMessage({ version: currentControlUiBuildId });
       }
     });
-    // Non-DOM platform listener: document lifetime owns it; no removal is needed.
     listen(navigator.serviceWorker, "controllerchange", () => void refresh());
     void navigator.serviceWorker
       .register(swUrl, { updateViaCache: "none" })
@@ -104,7 +101,6 @@ export async function startControlUi(
         console.warn("OpenClaw service worker registration failed.", error);
       });
   } else if (!isProd && ownsServiceWorker && "serviceWorker" in navigator) {
-    // Unregister any leftover dev SW to avoid stale cache issues.
     void navigator.serviceWorker.getRegistrations().then((registrations) => {
       for (const r of registrations) {
         void r.unregister();

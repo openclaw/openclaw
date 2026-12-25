@@ -116,13 +116,11 @@ it.each([
       }),
     );
 
-  // An unlisted sender and an allowed sender both press a live approval card with data not on it.
   await press(9, "tga1:e:o:approval");
   await press(800, "tga1:e:o:approval");
   expect(editMessageReplyMarkupSpy).not.toHaveBeenCalled();
   expect(sendMessageSpy).not.toHaveBeenCalled();
 
-  // A stale control that really carries the data still ends for the allowed sender only.
   await press(9, data);
   expect(sendMessageSpy).not.toHaveBeenCalled();
   await press(800, data);

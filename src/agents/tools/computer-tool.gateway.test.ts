@@ -6,6 +6,8 @@ import {
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
 import {
   callGatewayToolMock,
@@ -50,6 +52,60 @@ function createHostedComputerTool(options: Parameters<typeof createVisionCompute
 }
 
 describe("computer Gateway and node targets", () => {
+  it("admits a successor after fencing the old computer tool while its exact close is pending", async () => {
+    const target = { sessionKey: "agent:main:computer-cleanup", sessionId: "computer-cleanup" };
+    const closeStarted = createDeferredCore<unknown>();
+    const releaseClose = createDeferredCore();
+    const closeFinished = vi.fn();
+    let cleanup: ((reason: string) => Promise<void>) | undefined;
+    const tool = createHostedComputerTool({
+      boundComputerClose: true,
+      registerRunCleanup: (release) => {
+        cleanup = release;
+      },
+    });
+    callGatewayToolMock.mockImplementation(async (_method, _options, request) => {
+      if (request.params?.action === "__close_execution") {
+        closeStarted.resolve(request.params.executionId);
+        await releaseClose.promise;
+        closeFinished();
+        return { payload: { ok: true } };
+      }
+      return screenshotPayload();
+    });
+    vi.useFakeTimers();
+    const first = withSessionTurn(target, async () => {
+      await tool.execute("observe", { action: "screenshot", target: "node" });
+      await cleanup!("completion");
+    });
+    let next: Promise<void> | undefined;
+    try {
+      const executionId = await closeStarted.promise;
+      const admitted = vi.fn();
+      next = withSessionTurn(target, async () => {
+        admitted();
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(admitted).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(admitted).toHaveBeenCalledOnce();
+      expect(closeFinished).not.toHaveBeenCalled();
+      await expect(tool.execute("late", { action: "screenshot", target: "node" })).rejects.toThrow(
+        "execution is closed",
+      );
+      expect(
+        callGatewayToolMock.mock.calls.filter(
+          (call) => call[2].params?.executionId === executionId,
+        ),
+      ).toHaveLength(2);
+    } finally {
+      releaseClose.resolve();
+      vi.useRealTimers();
+      await Promise.all([first, next]);
+    }
+    expect(closeFinished).toHaveBeenCalledOnce();
+  });
+
   it("advertises a cold Gateway without probing and binds input to the probed generation", async () => {
     const computer = await vi.importActual<typeof import("./computer-tool-gateway.js")>(
       "./computer-tool-gateway.js",
@@ -96,7 +152,6 @@ describe("computer Gateway and node targets", () => {
     ]);
     listNodesMock.mockImplementation(nodes.listNodes);
     gatewayComputerStatusMock.mockImplementation(computer.loadGatewayComputerStatus);
-    // v2026.9.4 exposes these paired-node methods, but no computer.status/invoke.
     callGatewayToolMock.mockImplementation(async (method, _options, request) => {
       if (method === "node.list") {
         return { nodes: [macComputerNode()] };
@@ -287,6 +342,70 @@ describe("computer Gateway and node targets", () => {
     expect(callGatewayToolMock).toHaveBeenCalledTimes(2);
   });
 
+  it("reopens an idle-retired Gateway before takeover and freshly observes the same target", async () => {
+    const first = v2Descriptor(["screenshot", "left_click"]);
+    const second = v2Descriptor(["screenshot", "left_click"], {
+      provider: { ...first.provider, generation: "generation-2" },
+    });
+    gatewayComputerStatusMock
+      .mockResolvedValueOnce({ configured: true, available: true, computerUse: first })
+      .mockResolvedValue({ configured: true, available: true, computerUse: second });
+    let retired = false;
+    callGatewayToolMock.mockImplementation(async (_method, _options, request) => {
+      if (request.generation === first.provider.generation && retired) {
+        throw new Error(
+          "Error: COMPUTER_STALE_OBSERVATION: refresh the Gateway computer before acting",
+        );
+      }
+      return request.command === "screen.snapshot"
+        ? screenshotPayload()
+        : { payload: { ok: true } };
+    });
+    const tool = createHostedComputerTool({ idempotencyScope: "manual-handoff" });
+    const before = await tool.execute("before", { action: "screenshot", target: "gateway" });
+    retired = true;
+    const after = await tool.execute("resume", { action: "take_control" });
+    expect(after.details).toMatchObject({ action: "take_control", target: "gateway" });
+    expect(after.content.some((part) => part.type === "image")).toBe(true);
+    expect(readFrameId(after)).not.toBe(readFrameId(before));
+    expect(gatewayComputerStatusMock).toHaveBeenCalledTimes(2);
+    const requests = callGatewayToolMock.mock.calls.map(([method, , request]) => ({
+      method,
+      ...request,
+    }));
+    expect(
+      requests.map(({ method, command, generation }) => [method, command, generation]),
+    ).toEqual([
+      ["computer.invoke", "screen.snapshot", first.provider.generation],
+      ["computer.invoke", "computer.act", first.provider.generation],
+      ["computer.invoke", "computer.act", second.provider.generation],
+      ["computer.invoke", "screen.snapshot", second.provider.generation],
+    ]);
+    expect(requests[1]?.params).toEqual(requests[2]?.params);
+    expect(requests[1]?.params.action).toBe("__take_control");
+    expect(requests[1]?.idempotencyKey).toBe(requests[2]?.idempotencyKey);
+    expect(listNodesMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "Gateway request timed out after takeover",
+    "COMPUTER_STALE_OBSERVATION: operator took control again",
+  ])("does not replay an uncertain or already-applied Gateway takeover: %s", async (message) => {
+    gatewayComputerStatusMock.mockResolvedValue({
+      configured: true,
+      available: true,
+      computerUse: v2Descriptor(["screenshot"]),
+    });
+    callGatewayToolMock.mockRejectedValue(new Error(message));
+    const tool = createHostedComputerTool();
+    await expect(
+      tool.execute("resume", { action: "take_control", target: "gateway" }),
+    ).rejects.toThrow(message);
+    expect(callGatewayToolMock).toHaveBeenCalledOnce();
+    expect(gatewayComputerStatusMock).toHaveBeenCalledOnce();
+    expect(listNodesMock).not.toHaveBeenCalled();
+  });
+
   it("recovers a retired Gateway on a fresh screenshot without retrying its input", async () => {
     const first = v2Descriptor(["screenshot", "left_click", "type"]);
     const second = v2Descriptor(["screenshot", "left_click", "type"], {
@@ -356,26 +475,32 @@ describe("computer Gateway and node targets", () => {
     expect(listNodesMock).toHaveBeenCalledOnce();
   });
 
-  it.each(["gateway", "node"] as const)(
-    "bounds stale screenshot recovery on %s",
-    async (target) => {
-      gatewayComputerStatusMock.mockResolvedValue({
-        configured: true,
-        available: true,
-        computerUse: v2Descriptor(["screenshot"]),
-      });
-      callGatewayToolMock.mockRejectedValue(
-        new Error("COMPUTER_STALE_OBSERVATION: native capture retired"),
-      );
-      const tool = createHostedComputerTool();
-      await expect(tool.execute("observe", { action: "screenshot", target })).rejects.toThrow(
-        "COMPUTER_STALE_OBSERVATION",
-      );
-      expect(callGatewayToolMock).toHaveBeenCalledTimes(target === "gateway" ? 2 : 1);
-      expect(gatewayComputerStatusMock).toHaveBeenCalledTimes(target === "gateway" ? 2 : 0);
-      expect(listNodesMock).toHaveBeenCalledTimes(target === "gateway" ? 0 : 1);
-    },
-  );
+  it.each([
+    ["gateway", "screenshot"],
+    ["node", "screenshot"],
+    ["gateway", "take_control"],
+    ["node", "take_control"],
+  ] as const)("bounds stale recovery on %s for %s", async (target, action) => {
+    gatewayComputerStatusMock.mockResolvedValue({
+      configured: true,
+      available: true,
+      computerUse: v2Descriptor(["screenshot"]),
+    });
+    callGatewayToolMock.mockRejectedValue(
+      new Error(
+        action === "take_control"
+          ? "COMPUTER_STALE_OBSERVATION: refresh the Gateway computer before acting"
+          : "COMPUTER_STALE_OBSERVATION: native capture retired",
+      ),
+    );
+    const tool = createHostedComputerTool();
+    await expect(tool.execute("observe", { action, target })).rejects.toThrow(
+      "COMPUTER_STALE_OBSERVATION",
+    );
+    expect(callGatewayToolMock).toHaveBeenCalledTimes(target === "gateway" ? 2 : 1);
+    expect(gatewayComputerStatusMock).toHaveBeenCalledTimes(target === "gateway" ? 2 : 0);
+    expect(listNodesMock).toHaveBeenCalledTimes(target === "gateway" ? 0 : 1);
+  });
 
   it("explains the paired-node retry for an explicit Gateway target when no Gateway provider is configured", async () => {
     gatewayComputerStatusMock.mockResolvedValue({ configured: false, available: false });

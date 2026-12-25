@@ -89,6 +89,7 @@ it("loads changed locales without replacing the search input or its draft", asyn
   expect(originalInput.placeholder).toBe("Search this agent’s memories");
   search("Ada", false);
   update({ locale: "fr" });
+  await vi.dynamicImportSettled();
   await waitForSolid(() =>
     expect(originalInput.placeholder).toBe("Rechercher dans les souvenirs de cet agent"),
   );
@@ -138,7 +139,7 @@ it.each(["search", "detail", "resolve", "reject"])(
 
 it("hides search when the method is not advertised", () => {
   update({ advertisedMethods: [] });
-  expect(element.textContent).toContain("Update the Gateway to search memories");
+  expect(element.textContent).toContain("Memory search isn’t available on this page.");
   expect(element.querySelector("form")).toBeNull();
 });
 
@@ -257,7 +258,7 @@ it("keeps results and the query through a same-identity reconnect and retries in
 });
 
 it.each([
-  ["workspace_file_not_found", "This memory file is no longer available."],
+  ["workspace_file_not_found", "This memory file isn’t available to preview."],
   ["workspace_file_too_large", "This memory file is too large to preview."],
   ["workspace_file_unsupported", "This memory file can’t be shown as text."],
   [null, "This memory file can’t be shown as text."],

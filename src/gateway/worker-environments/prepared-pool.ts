@@ -1,3 +1,4 @@
+import { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import type { WorkerProviderPreparedIntent } from "./preparation-identity.js";
 import { readWorkerPreparation } from "./preparation-identity.schema.js";
 import * as pool from "./prepared-pool-admission.js";
@@ -7,10 +8,10 @@ import {
   matchingPreparedPoolPresenceDemand,
 } from "./prepared-pool-presence.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
+import { nodeWorkerPaused } from "./provider-node-admission.js";
 import type { WorkerEnvironmentRecord as Environment } from "./store.js";
 import { boundedWorkerError } from "./worker-error.js";
 import type { WorkerProjectSnapshot } from "./workspace-git-base.js";
-/** Environment rows own inventory; activation, explicit builds, and standing policy establish demand. */
 export function createPreparedWorkerPool(options: pool.PoolOptions) {
   const { store, signal, now } = options;
   let inFlight: Promise<void> | undefined;
@@ -18,8 +19,6 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
   let presenceInFlight: Promise<void> | undefined;
   let presenceAdmitted = false;
   const preparations = new Map<string, AbortController>();
-  // Targets live only while their refill is queued/running. They carry content,
-  // never demand or caller credentials; the ordinary refill owner admits source.
   const refillProjects = new Map<string, WorkerProjectSnapshot>();
   let previousDiagnostics = new Set<string>();
   const maintenanceFailures = new Set<string>();
@@ -44,7 +43,6 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
         refillProjects,
       );
     } finally {
-      // Repeat only after recovery or a changed reason; retain at most one pass's diagnostics.
       previousDiagnostics = diagnostics;
     }
   };
@@ -71,21 +69,28 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
     await store.ready();
     await presence.ready();
     signal.throwIfAborted();
-    // Repository admission has one owner and one in-flight operation, but cannot
-    // hold inventory cleanup or independently authorized project refill hostage.
+    let paused = false;
+    if (!gatewaySubsystems.nodes) {
+      const source = options.resolveHumanPresenceDemand?.();
+      const id = source && options.getConfig().cloudWorkers?.profiles?.[source.profileId]?.provider;
+      paused = Boolean(id && nodeWorkerPaused(options.resolveProvider(id), source?.executionMode));
+    }
     const admission = (presenceInFlight ??= (async () => {
       presenceAdmitted = false;
       const previousDemand = presence.current();
       try {
-        await presence.maintain();
+        await presence.maintain(paused);
         presenceAdmitted = true;
       } finally {
         presenceInFlight = undefined;
-        if (previousDemand || presence.current()) {
+        if (paused || previousDemand || presence.current()) {
           await scheduleInventory();
         }
       }
     })());
+    if (paused) {
+      return admission;
+    }
     const results = await Promise.allSettled([admission, scheduleInventory()]);
     for (const result of results) {
       if (result.status === "rejected") {
@@ -119,12 +124,24 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
       return;
     }
     const provider = options.resolveProvider(record.providerId);
+    if (nodeWorkerPaused(provider, record.profileSnapshot.executionMode)) {
+      return;
+    }
     await provider?.notePreparedDemand?.(
       { leaseId: record.leaseId, profile: pool.snapshotSettings(record) },
       { preparationKey: preparation.key, demandAtMs },
     );
   };
   const candidates = (intent: WorkerProviderPreparedIntent) => {
+    if (
+      !gatewaySubsystems.nodes &&
+      nodeWorkerPaused(
+        options.resolveProvider(intent.providerId),
+        intent.profileSnapshot.executionMode,
+      )
+    ) {
+      return [];
+    }
     const preparation =
       intent.profileSnapshot.runtimePreparation ?? intent.profileSnapshot.project?.preparation;
     return preparation
@@ -143,7 +160,6 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
                 intent.profileSnapshot.project?.baseCommit ||
                 options.resolveProvider(record.providerId)?.refreshPreparedProject !== undefined) &&
               record.preparation.consumedAtMs === null &&
-              // Standing demand replenishes capacity; it cannot extend a restored finite deadline.
               record.preparation.expiresAtMs > now() &&
               record.destroyRequestedAtMs === null &&
               record.sharedHost === false &&
@@ -198,8 +214,6 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
     if (presenceDemand) {
       return presenceDemand.retireAtMs !== null && presenceDemand.retireAtMs <= nowMs;
     }
-    // Unavailable policy cannot prove expiry. Retain metadata only; physical
-    // cleanup is independent and must not wait for a provider to return.
     try {
       const timeout = options
         .resolveProvider(record.providerId)
@@ -222,8 +236,6 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
       record?.preparation &&
       (await pool.retirePoolRecord(options, record, "invalidated", authorize))
     ) {
-      // The durable cancellation fences readiness; the lifecycle retains provider
-      // custody until its aborted operation and physical cleanup actually settle.
       controller?.abort();
     }
   };
@@ -234,6 +246,8 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
     maintain,
     canPruneDemand,
     cancelPreparation,
+    cancelActivePreparation: (environmentId: string, authorize?: () => void) =>
+      preparations.has(environmentId) ? cancelPreparation(environmentId, authorize) : undefined,
     summary: () => ({
       maxTotal: options.getConfig().cloudWorkers?.preparedPool?.maxTotal ?? pool.DEFAULT_MAX_TOTAL,
       reservedEnvironmentIds: store.preparedReservationEnvironmentIds(),

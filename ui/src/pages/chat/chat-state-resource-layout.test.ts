@@ -155,7 +155,6 @@ it.each(["catalog", "catalog-after-panel-switch", "external"] as const)(
           presentation: "desktop",
           presented: true,
           gatewaySnapshot: context.gateway.snapshot,
-          setObserverVisibility: () => {},
           updateSidebarLayout: state.updateSidebarLayout,
         });
         rails.sessionWorkspace.onOpenFile("README.md", "session");
@@ -179,7 +178,6 @@ it.each(["catalog", "catalog-after-panel-switch", "external"] as const)(
         }),
       ]);
 
-      // An explicit outer tab activation still restores the split presentation.
       state.updateSidebarLayout(activatePanel(state.sidebarLayout, "detail"));
       expect(state.sidebarLayout.expanded).toBe(false);
       expect(state.sidebarLayout.columns[0]?.activePanelId).toBe("detail");

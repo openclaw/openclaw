@@ -19,19 +19,33 @@ type SidebarInboxEntryBase<
   severity: Severity;
 };
 
-export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
+export type SidebarAttentionItem = SidebarInboxEntryBase<"system" | "approvals"> & {
   type: "attention";
-  kind: Exclude<SidebarAttentionKind, "outbox">;
+  kind:
+    | Exclude<SidebarAttentionKind, "outbox">
+    | "reefFriend"
+    | "reefReview"
+    | "automationReset"
+    | "nodeSecurity"
+    | "pluginHealth"
+    | "channelAuth"
+    | "channelIngress"
+    | "channelRecovery"
+    | "configWatcher"
+    | "gatewayOverload"
+    | "stateDisk";
   icon: IconName;
   label: string;
   detail: string;
   meta?: { context?: string; status: string };
   arrivedAtMs?: number;
   action:
-    | { kind: "navigate"; routeId: NavigationRouteId; search?: string }
+    | { kind: "navigate"; routeId: NavigationRouteId; search?: string; hash?: string }
     | { kind: "askCustodian"; alert: CustodianAlert }
+    | { kind: "gatewayHealth"; facts: string[]; canOpenChat: boolean; repair?: boolean }
     | { kind: "openClawIdRecovery"; label: string }
-    | { kind: "openClawIdBrowserApproval"; remote: boolean; label: string };
+    | { kind: "openClawIdStandby" }
+    | { kind: "openClawIdBrowserApproval"; remote: boolean; enrollment?: boolean; label: string };
   inlineAction?: { label: string; routeId: "model-providers"; agentId: string | null };
   signature: string;
 };
@@ -53,7 +67,6 @@ export type SidebarInboxEntry =
     })
   | (SidebarInboxEntryBase<"system"> & {
       type: "update";
-      /** A stored dismissal kept while the row is shown without offering it. */
       retainedDismissal?: SidebarAttentionDismissal | null;
     });
 
@@ -97,7 +110,6 @@ export function buildSidebarInboxEntries(params: {
       requiresAction: true,
       severity: "neutral",
     }));
-  // Newest first. Live states have no arrival time, so they stay on top; ties keep action order.
   const entries: SidebarInboxEntry[] = [
     ...approvals,
     ...(params.outbox ?? []),

@@ -52,8 +52,6 @@ export function describeModelProviderAuth(
         label: `${t("chat.modelControls.api")} / ${t("chat.modelControls.subscription")}`,
       };
     }
-    // Inventory order does not identify the runtime account. An unpinned email
-    // is only unambiguous when there is one subscription and no API credential.
     const account =
       active ??
       (showCredentials && subscriptions.length === 1 && !hasApiKey ? subscriptions[0] : undefined);

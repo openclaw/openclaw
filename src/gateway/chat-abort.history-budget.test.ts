@@ -228,8 +228,6 @@ describe("in-flight run selection and snapshot", async () => {
     return source;
   };
 
-  // Most cases request with requestedKey === canonicalKey; default canonical to
-  // the requested key unless a case exercises the requested/canonical split.
   const resolveSnap = (p: {
     sources: Map<string, RpcSourceRef>;
     buffers?: Record<string, string>;

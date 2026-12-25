@@ -6,8 +6,6 @@ import {
   pathMatchesTypeAssertionRoot,
 } from "./type-assertion-guard-scope.mjs";
 
-// Published standalone entrypoints, not the developer tooling directory:
-// immutable adoption installs the first; updating.md documents the packaged FreeBSD diagnostic.
 const RUNTIME_SCRIPT_ENTRYPOINTS = new Set([
   "scripts/openclaw-immutable-launcher.mjs",
   "scripts/freebsd-service-inspect.mjs",
@@ -60,8 +58,6 @@ function memberKind(receiver, property) {
   return null;
 }
 
-// String contents are not source AST. Generated-program owners verify rendered
-// entrypoints at executable test sinks with forced-exit traps or beforeExit witnesses.
 export default {
   meta: {
     type: "problem",
@@ -76,8 +72,6 @@ export default {
   },
   create(context) {
     const text = context.sourceCode.text;
-    // Escaped identifiers and property strings can spell either name without
-    // its literal text; keep those files on the AST path.
     if (!text.includes("exit") && !text.includes("Exit") && !text.includes("\\")) {
       return {};
     }
@@ -93,9 +87,6 @@ export default {
         ) ||
         (!repoPath.includes("/") && /\.[cm]?js$/u.test(repoPath)) ||
         RUNTIME_SCRIPT_ENTRYPOINTS.has(repoPath);
-      // Apply the canonical tooling classification inside each package as well.
-      // A plugin scripts/ build helper is not its src/ runtime; runtime-api barrels
-      // are still checked (the classifier excludes those only for its barrel guards).
       const packageLocalPath = repoPath.replace(/^(?:extensions|packages)\/[^/]+\//u, "");
       const packageSurface = getChangedPathFacts(packageLocalPath).surface;
       const isPackageTooling =
@@ -169,7 +160,6 @@ export default {
             ? memberKind("process", propertyName(specifier.imported, false))
             : "process";
         }
-        // Follow stable lexical aliases, not assignments or cross-function data flow.
         if (
           definition.type !== "Variable" ||
           !definition.node.init ||
@@ -197,8 +187,6 @@ export default {
 
     const report = (node) => context.report({ node, messageId: "forcedExit" });
     return {
-      // Reject obtaining the function as well as calling it: callbacks, .call,
-      // .apply, .bind, and renamed exit aliases must not bypass the policy.
       MemberExpression(node) {
         if (
           FORCED_EXITS.has(propertyName(node.property, node.computed)) &&
@@ -227,7 +215,6 @@ export default {
             property.type === "Property" &&
             FORCED_EXITS.has(propertyName(property.key, property.computed))
           ) {
-            // Scope analysis is needed only when a property can violate the rule.
             receiver ??= valueKind(node.init);
             if (receiver !== "process") {
               return;

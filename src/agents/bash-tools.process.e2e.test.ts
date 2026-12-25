@@ -13,7 +13,8 @@ import {
 } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { withinTest } from "../../test/helpers/promise.js";
-import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
+import type { SessionEventReceipt } from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
@@ -52,9 +53,9 @@ await Promise.all([
 ]);
 
 let state: OpenClawTestState;
-const receipts: sessionEvents.SessionEventReceipt[] = [];
-const completions = new Map<string, sessionEvents.SessionEventReceipt>();
-const enqueue = sessionEvents.enqueueSessionEventForHost;
+const receipts: SessionEventReceipt[] = [];
+const completions = new Map<string, SessionEventReceipt>();
+const enqueue = sessionEventBatch.enqueueBatchedSessionEventForHost;
 let observe: MockInstance<typeof enqueue>;
 
 beforeAll(async () => {
@@ -80,7 +81,7 @@ beforeEach(() => {
     return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
   });
   observe = vi
-    .spyOn(sessionEvents, "enqueueSessionEventForHost")
+    .spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost")
     .mockImplementation((text, options) => {
       const receipt = enqueue(text, options);
       receipts.push(receipt);
@@ -282,20 +283,22 @@ test.skipIf(process.platform === "win32")("pastes the bytes requested by a termi
   }
 });
 
-test("pastes multiline JSON unchanged into piped stdin", async () => {
+test("pastes multiline JSON unchanged and submits it with LF on piped stdin", async () => {
   const scopeKey = "agent:main:paste-json";
   const run = await runSandboxProcess({
     command: "read-json",
-    child: 'console.log(JSON.parse(require("node:fs").readFileSync(0, "utf8")).answer)',
+    child: 'console.log(JSON.stringify(require("node:fs").readFileSync(0, "utf8")))',
     stdinMode: "pipe-open",
     finalizeExec: async () => {},
     scopeKey,
   });
   markBackgrounded(run.session);
   const { checkRunning } = processActions(scopeKey, run.session.id);
-  await checkRunning("paste", { text: '{\n\t"answer": 42\n}\n' });
+  const text = '{\n\t"answer": 42\n}';
+  await checkRunning("paste", { text });
+  await checkRunning("submit");
   await checkRunning("write", { eof: true });
-  expect(await run.promise).toMatchObject({ exitCode: 0, aggregated: "42" });
+  expect(await run.promise).toMatchObject({ exitCode: 0, aggregated: JSON.stringify(`${text}\n`) });
 });
 
 const FINALIZER_SECRET = ["sk", "synthetic", "fixture", "never", "real"].join("-");
@@ -363,7 +366,6 @@ test.skipIf(process.platform === "win32")(
           expect(observed.details).not.toHaveProperty("cancellationRequested");
           expect(observed.details).not.toHaveProperty("aggregated");
           acknowledgeInternalToolResult(observed);
-          // The failure notification already settled through completionPrompt.
           expect(peekSystemEventEntries(scopeKey)).toHaveLength(0);
           expect(observe).toHaveBeenCalledOnce();
           expect(textContent(observed)).toContain("already finished");
@@ -551,9 +553,8 @@ test.skipIf(process.platform === "win32")(
 
       const killed = await call("kill");
       expect(textContent(killed)).toBe(
-        `Termination requested for session ${sessionId}. Use process poll to confirm exit and cleanup before reporting it stopped.`,
+        `Termination requested for session ${sessionId}. Poll this session to confirm exit and cleanup before reporting it stopped.`,
       );
-      // A performed kill must not read as a failed tool call.
       checkDetails(killed, { status: "completed" });
 
       await waitForExecScope(scopeKey);

@@ -3,7 +3,7 @@ import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
 } from "../../packages/gateway-protocol/src/client-info.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
@@ -117,7 +117,6 @@ it.for<[string, (h: ReturnType<typeof createHarness>) => void, RegExp]>([
   async ([, revoke, error], { signal }) => {
     using harness = createHarness();
     const gate = heldWork();
-    // Hold only loading: revocation must cross the real router's authorization boundary.
     const handlers = createLazyCoreHandlers({
       methods: ["ui.command"],
       loadHandlers: async () => {
@@ -130,14 +129,7 @@ it.for<[string, (h: ReturnType<typeof createHarness>) => void, RegExp]>([
     const pending = harness.open();
     const rejected = expect(pending).rejects.toThrow(error);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          gate.entered,
-          pending,
-          "panel request settled before preparation",
-        ),
-        signal,
-      );
+      await waitForGate(gate.entered, pending, "panel request settled before preparation", signal);
       revoke(harness);
     } finally {
       gate.release();

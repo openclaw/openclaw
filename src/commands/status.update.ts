@@ -17,7 +17,6 @@ import {
 } from "../infra/update-check.js";
 import { VERSION } from "../version.js";
 
-/** Chooses a registry tag only after the status check has identified the install. */
 export function resolveStatusRegistryUpdateChannel(
   params: UpdateInstallIdentity & {
     configChannel?: UpdateChannel | null;
@@ -139,8 +138,6 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
       : "Update: immutable · installation facts unavailable";
   }
   const parts: string[] = [];
-  // Unbuilt TypeScript checkouts report source freshness; installed JavaScript
-  // must verify runtime artifacts even when build metadata is missing.
   const runtimeMissing =
     update.git?.artifacts?.ready === false &&
     !process.env.OPENCLAW_DEV_SOURCE_ROOT &&
@@ -198,7 +195,6 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
       if (update.installKind !== "git") {
         parts.push("up to date");
       }
-      // Git installs still show registry latest, but git ahead/behind remains the primary state.
       parts.push(`${registryLabel} ${update.registry.latestVersion}`);
     } else if (cmp != null && cmp < 0) {
       parts.push(
@@ -226,7 +222,9 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
     parts.push(errors.get(update.registry.reason ?? "") ?? `${registryLabel} unknown`);
   }
 
-  if (update.deps && update.deps.status !== "ok") {
+  const expectedLockfileUnknown =
+    update.installKind === "package" && update.deps?.reason === "lockfile missing";
+  if (update.deps && update.deps.status !== "ok" && !expectedLockfileUnknown) {
     parts.push(`deps ${update.deps.status}`);
   }
   return `Update: ${parts.join(" · ")}`;

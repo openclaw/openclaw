@@ -6,6 +6,7 @@ const image =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAARcnVOZAAAAKIDABCDEFGHIJKLMNOP8JJRuAAAAABJRU5ErkJggg==";
 const ciphertext =
   "gAAAAABpQnQrXzzZqcAfo3unbAY-ku84xgsvB0fpLkbDvSh3WS5qzfSCmcgwr8_abcdefghijvK2RyV2GQ4ohzcfYwhRwTvY76TvR7Tvr_";
+const geminiToken = "c3ludGhldGlj+Y2lwaGVy/dGV4dA.eyJmaXh0dXJlIjp0cnVlfQ";
 const route = { provider: "openai", api: "openai-responses", model: "test-model" };
 const anthropicRoute = { provider: "anthropic", api: "anthropic-messages" };
 const replay = {
@@ -96,17 +97,76 @@ it.each([
   );
 });
 
-it("canonicalizes OpenAI-compatible tool reasoning without changing arguments", () => {
-  const signature = { type: "reasoning.encrypted", data: ciphertext, format: null };
-  const call = {
-    ...toolCall(),
-    thoughtSignature: JSON.stringify({ ...signature, extra: "discarded" }),
-  };
-  const result = sanitizeAssistant([call], { api: "openai-completions" });
-  expect(result).toHaveProperty("content.0", {
-    ...toolCall(),
-    thoughtSignature: JSON.stringify(signature),
+it.each([ciphertext, geminiToken])(
+  "canonicalizes OpenAI-compatible tool reasoning without changing arguments: %s",
+  (data) => {
+    const signature = { type: "reasoning.encrypted", data, format: null };
+    const call = {
+      ...toolCall(),
+      thoughtSignature: JSON.stringify({ ...signature, extra: "discarded" }),
+    };
+    const result = sanitizeAssistant([call], { api: "openai-completions" });
+    expect(result).toHaveProperty("content.0", {
+      ...toolCall(),
+      thoughtSignature: JSON.stringify(signature),
+    });
+  },
+);
+
+it("keeps the stored bytes of tool reasoning with nothing to drop", () => {
+  const thoughtSignature = JSON.stringify({
+    type: "reasoning.encrypted",
+    data: geminiToken,
+    format: "google-gemini-v1",
+    id: "call_1",
+    index: 0,
   });
+  const result = sanitizeAssistant([{ ...toolCall(), thoughtSignature }], {
+    api: "openai-completions",
+  });
+  expect(result).toHaveProperty("content.0.thoughtSignature", thoughtSignature);
+});
+
+it("retains Anthropic hosted search replay only on the recorded Messages route", () => {
+  const recordedRoute = { ...anthropicRoute, model: "claude-fixture" };
+  const state = {
+    ...recordedRoute,
+    v: 1,
+    type: "anthropic-web-search",
+    baseUrlHash: "abc123",
+    data: JSON.stringify([
+      {
+        index: 0,
+        block: {
+          type: "server_tool_use",
+          name: "web_search",
+          id: "srvtoolu_1",
+          input: { query: "docs" },
+        },
+      },
+    ]),
+  };
+  const source = {
+    role: "assistant",
+    ...recordedRoute,
+    content: [text("Answer.")],
+    providerReplay: state,
+  };
+  expect(sanitize(source)).toEqual(source);
+  for (const candidate of [
+    { ...source, provider: "other" },
+    {
+      ...source,
+      providerReplay: {
+        ...state,
+        data: JSON.stringify([
+          { index: 0, block: { type: "tool_use", id: "unsafe", name: "local", input: {} } },
+        ]),
+      },
+    },
+  ]) {
+    expect(sanitize(candidate)).not.toHaveProperty("providerReplay");
+  }
 });
 
 it.each([

@@ -28,7 +28,6 @@ export type ChatCommentPinsHandle = {
 };
 const inputHandlers = new WeakMap<HTMLElement, () => void>();
 
-/** Draft attachments own the data; this transcript-local view owns source pins. */
 export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
   "openclaw-chat-comment-pins",
   (props, host) => {
@@ -37,7 +36,6 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
     let mutationObserver: MutationObserver | undefined;
     let observedInner: Element | undefined;
     let disposed = false;
-    /** Source bubbles placed by the last layout; null while any pin is unplaced. */
     let anchors: HTMLElement[] | null = null;
     let pins: HTMLButtonElement[] = [];
     const inputs = createMemo(
@@ -48,7 +46,7 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
       },
     );
     const comments = createMemo(() =>
-      currentChatComments(inputs().attachments, inputs().sessionKey),
+      currentChatComments(inputs().attachments, inputs().sessionKey, "source"),
     );
     const handle: ChatCommentPinsHandle = {
       visiblePin: (id) => {
@@ -73,7 +71,6 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
       },
     };
 
-    /** The transcript is top-aligned, so content after every placed source cannot move a pin. */
     function canMovePins(target: Node) {
       return (
         !host.contains(target) &&
@@ -163,13 +160,11 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
 
     onSettled(() => {
       inputHandlers.set(host, queueLayout);
-      // The parent keys this view by its pane's thread state.
       const initialThreadState = props.threadState;
       if (initialThreadState) {
         initialThreadState.commentPins = handle;
       }
       let disconnect: (() => void) | undefined;
-      // Native bridge content settles before its host is inserted by the parent.
       queueMicrotask(() => {
         if (disposed) {
           return;

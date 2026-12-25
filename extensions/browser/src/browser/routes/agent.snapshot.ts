@@ -4,8 +4,9 @@ import {
   getImageMetadata,
   saveMediaBuffer,
 } from "openclaw/plugin-sdk/media-runtime";
+import { createBrowserTabObservation } from "../../browser-runtime-state.js";
 import { resolveBrowserNavigationTimeoutMs } from "../act-policy.js";
-import type { CdpDocumentIdentities } from "../cdp-page-session.js";
+import { assertCdpDocumentAllowed, type CdpDocumentIdentities } from "../cdp-page-session.js";
 import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
 import {
   captureScreenshot,
@@ -19,7 +20,10 @@ import {
   takeChromeMcpScreenshot,
   takeChromeMcpSnapshot,
 } from "../chrome-mcp.js";
-import { collectChromeMcpSnapshotUrls, withChromeMcpLabels } from "../chrome-mcp.snapshot-page.js";
+import {
+  collectChromeMcpSnapshotUrls,
+  takeChromeMcpLabeledScreenshot,
+} from "../chrome-mcp.snapshot-page.js";
 import { buildChromeMcpRouteSnapshot } from "../chrome-mcp.snapshot-result.js";
 import { flattenChromeMcpSnapshotToAriaResult } from "../chrome-mcp.snapshot.js";
 import { DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS } from "../constants.js";
@@ -39,6 +43,7 @@ import {
   normalizeBrowserScreenshot,
   type ScreenshotCapture,
 } from "../screenshot.js";
+import { SensitiveSnapshotValues } from "../sensitive-field-values.js";
 import { resolveProfileHeadless } from "../server-context.availability.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import {
@@ -50,6 +55,7 @@ import { appendSnapshotUrls } from "../snapshot-urls.js";
 import { normalizeBrowserTimerDelayMs } from "../timer-delay.js";
 import {
   browserNavigationPolicyForProfile,
+  assertRouteCurrentDocumentAllowed,
   handleRouteError,
   readBody,
   requirePwAi,
@@ -78,7 +84,6 @@ async function saveBrowserScreenshot(capture: ScreenshotCapture, type: "png" | "
   const originalBuffer = capture.buffer;
   if (annotations?.length) {
     const orig = normalized.sourceDimensions;
-    // Preserve coordinates when dimensions are unavailable or identical bytes cannot rescale boxes.
     if (originalBuffer !== normalized.buffer && orig?.width && orig?.height) {
       const next = await getImageMetadata(normalized.buffer);
       if (
@@ -102,6 +107,7 @@ async function saveBrowserScreenshot(capture: ScreenshotCapture, type: "png" | "
   return {
     imagePath,
     ...(capture.closedSelectMenuId && { closedSelectMenuId: capture.closedSelectMenuId }),
+    ...(capture.viewport && { viewport: capture.viewport }),
     imageType: normalized.contentType?.includes("jpeg") ? "jpeg" : type,
     ...(typeof capture.labels === "number" ? { labels: true, labelsCount: capture.labels } : {}),
     ...(typeof capture.skipped === "number" ? { labelsSkipped: capture.skipped } : {}),
@@ -209,11 +215,13 @@ export function registerBrowserAgentSnapshotRoutes(
       targetId,
       feature: "pdf",
       enforceCurrentUrlAllowed: true,
-      run: async ({ cdpUrl, cdpPolicy, tab, pw }) => {
+      run: async ({ cdpUrl, cdpPolicy, tab, pw, signal, assertCurrentUrlAllowed }) => {
         const pdf = await pw.pdfViaPlaywright({
           cdpUrl,
           cdpPolicy,
           targetId: tab.targetId,
+          signal,
+          assertCurrentUrlAllowed,
         });
         const pdfPath = await saveBrowserMedia(
           pdf.buffer,
@@ -252,6 +260,7 @@ export function registerBrowserAgentSnapshotRoutes(
       return jsonError(res, 400, "fullPage is not supported for element screenshots");
     }
 
+    const observer = createBrowserTabObservation();
     await withRouteTabContext({
       req,
       res,
@@ -259,10 +268,20 @@ export function registerBrowserAgentSnapshotRoutes(
       targetId,
       preserveWarmup: toBoolean(req.query.operatorInput) === false,
       enforceCurrentUrlAllowed: true,
-      run: async ({ profileCtx, tab, cdpUrl, cdpPolicy, signal, assertCurrentUrlAllowed }) => {
+      run: async ({
+        profileCtx,
+        tab,
+        cdpUrl,
+        cdpPolicy,
+        signal: routeSignal,
+        assertCurrentUrlAllowed,
+      }) => {
+        observer.select(tab.targetId);
+        const signal = AbortSignal.any([routeSignal, observer.signal]);
         await snapshotTarget.assertTabNotCrashed(ctx, profileCtx.profile.name, tab, signal);
         const jsonScreenshot = (image: Awaited<ReturnType<typeof saveBrowserScreenshot>>) => {
           const { imagePath, imageType: _imageType, ...details } = image;
+          signal.throwIfAborted();
           res.json({ ok: true, path: imagePath, targetId: tab.targetId, url: tab.url, ...details });
         };
         if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
@@ -278,23 +297,15 @@ export function registerBrowserAgentSnapshotRoutes(
             return jsonError(res, 400, EXISTING_SESSION_LIMITS.snapshot.screenshotElement);
           }
           if (labels) {
-            const built = ref
-              ? undefined
-              : buildChromeMcpRouteSnapshot({ root: await takeChromeMcpSnapshot(operation) });
-            const image = await withChromeMcpLabels(
-              {
-                ...operation,
-                refs: ref ? [ref] : Object.keys(built?.refs ?? {}),
-                clipToRef: Boolean(ref),
-              },
-              async (labelResult, capture) => {
-                const buffer = await capture({ uid: ref, fullPage, format: type });
-                return await saveBrowserScreenshot(
-                  { buffer, ...labelResult, truncated: built?.truncated },
-                  type,
-                );
-              },
-            );
+            const capture = await takeChromeMcpLabeledScreenshot({
+              ...operation,
+              ...(ref ? { refs: [ref] } : {}),
+              clipToRef: Boolean(ref),
+              uid: ref,
+              fullPage,
+              format: type,
+            });
+            const image = await saveBrowserScreenshot(capture, type);
             return jsonScreenshot(image);
           }
           const buffer = await takeChromeMcpScreenshot({
@@ -341,28 +352,30 @@ export function registerBrowserAgentSnapshotRoutes(
             type,
             timeoutMs,
             signal,
+            assertCurrentUrlAllowed,
             headless: await resolveProfileHeadless(ctx.state(), profileCtx.profile),
           };
           capture = labels
             ? await pw.screenshotWithLabelsViaPlaywright({ ...screenshotOptions, refs: snap?.refs })
             : await pw.takeScreenshotViaPlaywright(screenshotOptions);
         } else {
-          capture = {
-            buffer: await captureScreenshot({
-              wsUrl: tab.wsUrl ?? "",
-              ...(tab.wsLookup ? { lookup: tab.wsLookup } : {}),
-              fullPage,
-              format: type,
-              quality: type === "jpeg" ? 85 : undefined,
-              timeoutMs,
-              headless: await resolveProfileHeadless(ctx.state(), profileCtx.profile),
-            }),
-          };
+          capture = await captureScreenshot({
+            wsUrl: tab.wsUrl ?? "",
+            ...(tab.wsLookup ? { lookup: tab.wsLookup } : {}),
+            fullPage,
+            format: type,
+            quality: type === "jpeg" ? 85 : undefined,
+            timeoutMs,
+            signal,
+            assertCurrentUrlAllowed,
+            headless: await resolveProfileHeadless(ctx.state(), profileCtx.profile),
+          });
         }
 
+        signal.throwIfAborted();
         jsonScreenshot(await saveBrowserScreenshot(capture, type));
       },
-    });
+    }).finally(() => observer.release());
   });
 
   app.get("/snapshot", async (req, res) => {
@@ -386,10 +399,11 @@ export function registerBrowserAgentSnapshotRoutes(
       return jsonError(res, 400, EXISTING_SESSION_LIMITS.snapshot.snapshotSelector);
     }
 
+    const observer = createBrowserTabObservation();
     try {
       await runProfileRouteOperation({
         profileCtx,
-        signal: req.signal,
+        signal: req.signal ? AbortSignal.any([req.signal, observer.signal]) : observer.signal,
         assertCurrent: req.assertCurrent,
         run: async (signal) => {
           const tab = await profileCtx.ensureTabAvailable(targetId || undefined, {
@@ -397,6 +411,7 @@ export function registerBrowserAgentSnapshotRoutes(
             signal,
             timeoutMs: plan.timeoutMs,
           });
+          observer.select(tab.targetId);
           const ssrfPolicyOpts = browserNavigationPolicyForProfile(ctx, profileCtx);
           const assertCurrentUrlAllowed =
             ssrfPolicyOpts.ssrfPolicy || ssrfPolicyOpts.browserProxyMode
@@ -408,10 +423,18 @@ export function registerBrowserAgentSnapshotRoutes(
                   })
               : undefined;
           await assertCurrentUrlAllowed?.(tab.url);
+          await assertRouteCurrentDocumentAllowed({
+            profileCtx,
+            tab,
+            signal,
+            assertCurrentUrlAllowed,
+            cdpPolicy: resolveCdpControlPolicy(profileCtx.profile, ctx.state().resolved.ssrfPolicy),
+            timeoutMs: plan.timeoutMs ?? ctx.state().resolved.actionTimeoutMs,
+          });
           await req.assertCurrent?.(profileCtx.profile);
           await snapshotTarget.assertTabNotCrashed(ctx, profileCtx.profile.name, tab, signal);
           const jsonSnapshot = (snapshot: Record<string, unknown>) => {
-            // Labels write an image.
+            observer.signal.throwIfAborted();
             if (!plan.labels && !usesChromeMcp) {
               noteBrowserPageAccess("read");
             }
@@ -458,7 +481,9 @@ export function registerBrowserAgentSnapshotRoutes(
               signal,
               assertCurrentUrlAllowed,
             };
-            const snapshot = await takeChromeMcpSnapshot(operation);
+            const sensitive = new SensitiveSnapshotValues();
+            const maskedAnchorRefs = plan.urls ? new Set<string>() : undefined;
+            const snapshot = await takeChromeMcpSnapshot(operation, sensitive, maskedAnchorRefs);
             if (plan.format === "aria") {
               return jsonSnapshot(flattenChromeMcpSnapshotToAriaResult(snapshot, plan.limit));
             }
@@ -471,26 +496,27 @@ export function registerBrowserAgentSnapshotRoutes(
                   ...built,
                   snapshot: appendSnapshotUrls(
                     built.snapshot,
-                    await collectChromeMcpSnapshotUrls(operation),
+                    await collectChromeMcpSnapshotUrls(operation, maskedAnchorRefs),
+                    sensitive,
                   ),
                 }
               : built;
             const finalizedBase = finalizeRoleSnapshot({
               ...builtWithUrls,
               maxChars: plan.resolvedMaxChars,
+              limit: plan.limit,
             });
             const finalized =
               built.truncated && !finalizedBase.truncated
                 ? { ...finalizedBase, truncated: true }
                 : finalizedBase;
             if (plan.labels) {
-              const image = await withChromeMcpLabels(
-                { ...operation, refs: Object.keys(finalized.refs) },
-                async (labelResult, capture) => {
-                  const buffer = await capture({ format: "png" });
-                  return await saveBrowserScreenshot({ buffer, ...labelResult }, "png");
-                },
-              );
+              const capture = await takeChromeMcpLabeledScreenshot({
+                ...operation,
+                refs: Object.keys(finalized.refs),
+                format: "png",
+              });
+              const image = await saveBrowserScreenshot(capture, "png");
               return jsonSnapshot({ ...image, ...finalized });
             }
             return jsonSnapshot(finalized);
@@ -528,6 +554,7 @@ export function registerBrowserAgentSnapshotRoutes(
               ? await readPlaywrightDocumentIdentities({
                   ...playwrightTarget,
                   timeoutMs: plan.timeoutMs,
+                  signal,
                 }).catch(() => undefined)
               : undefined;
             if (playwrightIdentities?.mainFrame || !tab.wsUrl) {
@@ -537,9 +564,11 @@ export function registerBrowserAgentSnapshotRoutes(
               wsUrl: tab.wsUrl,
               ...(tab.wsLookup ? { lookup: tab.wsLookup } : {}),
               timeoutMs: plan.timeoutMs,
+              signal,
             }).catch(() => ({}));
           };
           const initialIdentities = await readDocumentIdentities();
+          await assertCdpDocumentAllowed(initialIdentities, { assertCurrentUrlAllowed, signal });
           const initialDocumentIdentity = initialIdentities.mainFrame;
           const snapshotSpansFrames =
             plan.format === "ai" &&
@@ -591,6 +620,7 @@ export function registerBrowserAgentSnapshotRoutes(
               timeoutMs: plan.timeoutMs,
               signal,
               delta,
+              limit: plan.limit,
               ...(plan.wantsRoleSnapshot
                 ? {
                     selector: plan.selectorValue,
@@ -631,6 +661,7 @@ export function registerBrowserAgentSnapshotRoutes(
                   : {}),
                 timeoutMs: plan.timeoutMs,
                 maxChars: plan.resolvedMaxChars,
+                limit: plan.limit,
                 options: snapshotOptions,
                 delta,
               });
@@ -725,6 +756,8 @@ export function registerBrowserAgentSnapshotRoutes(
       });
     } catch (err) {
       handleRouteError(res, err);
+    } finally {
+      observer.release();
     }
   });
 }

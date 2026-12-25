@@ -708,7 +708,6 @@ it.each(["worker", "released sync callback"] as const)(
         await expect(
           withTranscriptWriteLock(scope, async (locked) => {
             await locked.readEvents();
-            // Preserve every watermark and parsed value; only the stored source bytes change.
             external
               .prepare(
                 "UPDATE transcript_events SET event_json = event_json || ' ' WHERE session_id = ? AND json_extract(event_json, '$.id') = ?",
@@ -721,7 +720,7 @@ it.each(["worker", "released sync callback"] as const)(
             });
             await locked.replaceEvents(loadTranscriptEventsSync(scope));
           }),
-        ).rejects.toThrow("SQLite transcript changed while preparing rewrite");
+        ).rejects.toThrow("Transcript changed while preparing rewrite");
         const row = external
           .prepare(
             "SELECT event_json FROM transcript_events WHERE session_id = ? AND json_extract(event_json, '$.id') = ?",
@@ -736,6 +735,42 @@ it.each(["worker", "released sync callback"] as const)(
     });
   },
 );
+
+it("publishes committed Codex updates immediately while keeping callback updates deferred", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    setRuntimeConfigSnapshot({});
+    const scope = await seed(env);
+    const updates: unknown[] = [];
+    const off = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    let publishLater: SessionTranscriptWriteLockContext["publishUpdate"] | undefined;
+    try {
+      await expect(
+        withCodexSessionTranscriptMirrorWrite(scope, async (transcript) => {
+          await transcript.appendMessageWithMessageSequence({
+            eventId: "committed",
+            message: { role: "assistant", content: "first" },
+          });
+          await transcript.publishUpdate({ messageId: "deferred" });
+          publishLater = transcript.publishCommittedUpdate;
+          await transcript.publishCommittedUpdate({ messageId: "committed" });
+          expect(updates).toMatchObject([
+            {
+              messageId: "committed",
+              target: { sessionKey: scope.sessionKey, sessionId: scope.sessionId },
+            },
+          ]);
+          throw new Error("Later operation failed");
+        }),
+      ).rejects.toThrow("Later operation failed");
+      assert(publishLater);
+      await expect(publishLater({ messageId: "late" })).rejects.toThrow("context is closed");
+      expect(messageIds(scope)).toEqual(["committed"]);
+      expect(updates).toHaveLength(1);
+    } finally {
+      off();
+    }
+  });
+});
 
 it("retains a committed append but suppresses queued publication when its callback fails", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
@@ -786,7 +821,6 @@ it.for(["worker", "native"] as const)(
         expect(database.db.isOpen).toBe(true);
         checkedAfterAbort ||= kernel.scheduler.signal.aborted;
       };
-      // Opaque released SDK authority retains the native adapter; prepared authority uses the worker.
       const authority =
         kind === "native"
           ? assertCurrent

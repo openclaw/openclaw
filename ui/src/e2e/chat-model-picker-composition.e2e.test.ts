@@ -10,7 +10,11 @@ import {
   polledVisible,
 } from "./chat-presentation.test-support.ts";
 import { modelAuthStatus, modelPicker } from "./chat-runtime-fixtures.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI mocked Gateway E2E",
@@ -36,7 +40,89 @@ const visualModelOrder = (picker: ReturnType<typeof modelPicker>["picker"]) =>
         .map((row) => row.getAttribute("data-chat-model-option")),
     );
 
+const pickerPanel = () =>
+  controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-model-picker-panel.tsx");
+
 suite.define(() => {
+  it("keeps the first edits in model search while choices load", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+      const panel = await holdModuleResponse(page, pickerPanel());
+      const models = [{ id: "echo", name: "Echo", provider: "fixture" }];
+      const gateway = await installMockGateway(page, {
+        agentModel: "fixture/echo",
+        models,
+        methodResponses: {
+          "models.list": { models, accountSelection: { kind: "automatic", label: "Automatic" } },
+          "users.listModelAccounts": {
+            profileId: "test-person",
+            accounts: [
+              {
+                authProfileId: "fixture:alt",
+                label: "Juniper",
+                provider: "fixture",
+                authType: "oauth",
+                selected: false,
+              },
+            ],
+            links: [],
+          },
+        },
+      });
+      await page.goto(new URL("chat", suite.server.baseUrl).href, {
+        waitUntil: "domcontentloaded",
+      });
+      const { composer, trigger, search, option } = modelPicker(page);
+      const draft = composer.locator("textarea").first();
+      await draft.fill("one two");
+      await draft.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(4, 4));
+      try {
+        await trigger.click();
+        await page.keyboard.type("Juniper");
+        expect(await draft.inputValue()).toBe("one two");
+        await expectBrowser(search).toBeFocused();
+        await expectBrowser(search).toHaveValue("Juniper");
+        await panel.request;
+        expect(await search.getAttribute("aria-expanded")).toBe("false");
+        expect(await search.getAttribute("aria-controls")).toBeNull();
+        await gateway.waitForRequest("users.listModelAccounts");
+      } finally {
+        panel.release();
+      }
+      const account = option("account:account:fixture:alt");
+      await expectBrowser(account).toBeVisible();
+      await expectBrowser(search).toHaveAttribute("aria-expanded", "true");
+      const list = await account.evaluate((row) => row.closest('[role="listbox"]')?.id);
+      expect((await search.getAttribute("aria-controls"))?.split(" ")).toContain(list);
+      await expectBrowser(search).toBeFocused();
+      await expectBrowser(search).toHaveValue("Juniper");
+      expect(await gateway.getRequests("users.listModelAccounts")).toHaveLength(1);
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+      await page.keyboard.press("Enter");
+      expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
+        model: "fixture/echo@fixture:alt",
+      });
+    });
+  });
+
+  it("keeps search collapsed and editable when choices fail to load", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+      await page.route(pickerPanel(), (route) => route.abort());
+      await installMockGateway(page, {
+        agentModel: "fixture/echo",
+        models: [{ id: "echo", name: "Echo", provider: "fixture" }],
+      });
+      await page.goto(new URL("chat", suite.server.baseUrl).href);
+      const { picker, trigger, search } = modelPicker(page);
+      await trigger.click();
+      await expectBrowser(picker.getByRole("alert")).toBeVisible();
+      await expectBrowser(search).toBeFocused();
+      await page.keyboard.type("Echo");
+      await expectBrowser(search).toHaveValue("Echo");
+      expect(await search.getAttribute("aria-expanded")).toBe("false");
+      expect(await search.getAttribute("aria-controls")).toBeNull();
+    });
+  });
+
   it.each(["chat", "new"])("opens Saved accounts from the %s model picker", async (route) => {
     await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
       const models = [{ id: "echo", name: "Echo", provider: "fixture" }];
@@ -358,11 +444,11 @@ suite.define(() => {
   });
 
   it.each([
-    { width: 1280, height: 900, mobile: false },
-    { width: 390, height: 844, mobile: true },
+    { width: 1280, height: 900 },
+    { width: 390, height: 844 },
   ])(
     "switches provider tabs and searches across all models at $width pixels",
-    async ({ width, height, mobile }) => {
+    async ({ width, height }) => {
       await suite.withPage({ viewport: { width, height } }, async ({ page }) => {
         const models = [
           { id: "shared-alpha", name: "Shared Alpha", provider: "openai" },
@@ -381,7 +467,6 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}chat`);
         const { picker, trigger, search, option } = modelPicker(page);
-        const searchButton = picker.getByRole("button", { name: "Search models", exact: true });
         const alpha = option("openai/shared-alpha");
         const beta = option("anthropic/shared-beta");
         const openai = picker.locator('[data-chat-model-provider-toggle="openai"]');
@@ -406,8 +491,10 @@ suite.define(() => {
         await expect.poll(favoriteIconFill).not.toBe("none");
         await favorites.click();
         await expect.poll(favoriteIconFill).not.toBe("none");
-        await favorites.press("Escape");
+        await search.press("Escape");
         await polledAttribute(picker, "open").toBeNull();
+        await polledAttribute(search, "aria-expanded").toBe("false");
+        await polledAttribute(search, "aria-controls").toBeNull();
         await trigger.click();
         await polledAttribute(favorites, "aria-selected").toBe("true");
         await openai.click();
@@ -419,15 +506,12 @@ suite.define(() => {
         expect(await beta.isVisible()).toBe(false);
         expect(await openai.getAttribute("aria-selected")).toBe("true");
         await openai.focus();
-        await page.keyboard.press(mobile ? "ArrowRight" : "ArrowDown");
+        await page.keyboard.press("ArrowDown");
         await polledVisible(beta).toBe(true);
         await polledVisible(alpha).toBe(false);
-        await page.keyboard.press(mobile ? "ArrowLeft" : "ArrowUp");
+        await page.keyboard.press("ArrowUp");
         await polledVisible(alpha).toBe(true);
         expect(await beta.isVisible()).toBe(false);
-        if (!(await search.isVisible())) {
-          await searchButton.click();
-        }
         await search.fill("shared");
         await polledVisible(beta).toBe(true);
         for (const query of ["shared-beta", "ANTHROPIC/SHARED-BETA"]) {
@@ -453,19 +537,13 @@ suite.define(() => {
         await search.press("Escape");
         await polledAttribute(picker, "open").toBeNull();
         await trigger.click();
-        // A browsed provider without the selected model never survives closing.
         await polledVisible(alpha).toBe(true);
         expect(await openai.getAttribute("aria-selected")).toBe("true");
-        if (!(await search.isVisible())) {
-          await polledAttribute(searchButton, "aria-expanded").toBe("false");
-          await searchButton.click();
-        }
         expect(await search.inputValue()).toBe("");
         await search.fill("shared");
-        if (!mobile) {
+        if (width === 1280) {
           const highlighted = await search.getAttribute("aria-activedescendant");
           expect(highlighted).toBeTruthy();
-          // Keep app-level key ownership and RPC admission alongside the component matrix.
           for (const composition of ["active", "keyCode229"]) {
             for (const key of ["Enter", "Escape"]) {
               const label = `${composition} ${key}`;
@@ -496,10 +574,6 @@ suite.define(() => {
         await search.press("Enter");
         const patch = await gateway.waitForRequest("sessions.patch");
         expect(patch.params).toMatchObject({ model: "anthropic/shared-beta" });
-        if (mobile) {
-          await polledAttribute(picker, "open").not.toBeNull();
-          await searchButton.press("Escape");
-        }
         await polledAttribute(picker, "open").toBeNull();
         await trigger.click();
         await polledVisible(beta).toBe(true);

@@ -118,6 +118,7 @@ describe("provider replay helpers", () => {
 
   it("builds Gemini replay helpers and tagged reasoning mode", () => {
     expectFields(buildGoogleGeminiReplayPolicy(), {
+      preserveSignedThinkingBeforeCompaction: true,
       validateGeminiTurns: true,
       allowSyntheticToolResults: true,
     });
@@ -132,6 +133,7 @@ describe("provider replay helpers", () => {
       sanitizeThoughtSignatures: {
         allowBase64Only: true,
         includeCamelCase: true,
+        keepEncryptedReasoningDetails: true,
       },
     });
     expect(

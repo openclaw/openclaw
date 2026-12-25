@@ -344,7 +344,6 @@ beforeEach(async () => {
   resetTelegramWebhookMocks();
   webhookStateDir = await fs.mkdtemp(nodePath.join(os.tmpdir(), "openclaw-telegram-webhook-"));
   installTelegramIngressQueueRuntime(() => webhookStateDir ?? os.tmpdir());
-  // The production monitor prepares shared state before starting the webhook.
   await webhookQueue().listPending();
 });
 
@@ -778,7 +777,6 @@ describe("startTelegramWebhook", () => {
     setTelegramRuntime(runtime);
 
     await withWebhook(async ({ port, ingress }) => {
-      // The idle singleton path must hit the real atomic enqueue-and-claim operation.
       await ingress.waitForIdle();
       let responseSettled = false;
       const responseTask = postUpdate(port, telegramMessageUpdate(4, "commit gate")).then(
@@ -825,7 +823,6 @@ describe("startTelegramWebhook", () => {
 
     await withWebhook(async ({ port, ingress }) => {
       await expectAccepted(await postUpdate(port, update));
-      // Join settlement and its follow-up pump before advancing the retry deadline.
       await ingress.waitForIdle();
       expect(seenUpdates).toEqual([update]);
       expect(await pendingUpdates()).toMatchObject([
@@ -1109,7 +1106,6 @@ describe("startTelegramWebhook", () => {
       const attemptsAfterStop = completeAttempts;
       await vi.advanceTimersByTimeAsync(400);
 
-      // Stop must abort in-flight tombstone retries (composed webhookAbortSignal).
       expect(completeAttempts).toBe(attemptsAfterStop);
     } finally {
       await started.stop();
@@ -1362,8 +1358,6 @@ describe("startTelegramWebhook", () => {
       });
 
       expect(response.statusCode).toBe(200);
-      // The 200 means durable admission; dispatch reads the ~1 MB row back from
-      // SQLite afterward, so join the drain instead of polling a wall-clock budget.
       await ingress.waitForIdle();
       expectSingleNearLimitUpdate({ seenUpdates, expected });
     });

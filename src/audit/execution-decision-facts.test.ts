@@ -1,15 +1,15 @@
 import { Compile } from "typebox/compile";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   AuditRunInspectResultSchema,
   type ExecutionIdentityContextV1,
 } from "../../packages/gateway-protocol/src/index.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { recordAuditEventInDatabase } from "./audit-event-store.js";
 import {
   pageExecutionDecisionFactsForContextInDatabase,
@@ -40,11 +40,7 @@ const noLifecycleBindings = { cronRunReceipts: true, executionOwnerLifecycleBind
 
 const RETENTION_MS = 30 * 24 * 60 * 60_000;
 
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
-});
-
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 
 function databaseOptions() {
   return { env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-decision-facts-") } };
@@ -810,6 +806,11 @@ describe("execution decision facts", () => {
     expect(retained()).toEqual(["c", "d", "e", "new"].map((receipt_id) => ({ receipt_id })));
     add("newer", RETENTION_MS + 2, limits);
     expect(retained()).toEqual([{ receipt_id: "new" }, { receipt_id: "newer" }]);
+    add("peer", RETENTION_MS + 2, limits);
+    const tied = [{ receipt_id: "newer" }, { receipt_id: "peer" }];
+    expect(retained()).toEqual(tied);
+    add("early", RETENTION_MS + 2, limits);
+    expect(retained()).toEqual(tied);
     add("last", RETENTION_MS + 3, { maxRows: 0, pruneBatchRows: 3 });
     expect(retained()).toEqual([]);
   });

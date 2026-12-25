@@ -3,6 +3,7 @@ import OpenClawKit
 import SwiftUI
 
 struct WatchMessageJournalView: View {
+    var recoveringFor: String?
     @Environment(NodeAppModel.self) private var appModel
     @State private var journal: OpenClawWatchMessageJournal?
     @State private var entries: [OpenClawWatchMessageEntry] = []
@@ -13,6 +14,8 @@ struct WatchMessageJournalView: View {
     @State private var refreshID = 0
 
     var body: some View {
+        let held = self.appModel.heldWatchMessages
+        let heldIDs = Set(held.map(\.id))
         Form {
             if let warning = self.appModel.watchChatDeliveryWarning {
                 Section {
@@ -35,24 +38,45 @@ struct WatchMessageJournalView: View {
             }
             if !self.didLoad {
                 ProgressView()
-            } else if self.entries.isEmpty, self.notice == nil {
-                Text("No saved Watch messages")
-                    .font(OpenClawType.body)
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(self.entries) { entry in
-                Section {
-                    self.message(entry)
+            } else if self.journal != nil {
+                let copies = held.filter { entry in
+                    guard let gatewayID = self.recoveringFor else { return true }
+                    return entry.needsRecovery(beforeForgetting: gatewayID)
+                }
+                if !copies.isEmpty {
+                    Section {
+                        ForEach(copies) { entry in
+                            self.message(entry, isHeldCopy: true)
+                        }
+                    } header: {
+                        Text("Older copies to review").font(OpenClawType.subheadSemiBold)
+                    } footer: {
+                        Text("Check Chat before sending a copy. An older app may already have sent it.")
+                            .font(OpenClawType.footnote)
+                    }
+                } else if self.recoveringFor != nil {
+                    Text("You can forget this connection now.").font(OpenClawType.body)
+                } else if self.entries.isEmpty {
+                    Text("No saved Watch messages")
+                        .font(OpenClawType.body)
+                        .foregroundStyle(.secondary)
                 }
             }
-            Section {
-                Text(
-                    """
-                    Dismiss hides finished messages; receipts expire after 48 hours. \
-                    Messages marked “Needs review” stay until you discard them.
-                    """)
-                    .font(OpenClawType.footnote)
-                    .foregroundStyle(.secondary)
+            if self.recoveringFor == nil {
+                ForEach(self.entries.filter { !heldIDs.contains($0.id) }) { entry in
+                    Section {
+                        self.message(entry)
+                    }
+                }
+                Section {
+                    Text(
+                        """
+                        Dismiss hides finished messages; receipts expire after 48 hours. \
+                        Messages marked “Needs review” stay until you discard them.
+                        """)
+                        .font(OpenClawType.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .navigationTitle("Message Delivery")
@@ -71,15 +95,16 @@ struct WatchMessageJournalView: View {
                     .font(OpenClawType.body)
             }
         } message: { _ in
-            Text("This deletes the saved Needs review message from iPhone.")
+            Text("This deletes the saved copy from this iPhone.")
                 .font(OpenClawType.body)
         }
     }
 
-    private func message(_ entry: OpenClawWatchMessageEntry) -> some View {
+    private func message(_ entry: OpenClawWatchMessageEntry, isHeldCopy: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(Self.statusTitle(entry))
-                .font(OpenClawType.subheadSemiBold)
+            if !isHeldCopy {
+                Text(Self.statusTitle(entry)).font(OpenClawType.subheadSemiBold)
+            }
             if let text = entry.displayText, !text.isEmpty {
                 Text(verbatim: text)
                     .font(OpenClawType.body)
@@ -97,7 +122,7 @@ struct WatchMessageJournalView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
-            if let explanation = Self.explanation(entry) {
+            if !isHeldCopy, let explanation = Self.explanation(entry) {
                 Text(explanation)
                     .font(OpenClawType.caption)
                     .foregroundStyle(.secondary)
@@ -170,7 +195,7 @@ struct WatchMessageJournalView: View {
     private static func explanation(_ entry: OpenClawWatchMessageEntry) -> String? {
         if entry.phase == .needsReview {
             return String(
-                localized: "Saved by an older app; not sent again. Copy it to Chat to send it.")
+                localized: "Saved by an older app. Check Chat before sending a copy.")
         }
         switch entry.receipt?.terminal?.outcome {
         case let .failed(_, message), let .uncertain(message): return message
@@ -183,7 +208,7 @@ struct WatchMessageJournalView: View {
         self.entries = []
         self.didLoad = false
         do {
-            let journal = try await self.appModel.watchMessageJournal()
+            let journal = try await self.appModel.refreshWatchMessageJournal()
             try Task.checkCancellation()
             self.journal = journal
             let changes = try await journal.changes()
@@ -214,7 +239,7 @@ struct WatchMessageJournalView: View {
         defer { self.isUpdating = false }
         do {
             let result = if entry.phase == .needsReview {
-                try await journal.discard(id: entry.commandId, exactOwner: entry.owner)
+                try await self.appModel.discardWatchMessage(entry, in: journal)
             } else {
                 try await journal.dismiss(id: entry.commandId, exactOwner: entry.owner)
             }

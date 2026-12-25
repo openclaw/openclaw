@@ -1,6 +1,4 @@
-// The People sections of the Access page. Each takes plain data and callbacks, so the
-// page owns all Gateway access and the sections can be restyled independently.
-import { createSignal, For, latest, Show } from "solid-js";
+import { createMemo, createSignal, For, latest, Show, type Element } from "solid-js";
 import type { AccessParams } from "./access-location.ts";
 import { roleText } from "./access-text.ts";
 import { MemberDevices } from "./member-devices.tsx";
@@ -24,7 +22,6 @@ export function PendingRequests(props: {
   motion: PeopleMotion;
   invites: Invite[];
   reviewing?: boolean;
-  /** Display fingerprint by device key, for the device each request comes from. */
   fingerprints: ReadonlyMap<string, string>;
   disabled: boolean;
   error?: PeopleOperationError | null;
@@ -192,8 +189,9 @@ export function PendingRequests(props: {
   );
 }
 
-/** One member row; Remove asks for confirmation and says what removal does. */
-function MemberRow(props: {
+export function MemberRow(props: {
+  controls?: Element;
+  self?: boolean;
   motion: PeopleMotion;
   member: Member;
   ownerDevices: OwnerDevice[];
@@ -208,18 +206,21 @@ function MemberRow(props: {
 }) {
   const [confirming, setConfirming] = createSignal(false);
   const devices = () => props.member.devices ?? [];
-  const running = () => memberRunning(devices(), props.sessionTitle);
-  const details = () =>
+  const details = createMemo(() =>
     [
       props.member.email && props.member.email !== memberName(props.member)
         ? props.member.email
         : undefined,
       countDevices(props.member.peerKeys.length),
-      memberPresence(devices(), props.nowMs),
-      running(),
+      devices().length &&
+      devices().every((device) => device.enrolledAtMs && !device.connections && !device.lastSeenAt)
+        ? undefined
+        : memberPresence(devices(), props.nowMs),
+      memberRunning(devices(), props.sessionTitle),
     ]
       .filter(Boolean)
-      .join(" · ");
+      .join(" · "),
+  );
   return (
     <li
       ref={[props.motion.group(), props.motion.enter()]}
@@ -236,7 +237,7 @@ function MemberRow(props: {
         </div>
       </div>
       <div class="ocid-access__actions ocid-access__member-actions">
-        <Show when={!props.readOnly && !latest(confirming)}>
+        <Show when={!props.readOnly && !props.self && !latest(confirming)}>
           <button
             type="button"
             class="btn btn--sm ocid-access__remove"
@@ -251,13 +252,14 @@ function MemberRow(props: {
         </Show>
         <span class="chip">{roleName(props.member.role)}</span>
       </div>
+      {props.controls}
       <Show when={props.member.roleDefined === false}>
         <p class="ocid-access__role-notice" role="status">
           <strong>{roleText("blocked")}: </strong>
           {roleText("undefinedRole", { role: props.member.role })}
         </p>
       </Show>
-      <Show when={latest(confirming) && !props.readOnly}>
+      <Show when={latest(confirming) && !props.readOnly && !props.self}>
         <div class="ocid-access__confirmation">
           <div role="note">
             <p>Their devices disconnect now, and their running tasks stop.</p>
@@ -286,13 +288,14 @@ function MemberRow(props: {
         </div>
       </Show>
       <MemberDevices
-        member={props.member}
+        devices={props.member.devices ?? []}
+        label={roleText("memberDevicesLabel", { name: memberName(props.member) })}
         ownerDevices={props.ownerDevices}
         motion={props.motion}
         disabled={props.disabled}
         readOnly={props.readOnly}
         nowMs={props.nowMs}
-        onRemove={props.onRemoveDevice}
+        onRemove={(device) => props.onRemoveDevice(props.member, device)}
         selectedDevice={props.selectedDevice}
       />
       <div class="ocid-access__row-error">
@@ -304,7 +307,6 @@ function MemberRow(props: {
   );
 }
 
-/** Members: the owner, each member with devices and activity, and open invites. */
 export function Members(props: {
   selectedMember?: string;
   selectedDevice?: string;

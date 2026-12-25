@@ -1,4 +1,3 @@
-/** Tests cron before_agent_reply gating at the CLI runner entrypoint. */
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
@@ -77,10 +76,10 @@ vi.mock("./cli-runner/execute.runtime.js", () => ({
   executePreparedCliRun: executeMock,
 }));
 
-vi.mock("./cli-runner/cli-live-session-registry.js", () => ({
+vi.mock("./cli-runner/cli-live-session-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cli-runner/cli-live-session-registry.js")>()),
   closeCliLiveSession: closeSessionMock,
   getCliLiveSessionGeneration: vi.fn(() => undefined),
-  hasCliLiveSession: vi.fn(() => false),
   acceptsCliLiveSession: vi.fn(() => false),
 }));
 
@@ -512,9 +511,15 @@ describe("runCliAgent before_agent_reply seam", () => {
       decision: { outcome: "block", reason: "test policy", message: "Blocked by policy." },
     });
 
-    await expect(runCliAgent({ userTurnTranscriptRecorder: recorder })).resolves.toMatchObject({
-      meta: { livenessState: "blocked" },
-    });
+    const handedOff = vi.fn();
+    const beforePrompt = async () => {
+      await Promise.resolve();
+      handedOff();
+    };
+    await expect(
+      runCliAgent({ userTurnTranscriptRecorder: recorder, beforePrompt }),
+    ).resolves.toMatchObject({ meta: { livenessState: "blocked" } });
+    expect(handedOff).toHaveBeenCalledBefore(beforeRunMock);
 
     expect(executeMock).not.toHaveBeenCalled();
     expect(authFailureMock).not.toHaveBeenCalled();
@@ -635,7 +640,6 @@ describe("runCliAgent before_agent_reply seam", () => {
       const syntheticTurnLog = logInfoSpy.mock.calls
         .map(([message]) => message)
         .find((message) => message.startsWith("cli synthetic turn:"));
-      // Synthetic turn logs prove the branch without leaking hook reply text.
       expect(syntheticTurnLog).toContain("provider=codex-cli");
       expect(syntheticTurnLog).toContain("model=<synthetic>");
       expect(syntheticTurnLog).toContain("requestedModel=gpt-5.5");

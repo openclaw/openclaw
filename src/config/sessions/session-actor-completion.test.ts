@@ -6,7 +6,11 @@ import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   type SessionActivitySummary,
 } from "./activity-summary.js";
-import { buildCreatedSessionGoal } from "./goals-transitions.js";
+import {
+  buildCreatedSessionGoal,
+  buildUpdatedSessionGoalStatus,
+  captureSessionGoalBudget,
+} from "./goals-transitions.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import type {
@@ -263,6 +267,112 @@ it.each(["active", "complete", "replaced", "cleared"] as const)(
           continuationTurns: state === "replaced" ? 2 : 3,
         });
       }
+    });
+  },
+);
+
+it("keeps committed Goal usage across actor restart without recharging a replay", async () => {
+  await withActor(async (f) => {
+    const entry = f.nativeEntry()!;
+    const goal = buildCreatedSessionGoal(entry, { objective: "Index poems", tokenBudget: 100 }, 1);
+    f.writeEntry({ ...entry, activeWriterRunId: "goal-writer", goal });
+    const reducers: SessionActorReducer[] = [
+      { kind: "goal-usage", admitted: { id: goal.id, tokensUsed: 0 }, tokens: 60, updatedAt: 2 },
+    ];
+    const command = completion(f, "goal-usage", { reducers });
+    await f.prepare(command);
+    expect(f.mutate(command)).toMatchObject({ kind: "committed" });
+    f.restartActor();
+    const replay = completion(f, "goal-usage-retry", { reducers });
+    await f.prepare(replay);
+    expect(f.mutate(replay)).toMatchObject({ kind: "committed" });
+    expect(f.read().entry?.goal).toMatchObject({ status: "active", tokensUsed: 60 });
+  });
+});
+
+it.each([
+  { tokens: 100, intervening: undefined, limited: "budget_limited" },
+  { tokens: undefined, intervening: "paused", limited: "usage_limited" },
+  { tokens: undefined, intervening: "complete", limited: "usage_limited" },
+] as const)(
+  "does not replay a limited budget after Resume ($limited, $intervening)",
+  async ({ tokens, intervening, limited }) => {
+    await withActor(async (f) => {
+      const entry = f.nativeEntry()!;
+      const goal = buildCreatedSessionGoal(
+        entry,
+        { objective: "Index poems", tokenBudget: 100 },
+        1,
+      );
+      f.writeEntry({ ...entry, activeWriterRunId: "goal-writer", goal });
+      const admitted = captureSessionGoalBudget(goal)!;
+      const reducers: SessionActorReducer[] = [
+        { kind: "goal-usage", admitted, tokens, updatedAt: 2 },
+      ];
+      const command = completion(f, "first-budget-settlement", { reducers });
+      await f.prepare(command);
+      expect(f.mutate(command)).toMatchObject({ kind: "committed" });
+      expect(f.read().entry?.goal).toMatchObject({ status: limited, tokensUsed: tokens ?? 0 });
+      const limitedEntry = f.nativeEntry()!;
+      const resumable = intervening
+        ? {
+            ...limitedEntry,
+            goal: buildUpdatedSessionGoalStatus(limitedEntry, { status: intervening }, 3),
+          }
+        : limitedEntry;
+      const resumed = buildUpdatedSessionGoalStatus(resumable, { status: "active" }, 4);
+      f.patchEntry({
+        selection: { kind: "entry", sessionKey: f.target.sessionKey, exact: true },
+        sessionKey: f.target.sessionKey,
+        operation: { kind: "fields", patch: { goal: resumed } },
+        operationLabel: "session-entry.patch",
+        validateCanonicalKeys: false,
+        preserveActivity: true,
+      });
+      f.restartActor();
+      const replay = completion(f, "old-budget-settlement-retry", { reducers });
+      await f.prepare(replay);
+      expect(f.mutate(replay)).toMatchObject({ kind: "committed" });
+      expect(f.read().entry?.goal).toMatchObject({ id: goal.id, status: "active", tokensUsed: 0 });
+    });
+  },
+);
+it.each(["paused", "blocked", "complete"] as const)(
+  "retains missing usage when the admitted Goal becomes %s before settlement",
+  async (status) => {
+    await withActor(async (f) => {
+      const entry = f.nativeEntry()!;
+      const goal = buildCreatedSessionGoal(
+        entry,
+        { objective: "Index poems", tokenBudget: 100 },
+        1,
+      );
+      const admitted = captureSessionGoalBudget(goal)!;
+      f.writeEntry({
+        ...entry,
+        activeWriterRunId: "goal-writer",
+        goal: { ...goal, status, lastStatusNote: "Operator note" },
+      });
+      const command = completion(f, "missing-usage-status-change", {
+        reducers: [{ kind: "goal-usage", admitted, tokens: undefined, updatedAt: 2 }],
+      });
+      await f.prepare(command);
+      expect(f.mutate(command)).toMatchObject({ kind: "committed" });
+      f.restartActor();
+      expect(f.read().entry?.goal).toMatchObject({
+        id: goal.id,
+        status,
+        usageLimitedAt: 2,
+        lastStatusNote: "Operator note",
+      });
+      expect(
+        buildUpdatedSessionGoalStatus(f.nativeEntry()!, { status: "active" }, 3),
+      ).toMatchObject({
+        id: goal.id,
+        status: "active",
+        budgetWindow: 1,
+        lastStatusNote: "Operator note",
+      });
     });
   },
 );

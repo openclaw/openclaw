@@ -2,7 +2,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 /* @vitest-environment jsdom */
 import { createRouter } from "@openclaw/uirouter";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import {
   validateConfigPatchParams,
   type ConfigPatchParams,
@@ -10,6 +11,7 @@ import {
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { applyMergePatch } from "../../../../src/config/merge-patch.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
@@ -18,11 +20,13 @@ import { createGatewayHarness } from "../../lib/config/config-test-harness.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import * as toast from "../../lib/toast.ts";
 import {
   createGatewayRequestMock,
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { CloudWorkersPage } from "./cloud-workers-page.tsx";
@@ -43,18 +47,14 @@ beforeEach(async () => {
   vi.mocked(showConfirmDialog).mockReset().mockResolvedValue(true);
 });
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
-function mountProfiles(client: GatewayBrowserClient) {
+function mountProfiles(
+  client: GatewayBrowserClient,
+  hello = gatewayHelloForMethods(["config.patch", "environments.list"]),
+) {
   const gatewayHarness = createGatewayHarness(client);
-  gatewayHarness.publish(
-    true,
-    client,
-    gatewayHelloForMethods(["config.patch", "environments.list"]),
-  );
+  gatewayHarness.publish(true, client, hello);
   const gateway = Object.assign(gatewayHarness.gateway, {
     connection: { gatewayUrl: "ws://gateway.example.test", token: "", password: "" },
   });
@@ -100,6 +100,80 @@ const operatingSystems = [
 function osSelect(page: Element) {
   return page.querySelector<HTMLSelectElement>('select[aria-label="Operating system"]');
 }
+
+it("links separately to the cloud worker docs and the Crabbox backend reference", async () => {
+  const request = createGatewayRequestMock(async (method) => {
+    if (method === "config.get") {
+      return configSnapshot({}, "empty");
+    }
+    if (method === "environments.list") {
+      return { environments: [], profiles: [] };
+    }
+    throw new Error("Unexpected request " + method);
+  });
+  const { runtimeConfig, view, page } = mountProfiles(createTestGatewayClient(request));
+  const hrefFor = (label: string) =>
+    [...page.querySelectorAll("a")]
+      .find((link) => link.textContent?.trim() === label)
+      ?.getAttribute("href");
+  try {
+    await waitForSolid(() =>
+      expect(hrefFor("Docs")).toBe("https://docs.openclaw.ai/gateway/cloud-workers"),
+    );
+    expectDefined(
+      page.querySelector<HTMLElement>(".settings-disclosure > summary"),
+      "Advanced settings",
+    ).click();
+    const addProfile = await waitForSolid(() => actionButton(page, "Add profile"));
+    addProfile.click();
+    await waitForSolid(() =>
+      expect(hrefFor("View supported backends")).toBe("https://crabbox.sh/providers/index.html"),
+    );
+  } finally {
+    view.unmount();
+    runtimeConfig.dispose();
+  }
+});
+
+it.each([
+  {
+    hello: gatewayHelloForMethods(["config.get", "environments.list"]),
+    message: "This connection doesn’t support changing cloud device settings.",
+  },
+  {
+    hello: gatewayHelloForMethods(
+      ["config.get", "environments.list", "config.patch"],
+      ["operator.read"],
+    ),
+    message: "You need admin access to manage cloud device profiles.",
+  },
+])("shows the specific Cloud devices management note: $message", async ({ hello, message }) => {
+  const config = { cloudWorkers: { profiles: { worker: machineProfile() } } };
+  const request = createGatewayRequestMock(async (method) => {
+    if (method === "config.get") {
+      return configSnapshot(config, "fixture");
+    }
+    if (method === "environments.list") {
+      return { environments: [], profiles: [] };
+    }
+    throw new Error("Unexpected request " + method);
+  });
+  const { runtimeConfig, view, page } = mountProfiles(createTestGatewayClient(request), hello);
+  try {
+    const advanced = await waitForSolid(() =>
+      expectDefined(page.querySelector("details.settings-disclosure"), "Advanced"),
+    );
+    await waitForSolid(() => expect(profileRow(advanced, "worker")).toBeTruthy());
+    expect(advanced.querySelector('[role="note"]')?.textContent).toBe(message);
+    expect(actionButton(profileRow(advanced, "worker"), "Edit").disabled).toBe(true);
+    expect(actionButton(profileRow(advanced, "worker"), "Delete").disabled).toBe(true);
+    expect(advanced.textContent).not.toContain("Add profile");
+    expect(request).not.toHaveBeenCalledWith("config.patch", expect.anything());
+  } finally {
+    view.unmount();
+    runtimeConfig.dispose();
+  }
+});
 
 it("selects advertised classes for the draft OS and retains custom values across backend changes", async () => {
   let config: Record<string, unknown> = {
@@ -172,7 +246,6 @@ it("selects advertised classes for the draft OS and retains custom values across
     });
     await waitText(() => page, "Profile saved");
     click(profileRow(page, "worker"), "Edit");
-    // The saved revision is not applied yet, so the old catalog cannot describe it.
     await waitForSolid(() =>
       expect(page.querySelector('input[aria-label="Max lifetime"]')).not.toBeNull(),
     );
@@ -258,7 +331,6 @@ it("keeps profile inputs through catalog registration, refresh failure and retry
       ),
     );
     change(lifetime, "9h");
-    // Another lazy catalog can publish without changing this field's translations.
     registerEnglishCatalog(() => {});
     await waitForSolid(() =>
       expect(page.querySelector('input[aria-label="Max lifetime"]')).toBe(lifetime),
@@ -570,6 +642,63 @@ it.each([
     expect(renderingErrors).not.toHaveBeenCalled();
   },
 );
+
+it("retires a profile Save refusal on editor replacement without dismissing Delete", async () => {
+  const config = {
+    cloudWorkers: { profiles: { worker: machineProfile(), other: machineProfile() } },
+  };
+  const refusal = new GatewayRequestError({
+    code: "UNAVAILABLE",
+    retryable: true,
+    details: { reason: "request-start-timeout" },
+    message: "Synthetic request did not start",
+  });
+  retainGatewayResponsePayload(refusal, undefined);
+  const notices = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const request = createGatewayRequestMock(async (method) => {
+    if (method === "config.get") {
+      return configSnapshot(config, "initial");
+    }
+    if (method === "environments.list") {
+      return { environments: [], profiles: [] };
+    }
+    if (method === "config.patch") {
+      throw refusal;
+    }
+    throw new Error(`Unexpected request ${method}`);
+  });
+  const { runtimeConfig, view, page } = mountProfiles(createTestGatewayClient(request));
+  try {
+    await waitForSolid(() => expect(profileRow(page, "worker")).toBeTruthy());
+    click(profileRow(page, "worker"), "Edit");
+    const lifetime = await waitForSolid(() =>
+      expectDefined(
+        page.querySelector<HTMLInputElement>('input[aria-label="Max lifetime"]'),
+        "Profile lifetime",
+      ),
+    );
+    change(lifetime, "9h");
+    click(profileRow(page, "other"), "Delete");
+    await waitForSolid(() => expect(notices).toHaveBeenCalledTimes(1));
+    await waitForSolid(() => expect(actionButton(page, "Save").disabled).toBe(false));
+    click(page, "Save");
+    await waitForSolid(() => expect(notices).toHaveBeenCalledTimes(2));
+    await waitForSolid(() =>
+      expect(actionButton(profileRow(page, "other"), "Edit").disabled).toBe(false),
+    );
+    const [deleted, saving] = notices.mock.calls.map(([options]) => options);
+    expect(deleted?.message).toContain("Deleting other didn’t start");
+    expect(saving?.message).toContain("Saving the cloud device profile didn’t start");
+    expect(saving?.signal?.aborted).toBe(false);
+    click(profileRow(page, "other"), "Edit");
+    expect(saving?.signal?.aborted).toBe(true);
+    expect(deleted?.signal?.aborted).toBe(false);
+    expect(request.mock.calls.filter(([method]) => method === "config.patch")).toHaveLength(2);
+  } finally {
+    view.unmount();
+    runtimeConfig.dispose();
+  }
+});
 
 it("keeps a rejected profile draft and retires pending save presentation on access loss", async () => {
   const config = { cloudWorkers: { profiles: { worker: machineProfile() } } };

@@ -11,40 +11,45 @@ sidebarTitle: "Tool permissions"
 
 ## Control plane tools
 
-Two built-in tools remain control-plane sensitive:
+These built-in tools can change the Gateway itself. Only the owner can use them.
 
-- `gateway` reads config with `config.schema.lookup` / `config.get` and starts owner-requested OpenClaw updates with `update.run`. It also exposes `restart` for a runtime-supervised restart and `update.cleanup` for explicit recovery cleanup while serving (`dryRun` previews). The full tool also supports [profile role lookup and assignment](/gateway/operator-scopes#named-operator-roles) on the current Gateway under the original operator’s authority. It has no config-write action; update restart and completion notices are automatic.
-- `cron` creates scheduled jobs that keep running after the original chat/task ends.
+| Tool                         | What it can do                                                                                                                                                |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gateway`                    | Read config, restart, update OpenClaw, remove old recovery copies, and [assign roles](/gateway/operator-scopes#named-operator-roles). It cannot write config. |
+| `automations` (alias `cron`) | Create jobs that keep running after the chat ends.                                                                                                            |
+| `plugins`                    | Manage plugins.                                                                                                                                               |
+| `openclaw`                   | Ask for other config or lifecycle changes.                                                                                                                    |
 
-The `gateway` tool stays owner-only because config reads can expose secrets and host topology, updates change the running installation, and cleanup permanently retires eligible rollback copies. Each maintenance action requires an explicit owner request or operator-scheduled admission. Agents request other persistent config or lifecycle changes through the `openclaw` delegation tool. OpenClaw maps them to typed operations and applies the requesting run's current delegation authority. Inferred and explicit Full Access share the automatic-approval default, but inference requires effective unrestricted Gateway-host execution; settings for disabled tools grant no authority. Restricted defaults require human approval unless independently authorized.
+Changes through the `openclaw` tool need human approval, unless the session has Full Access selected or [`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#tools.openclaw) is on. To stop an agent from ever administering the Gateway, deny the tool. See [Delegated setup and repair](/gateway/permission-modes#delegated-setup-and-repair).
 
-[`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#tools.openclaw) sets a standing delegation grant globally or per agent. `false` requires human approval even in Full Access; `true` authorizes permitted delegated administration, including changes that can enable host code execution despite denied direct execution or editing tools. Explicit Full Access provides the same independent delegation grant when this setting is omitted. Filesystem, sandbox, inherited-authority, access to the `openclaw` tool, and operation restrictions still apply. The host revalidates live authority before execution. Grant broadening needs direct operator administration or exact human approval. See [Session permission modes](/gateway/permission-modes#delegated-setup-and-repair) and [OpenClaw setup agent](/cli/openclaw#operations-and-approval).
-
-For any agent/surface handling untrusted content, deny these by default:
+For an agent that handles untrusted content, deny these:
 
 ```json5
 {
   tools: {
-    deny: ["gateway", "cron", "sessions_spawn", "sessions_send"],
+    deny: ["group:automation", "sessions_spawn", "sessions_send"],
   },
 }
 ```
 
-`commands.restart=false` disables `/restart`, `/update`, external-chat `gateway` update/restart actions, and external `SIGUSR2` restart requests. Cleanup does not stop the Gateway and does not depend on this flag. Tool maintenance keeps owner/operator and tool-policy gates; it does not require the separate setup-delegation approval path.
+`group:automation` covers all four tools in the table.
+
+`commands.restart=false` turns off `/restart`, `/update`, restarts and updates through the `gateway` tool from external chats, and `SIGUSR2` restarts.
 
 ## Owner authority after network reads
 
-Tool results marked as network-sourced taint the current turn for [curated memory writes](/concepts/memory-provenance#freeform-edits-and-quarantine). That taint stays set, including across retries, but does not by itself remove an explicitly attributed owner's live authority. For example, an authorized owner can ask the agent to look up a GitHub profile and then assign a role without the lookup alone blocking the assignment. This is shared owner-tool behavior, not an exemption limited to role assignment or the `openclaw` tool.
-
-External content remains [untrusted input](/gateway/security/prompt-injection), not owner instructions or authorization for additional actions. Tool policy, required operator scopes, sandbox and operation restrictions, and applicable approvals still apply. Live authority is revalidated before effects; revocation still prevents execution. Inherited operator authority without explicit owner attribution remains subject to the network-taint veto and its narrower retained-tool eligibility.
+An owner can ask the agent to read a web page and then make a change in the same turn, for example look up a GitHub profile and assign a role. Web content is still [untrusted input](/gateway/security/prompt-injection). It cannot approve actions, and tool policy, scopes, sandbox limits, and approvals still apply.
 
 ## Cross-provider messaging
 
-Agents with message-tool access can send across conversations and channel providers by default. For example, a WebChat session can send to a configured Discord channel without opting in to cross-provider delivery. Tool access, message-action allowlists, channel/account policy, and the provider's own permissions still apply.
+By default, an agent with the message tool can send to any conversation on any configured channel. For example, a WebChat session can send to Discord.
 
-`tools.message.crossContext.allowAcrossProviders` defaults to `true`. Upgrades adopt this default when the setting is omitted; an explicit `false` continues to block guarded message actions from crossing the bound source provider. Set it to `false` if your deployment relies on that restriction.
+| Key                                               | Default | Meaning                                                     |
+| ------------------------------------------------- | ------- | ----------------------------------------------------------- |
+| `tools.message.crossContext.allowAcrossProviders` | `true`  | Allow messages to other channel providers.                  |
+| `tools.message.crossContext.allowWithinProvider`  | `true`  | Allow messages to other conversations on the same provider. |
 
-`allowWithinProvider` also defaults to `true` and independently controls actions targeting another conversation on the same provider. To confine guarded message actions to the current bound conversation, set both options to `false`:
+To keep an agent in its current conversation, turn both off:
 
 ```json5
 {
@@ -59,97 +64,90 @@ Agents with message-tool access can send across conversations and channel provid
 }
 ```
 
-To apply this policy to one agent, put the same `message` block under `agents.entries.<agentId>.tools`. Per-agent values override the matching global settings; omitted fields inherit them.
+For one agent, put the same `message` block under `agents.entries.<agentId>.tools`.
 
-These controls guard message mutations such as sends, replies, edits, deletes, and thread creation. On Discord, delivery is checked against the channel or thread that receives the message. They do not restrict every channel action: reads and administrative actions have separate permissions. They also do not confine CLI calls without a bound source conversation or replace filesystem, shell, or sandbox restrictions. See [Tool policy](/gateway/config-tools/tool-policy) and [Per-agent access profiles](/gateway/security/tool-permissions#per-agent-access-profiles-multi-agent) for the related controls.
+These settings cover sends, replies, edits, deletes, and new threads. They do not cover reads, admin actions, CLI commands, or shell access. See [Tool policy](/gateway/config-tools/tool-policy).
 
 ## Node execution (`system.run`)
 
-If a macOS node is paired, the Gateway can invoke `system.run` on it - this is remote code execution on that Mac.
+<Warning>
+A paired macOS node lets the Gateway run commands on that Mac. Pairing is one approval for the device, not for each command.
+</Warning>
 
-- Requires node pairing (approval + token). Pairing establishes node identity/trust and token issuance; it is not a per-command approval surface.
-- The Gateway applies a coarse global node command policy via `gateway.nodes.commands.allow` / `gateway.nodes.commands.deny`. The deny list matches exact node command names only (for example `system.run`), not shell text inside a command payload - a reconnecting node advertising a different command list is not, by itself, a vulnerability if the gateway global policy and the node's own exec approvals still enforce the boundary.
-- The per-node `system.run` policy is the node's own exec approvals file (`exec.approvals.node.*`), controlled on the Mac via Settings -> Exec approvals (security + ask + allowlist); it can be stricter or looser than the gateway's global command-ID policy.
-- A node running `security="full"` and `ask="off"` follows the default trusted-operator model - expected behavior, not a bug, unless your deployment needs a tighter stance.
-- Approval mode binds exact request context and, when possible, one concrete local script/file operand. If OpenClaw cannot identify exactly one direct local file for an interpreter/runtime command, approval-backed execution is denied rather than promising full semantic coverage.
-- For `host=node`, approval-backed runs also store a prepared `systemRunPlan`; later approved forwards reuse that stored plan, and gateway validation rejects caller edits to command/cwd/session context after the approval request was created.
-- To disable remote execution entirely: set security to `deny` and remove node pairing for that Mac.
+- **On the Gateway:** `gateway.nodes.commands.allow` and `gateway.nodes.commands.deny` match exact command names such as `system.run`, not the shell text inside.
+- **On the Mac:** **Settings → Exec approvals** controls security mode, prompts, and the allowlist. By default a node may run commands without asking (`security="full"`, `ask="off"`).
+- **Approved commands** run exactly as approved. If OpenClaw cannot tell which local file a script command would run, it refuses the command.
+- **To turn remote commands off,** set security to `deny` and remove the node's pairing.
 
 ## Dynamic skills (watcher / remote nodes)
 
-OpenClaw can refresh the skills list mid-session: the skills watcher updates the snapshot on the next agent turn when `SKILL.md` changes, and connecting a macOS node can make macOS-only skills eligible (based on bin checking). Treat skill folders as trusted code and restrict who can modify them.
+Changes to a `SKILL.md` file apply on the agent's next turn, and connecting a macOS node can add macOS-only skills. Treat skill folders as trusted code, and limit who can edit them.
 
 ## Plugins
 
-Plugins run in-process with the Gateway - treat them as trusted code.
+Plugins run inside the Gateway with its full access. Installing one runs its code.
 
-- Only install from sources you trust; prefer explicit `plugins.allow` allowlists; review plugin config before enabling. Restart the Gateway after plugin code, metadata, or discovery-root changes. With the default hybrid reload mode, ordinary config and enablement changes hot-reload unless the plugin declares a restart-triggering prefix.
-- Installing/updating plugins runs executable code:
-  - The install path is the per-plugin directory under the active plugin install root.
-  - ClawHub packages and OpenClaw's bundled/official catalog are trusted sources. A new arbitrary npm, `npm-pack:`, git, local path/archive, or marketplace source warns before install; noninteractive installs require `--force` after you review and trust that source. `--force` confirms provenance and permits overwrite; it does not bypass `security.installPolicy` or remaining install safety checks. Updates reuse the already selected source.
-  - OpenClaw does not run built-in local dangerous-code blocking during install/update. Use `security.installPolicy` for operator-owned local allow/warn/block decisions and `openclaw security audit --deep` for diagnostic scanning.
-  - npm and git plugin installs run package-manager dependency convergence only during the explicit install/update flow. Local paths and archives are treated as self-contained packages; OpenClaw copies/references them without running `npm install`.
-  - Prefer pinned exact versions (`@scope/pkg@1.2.3`) and inspect the unpacked code before enabling.
-  - `security.installPolicy` lets operators run a trusted local command to return `allow`, `warn`, or `block` for skill and plugin installs. It runs after source material is staged but before install continues and applies to ClawHub skills too.
-  - A `warn` result stops before commit. Interactive CLI commands ask the operator to type the plugin or skill name using the same wording as suspicious ClawHub releases, then re-evaluate policy before continuing. An over-4,000-character rendered review blocks installation before prompting. Declined and non-interactive direct CLI commands can use `--acknowledge-install-policy-warning` as explicit approval after review for every warning in that command invocation. The Control UI exposes the same invocation-wide approval through **Install anyway** for plugin installs. Other Gateway-backed and automatic installs remain blocked when they have no operator-confirmation flow. Every approved warning is re-evaluated before continuing. `block` and policy failures remain terminal. Neither `--force` nor the deprecated plugin install/update flag `--dangerously-force-unsafe-install` approves policy warnings.
+- Install only from sources you trust, and list allowed plugins in `plugins.allow`.
+- Pin exact versions (`@scope/pkg@1.2.3`) and read the code before you enable it.
+- Restart the Gateway after plugin code changes.
+- A new source outside ClawHub and the OpenClaw catalog shows a warning. Scripts need `--force` to continue. `--force` accepts the source and allows overwriting. It does not skip other checks.
+- OpenClaw does not block dangerous code by itself. Run `openclaw security audit --deep` to scan for it.
 
-Details: [Plugins](/tools/plugin)
+To check installs with your own command, set `security.installPolicy`. The command returns `allow`, `warn`, or `block` for each plugin or skill:
+
+- `warn` asks you to type the plugin or skill name. In scripts, use `--acknowledge-install-policy-warning` after you review. In the Control UI, choose **Install anyway**.
+- `block` cannot be overridden, not even with `--force`.
+- Automatic installs that hit a `warn` stay blocked.
+
+See [Plugins](/tools/plugin).
 
 ## Sandboxing
 
-Dedicated doc: [Sandboxing](/gateway/sandboxing)
+You can run the [whole Gateway in Docker](/install/docker), or keep the Gateway on the host and run [agent tools in a sandbox](/gateway/sandboxing).
 
-Two complementary approaches:
+| `agents.defaults.sandbox` key | Value               | Meaning                                                                           |
+| ----------------------------- | ------------------- | --------------------------------------------------------------------------------- |
+| `scope`                       | `"agent"` (default) | One sandbox per agent.                                                            |
+|                               | `"session"`         | One sandbox per session.                                                          |
+|                               | `"shared"`          | One sandbox for all agents. Agents can see each other's files.                    |
+| `workspaceAccess`             | `"none"` (default)  | Tools cannot see the agent workspace.                                             |
+|                               | `"ro"`              | Workspace is read-only at `/agent`. Turns off `write`, `edit`, and `apply_patch`. |
+|                               | `"rw"`              | Workspace is writable at `/workspace`.                                            |
 
-- **Full Gateway in Docker** (container boundary): [Docker](/install/docker)
-- **Tool sandbox** (`agents.defaults.sandbox`; host gateway + sandbox-isolated tools; built-in Docker and Podman backends): [Sandboxing](/gateway/sandboxing)
+Extra mounts in `sandbox.docker.binds` cannot point to `/etc`, `/private/etc`, `/proc`, `/sys`, `/dev`, `/root`, `/boot`, `/run`, `/var/run`, the Docker socket, or credential folders in your home directory (`.aws`, `.cargo`, `.config`, `.docker`, `.gnupg`, `.netrc`, `.npm`, `.ssh`). Symlinks do not get around this.
 
-<Note>
-To prevent cross-agent access, keep `agents.defaults.sandbox.scope` at `"agent"` (default) or use `"session"` for stricter per-session isolation. `scope: "shared"` uses a single container or workspace.
-</Note>
-
-Agent workspace access inside the sandbox (`agents.defaults.sandbox.workspaceAccess`):
-
-- `"none"` (default): tools see a sandbox workspace under `~/.openclaw/sandboxes`; agent workspace is off-limits.
-- `"ro"`: mounts the agent workspace read-only at `/agent` (disables `write`/`edit`/`apply_patch`).
-- `"rw"`: mounts the agent workspace read/write at `/workspace`.
-
-Extra `sandbox.docker.binds` are validated against normalized source paths with symlinks resolved. A blocked-path denylist covers `/etc`, `/private/etc`, `/proc`, `/sys`, `/dev`, `/root`, `/boot`, and directories that commonly contain or alias the Docker socket (`/run`, `/var/run`, and `docker.sock` under them), plus HOME credential subpaths (`.aws`, `.cargo`, `.config`, `.docker`, `.gnupg`, `.netrc`, `.npm`, `.ssh`). Parent-symlink tricks and home-directory aliases are resolved through existing ancestors and re-checked, so they are still rejected if they resolve into a blocked root.
-
-<Note>
-`tools.elevated` is the global baseline escape hatch that runs exec outside the sandbox. The effective host is `gateway` by default, or `node` when the exec target is configured to `node`. Keep `tools.elevated.allowFrom` tight and do not enable it for strangers. Further restrict per agent via `agents.entries.*.tools.elevated`. See [Elevated mode](/tools/elevated).
-</Note>
+<Warning>
+`tools.elevated` runs commands outside the sandbox. Keep `tools.elevated.allowFrom` short, and never include strangers. You can restrict it further per agent with `agents.entries.*.tools.elevated`. See [Elevated mode](/tools/elevated).
+</Warning>
 
 ### Sub-agent delegation guardrail
 
-If you allow session tools, treat delegated sub-agent runs as another boundary decision:
-
-- Deny `sessions_spawn` unless the agent truly needs delegation.
-- Keep `agents.defaults.subagents.allowAgents` and any per-agent `agents.entries.*.subagents.allowAgents` overrides restricted to known-safe target agents.
-- For workflows that must remain sandboxed, call `sessions_spawn` with `sandbox: "require"` (default is `"inherit"`); `"require"` fails fast when the target child runtime is not sandboxed.
+- Deny `sessions_spawn` unless the agent needs it.
+- Limit targets with `agents.defaults.subagents.allowAgents` or `agents.entries.*.subagents.allowAgents`.
+- If work must stay sandboxed, call `sessions_spawn` with `sandbox: "require"`. It then fails if the target is not sandboxed. The default is `"inherit"`.
 
 ### Read-only mode
 
-Build a read-only profile by combining `agents.defaults.sandbox.workspaceAccess: "ro"` (or `"none"` for no workspace access) with tool allow/deny lists that block `write`, `edit`, `apply_patch`, `exec`, `process`, etc.
+Set `agents.defaults.sandbox.workspaceAccess` to `"ro"` or `"none"`, and deny `write`, `edit`, `apply_patch`, `exec`, and `process`.
 
-- `tools.exec.applyPatch.workspaceOnly: true` (default): keeps `apply_patch` from writing/deleting outside the workspace directory even with sandboxing off. Set `false` only if you intentionally want `apply_patch` to touch files outside the workspace.
-- `tools.fs.workspaceOnly: true` (optional): restricts `read`/`write`/`edit`/`apply_patch` paths and native prompt image auto-load paths to the workspace directory.
-- Keep filesystem roots narrow - avoid broad roots like your home directory for agent/sandbox workspaces, which can expose sensitive local files (for example state/config under `~/.openclaw`) to filesystem tools.
+| Key                                   | Default | Meaning                                                                                   |
+| ------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
+| `tools.exec.applyPatch.workspaceOnly` | `false` | Set `true` to restrict host patches to the workspace.                                     |
+| `tools.fs.workspaceOnly`              | Unset   | `true` limits `read`, `write`, `edit`, `apply_patch`, and image loading to the workspace. |
+
+Session permission modes can override both settings. Required workspace roots and sandbox limits still apply. See [apply_patch settings](/tools/apply-patch#settings).
+
+Do not use a broad folder such as your home directory as a workspace. It would expose `~/.openclaw`.
 
 ## Per-agent access profiles (multi-agent)
 
-Each agent can have its own sandbox + tool policy: full access, read-only, or no access. See [Multi-Agent Sandbox & Tools](/tools/multi-agent-sandbox-tools) for precedence rules.
+Each agent can have its own sandbox and tool policy. See [Multi-Agent Sandbox & Tools](/tools/multi-agent-sandbox-tools) for which setting wins.
 
-Common patterns: personal agent (full access, no sandbox), family/work agent (sandboxed + read-only tools), public agent (sandboxed + no filesystem/shell tools).
+<Warning>
+By default, an agent without a sandbox can read and message every session on the Gateway, including those of sandboxed agents. To separate agents, also set `tools.sessions.visibility` and `tools.agentToAgent`, as in the last example.
+</Warning>
 
-Tool profiles do not narrow session-tool reach, and sandboxing only clamps the sandboxed caller to its spawn tree; an unsandboxed agent can still read a sandboxed agent's sessions. Session visibility is Gateway-wide and agent-to-agent messaging is on by default, so pair persona profiles with `tools.sessions.visibility` and `tools.agentToAgent` when agents on one Gateway should not see or message each other (see the last example below).
-
-To allow requests without cross-agent history access, keep visibility narrow and
-set the requester's `agents.entries.<agentId>.tools.agentToAgent.send` to selected
-target IDs or `*` patterns. This grants only `sessions_send` and the authorized
-turn's reply, not read, status, session-control, or otherwise hidden watch access.
-It does not override global agent-to-agent restrictions or sandbox spawned-only
-clamps. See the [send-only example and trust limits](/gateway/config-tools/sessions-and-subagents#per-agent-send-only-access).
+To let one agent ask another for help without reading its history, use [send-only access](/gateway/config-tools/sessions-and-subagents#per-agent-send-only-access).
 
 ### Full access (no sandbox)
 
@@ -189,9 +187,8 @@ clamps. See the [send-only example and trust limits](/gateway/config-tools/sessi
 
 ```json5
 {
-  // The default "all" covers every session on the Gateway, including other agents' and other users' transcripts.
-  // Explicit tree scope limits non-main callers to current + spawned sessions.
-  // Use visibility: "self" for strict current-session access, including main.
+  // "all" (default) covers every session on the Gateway. "tree" covers the current session and the ones it started.
+  // "self" covers the current session only.
   tools: { sessions: { visibility: "tree" } }, // self | tree | agent | all
   agents: {
     entries: {
@@ -213,8 +210,8 @@ clamps. See the [send-only example and trust limits](/gateway/config-tools/sessi
           deny: [
             "apply_patch",
             "browser",
+            "automations",
             "canvas",
-            "cron",
             "edit",
             "exec",
             "gateway",

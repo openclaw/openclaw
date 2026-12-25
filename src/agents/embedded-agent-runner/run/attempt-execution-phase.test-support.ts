@@ -123,7 +123,13 @@ export async function createFixture(
     anthropicPayloadLogger: {},
     boundary: { orphanRepair: { removeLeaf: true } },
     cacheTrace: {},
-    contextGuards: { observeRequestPressure: vi.fn(async () => 0), recordCacheTouch: vi.fn() },
+    contextGuards: {
+      observeRequestPressure: vi.fn(async () => ({
+        estimatedPromptTokens: 0,
+        source: "transcript_estimate",
+      })),
+      recordCacheTouch: vi.fn(),
+    },
     isOpenAIResponsesApi: true,
     sessionManager,
     settleTracker: { abortActiveSession, trackPromptSettlePromise },
@@ -176,6 +182,7 @@ export async function createFixture(
       withOwnedTranscriptWrite: vi.fn(),
     },
     setup: {
+      effectiveCwd: "/workspace",
       effectiveFsWorkspaceOnly: false,
       effectiveWorkspace: "/workspace",
       emitPrepStageSummary,

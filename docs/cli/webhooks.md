@@ -9,7 +9,9 @@ title: "Webhooks"
 
 # `openclaw webhooks`
 
-`openclaw webhooks` sets up and runs the Gmail Pub/Sub transport through `gog` (gogcli). It does not register [internal `HOOK.md` hooks](/automation/hooks) or manage arbitrary [Gateway hook mappings](/automation/cron-jobs#webhooks).
+Connect Gmail to OpenClaw through Google Pub/Sub, using `gog` (gogcli). For other
+webhooks, see [Gateway hook mappings](/automation/cron-jobs#webhooks) and
+[internal hooks](/automation/hooks).
 
 ## Subcommands
 
@@ -21,10 +23,10 @@ openclaw webhooks gmail run   [--account <email>] [...]
 | Subcommand    | Description                                                                           |
 | ------------- | ------------------------------------------------------------------------------------- |
 | `gmail setup` | One-time wizard: Gmail watch, Pub/Sub topic/subscription, and OpenClaw hook delivery. |
-| `gmail run`   | Run `gog gmail watch serve` plus the watch auto-renew loop in the foreground.         |
+| `gmail run`   | Run the Gmail watcher in the foreground.                                              |
 
 <Note>
-The Gateway also auto-starts `gog gmail watch serve` on boot once `hooks.enabled=true` and `hooks.gmail.account` is set (set by `gmail setup`). `gmail run` provides a foreground watcher for debugging or when the Gateway watcher is disabled. Do not run both against the same listener. See [Gmail Pub/Sub integration](/automation/cron-jobs#gmail-pubsub-integration) for the auto-start details and `OPENCLAW_SKIP_GMAIL_WATCHER` opt-out.
+After setup, the Gateway starts the watcher itself. Use `gmail run` only for debugging, or when the Gateway watcher is off (`OPENCLAW_SKIP_GMAIL_WATCHER`). Do not run both at once. See [Gmail Pub/Sub integration](/automation/cron-jobs#gmail-pubsub-integration).
 </Note>
 
 ## `webhooks gmail setup`
@@ -35,12 +37,12 @@ openclaw webhooks gmail setup --account you@example.com --project my-gcp-project
 openclaw webhooks gmail setup --account you@example.com --hook-url https://gateway.example.com/hooks/gmail
 ```
 
-Authenticates `gcloud`, enables the required APIs, creates or updates the Pub/Sub topic/subscription and push endpoint, starts the Gmail watch, and writes `hooks.gmail` with `hooks.enabled: true` and the Gmail preset. Missing `gcloud`, `gog`, and Tailscale dependencies can be installed automatically on macOS with Homebrew. Other platforms need them installed first. The Gmail account must already be authorized in `gog`.
+Before you start, authorize the Gmail account in `gog`. On macOS, setup can install missing `gcloud`, `gog`, and Tailscale with Homebrew. On other platforms, install them first.
 
-Setup changes cloud resources, exposure settings, and local config. It is not a read-only check. Re-running it can apply the CLI defaults over saved Gmail settings. It prints `Next: openclaw webhooks gmail run`. Use that only if the Gateway-managed watcher is not already running.
+Setup signs in to `gcloud`, enables the required APIs, creates the Pub/Sub topic and subscription, starts the Gmail watch, and saves `hooks.gmail` with `hooks.enabled: true`. By default it exposes the push endpoint to the internet through Tailscale Funnel. Running it again can replace saved Gmail settings with the defaults below.
 
 <Warning>
-This command connects Gmail transport but does not create a restricted reader agent or the session-key policy required by the templated preset. Without a custom Gmail mapping that sets `agentId`, inbound email runs as the default agent with that agent's effective workspace, sandbox, and tool policy. Complete [Configure a restricted Gmail reader](/automation/cron-jobs#configure-a-restricted-gmail-reader-recommended) before running setup for an untrusted inbox.
+Setup does not create a restricted reader agent. By default, inbound email runs as your default agent, with all of that agent's tools and files. Before you connect an untrusted inbox, complete [Configure a restricted Gmail reader](/automation/cron-jobs#configure-a-restricted-gmail-reader-recommended).
 </Warning>
 
 ### Required
@@ -71,14 +73,14 @@ This command connects Gmail transport but does not create a restricted reader ag
 
 ### `gog gmail watch serve` options
 
-| Flag                  | Default         | Description                                                                                                                                        |
-| --------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--bind <host>`       | `127.0.0.1`     | `gog gmail watch serve` bind host.                                                                                                                 |
-| `--port <port>`       | `8788`          | `gog gmail watch serve` port.                                                                                                                      |
-| `--path <path>`       | `/gmail-pubsub` | `gog gmail watch serve` path. Forced to `/` when Tailscale is enabled without an explicit target, since Tailscale strips the path before proxying. |
-| `--include-body`      | `true`          | Include email body snippets. There is no CLI flag to turn this off; set `hooks.gmail.includeBody: false` in config instead.                        |
-| `--max-bytes <n>`     | `20000`         | Max bytes per body snippet.                                                                                                                        |
-| `--renew-minutes <n>` | `720` (12h)     | Renew Gmail watch every N minutes.                                                                                                                 |
+| Flag                  | Default         | Description                                                                                  |
+| --------------------- | --------------- | -------------------------------------------------------------------------------------------- |
+| `--bind <host>`       | `127.0.0.1`     | `gog gmail watch serve` bind host.                                                           |
+| `--port <port>`       | `8788`          | `gog gmail watch serve` port.                                                                |
+| `--path <path>`       | `/gmail-pubsub` | `gog gmail watch serve` path. Forced to `/` with Tailscale and no explicit target.           |
+| `--include-body`      | `true`          | Include email body snippets. To turn it off, set `hooks.gmail.includeBody: false` in config. |
+| `--max-bytes <n>`     | `20000`         | Max bytes per body snippet.                                                                  |
+| `--renew-minutes <n>` | `720` (12h)     | Renew Gmail watch every N minutes.                                                           |
 
 ### Tailscale exposure
 
@@ -94,11 +96,7 @@ This command connects Gmail transport but does not create a restricted reader ag
 | -------- | ------------------------------------------------- |
 | `--json` | Print a machine-readable summary instead of text. |
 
-<Warning>Setup output is sensitive: `--json` includes `hookToken` and `pushToken`, and the push endpoint printed in either format can contain its token. Redact output before sharing it.</Warning>
-
-Command failures show bounded tails from both stdout and stderr, with terminal colors and progress redraws removed. Exit codes and recorded termination reasons distinguish timeouts, signals, and output limits. Exit code `124` alone does not mean a timeout. An omission marker (`…`) indicates truncated output. These diagnostics can still contain sensitive command output: redact them before sharing.
-
-`--port`, `--max-bytes`, and `--renew-minutes` require positive integers, without unit suffixes. `--include-body` has no negative CLI flag: set `hooks.gmail.includeBody: false` and let `run` inherit it.
+The summary hides tokens. Error output can still contain sensitive text, so review it before sharing.
 
 ## `webhooks gmail run`
 
@@ -106,25 +104,27 @@ Command failures show bounded tails from both stdout and stderr, with terminal c
 openclaw webhooks gmail run --account you@example.com
 ```
 
-Checks the selected Gog executable, starts the Gmail watch, and runs `gog gmail watch serve` plus periodic renewal in the foreground. Gog v0.48.0 and builds exposing both `--token-env` and `--hook-token-env` receive tokens through child-only environment sources. OpenClaw supplies the values from existing config; no manual environment exports are needed. A started message means launched, not registered or ready.
+Starts the Gmail watch, runs `gog gmail watch serve`, and renews the watch. It restarts the server 5 seconds after an unexpected exit. Stop it with Ctrl-C.
 
-Older Gog continues using the existing token arguments, with one warning per watcher lifecycle. Other local users with process visibility can read both the Gmail push token and the shared OpenClaw hook token, which authorizes enabled hook routes. An inconclusive capability check also preserves the existing connection, with a distinct “could not verify” warning. These connections remain affected until Gog is upgraded. Once environment transport is selected, serve failures and automatic restarts never switch back to token arguments. Canceling startup stops it.
+### Upgrade an older gog
 
-Interactive `setup` and `run` can offer a Homebrew upgrade when the executable actually selected on PATH belongs to a supported, unpinned Gog formula. Declining keeps the existing connection working. Custom wrappers, pinned formulae, and other installations receive manual upgrade guidance. OpenClaw rechecks the executable and both capabilities after an upgrade, including a failed package operation; it does not assume success or rollback. A formula that has not yet published a supporting build leaves the warning in place. If Gog is no longer executable, repair its installation before retrying.
+<Warning>
+With gog older than v0.48.0, the push token and the OpenClaw hook token are visible to other local users in the process list. The hook token authorizes all enabled hook routes. OpenClaw warns when this applies.
+</Warning>
 
-`openclaw doctor` reports this for configured Gmail connections. Run `openclaw doctor --repair` to upgrade an eligible Homebrew installation explicitly. Gateway startup, diagnostic checks, and the Doctor pass inside `openclaw update` do not upgrade Gog. You can also upgrade with your installation manager; for Homebrew, run `brew update` and `brew upgrade gogcli` (or the installed tap-qualified formula). Restart the Gmail watcher afterward, or restart the Gateway for a Gateway-managed watcher. Restart other already-running Gog watchers separately.
+For a Homebrew installation, run `openclaw doctor --repair`, or `brew update` and `brew upgrade gogcli`. Otherwise upgrade with your own installation method. Then restart the watcher, or the Gateway if it runs the watcher.
 
-Transient serve exits restart after 5 seconds. Bind conflicts retry after 5, 10, and 20 seconds. Ctrl-C or SIGTERM cancels pending startup, restarts, and renewal work and shuts down the process tree.
+Keep tokens in config. Tokens passed with `--hook-token` or `--push-token` are visible in the process list with any gog version. Setup also passes the push endpoint, which contains the push token, to `gcloud` on the command line.
 
-Prefer config-held tokens: existing `--hook-token` and `--push-token` overrides remain accepted, but secrets manually placed on the parent CLI command line remain visible there. Environment handoff does not protect against the process owner or root. One-time setup separately passes a token-bearing Pub/Sub push endpoint to `gcloud`; this serve-launch change does not remove that setup exposure.
+### Flags
 
 `run` accepts the same Pub/Sub, OpenClaw delivery, `gog gmail watch serve`, and Tailscale flags as `setup`, except:
 
-- `--account` is **optional** on `run`. It falls back to `hooks.gmail.account`.
-- `run` does **not** accept `--project`, `--push-endpoint`, or `--json`.
-- Unspecified flags inherit the matching `hooks.gmail.*` setting. `--hook-token` inherits `hooks.token`.
-- Account, full topic path, hook token, and push token must be supplied or configured. `run` does not generate missing tokens, provision Pub/Sub resources, or rewrite config.
-- Other fields use the setup defaults when no saved setting exists, except `--tailscale`, which defaults to `off` rather than `funnel`.
+- `--account` is optional and defaults to `hooks.gmail.account`.
+- `--project`, `--push-endpoint`, and `--json` are not accepted.
+- Omitted flags use the saved `hooks.gmail.*` settings, then the setup defaults. `--hook-token` uses `hooks.token`. `--tailscale` defaults to `off`.
+- `--topic` is the full topic path, `projects/.../topics/...`.
+- The account, topic, hook token, and push token must be supplied or saved. `run` does not create them.
 
 | Category                | Flags                                                                            |
 | ----------------------- | -------------------------------------------------------------------------------- |
@@ -133,10 +133,6 @@ Prefer config-held tokens: existing `--hook-token` and `--push-token` overrides 
 | `gog gmail watch serve` | `--bind`, `--port`, `--path`, `--include-body`, `--max-bytes`, `--renew-minutes` |
 | Tailscale               | `--tailscale`, `--tailscale-path`, `--tailscale-target`                          |
 
-<Note>
-For `run`, the `--topic` value is the full Pub/Sub topic path (`projects/.../topics/...`), not just the short topic name.
-</Note>
-
 ## Verify forwarding
 
 ```bash
@@ -144,13 +140,13 @@ openclaw config validate
 openclaw logs --follow
 ```
 
-Send a test from another account to the watched inbox. The watcher excludes
-`SPAM`, `TRASH`, `DRAFT`, and `SENT` messages. Check watcher forwarding errors,
-then the Gateway hook completion/error logs and the reader's run output.
-A successful push or HTTP admission response does not prove email processing or
-channel delivery completed. Follow the [reader boundary
-check](/automation/cron-jobs#verify-the-reader-boundary) before connecting an
-untrusted inbox.
+Send a test message from another account to the watched inbox. The watcher ignores
+`SPAM`, `TRASH`, `DRAFT`, and `SENT` messages. Check the log for forwarding errors,
+then check that the agent ran and delivered its reply. A successful push does not
+prove that the email was processed.
+
+Before you connect an untrusted inbox, do the
+[reader boundary check](/automation/cron-jobs#verify-the-reader-boundary).
 
 ## Related
 

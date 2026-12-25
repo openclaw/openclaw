@@ -8,11 +8,6 @@ import type {
 } from "./participation-types.js";
 import type { MeetingBrowserRequestCaller } from "./platform-adapter-contract.js";
 
-// The adapter must recheck the session marker and meeting URL in the page
-// immediately before each native effect. Preparation may await UI readiness but
-// must not perform the requested action. The final script must perform that
-// action without yielding first; it may await observation afterward, not another
-// effect. This lets the owner revalidate after preparation has yielded.
 export async function runMeetingParticipationWithBrowser(params: {
   callBrowser: MeetingBrowserRequestCaller;
   adapter: MeetingBrowserParticipationAdapter;

@@ -1,6 +1,5 @@
 import { defineSettingsPage } from "../define.js";
 
-// `local.` settings are saved in this browser under the same key.
 export const APPEARANCE_SETTINGS = defineSettingsPage({
   path: "/settings/appearance",
   title: "Appearance",
@@ -10,6 +9,7 @@ export const APPEARANCE_SETTINGS = defineSettingsPage({
     "local.customTheme": { label: "Import from tweakcn", within: "local.theme" },
     "local.accent": { label: "Accent color" },
     "local.tabIcon": { label: "Browser tab icon" },
+    "appearance.tabIconShape": { label: "Favicon shape", within: "local.tabIcon" },
     "local.locale": { label: "Language" },
     "local.textScale": { label: "Text size" },
     "local.fontUi": { label: "Interface font" },
@@ -26,13 +26,13 @@ export const APPEARANCE_SETTINGS = defineSettingsPage({
     "local.chatShowTaskProgress": { label: "Show task progress cards" },
     "local.chatCollapseTaskProgress": { label: "Collapse task progress by default on desktop" },
     "local.catalogOpenTarget": { label: "Open external sessions in" },
+    "local.openGitHubLinksExternally": { label: "Open GitHub links in" },
     "local.openLinksExternally": { label: "Open links outside OpenClaw" },
     "local.realtimeTalkInputDeviceId": { label: "Microphone input" },
     "local.realtimeTalkVideoDeviceId": { label: "Camera" },
     "local.sidebarLiveActivity": { label: "Show live agent activity" },
     "local.sessionDeleteConfirm": { label: "Confirm before deleting sessions" },
     "gateway.controlUi.sessionObserver": { label: "Session observer" },
-    // Edits the default utility model, which the Models page lists under its config path.
     "appearance.sessionObserverModel": { label: "Small model" },
     "appearance.hiddenSessionSections.*": { label: "Hidden session sections" },
     "appearance.sessionSources.*": { label: "Session sources" },

@@ -14,9 +14,6 @@ import {
   runDoctorHealthContributionList,
 } from "./doctor-health-contributions.test-support.js";
 
-// Under Doctor's own stop, contributions placed after the restart are held back while the
-// stopped pass runs, then run in their original order with the same failure reporting.
-
 function recordingList(calls: string[]) {
   const writer = (id: string, effect?: (ctx: DoctorHealthFlowContext) => void) =>
     createDoctorHealthContribution(`doctor:${id}`, id, async (ctx) => {
@@ -42,7 +39,6 @@ function recordingList(calls: string[]) {
 function stoppedContext(): DoctorHealthFlowContext {
   return createDoctorHealthFlowContext({
     env: {},
-    // Without repair options a refusal reports no legacy state, so no store is read here.
     options: { nonInteractive: true },
     prompter: createDoctorPrompterFixture(true),
     gatewayMaintenanceActive: true,
@@ -129,7 +125,7 @@ it.each(["Database engines", "Provider catalog projection"])(
     }
     expect(scanRun).toHaveBeenCalledOnce();
     expect(catalogDetect).toHaveBeenCalledOnce();
-    expect(lines()).toEqual(expected); // Publishing a prepared report is not a second check.
+    expect(lines()).toEqual(expected);
   },
 );
 

@@ -1,4 +1,5 @@
 import { sanitizeHostExecEnv } from "../../infra/host-env-security.js";
+import { mergeProcessEnv } from "../../infra/process-env.js";
 import {
   CLAUDE_SELECTED_AUTH_ENV_KEYS,
   CLI_BACKEND_PRESERVE_ENV,
@@ -8,14 +9,9 @@ import type { PreparedCliRunContext } from "./types.js";
 
 type ChildEnvBackend = Pick<
   PreparedCliRunContext["preparedBackend"],
-  "backend" | "env" | "resetEnv" | "secretInput"
+  "backend" | "env" | "resetEnv" | "secretInput" | "skillEnv"
 >;
 
-/**
- * The environment a local CLI child starts from: the Gateway process, minus the backend's
- * clearEnv, plus backend and prepared overrides. Preparation and execution both call this,
- * so what a history owner is derived from is the environment the child actually receives.
- */
 export function resolveCliChildEnv(
   preparedBackend: ChildEnvBackend,
   overrides?: Record<string, string>,
@@ -24,25 +20,53 @@ export function resolveCliChildEnv(
   env: Record<string, string>;
   selectedClaudeClearEnv: Set<string> | undefined;
 } {
+  const isWin32 = process.platform === "win32";
+  const normalizeCliEnvKey = (key: string) => (isWin32 ? key.toUpperCase() : key);
   const { backend } = preparedBackend;
   const clearEnv = [...(backend.clearEnv ?? []), ...(preparedBackend.resetEnv ?? [])];
   const preparedBackendEnv = preparedBackend.env ?? {};
+  const preparedBackendEnvKeys = isWin32
+    ? new Set(Object.keys(preparedBackendEnv).map(normalizeCliEnvKey))
+    : undefined;
   const hasSelectedClaudeAuth =
     Boolean(preparedBackend.secretInput) ||
-    [...CLAUDE_SELECTED_AUTH_ENV_KEYS].some((key) => Object.hasOwn(preparedBackendEnv, key));
+    [...CLAUDE_SELECTED_AUTH_ENV_KEYS].some((key) =>
+      preparedBackendEnvKeys
+        ? preparedBackendEnvKeys.has(normalizeCliEnvKey(key))
+        : Object.hasOwn(preparedBackendEnv, key),
+    );
   const selectedClaudeClearEnv = hasSelectedClaudeAuth ? new Set(clearEnv) : undefined;
+  const selectedClaudeClearKeys = selectedClaudeClearEnv
+    ? new Set(Array.from(selectedClaudeClearEnv, normalizeCliEnvKey))
+    : undefined;
   const configuredBackendEnv = Object.fromEntries(
-    Object.entries(backend.env ?? {}).filter(([key]) => !selectedClaudeClearEnv?.has(key)),
+    Object.entries(backend.env ?? {}).filter(
+      ([key]) => !selectedClaudeClearKeys?.has(normalizeCliEnvKey(key)),
+    ),
   );
   const backendEnv = { ...configuredBackendEnv, ...preparedBackendEnv };
   const env = sanitizeHostExecEnv({
-    baseEnv: { ...process.env, ...defaults },
+    baseEnv: mergeProcessEnv([preparedBackend.skillEnv, process.env, defaults]),
     blockPathOverrides: true,
   });
-  const preservedEnv = parseCliBackendPreserveEnv(process.env[CLI_BACKEND_PRESERVE_ENV]);
+  const preservedEnv = new Set(
+    Array.from(
+      parseCliBackendPreserveEnv(process.env[CLI_BACKEND_PRESERVE_ENV]),
+      normalizeCliEnvKey,
+    ),
+  );
+  const keysToClear = new Set<string>();
   for (const key of clearEnv) {
-    if (!preservedEnv.has(key) || selectedClaudeClearEnv?.has(key)) {
-      delete env[key];
+    const normalizedKey = normalizeCliEnvKey(key);
+    if (!preservedEnv.has(normalizedKey) || selectedClaudeClearKeys?.has(normalizedKey)) {
+      keysToClear.add(normalizedKey);
+    }
+  }
+  if (keysToClear.size > 0) {
+    for (const existingKey of Object.keys(env)) {
+      if (keysToClear.has(normalizeCliEnvKey(existingKey))) {
+        delete env[existingKey];
+      }
     }
   }
   if (Object.keys(backendEnv).length > 0) {
@@ -50,13 +74,12 @@ export function resolveCliChildEnv(
       env,
       sanitizeHostExecEnv({
         baseEnv: {},
-        overrides: backendEnv,
+        configuredOverrides: backendEnv,
         blockPathOverrides: true,
       }),
     );
   }
   Object.assign(env, overrides);
-  // Claude's native login must never enter the separate host-managed usage tier.
   delete env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST;
   return { env, selectedClaudeClearEnv };
 }

@@ -10,9 +10,6 @@ type FeishuMessageDedupeInput = Pick<FeishuMessageEvent, "message" | "sender">;
 
 function resolvePostMediaParts(content: string): string[] {
   const { attachments } = parsePostContent(content, { includeTopLevelFiles: false });
-  // Replay keys live for 24 hours across restarts; keep their shipped grouped
-  // order and duplicates. Top-level post files[] belong to download only;
-  // including them here would invalidate pre-upgrade captioned-post records.
   return (["image", "file"] as const).flatMap((kind) =>
     attachments
       .filter((attachment) => attachment.kind === kind)
@@ -54,13 +51,6 @@ function resolveSenderIdentity(event: FeishuMessageDedupeInput): string | undefi
   );
 }
 
-// Feishu can redeliver the same logical text message with a fresh message_id
-// (retry/reconnect), defeating message_id-based dedupe. For text we key
-// on a stable retry identity instead: same sender + chat + create_time + content
-// is the same logical message. create_time is the message's own server timestamp
-// and stays fixed across redeliveries, so genuine repeat sends (which get a new
-// create_time) keep distinct keys and are never suppressed. Falls back to
-// message_id when any field is missing so behavior is unchanged then.
 function resolveTextRetryDedupeKey(event: FeishuMessageDedupeInput): string | undefined {
   const createTime = event.message.create_time?.trim();
   const chatId = event.message.chat_id?.trim();

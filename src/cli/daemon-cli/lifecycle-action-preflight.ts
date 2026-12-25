@@ -6,7 +6,6 @@ import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { formatPluginPackagingRuntimeOutputRecoveryHint } from "../config-recovery-hints.js";
 
-/** Startup admission, or a diagnostic to report after recovery actions. */
 export async function getServiceActionPreflightFailure(
   action: "start" | "restart" | "stop" | "uninstall",
   serviceNoun = "Gateway",
@@ -19,7 +18,6 @@ export async function getServiceActionPreflightFailure(
   let snapshot: ConfigFileSnapshot;
   try {
     if (action === "restart") {
-      // Selection failures are candidate-config diagnostics, not a veto on the installed service.
       const { readConfigSnapshotForEngineSelection } =
         await import("../../commands/config-preflight-snapshot.js");
       snapshot = await readConfigSnapshotForEngineSelection(process.env, { isolateEnv: false });
@@ -32,12 +30,11 @@ export async function getServiceActionPreflightFailure(
         () => readConfigFileSnapshot({ observe: false }),
         "start",
         (value) => value,
-        json,
+        { json },
       );
     } else {
       snapshot = await readConfigFileSnapshot({
         observe: false,
-        // Recovery diagnostics must not load plugin state after service shutdown/removal.
         ...(action === "stop" || action === "uninstall"
           ? { pluginValidation: "core-only" as const }
           : {}),

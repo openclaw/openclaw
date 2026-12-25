@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import {
+  takeControlUiScreenshotFrame,
+  waitForControlUiProofSurface,
+} from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
@@ -80,7 +83,6 @@ suite.define(() => {
           const link = (name: string) => pages.getByRole("link", { name, exact: true });
           await Promise.all(items.map(({ label }) => link(label).waitFor()));
 
-          // Capture before asserting so the same scenario records the host's prior fallback.
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
             const highlighted = [link("Artwork entry"), link("Unknown entry")];
             const frame = await takeControlUiScreenshotFrame(
@@ -112,15 +114,14 @@ suite.define(() => {
             "data:image/svg+xml",
           );
           expect(await link("Artwork entry").getAttribute("aria-current")).toBe("page");
-          // A registered built-in name or emoji keeps precedence over manifest artwork.
           expect(await link("Named entry").locator(".session-css-icon").count()).toBe(0);
           expect(await link("Named entry").locator(".nav-item__icon svg").count()).toBe(1);
           expect(await link("Emoji entry").locator(".session-glyph__emoji").textContent()).toBe(
             "🚀",
           );
           expect(await link("Emoji entry").locator(".session-css-icon").count()).toBe(0);
-          // An unknown name is not a deliberate choice, so the artwork replaces its plug fallback.
           expect(await link("Unknown entry").locator(".session-css-icon").count()).toBe(1);
+          await waitForControlUiProofSurface(artwork, []);
           const box = await artwork.boundingBox();
           expect(box?.width).toBeCloseTo(16, 0);
           expect(box?.height).toBeCloseTo(16, 0);

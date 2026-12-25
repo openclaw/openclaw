@@ -1,4 +1,9 @@
 import path from "node:path";
+import {
+  applyArtifactSummaryWorkerSync,
+  isCacheableArtifactSummaryListQuery,
+  prepareArtifactSummaryWorkerSeed,
+} from "../../gateway/session-artifact-read.js";
 import type { PreparedSessionHistoryReadTarget } from "../../gateway/session-history-read.types.js";
 import { prepareGatewaySessionStoreReadSourcesAsync } from "../../gateway/session-utils-store-sources.js";
 import {
@@ -20,6 +25,7 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { prepareSessionTranscriptReadTargetCore } from "./session-accessor.transcript-read-target.js";
 import { readRestoredSessionTranscript } from "./session-cold-storage-read.js";
+import { observeSessionHistoryRead } from "./session-history-read-spans.js";
 import type {
   SessionHistoryDelta,
   SessionHistorySubagentFacts,
@@ -42,7 +48,10 @@ import {
   withSessionHistoryWorkerDatabase,
   type SessionHistoryWorkerDatabase,
 } from "./session-transcript-worker-runtime.js";
-import type { SessionTranscriptHistoryWorkerInput } from "./session-transcript-worker.types.js";
+import type {
+  SessionHistoryReadTiming,
+  SessionTranscriptHistoryWorkerInput,
+} from "./session-transcript-worker.types.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
 type ForegroundHistoryResult = SessionHistoryWorkerResult | SessionColdMetadataWorkerResult;
@@ -50,6 +59,8 @@ type ForegroundHistoryResult = SessionHistoryWorkerResult | SessionColdMetadataW
 type QueuedHistoryRead = {
   promise: Promise<ForegroundHistoryResult>;
   remainingReaders: number;
+  observer?: ReturnType<typeof observeSessionHistoryRead>;
+  timing?: SessionHistoryReadTiming;
 };
 type AdmittedSessionHistoryDelta = SessionHistoryDelta & { assertCurrent: () => void };
 const queuedHistoryReads = new Map<string, QueuedHistoryRead>();
@@ -59,18 +70,18 @@ let pendingHistoryBytes = 0;
 function receivePage(
   queued: QueuedHistoryRead,
   signal?: AbortSignal,
+  observation?: ReturnType<typeof observeSessionHistoryRead>,
 ): Promise<ForegroundHistoryResult> {
   queued.remainingReaders++;
   return queued.promise.then(
     (page) => {
+      observation?.finish("ok", queued.timing, observation === queued.observer);
       queued.remainingReaders--;
       signal?.throwIfAborted();
-      // Dispatch closes the group; the final receiver owns the original after earlier clones finish.
       if (queued.remainingReaders === 0) {
         return page;
       }
       if (page.kind === "rpc" && page.page.encodedResponse) {
-        // Wire bytes are immutable; each reader still owns its mutable page metadata.
         const response = page.page.encodedResponse;
         const { encodedMessagesDeflate, ...metadata } = page.page;
         const copy = structuredClone({
@@ -96,6 +107,7 @@ function receivePage(
       return structuredClone(page);
     },
     (error: unknown) => {
+      observation?.finish("error", queued.timing, observation === queued.observer);
       queued.remainingReaders--;
       if (error instanceof SessionHistoryDeltaPreparationError) {
         signal?.throwIfAborted();
@@ -115,12 +127,21 @@ function readQueuedHistory(
   signal?: AbortSignal,
 ): Promise<ForegroundHistoryResult> {
   signal?.throwIfAborted();
+  const observation =
+    input.kind === "history-page" ? observeSessionHistoryRead(input.request.kind) : undefined;
   const existing = queuedHistoryReads.get(key);
   if (existing) {
-    return receivePage(existing, signal);
+    if (observation && !existing.observer?.postgresTrace) {
+      existing.observer = observation;
+    }
+    return receivePage(existing, signal, observation);
   }
   const pending = createDeferredCore<ForegroundHistoryResult>();
-  const queued = { promise: pending.promise, remainingReaders: 0 };
+  const queued: QueuedHistoryRead = {
+    promise: pending.promise,
+    remainingReaders: 0,
+    observer: observation,
+  };
   queuedHistoryReads.set(key, queued);
   const forget = () => {
     if (queuedHistoryReads.get(key) === queued) {
@@ -130,12 +151,18 @@ function readQueuedHistory(
   const operation =
     input.kind === "cold-metadata"
       ? owner.readColdMetadata({ sessionId: input.sessionId, env: input.env })
-      : owner.run(() => {
-          // Page callers cannot join a SQLite snapshot that has already started.
-          forget();
-          return input;
-        }, key.length * 2);
-  // Initial metadata probes share only in-flight work; queued restores bypass this map.
+      : owner.run(
+          () => {
+            forget();
+            return queued.observer
+              ? { ...input, timed: true, postgresTrace: queued.observer.postgresTrace }
+              : input;
+          },
+          key.length * 2,
+          (timing) => {
+            queued.timing = timing;
+          },
+        );
   void operation.then(
     (result) => {
       forget();
@@ -146,7 +173,7 @@ function readQueuedHistory(
       pending.reject(error);
     },
   );
-  return receivePage(queued, signal);
+  return receivePage(queued, signal, observation);
 }
 
 function captureHistoryRequest(request: SessionHistoryWorkerRequest): SessionHistoryWorkerRequest {
@@ -268,7 +295,6 @@ export async function readSessionHistoryPageInWorker(
   });
   const admission = receipt ? { ...receipt } : undefined;
   let inputBytes = JSON.stringify(capturedRequest).length * 2;
-  // Retain caller admission across asynchronous target discovery as well as the page read.
   if (
     pendingHistoryReaders >= DEFAULT_WORKER_PENDING_TASKS ||
     pendingHistoryBytes + inputBytes > DEFAULT_WORKER_PENDING_BYTES
@@ -280,7 +306,6 @@ export async function readSessionHistoryPageInWorker(
   try {
     const resolved = await prepareSqliteTranscriptReadScope(capturedScope, signal);
     signal?.throwIfAborted();
-    // Key normalization needs no second store discovery after the physical target is prepared.
     const entryValidationKey = bound.entryValidationScope
       ? resolveSqliteScope({
           agentId: resolved.agentId,
@@ -308,8 +333,32 @@ export async function readSessionHistoryPageInWorker(
       }
     }
     const preparedTarget = resolved;
+    const artifactSummaryScope =
+      capturedRequest.kind === "artifacts" &&
+      !admission &&
+      isCacheableArtifactSummaryListQuery(capturedRequest.params.query)
+        ? {
+            databasePath: currentSource.path,
+            agentId: preparedTarget.agentId,
+            sessionId: preparedTarget.sessionId,
+            query: capturedRequest.params.query,
+          }
+        : undefined;
+    let preparedArtifactSeed: ReturnType<typeof prepareArtifactSummaryWorkerSeed> | undefined;
+    if (artifactSummaryScope && capturedRequest.kind === "artifacts") {
+      preparedArtifactSeed = prepareArtifactSummaryWorkerSeed(
+        artifactSummaryScope,
+        artifactSummaryScope.query,
+      );
+      capturedRequest.params.query = preparedArtifactSeed.workerQuery;
+      if (preparedArtifactSeed.seed) {
+        capturedRequest.params.summarySeed = preparedArtifactSeed.seed;
+      }
+      if (preparedArtifactSeed.derivedFromFiles) {
+        capturedRequest.params.assistantFallback = true;
+      }
+    }
     const acquired = await withSessionHistoryWorkerDatabase(databaseOptions, async (owner) => {
-      // Only display-history projections resolve subagent lineage across stores.
       const sourceReads =
         capturedRequest.kind === "rpc" ||
         capturedRequest.kind === "rpc-message" ||
@@ -504,6 +553,20 @@ export async function readSessionHistoryPageInWorker(
     }
     if (result.kind === "transcript-binding") {
       return result.binding;
+    }
+    if (
+      result.kind === "artifacts" &&
+      result.summarySync &&
+      result.result.kind === "list" &&
+      artifactSummaryScope
+    ) {
+      return applyArtifactSummaryWorkerSync(
+        artifactSummaryScope,
+        artifactSummaryScope.query,
+        result.result,
+        result.summarySync,
+        preparedArtifactSeed,
+      );
     }
     if ("result" in result) {
       return result.result;

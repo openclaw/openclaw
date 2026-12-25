@@ -14,8 +14,8 @@ plugins](/plugins/sdk-provider-plugins) guide.
 
 ## Family builders
 
-Shared helper builders now cover the most common replay/tool-compat
-families, so plugins usually do not need to hand-wire each hook one by one:
+A family builder covers the usual replay, stream, and tool-compat hooks for a
+type of model or transport. Spread the result into your provider:
 
 ```typescript
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
@@ -35,78 +35,70 @@ api.registerProvider({
 });
 ```
 
-Available replay families today:
+Replay families:
 
-| Family                      | What it wires in                                                                                                                                                                                                                                                                   | Bundled examples                                    |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| `openai-compatible`         | Shared OpenAI-style replay policy for OpenAI-compatible transports, including tool-call-id sanitation, assistant-first ordering fixes, and generic Gemini-turn validation where the transport needs it                                                                             | `moonshot`, `ollama`, `xai`, `zai`                  |
-| `anthropic-by-model`        | Claude-aware replay policy chosen by `modelId`, so Anthropic-message transports only get Claude-specific thinking-block cleanup when the resolved model is actually a Claude id                                                                                                    | `amazon-bedrock`                                    |
-| `native-anthropic-by-model` | Same Claude-by-model policy as `anthropic-by-model`, plus tool-call-id sanitation and native Anthropic tool-use id preservation for transports that must keep vendor-native ids                                                                                                    | `anthropic-vertex`, `clawrouter`                    |
-| `google-gemini`             | Native Gemini replay policy plus bootstrap replay sanitation. The shared family keeps the text-output Gemini CLI on tagged reasoning; the direct `google` provider overrides `resolveReasoningOutputMode` to `native` because Gemini API thinking arrives as native thought parts. | `google`, `google-gemini-cli`                       |
-| `passthrough-gemini`        | Gemini thought-signature sanitation for Gemini models running through OpenAI-compatible proxy transports; does not enable native Gemini replay validation or bootstrap rewrites                                                                                                    | `openrouter`, `kilocode`, `opencode`, `opencode-go` |
-| `hybrid-anthropic-openai`   | Hybrid policy for providers that mix Anthropic-message and OpenAI-compatible model surfaces in one plugin; optional Claude-only thinking-block dropping stays scoped to the Anthropic side                                                                                         | `minimax`                                           |
+| Family                      | What it wires in                                                                                                                   | Bundled examples                                    |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `openai-compatible`         | OpenAI-style replay: tool-call-id cleanup, assistant-first ordering fixes, and Gemini-turn validation where the transport needs it | `moonshot`, `ollama`, `xai`, `zai`                  |
+| `anthropic-by-model`        | Claude replay policy chosen by `modelId`. Thinking-block cleanup applies only to Claude models                                     | `amazon-bedrock`                                    |
+| `native-anthropic-by-model` | Same as `anthropic-by-model`, plus tool-call-id cleanup that preserves native Anthropic tool-use ids                               | `anthropic-vertex`, `clawrouter`                    |
+| `google-gemini`             | Native Gemini replay with tagged reasoning output. The direct `google` provider overrides `resolveReasoningOutputMode` to `native` | `google`, `google-gemini-cli`                       |
+| `passthrough-gemini`        | Thought-signature cleanup for Gemini models behind OpenAI-compatible proxies. No native Gemini replay validation                   | `openrouter`, `kilocode`, `opencode`, `opencode-go` |
+| `hybrid-anthropic-openai`   | For providers that mix Anthropic-message and OpenAI-compatible models. Thinking blocks can be dropped on the Claude side only      | `minimax`                                           |
 
-Available stream families today:
+Stream families:
 
-| Family                      | What it wires in                                                                                                                                                                                       | Bundled examples                             |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
-| `opencode-responses`        | Console Responses dynamic-record schemas and collision-safe tool aliases, restored in replay and every result view                                                                                     | `opencode`, qualified `clawrouter` routes    |
-| `deepseek-v4-pro-thinking`  | DeepSeek V4 pro thinking, effort and reasoning replay; callers qualify the model and transport before opting in                                                                                        | `opencode-go`, qualified `clawrouter` routes |
-| `google-thinking`           | Gemini thinking payload normalization on the shared stream path                                                                                                                                        | `google`, `google-gemini-cli`                |
-| `kilocode-thinking`         | Kilo reasoning wrapper on the shared proxy stream path, with `kilo-auto/balanced` and unsupported proxy reasoning ids skipping injected thinking                                                       | `kilocode`                                   |
-| `moonshot-thinking`         | Moonshot binary native-thinking payload mapping from config + `/think` level                                                                                                                           | `moonshot`                                   |
-| `minimax-fast-mode`         | MiniMax fast-mode model rewrite on the shared stream path                                                                                                                                              | `minimax`, `minimax-portal`                  |
-| `openai-responses-defaults` | Shared native OpenAI/Codex Responses wrappers: attribution headers, `/fast`/`serviceTier`, text verbosity, native Codex web search, reasoning-compat payload shaping, and Responses context management | `openai`                                     |
-| `openrouter-thinking`       | OpenRouter reasoning wrapper for proxy routes, with unsupported-model/`auto` skips handled centrally                                                                                                   | `openrouter`                                 |
-| `tool-stream-default-on`    | Default-on `tool_stream` wrapper for providers like Z.AI that want tool streaming unless explicitly disabled                                                                                           | `zai`                                        |
+| Family                      | What it wires in                                                                                                                                        | Bundled examples                        |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `opencode-responses`        | Console Responses tool schemas and collision-safe tool aliases, restored in replay and results                                                          | `opencode`, some `clawrouter` routes    |
+| `deepseek-v4-pro-thinking`  | DeepSeek V4 pro thinking, effort, and reasoning replay. Check the model and transport before opting in                                                  | `opencode-go`, some `clawrouter` routes |
+| `google-thinking`           | Gemini thinking payload normalization                                                                                                                   | `google`, `google-gemini-cli`           |
+| `kilocode-thinking`         | Kilo reasoning. Skips `kilo-auto/balanced` and models without proxy reasoning support                                                                   | `kilocode`                              |
+| `moonshot-thinking`         | Moonshot on/off thinking from config and the `/think` level                                                                                             | `moonshot`                              |
+| `minimax-fast-mode`         | Deprecated: MiniMax-M2.7 fast-mode rewrite; MiniMax retired M2.7                                                                                        | `minimax`, `minimax-portal`             |
+| `openai-responses-defaults` | OpenAI/Codex Responses: attribution headers, `/fast`/`serviceTier`, text verbosity, native Codex web search, reasoning payloads, and context management | `openai`                                |
+| `openrouter-thinking`       | OpenRouter reasoning for proxy routes. Skips `auto` and unsupported models                                                                              | `openrouter`                            |
+| `tool-stream-default-on`    | `tool_stream` on unless explicitly disabled                                                                                                             | `zai`                                   |
 
 <a id="sdk-seams-powering-the-family-builders" />
 
 <Accordion title="SDK interfaces behind the family builders">
-  Each family builder is composed from lower-level public helpers exported from the same package, which you can reach for when a provider needs to go off the common pattern:
+  Use these public helpers when a provider needs to go off the common pattern:
 
-- `openclaw/plugin-sdk/provider-model-shared` - `ProviderReplayFamily`, `buildProviderReplayFamilyHooks(...)`, and the raw replay builders (`buildOpenAICompatibleReplayPolicy`, `buildAnthropicReplayPolicyForModel`, `buildGoogleGeminiReplayPolicy`, `buildHybridAnthropicOrOpenAIReplayPolicy`). Also exports Gemini replay helpers (`sanitizeGoogleGeminiReplayHistoryAsync`, `resolveTaggedReasoningOutputMode`) and endpoint/model helpers (`resolveProviderEndpoint`, `normalizeProviderId`, `normalizeGooglePreviewModelId`). The synchronous Gemini helper remains a deprecated third-party compatibility adapter; see [provider replay migration](/plugins/sdk-migration/how-to-migrate#await-provider-replay-metadata).
-- `openclaw/plugin-sdk/provider-stream` - `ProviderStreamFamily`, `buildProviderStreamFamilyHooks(...)`, `composeProviderStreamWrappers(...)`, plus the shared OpenAI/Codex wrappers (`createOpenAIAttributionHeadersWrapper`, `createOpenAIFastModeWrapper`, `createOpenAIServiceTierWrapper`, `createOpenAIResponsesContextManagementWrapper`, `createCodexNativeWebSearchWrapper`), DeepSeek V4 OpenAI-compatible wrapper (`createDeepSeekV4OpenAICompatibleThinkingWrapper`), Anthropic Messages thinking prefill cleanup (`createAnthropicThinkingPrefillPayloadWrapper`), plain-text tool-call compat (`createPlainTextToolCallCompatWrapper`), and shared proxy/provider wrappers (`createOpenRouterWrapper`, `createToolStreamWrapper`, `createMinimaxFastModeWrapper`).
-- `openclaw/plugin-sdk/provider-stream-shared` - lightweight payload and event wrappers for hot provider paths, including `applyCompletionsAnthropicCacheControl` (the shared Chat Completions cache-marker layout; native Anthropic Messages uses its own policy), `createOpenAICompatibleCompletionsThinkingOffWrapper`, `createPayloadPatchStreamWrapper`, `createPlainTextToolCallCompatWrapper`, `normalizeOpenAICompatibleReasoningPayload(...)`, and `setQwenChatTemplateThinking(...)`.
-- Native providers that serialize saved tool arguments directly can use `boundToolCallArgumentsForReplay(block)` from `provider-stream-shared`. It returns the original call or a replay-only copy with an omission marker when its arguments exceed 1,048,576 Unicode characters. It preserves call IDs and leaves saved history unchanged. Responses adapters defer this step until they select their exact saved argument bytes.
-- Copilot transports can use `projectCopilotRequestFacts(messages, contentMode, hasImages?)` from `provider-stream-shared` to derive `{ initiator, hasImages }`. Use `"direct"` for normalized direct image blocks or `"nested"` for nested provider content, including user-carried `tool_result` continuations. An explicit `hasImages` reuses a caller's computed vision fact. Runtime identity, header casing, and caller overrides remain with the plugin.
-- `openclaw/plugin-sdk/provider-transport-runtime` - native Google wire helpers: `projectGoogleMessages(...)`, `convertGoogleTools(...)`, `requiresGoogleToolCallId(...)`, and `consumeGoogleGenerateContentStream(...)`. Prepare and normalize transcript routes before projection. Use `replay: "managed"` and stream `profile: "managed"` for managed SSE; the direct SDK uses `replay: "signed-parts"` and the default stream profile to preserve individual signed parts. Transport owners retain authentication, retries, HTTP cancellation, and trusted video admission; the reducer emits events and usage, and throws failures for the caller to finalize.
-- `openclaw/plugin-sdk/provider-tools` - `ProviderToolCompatFamily`, `buildProviderToolCompatFamilyHooks("deepseek" | "gemini" | "openai")`, and underlying provider schema helpers.
+- `openclaw/plugin-sdk/provider-model-shared` - `ProviderReplayFamily`, `buildProviderReplayFamilyHooks(...)`, and the raw replay builders (`buildOpenAICompatibleReplayPolicy`, `buildAnthropicReplayPolicyForModel`, `buildGoogleGeminiReplayPolicy`, `buildHybridAnthropicOrOpenAIReplayPolicy`). Also exports Gemini replay helpers (`sanitizeGoogleGeminiReplayHistoryAsync`, `resolveTaggedReasoningOutputMode`) and endpoint/model helpers (`resolveProviderEndpoint`, `normalizeProviderId`, `normalizeGooglePreviewModelId`). The synchronous Gemini helper is deprecated; see [provider replay migration](/plugins/sdk-migration/how-to-migrate#await-provider-replay-metadata).
+- `openclaw/plugin-sdk/provider-stream` - `ProviderStreamFamily`, `buildProviderStreamFamilyHooks(...)`, `composeProviderStreamWrappers(...)`, and these wrappers:
+  - OpenAI/Codex: `createOpenAIAttributionHeadersWrapper`, `createOpenAIFastModeWrapper`, `createOpenAIServiceTierWrapper`, `createOpenAIResponsesContextManagementWrapper`, `createCodexNativeWebSearchWrapper`
+  - Thinking: `createDeepSeekV4OpenAICompatibleThinkingWrapper`, `createAnthropicThinkingPrefillPayloadWrapper`
+  - Tool calls and proxies: `createPlainTextToolCallCompatWrapper`, `createToolStreamWrapper`, `createOpenRouterWrapper`, `createMinimaxFastModeWrapper`
+- `openclaw/plugin-sdk/provider-stream-shared` - lightweight payload and event wrappers, including `applyCompletionsAnthropicCacheControl` (Chat Completions cache markers, not native Anthropic Messages), `createOpenAICompatibleCompletionsThinkingOffWrapper`, `createPayloadPatchStreamWrapper`, `createPlainTextToolCallCompatWrapper`, `normalizeOpenAICompatibleReasoningPayload(...)`, and `setQwenChatTemplateThinking(...)`.
+- `boundToolCallArgumentsForReplay(block)` from `provider-stream-shared` returns the original call, or a replay-only copy with an omission marker when its arguments exceed 1,048,576 Unicode characters. Call IDs and saved history do not change.
+- `projectCopilotRequestFacts(messages, contentMode, hasImages?)` from `provider-stream-shared` returns `{ initiator, hasImages }` for Copilot transports. Use `"direct"` for direct image blocks or `"nested"` for nested provider content, including `tool_result` continuations. Pass `hasImages` if you already know it.
+- `openclaw/plugin-sdk/provider-transport-runtime` - native Google wire helpers: `projectGoogleMessages(...)`, `convertGoogleTools(...)`, `requiresGoogleToolCallId(...)`, and `consumeGoogleGenerateContentStream(...)`. For managed SSE, use `replay: "managed"` and stream `profile: "managed"`. With the direct SDK, use `replay: "signed-parts"` and the default profile. Your transport owns authentication, retries, and cancellation. Stream failures throw.
+- `openclaw/plugin-sdk/provider-tools` - `ProviderToolCompatFamily`, `buildProviderToolCompatFamilyHooks("deepseek" | "gemini" | "openai")`, and provider schema helpers.
 
-For Gemini-family providers, keep the reasoning-output mode aligned with
-the transport. Direct Google Gemini API providers should use `native`
-reasoning output so OpenClaw consumes native thought parts without adding
-`<think>` / `<final>` prompt directives. Text-only Gemini CLI-style
-backends that parse a final JSON/text response can keep the shared
-`google-gemini` tagged contract.
+For Gemini models, match the reasoning-output mode to the transport. Direct
+Gemini API providers should use `native`. Text-only backends that parse a final
+JSON or text response, such as Gemini CLI, can keep the tagged mode from
+`google-gemini`.
 
 `transformProviderStreamMessages(stream, transformMessage)` from
-`provider-stream-shared` applies a provider-owned mutation to streamed partial
-messages, terminal messages, and `result()`. It preserves the stream and event
-objects, event order, and iterator cancellation and error forwarding; the
-callback must tolerate absent message fields and repeated visits.
-`buildAssistantMessage` from `provider-transport-runtime` constructs native stream
-assistant envelopes with caller-supplied content and usage.
-`stripTrailingAssistantPrefillMessages(payload)` removes trailing assistant
-prefill messages while preserving terminal tool calls. Providers retain their
-own thinking and route predicates.
+`provider-stream-shared` applies your change to partial messages, terminal
+messages, and `result()`. The callback must tolerate absent message fields and
+repeated visits.
 
-Some stream helpers stay provider-local on purpose. `@openclaw/anthropic-provider` keeps `wrapAnthropicProviderStream`, `resolveAnthropicBetas`, `resolveAnthropicFastMode`, `resolveAnthropicServiceTier`, and the lower-level Anthropic wrapper builders in its own public `api.ts` / `contract-api.ts` interface because they encode Claude OAuth beta handling and `context1m` gating. The xAI plugin similarly keeps native xAI Responses shaping in its own `wrapStreamFn` (`/fast` aliases, default `tool_stream`, unsupported strict-tool cleanup, xAI-specific reasoning-payload removal).
-
-The same package-root pattern also backs `@openclaw/openai-provider` (provider builders, default-model helpers, realtime provider builders) and `@openclaw/openrouter-provider` (provider builder plus onboarding/config helpers).
+`buildAssistantMessage` from `provider-transport-runtime` builds an assistant
+message with your content and usage. `stripTrailingAssistantPrefillMessages(payload)`
+removes trailing assistant prefill messages and keeps terminal tool calls.
 </Accordion>
 
 ### Serialized Converse transport
 
-`createConverseStreamFn` from `openclaw/plugin-sdk/provider-stream-family` reuses
-the Amazon Bedrock plugin's public execution artifact without loading its SDK
-until a stream is requested. Its `ConverseProxyTransportFactory` resolves one
-selected proxy endpoint and credential per request. The returned `send` callback
-receives the final serialized method, path, query, headers and body and returns
-complete response bytes, status and headers. It owns guarded HTTP dispatch,
-credential authority, bounds and cancellation; it must not resolve AWS credentials.
+`createConverseStreamFn` from `openclaw/plugin-sdk/provider-stream-family` runs
+Bedrock Converse requests through a proxy. Its `ConverseProxyTransportFactory`
+resolves one proxy endpoint and credential per request.
 
-The native runtime retains replay conversion, SDK serialization, EventStream
-decoding, Claude delivery quarantine, usage and client cleanup. Proxy mode uses
-only the supplied bearer credential and one SDK attempt. Direct Bedrock streams
-continue using the native provider's existing auth and transport policy.
+The `send` callback you return receives the final method, path, query, headers,
+and body. It returns the complete response bytes, status, and headers. Your
+callback owns the HTTP request, response size limits, and cancellation. It must
+not resolve AWS credentials: proxy mode uses only the supplied bearer credential
+and makes one attempt.

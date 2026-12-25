@@ -88,7 +88,7 @@ describe("createLaneTextDeliverer", () => {
     await expect(deliver(harness, "photo", { payload })).rejects.toBe(mediaError);
   });
 
-  it("keeps text on late voice media so blocked voice sends can fall back", async () => {
+  it("sends late voice media as a chosen file, not as speech", async () => {
     const harness = streamedHarness();
     const voice = { mediaUrl: "https://example.com/note.ogg", audioAsVoice: true };
     expectPreviewFinalized(
@@ -96,7 +96,7 @@ describe("createLaneTextDeliverer", () => {
         payload: { ...voice, text: "stale voice fallback" },
       }),
     );
-    expectSentPayload(harness, { ...voice, spokenText: "resolved voice fallback" }, true);
+    expectSentPayload(harness, voice, true);
   });
 
   it("keeps inline buttons on the streamed text instead of late media", async () => {
@@ -174,7 +174,6 @@ describe("createLaneTextDeliverer", () => {
         await options?.promptContextSequence?.finish();
         return { visibleReplySent: true };
       });
-      // Flood waits belong to the account limiter; this bare API only counts attempts.
       expect((await deliverProjectedFinalAnswer(harness, fullAnswer)).kind).toBe("sent");
       expect(attempts).toEqual(["1234567890", renderedSuffix, renderedSuffix, renderedSuffix]);
       for (const [partIndex, page] of [
@@ -197,7 +196,6 @@ describe("createLaneTextDeliverer", () => {
     }
   });
 
-  // A lost first send retains the final only when that send carried the final itself.
   it.each([
     [HELLO_FINAL, "preview-retained", 0],
     ["Hello", "sent", 1],

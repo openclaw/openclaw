@@ -23,8 +23,6 @@ export async function drainActiveSessionsForShutdown(params: {
   const transcriptLeases: Array<{ revoke(): void }> = [];
   const hookRunner = getGlobalHookRunner();
   let settledEmissions = 0;
-  // Start all emissions before the bounded aggregate so one slow plugin cannot
-  // prevent later tracked sessions from receiving session_end.
   const drain = Promise.allSettled(
     tracked.map(async (entry) => {
       try {

@@ -39,4 +39,9 @@ export const workspaceProcessTestEntrypoints = {
     sourceWorkerName: "../../node-host/node-worker-bundle-installer",
     distWorkerPath: "node-host/node-worker-bundle-installer.js",
   },
+  serviceInspection: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "../../cli/run-main-service-installation",
+    distWorkerPath: "cli/run-main-service-installation.js",
+  },
 } as const;

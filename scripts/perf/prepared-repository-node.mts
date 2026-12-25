@@ -1,4 +1,3 @@
-// Fresh node owner for prepared-repository-startup's snapshot measurement.
 import { NodeWorkerWorkspaceRuntime } from "../../src/node-host/node-worker-workspace.js";
 import { getProcessSupervisor } from "../../src/process/supervisor/index.js";
 import { closeOpenClawStateDatabaseAsync } from "../../src/state/openclaw-state-db.js";
@@ -27,6 +26,16 @@ process.on("message", (message: { id: number; method: string; args: unknown[] })
         });
         await run.wait();
         await run.waitForExtinction?.();
+      } else if (message.method === "inspect") {
+        const platform = process.platform;
+        Object.defineProperty(process, "platform", { value: "linux" });
+        try {
+          const { inspectCliGatewayServiceInstallation } =
+            await import("../../src/cli/run-main-service-installation.js");
+          await inspectCliGatewayServiceInstallation(process.env);
+        } finally {
+          Object.defineProperty(process, "platform", { value: platform });
+        }
       } else {
         throw new Error("Unknown benchmark node operation");
       }
