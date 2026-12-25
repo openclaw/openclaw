@@ -210,10 +210,7 @@ test("registers short Telegram menus through a real Gateway", async () => {
             ...names(retryCustom),
             ...MENU.slice(0, 5),
           ]);
-          expect(names(payload(SKILL_TOKEN))).toEqual([
-            "skill",
-            ...names(skillCustom.slice(0, 99)),
-          ]);
+          expect(names(payload(SKILL_TOKEN))).toEqual(names(skillCustom.slice(0, 100)));
           for (const token of TOKENS) {
             expect(payload(token, true)).toEqual(payload(token));
           }

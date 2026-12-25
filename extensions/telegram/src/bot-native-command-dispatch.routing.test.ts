@@ -387,11 +387,9 @@ describe("registered native command routing through the message pipeline", () =>
         .map(([ctx]) => ctx)
         .filter(({ CommandSource }) => CommandSource === "native");
     };
-    for (const { commands } of [bound, fallback]) {
-      expect(commands).toContain("skill");
-      expect(commands).not.toContain("alpha_skill");
-      expect(commands).not.toContain("beta_skill");
-    }
+    expect(bound.commands).toContain("skill");
+    expect(bound.commands).not.toContain("beta_skill");
+    expect(fallback.commands).toEqual([]);
     expect(await nativeTurns(bound.bot, 15590, "/beta_skill run")).toEqual([
       expect.objectContaining({ SessionKey: "agent:beta:main" }),
     ]);
