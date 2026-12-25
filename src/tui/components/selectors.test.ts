@@ -25,9 +25,14 @@ describe("modelSelectItems", () => {
     expect(items[4]?.label).toBe("All models (1)");
   });
 
-  it("omits a spoken name that restates the model ID only in screen reader mode", () => {
-    const models = [{ provider: "go", id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" }];
-    expect(modelSelectItems(models)[0]?.description).toBe("DeepSeek V4.1 Flash");
-    expect(modelSelectItems(models, undefined, true)[0]?.description).toBe("");
+  it("keeps distinct model names and omits only exact duplicates", () => {
+    const items = modelSelectItems([
+      { provider: "sample", id: "model-v2", name: "Model V2+" },
+      { provider: "other", id: "model-v2", name: "model-v2" },
+    ]);
+    expect(items.map(({ label, description }) => [label, description])).toEqual([
+      ["sample/model-v2", "Model V2+"],
+      ["other/model-v2", ""],
+    ]);
   });
 });

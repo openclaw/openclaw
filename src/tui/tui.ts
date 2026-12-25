@@ -1404,7 +1404,7 @@ async function runConfiguredTui(
   const questions = createTuiQuestionController({
     ...promptContext,
     onPendingChange: (text) => questionStatus.setText(theme.accent(text)),
-    screenReader,
+    screenReaderRows: screenReader ? () => tui.terminal.rows : undefined,
   });
   const reportQuestionRefreshError = () => {
     if (exitRequested) {

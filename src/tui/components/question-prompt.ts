@@ -14,6 +14,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { hasTerminalControl } from "../../../packages/terminal-core/src/safe-text.js";
 import { tuiTheme as theme } from "../theme/theme.js";
 import { sanitizeRenderableLine } from "../tui-formatters.js";
+import { stableWindowStart } from "./list-window.js";
 
 export function describeQuestionExpiry(expiresAtMs: number): string {
   const clock = `at ${new Date(expiresAtMs).toLocaleTimeString()}`;
@@ -98,6 +99,7 @@ export class QuestionPrompt implements Component, Focusable {
   focused = false;
   private step = 0;
   private selectedRow = 0;
+  private windowStart = 0;
   private editing = false;
   private closed = false;
   private message = "";
@@ -112,7 +114,7 @@ export class QuestionPrompt implements Component, Focusable {
   constructor(
     private readonly record: QuestionRecord,
     private readonly actions: QuestionPromptActions,
-    private readonly screenReader = false,
+    private readonly screenReaderRows?: () => number,
   ) {
     this.enterStep();
   }
@@ -139,6 +141,7 @@ export class QuestionPrompt implements Component, Focusable {
   }
 
   private enterStep(): void {
+    this.windowStart = 0;
     this.input = new Input();
     this.secretInput.clear();
     const draft = this.freeText.get(this.step) ?? "";
@@ -336,7 +339,7 @@ export class QuestionPrompt implements Component, Focusable {
         : []),
       safeText(question.question),
       theme.dim(
-        this.screenReader
+        this.screenReaderRows
           ? `Expires ${describeQuestionExpiry(this.record.expiresAtMs)}`
           : `Expires in ${seconds}s`,
       ),
@@ -355,6 +358,7 @@ export class QuestionPrompt implements Component, Focusable {
       }
     }
     appendText(lines.join("\n"));
+    const headerEnd = rendered.length;
     let cursorRow = -1;
     for (const [index, row] of this.rows().entries()) {
       const selected = !this.editing && index === this.selectedRow;
@@ -366,7 +370,7 @@ export class QuestionPrompt implements Component, Focusable {
         row.kind === "option" && question.multiSelect ? `[${checked ? "x" : " "}] ` : "";
       appendText(
         (selected ? theme.accent : theme.fg)(
-          `${selected && !this.screenReader ? "›" : " "} ${marker}${row.label}`,
+          `${selected && !this.screenReaderRows ? "›" : " "} ${marker}${row.label}`,
         ),
       );
       if (row.kind === "option") {
@@ -377,13 +381,17 @@ export class QuestionPrompt implements Component, Focusable {
       }
       if (row.kind === "other" && (this.editing || this.draft())) {
         this.input.focused = this.focused && this.editing;
-        rendered.push(
-          ...(question.isSecret
-            ? this.secretInput.render(width, this.focused && this.editing)
-            : this.input.render(width)),
-        );
+        const inputRows = question.isSecret
+          ? this.secretInput.render(width, this.focused && this.editing)
+          : this.input.render(width);
+        if (this.editing) {
+          const markerRow = inputRows.findIndex((line) => line.includes(CURSOR_MARKER));
+          cursorRow = rendered.length + Math.max(0, markerRow);
+        }
+        rendered.push(...inputRows);
       }
     }
+    const footerStart = rendered.length;
     appendText(
       theme.dim(
         this.editing
@@ -397,10 +405,28 @@ export class QuestionPrompt implements Component, Focusable {
     if (this.message) {
       appendText(theme.error(this.message));
     }
-    if (this.screenReader && this.focused && cursorRow >= 0) {
+    if (!this.screenReaderRows || cursorRow < 0) {
+      return rendered;
+    }
+    if (this.focused && !rendered[cursorRow]?.includes(CURSOR_MARKER)) {
       rendered[cursorRow] = CURSOR_MARKER + rendered[cursorRow];
     }
-    return rendered;
+    const height = Math.max(1, this.screenReaderRows());
+    if (rendered.length <= height) {
+      this.windowStart = 0;
+      return rendered;
+    }
+    const footer = rendered.slice(Math.max(footerStart, rendered.length - height + 1));
+    const contextRows = Math.min(headerEnd, height - footer.length - 1);
+    const size = height - footer.length - contextRows;
+    this.windowStart = stableWindowStart(
+      this.windowStart,
+      cursorRow - headerEnd,
+      footerStart - headerEnd,
+      size,
+    );
+    const from = headerEnd + this.windowStart;
+    return [...rendered.slice(0, contextRows), ...rendered.slice(from, from + size), ...footer];
   }
 
   dispose(): void {

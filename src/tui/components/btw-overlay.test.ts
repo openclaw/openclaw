@@ -165,6 +165,9 @@ describe("BtwOverlay", () => {
     const { overlay, requestRender } = make(vi.fn(async () => false));
     overlay.handleInput("c");
     await vi.waitFor(() => expect(requestRender).toHaveBeenCalled());
-    expect(cursorRow(overlay)).toBe("Copy failed.");
+    expect(overlay.render(80)).toContain(
+      `${CURSOR_MARKER}Copy failed. Select the answer text in your terminal to copy it.`,
+    );
+    expect(overlay.render(20)).toContain(`${CURSOR_MARKER}Select text to copy.`);
   });
 });

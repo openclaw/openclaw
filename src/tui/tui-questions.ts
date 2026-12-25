@@ -27,7 +27,7 @@ type TuiQuestionControllerDeps = {
   closeOverlay: (handle: OverlayHandle) => void;
   requestRender: () => void;
   onPendingChange: (text: string) => void;
-  screenReader?: boolean;
+  screenReaderRows?: () => number;
 };
 type QuestionState = {
   record?: QuestionRecord;
@@ -216,7 +216,7 @@ export function createTuiQuestionController(deps: TuiQuestionControllerDeps) {
             },
             requestRender: deps.requestRender,
           },
-          deps.screenReader,
+          deps.screenReaderRows,
         );
       update(record.id, { prompt });
       active = { id: record.id, handle: deps.openOverlay(prompt, { width: "100%" }) };
@@ -225,7 +225,7 @@ export function createTuiQuestionController(deps: TuiQuestionControllerDeps) {
     const text = records.some((question) => questions.get(question.id)?.unconfirmed)
       ? "Answer confirmation unavailable · /question to check"
       : firstRecord
-        ? `Question pending${records.length > 1 ? ` (${records.length})` : ""} · ${deps.screenReader ? `expires ${describeQuestionExpiry(firstRecord.expiresAtMs)}` : `${Math.max(0, Math.ceil((firstRecord.expiresAtMs - Date.now()) / 1_000))}s`} · /question to open`
+        ? `Question pending${records.length > 1 ? ` (${records.length})` : ""} · ${deps.screenReaderRows ? `expires ${describeQuestionExpiry(firstRecord.expiresAtMs)}` : `${Math.max(0, Math.ceil((firstRecord.expiresAtMs - Date.now()) / 1_000))}s`} · /question to open`
         : "";
     if (text !== pendingText) {
       pendingText = text;

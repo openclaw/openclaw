@@ -9,12 +9,9 @@ export function createSearchableSelectList(items: SearchableSelectItem[], maxVis
   return new SearchableSelectList(items, maxVisible, searchableSelectListTheme);
 }
 
-const comparable = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
-
 export function modelSelectItems(
   models: readonly TuiModelChoice[],
   currentRef?: string,
-  screenReader = false,
 ): SearchableSelectItem[] {
   const recommendingProviders = new Set(
     models.filter((model) => model.recommended).map((model) => model.provider),
@@ -25,10 +22,7 @@ export function modelSelectItems(
       value: ref,
       label: ref,
       description: [
-        model.name &&
-        (screenReader ? comparable(model.name) !== comparable(model.id) : model.name !== model.id)
-          ? model.name
-          : "",
+        model.name !== model.id ? model.name : "",
         model.available === false ? (model.unavailableReason ?? "unavailable") : "",
       ]
         .filter(Boolean)

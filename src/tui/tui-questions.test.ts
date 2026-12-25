@@ -105,7 +105,7 @@ function createHarness(initialRecord?: QuestionRecord, screenReader = false) {
     },
     onPendingChange,
     requestRender: vi.fn(),
-    screenReader,
+    screenReaderRows: screenReader ? () => 24 : undefined,
   });
   controllers.push(controller);
   const harness = {

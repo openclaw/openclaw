@@ -18,6 +18,8 @@ type BtwOverlayParams = { question: string; text: string; isError?: boolean };
 
 const MANUAL_COPY = "Select the answer text in your terminal to copy it.";
 
+const COPY_FAILED = `Copy failed. ${MANUAL_COPY}`;
+
 export class BtwOverlay implements Component, Focusable {
   focused = false;
   private readonly question: Text;
@@ -72,7 +74,11 @@ export class BtwOverlay implements Component, Focusable {
     }
     const answerLines = this.layout.rows;
     const height = Math.max(1, this.actions.rows?.() ?? (process.stdout.rows || 24));
-    const notice = this.noticeText ? [truncateToWidth(this.noticeText, width, "")] : [];
+    const noticeText =
+      this.noticeText === COPY_FAILED && width < COPY_FAILED.length
+        ? "Select text to copy."
+        : this.noticeText;
+    const notice = noticeText ? [truncateToWidth(noticeText, width, "")] : [];
     const detailRoom = Math.max(0, height - notice.length - 1);
     const copyHelp = this.actions.copy ? "c: copy answer." : MANUAL_COPY;
     const scrollHelp = answerLines.length > 1 ? " Up, Down, Page Up, Page Down: scroll." : "";
@@ -106,7 +112,7 @@ export class BtwOverlay implements Component, Focusable {
     let notice = MANUAL_COPY;
     if (this.actions.copy) {
       const copied = await this.actions.copy(this.answer);
-      notice = copied ? "Copied to clipboard." : "Copy failed.";
+      notice = copied ? "Copied to clipboard." : COPY_FAILED;
     }
     this.noticeText = notice;
     this.actions.requestRender();
