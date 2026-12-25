@@ -343,6 +343,7 @@ export const OpenClawSchemaShape = {
             ]),
             email: z.string().optional(),
             displayName: z.string().optional(),
+            quotaReservePercent: z.number().min(0).max(99).optional(),
           }),
         )
         .optional(),

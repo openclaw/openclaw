@@ -14,6 +14,7 @@ import { resolveUserPath } from "../../utils.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
+import { refreshAuthProfileQuotaReserves } from "../auth-profiles/quota-reserve-refresh.js";
 import type { CompactEmbeddedAgentSessionParams } from "../embedded-agent-runner/compact.types.js";
 import { resolveModelAsync } from "../embedded-agent-runner/model.js";
 import type { EmbeddedAgentCompactResult } from "../embedded-agent-runner/types.js";
@@ -240,6 +241,13 @@ async function resolveHarnessCompactApiKey(params: {
         profileId: compactParams.authProfileId ?? reusableRuntimeAuthPlan?.forwardedAuthProfileId,
         allowKeychainPrompt: false,
       });
+  if (!reusableRuntimeAuthPlan) {
+    await refreshAuthProfileQuotaReserves({
+      cfg: compactParams.config,
+      store: runtimeAuthProfileStore,
+      agentDir,
+    });
+  }
   const prepareRuntimeAuth = (harness: AgentHarnessImplementation) =>
     prepareAgentRuntimeAuth({
       provider,

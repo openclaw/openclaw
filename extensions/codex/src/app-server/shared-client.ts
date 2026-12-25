@@ -276,6 +276,7 @@ async function resolveCodexAppServerClientStartContext(
             authProfileId: requestedAuthProfileId,
             agentDir,
             config: options?.config,
+            enforceQuotaReserve: true,
             ...(authProfileStore ? { authProfileStore } : {}),
           });
   const preparedAuthProfileSnapshot =

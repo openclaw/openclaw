@@ -129,3 +129,34 @@ export function classifyWhamUsage(usage: WhamUsage, now: number): WhamCooldownPr
   }
   return { available: true, cooldownMs: WHAM_BURST_COOLDOWN_MS };
 }
+
+export type QuotaReading = { remainingPercent: number; nextResetAt?: number };
+
+export function readWhamQuota(usage: WhamUsage, now: number): QuotaReading | undefined {
+  const included = [usage.rate_limit.primary_window, usage.rate_limit.secondary_window];
+  if (!included.some(Boolean)) {
+    return undefined;
+  }
+  const additional = (usage.additional_rate_limits ?? []).flatMap((entry) => [
+    entry.rate_limit?.primary_window,
+    entry.rate_limit?.secondary_window,
+  ]);
+  const reading: QuotaReading = { remainingPercent: 100 };
+  for (const window of [...included, ...additional]) {
+    if (!window) {
+      continue;
+    }
+    if (window.used_percent === undefined || !Number.isFinite(window.used_percent)) {
+      return undefined;
+    }
+    reading.remainingPercent = Math.min(
+      reading.remainingPercent,
+      Math.max(0, 100 - window.used_percent),
+    );
+    const resetMs = resolveWhamResetMs(window, now);
+    if (resetMs !== null) {
+      reading.nextResetAt = Math.min(reading.nextResetAt ?? Infinity, now + resetMs);
+    }
+  }
+  return reading;
+}

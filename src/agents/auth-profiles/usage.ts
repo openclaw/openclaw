@@ -4,35 +4,26 @@ import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
-import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
-import { omitNullRequestHeaders } from "../../../packages/llm-core/src/utils/request-headers.js";
 import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { cancelUnreadResponseBody } from "../../infra/http-body.js";
 import { sqlitePrimaryResultCode } from "../../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import {
-  decodeOpenAICodexJwtPayload,
-  resolveOpenAICodexAuthIdentity,
-} from "../../plugin-sdk/provider-openai-chatgpt-auth.js";
 import { resolveProviderManagesOwnAvailability } from "../../plugins/provider-availability-policy.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { fingerprintResolvedProviderAuth } from "../execution-auth-binding.js";
 import { hasSharedRateLimitEvidence } from "../failover/retry-evidence.js";
 import type { FailoverSignal } from "../failover/signal.js";
-import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
-import { readProviderJsonResponse } from "../provider-http-errors.js";
-import { resolveProviderRequestHeaders } from "../provider-request-config.js";
 import { persistInlineAuthFailure } from "./inline-usage.js";
 import { isSettledOAuthRefreshFailure } from "./oauth-refresh-failure.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
 import { serializeAuthProfileCredential } from "./persisted-credential.js";
 import { preparePersonalAuthProfileUsage } from "./personal-usage.js";
+import { refreshAuthProfileQuotaReserves } from "./quota-reserve-refresh.js";
 import { resolveAuthProfileDatabasePath } from "./sqlite.js";
 import { logDroppedAuthProfileBookkeeping } from "./state-observation.js";
 import {
@@ -66,11 +57,8 @@ import {
   releaseModelCooldown,
   resolveInlineProviderApiKeyUsageId,
 } from "./usage-state.js";
-import {
-  classifyWhamUsage,
-  WHAM_PROBE_FAILURE_COOLDOWN_MS,
-  whamUsageSchema,
-} from "./usage-wham.js";
+import { isWhamOAuthProfile, requestWhamUsage } from "./usage-wham-request.js";
+import { classifyWhamUsage, WHAM_PROBE_FAILURE_COOLDOWN_MS } from "./usage-wham.js";
 import { withAuthProfileUsage } from "./usage-write.js";
 
 const authProfileUsageLog = createSubsystemLogger("agent/embedded");
@@ -219,8 +207,6 @@ export function prepareAuthProfileModelProbe(params: {
   };
 }
 
-const WHAM_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
-const WHAM_TIMEOUT_MS = 3_000;
 const WHAM_HTTP_ERROR_COOLDOWN_MS = 5 * 60 * 1000;
 const WHAM_TOKEN_EXPIRED_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 const WHAM_DEAD_ACCOUNT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -228,21 +214,6 @@ const WHAM_HALF_OPEN_REPROBE_INTERVAL_MS = 5 * 60 * 1000;
 type WhamReprobeResult = { requiresAuthPreparation: true } | undefined;
 
 const whamReprobesInFlight = new Map<string, Promise<WhamReprobeResult>>();
-
-function isWhamOAuthProfile(
-  profile: AuthProfileCredential | undefined,
-): profile is OAuthCredential {
-  return (
-    profile?.type === "oauth" &&
-    Boolean(profile.access) &&
-    normalizeProviderId(profile.provider) === "openai" &&
-    resolveProviderModelAuthPolicy({
-      provider: profile.provider,
-      mode: profile.type,
-      authFlow: profile.authFlow,
-    }).authRequirement === "subscription"
-  );
-}
 
 function shouldProbeWhamForFailure(
   profile: AuthProfileCredential | undefined,
@@ -263,82 +234,33 @@ async function probeWhamForCooldown(
   profile: OAuthCredential,
   profileId: string,
 ): Promise<WhamCooldownProbeResult> {
-  try {
-    const version = process.env.OPENCLAW_VERSION?.trim();
-    const defaultHeaders: Record<string, string> = {
-      Authorization: `Bearer ${profile.access}`,
-      Accept: "application/json",
-      originator: "openclaw",
-      ...(version ? { version } : {}),
-      "User-Agent": `openclaw/${version || "dev"}`,
-    };
-    if (profile.accountId) {
-      defaultHeaders["ChatGPT-Account-Id"] = profile.accountId;
-    }
-    const headers =
-      resolveProviderRequestHeaders({
-        provider: "openai",
-        baseUrl: WHAM_USAGE_URL,
-        capability: "other",
-        transport: "http",
-        defaultHeaders,
-      }) ?? defaultHeaders;
-
-    const res = await fetch(WHAM_USAGE_URL, {
-      method: "GET",
-      headers: omitNullRequestHeaders(headers),
-      signal: AbortSignal.timeout(WHAM_TIMEOUT_MS),
-    });
-
-    if (!res.ok) {
-      await cancelUnreadResponseBody(res);
-      if (res.status === 401 || res.status === 403) {
-        const tokenExpired = res.status === 401;
-        const result: WhamCooldownProbeResult = {
-          cooldownMs: tokenExpired ? WHAM_TOKEN_EXPIRED_COOLDOWN_MS : WHAM_DEAD_ACCOUNT_COOLDOWN_MS,
-          cooldownClassification: tokenExpired ? "wham_token_expired" : "wham_account_dead",
-        };
-        authProfileUsageLog.warn("WHAM check classified auth profile unavailable", {
-          event: "auth_profile_wham_auth_classification",
-          profileId,
-          status: res.status,
-          cooldownClassification: result.cooldownClassification,
-          cooldownMs: result.cooldownMs,
-          tags: ["auth_profiles", "provider_probe"],
-        });
-        return result;
-      }
-      return { cooldownMs: WHAM_HTTP_ERROR_COOLDOWN_MS };
-    }
-
-    const parsed = whamUsageSchema.safeParse(
-      await readProviderJsonResponse<unknown>(res, "WHAM usage check"),
-    );
-    if (!parsed.success) {
-      return { cooldownMs: WHAM_PROBE_FAILURE_COOLDOWN_MS };
-    }
-    const usage = parsed.data;
-    if (usage.account_id != null || usage.user_id != null) {
-      const identity = asNonArrayRecord(
-        decodeOpenAICodexJwtPayload(profile.idToken ?? profile.access)?.[
-          "https://api.openai.com/auth"
-        ],
-      );
-      const accountId = profile.accountId ?? resolveOpenAICodexAuthIdentity(profile).accountId;
-      if (
-        (usage.account_id != null && usage.account_id !== accountId) ||
-        (usage.user_id != null && usage.user_id !== (identity.chatgpt_user_id ?? identity.user_id))
-      ) {
-        return { cooldownMs: WHAM_PROBE_FAILURE_COOLDOWN_MS };
-      }
-    }
-    const result = classifyWhamUsage(usage, Date.now());
-    return result.available && (!usage.account_id || !usage.user_id)
-      ? { cooldownMs: WHAM_PROBE_FAILURE_COOLDOWN_MS }
-      : result;
-  } catch {
+  const response = await requestWhamUsage(profile);
+  if (response.kind === "failed") {
     return { cooldownMs: WHAM_PROBE_FAILURE_COOLDOWN_MS };
   }
+  if (response.kind === "http-error") {
+    if (response.status === 401 || response.status === 403) {
+      const tokenExpired = response.status === 401;
+      const result: WhamCooldownProbeResult = {
+        cooldownMs: tokenExpired ? WHAM_TOKEN_EXPIRED_COOLDOWN_MS : WHAM_DEAD_ACCOUNT_COOLDOWN_MS,
+        cooldownClassification: tokenExpired ? "wham_token_expired" : "wham_account_dead",
+      };
+      authProfileUsageLog.warn("WHAM check classified auth profile unavailable", {
+        event: "auth_profile_wham_auth_classification",
+        profileId,
+        status: response.status,
+        cooldownClassification: result.cooldownClassification,
+        cooldownMs: result.cooldownMs,
+        tags: ["auth_profiles", "provider_probe"],
+      });
+      return result;
+    }
+    return { cooldownMs: WHAM_HTTP_ERROR_COOLDOWN_MS };
+  }
+  const result = classifyWhamUsage(response.usage, Date.now());
+  return result.available && !response.identityConfirmed
+    ? { cooldownMs: WHAM_PROBE_FAILURE_COOLDOWN_MS }
+    : result;
 }
 
 function shouldHalfOpenProbeWhamBlock(params: {
@@ -552,7 +474,15 @@ export async function reconcileAuthProfileQuotaBlocks(params: {
   sessionAuthProfileSource?: "auto" | "user" | "user-link";
 }): Promise<void> {
   const store = params.authProfileStore;
-  if (!store || normalizeProviderId(params.provider) !== "openai") {
+  if (!store) {
+    return;
+  }
+  await refreshAuthProfileQuotaReserves({
+    cfg: params.config,
+    store,
+    agentDir: params.agentDir,
+  });
+  if (normalizeProviderId(params.provider) !== "openai") {
     return;
   }
   const lockedProfileId =

@@ -17,8 +17,10 @@ import {
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveCodexAppServerForModelProvider } from "./app-server/app-server-policy.js";
 import { closeCodexStartupClientBestEffort } from "./app-server/attempt-client-cleanup.js";
+import { hasQuotaReserve } from "./app-server/auth-profile-selection.js";
 import {
   normalizeCodexAppServerBindingModelProvider,
+  resolveCodexBoundAuthProfileId,
   resolveModelBackedReviewerPolicyProvider,
   type CodexAppServerAuthProfileLookup,
 } from "./app-server/auth-profile.js";
@@ -96,6 +98,32 @@ import {
 } from "./conversation-control.js";
 
 export type CodexConversationConfig = CodexAppServerAuthProfileLookup["config"];
+
+export async function resolveConversationAuthProfileId(
+  params: CodexAppServerAuthProfileLookup & {
+    source?: CodexAppServerConversationBindingData["source"];
+  },
+): Promise<string | undefined> {
+  const { source, ...lookup } = params;
+  if (!lookup.authProfileId || !hasQuotaReserve(lookup.config)) {
+    return lookup.authProfileId;
+  }
+  const session =
+    source &&
+    (await getSessionEntryByIdAsync({
+      agentId: source.agentId,
+      sessionId: source.sessionId,
+      storePath:
+        source.storePath ??
+        resolveStorePath(lookup.config?.session?.store, { agentId: source.agentId }),
+    }));
+  const chosen =
+    session?.entry.authProfileOverride === lookup.authProfileId &&
+    session.entry.authProfileOverrideSource !== "auto" &&
+    session.entry.authProfileOverrideCompactionCount === undefined;
+  return chosen ? lookup.authProfileId : resolveCodexBoundAuthProfileId(lookup);
+}
+
 export async function resolveConversationAppServerRuntime(params: {
   pluginConfig?: unknown;
   config?: CodexConversationConfig;

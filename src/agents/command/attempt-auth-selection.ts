@@ -3,6 +3,7 @@ import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { resolveAuthProfileOrder } from "../auth-profiles/order.js";
+import { refreshAuthProfileQuotaReserves } from "../auth-profiles/quota-reserve-refresh.js";
 import { ensureAuthProfileStoreAsync } from "../auth-profiles/store-runtime.js";
 import { providersShareAuthScope } from "../provider-auth-aliases.js";
 import { buildAgentRuntimeAuthPlan } from "../runtime-plan/auth.js";
@@ -127,10 +128,16 @@ export async function resolveHarnessAuthProfileSelection(params: {
     allowKeychainPrompt: false,
     externalCliProviderIds: [harnessAuthProvider],
   });
+  await refreshAuthProfileQuotaReserves({
+    cfg: params.config,
+    store,
+    agentDir: params.agentDir,
+  });
   const authProfileId = resolveAuthProfileOrder({
     cfg: params.config,
     store,
     provider: harnessAuthProvider,
+    enforceQuotaReserve: true,
   })[0];
 
   return authProfileId

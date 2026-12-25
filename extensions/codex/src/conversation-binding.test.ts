@@ -1574,6 +1574,69 @@ it("re-reads source-owned permission roots while resuming an unloaded bound thre
 });
 
 it.each([
+  { source: "auto" as const, serves: "openai:next" },
+  { source: "user" as const, serves: "openai:reserved" },
+])("serves a bound turn from $serves after an $source selection", async ({ source, serves }) => {
+  const reserved = "openai:reserved";
+  const session = sourceSession("reserve-source");
+  const storePath = path.join(tempDir, "reserve.sqlite");
+  await seedSession(session, storePath, {
+    authProfileOverride: reserved,
+    authProfileOverrideSource: source,
+  });
+  agentRuntimeMocks.ensureAuthProfileStoreAsync.mockResolvedValue({
+    version: 1,
+    profiles: {
+      [reserved]: { type: "token", provider: "openai", token: "synthetic-reserved" },
+      "openai:next": { type: "token", provider: "openai", token: "synthetic-next" },
+    },
+    order: { openai: [reserved, "openai:next"] },
+  });
+  const sessionFile = await boundSession("reserve.jsonl", {
+    threadId: "thread-1",
+    authProfileId: reserved,
+  });
+  const { client, notify } = conversationClient(
+    {
+      "thread/read": { thread: threadResult(tempDir, "thread-1").thread },
+      "thread/resume": () => threadResult(tempDir, "thread-1"),
+      "turn/start": () => {
+        setImmediate(() => notify(turnCompleted("thread-1", "turn-1", "Served")));
+        return { turn: { id: "turn-1" } };
+      },
+    },
+    "client-for-selected-account",
+  );
+  acquireClient.mockResolvedValue(client);
+
+  const result = await claimData(
+    conversationData(legacyCodexConversationBindingId(sessionFile), {
+      source: {
+        agentId: session.agentId,
+        sessionId: session.sessionId,
+        threadId: session.threadId,
+      },
+    }),
+    {
+      config: {
+        session: { store: storePath },
+        auth: {
+          profiles: {
+            [reserved]: { provider: "openai", mode: "token", quotaReservePercent: 20 },
+          },
+        },
+      },
+    },
+  );
+
+  await expectReply(result, "Served");
+  expect(acquireClient).toHaveBeenLastCalledWith(
+    expect.objectContaining({ authProfileId: serves }),
+  );
+  await expect(readBinding(sessionFile)).resolves.toMatchObject({ authProfileId: serves });
+});
+
+it.each([
   ["untyped failure", new Error("thread not found: thread-1")],
   ["wrong method", rpcError("thread not found: thread-1", "turn/steer")],
   ["wrong thread", rpcError("thread not found: another-thread")],

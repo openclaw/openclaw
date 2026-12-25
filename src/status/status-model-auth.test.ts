@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { refreshAuthProfileQuotaReserves } from "../agents/auth-profiles/quota-reserve-refresh.js";
 import type { AuthProfileStore, OAuthCredential } from "../agents/auth-profiles/types.js";
 import { dualRoutes } from "../agents/model-auth-availability.test-support.js";
 import * as modelCatalogDecisions from "../agents/model-catalog-decisions.js";
@@ -253,3 +254,32 @@ it.each([
     expect(await statusAuth({ mode, ...options })).toEqual({ authLabel: "unknown" });
   },
 );
+
+it("shows an account skipped for its quota reserve", async () => {
+  const reserved = "openai:reserved";
+  const profiles: AuthProfileStore["profiles"] = {
+    [reserved]: { type: "token", provider: "openai", token: "synthetic" },
+    "openai:next": oauthProfile(),
+  };
+  const config: OpenClawConfig = {
+    ...cfg,
+    auth: {
+      order: { openai: [reserved, "openai:next"] },
+      profiles: {
+        [reserved]: {
+          provider: "openai",
+          mode: "token",
+          displayName: "Work",
+          quotaReservePercent: 20,
+        },
+      },
+    },
+  };
+  await refreshAuthProfileQuotaReserves({ cfg: config, store: { version: 1, profiles } });
+  const automatic = await statusAuth({ config, profiles });
+  expect(automatic.authLabel).toMatch(
+    /^oauth \(openai:next\) · skipped .*Work.* \(20% quota reserve, usage unknown\)$/u,
+  );
+  const chosen = await statusAuth({ config, profiles, sessionEntry: pinnedProfile(reserved) });
+  expect(chosen.authLabel).toMatch(/^token \(.*Work.*\)$/u);
+});

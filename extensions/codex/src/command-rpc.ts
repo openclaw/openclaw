@@ -18,6 +18,7 @@ import { resolveCodexAppServerPreparedAuthHandoff } from "./app-server/auth-brid
 import {
   resolveCodexAppServerAuthProfileId,
   resolveCodexAppServerAuthProfileStore,
+  resolveCodexBoundAuthProfileId,
   type resolveCodexAppServerAuthProfileIdForAgent,
 } from "./app-server/auth-profile.js";
 import {
@@ -167,7 +168,15 @@ export async function prepareCodexControlSessionAuth(
     if (!model) {
       throw new Error("This session has no model. Choose a model before using Codex commands.");
     }
-    const authProfileId = entry?.authProfileOverride ?? options.authProfileId;
+    const attachedProfileId = entry?.authProfileOverride ?? options.authProfileId;
+    const authProfileId =
+      entry?.authProfileOverride && entry.authProfileOverrideSource !== "auto"
+        ? attachedProfileId
+        : await resolveCodexBoundAuthProfileId({
+            authProfileId: attachedProfileId,
+            agentDir,
+            config,
+          });
     const store = await resolveCodexAppServerAuthProfileStore({ agentDir, config, authProfileId });
     const { plan, attempts } = prepareAgentRuntimeAuth({
       provider: model.provider,

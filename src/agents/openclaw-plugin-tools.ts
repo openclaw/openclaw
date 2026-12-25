@@ -45,6 +45,7 @@ import {
   bindAgentToolNodeInvocation,
 } from "./agent-tool-metadata.js";
 import { resolveApiKeyForProfile, resolveAuthProfileOrder } from "./auth-profiles.js";
+import { refreshAuthProfileQuotaReserves } from "./auth-profiles/quota-reserve-refresh.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isKnownCoreToolId } from "./core-tool-facts.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "./glob-pattern.js";
@@ -393,6 +394,7 @@ function preparePluginTools(params: PluginToolOptions) {
     providerId: string,
     cfg: OpenClawConfig | undefined,
     credentialType: NonNullable<OpenClawPluginToolAuthQuery["credentialType"]>,
+    enforceQuotaReserve = false,
   ): string[] =>
     !authProfileStore ||
     resolveProviderAuthScope({
@@ -406,6 +408,7 @@ function preparePluginTools(params: PluginToolOptions) {
           store: authProfileStore,
           provider: providerId,
           includePendingOAuthRefresh: true,
+          enforceQuotaReserve,
         }).filter((profileId) => authProfileStore.profiles[profileId]?.type === credentialType);
   const hasAuthForProvider = authProfileStore
     ? (providerId: string, query?: OpenClawPluginToolAuthQuery) =>
@@ -426,8 +429,18 @@ function preparePluginTools(params: PluginToolOptions) {
       ): Promise<string | undefined> => {
         const cfg = resolveCurrentRuntimeConfig();
         const workspaceDir = pluginToolInputs.context.workspaceDir;
+        await refreshAuthProfileQuotaReserves({
+          cfg,
+          store: authProfileStore,
+          agentDir: params.options?.agentDir,
+        });
         if (query?.credentialType) {
-          for (const profileId of listTypedToolProfileIds(providerId, cfg, query.credentialType)) {
+          for (const profileId of listTypedToolProfileIds(
+            providerId,
+            cfg,
+            query.credentialType,
+            true,
+          )) {
             const resolved = await resolveApiKeyForProfile({
               cfg,
               store: authProfileStore,
@@ -450,6 +463,7 @@ function preparePluginTools(params: PluginToolOptions) {
           store: authProfileStore,
           provider: providerId,
           includePendingOAuthRefresh: true,
+          enforceQuotaReserve: true,
         })) {
           const resolved = await resolveApiKeyForProfile({
             cfg,

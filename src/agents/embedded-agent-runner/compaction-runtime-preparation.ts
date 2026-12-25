@@ -3,6 +3,7 @@ import { isAbortError } from "../../infra/abort-signal.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
+import { refreshAuthProfileQuotaReserves } from "../auth-profiles/quota-reserve-refresh.js";
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import {
   selectAgentHarness,
@@ -163,6 +164,13 @@ export async function prepareCompactionHarnessAuth(params: {
     ...(useOpenAi ? { externalCliProviderIds: ["openai"] } : {}),
     allowKeychainPrompt: false,
   });
+  if (!params.reusableRuntimeAuthPlan) {
+    await refreshAuthProfileQuotaReserves({
+      cfg: params.config,
+      store: runtimeAuthProfileStore,
+      agentDir: params.agentDir,
+    });
+  }
   const harnessSelectionParams = {
     provider: params.provider,
     modelId: params.modelId,

@@ -2,9 +2,16 @@ import { resolveAuthProfileDisplayLabel } from "../agents/auth-profiles.js";
 import {
   describeIneligibleProviderAuth,
   INELIGIBLE_PROVIDER_AUTH_LABELS,
+  isStoredCredentialCompatibleWithAuthProvider,
 } from "../agents/auth-profiles/order.js";
 import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
+import {
+  describeQuotaReserveState,
+  listQuotaReserveProfileIds,
+  readQuotaReserveState,
+} from "../agents/auth-profiles/quota-reserve.js";
 import { resolveSessionAuthProfilePreference } from "../agents/auth-profiles/selection-preference.js";
+import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import {
   CliExecutionAuthProfileError,
   readCliExecutionAuthSelection,
@@ -15,7 +22,10 @@ import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { getPreparedModelRuntimeAuthStore } from "../agents/prepared-model-runtime-auth.js";
 import type { PreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.types.js";
 import type { SessionEntry } from "../config/sessions.js";
-import { resolveSessionAuthProfileOverrideSource } from "../config/sessions/auth-profile-override-provenance.js";
+import {
+  resolveCollapsedSessionAuthPinSource,
+  resolveSessionAuthProfileOverrideSource,
+} from "../config/sessions/auth-profile-override-provenance.js";
 import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
@@ -83,6 +93,32 @@ async function resolveClaudeCliStatusAuth(
   }
 }
 
+function describeSkippedQuotaReserves(params: {
+  cfg: OpenClawConfig;
+  store: AuthProfileStore;
+  provider: string;
+  chosenProfileId?: string;
+}): string[] {
+  const { cfg, store } = params;
+  return listQuotaReserveProfileIds(cfg, store).flatMap((profileId) => {
+    const credential = store.profiles[profileId];
+    const state = readQuotaReserveState({ cfg, store, profileId });
+    return credential &&
+      state?.checked &&
+      state.status !== "available" &&
+      profileId !== params.chosenProfileId &&
+      isStoredCredentialCompatibleWithAuthProvider({ cfg, provider: params.provider, credential })
+      ? [
+          `skipped ${
+            isUserModelAuthProfileId(profileId)
+              ? "personal account"
+              : resolveAuthProfileDisplayLabel({ cfg, store, profileId })
+          } (${describeQuotaReserveState(state)})`,
+        ]
+      : [];
+  });
+}
+
 export function createStatusModelResolver(params: StatusModelContext) {
   const { owner, sessionEntry } = params;
   const authStore = owner && getPreparedModelRuntimeAuthStore(owner);
@@ -108,7 +144,7 @@ export function createStatusModelResolver(params: StatusModelContext) {
           profileProvider: sessionEntry?.providerOverride ?? sessionEntry?.modelProvider,
         })
       : undefined;
-  return async (selection: {
+  const resolveModelAuth = async (selection: {
     provider: string;
     model: string;
     runtimeId?: string;
@@ -214,5 +250,22 @@ export function createStatusModelResolver(params: StatusModelContext) {
         (mode ?? (evaluation.runtimeAuth ? "native" : "unknown")) + (label ? ` (${label})` : ""),
       endpoint,
     };
+  };
+  return async (selection: Parameters<typeof resolveModelAuth>[0]) => {
+    const auth = await resolveModelAuth(selection);
+    const skipped = authStore
+      ? describeSkippedQuotaReserves({
+          cfg: params.cfg,
+          store: authStore,
+          provider: selection.provider,
+          chosenProfileId:
+            resolveCollapsedSessionAuthPinSource(sessionEntry) === "user"
+              ? sessionEntry?.authProfileOverride
+              : undefined,
+        })
+      : [];
+    return auth.authLabel && skipped.length
+      ? { ...auth, authLabel: [auth.authLabel, ...skipped].join(" · ") }
+      : auth;
   };
 }

@@ -21,7 +21,10 @@ import { loadExecApprovalsReadOnlyAsync } from "openclaw/plugin-sdk/exec-approva
 import { createStageTimingTracker } from "openclaw/plugin-sdk/time-runtime";
 import { resolveCodexAppServerForModelProvider } from "./app-server-policy.js";
 import { resolveCodexAppServerPreparedAuthHandoff } from "./auth-bridge.js";
-import { resolveCodexAppServerAuthProfileIdForAgent } from "./auth-profile.js";
+import {
+  resolveCodexAppServerAuthProfileIdForAgent,
+  resolveCodexBoundAuthProfileId,
+} from "./auth-profile.js";
 import type { CodexAppServerAuthRequirement } from "./auth-types.js";
 import {
   assertCodexSessionRuntimeOwnership,
@@ -353,10 +356,19 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       : preparedAuthRoute
         ? params.runtimePlan?.auth.forwardedAuthProfileId
         : await resolveCodexAppServerAuthProfileIdForAgent({
-            authProfileId: selectedAuthProfileId,
+            authProfileId:
+              params.runtimePlan?.auth.forwardedAuthProfileId ??
+              params.authProfileId ??
+              (await resolveCodexBoundAuthProfileId({
+                authProfileId: startupBinding?.authProfileId,
+                authProfileStore: params.authProfileStore,
+                agentDir,
+                config: params.config,
+              })),
             authProfileStore: params.authProfileStore,
             agentDir,
             config: params.config,
+            enforceQuotaReserve: true,
           });
   const authHandoff =
     usesSupervisionConnection || workerHostedCloud
