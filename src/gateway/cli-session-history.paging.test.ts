@@ -154,6 +154,8 @@ function readPreparedPage(
 it.each([
   ["covered", ["saved"]],
   ["formatted", ["saved"]],
+  ["formatted with thinking", ["checkpoint", "saved"]],
+  ["formatted across responses", ["prefix", "saved"]],
   ["wrong identity", ["prefix", "saved"]],
   ["indented prefix", ["prefix", "saved"]],
   ["mixed prefix", ["prefix", "saved"]],
@@ -170,12 +172,13 @@ it.each([
   "reconciles the native prefix of a completed Claude answer: %s",
   async (mode, expected) => {
     await withPagingHistory("cli-complete", async (fixture) => {
+      const formatted = mode.startsWith("formatted") || mode === "wrong identity";
       const trailing =
         mode === "trailing thinking" || mode === "last block only" || mode === "mixed prefix";
       const saved = local(
         "saved",
         mode === "later repetition" ? "earlier" : null,
-        mode === "formatted" || mode === "wrong identity"
+        formatted
           ? "**Status:** Ready."
           : mode === "another answer" || mode === "last block only"
             ? "Ready."
@@ -194,8 +197,8 @@ it.each([
                 trailing ? "checkpoint" : "answer",
                 mode === "another session" ? "another-cli" : fixture.nativeId,
               ),
-              ...(mode === "formatted" || mode === "wrong identity"
-                ? { coveredNativeIds: [mode === "formatted" ? "prefix" : "other"] }
+              ...(formatted
+                ? { coveredNativeIds: [mode === "wrong identity" ? "other" : "prefix"] }
                 : {}),
             },
           },
@@ -226,7 +229,9 @@ it.each([
       const lines = [
         block(
           "prefix",
-          mode === "another response" ? "previous" : "same",
+          mode === "another response" || mode === "formatted across responses"
+            ? "previous"
+            : "same",
           mode === "indented prefix" ? "    Status:" : "Status:",
         ),
       ];
@@ -236,7 +241,7 @@ it.each([
       if (mode === "later repetition") {
         lines.push(native("later", "Ready.", 4000));
       }
-      if (trailing || mode === "interleaved thinking") {
+      if (trailing || mode === "interleaved thinking" || mode === "formatted with thinking") {
         lines.splice(
           trailing ? lines.length : 1,
           0,

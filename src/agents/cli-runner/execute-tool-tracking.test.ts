@@ -700,7 +700,12 @@ describe("CLI message send evidence", () => {
     },
   );
 
-  it("preserves an independent answer through Telegram text dedupe while filtering a repeat", async () => {
+  it.each([
+    { name: "standalone close", task: false, to: "123", expected: ["Done."] },
+    { name: "ordinary close", task: false, to: "123", expected: ["Details.", "Done."] },
+    { name: "task echo", task: true, to: "123", expected: ["Details."] },
+    { name: "another chat", task: true, to: "456", expected: ["Details.", "Done."] },
+  ])("checks Telegram text dedupe for $name", async ({ name, task, to, expected }) => {
     const context = buildPreparedCliRunContext();
     context.params.messageChannel = "telegram";
     const route = {
@@ -712,7 +717,15 @@ describe("CLI message send evidence", () => {
       messagingToolSentTexts: ["Done."],
     };
     const output = {
-      text: "Done.",
+      ...(name === "standalone close"
+        ? { text: "Done." }
+        : {
+            text: "Details.\nDone.",
+            textParts: ["Details.", "Done."],
+            rawFinalText: "Done.",
+            answerNativeIds: { 0: [] },
+          }),
+      ...(task ? { taskNotificationClose: true as const } : {}),
       pendingUserReply: true as const,
       didSendViaMessagingTool: true,
       didDeliverSourceReplyViaMessageTool: true,
@@ -732,14 +745,46 @@ describe("CLI message send evidence", () => {
       (
         await buildReplyPayloads({
           ...route,
+          originatingTo: to,
           payloads,
           blockStreamingEnabled: false,
           blockReplyPipeline: null,
           replyToMode: "off",
         })
       ).replyPayloads.map((p) => p.text);
-    expect(await dispatch([{ text: "Done." }])).toEqual([]);
-    expect(await dispatch(result.payloads ?? [])).toEqual(["Done."]);
+    expect(await dispatch([{ text: "Done." }])).toEqual(to === "123" ? [] : ["Done."]);
+    expect(await dispatch(result.payloads ?? [])).toEqual(expected);
+  });
+
+  it("keeps each native record for transcript hooks and falls back for a result-only answer", () => {
+    const native = (text: string, externalId: string) => ({
+      text,
+      externalId,
+      cliSessionId: "session",
+      timestamp: 1,
+    });
+    const prefix = native("Status:", "prefix");
+    const answer = native("Ready.", "answer");
+    const closing = native("NO_REPLY", "closing");
+    const rows = resolveCliAssistantRows({
+      output: {
+        text: "NO_REPLY",
+        answerNativeIds: { 0: ["prefix", "answer"], 1: [] },
+        resumeCheckpointId: "closing",
+      },
+      nativeFallbackParts: ["**Status:** Ready.", "More.", ""],
+      nativeReplies: [prefix, answer, closing],
+      sourceReplyWasDelivered: false,
+      preserveNativeWrites: true,
+      cliSessionId: "session",
+    });
+    expect(rows.nativeReplies).toEqual([
+      prefix,
+      answer,
+      { text: "More.", interimIndex: 1 },
+      closing,
+    ]);
+    expect(rows.nativeIdentity?.externalId).toBe("closing");
   });
 
   it("does not reuse the interim checkpoint for a result-only visible close", () => {

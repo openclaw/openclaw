@@ -570,7 +570,10 @@ export function buildCliRunResult(params: {
                   ? setReplyPayloadMetadata(
                       { text: partText },
                       {
-                        ...(independentInputAnswer
+                        ...(independentInputAnswer &&
+                        (output.answerNativeIds?.[assistantMessageIndex] !== undefined ||
+                          (!output.taskNotificationClose &&
+                            assistantMessageIndex === textParts.length - 1))
                           ? { independentInputAnswer: true as const }
                           : {}),
                         ...(output.textParts ? { assistantMessageIndex } : {}),

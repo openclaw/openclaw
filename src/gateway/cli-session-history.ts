@@ -81,11 +81,12 @@ function retire(identity: string): void {
 function nativeAnswerCoverage() {
   const groups = new Map<string, { indices: number[]; whole: string; tail?: string }>();
   const covered = new Map<number, number>();
-  const nativeRows = new Map<string, number>();
+  const nativeRows = new Map<string, { index: number; previous?: string }>();
   const hash = (text: string) => createHash("sha256").update(text, "utf16le");
   let current:
     | {
         responseId: string;
+        lastTextKey?: string;
         key: string;
         indices: number[];
         text: string;
@@ -115,9 +116,6 @@ function nativeAnswerCoverage() {
         return;
       }
       const { text, thinking, supported } = readClaudeReplyContent(message.content);
-      if (supported && text && !thinking) {
-        nativeRows.set(key, index);
-      }
       if (current?.responseId !== responseId) {
         flush(index - 1);
       }
@@ -137,7 +135,11 @@ function nativeAnswerCoverage() {
       } else {
         current = { responseId, key, indices: [], text, thinking };
       }
-      if (!thinking) {
+      if (thinking) {
+        current.lastTextKey = undefined;
+      } else {
+        nativeRows.set(key, { index, previous: current.lastTextKey });
+        current.lastTextKey = key;
         current.indices.push(index);
       }
     },
@@ -154,17 +156,26 @@ function nativeAnswerCoverage() {
         Array.isArray(meta?.coveredNativeIds) &&
         meta.importedFrom === "claude-cli"
       ) {
-        const ids = meta.coveredNativeIds;
-        const first = anchor - ids.length;
-        if (
-          first >= 0 &&
-          ids.every((externalId, i) => {
-            const part = resolveImportedExternalIdentityKey({ ...meta, externalId });
-            return part && nativeRows.get(part) === first + i;
-          })
-        ) {
-          for (let i = first; i < anchor; i++) {
-            covered.set(i, localId);
+        let previous = anchor.previous;
+        const verified: number[] = [];
+        for (let i = meta.coveredNativeIds.length - 1; i >= 0; i--) {
+          const externalId = meta.coveredNativeIds[i];
+          if (
+            !previous ||
+            previous !== resolveImportedExternalIdentityKey({ ...meta, externalId })
+          ) {
+            break;
+          }
+          const part = nativeRows.get(previous);
+          if (!part) {
+            break;
+          }
+          verified.push(part.index);
+          previous = part.previous;
+        }
+        if (verified.length === meta.coveredNativeIds.length) {
+          for (const index of verified) {
+            covered.set(index, localId);
           }
         }
       }

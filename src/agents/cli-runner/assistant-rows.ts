@@ -69,6 +69,7 @@ function mergeInterimAnswers(
   replies: CliNativeReply[],
   parts: string[],
   idsByPart: NonNullable<CliOutput["answerNativeIds"]>,
+  preserveNativeWrites?: boolean,
 ) {
   const rows: (CliNativeReply | { interimIndex: number; text: string })[] = [];
   const positions = new Map(replies.map((reply, index) => [reply.externalId, index]));
@@ -119,7 +120,9 @@ function mergeInterimAnswers(
       rows.push(...replies.slice(next, match.position));
       next = match.position + 1;
       if (keepWhole) {
-        if (match === last) {
+        if (preserveNativeWrites) {
+          rows.push(match.reply);
+        } else if (match === last) {
           rows.push({
             ...match.reply,
             text,
@@ -188,6 +191,7 @@ export function resolveCliAssistantRows(params: {
       replies,
       params.nativeFallbackParts,
       output.answerNativeIds ?? {},
+      params.preserveNativeWrites,
     );
     if (params.finalMessageText) {
       prefix = rows;
