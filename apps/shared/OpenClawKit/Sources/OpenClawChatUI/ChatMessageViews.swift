@@ -2093,7 +2093,7 @@ private struct ChatReasoningDisclosure<Content: View>: View {
 
 extension AssistantTextSegment {
     static func codeCounts(in text: String, includesThinking: Bool) -> [Kind: Int] {
-        guard text.contains("```") || text.contains("~~~") else { return [:] }
+        guard ChatMarkdownBlock.mayHoldCode(text) else { return [:] }
         return AssistantTextParser.segments(from: text, includeThinking: includesThinking).reduce(into: [:]) {
             $0[$1.kind, default: 0] += ChatMarkdownBlock.codeCount(in: $1.text)
         }

@@ -26,8 +26,12 @@ extension ChatMarkdownBlock {
         }
     }
 
+    static func mayHoldCode(_ markdown: String) -> Bool {
+        ["```", "~~~", "    ", "\t"].contains { markdown.contains($0) }
+    }
+
     static func codeCount(in markdown: String) -> Int {
-        guard markdown.contains("```") || markdown.contains("~~~") else { return 0 }
+        guard self.mayHoldCode(markdown) else { return 0 }
         return ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: true)
             .reduce(0) { $0 + $1.codeCount }
     }

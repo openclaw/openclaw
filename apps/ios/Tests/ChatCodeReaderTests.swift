@@ -194,6 +194,8 @@ struct ChatBlockReaderTests {
     @Test(arguments: [
         "Old:\n\n```json\n{}\n```",
         "1. one\n2. two",
+        "- item\n\n      indented code",
+        "-\tone\n\n\t\tindented code",
         "1. one\n\n   ```sh\n   ls\n   ```\n2. two\n   - > ~~~\n     > x\n     > ~~~",
         "> quote\n\n<details><summary>More</summary>\n\n```sh\nls\n```\n\n</details>",
         "| a |\n| - |\n| b |\n\n```sh\nls\n```\n\n- c",
