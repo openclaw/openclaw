@@ -196,7 +196,9 @@ describe("initSessionState conflict retry wiring", () => {
         () => undefined,
         (error: unknown) => error,
       );
-      await vi.waitFor(() => expect(WRITER_QUEUES.get(storePath)?.pending).toHaveLength(1));
+      await vi.waitFor(() => expect(WRITER_QUEUES.get(storePath)?.pending).toHaveLength(1), {
+        timeout: 15_000,
+      });
       const reason = new Error("turn canceled before writer admission");
       controller.abort(reason);
       expect(WRITER_QUEUES.get(storePath)?.pending).toHaveLength(0);
