@@ -41,6 +41,34 @@ function createPlacementStore() {
   });
 }
 
+function placementTransition(
+  active: import("./placement-dispatch-failure.js").WorkerActiveDispatchPlacement,
+) {
+  return {
+    sessionId: active.sessionId,
+    environmentId: active.environmentId,
+    ownerEpoch: active.activeOwnerEpoch,
+    expectedGeneration: active.generation,
+  };
+}
+
+async function failStoppedPlacement(
+  placements: ReturnType<typeof createPlacementStore>,
+  active: Parameters<typeof placementTransition>[0],
+) {
+  const draining = await placements.startDrain(placementTransition(active));
+  const reconciling = await placements.startReconcile({
+    ...placementTransition(active),
+    expectedGeneration: draining.generation,
+  });
+  await placements.fail({
+    sessionId: reconciling.sessionId,
+    expectedGeneration: reconciling.generation,
+    recoveryError:
+      "agent run aborted for restart; environment destroy: Worker environment service is stopping",
+  });
+}
+
 describe("worker placement restart recovery", () => {
   support.setupWorkerEnvironmentServiceSuite();
 
@@ -102,10 +130,12 @@ describe("worker placement restart recovery", () => {
     "disconnected startup",
     "interrupted drain",
     "stale interrupted drain",
+    "stop recorded as failed",
   ] as const)(
     "saves an interrupted worker's files before releasing its claim: %s",
     async (mode) => {
       const interruptedDrain = mode === "interrupted drain" || mode === "stale interrupted drain";
+      const failedStop = mode === "stop recorded as failed";
       const disconnected = mode !== "startup";
       const workspacePath = path.join(support.testState.root, "gateway-workspace");
       const workerPath = path.join(support.testState.root, "worker-workspace");
@@ -117,30 +147,31 @@ describe("worker placement restart recovery", () => {
       const base = await manifestFor(workspacePath);
       const placements = createPlacementStore();
       const original = await createHarness(support.testState.stateDb, placements);
-      const active = await original.placements.seedActive(2);
+      const active = await original.placements.seedActive(
+        2,
+        failedStop ? "remote-exec" : undefined,
+      );
       assert(active.state === "active");
-      const claim = interruptedDrain
-        ? undefined
-        : await placements.claimTurn(makeClaimInput(active, "interrupted-worker"));
+      const claim =
+        interruptedDrain || failedStop
+          ? undefined
+          : await placements.claimTurn(makeClaimInput(active, "interrupted-worker"));
       if (interruptedDrain) {
-        await placements.startDrain({
-          sessionId: active.sessionId,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-          expectedGeneration: active.generation,
-        });
+        await placements.startDrain(placementTransition(active));
+      } else if (failedStop) {
+        await failStoppedPlacement(placements, active);
       }
       expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
 
-      const restartedStore = interruptedDrain
-        ? placements
-        : createWorkerSessionPlacementStore({
-            database: support.testState.stateDb,
-            now: () => 2_000,
-          });
-      const restarted = await createHarness(support.testState.stateDb, restartedStore, {
-        workspacePath,
-      });
+      const restartedStore =
+        interruptedDrain || failedStop
+          ? placements
+          : createWorkerSessionPlacementStore({
+              database: support.testState.stateDb,
+              now: () => 2_000,
+            });
+      const options = { workspacePath, deviceRunnerAvailable: !failedStop };
+      const restarted = await createHarness(support.testState.stateDb, restartedStore, options);
       restarted.markEnvironmentNodeDeviceId("interrupted-worker-node");
       if (mode === "stale interrupted drain") {
         restarted.markEnvironmentProtocolFeatures([]);
@@ -150,7 +181,7 @@ describe("worker placement restart recovery", () => {
       vi.mocked(tunnel.reconcileWorkspace).mockImplementation(
         async ({ source, baseManifestRef }) => {
           assert(source.kind === "local");
-          if (!interruptedDrain) {
+          if (!interruptedDrain && !failedStop) {
             expect(restarted.log).toContain("teardown:stop");
             expect(restarted.log.indexOf("teardown:stop")).toBeLessThan(
               restarted.log.indexOf("workspace:quiesce"),
@@ -179,7 +210,7 @@ describe("worker placement restart recovery", () => {
         },
       );
       vi.mocked(restarted.environments.startTunnel).mockResolvedValue(tunnel);
-      if (disconnected) {
+      if (disconnected && !failedStop) {
         vi.mocked(restarted.environments.startTunnel).mockRejectedValueOnce(
           new WorkerTunnelOwnerDisconnectedError(),
         );
@@ -210,20 +241,45 @@ describe("worker placement restart recovery", () => {
         await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
           "base\n",
         );
-        await restarted.service.reconcileActive();
+        if (failedStop) {
+          expect(restarted.environments.startTunnel).not.toHaveBeenCalled();
+          options.deviceRunnerAvailable = true;
+        }
+        await restarted.service.reconcileActive(failedStop ? active.environmentId : undefined);
       }
       await expect(fs.readFile(path.join(workspacePath, "result.txt"), "utf8")).resolves.toBe(
         "unfinished worker edit\n",
       );
-      expectPlacement(restartedStore, interruptedDrain ? "reclaimed" : "active", {
+      expectPlacement(restartedStore, interruptedDrain || failedStop ? "reclaimed" : "active", {
         turnClaim: null,
       });
       expect(await restartedStore.listPendingWorkspaceResultsAsync()).toEqual([]);
-      expect(restarted.environments.destroy).toHaveBeenCalledTimes(interruptedDrain ? 1 : 0);
+      expect(restarted.environments.destroy).toHaveBeenCalledTimes(
+        interruptedDrain || failedStop ? 1 : 0,
+      );
       expect(restarted.environments.createWithRequest).not.toHaveBeenCalled();
       expect(launchTurn).not.toHaveBeenCalled();
     },
   );
+
+  it("cleans up a chat that fails again after startup", async () => {
+    const placements = createPlacementStore();
+    const original = await createHarness(support.testState.stateDb, placements);
+    const failedBefore = await original.placements.seedActive(2, "remote-exec");
+    assert(failedBefore.state === "active");
+    await failStoppedPlacement(placements, failedBefore);
+    const restarted = await createHarness(support.testState.stateDb, placements);
+    const redispatched = await restarted.placements.seedActive(3, "remote-exec");
+    assert(redispatched.state === "active");
+    restarted.markEnvironmentOwnerEpoch(3);
+    await failStoppedPlacement(placements, redispatched);
+
+    await restarted.service.reconcileActive(redispatched.environmentId);
+
+    expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+    expectPlacement(placements, "failed", { turnClaim: null });
+    expect(restarted.environments.destroy).toHaveBeenCalledWith(redispatched.environmentId);
+  });
 
   it.each(["claimed turn", "replaced owner", "detached owner", "provider loss"] as const)(
     "does not enroll interrupted-drain recovery over a %s",

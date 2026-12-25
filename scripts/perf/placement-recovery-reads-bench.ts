@@ -190,6 +190,7 @@ try {
       retryFailedTeardown: unexpected,
       teardownEnvironment: unexpected,
     },
+    runnerAvailability: { read: unexpected },
     workspaceOperations: createWorkerWorkspaceOperationCoordinator(),
     resolveWorkspace: unexpected,
     withPreparedRecovery: unexpected,
