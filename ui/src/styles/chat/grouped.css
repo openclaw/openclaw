@@ -2235,8 +2235,11 @@ button.chat-reply-attribution__target:disabled {
   background: color-mix(in srgb, var(--accent) 7%, transparent);
   font-size: var(--chat-text-size);
   line-height: 1.5;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
+
+  > span.chat-text {
+    white-space: pre-wrap;
+  }
 }
 
 .chat-spoken-response__label {
