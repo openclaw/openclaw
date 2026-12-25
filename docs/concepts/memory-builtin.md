@@ -130,8 +130,11 @@ After you turn one on, the first recall can wait for the index.
 
 When nothing reads them, OpenClaw keeps the existing index but adds no new messages. A deleted
 chat leaves it within about five minutes if the agent has used memory since the Gateway
-started, or else soon after it next does. A rebuild leaves transcripts out. To remove them all,
-set `rememberAcrossConversations: false` and rebuild.
+started, or else soon after it next does. If the chat was archived rather than permanently
+deleted, its archive can be indexed again once something reads transcripts.
+
+A rebuild while nothing reads transcripts leaves them out. To keep them out, also set
+`rememberAcrossConversations: false` and remove `sessions` from `sources`.
 
 **When you must rebuild**
 
