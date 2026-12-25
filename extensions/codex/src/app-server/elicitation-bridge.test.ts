@@ -527,6 +527,15 @@ describe("Codex app-server elicitation bridge", () => {
       verified: true,
     },
     {
+      name: "optional verified Boolean alongside a persistent-only choice",
+      schema: objectSchema({
+        approve: { type: "boolean", title: "Approve this tool call" },
+        decision: { type: "string", enum: ["always"] },
+      }),
+      content: { approve: true },
+      verified: true,
+    },
+    {
       name: "verified explicit choice with separate consent in the description",
       schema: approvalSchema("Approve this tool call", {
         description: "We require separate consent for future tool calls.",
@@ -644,8 +653,12 @@ describe("Codex app-server elicitation bridge", () => {
     },
   ])("maps Computer Use one-time consent with $name", async ({ schema, content, verified }) => {
     const shouldPrompt = content !== undefined;
+    const booleanApproval = content?.approve === true;
     if (shouldPrompt) {
-      mockApprovalDecision("plugin:desktop", verified ? "allow-once" : "allow-always");
+      mockApprovalDecision(
+        "plugin:desktop",
+        verified && !booleanApproval ? "allow-once" : "allow-always",
+      );
     }
     const result = await handleCodexAppServerElicitationRequest({
       requestParams: buildComputerUseApprovalElicitation({ requestedSchema: schema }),
@@ -662,7 +675,7 @@ describe("Codex app-server elicitation bridge", () => {
       _meta: null,
     });
     if (shouldPrompt) {
-      if (!verified) {
+      if (!verified || booleanApproval) {
         expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
       }
       expectApprovalRoundtrip();
@@ -713,16 +726,17 @@ describe("Codex app-server elicitation bridge", () => {
         if (!automatic) {
           mockApprovalDecision("plugin:verified-boolean", "allow-once");
         }
+        const getActiveMcpToolCall = (server: string) => ({
+          id: "active",
+          server,
+          tool: "edit",
+          arguments: { size: 1 },
+          pluginId: kind === "native" ? pluginId : null,
+          ...(kind === "hosted" ? { connectorId: "connector_google_calendar" } : {}),
+        });
         const result = await handleCodexAppServerElicitationRequest({
           ...request,
-          getActiveMcpToolCall: (server) => ({
-            id: "active",
-            server,
-            tool: "edit",
-            arguments: {},
-            pluginId: kind === "native" ? pluginId : null,
-            ...(kind === "hosted" ? { connectorId: "connector_google_calendar" } : {}),
-          }),
+          getActiveMcpToolCall,
         });
         expect(result).toEqual({ action: "accept", content: { approve: true }, _meta: null });
         if (automatic) {
@@ -754,6 +768,23 @@ describe("Codex app-server elicitation bridge", () => {
             }),
           ).resolves.toEqual({ action: "decline", content: null, _meta: null });
           expectNoApproval();
+        }
+        if (kind === "ordinary") {
+          const conflictingEvidence: JsonObject[] = [
+            { tool_name: "other" },
+            { tool_params: { size: 2 } },
+            { tool_params_display: [{ name: "size", value: 2 }] },
+          ];
+          for (const evidence of conflictingEvidence) {
+            await expect(
+              handleCodexAppServerElicitationRequest({
+                ...request,
+                requestParams: buildCurrentCodexApprovalElicitation({ requestedSchema }, evidence),
+                getActiveMcpToolCall,
+              }),
+            ).resolves.toEqual({ action: "decline", content: null, _meta: null });
+            expectNoApproval();
+          }
         }
       }
     },

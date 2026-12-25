@@ -450,6 +450,17 @@ describe("CodexAppServerEventProjector native tool finalization", () => {
     });
     await events.started({ ...pluginItem, id: "parallel-plugin-item", tool: "other-read" });
     expect(projector.getActiveMcpToolCall(mcpItem.server, "approval-tool")).toBeUndefined();
+    expect(
+      projector.getActiveMcpToolCall(mcpItem.server, (item) => item.tool === "other-read"),
+    ).toEqual({
+      ...activeCall,
+      id: "parallel-plugin-item",
+      tool: "other-read",
+      connectorId: "calendar",
+    });
+    expect(
+      projector.getActiveMcpToolCall(mcpItem.server, (item) => item.connectorId === "calendar"),
+    ).toBeUndefined();
     expect(projector.getActiveMcpToolCall(mcpItem.server)).toBeUndefined();
     expect(projector.getActiveMcpToolCall(mcpItem.server, "approval-origin")).toEqual({
       ...activeCall,

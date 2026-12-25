@@ -52,6 +52,11 @@ export type CodexActiveMcpToolCall = {
   connectorId?: string;
 };
 
+export type CodexMcpToolCallLookup =
+  | "approval-origin"
+  | "approval-tool"
+  | ((item: CodexActiveMcpToolCall) => boolean);
+
 function isMcpToolCallItemNotification(method: string, params: JsonObject): boolean {
   return (
     (method === "item/started" || method === "item/completed") &&
@@ -128,7 +133,7 @@ export class CodexNativeToolLifecycleProjector {
 
   getActiveMcpToolCall(
     serverName: string,
-    scope?: "approval-origin" | "approval-tool",
+    scope?: CodexMcpToolCallLookup,
   ): CodexActiveMcpToolCall | undefined {
     if (
       this.finalized ||
@@ -139,6 +144,7 @@ export class CodexNativeToolLifecycleProjector {
     ) {
       return undefined;
     }
+    const matches = typeof scope === "function" ? scope : undefined;
     let candidate: CodexActiveMcpToolCall | undefined;
     for (const { mcpToolCall } of this.activeItems.values()) {
       if (mcpToolCall?.server !== serverName) {
@@ -149,15 +155,19 @@ export class CodexNativeToolLifecycleProjector {
         typeof mcpToolCall.tool !== "string" ||
         !mcpToolCall.tool.trim() ||
         mcpToolCall.arguments === undefined ||
-        (candidate && scope !== "approval-origin") ||
         (!scope && (mcpToolCall.appContext != null || mcpToolCall.pluginId != null)) ||
         (mcpToolCall.pluginId != null &&
-          (typeof mcpToolCall.pluginId !== "string" || !mcpToolCall.pluginId.trim())) ||
-        (candidate && candidate.pluginId !== mcpToolCall.pluginId)
+          (typeof mcpToolCall.pluginId !== "string" || !mcpToolCall.pluginId.trim()))
       ) {
         return undefined;
       }
-      candidate ??= {
+      if (candidate && !matches) {
+        if (scope === "approval-origin" && candidate.pluginId === mcpToolCall.pluginId) {
+          continue;
+        }
+        return undefined;
+      }
+      const item: CodexActiveMcpToolCall = {
         id: mcpToolCall.id,
         server: serverName,
         tool: mcpToolCall.tool,
@@ -166,12 +176,19 @@ export class CodexNativeToolLifecycleProjector {
         (mcpToolCall.pluginId === null || typeof mcpToolCall.pluginId === "string")
           ? { pluginId: mcpToolCall.pluginId }
           : {}),
-        ...(scope === "approval-tool" &&
+        ...((scope === "approval-tool" || matches) &&
         isJsonObject(mcpToolCall.appContext) &&
         typeof mcpToolCall.appContext.connectorId === "string"
           ? { connectorId: mcpToolCall.appContext.connectorId }
           : {}),
       };
+      if (matches && !matches(item)) {
+        continue;
+      }
+      if (candidate) {
+        return undefined;
+      }
+      candidate = item;
     }
     return candidate;
   }

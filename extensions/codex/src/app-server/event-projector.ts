@@ -12,6 +12,7 @@ import {
   matchesCodexSnapshotTurn,
   shouldClearTerminalPresentationForNativeItem,
 } from "./event-projector-items.js";
+import type { CodexMcpToolCallLookup } from "./event-projector-native-tool-lifecycle.js";
 import { CodexTurnProjection, type CodexAppServerToolTelemetry } from "./event-projector-result.js";
 import { buildCodexSteeringMessagesSnapshot } from "./event-projector-snapshot.js";
 import type { CodexToolProgressProjection } from "./event-projector-tool-progress.js";
@@ -80,7 +81,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     return true;
   }
 
-  getActiveMcpToolCall(serverName: string, scope?: "approval-origin" | "approval-tool") {
+  getActiveMcpToolCall(serverName: string, scope?: CodexMcpToolCallLookup) {
     if (this.projectionClosed || this.aborted) {
       return undefined;
     }

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   embeddedAgentLog,
   type CodexBundleMcpThreadConfig,
@@ -19,7 +20,10 @@ import {
   createCodexElicitationResponse,
   type CodexElicitationResponse,
 } from "./elicitation-response.js";
-import type { CodexActiveMcpToolCall } from "./event-projector-native-tool-lifecycle.js";
+import type {
+  CodexActiveMcpToolCall,
+  CodexMcpToolCallLookup,
+} from "./event-projector-native-tool-lifecycle.js";
 import {
   requestPluginApproval,
   requestPluginApprovalOutcome,
@@ -110,7 +114,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
   projectedMcpServers?: NonNullable<CodexBundleMcpThreadConfig["configPatch"]>["mcp_servers"];
   getActiveMcpToolCall?: (
     serverName: string,
-    scope?: "approval-origin" | "approval-tool",
+    scope?: CodexMcpToolCallLookup,
   ) => CodexActiveMcpToolCall | undefined;
   onPolicyRefusal?: (toolCallId: string | undefined, message: string) => void;
   signal?: AbortSignal;
@@ -147,20 +151,29 @@ export async function routeCodexAppServerElicitationRequest(params: {
   if (params.signal?.aborted) {
     return handled(createCodexElicitationResponse("cancel"));
   }
-  const activeTool =
-    serverName && requestTurnId === params.turnId
-      ? params.getActiveMcpToolCall?.(serverName, "approval-tool")
-      : undefined;
-  const connectorId = readFirstString(meta, PLUGIN_CONNECTOR_ID_META_KEYS);
-  const allowBooleanApproval =
-    activeTool !== undefined &&
-    activeTool.server === serverName &&
-    (activePluginId !== undefined ||
-      (meta !== undefined &&
-        isCodexConnectorApprovalElicitation(requestParams, meta) &&
-        connectorId !== undefined &&
-        activeTool.connectorId !== undefined &&
-        codexAppIdentityKey(connectorId) === codexAppIdentityKey(activeTool.connectorId)));
+  const verifyBooleanApproval = () => {
+    if (!serverName || requestTurnId !== params.turnId) {
+      return false;
+    }
+    const connectorId =
+      meta && isCodexConnectorApprovalElicitation(requestParams, meta)
+        ? readFirstString(meta, PLUGIN_CONNECTOR_ID_META_KEYS)
+        : undefined;
+    if (activePluginId === undefined && connectorId === undefined) {
+      return false;
+    }
+    const matches = (item: CodexActiveMcpToolCall) =>
+      item.server === serverName &&
+      (meta?.tool_name === undefined || meta.tool_name === item.tool) &&
+      (meta?.tool_params === undefined ||
+        isDeepStrictEqual(meta.tool_params, item.arguments, { skipPrototype: true })) &&
+      (!meta || matchesMcpApprovalDisplay(item, meta)) &&
+      (connectorId === undefined ||
+        (item.connectorId !== undefined &&
+          codexAppIdentityKey(connectorId) === codexAppIdentityKey(item.connectorId)));
+    const item = params.getActiveMcpToolCall?.(serverName, matches);
+    return item !== undefined && matches(item);
+  };
   const computerUsePrompt = isComputerUseServer
     ? readApprovalElicitation(requestParams, { kind: "computer-use" })
     : undefined;
@@ -186,7 +199,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
       await buildPluginPolicyElicitationResponse({
         entry: pluginResolution.entry,
         registeredNativeMcp: typeof activePluginId === "string",
-        allowBooleanApproval,
+        verifyBooleanApproval,
         requestParams,
         paramsForRun: params.paramsForRun,
         recordPolicyRefusal,
@@ -214,7 +227,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
   const oneTimeResponse = buildElicitationResponse(
     approvalPrompt,
     "approved-once",
-    allowBooleanApproval,
+    verifyBooleanApproval,
   );
   if (oneTimeResponse.action !== "accept") {
     recordPolicyRefusal(UNMAPPABLE_APPROVAL_REFUSAL);
@@ -310,10 +323,9 @@ function matchesMcpApprovalDisplay(item: CodexActiveMcpToolCall, meta: JsonObjec
       return false;
     }
     const value = args[param.name];
-    return (
-      typeof param.value !== "string" ||
-      param.value === (typeof value === "string" ? value : JSON.stringify(value))
-    );
+    return typeof param.value === "string"
+      ? param.value === (typeof value === "string" ? value : JSON.stringify(value))
+      : isDeepStrictEqual(param.value, value, { skipPrototype: true });
   });
 }
 
@@ -488,7 +500,7 @@ function normalizePluginIdentityText(value: string): string {
 async function buildPluginPolicyElicitationResponse(params: {
   entry: CodexAppPolicyContextEntry;
   registeredNativeMcp: boolean;
-  allowBooleanApproval: boolean;
+  verifyBooleanApproval: () => boolean;
   requestParams: JsonObject;
   paramsForRun: CodexRunAttemptParams;
   recordPolicyRefusal: (message: string) => void;
@@ -521,7 +533,7 @@ async function buildPluginPolicyElicitationResponse(params: {
   const response = buildElicitationResponse(
     approvalPrompt,
     "approved-once",
-    params.allowBooleanApproval,
+    params.verifyBooleanApproval,
   );
   if (response.action !== "accept") {
     logPluginElicitationDecline("unmappable_schema", params.requestParams);
@@ -604,7 +616,10 @@ function readApprovalElicitation(
   ) {
     descriptionMeta[MCP_TOOL_APPROVAL_CONNECTOR_NAME_KEY] = source.displayName;
   }
-  const persistentApproval = resolvePersistentApproval(requestedSchema, meta, source.kind);
+  const persistentApproval =
+    buildAcceptedContent(requestedSchema) === undefined
+      ? undefined
+      : resolvePersistentApproval(requestedSchema, meta, source.kind);
   return {
     title,
     description: buildApprovalDescription({
@@ -811,7 +826,7 @@ function buildElicitationResponse(
     "requestedSchema" | "meta" | "persistentApproval"
   >,
   outcome: PluginApprovalOutcome,
-  allowBooleanApproval = false,
+  verifyBooleanApproval?: () => boolean,
 ): CodexElicitationResponse {
   const { requestedSchema, meta } = approvalPrompt;
   if (outcome === "cancelled") {
@@ -824,7 +839,7 @@ function buildElicitationResponse(
   if (outcome === "approved-session") {
     return approvalPrompt.persistentApproval?.response ?? createCodexElicitationResponse("decline");
   }
-  const content = buildAcceptedContent(requestedSchema, undefined, allowBooleanApproval);
+  const content = buildAcceptedContent(requestedSchema, undefined, verifyBooleanApproval);
   if (content === undefined) {
     embeddedAgentLog.warn("codex MCP approval elicitation has no mappable response", {
       approvalKind: meta[MCP_TOOL_APPROVAL_KIND_KEY],
@@ -839,7 +854,7 @@ function buildElicitationResponse(
 function buildAcceptedContent(
   requestedSchema: JsonObject,
   persist?: "always" | "session",
-  allowBooleanApproval = false,
+  verifyBooleanApproval?: () => boolean,
 ): JsonObject | null | undefined {
   const properties = isJsonObject(requestedSchema.properties)
     ? requestedSchema.properties
@@ -869,7 +884,12 @@ function buildAcceptedContent(
     if (!approval && !isPersistField(property)) {
       continue;
     }
-    if (approval && !persist && allowBooleanApproval && isOneTimeBooleanApproval(property.schema)) {
+    if (
+      approval &&
+      !persist &&
+      isOneTimeBooleanApproval(property.schema) &&
+      verifyBooleanApproval?.()
+    ) {
       sawApprovalField = true;
       content[property.name] = true;
       continue;
