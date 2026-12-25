@@ -59,12 +59,16 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     isOptionalTopLevelSettleWake(context.params) && endsWithSilentReplyLine(rawText)
       ? { text: "", terminalReply: { disposition: "silent" as const } }
       : prepareAgentRunTerminalReply({ rawText });
+  const mirroredTexts = output.pendingUserReply
+    ? new Set(output.messagingToolSourceReplyPayloads?.map((payload) => payload.text?.trim()))
+    : undefined;
   const earlierParts =
     prepared.terminalReply.disposition === "silent" && output.answerTextParts
       ? (output.textParts ?? []).map((part, index) => {
           const earlier = prepareAgentRunTerminalReply({ rawText: part });
           return output.answerTextParts?.includes(index) &&
-            earlier.terminalReply.disposition === "visible"
+            earlier.terminalReply.disposition === "visible" &&
+            !mirroredTexts?.has(earlier.text.trim())
             ? earlier.text
             : "";
         })
@@ -96,8 +100,8 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     output.pendingUserReply &&
     completedFinalSource &&
     context.params.sourceReplyDeliveryMode !== "message_tool_only" &&
-    prepared.terminalReply.disposition === "visible" &&
-    !sourceReplyMirror.payloads.some((payload) => payload.text?.trim() === prepared.text.trim())
+    terminalReply.disposition === "visible" &&
+    (earlierText || !mirroredTexts?.has(prepared.text.trim()))
   ) {
     sourceReplyMirror = { payloads: sourceReplyMirror.payloads, delivered: false };
   }
@@ -116,6 +120,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
       completedFinalSource,
       text: earlierText,
       textParts: earlierParts,
+      nativeFinalText: output.pendingUserReply ? earlierText : undefined,
       terminalReply,
     };
   }

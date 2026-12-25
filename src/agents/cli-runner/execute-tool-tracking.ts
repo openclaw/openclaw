@@ -76,7 +76,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let didSendViaMessagingTool = false;
   let didDeliverSourceReplyViaMessageTool = false;
   let sourceReplyDelivered: true | undefined;
-  let unansweredInputs = hostInput ? 0 : 1;
+  let userInputs = hostInput ? 0 : 1;
   let terminalSourceReply: CliTerminalSourceReply | undefined;
   let latestStartedTool: CliLoopbackCall | string | undefined;
   const observeToolResult = (
@@ -258,12 +258,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     const toolArgs = params.args;
     const content = isMessagingSend ? extractCliMessagingContent(toolArgs, params.result) : {};
     const finalSourceReply = deliveredCurrentSourceReply && sourceReplyFinal === true;
-    if (finalSourceReply && unansweredInputs > 0) {
-      unansweredInputs--;
-    }
     if (params.isLatestToolResult) {
       terminalSourceReply =
-        finalSourceReply && unansweredInputs === 0
+        finalSourceReply && userInputs <= 1
           ? {
               mirrorKey: sourceReplyPayload?.transcriptOwner
                 ? sourceReplyPayload.idempotencyKey
@@ -676,7 +673,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     ) => {
       turnInputs.push(recorder);
       if (recorder) {
-        unansweredInputs++;
+        userInputs++;
         terminalSourceReply = undefined;
       }
       yieldTurnEnd.beginInput();
@@ -710,7 +707,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
           : {}),
         ...(yieldTurnEnd.yielded() ? { yielded: true as const } : {}),
         ...(yieldAcknowledgment ? { yieldAcknowledgment } : {}),
-        ...(unansweredInputs > 0 && didDeliverSourceReplyViaMessageTool
+        ...(userInputs > 1 && didDeliverSourceReplyViaMessageTool
           ? { pendingUserReply: true as const }
           : {}),
         ...projectCliMessagingDeliveryEvidence(current),

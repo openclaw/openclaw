@@ -137,10 +137,13 @@ export function resolveCliAssistantRows(params: {
       replies = replies.filter((reply) => !matches(reply));
     }
   }
+  const fallbackText = output.pendingUserReply
+    ? (params.finalMessageText ?? output.text)
+    : output.text;
   return {
     text: params.sourceReplyWasDelivered
       ? ""
-      : (persistedText ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
+      : (persistedText ?? (replies.length ? (output.pendingNativeText ?? "") : fallbackText)),
     ...(terminal
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),

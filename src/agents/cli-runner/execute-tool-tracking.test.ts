@@ -371,10 +371,52 @@ describe("CLI message send evidence", () => {
         sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
       }).text,
     ).toBe("Original answer");
+  });
 
-    send("Original answer", true);
+  it("does not assume two final sends answer two different requests", async () => {
+    const { tracking, send, interrupt } = startSteeredTurn();
+    tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
+    send("Steered answer", true);
+    send("Steered details", true);
     await tracking.waitForTurnInterrupt();
-    expect(interrupt).toHaveBeenCalledWith("source_reply");
+    expect(interrupt).not.toHaveBeenCalled();
+    const output = tracking.withExecutionEvidence({ text: "Original answer" });
+    expect(output.terminalSourceReplyDelivered).toBeUndefined();
+    expect(output.pendingUserReply).toBe(true);
+  });
+
+  it("keeps the completed native answer alongside the mirror when the CLI closes silently", () => {
+    const { context, tracking, send } = startSteeredTurn();
+    tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
+    send("Steered answer", true);
+    const output = tracking.withExecutionEvidence({
+      text: "Original answer\nNO_REPLY",
+      textParts: ["Original answer", "NO_REPLY"],
+      answerTextParts: [0],
+      rawFinalText: "NO_REPLY",
+    });
+    const preparedReply = prepareCliRunTerminalReply(context, output);
+    const result = buildCliRunResult({
+      context,
+      output,
+      preparedReply,
+      usedHistoryPrompt: false,
+      userTurnHandled: true,
+      sessionBindingDisabled: false,
+      preparedContextAgentMeta: {},
+    });
+    expect(result.payloads?.map((payload) => payload.text)).toEqual([
+      "Steered answer",
+      "Original answer",
+    ]);
+    expect(
+      resolveCliAssistantRows({
+        output,
+        nativeReplies: [],
+        finalMessageText: preparedReply.nativeFinalText,
+        sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
+      }).text,
+    ).toBe("Original answer");
   });
 
   it("keeps a final send that repeats an earlier progress send", () => {
