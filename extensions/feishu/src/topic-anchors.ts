@@ -5,7 +5,7 @@ import { assertFeishuApiSuccess } from "./api-response.js";
 import { parseFeishuCommentTarget } from "./comment-target.js";
 import { createConfiguredFeishuClient } from "./configured-client.js";
 import { parseFeishuConversationId } from "./conversation-id.js";
-import { captureFeishuSendAuthority } from "./send-context.js";
+import { captureFeishuSendAuthority, runBeforeFeishuMessageDispatch } from "./send-context.js";
 import { normalizeFeishuTarget } from "./targets.js";
 import { normalizeFeishuNativeMessageId } from "./threading-reply.js";
 
@@ -76,34 +76,36 @@ export async function resolveFeishuReplyAnchorMessageId(params: {
   if (!topicId?.startsWith("omt_") || parseFeishuCommentTarget(params.to)) {
     return topicId;
   }
-  const assertCurrent = captureFeishuSendAuthority();
-  assertCurrent?.();
-  const client = createConfiguredFeishuClient({
-    cfg: params.cfg,
-    accountId: params.accountId ?? undefined,
+  // This GET cannot send a reply. Let the queue retry a failed lookup
+  // unless a previous part already has a delivery receipt.
+  return runBeforeFeishuMessageDispatch(async () => {
+    const client = createConfiguredFeishuClient({
+      cfg: params.cfg,
+      accountId: params.accountId ?? undefined,
+    });
+    const response = await client.im.message.list({
+      params: {
+        container_id_type: "thread",
+        container_id: topicId,
+        sort_type: "ByCreateTimeAsc",
+        page_size: 1,
+      },
+    });
+    captureFeishuSendAuthority()?.();
+    assertFeishuApiSuccess(response, "Feishu topic lookup failed");
+    const item = response.data?.items?.[0];
+    const anchor = normalizeFeishuNativeMessageId(item?.message_id);
+    if (
+      !anchor ||
+      anchor === "om_" ||
+      item?.deleted ||
+      item?.thread_id !== topicId ||
+      item.chat_id !== normalizeFeishuTarget(params.to)
+    ) {
+      throw new Error(
+        "Feishu could not verify a reply message in the requested chat and topic. Open the topic and reply to an available message there.",
+      );
+    }
+    return anchor;
   });
-  const response = await client.im.message.list({
-    params: {
-      container_id_type: "thread",
-      container_id: topicId,
-      sort_type: "ByCreateTimeAsc",
-      page_size: 1,
-    },
-  });
-  assertCurrent?.();
-  assertFeishuApiSuccess(response, "Feishu topic lookup failed");
-  const item = response.data?.items?.[0];
-  const anchor = normalizeFeishuNativeMessageId(item?.message_id);
-  if (
-    !anchor ||
-    anchor === "om_" ||
-    item?.deleted ||
-    item?.thread_id !== topicId ||
-    item.chat_id !== normalizeFeishuTarget(params.to)
-  ) {
-    throw new Error(
-      "Feishu could not verify a reply message in the requested chat and topic. Open the topic and reply to an available message there.",
-    );
-  }
-  return anchor;
 }

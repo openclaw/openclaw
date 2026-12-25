@@ -668,6 +668,101 @@ describe("Feishu delivery authority through the registered adapter and Lark tran
     },
   );
 
+  function queuedDelivery(fixture: TransportFixture, stateDir: string, scenario: string) {
+    const deliveryIntentId = `feishu-authority-${scenario}`;
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "feishu", plugin: feishuPlugin, source: "test" }]),
+    );
+    resetGlobalHookRunner();
+
+    const options = {
+      cfg: fixture.cfg,
+      channel: "feishu",
+      to: TARGET,
+      accountId: "default",
+      durability: "required",
+      deliveryIntentId,
+      completionRetention: {
+        idPrefix: "feishu-authority-",
+        maxAgeMs: 60_000,
+        maxEntries: 10,
+      },
+      maxRetries: 2,
+    } as const;
+    const drain = () =>
+      drainPendingDeliveries({
+        drainKey: "feishu:default",
+        logLabel: "Feishu delivery recovery",
+        cfg: fixture.cfg,
+        stateDir,
+        log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        selectEntry: (entry) => ({ match: entry.channel === "feishu", bypassBackoff: true }),
+      });
+    return { options, drain, read: () => readFeishuQueueState(stateDir, deliveryIntentId) };
+  }
+
+  it.each(["before sending", "after a reply"] as const)(
+    "recovers a failed topic lookup %s without replaying accepted parts",
+    async (scenario) => {
+      await withStateDirEnv("openclaw-feishu-authority-", async ({ stateDir }) => {
+        await withFeishuTransport(async (fixture) => {
+          const partial = scenario === "after a reply";
+          const { options, drain, read } = queuedDelivery(
+            fixture,
+            stateDir,
+            partial ? "topic-partial" : "topic",
+          );
+          fixture.respond(async (request, response) => {
+            if (request.method !== "GET" || request.path !== MESSAGE_PATH) {
+              return false;
+            }
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ code: 1, msg: "topic temporarily unavailable" }));
+            return true;
+          });
+          const result = await sendDurableMessageBatch({
+            ...options,
+            threadId: topicReply.threadId,
+            reply: partial
+              ? { source: "implicit", replyToId: topicReply.replyToId, mode: "first" }
+              : undefined,
+            payloads: [{ text: partial ? "line\n".repeat(700) : "A scheduled reply." }],
+          });
+          const requests = () =>
+            messageRequests(fixture).map(({ method, path }) => `${method} ${path}`);
+          const before = [
+            ...(partial ? [`POST ${MESSAGE_PATH}/om_recent/reply`] : []),
+            `GET ${MESSAGE_PATH}`,
+          ];
+          expect(requests()).toEqual(before);
+          if (partial) {
+            expect(result).toMatchObject({
+              status: "partial_failed",
+              sentBeforeError: true,
+              receipt: { platformMessageIds: ["om_accepted"] },
+            });
+          } else {
+            expect(result.status).toBe("failed");
+          }
+          expect(await read()).toMatchObject({
+            status: "pending",
+            recovery_state: partial ? "unknown_after_send" : null,
+          });
+
+          respondToTopic(fixture);
+          await drain();
+          await drain();
+          expect(requests()).toEqual(
+            partial
+              ? before
+              : [...before, `GET ${MESSAGE_PATH}`, `POST ${MESSAGE_PATH}/om_root/reply`],
+          );
+          expect((await read())?.status).toBe(partial ? "failed" : "completed");
+        });
+      });
+    },
+  );
+
   it.each([
     { scenario: "upload", result: "failed", queued: "failed", messages: 0 },
     { scenario: "accepted", result: "sent", queued: "completed", messages: 1 },
@@ -679,11 +774,7 @@ describe("Feishu delivery authority through the registered adapter and Lark tran
       await withStateDirEnv("openclaw-feishu-authority-", async ({ stateDir }) => {
         await withFeishuTransport(async (fixture) => {
           const sender = createSender();
-          const deliveryIntentId = `feishu-authority-${scenario}`;
-          setActivePluginRegistry(
-            createTestRegistry([{ pluginId: "feishu", plugin: feishuPlugin, source: "test" }]),
-          );
-          resetGlobalHookRunner();
+          const { options, drain, read } = queuedDelivery(fixture, stateDir, scenario);
           const notePath = path.join(stateDir, "note.txt");
           if (scenario === "upload") {
             await writeFile(notePath, "attachment");
@@ -704,18 +795,7 @@ describe("Feishu delivery authority through the registered adapter and Lark tran
             return false;
           });
           const result = await sendDurableMessageBatch({
-            cfg: fixture.cfg,
-            channel: "feishu",
-            to: TARGET,
-            accountId: "default",
-            durability: "required",
-            deliveryIntentId,
-            completionRetention: {
-              idPrefix: "feishu-authority-",
-              maxAgeMs: 60_000,
-              maxEntries: 10,
-            },
-            maxRetries: 2,
+            ...options,
             assertDirectAdapterHandoff: sender.assertDirectAdapterHandoff,
             ...(scenario === "partial" ? { onDeliveryResult: () => sender.retire() } : {}),
             mediaAccess: {
@@ -740,24 +820,15 @@ describe("Feishu delivery authority through the registered adapter and Lark tran
           if (scenario === "partial") {
             expect(result).toHaveProperty("sentBeforeError", true);
           }
-          expect(readFeishuQueueState(stateDir, deliveryIntentId)).toMatchObject({
+          expect(await read()).toMatchObject({
             status: queued,
             ...(queued === "pending" ? { recovery_state: "unknown_after_send" } : {}),
           });
           const beforeRecovery = messageRequests(fixture);
           expect(beforeRecovery).toHaveLength(messages);
-          await drainPendingDeliveries({
-            drainKey: "feishu:default",
-            logLabel: "Feishu sender retirement recovery",
-            cfg: fixture.cfg,
-            stateDir,
-            log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-            selectEntry: (entry) => ({ match: entry.channel === "feishu", bypassBackoff: true }),
-          });
+          await drain();
           expect(messageRequests(fixture)).toEqual(beforeRecovery);
-          expect(readFeishuQueueState(stateDir, deliveryIntentId)?.status).toBe(
-            queued === "completed" ? "completed" : "failed",
-          );
+          expect((await read())?.status).toBe(queued === "completed" ? "completed" : "failed");
         });
       });
     },
