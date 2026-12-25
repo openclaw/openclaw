@@ -641,7 +641,7 @@ describe("authorized beta focused evidence", () => {
     }
 
     expect(docker.jobs?.approve?.environment).toBe("docker-release");
-    expect(gate.environment).toBeUndefined();
+    expect(gate.environment).toBe("docker-publish");
     expect(gate.needs).toContain("approve");
     expect(gate.permissions).toMatchObject({
       actions: "read",
