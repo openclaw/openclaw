@@ -271,6 +271,10 @@ actor MacGatewayProfileStore {
         try self.requireCurrentAttempt(attempt)
         let config = try self.endpoint(profileID: attempt.profileID).config
         do {
+            if await connection.configuredClientRejectedCredentials() {
+                try self.requireCurrentAttempt(attempt)
+                _ = try await connection.acquireServerLease(retryRejectedConnection: true)
+            }
             _ = try await connection.controlUiBrowserIdentityURL(config: config)
         } catch let error as GatewayConnectAuthError {
             guard error.detail == .authTokenMismatch, error.canRetryWithDeviceToken else { throw error }

@@ -373,7 +373,7 @@ struct GatewayProfileEditor: View {
         } catch {
             if case let MacGatewayProfileError.signInRequired(field, _) = error {
                 self.showSignIn = true
-                self.signInField = field
+                self.signInField = self.token.nonEmpty == nil ? field : .token
             }
             self.errorMessage = error.localizedDescription
         }

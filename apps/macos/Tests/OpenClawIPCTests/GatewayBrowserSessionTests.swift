@@ -291,6 +291,31 @@ struct MacGatewayBrowserSessionStoreTests {
         }
     }
 
+    @Test @MainActor
+    func `explicit reconnect retries a previously rejected saved password`() async throws {
+        try await self.withIsolatedStore { store in
+            let failure = NativeGatewayWebSocketFixture.ConnectFailure(
+                message: "password mismatch", detailCode: "AUTH_PASSWORD_MISMATCH", requestId: "retry")
+            let server = try await NativeGatewayWebSocketFixture.start(
+                issuedDeviceTokens: [], connectFailures: [0: failure])
+            defer { server.stop() }
+            server.acceptedOperatorScopes = ["operator.read"]
+            server.requestHandler = { _, method, _ in method == "health" ? ["ok": true] : nil }
+            let profile = try await store.saveConnection(
+                name: "Saved", token: nil, password: "original", attempt: store.beginBrowserSignIn(url: server.url()))
+            let dashboard = await MacGatewayConnectionFleet.shared.connection(profileID: profile.id)
+            await #expect(throws: GatewayConnectAuthError.self) { try await dashboard.acquireServerLease() }
+            _ = try await GatewayBrowserSignInCoordinator.connect(
+                name: "Saved",
+                address: profile.url.absoluteString,
+                token: "",
+                password: "",
+                progress: GatewayBrowserSignInProgress())
+            #expect(await dashboard.authSource() == .password)
+            try await store.remove(profileID: profile.id)
+        }
+    }
+
     @Test(arguments: ["", "replacement"])
     @MainActor
     func `paired device retry applies only to a saved sign-in`(_ token: String) async throws {
