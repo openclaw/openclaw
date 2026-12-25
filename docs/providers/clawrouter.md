@@ -80,8 +80,8 @@ your selection: Ultrafast, Fast, then Standard. Your saved speed does not change
 
 ## Reply length
 
-On OpenAI Responses routes, GPT-5 and later use `low` text verbosity by default, as
-they do with a direct OpenAI key. To change it for one model:
+Agent replies from `openai/` GPT-5 and later models use `low` text verbosity by
+default, as they do with a direct OpenAI key. To change it for one model:
 
 ```json5
 {
