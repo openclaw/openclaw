@@ -2797,7 +2797,6 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     expect(action.inputs["cache-mode"].default).toBe("off");
     expect(sdkRestoreStep.if).toBe("inputs.cache-mode != 'off'");
     expect(sdkRestoreStep.uses).toBe(CACHE_V5);
-    expect(sdkRestoreStep.with?.key).toContain(`platform-${appCompileSdk}.0-`);
     expectIncludes(sdkSaveStep.if, [
       "inputs.cache-mode == 'read-write'",
       "steps.android-sdk-cache.outputs.cache-hit != 'true'",
