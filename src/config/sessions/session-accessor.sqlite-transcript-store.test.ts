@@ -556,6 +556,31 @@ it("rolls back edited search rows with the transcript transaction", async () => 
   });
 });
 
+it("rebuilds immediately when a reply's first text crosses the synchronous byte limit", async () => {
+  await withRewriteFixture(
+    ({ db, rewrite, scope }) => {
+      const storedBytes = () => {
+        const { sizeBytes, eventCount } = readTranscriptStatsSync(scope);
+        return sizeBytes - (eventCount - 1);
+      };
+      expect(sessionTranscriptIndexNeedsReconcile(db, scope.sessionId)).toBe(false);
+      expect(storedBytes()).toBeLessThan(SYNC_REBUILD_MAX_BYTES);
+      rewrite(rewriteMessage(2, { content: `firstcaption ${"x".repeat(512)}` }), 2);
+      expect(storedBytes()).toBeGreaterThan(SYNC_REBUILD_MAX_BYTES);
+      expect(sessionTranscriptIndexNeedsReconcile(db, scope.sessionId)).toBe(false);
+      expect(readActiveTranscriptStats(scope).eventCount).toBe(2);
+      expect(searchSessionTranscripts({ ...scope, query: "firstcaption" }).hits).toMatchObject([
+        { messageId: "answer" },
+      ]);
+    },
+    [
+      rewriteEvents[0],
+      rewriteMessage(1, { provenance: "x".repeat(SYNC_REBUILD_MAX_BYTES - 512) }),
+      rewriteMessage(2, { content: "" }),
+    ],
+  );
+});
+
 it("keeps oversized text edits searchable but defers structural changes and dirty rewrites", async () => {
   await withRewriteFixture(async ({ db, rewrite, scope }) => {
     const message = {

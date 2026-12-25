@@ -94,6 +94,10 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
     });
   const projectionUnchanged = projectionReady && searchChanges.size === 0;
   const refreshSearch = projectionReady && searchChanges.size > 0;
+  const rebuildSynchronously =
+    !options.legacyTextStorage &&
+    !projectionUnchanged &&
+    shouldRebuildSessionTranscriptIndexSynchronously(database.db, resolved.sessionId);
   const admissionUnchanged = rewrites.every((row) =>
     transcriptRewritePreservesAdmission(row.expectedEventJson, row.eventJson),
   );
@@ -243,10 +247,6 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       ) {
         priorWorkspace.commit(generation);
       }
-      const rebuildSynchronously =
-        !options.legacyTextStorage &&
-        !projectionReady &&
-        shouldRebuildSessionTranscriptIndexSynchronously(database.db, resolved.sessionId);
       if (!projectionReady) {
         if (options.legacyTextStorage) {
           markSessionTranscriptIndexDirtyInTransaction(database.db, resolved.sessionId);
