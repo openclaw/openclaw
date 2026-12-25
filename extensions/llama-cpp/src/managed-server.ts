@@ -310,12 +310,15 @@ async function resolveModelArtifact(source: string, signal?: AbortSignal): Promi
   throw new Error(`Unsupported remote model URI: ${source}`);
 }
 
+const modelArtifactKey = (source: string, cacheDir: string) =>
+  `${path.resolve(cacheDir)}\0${source}`;
+
 async function resolveCachedModelArtifact(
   source: string,
   cacheDir: string,
   signal?: AbortSignal,
 ): Promise<ModelArtifact> {
-  const key = `${path.resolve(cacheDir)}\0${source}`;
+  const key = modelArtifactKey(source, cacheDir);
   const artifact = resolvedModelArtifacts.get(key) ?? (await resolveModelArtifact(source, signal));
   resolvedModelArtifacts.set(key, artifact);
   return artifact;
@@ -353,6 +356,16 @@ export async function resolveLlamaCppModelDownloadSize(
   }
 }
 
+async function hasVerifiedModel(file: string, artifact: ModelArtifact): Promise<boolean> {
+  const stat = await fsp.stat(file).catch(() => undefined);
+  return Boolean(
+    stat?.isFile() &&
+    artifact.expectedSha256 &&
+    (artifact.expectedSize === undefined || stat.size === artifact.expectedSize) &&
+    (await sha256File(file)) === artifact.expectedSha256,
+  );
+}
+
 export async function ensureLlamaCppModel(params: {
   source: string;
   cacheDir: string;
@@ -369,8 +382,21 @@ export async function ensureLlamaCppModel(params: {
     await assertGguf(localPath);
     return localPath;
   }
-  const artifact = await resolveCachedModelArtifact(localSource, params.cacheDir, params.signal);
-  const destination = path.join(params.cacheDir, artifact.fileName);
+  const key = modelArtifactKey(localSource, params.cacheDir);
+  const remembered = resolvedModelArtifacts.has(key);
+  let artifact = await resolveCachedModelArtifact(localSource, params.cacheDir, params.signal);
+  let destination = path.join(params.cacheDir, artifact.fileName);
+  if (
+    remembered &&
+    params.download &&
+    artifact.expectedSha256 &&
+    !modelPromises.has(destination) &&
+    !(await racePromiseWithAbortSignal(hasVerifiedModel(destination, artifact), params.signal))
+  ) {
+    resolvedModelArtifacts.delete(key);
+    artifact = await resolveCachedModelArtifact(localSource, params.cacheDir, params.signal);
+    destination = path.join(params.cacheDir, artifact.fileName);
+  }
   let load = modelPromises.get(destination);
   if (!load) {
     const shared = (async () => {
@@ -378,13 +404,7 @@ export async function ensureLlamaCppModel(params: {
         .stat(destination)
         .then((stat) => stat.isFile())
         .catch(() => false);
-      if (
-        exists &&
-        artifact.expectedSha256 &&
-        (artifact.expectedSize === undefined ||
-          (await fsp.stat(destination)).size === artifact.expectedSize) &&
-        (await sha256File(destination)) === artifact.expectedSha256
-      ) {
+      if (await hasVerifiedModel(destination, artifact)) {
         await assertGguf(destination);
         return destination;
       }

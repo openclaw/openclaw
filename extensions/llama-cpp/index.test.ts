@@ -25,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   discoverServer: vi.fn(),
   ensureModel: vi.fn(),
+  hashFile: vi.fn(),
   ensureRuntime: vi.fn(),
   ensureChat: vi.fn(),
   prepareServer: vi.fn(),
@@ -42,7 +43,7 @@ vi.mock("./src/hardware.js", async (importOriginal) => ({
 vi.mock("./src/llama-server-install.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./src/llama-server-install.js")>()),
   ensureLlamaServerInstalled: mocks.ensureRuntime,
-  sha256File: async () => "a".repeat(64),
+  sha256File: mocks.hashFile,
 }));
 vi.mock("openclaw/plugin-sdk/embedding-providers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/embedding-providers")>()),
@@ -72,6 +73,7 @@ import llamaCppPlugin from "./index.js";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE as CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL as DEFAULT_MODEL,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256 as DEFAULT_SHA256,
   DEFAULT_LLAMA_CPP_MODEL_REVISION,
   DEFAULT_LLAMA_CPP_MODEL_URI,
   LLAMA_CPP_PROVIDER_ID as PROVIDER_ID,
@@ -95,6 +97,7 @@ beforeEach(() => {
   mocks.detectHardware.mockReset();
   mocks.discoverServer.mockReset();
   mocks.ensureModel.mockResolvedValue("/models/model.gguf");
+  mocks.hashFile.mockResolvedValue("a".repeat(64));
   mocks.ensureRuntime.mockResolvedValue({ command: "/runtime/llama-server" });
   mocks.ensureChat.mockResolvedValue(undefined);
   mocks.prepareServer.mockResolvedValue({});
@@ -419,6 +422,24 @@ describe("llama.cpp provider plugin", () => {
         message: expect.stringContaining("reduce or remove memory.search.outputDimensionality"),
       });
     }
+  });
+
+  it.each([
+    ["a mutable file", "hf:owner/repo/model.gguf", "b".repeat(64), "b".repeat(64)],
+    ["a branch", "hf:owner/repo/model.gguf#v2", "b".repeat(64), "b".repeat(64)],
+    ["a pinned commit", `hf:owner/repo/model.gguf#${"c".repeat(40)}`, "b".repeat(64), undefined],
+    ["a copy of the built-in file", "hf:owner/repo/model.gguf", DEFAULT_SHA256, DEFAULT_SHA256],
+    ["the built-in model", DEFAULT_MODEL, DEFAULT_SHA256, undefined],
+    [
+      "the built-in model spelled differently",
+      DEFAULT_MODEL.replace("hf:", "huggingface://"),
+      DEFAULT_SHA256,
+      undefined,
+    ],
+  ])("ties the index to the weights of %s", async (_name, modelPath, digest, expected) => {
+    mocks.hashFile.mockResolvedValue(digest);
+    const result = await createEmbedding({ ...fixture.options, local: { modelPath } });
+    expect(result.provider?.weightsSha256).toBe(expected);
   });
 
   it("reapplies embedding A to B to A and injects preset reconciliation", async () => {

@@ -10,7 +10,10 @@ import { sanitizeAndNormalizeEmbedding } from "openclaw/plugin-sdk/memory-core-h
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+  LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
+  LLAMA_CPP_HF_PREFIX,
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
@@ -37,6 +40,10 @@ function resolveProviderPort(provider: ModelProviderConfig): number {
   return port;
 }
 
+function huggingFaceFile(source: string): string {
+  return source.replace(LLAMA_CPP_HF_PREFIX, "").replace(/#main$/u, "");
+}
+
 async function prepareEmbeddingServer(
   options: EmbeddingProviderCreateOptions,
   embeddingSource: string,
@@ -56,11 +63,14 @@ async function prepareEmbeddingServer(
     cacheDir,
     download: true,
   });
-  const pin = resolveKnownLlamaCppModelArtifact(canonicalSource)?.expectedSha256;
-  const sha256 =
-    preset && (pin || !/^(?:hf|huggingface):/iu.test(embeddingSource))
-      ? await sha256File(embeddingModelPath)
-      : undefined;
+  const huggingFace = LLAMA_CPP_HF_PREFIX.test(embeddingSource);
+  const immutable = huggingFace && /#[a-f\d]{40}$/iu.test(embeddingSource);
+  const builtInSource = [
+    DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
+    LEGACY_LLAMA_CPP_EMBEDDING_MODEL.source,
+  ].find((source) => huggingFace && huggingFaceFile(source) === huggingFaceFile(embeddingSource));
+  const pin = resolveKnownLlamaCppModelArtifact(builtInSource ?? canonicalSource)?.expectedSha256;
+  const sha256 = preset && (pin || !immutable) ? await sha256File(embeddingModelPath) : undefined;
   const server = await prepareManagedLlamaServer({
     chatModel: { mode: "preserve" },
     configuredChatModelIds: provider.models.map((model) => model.id),

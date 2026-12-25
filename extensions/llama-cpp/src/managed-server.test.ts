@@ -565,6 +565,21 @@ it.each(["hf:", "huggingface://"])(
   },
 );
 
+it("accepts a Hugging Face file another process updated after this one read its digest", async () => {
+  await withHuggingFaceMetadataFixture(
+    { cacheDir: tempDirs.make("llama-cpp-hf-update-"), servers },
+    "file",
+    async ({ cacheDir, setContents, source }) => {
+      const load = () => ensureLlamaCppModel({ source, cacheDir, download: true });
+      const file = await load();
+      setContents("GGUF-updated");
+      await fs.writeFile(file, "GGUF-updated");
+      await expect(load()).resolves.toBe(file);
+    },
+    "hf:owner/repo/model.gguf",
+  );
+});
+
 it("reports readiness, optional metrics and bounded inspection bodies independently", async () => {
   const model = {
     id: "embedding-model",
