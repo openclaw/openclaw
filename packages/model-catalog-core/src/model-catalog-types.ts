@@ -58,6 +58,8 @@ export type ModelCatalogCompatConfig = {
   maxTokensField?: "max_completion_tokens" | "max_tokens";
   seedField?: "seed" | "random_seed";
   emitsDsmlToolCalls?: boolean;
+  /** The model emits its own reasoning into the content stream; channels gate visible previews accordingly. */
+  emitsReasoningInContent?: boolean;
   requiresTypedUnionBranches?: boolean;
   requiresNonEmptyUserOrAssistantMessage?: boolean;
   cacheControlSystemOnly?: boolean;

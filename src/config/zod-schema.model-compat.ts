@@ -81,6 +81,7 @@ export const ModelCompatSchema = z
       .optional(),
     seedField: z.union([z.literal("seed"), z.literal("random_seed")]).optional(),
     emitsDsmlToolCalls: z.boolean().optional(),
+    emitsReasoningInContent: z.boolean().optional(),
     requiresTypedUnionBranches: z.boolean().optional(),
     requiresNonEmptyUserOrAssistantMessage: z.boolean().optional(),
     thinkingFormat: z.enum(MODEL_THINKING_FORMATS).optional(),

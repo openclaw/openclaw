@@ -72,6 +72,10 @@ import {
 } from "./error-policy.js";
 import { shouldSuppressLocalTelegramExecApprovalPrompt } from "./exec-approvals.js";
 import { applyTextToPayload, markTelegramDroppedControlFallback } from "./interactive-fallback.js";
+import {
+  stripFlaggedModelReasoning,
+  turnEmitsReasoningInContent,
+} from "./model-reasoning-compat.js";
 import { createTelegramReasoningStepState } from "./reasoning-lane-coordinator.js";
 import { resolveTelegramTargetChatType } from "./targets.js";
 
@@ -299,7 +303,9 @@ async function deliverReplyWithNormalization(
     return await settleTerminalNoVisibleDelivery(turn, info, { abandonBufferedFinal: true });
   }
   let payload = incomingPayload;
+  let heading: string | undefined;
   if (info.participant && (payload.text || payload.mediaUrl || payload.mediaUrls?.length)) {
+    heading = formatTelegramGroupThreadReply("", info.participant);
     payload = applyTextToPayload(
       payload,
       formatTelegramGroupThreadReply(payload.text ?? "", info.participant),
@@ -344,7 +350,25 @@ async function deliverReplyWithNormalization(
     return await settleTerminalNoVisibleDelivery(turn, info);
   }
   const controls = resolvePayloadTelegramControls(turn, deduped);
-  const effectivePayload = controls.payload;
+  let effectivePayload = controls.payload;
+  let strippedFinalToEmpty = false;
+  const emitsReasoningInContent = turnEmitsReasoningInContent(turn);
+  // Models flagged emitsReasoningInContent can carry tagged reasoning sections
+  // inside delivered text. Strip them before any delivery decision so a final
+  // whose text reduces to nothing settles as silent instead of leaking the tags.
+  if (
+    emitsReasoningInContent &&
+    (info.kind === "final" || info.kind === "block") &&
+    payload.isError !== true &&
+    effectivePayload.channelData?.askUser === undefined &&
+    effectivePayload.interactive === undefined
+  ) {
+    ({ payload: effectivePayload, strippedFinalToEmpty } = stripFlaggedModelReasoning(
+      effectivePayload,
+      info.kind,
+      heading,
+    ));
+  }
   const onMediaAccepted =
     info.kind === "block"
       ? (mediaUrls: readonly string[]) => trackBlockMedia(turn, effectivePayload, mediaUrls)
@@ -373,6 +397,19 @@ async function deliverReplyWithNormalization(
     }) ||
     Boolean(telegramButtons || asOptionalRecord(telegramData?.reaction)?.emoji);
   if (
+    strippedFinalToEmpty &&
+    !hasMediaOrControls &&
+    !asOptionalRecord(telegramData?.reaction)?.emoji &&
+    effectivePayload.presentation === undefined
+  ) {
+    // The final held only reasoning. Record it as an intentional suppression, as a
+    // silent final is, so the turn settles silent rather than as an empty failure.
+    // A drained buffered answer keeps its delivery.
+    await flushBufferedFinalAnswer(turn);
+    turn.previewLifecycle.observeSuppression();
+    return toTelegramReplyDeliveryResult(turn, false);
+  }
+  if (
     !hasMediaOrControls &&
     effectivePayload.interactive === undefined &&
     effectivePayload.presentation === undefined &&
@@ -393,6 +430,25 @@ async function deliverReplyWithNormalization(
       : effectivePayload;
   const split = splitTextIntoLaneSegments(turn, lanePayload.text, payload.isReasoning);
   const { segment } = split;
+  if (
+    emitsReasoningInContent &&
+    info.kind === "block" &&
+    segment?.lane === "answer" &&
+    !hasMediaOrControls &&
+    payload.isError !== true &&
+    effectivePayload.interactive === undefined &&
+    effectivePayload.presentation === undefined &&
+    effectivePayload.channelData?.askUser === undefined &&
+    effectivePayload.isCompactionNotice !== true &&
+    effectivePayload.isStatusNotice !== true
+  ) {
+    // Untagged reasoning in a flagged model's text block reads like an answer, as it
+    // does in the partial preview. Report the block not visible and hold nothing:
+    // core then delivers the final, which carries the reply, and a silent final
+    // leaves no standalone block message behind.
+    dropQueuedAnswerBlockRotation(turn, payload, info.assistantMessageIndex);
+    return toTelegramReplyDeliveryResult(turn, false);
+  }
   if (info.kind === "final" && hasContent) {
     turn.previewLifecycle.beginFinalDelivery();
   }

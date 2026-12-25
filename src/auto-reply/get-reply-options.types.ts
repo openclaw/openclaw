@@ -297,6 +297,7 @@ export type GetReplyOptions = {
     context?: BlockReplyContext,
   ) => Promise<ProgressCallbackResult> | ProgressCallbackResult;
   onBlockReply?: (payload: ReplyPayload, context?: BlockReplyContext) => Promise<void> | void;
+  blockRepliesJoinFinalReply?: () => boolean;
   onPreparedBlockReply?: (
     plan: OutboundPayloadPlan,
     context?: BlockReplyContext,
