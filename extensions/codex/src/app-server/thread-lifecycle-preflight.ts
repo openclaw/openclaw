@@ -10,6 +10,7 @@ import { buildCodexUserMcpServersThreadConfigPatchForRun } from "openclaw/plugin
 import { resolveModelServiceTierContextTokens } from "openclaw/plugin-sdk/provider-model-metadata";
 import {
   collectCodexSafeDenyRequiredDisabledFeatures,
+  deniesCodexHostedApps,
   deniesCodexNativeAskUser,
   deniesCodexNativeWebSearch,
 } from "../../native-tool-policy.js";
@@ -466,7 +467,11 @@ export async function prepareCodexThreadFinalConfigPatch(
       {
         ...(binding ? { action: "resume", binding } : { action: "start" }),
         ...(nativeModelInputTools ? { nativeModelInputTools } : {}),
-        ...(params.appServer.approvalPolicy !== "never" ? { deferMcpToolApprovals: true } : {}),
+        ...(params.appServer.approvalPolicy !== "never" ||
+        params.params.trigger === "cron" ||
+        params.pluginThreadConfig
+          ? { deferMcpToolApprovals: true }
+          : {}),
       },
       params.client,
     )) ?? { configPatch: undefined, nativeHookRelayGeneration: undefined }
@@ -602,8 +607,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     params.params.scheduledRuntimeAuthority === undefined;
   const leafSubagent = params.nativeExecutionPolicy?.subagentControlScope === "none";
   const depthLimitedFeatures = leafSubagent ? ["multi_agent", "multi_agent_v2"] : [];
-  const scheduledAppsDenied =
-    params.params.trigger === "cron" && !params.params.scheduledRuntimeAuthority;
+  const scheduledAppsDenied = deniesCodexHostedApps(params.params);
   const additionalDeniedFeatures = [
     ...collectCodexSafeDenyRequiredDisabledFeatures(
       params.params.pluginHarnessToolPolicySafeDeniedTools,

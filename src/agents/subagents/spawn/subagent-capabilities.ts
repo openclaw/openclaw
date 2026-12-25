@@ -22,6 +22,7 @@ import { readDelegatedToolPolicy, type DelegatedToolPolicy } from "../../delegat
 import {
   normalizeInheritedToolAllowlist,
   normalizeInheritedToolDenylist,
+  SCHEDULED_CODEX_APPS_DENY,
 } from "../../inherited-tool-deny.js";
 import { matchesSubagentChildSessionIdentity } from "../registry/subagent-child-owner-match.js";
 import { getSubagentDepthFromSessionStore } from "./subagent-depth.js";
@@ -48,6 +49,7 @@ type PersistedSubagentToolPolicyEnvelope = {
   completionOwnerSessionKey?: string;
   inheritedToolAllow: string[];
   inheritedToolDeny: string[];
+  scheduledCodexAppsDenied?: true;
   inheritedToolPolicySource?: "sender";
   delegatedToolPolicy?: DelegatedToolPolicy;
 };
@@ -376,13 +378,28 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
       delegatedToolPolicy = undefined;
     }
   }
+  const inheritedToolDeny = normalizeInheritedToolDenylist(entry.inheritedToolDeny);
+  const scheduledCodexAppsDenied =
+    inheritedToolDeny.includes(SCHEDULED_CODEX_APPS_DENY) ||
+    delegatedToolPolicy?.deny.includes(SCHEDULED_CODEX_APPS_DENY) === true ||
+    delegatedToolPolicy?.requesterDeny.includes(SCHEDULED_CODEX_APPS_DENY) === true;
+  const hostToolDenies = (names: string[]) =>
+    names.filter((name) => name !== SCHEDULED_CODEX_APPS_DENY);
   return {
     sessionKey: normalizedSessionKey,
     spawnedBy,
     ...(completionOwnerSessionKey ? { completionOwnerSessionKey } : {}),
     inheritedToolAllow: normalizeInheritedToolAllowlist(entry.inheritedToolAllow),
-    inheritedToolDeny: normalizeInheritedToolDenylist(entry.inheritedToolDeny),
-    delegatedToolPolicy,
+    inheritedToolDeny: hostToolDenies(inheritedToolDeny),
+    ...(scheduledCodexAppsDenied ? { scheduledCodexAppsDenied: true } : {}),
+    delegatedToolPolicy:
+      scheduledCodexAppsDenied && delegatedToolPolicy
+        ? {
+            ...delegatedToolPolicy,
+            deny: hostToolDenies(delegatedToolPolicy.deny),
+            requesterDeny: hostToolDenies(delegatedToolPolicy.requesterDeny),
+          }
+        : delegatedToolPolicy,
     ...(entry.inheritedToolPolicySource === "sender"
       ? { inheritedToolPolicySource: entry.inheritedToolPolicySource }
       : {}),
@@ -454,7 +471,7 @@ export function resolveStoredSubagentInheritedToolDenylist(
 ): string[] {
   return normalizeInheritedToolDenylist(
     resolveStoredSubagentToolPolicy(sessionKey, opts)?.entry?.inheritedToolDeny,
-  );
+  ).filter((name) => name !== SCHEDULED_CODEX_APPS_DENY);
 }
 
 export function resolveStoredSubagentInheritedToolAllowlist(

@@ -4,6 +4,9 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { codexAppInventoryResponse } from "./app-inventory.test-helpers.js";
+import { appInfo, pluginInstalled } from "./plugin-inventory.test-helpers.js";
+import type { CodexAppServerRequestParams } from "./protocol.js";
 
 const {
   createFakeClient,
@@ -23,6 +26,7 @@ describe("Codex side-question app consent", () => {
   it.each([
     {
       name: "yolo mode",
+      appsEnabled: true,
       appServer: { mode: "yolo" as const },
       expectedApprovalPolicy: {
         granular: {
@@ -36,15 +40,35 @@ describe("Codex side-question app consent", () => {
     },
     {
       name: "on-request policy",
+      appsEnabled: true,
       appServer: { approvalPolicy: "on-request" as const },
       expectedApprovalPolicy: "on-request",
     },
-  ])("preserves native app consent with $name when apps are bound", async (testCase) => {
+    {
+      name: "yolo mode after app policy is removed",
+      appsEnabled: false,
+      appServer: { mode: "yolo" as const },
+      expectedApprovalPolicy: "never",
+    },
+  ])("uses the current app consent policy with $name", async (testCase) => {
     const client = createFakeClient();
     const baseRequest = client.request.getMockImplementation()!;
     client.request.mockImplementation(async (method, params) => {
       if (method === "config/read") {
         return { config: {}, layers: [] };
+      }
+      if (method === "plugin/installed") {
+        return pluginInstalled([]);
+      }
+      if (method === "app/installed") {
+        return codexAppInventoryResponse("app/installed", [appInfo("calendar", true)]);
+      }
+      if (method === "app/read") {
+        return codexAppInventoryResponse(
+          "app/read",
+          [appInfo("calendar", true)],
+          params as CodexAppServerRequestParams<"app/read">,
+        );
       }
       return baseRequest(method, params);
     });
@@ -68,12 +92,18 @@ describe("Codex side-question app consent", () => {
 
     await expect(
       runCodexAppServerSideQuestion(sideParams(), {
-        pluginConfig: { appServer: testCase.appServer },
+        pluginConfig: {
+          appServer: testCase.appServer,
+          ...(testCase.appsEnabled
+            ? { codexPlugins: { enabled: true, allow_all_plugins: true } }
+            : {}),
+        },
       }),
     ).resolves.toEqual({ text: "Side answer." });
 
     const fork = client.request.mock.calls.find(([method]) => method === "thread/fork")?.[1];
     expect(fork).toMatchObject({
+      config: { apps: { calendar: { enabled: testCase.appsEnabled } } },
       approvalPolicy: testCase.expectedApprovalPolicy,
     });
     const turn = client.request.mock.calls.find(([method]) => method === "turn/start")?.[1];

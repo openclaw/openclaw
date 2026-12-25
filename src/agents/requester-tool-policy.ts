@@ -58,6 +58,7 @@ type RequesterToolPolicySource = "current-request" | "persisted-child" | "comple
 type RequesterToolPolicyResolution = {
   delegated: boolean;
   requesterPolicySource: RequesterToolPolicySource;
+  scheduledCodexAppsDenied?: true;
   groupPolicy?: SandboxToolPolicy;
   senderPolicy?: SandboxToolPolicy;
   subagentPolicy?: SandboxToolPolicy;
@@ -166,10 +167,11 @@ function resolveDelegatedPolicy(
   params: RequesterToolPolicyParams,
   subagentStore: SessionCapabilityStore | undefined,
 ):
-  | { delegated: false }
+  | { delegated: false; scheduledCodexAppsDenied?: true }
   | {
       delegated: true;
       source: Exclude<RequesterToolPolicySource, "current-request">;
+      scheduledCodexAppsDenied?: true;
       policy?: SandboxToolPolicy;
       sessionPolicy?: SandboxToolPolicy;
       policyForSpawn?: SandboxToolPolicy;
@@ -234,6 +236,9 @@ function resolveDelegatedPolicy(
       return undefined;
     });
     const envelope = envelopes[0];
+    const scheduledCodexAppsDenied = envelopes.some((entry) => entry?.scheduledCodexAppsDenied)
+      ? (true as const)
+      : undefined;
     if (settleBatch) {
       const policyKey = (entry: NonNullable<typeof envelope>) =>
         JSON.stringify([
@@ -247,7 +252,7 @@ function resolveDelegatedPolicy(
         !envelope ||
         envelopes.some((entry) => !entry || policyKey(entry) !== policyKey(envelope))
       ) {
-        return { delegated: false };
+        return { delegated: false, scheduledCodexAppsDenied };
       }
     }
     const targetEnvelope = resolvePersistedSubagentToolPolicyEnvelope(params.sessionKey, {
@@ -272,6 +277,8 @@ function resolveDelegatedPolicy(
       ? {
           delegated: true,
           source: "completion-handoff",
+          scheduledCodexAppsDenied:
+            scheduledCodexAppsDenied ?? targetEnvelope?.scheduledCodexAppsDenied,
           sessionPolicy: targetExecutionPolicy ?? ordinary,
           policy: completionDeny.length ? { ...effective, deny: completionDeny } : effective,
           ...(targetEnvelope?.delegatedToolPolicy
@@ -305,6 +312,7 @@ function resolveDelegatedPolicy(
       return {
         delegated: true,
         source: "persisted-child",
+        scheduledCodexAppsDenied: ownEnvelope.scheduledCodexAppsDenied,
         policy: executionPolicy ?? policyFromEnvelope(ownEnvelope),
         delegatedToolPolicy: executionPolicy ? ownEnvelope.delegatedToolPolicy : undefined,
         policyForSpawn: policyFromEnvelope(ownEnvelope),
@@ -509,6 +517,7 @@ export function resolveRequesterToolPolicies(
     return {
       delegated: true,
       requesterPolicySource: delegatedPolicy.source,
+      scheduledCodexAppsDenied: delegatedPolicy.scheduledCodexAppsDenied,
       groupPolicy,
       senderPolicy,
       subagentPolicy,
@@ -537,6 +546,8 @@ export function resolveRequesterToolPolicies(
   return {
     delegated: false,
     requesterPolicySource: "current-request",
+    scheduledCodexAppsDenied:
+      delegatedPolicy.scheduledCodexAppsDenied ?? inheritedEnvelope?.scheduledCodexAppsDenied,
     groupPolicy,
     senderPolicy,
     inheritedToolPolicySource:

@@ -23,6 +23,7 @@ import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
 import { bindHostSkillCatalog } from "../agents/harness/host-skills.js";
+import { SCHEDULED_CODEX_APPS_DENY } from "../agents/inherited-tool-deny.js";
 import { bindMemoryImportWorkspace } from "../agents/knowledge-memory-scribe.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
 import {
@@ -323,6 +324,11 @@ export async function resolveGatewayScopedTools(
   const inheritedToolDenylist = [
     ...explicitDenylist,
     ...(requesterPolicies.inheritedToolPolicyForSpawn?.deny ?? []),
+    ...(params.trigger === "cron" ||
+    params.scheduledToolPolicy ||
+    requesterPolicies.scheduledCodexAppsDenied
+      ? [SCHEDULED_CODEX_APPS_DENY]
+      : []),
   ];
   const inheritedToolAllowlist: string[] = [];
   const cronCreatorToolAllowlist: CronCreatorToolAllowlistEntry[] = [];

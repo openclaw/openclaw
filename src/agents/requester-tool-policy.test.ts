@@ -241,6 +241,20 @@ describe("resolveRequesterToolPolicies", () => {
     }
   });
 
+  it("carries scheduled app denial through the child and its trusted completion without restricting host tools", async () => {
+    const child = "agent:main:subagent:scheduled-apps";
+    await writeChild(child, { inheritedToolDeny: ["_openclaw_scheduled_codex_apps"] });
+    const childPolicy = await resolvePolicy({ sessionKey: child });
+    expect(childPolicy.scheduledCodexAppsDenied).toBe(true);
+    expect(childPolicy.inheritedToolPolicy).toBeUndefined();
+    const completion = await resolvePolicy({
+      ...completionHandoffFacts(child, requester),
+      sessionKey: requester,
+    });
+    expect(completion.scheduledCodexAppsDenied).toBe(true);
+    expect(completion.inheritedToolPolicy).toBeUndefined();
+  });
+
   it.each([
     "current",
     "retained channel owner",

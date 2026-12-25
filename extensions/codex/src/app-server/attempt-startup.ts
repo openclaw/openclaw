@@ -7,6 +7,7 @@ import {
   type resolveSandboxContext,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
+import { deniesCodexHostedApps } from "../../native-tool-policy.js";
 import {
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
   CodexAppServerUnsafeSubscriptionError,
@@ -189,17 +190,15 @@ export async function startCodexAttemptThread(params: {
         const threadConfig = params.directToolEndpoint
           ? CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG
           : undefined;
-        const pluginAttemptParams = params.buildAttemptParams();
         const pluginStartupPolicy = resolveCodexPluginThreadConfigStartupPolicy({
           pluginConfig: params.pluginConfig,
           nativeToolSurfaceEnabled: params.nativeToolSurfaceEnabled,
           hostedAppsSupported: !isCodexResponsesOAuth(params.clientOptions.preparedAuth),
-          scheduledRuntimeAuthority: pluginAttemptParams.scheduledRuntimeAuthority,
+          scheduledRuntimeAuthority: params.buildAttemptParams().scheduledRuntimeAuthority,
         });
         const { resolvedPluginPolicy } = pluginStartupPolicy;
         const mcpElicitationDelegationRequired =
-          resolvedPluginPolicy?.configured === true ||
-          pluginAttemptParams.trigger === "cron" ||
+          resolvedPluginPolicy?.enabled === true ||
           params.computerUseConfig.enabled ||
           (params.nativeToolSurfaceEnabled &&
             params.configuredMcpOwnershipVersion !== 1 &&
@@ -350,9 +349,7 @@ export async function startCodexAttemptThread(params: {
               startupPolicy: pluginStartupPolicy,
               appCacheKey: pluginAppCacheKey,
               scheduledRuntimeAuthority: attemptParams.scheduledRuntimeAuthority,
-              hostedAppsEnabled:
-                attemptParams.trigger !== "cron" ||
-                Boolean(attemptParams.scheduledRuntimeAuthority),
+              hostedAppsEnabled: !deniesCodexHostedApps(attemptParams),
             });
             let startupSandboxEnvironment: CodexSandboxExecEnvironment | undefined;
             let startupSandboxEnvironmentAcquired = false;

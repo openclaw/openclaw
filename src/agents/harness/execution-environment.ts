@@ -740,15 +740,18 @@ export function resolvePluginHarnessToolPolicies(
     groupPolicyParams,
     policy.groupPolicy,
   );
+  const scheduledCodexAppsDenied =
+    policy.scheduledCodexAppsDenied && safeDenyToolNames?.includes("codex_apps");
   return {
     toolPolicyScope: classifyToolPolicyScope({
       disableTools: params.disableTools,
       requestedToolPolicy,
       exemptRequestedToolPolicy: systemAgentOnlyAllowlist,
       scheduledPolicyRestricts:
-        params.scheduledToolPolicy?.mode === "account" &&
-        (explicitPolicies.some(toolPolicyRestrictsTools) ||
-          profilePolicies.some(toolPolicyRestrictsTools)),
+        scheduledCodexAppsDenied ||
+        (params.scheduledToolPolicy?.mode === "account" &&
+          (explicitPolicies.some(toolPolicyRestrictsTools) ||
+            profilePolicies.some(toolPolicyRestrictsTools))),
       runtimePluginToolGrant: params.runtimePluginToolGrant,
       swarmCollector: params.swarmCollector,
       policy,
@@ -780,7 +783,10 @@ export function resolvePluginHarnessToolPolicies(
       policy.inheritedToolPolicy,
       requestedToolPolicy,
     ],
-    safeDeniedToolNames: collectHarnessSafeDeniedToolNames(explicitPolicies, safeDenyToolNameSet),
+    safeDeniedToolNames: [
+      ...collectHarnessSafeDeniedToolNames(explicitPolicies, safeDenyToolNameSet),
+      ...(scheduledCodexAppsDenied ? ["codex_apps"] : []),
+    ],
     requiresLiveToolAuthority: Boolean(policy.delegatedToolPolicy),
     toolPolicyRestricted:
       Boolean(policy.delegatedToolPolicy) ||

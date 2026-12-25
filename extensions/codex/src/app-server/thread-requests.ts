@@ -5,6 +5,7 @@ import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import {
   buildCodexSafeDenyThreadConfigPatch,
+  deniesCodexHostedApps,
   deniesCodexNativeWebSearch,
 } from "../../native-tool-policy.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -515,9 +516,7 @@ export function buildCodexRuntimeThreadConfigForRun(
             restrictedToolSurfaceMcpServerNames,
           ),
       restrictedTurnDisablesProjectDocs ? CODEX_NO_PROJECT_DOCS_CONFIG : undefined,
-      params.trigger === "cron" && !params.scheduledRuntimeAuthority
-        ? buildDisabledAppsConfigPatch()
-        : undefined,
+      deniesCodexHostedApps(params) ? buildDisabledAppsConfigPatch() : undefined,
       params.authoredContextTokenCap === undefined
         ? undefined
         : { model_context_window: params.authoredContextTokenCap },

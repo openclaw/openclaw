@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { SCHEDULED_CODEX_APPS_DENY } from "../inherited-tool-deny.js";
 import { isToolAllowedByPolicies } from "../tool-policy-match.js";
 import { preparePluginHarnessToolPolicies } from "./execution-environment.js";
 
@@ -303,6 +304,35 @@ describe("Codex subagent native tool policy", () => {
     for (const key of ["agents.enabled", "features.multi_agent", "features.multi_agent_v2"]) {
       expect(config).not.toHaveProperty([key]);
     }
+  });
+
+  it("disables only hosted apps for a child of scheduled work", async () => {
+    const sessionKey = "agent:main:dashboard:scheduled-child";
+    const store = path.join(tempDirs.make(), "sessions.json");
+    await replaceSessionEntry(
+      { sessionKey, storePath: store },
+      {
+        sessionId: "scheduled-child",
+        updatedAt: 1,
+        createdVia: "spawn",
+        spawnDepth: 1,
+        spawnedBy: "agent:main:main",
+        inheritedToolPolicyVersion: 1,
+        inheritedToolDeny: [SCHEDULED_CODEX_APPS_DENY],
+      },
+    );
+    const context = { sessionKey, sessionId: "scheduled-child", config: { session: { store } } };
+    const policy = await prepare(context);
+    expect(policy.toolPolicyRestricted).toBe(false);
+    expect(policy.safeDeniedToolNames).toContain("codex_apps");
+    expect(threadConfig(policy)).toMatchObject({
+      "features.apps": false,
+      "features.code_mode": true,
+      apps: { _default: { enabled: false } },
+    });
+    const otherHarness = await prepare(context, []);
+    expect(otherHarness.toolPolicyRestricted).toBe(false);
+    expect(otherHarness.safeDeniedToolNames).toEqual([]);
   });
 
   it.each([

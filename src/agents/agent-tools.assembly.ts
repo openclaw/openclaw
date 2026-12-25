@@ -51,6 +51,7 @@ import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import { resolveGatewayExecAuthority } from "./execution-authority.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
 import { buildHarnessHostRequester } from "./harness/host-requester.js";
+import { SCHEDULED_CODEX_APPS_DENY } from "./inherited-tool-deny.js";
 import {
   bindMemoryImportWorkspace,
   isWorkspaceReadTool,
@@ -336,16 +337,22 @@ export function* assembleOpenClawCodingTools(
   const pluginToolDenylist = fixedListing
     ? capabilityProfile.policy.sessionToolDenylist
     : capabilityProfile.policy.explicitToolDenylist;
+  const inheritedAuthorityDeny =
+    options?.trigger === "cron" ||
+    options?.scheduledToolPolicy ||
+    capabilityProfile.policy.scheduledCodexAppsDenied
+      ? [...ownerOnlyCoreToolDenylist, SCHEDULED_CODEX_APPS_DENY]
+      : ownerOnlyCoreToolDenylist;
   const requesterToolDenylist = capabilityProfile.policy.explicitToolDenylist.concat(
     capabilityProfile.policy.inheritedToolPolicy?.deny ?? [],
-    ownerOnlyCoreToolDenylist,
+    inheritedAuthorityDeny,
   );
   const inheritedToolDenylist = requesterToolDenylist.concat(
     capabilityProfile.policy.inheritedToolPolicyForSpawn?.deny ?? [],
   );
   const delegatedToolDenyFloor = prepareDelegatedToolDenyFloor(
     capabilityProfile,
-    ownerOnlyCoreToolDenylist,
+    inheritedAuthorityDeny,
   );
   const inheritedToolAllowlist = options?.inheritedToolAllowlistRef ?? [];
   const cronCreatorToolAllowlist = options?.cronCreatorToolAllowlistRef ?? [];

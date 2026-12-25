@@ -136,9 +136,9 @@ New conversations use current `codexPlugins` settings. Side questions recheck pe
 Creating an automation from an authenticated owner’s Codex turn records available
 apps and approval limits. Scheduled runs use those limits and your current policy.
 
-- **Unattended calls:** hosted apps require approval-free access at creation and execution.
+- **Unattended calls:** hosted apps must be allowed by the saved access and current policy.
   Registered native MCP calls with `allow_destructive_actions: true` can proceed independently.
-  Saved runs, including **Run now**, decline interactive native-plugin and hosted-app approvals, including unverified requests. Run history records the reason.
+  Saved runs, including **Run now**, decline native-plugin and hosted-app approval requests sent to OpenClaw. Run history records the reason. Codex keeps its configured reviewer for native confirmations handled inside Codex.
 - **Access loss:** a changed account or runtime, revoked app, narrower policy, or
   unavailable inventory stops app actions and reports how to restore access.
 - **`toolsAllow`:** a finite list must match the creator's available tools. If an
@@ -146,8 +146,7 @@ apps and approval limits. Scheduled runs use those limits and your current polic
   entry. Remove the entry only if the job works without that tool.
 - **Edits:** execution or requester changes retire app access. Reauthorize as the
   current requester in the recorded Codex session and account, or pause and recreate.
-- **Without saved access:** hosted apps stay disabled. If managed settings require
-  apps, reauthorize or ask an administrator to allow disabling them.
+- **Without saved access:** hosted apps stay disabled. OpenClaw subagents started by a scheduled turn and their automatic completion turns also run without hosted apps. Other tools keep their normal policy. If managed settings require apps, reauthorize the automation or ask an administrator to allow disabling apps for these turns.
 
 See [Automations](/automation/cron-jobs#codex-apps-in-scheduled-automations).
 
@@ -361,9 +360,9 @@ Unless OpenClaw policy is `"ask"`, admitted apps keep their native approval mode
 and reviewer, including in resumed threads and `/btw` side questions. Native
 `"prompt"` with the `"auto_review"` reviewer stays in Codex's automatic review.
 
-Saved runs and explicit native plugin policy route MCP confirmations through
-OpenClaw even with `"never"`. Other full-access chats can approve directly.
-Shell approvals keep their settings.
+Enabled native plugin policy routes MCP confirmations through OpenClaw even with
+`"never"`. Without a policy requiring delegation, Codex keeps its configured
+approval mode. Shell approvals keep their settings.
 
 ## Destructive action policy
 

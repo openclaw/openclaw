@@ -28,6 +28,7 @@ import {
   runWithCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapabilityResolver,
 } from "./cron-creator-authority-context.js";
+import { SCHEDULED_CODEX_APPS_DENY } from "./inherited-tool-deny.js";
 import * as openClawPluginTools from "./openclaw-plugin-tools.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
@@ -161,6 +162,15 @@ function lastCoreOptions(): OpenClawToolsOptions {
 }
 
 describe("createOpenClawCodingTools", () => {
+  it("carries the scheduled app boundary into child and completion permissions", () => {
+    const options = { agentId: "main", sessionKey: "agent:main:main", config: {} };
+    createOpenClawCodingTools({ ...options, trigger: "cron" });
+    expect(lastCoreOptions().inheritedToolDenylist).toContain(SCHEDULED_CODEX_APPS_DENY);
+    expect(lastCoreOptions().requesterToolDenylist).toContain(SCHEDULED_CODEX_APPS_DENY);
+
+    createOpenClawCodingTools({ ...options, trigger: "user" });
+    expect(lastCoreOptions().inheritedToolDenylist).not.toContain(SCHEDULED_CODEX_APPS_DENY);
+  });
   it.each([
     ["multi-page node", "node", `${"ok\n".repeat(2_100)}done`, false],
     ["oversized local", "local", `# Pond\n${"x".repeat(33 * 1024)}`, true],

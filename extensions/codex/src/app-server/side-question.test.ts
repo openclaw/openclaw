@@ -677,7 +677,7 @@ describe("runCodexAppServerSideQuestion", () => {
       try {
         const fork = requestedParams(client, "thread/fork");
         expect(fork).toMatchObject({
-          approvalPolicy: { granular: { mcp_elicitations: true } },
+          approvalPolicy: enabled ? { granular: { mcp_elicitations: true } } : "never",
         });
         const relayId = extractRelayIdFromThreadConfig(
           (fork as { config?: Record<string, unknown> }).config,

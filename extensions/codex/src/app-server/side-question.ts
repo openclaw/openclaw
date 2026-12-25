@@ -549,9 +549,7 @@ export async function runCodexAppServerSideQuestion(
         }),
       });
       const approvalPolicy =
-        Object.keys(pluginAppPolicyContext?.apps ?? {}).length > 0 ||
-        pluginAppPolicyContext?.nativeMcp !== undefined ||
-        nativePluginPolicy.configured ||
+        nativePluginPolicy.enabled ||
         (!denyToolCalls && computerUseConfig.enabled) ||
         hasCodexMcpToolApprovalOverrides(
           params.cfg?.mcp?.servers,
@@ -714,7 +712,10 @@ export async function runCodexAppServerSideQuestion(
         },
         {
           autoApproveMcpTools,
-          deferMcpToolApprovals: approvalPolicy !== "never" ? true : undefined,
+          deferMcpToolApprovals:
+            approvalPolicy !== "never" || startupPluginPolicy || pluginAppPolicyContext
+              ? true
+              : undefined,
           nativeToolNames,
           projectedMcpServers,
           runId: sideRunParams.runId,

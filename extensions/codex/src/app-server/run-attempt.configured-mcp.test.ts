@@ -284,6 +284,54 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     },
   );
 
+  it("keeps full native tools while disabling inherited scheduled app access", async () => {
+    const params = createMcpParams(["*"]);
+    params.pluginHarnessToolPolicySafeDeniedTools = ["codex_apps"];
+    const { harness, finish } = await startMcpAttempt(params);
+    try {
+      expect(
+        harness.requests.find((request) => request.method === "thread/start")?.params,
+      ).toMatchObject({
+        config: {
+          "features.apps": false,
+          "features.code_mode": { enabled: true },
+          apps: { _default: { enabled: false } },
+        },
+      });
+    } finally {
+      await finish();
+    }
+  });
+
+  it("runs a text-only automation when managed Codex allows only never approvals", async () => {
+    const params = createTestParams();
+    params.trigger = "cron";
+    params.toolsAllow = ["*"];
+    params.scheduledToolPolicy = { version: 1, mode: "trusted" };
+    const harness = createStartedThreadHarness(async (method, requestParams) => {
+      if (method === "configRequirements/read") {
+        return { requirements: { allowedApprovalPolicies: ["never"] } };
+      }
+      if (method === "turn/start") {
+        if (!isJsonObject(requestParams) || requestParams.approvalPolicy !== "never") {
+          throw new Error("managed Codex approval policy must be never");
+        }
+      }
+      return undefined;
+    });
+    const run = runCodexAppServerAttempt(params, {
+      pluginConfig: { appServer: { approvalPolicy: "never", sandbox: "danger-full-access" } },
+    });
+    await run.waitForTurnAccepted();
+    expect(
+      harness.requests.find((request) => request.method === "thread/start")?.params,
+    ).toMatchObject({
+      approvalPolicy: "never",
+    });
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await expect(run).resolves.toBeDefined();
+  });
+
   it.each(["requirements", "managed file", "MDM"] as const)(
     "rejects %s that enable scheduled apps without a saved grant",
     async (source) => {
@@ -715,7 +763,7 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     { explicitlyDisabled: true, scheduled: false, sandbox: "workspace-write" },
     { explicitlyDisabled: false, scheduled: true, sandbox: "workspace-write" },
   ] as const)(
-    "delegates unverified MCP approvals (native plugins explicitly disabled=$explicitlyDisabled, scheduled=$scheduled, sandbox=$sandbox)",
+    "handles received MCP approvals (native plugins explicitly disabled=$explicitlyDisabled, scheduled=$scheduled, sandbox=$sandbox)",
     async ({ explicitlyDisabled, scheduled, sandbox }) => {
       const params = createMcpParams(scheduled ? ["*"] : undefined);
       if (scheduled || explicitlyDisabled) {
@@ -745,7 +793,10 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
         for (const method of ["thread/start", "turn/start"]) {
           expect(
             harness.requests.find((request) => request.method === method)?.params,
-          ).toMatchObject({ approvalPolicy: { granular: { mcp_elicitations: true } } });
+          ).toMatchObject({
+            approvalPolicy:
+              scheduled || explicitlyDisabled ? "never" : { granular: { mcp_elicitations: true } },
+          });
         }
         const relayId = extractRelayIdFromThreadRequest(
           harness.requests.find((request) => request.method === "thread/start")?.params,

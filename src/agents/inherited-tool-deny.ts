@@ -2,6 +2,8 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 
+export const SCHEDULED_CODEX_APPS_DENY = "_openclaw_scheduled_codex_apps";
+
 const ACP_UNSUPPORTED_INHERITED_TOOL_DENY = [
   "apply_patch",
   "edit",

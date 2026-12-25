@@ -120,6 +120,12 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     expect(readCreateToolsArgs().sourceReplyOnly).toBe(true);
   });
 
+  it("carries scheduled app restrictions through loopback child creation", async () => {
+    mockTools("sessions_spawn");
+    await resolveTools({ trigger: "cron", senderIsOwner: true });
+    expect(readCreateToolsArgs().inheritedToolDenylist).toContain("_openclaw_scheduled_codex_apps");
+  });
+
   it("rejects loopback tool construction after the scheduled owner account is removed", async () => {
     const resolveToolPolicy = vi.fn(() => ({ allow: ["read"] }));
     getChannelPlugin.mockReturnValue({

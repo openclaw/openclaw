@@ -20,6 +20,17 @@ const CODEX_SAFE_DENY_NATIVE_FEATURES: ReadonlyMap<string, readonly string[]> = 
   ["web_search", ["standalone_web_search", "web_search_cached", "web_search_request"]],
 ]);
 
+export function deniesCodexHostedApps(params: {
+  trigger?: string;
+  scheduledRuntimeAuthority?: unknown;
+  pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
+}): boolean {
+  return (
+    (params.trigger === "cron" && !params.scheduledRuntimeAuthority) ||
+    params.pluginHarnessToolPolicySafeDeniedTools?.includes("codex_apps") === true
+  );
+}
+
 export function deniesCodexNativeWebSearch(
   safeDeniedTools: readonly string[] | undefined,
 ): boolean {
@@ -62,6 +73,7 @@ export function collectCodexSafeDenyRequiredDisabledFeatures(
 }
 
 export const CODEX_TOOL_POLICY_SAFE_DENY_NAMES = [
+  "codex_apps",
   "web_search",
   "web_fetch",
   "x_search",
