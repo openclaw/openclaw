@@ -281,18 +281,15 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       return submit(request, batch);
     }
     const ownTransaction = client.getTransactionStatus() === "I";
-    let success = false;
     try {
       if (ownTransaction) {
         await client.query("BEGIN READ ONLY");
       }
       await client.query("SELECT 1");
-      const result = await submit(request, batch);
-      success = true;
-      return result;
+      return await submit(request, batch);
     } finally {
       if (ownTransaction && client.getTransactionStatus() !== "I") {
-        await client.query(success ? "COMMIT" : "ROLLBACK");
+        await client.query("ROLLBACK");
       }
     }
   }

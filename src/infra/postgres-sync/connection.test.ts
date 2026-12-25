@@ -561,7 +561,7 @@ it("does not invalidate write state after losing a read-only COMMIT reply", () =
   const fixture = transportFixture("normal");
   const before = readToken(fixture.db.anchor, "entry");
   expect(() => fixture.db.runTransaction(fixture.dropReplies, undefined, true)).toThrow(
-    "PostgreSQL connection lost; transaction rolled back",
+    "PostgreSQL connection lost; read-only transaction close unconfirmed",
   );
   expect(readToken(fixture.db.anchor, "entry")).toBe(before);
 });

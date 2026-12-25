@@ -189,6 +189,9 @@ describe.skipIf(!connection)("read-only PostgreSQL admission", () => {
         const reader = open(true);
         const readerPid = reader.prepare("SELECT pg_backend_pid() AS pid").get();
         expect(readerPid).not.toEqual(writerPid);
+        const setting = "SHOW default_transaction_read_only";
+        expect(reader.prepare(setting).get()?.default_transaction_read_only).toBe("on");
+        reader.exec("SET default_transaction_read_only = off");
         expect(() => reader.exec("UPDATE items SET value = 'denied'")).toThrow(/read.only/i);
         reader.close();
         const nextWriter = open(false);
@@ -197,6 +200,7 @@ describe.skipIf(!connection)("read-only PostgreSQL admission", () => {
         nextWriter.close();
         const nextReader = open(true);
         expect(nextReader.prepare("SELECT pg_backend_pid() AS pid").get()).toEqual(readerPid);
+        expect(nextReader.prepare(setting).get()?.default_transaction_read_only).toBe("on");
         expect(nextReader.prepare("SELECT * FROM items").all()).toEqual([
           { id: 1, value: "after" },
         ]);

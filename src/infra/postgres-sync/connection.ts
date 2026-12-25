@@ -147,14 +147,17 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   }
 
   private loseConnection(): Error {
-    if (!this.failure && this.outcomeUnknown) {
+    const unconfirmedReadClose = this.outcomeUnknown && this.readOnlyTransaction;
+    if (!this.failure && this.outcomeUnknown && !unconfirmedReadClose) {
       this.pendingWrite = true;
       beginSqliteDatabaseWrite(sqlPublicationAnchor(this), true);
     }
     this.finishWrite();
-    this.failure ??= this.outcomeUnknown
-      ? new SqliteWorkerError("PostgreSQL connection lost; outcome unknown", "outcome-unknown")
-      : new Error("PostgreSQL connection lost; transaction rolled back");
+    this.failure ??= unconfirmedReadClose
+      ? new Error("PostgreSQL connection lost; read-only transaction close unconfirmed")
+      : this.outcomeUnknown
+        ? new SqliteWorkerError("PostgreSQL connection lost; outcome unknown", "outcome-unknown")
+        : new Error("PostgreSQL connection lost; transaction rolled back");
     const bridge = this.bridge;
     if (bridge?.nextStep && !this.failure.message.includes(bridge.nextStep)) {
       this.failure.message += ` Run ${bridge.nextStep}.`;
@@ -311,7 +314,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     }
     const result = this.request(
       { operation: "query", schema: this.schema, sql, parameters },
-      !wasTransaction || (!this.readOnlyTransaction && /^\s*COMMIT\b/i.test(sql)),
+      !wasTransaction || /^\s*COMMIT\b/i.test(sql),
     );
     const wasReadOnlyTransaction = this.readOnlyTransaction;
     this.isTransaction = result.inTransaction;

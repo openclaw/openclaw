@@ -113,18 +113,25 @@ export function runPostgresTransactionSync<T>(
 
 export function beginPostgresReadOnlyTransaction(
   db: PostgresSqlConnection,
+  lifetime: "held" | "stream" = "held",
 ): (success: boolean) => void {
   if (db.isTransaction) {
     throw new Error("A held PostgreSQL read snapshot requires an idle connection");
   }
-  assertPostgresOperationCurrent();
   let closeReadScope: (() => void) | undefined;
+  if (lifetime === "held") {
+    assertPostgresOperationCurrent();
+    closeReadScope = beginPostgresReadSnapshotScope(db);
+  }
   const end = (success: boolean) => {
     try {
       if (db.isTransaction) {
         db.exec(success ? "COMMIT" : "ROLLBACK");
       }
-    } catch {
+    } catch (error) {
+      if (lifetime === "stream") {
+        throw error;
+      }
       try {
         db.close();
       } catch {}
@@ -133,7 +140,6 @@ export function beginPostgresReadOnlyTransaction(
     }
   };
   try {
-    closeReadScope = beginPostgresReadSnapshotScope(db);
     db.exec("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   } catch (error) {
     end(false);
