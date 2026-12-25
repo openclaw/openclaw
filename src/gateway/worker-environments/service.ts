@@ -93,7 +93,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
   let maintenanceInFlight: Promise<void> | undefined;
 
   const trackOperation = createPendingPromiseTracker(activeOperations);
-  const guestQueue =
+  const guestQueue: ReturnType<typeof createGuestWorkerQueue> | undefined =
     options.guestWorkers &&
     createGuestWorkerQueue({
       route: options.guestWorkers,
@@ -102,6 +102,16 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       now,
       signal: scope.signal,
       isPaused: isReconciliationPaused,
+      wake: () => {
+        if (serviceStarted) {
+          runOutsideAsyncWorkScope(reconcileGuests);
+        }
+      },
+      scheduleLeaseWake: (delayMs, run) => {
+        if (serviceStarted && !scope.signal.aborted && !isReconciliationPaused()) {
+          scope.schedule({ id: "worker-environments:guest-lease", mode: "earliest", delayMs, run });
+        }
+      },
     });
 
   const withLock = <T>(environmentId: string, task: () => Promise<T>) =>
@@ -358,6 +368,17 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     }
   };
 
+  function reconcileGuests() {
+    if (!guestQueue || scope.signal.aborted || isReconciliationPaused()) {
+      return;
+    }
+    trackOperation(guestQueue.reconcile()).catch(() => {
+      if (!scope.signal.aborted) {
+        warn("Guest worker reconciliation failed; outstanding holds remain reserved");
+      }
+    });
+  }
+
   const reconcileOnce = (environmentId?: string) => {
     if (isReconciliationPaused()) {
       return Promise.resolve();
@@ -365,13 +386,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     if (environmentId !== undefined) {
       return trackOperation(reconcilePass(environmentId));
     }
-    if (guestQueue) {
-      trackOperation(guestQueue.reconcile()).catch(() => {
-        if (!scope.signal.aborted) {
-          warn("Guest worker reconciliation failed; outstanding holds remain reserved");
-        }
-      });
-    }
+    reconcileGuests();
     schedulePreparedRefill();
     if (options.maintainProviders && !maintenanceInFlight) {
       maintenanceInFlight = trackOperation(

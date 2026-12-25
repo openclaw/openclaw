@@ -179,9 +179,21 @@ runtime on its UTC grant day, not while waiting. Retries and cancellations must
 match the original session ID, lifecycle revision, and canonical chat address.
 The table stores only their combined digest. Older address-only tickets can
 still reconcile or expire, but cannot be rebound to a session.
-Unconfirmed launches hold capacity across restarts and session deletion until reconciled. The queue prunes
-settled tickets after seven days. Drain before downgrade: older builds ignore
-these holds.
+Unconfirmed launches hold capacity across restarts and session deletion until
+reconciled. The queue prunes settled tickets after seven days.
+
+**Before downgrading a store that has used guest tickets:** stop new guest
+admissions, stop the guest workers, and reconcile every launch and teardown
+with the provider. Do not roll back while a hold is unresolved. Draining the
+queue does not remove its table. Even when the table is empty, the pre-feature
+schema-43 database port rejects it as unknown.
+
+Keep a verified backup of the current state. To roll back, restore a verified
+backup from before the ticket table was installed, using its matching older
+binary. Test the restore on a copy first. Reconcile or replay later writes
+from the retained current state only where their owners can do so safely. If
+there is no matching backup or later writes cannot be preserved, stay on the
+new version. Do not drop the table to force the port.
 
 ### Cloud repository workspaces
 

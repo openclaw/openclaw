@@ -115,7 +115,7 @@ export function applyGuestTicketCommand(
   db: EngineConnection,
   now: number,
   command: GuestTicketCommand,
-): GuestWorkerTicket[] {
+): Array<GuestWorkerTicket & { inserted?: true }> {
   const query = ticketQuery(db);
   const live = query.selectFrom(table).where("settled_at_ms", "is", null);
   const active = live.where("granted_at_ms", "is not", null);
@@ -189,7 +189,7 @@ export function applyGuestTicketCommand(
           receipt_id: null,
         })
         .returningAll(),
-    ).rows.map(ticket);
+    ).rows.map((row) => Object.assign(ticket(row), { inserted: true as const }));
   }
   if (command.kind === "grant") {
     const { limits, operationId } = command;

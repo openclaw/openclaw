@@ -1,6 +1,11 @@
+import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../../test-utils/gateway-scheduler-clock.js";
 import type { GuestWorkerRequest, GuestWorkerRoute } from "./guest-queue.js";
 import type { GuestWorkerTicket } from "./guest-ticket.js";
 import {
@@ -48,6 +53,158 @@ function setup(overrides: Partial<GuestWorkerRoute> = {}, providerCallTimeoutMs?
 
 describe("guest worker queue", () => {
   setupWorkerEnvironmentServiceSuite();
+  it.each(["completed", "captured"] as const)(
+    "wakes short guest tickets after a %s startup snapshot without running general maintenance",
+    async (phase) => {
+      const clock = createGatewaySchedulerClock(testState.nowMs);
+      const captured = createDeferred();
+      const release = createDeferred();
+      const realSweep = testState.store.sweepGuestTickets.bind(testState.store);
+      const sweep = vi
+        .spyOn(testState.store, "sweepGuestTickets")
+        .mockImplementationOnce(async (...args) => {
+          const page = await realSweep(...args);
+          captured.resolve();
+          if (phase === "captured") {
+            await release.promise;
+          }
+          return page;
+        });
+      const launch = vi.fn<GuestWorkerRoute["launch"]>(async () => {});
+      const maintainProviders = vi.fn(async () => {});
+      const service = createService(createProvider(), {
+        scheduler: createTestGatewayScheduler(clock.clock),
+        reconcileIntervalMs: undefined,
+        maintainProviders,
+        guestWorkers: {
+          limits: { slots: 2, queueSeconds: 10, leaseSeconds: 120, dailySeconds: 240 },
+          isCurrent: () => true,
+          launch,
+          reconcile: async () => undefined,
+        },
+      });
+      const queue = service.guestQueue!;
+      const first = job(1),
+        second = job(2),
+        waiting = job(3);
+      service.start();
+      try {
+        await captured.promise;
+        if (phase === "completed") {
+          await sweep.mock.results[0]!.value;
+          await setImmediate();
+        }
+        await Promise.all([queue.submit(first), queue.submit(second)]);
+        await queue.submit(waiting);
+      } finally {
+        release.resolve();
+      }
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
+      expect(launch.mock.calls.map(([ticket]) => ticket.grantedAtMs)).toEqual([1_000, 1_000]);
+      expect(maintainProviders).toHaveBeenCalledTimes(1);
+      if (phase === "captured") {
+        expect(sweep).toHaveBeenCalledTimes(2);
+      }
+      const sweepsBeforeReplay = sweep.mock.calls.length;
+      const [queued] = await Promise.all([
+        queue.submit(waiting),
+        queue.submit(waiting),
+        queue.submit(first),
+      ]);
+      expect(sweep).toHaveBeenCalledTimes(sweepsBeforeReplay);
+      expect(queued).toMatchObject({ outcome: null, grantedAtMs: null, heldSeconds: 0 });
+      expect(launch).toHaveBeenCalledTimes(2);
+    },
+  );
+  it("hands a short lease to the oldest waiter after confirmed teardown, without a minute tick", async () => {
+    const clock = createGatewaySchedulerClock(testState.nowMs);
+    const launch = vi.fn<GuestWorkerRoute["launch"]>(async () => {});
+    const service = createService(createProvider(), {
+      scheduler: createTestGatewayScheduler(clock.clock),
+      reconcileIntervalMs: undefined,
+      guestWorkers: {
+        limits: { slots: 1, queueSeconds: 10, leaseSeconds: 5, dailySeconds: 30 },
+        isCurrent: () => true,
+        launch,
+        reconcile: async (ticket) => (ticket.stopRequested ? receipt(ticket, 5) : undefined),
+      },
+    });
+    const queue = service.guestQueue!;
+    const passes = vi.spyOn(queue, "reconcile");
+    service.start();
+    const first = job(1),
+      waiter = job(2);
+    await queue.submit(first);
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+    await Promise.all(passes.mock.results.map((result) => result.value));
+    const prior = passes.mock.calls.length;
+    await queue.submit(waiter);
+    await vi.waitFor(() => expect(passes.mock.calls.length).toBeGreaterThan(prior));
+    await Promise.all(passes.mock.results.map((result) => result.value));
+    expect(launch).toHaveBeenCalledTimes(1);
+    testState.nowMs += 5_000;
+    await clock.advanceBy(5_000);
+    await vi.waitFor(() =>
+      expect(launch.mock.calls.map(([ticket]) => ticket.operationId)).toEqual([
+        first.operationId,
+        waiter.operationId,
+      ]),
+    );
+    expect(await queue.submit(first)).toMatchObject({
+      outcome: "destroyed",
+      chargedSeconds: 5,
+      heldSeconds: 0,
+    });
+  });
+  it("does not dispatch a grant first observed after its original lease deadline", async () => {
+    const realWrite = testState.store.guestTicket.bind(testState.store);
+    vi.spyOn(testState.store, "guestTicket").mockImplementation(async (input, admit) => {
+      const result = await realWrite(input, admit);
+      if (input.kind === "grant" && result[0]?.grantedAtMs != null) {
+        testState.nowMs += 5_000;
+      }
+      return result;
+    });
+    const { queue, launch } = setup({
+      limits: { slots: 1, queueSeconds: 10, leaseSeconds: 5, dailySeconds: 30 },
+    });
+    const first = job(1);
+    await queue.submit(first);
+    await queue.reconcile();
+    expect(launch).not.toHaveBeenCalled();
+    expect(await queue.submit(first)).toMatchObject({
+      outcome: null,
+      stopRequested: true,
+      heldSeconds: 5,
+    });
+  });
+  it("defers admission until start and ignores a committed submit reply delivered after close", async () => {
+    const { service, queue, launch } = setup();
+    await queue.submit(job(1));
+    expect(launch).not.toHaveBeenCalled();
+    service.start();
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+    const committed = createDeferred(),
+      release = createDeferred();
+    const realWrite = testState.store.guestTicket.bind(testState.store);
+    vi.spyOn(testState.store, "guestTicket").mockImplementation(async (input, admit) => {
+      const result = await realWrite(input, admit);
+      if (input.kind === "submit") {
+        committed.resolve();
+        await release.promise;
+      }
+      return result;
+    });
+    const submit = queue.submit(job(2));
+    try {
+      await committed.promise;
+      service.beginClose();
+    } finally {
+      release.resolve();
+      await submit;
+    }
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
   it("leaves ordinary worker profiles outside guest admission", () => {
     expect(createService(createProvider()).guestQueue).toBeUndefined();
   });

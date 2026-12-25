@@ -64,6 +64,8 @@ export function createGuestWorkerQueue({
   signal,
   now,
   isPaused,
+  wake,
+  scheduleLeaseWake,
   providerCallTimeoutMs,
 }: {
   route: GuestWorkerRoute;
@@ -71,6 +73,8 @@ export function createGuestWorkerQueue({
   now: () => number;
   signal: AbortSignal;
   isPaused: () => boolean;
+  wake: () => void;
+  scheduleLeaseWake: (delayMs: number, run: () => void) => void;
   providerCallTimeoutMs?: number;
 }) {
   const limits = { ...route.limits };
@@ -109,13 +113,33 @@ export function createGuestWorkerQueue({
     }
     return ticket;
   };
-  async function launch(ticket: GuestWorkerTicket) {
+  let pass: Promise<void> | undefined;
+  let wakeAfterSnapshot = false;
+  function requestWake() {
+    if (pass) {
+      wakeAfterSnapshot = true;
+    } else {
+      wake();
+    }
+  }
+  function observeLease(grantedAtMs: number, heldSeconds: number) {
+    const remainingMs = grantedAtMs + heldSeconds * 1_000 - now();
+    if (remainingMs > 0) {
+      scheduleLeaseWake(remainingMs, requestWake);
+    }
+    return remainingMs;
+  }
+  async function launch(ticket: GuestWorkerTicket, grantedAtMs: number) {
+    const remainingMs = observeLease(grantedAtMs, ticket.heldSeconds);
+    if (remainingMs <= 0) {
+      await cancel(ticket);
+      requestWake();
+      return;
+    }
     const controller = new AbortController();
     launching.set(ticket.operationId, controller);
     try {
-      const deadline = AbortSignal.timeout(
-        Math.min(providerCallTimeoutMs ?? 300_000, ticket.heldSeconds * 1000),
-      );
+      const deadline = AbortSignal.timeout(Math.min(providerCallTimeoutMs ?? 300_000, remainingMs));
       const launchSignal = AbortSignal.any([signal, controller.signal, deadline]);
       await racePromiseWithAbortSignal(() => route.launch(ticket, launchSignal), launchSignal);
     } finally {
@@ -129,7 +153,7 @@ export function createGuestWorkerQueue({
     if (grantedAtMs === null) {
       return false;
     }
-    let mustStop = now() >= grantedAtMs + heldSeconds * 1_000;
+    let mustStop = !ticket.stopRequested && observeLease(grantedAtMs, heldSeconds) <= 0;
     if (!ticket.stopRequested && !mustStop) {
       try {
         mustStop = !route.isCurrent(ticket);
@@ -184,7 +208,6 @@ export function createGuestWorkerQueue({
     }
   }
   let beforeSequence: number | undefined;
-  let pass: Promise<void> | undefined;
   async function drain() {
     const errors: unknown[] = [];
     const launches: Promise<void>[] = [];
@@ -200,6 +223,10 @@ export function createGuestWorkerQueue({
         })
         .finally(() => {
           pass = undefined;
+          if (wakeAfterSnapshot) {
+            wakeAfterSnapshot = false;
+            wake();
+          }
         });
       let waiting = sweep.head;
       const fillSlots = async () => {
@@ -215,7 +242,7 @@ export function createGuestWorkerQueue({
               );
               if (grant) {
                 if (grant.grantedAtMs !== null && !grant.outcome) {
-                  launches.push(launch(grant).catch(collect));
+                  launches.push(launch(grant, grant.grantedAtMs).catch(collect));
                 }
                 continue;
               }
@@ -260,10 +287,17 @@ export function createGuestWorkerQueue({
   return {
     async submit(job: GuestWorkerRequest) {
       const request = bindJob(job);
-      const [ticket] = await store.guestTicket(
+      const [stored] = await store.guestTicket(
         { kind: "submit", job: request, queueSeconds: limits.queueSeconds },
         admission(request),
       );
+      if (!stored) {
+        return undefined;
+      }
+      const { inserted, ...ticket } = stored;
+      if (inserted) {
+        requestWake();
+      }
       return ticket;
     },
     async cancel(job: GuestWorkerRequest) {
