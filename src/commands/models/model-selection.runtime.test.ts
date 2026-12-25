@@ -376,7 +376,9 @@ it("keeps fallback accounts distinct when adding and removing the same model", a
   expectModel({ fallbacks: [work, backup] });
   expect(defaults()?.models).toEqual({ "fixture/current": {} });
   await fallback("remove", backup);
-  await expect(fallback("remove", backup)).rejects.toThrow("Fallback not found");
+  await expect(fallback("remove", `${backup}\nforged`)).rejects.toThrow(
+    `Fallback not found: ${backup}\\nforged.`,
+  );
   expectModel({ fallbacks: [work] });
 });
 

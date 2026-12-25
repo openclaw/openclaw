@@ -125,7 +125,7 @@ export async function changeFallbacksCommand(
           : existing.filter((_, index) => existingKeys[index] !== targetKey);
       if (params.action === "remove" && fallbacks.length === existing.length) {
         throw new Error(
-          `${params.notFoundLabel} not found: ${targetKey}. Run ${formatCliCommand(`openclaw ${listCommandForFallbackKey(params.key)}`)} to see configured fallbacks.`,
+          terminalText`${params.notFoundLabel} not found: ${targetKey}. Run ${formatCliCommand(`openclaw ${listCommandForFallbackKey(params.key)}`)} to see configured fallbacks.`,
         );
       }
 
