@@ -3,6 +3,7 @@ import { stopSessionExecProcesses } from "../../agents/bash-process-control.js";
 import { clearPromptCacheObservations } from "../../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { clearEmbeddedSessionPromptStates } from "../../agents/embedded-agent-runner/session-prompt-state.js";
 import { killSessionSubagentRuns } from "../../agents/subagents/registry/subagent-control-kill.js";
+import { recordUnaddedSubagentResults } from "../../agents/subagents/registry/subagent-unadded-results-notice.js";
 import { stopRetainedSessionSends } from "../../agents/tools/sessions-send-self-hold.js";
 import { retainPreparedSessionGenerationFacts } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { projectSessionSharingEntry } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
@@ -108,6 +109,11 @@ export async function stopSessionResetSubagents(
     const result = await killSessionSubagentRuns(params);
     params.assertCurrent();
     if (result.status === "error") {
+      void recordUnaddedSubagentResults({
+        requesterSessionKey: params.sessionKey,
+        requesterAgentId: params.agentId,
+        count: result.unaddedResults ?? 0,
+      });
       throw new Error(result.error);
     }
     return { stopped: result.killed, failed: 0 };

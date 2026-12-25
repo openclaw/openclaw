@@ -81,6 +81,7 @@ export async function prepareSessionSubagentKillSelection(params: {
       ...listRunsForControllerFromRuns(subagentRuns, params.sessionKey, params.agentId),
     ].map((entry) => [entry.runId, entry]),
   );
+  const resultRuns = [...runs.values()];
   const preparationErrors: string[] = [];
   const hasRetainedWork = captureSubagentRetainedWork();
   for (const entry of runs.values()) {
@@ -130,6 +131,7 @@ export async function prepareSessionSubagentKillSelection(params: {
     cfg: params.cfg,
     assertCurrent: params.assertCurrent,
     runs: runs.values(),
+    resultRuns,
     ownsRoot,
     suppressTaskDelivery: true,
     preparationErrors,

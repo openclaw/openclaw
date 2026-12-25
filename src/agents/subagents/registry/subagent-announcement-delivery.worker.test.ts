@@ -53,6 +53,7 @@ import {
   attachActiveEmbeddedRun,
   detachActiveEmbeddedRun,
 } from "./subagent-control-native.test-support.js";
+import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import * as registryHelpers from "./subagent-registry-helpers.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -122,6 +123,11 @@ beforeEach(() => {
 });
 
 const registerCompletion = announcementFixture(fixture, true);
+
+const markKilled = (runId: string) =>
+  updateRun(runId, (entry) => {
+    entry.endedReason = SUBAGENT_ENDED_REASON_KILLED;
+  });
 
 function markExecutionComplete(entry: SubagentRunRecord) {
   entry.execution = {
@@ -901,9 +907,6 @@ it.for(["missing idle", "missing busy", "valid late child"] as const)(
     const busy = mode === "missing busy";
     const validRequester = mode === "valid late child";
     const run = await registerCompletion("stop-during-requester-lookup", { cleanup: "delete" });
-    if (validRequester) {
-      fixture.announce.mockImplementation(nativeAnnounce.runSubagentAnnounceFlow);
-    }
     const deletePrepared = createDeferred();
     let lateChildAttached = false;
     const requesterEntered = createDeferred();
@@ -948,6 +951,7 @@ it.for(["missing idle", "missing busy", "valid late child"] as const)(
       completeRegistered(run);
       await withinTest(requesterEntered.promise, signal);
       expect(currentRun(run.runId)?.cleanupHandled).toBe(true);
+      await markKilled(run.runId);
       expect(
         await retireSubagentObligations(currentRun(run.runId)!, () => {}, {
           requesterNotified: true,
@@ -974,7 +978,7 @@ it.for(["missing idle", "missing busy", "valid late child"] as const)(
       await vi.waitFor(() => expect(currentRun(run.runId)).toBeUndefined(), { timeout: 25_000 });
       await fixture.settle();
       expect(deletions).toHaveLength(1);
-      expect(fixture.announce).toHaveBeenCalledTimes(validRequester ? 1 : 0);
+      expect(fixture.announce).not.toHaveBeenCalled();
       expect(turns.start).not.toHaveBeenCalled();
     } finally {
       releaseRequester.resolve();
@@ -1456,6 +1460,7 @@ it("keeps retired history cleanup scheduled while its deletion marker awaits rea
       expect(settlement.mock.calls[0]?.[0].subagent.runId).toBe(run.runId);
     });
     await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    await markKilled(run.runId);
     expect(
       await retireSubagentObligations(currentRun(run.runId)!, () => {}, {
         requesterNotified: true,
@@ -1519,6 +1524,7 @@ it.for(["known", "lost"] as const)(
     });
     await updateRun(run.runId, (entry) => {
       markExecutionComplete(entry);
+      entry.endedReason = SUBAGENT_ENDED_REASON_KILLED;
       entry.delivery = { status: "suspended", suspendedAt: Date.now(), suspendedReason: "expiry" };
       entry.completion = { required: true, resultText: "retained result", capturedAt: Date.now() };
       entry.archiveAtMs = undefined;

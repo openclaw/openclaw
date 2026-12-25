@@ -1835,7 +1835,9 @@ describe("killSubagentRunAdmin", () => {
       if (cancelled) {
         expect(fixture.wake).not.toHaveBeenCalled();
       }
-      expect(inputs).toHaveLength(attemptExitsFirst && !cancelled ? 2 : 1);
+      expect(inputs).toHaveLength(
+        cancelled ? Number(attemptExitsFirst) : attemptExitsFirst ? 2 : 1,
+      );
       await Promise.allSettled(inputs.map((input) => input.settlement.promise));
       const stored = await readFullSubagentRuns(
         captureOpenClawStateWorkerContext(),
@@ -1856,37 +1858,92 @@ describe("killSubagentRunAdmin", () => {
     }
   });
 
-  it("keeps pending delivery while a parent declines Stop", async () => {
-    const endedAt = Date.now() - 1_000;
-    const { run, storePath } = await storedRun("declined-parent-stop", {
+  it.each([
+    { stop: "declines", cleanup: "delete" },
+    { stop: "accepts", cleanup: "keep" },
+    { stop: "accepts", cleanup: "delete" },
+  ] as const)(
+    "retains a waiting $cleanup result when the parent $stop Stop",
+    async ({ stop, cleanup }) => {
+      const accepted = stop === "accepts";
+      const endedAt = Date.now() - 31 * 60_000;
+      const { run, storePath, childSessionKey } = await storedRun(`parent-${stop}-${cleanup}`, {
+        ...adminOwner,
+        ...pendingCompletion(endedAt, "retained result"),
+        cleanup,
+      });
+      const input = reserveCompletionNotice(run, storePath, "requester-session");
+      const beforeKill = vi.fn(() => {
+        expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
+        expect(tryClaimSessionControllerTask(input)).toBeUndefined();
+        return accepted;
+      });
+      const stoppedAt = Date.now();
+      const result = await killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+        beforeKill,
+      });
+      expect(beforeKill).toHaveBeenCalledOnce();
+      expect(result.unaddedResults).toBe(accepted ? 1 : undefined);
+      const current = subagentRuns.get(run.runId);
+      expect(current).toMatchObject({
+        delivery: { status: accepted ? "not_required" : "pending" },
+        completion: { resultText: "retained result" },
+      });
+      expect(loadSessionEntry({ sessionKey: childSessionKey, storePath })).toBeDefined();
+      expect(hasSubagentControllerInput(current!)).toBe(!accepted);
+      if (accepted && cleanup === "delete") {
+        expect(current?.archiveAtMs).toBeGreaterThanOrEqual(stoppedAt + 60 * 60_000);
+      }
+      if (!accepted) {
+        const claim = tryClaimSessionControllerTask(input);
+        expect(claim).toBeDefined();
+        releaseSessionControllerClaim(claim!);
+        retireSessionControllerInput(input);
+      }
+    },
+  );
+
+  it("reports a waiting result it could not drop", async () => {
+    const { run, storePath } = await storedRun("drop-rejected", {
       ...adminOwner,
-      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-      execution: {
-        status: "terminal",
-        endedAt,
-        outcome: { status: "ok" },
-        suppressSessionEffects: true,
-      },
-      expectsCompletionMessage: true,
-      completion: { required: true, resultText: "retained result", capturedAt: endedAt },
-      delivery: { status: "pending" },
+      ...pendingCompletion(Date.now() - 1_000, "retained result"),
     });
-    const beforeKill = vi.fn(() => {
-      expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
-      return false;
-    });
-    await killSessionSubagentRuns({
+    fixture.rejectRegistryWrites(
+      (row) => row.delivery?.status === "not_required",
+      "drop write rejected",
+    );
+    const result = await killSessionSubagentRuns({
       cfg: cfgWithSessionStore(storePath),
       sessionKey: run.requesterSessionKey,
       agentId: "main",
-      beforeKill,
     });
-    expect(beforeKill).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({
+      status: "error",
+      failed: 1,
+      error: expect.stringContaining("drop write rejected"),
+    });
+    expect(result.unaddedResults).toBeUndefined();
+  });
+
+  it("counts a finished result that was queued to wake the stopped parent", async () => {
+    const { run, storePath } = await storedRun("parent-wake", {
+      ...adminOwner,
+      ...pendingCompletion(Date.now() - 1_000, "retained result"),
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    const result = await killSessionSubagentRuns({
+      cfg: cfgWithSessionStore(storePath),
+      sessionKey: run.requesterSessionKey,
+      agentId: "main",
+    });
+    expect(result).toMatchObject({ status: "ok", killed: 0, unaddedResults: 1 });
     expect(subagentRuns.get(run.runId)).toMatchObject({
-      delivery: { status: "pending" },
+      suppressCompletionDelivery: true,
       completion: { resultText: "retained result" },
     });
-    expect(subagentRuns.get(run.runId)?.suppressCompletionDelivery).not.toBe(true);
   });
 
   it("retires a completed child’s pending delivery only when requested", async () => {

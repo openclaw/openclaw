@@ -565,6 +565,35 @@ it("bounds preempt settlement with a typed mutation timeout", async () => {
   expect(run).not.toHaveBeenCalled();
 });
 
+it("starts the preempt timeout after child stops finish", async () => {
+  vi.useFakeTimers();
+  const target = targetFixture("preempt-slow-stop", "preempt-slow-stop-session");
+  const childrenStopped = createDeferred();
+  const run = vi.fn(async () => "reset");
+  const mutation = mutate({
+    target,
+    kind: "reset",
+    policy: "preempt",
+    preempt: {
+      activeRun: "abort",
+      waitingInputs: "cancel",
+      cause: "reset",
+      settleTimeoutMs: 1_000,
+      stopChildren: async (applyParentStop) => {
+        await applyParentStop();
+        await childrenStopped.promise;
+        return { stopped: 0, failed: 0 };
+      },
+    },
+    run,
+  });
+  void mutation.catch(() => {});
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(run).not.toHaveBeenCalled();
+  childrenStopped.resolve();
+  await expect(mutation).resolves.toBe("reset");
+});
+
 it("reset preserves its effect source and cancels waiting input", async ({ signal }) => {
   const target = targetFixture("effect-source-reset", "effect-source-session");
   const input = reserveSource(target);

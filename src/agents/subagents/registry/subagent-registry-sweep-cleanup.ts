@@ -18,6 +18,7 @@ import {
   isDeliverySuspended,
   isSubagentDeliveryClosed,
   isSubagentRetirementSettled,
+  keepsUndeliveredSubagentResult,
 } from "./subagent-delivery-state.js";
 import { safeRemoveAttachmentsDir } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleCleanupContext } from "./subagent-registry-lifecycle-context.js";
@@ -558,7 +559,8 @@ function hasUnfinishedDeleteCleanup(entry: SubagentRunRecord): boolean {
     entry.execution.status === "terminal" &&
     entry.cleanup === "delete" &&
     entry.cleanupCompletedAt === undefined &&
-    isSubagentDeliveryClosed(entry)
+    isSubagentDeliveryClosed(entry) &&
+    !keepsUndeliveredSubagentResult(entry)
   );
 }
 

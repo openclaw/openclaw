@@ -13,6 +13,7 @@ import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-sessi
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import { captureSubagentCommands } from "./subagent-control-commands.js";
+import { holdWaitingSubagentResults } from "./subagent-control-drop-results.js";
 import { mutateSubagentRunForKill } from "./subagent-control-kill-runtime.js";
 import {
   withSubagentKillScope,
@@ -458,6 +459,7 @@ export async function killAllControlledSubagentRuns(params: {
       error: string;
       killed: 0;
       labels: string[];
+      unaddedResults?: number;
       execAborted?: boolean;
       continuationRetired?: true;
     }
@@ -539,6 +541,7 @@ export async function killSessionSubagentRuns(params: {
 
 async function killSelectedSubagentRuns(
   params: KillSelection & {
+    resultRuns?: readonly SubagentRunRecord[];
     preparationErrors?: string[];
     suppressTaskDelivery?: boolean;
     stopParentAfterCapture?: boolean;
@@ -547,13 +550,27 @@ async function killSelectedSubagentRuns(
   },
 ) {
   let accepted = true;
+  let unaddedResults = 0;
+  let waking = new Set<string>();
+  let dropErrors: string[] = [];
+  const runs = [...params.runs];
   const stopParent = async (sealRootSelection: () => void) => {
-    accepted = params.beforeKill ? await params.beforeKill(sealRootSelection) : true;
+    const waiting = params.suppressTaskDelivery
+      ? holdWaitingSubagentResults({ ...params, runs: params.resultRuns ?? runs })
+      : undefined;
+    try {
+      accepted = params.beforeKill ? await params.beforeKill(sealRootSelection) : true;
+      if (accepted && waiting) {
+        ({ dropped: unaddedResults, waking, errors: dropErrors } = await waiting.drop());
+      }
+    } finally {
+      waiting?.release();
+    }
     sealRootSelection();
   };
   const selection = params.stopParentAfterCapture
-    ? { ...params, afterCapture: stopParent }
-    : params;
+    ? { ...params, runs, afterCapture: stopParent }
+    : { ...params, runs };
   const result = await withSubagentKillScope(selection, async (scope, trees) => {
     if (!params.stopParentAfterCapture) {
       await stopParent(scope.sealRootSelection);
@@ -561,15 +578,21 @@ async function killSelectedSubagentRuns(
     const acceptedTrees = accepted ? trees : [];
     const stopped = await killSubagentRunTree({
       suppressTaskDelivery: params.suppressTaskDelivery,
-      onCancelled: params.onCancelled,
+      onCancelled: (entry) => {
+        if (waking.delete(entry.runId)) {
+          unaddedResults += 1;
+        }
+        params.onCancelled?.(entry);
+      },
       stopRequestCommands: true,
       trees: acceptedTrees,
       scope,
     });
     return { ...stopped, ...collectKillErrors(acceptedTrees) };
   });
-  result.errors.unshift(...(params.preparationErrors ?? []));
-  result.failed += params.preparationErrors?.length ?? 0;
+  const earlierErrors = [...(params.preparationErrors ?? []), ...dropErrors];
+  result.errors.unshift(...earlierErrors);
+  result.failed += earlierErrors.length;
   if (result.errors.length > 0) {
     return {
       status: "error" as const,
@@ -577,6 +600,7 @@ async function killSelectedSubagentRuns(
       failed: result.failed,
       killed: result.killed,
       labels: result.labels,
+      ...(unaddedResults > 0 ? { unaddedResults } : {}),
       ...(result.execAborted ? { execAborted: true } : {}),
       ...(result.continuationRetired ? { continuationRetired: true as const } : {}),
     };
@@ -585,6 +609,7 @@ async function killSelectedSubagentRuns(
     status: "ok" as const,
     killed: result.killed,
     labels: result.labels,
+    ...(unaddedResults > 0 ? { unaddedResults } : {}),
     ...(result.execAborted ? { execAborted: true } : {}),
     ...(result.continuationRetired ? { continuationRetired: true as const } : {}),
   };

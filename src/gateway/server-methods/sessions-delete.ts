@@ -10,6 +10,7 @@ import {
   validateSessionsDeleteParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { tryResolveAgentOperationAgentId } from "../../agents/agent-scope-config.js";
+import { releaseKeptSubagentResults } from "../../agents/subagents/registry/subagent-control-drop-results.js";
 import { SessionResetCleanupError } from "../../auto-reply/reply/session-reset-cleanup.js";
 import {
   deleteSessionEntryLifecycle,
@@ -600,6 +601,7 @@ async function deleteGatewaySessionInScope(
               });
               const deletedSessionKey = target.canonicalKey ?? key;
               await handleSessionStateSessionDeleted(deletedSessionKey, requestedAgentId);
+              await releaseKeptSubagentResults(deletedSessionKey, target.agentId);
               await failChatDeliveries({ agentId: target.agentId, sessionKey: deletedSessionKey });
               // The unqualified global shortcut still belongs to the default agent.
               if (!isSelectedNonDefaultGlobal) {
@@ -617,6 +619,9 @@ async function deleteGatewaySessionInScope(
             return result;
           },
         });
+      } catch (error) {
+        void drain?.recordUnaddedResults();
+        throw error;
       } finally {
         drain?.release();
       }

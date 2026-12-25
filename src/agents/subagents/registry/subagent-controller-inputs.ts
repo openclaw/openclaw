@@ -1,4 +1,6 @@
 import { getRuntimeConfig } from "../../../config/config.js";
+import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../../../sessions/session-controller.contracts.js";
+import { waitForSessionControllerSettlement } from "../../../sessions/session-controller.lifecycle-observation.js";
 import {
   abortSessionControllerInput,
   holdSessionControllerSourceWithdrawal,
@@ -226,6 +228,19 @@ export function captureSubagentControllerInputRetirement(entry: SubagentRunRecor
       }
     }
   };
+}
+
+export async function cancelClaimedSubagentControllerInputs(
+  entries: readonly SubagentRunRecord[],
+): Promise<void> {
+  const claimed = entries.flatMap((entry) => [...subagentControllerInputs(entry)]);
+  for (const input of claimed) {
+    abortSessionControllerInput(input, new Error("Subagent obligation retired"));
+  }
+  await waitForSessionControllerSettlement(
+    Promise.allSettled(claimed.map((input) => input.settlement.promise)).then(() => undefined),
+    SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+  );
 }
 
 export function retireSubagentCompletionControllerInput(entry: SubagentRunRecord): void {

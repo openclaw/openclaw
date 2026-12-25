@@ -38,7 +38,9 @@ import {
   isTerminalDiscardedSubagentRun,
   pendingLateExecRunId,
 } from "./subagent-delivery-state.js";
+import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
+import { updateSubagentArchiveAtMs } from "./subagent-registry-helpers.js";
 import type {
   RequesterSettleWakeEvaluation,
   RequesterSettleWakeWait,
@@ -132,9 +134,11 @@ export async function retireSubagentObligationsInContext(
     detachRequester?: boolean;
     retirePendingDelivery?: boolean;
     retirementBatch?: SubagentRetirementBatch;
+    withdrawal?: ReturnType<typeof captureSubagentControllerInputWithdrawal>;
   } = {},
 ): Promise<boolean> {
   assertCurrent();
+  let withdrawal = options.withdrawal;
   const ordinaryPending =
     options.retirePendingDelivery === true &&
     !entry.requesterSettleWake &&
@@ -153,6 +157,7 @@ export async function retireSubagentObligationsInContext(
     !pendingLateExecRunId(entry) &&
     !(options.retirePendingDelivery && requesterNotified && hasPendingRequesterDelivery(entry))
   ) {
+    withdrawal?.release();
     return false;
   }
   const batch = options.retirementBatch;
@@ -169,7 +174,6 @@ export async function retireSubagentObligationsInContext(
       context.scheduleResume(current, 0, stateContext, { waitForRegistryOutcome: true });
     }
   };
-  let withdrawal: ReturnType<typeof captureSubagentControllerInputWithdrawal>;
   let uncertain = false;
   let retiredPendingDelivery = false;
   const retirement = await mutateSubagentRuns(
@@ -193,7 +197,7 @@ export async function retireSubagentObligationsInContext(
         !wake &&
         hasPendingRequesterDelivery(current);
       if (pendingDelivery) {
-        withdrawal = captureSubagentControllerInputWithdrawal(current);
+        withdrawal ??= captureSubagentControllerInputWithdrawal(current);
         pendingDelivery = withdrawal !== undefined;
       }
       if (!wake && !detach && !pendingDelivery) {
@@ -231,6 +235,21 @@ export async function retireSubagentObligationsInContext(
         // Stop cancels remaining delivery; history already appended stays recorded.
         retiredPendingDelivery = true;
         next.delivery = { ...next.delivery, status: "not_required", disposition: undefined };
+      }
+      if (
+        options.retirePendingDelivery &&
+        continuationRetired &&
+        current.cleanup === "delete" &&
+        current.endedReason !== SUBAGENT_ENDED_REASON_KILLED
+      ) {
+        next.delivery = {
+          ...next.delivery,
+          status: "not_required",
+          disposition: undefined,
+          discardedAt: Date.now(),
+        };
+        next.retireAfterSettle = undefined;
+        updateSubagentArchiveAtMs(next, context.options.getRuntimeConfig());
       }
       if (options.retirePendingDelivery && continuationRetired && current.killReconciliation) {
         // A later completion must retain this decision when it replaces a provisional kill.

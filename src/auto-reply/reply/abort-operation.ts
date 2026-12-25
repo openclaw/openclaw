@@ -9,6 +9,7 @@ import { captureExecRequestSubagentSelection } from "../../agents/subagents/regi
 import { killAllControlledSubagentRuns } from "../../agents/subagents/registry/subagent-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { enqueueStoppedSubagentsNotice } from "../../agents/subagents/registry/subagent-stop-notice.js";
+import { recordUnaddedSubagentResults } from "../../agents/subagents/registry/subagent-unadded-results-notice.js";
 import {
   resolveInternalSessionKey,
   resolveMainSessionAlias,
@@ -430,6 +431,11 @@ export async function stopSubagentsForRequester(params: {
       labels: result.labels,
     });
   }
+  void recordUnaddedSubagentResults({
+    requesterSessionKey: requesterKey,
+    requesterAgentId: controllerAgentId,
+    count: result.unaddedResults ?? 0,
+  });
   return {
     stopped: result.killed,
     failed: result.status === "error" ? result.failed : 0,

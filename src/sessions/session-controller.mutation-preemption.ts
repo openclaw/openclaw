@@ -46,6 +46,7 @@ export type SessionMutationPolicy =
     };
 
 export type SessionMutationPreemption = {
+  stopped: Promise<unknown>;
   settlement: Promise<void>;
   timeoutMs: number | null;
   sessionKey: string;
@@ -151,6 +152,7 @@ export async function prepareSessionMutationCompetition(params: {
     return {
       waitForCompetitors: true,
       preemption: {
+        stopped: stop.completed,
         settlement,
         timeoutMs:
           options.settleTimeoutMs === undefined
@@ -190,14 +192,19 @@ export async function runPreemptedSessionMutation<T>(params: {
     preemption.kind,
   );
   const timeout = createDeferredCore<never>();
-  const timer =
-    preemption.timeoutMs === null
-      ? undefined
-      : setTimeout(() => {
-          timedOut = true;
-          timeout.reject(timeoutError);
-        }, preemption.timeoutMs);
-  timer?.unref?.();
+  let finished = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const startTimeout = () => {
+    if (preemption.timeoutMs === null || finished) {
+      return;
+    }
+    timer = setTimeout(() => {
+      timedOut = true;
+      timeout.reject(timeoutError);
+    }, preemption.timeoutMs);
+    timer.unref?.();
+  };
+  void preemption.stopped.then(startTimeout, startTimeout);
   const task = (async () => {
     const settlements = await waitUnlessAborted(
       Promise.allSettled([preemption.settlement, params.effectsSettled]),
@@ -215,6 +222,7 @@ export async function runPreemptedSessionMutation<T>(params: {
         if (timedOut) {
           throw timeoutError;
         }
+        finished = true;
         clearTimeout(timer);
         params.signal?.throwIfAborted();
         return await params.run();
@@ -225,6 +233,7 @@ export async function runPreemptedSessionMutation<T>(params: {
   try {
     return await Promise.race([task, timeout.promise]);
   } finally {
+    finished = true;
     clearTimeout(timer);
   }
 }

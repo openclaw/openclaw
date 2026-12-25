@@ -25,6 +25,7 @@ import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { findSessionControllerEntries } from "../../../sessions/session-controller.state.js";
+import { createKeyedPendingPromiseTracker } from "../../../shared/pending-promises.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -750,8 +751,20 @@ function assertHistoryDeliveryGeneration(
   }
 }
 
+const historySaves = createKeyedPendingPromiseTracker<unknown>();
+
+export async function waitForSubagentHistorySaves(runIds: Iterable<string>): Promise<void> {
+  await Promise.allSettled([...runIds].flatMap((runId) => historySaves.pending(runId)));
+}
+
 /** Returns "requesterBusy" while the requester runs; the child stays owed for a later retry. */
-export async function settleSubagentCompletionInHistory(
+export function settleSubagentCompletionInHistory(
+  params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
+): Promise<boolean | "requesterBusy"> {
+  return historySaves.track(params.subagent.runId, settleCompletionInHistory(params));
+}
+
+async function settleCompletionInHistory(
   params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
 ): Promise<boolean | "requesterBusy"> {
   const context = params.context ?? captureOpenClawStateWorkerContext();

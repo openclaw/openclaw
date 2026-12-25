@@ -17,6 +17,7 @@ import {
   isSameSubagentRunOwner,
 } from "./registry/subagent-run-generation.js";
 import { enqueueStoppedSubagentsNotice } from "./registry/subagent-stop-notice.js";
+import { recordUnaddedSubagentResults } from "./registry/subagent-unadded-results-notice.js";
 
 export async function abortControlledSubagents(params: {
   cfg: OpenClawConfig;
@@ -33,6 +34,7 @@ export async function abortControlledSubagents(params: {
   stopParentAfterCapture?: boolean;
   parentStopAccepted?: () => boolean;
   stopSource?: ExplicitRunStopSource | "talk";
+  deferUnaddedResultsNotice?: boolean;
   prepareSelection?: {
     acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"];
     prepare: () => Promise<{
@@ -215,7 +217,9 @@ export async function abortControlledSubagents(params: {
       });
     }
   };
-  let descendants: Awaited<ReturnType<typeof killAllControlledSubagentRuns>> | undefined;
+  type DescendantStop = Awaited<ReturnType<typeof killAllControlledSubagentRuns>>;
+  const nothingStopped: DescendantStop = { status: "ok", killed: 0, labels: [] };
+  let descendants: DescendantStop | undefined;
   let failure: { error: unknown } | undefined;
   try {
     if (requestSelection.runs.length === 0 && !prepare) {
@@ -280,6 +284,14 @@ export async function abortControlledSubagents(params: {
       labels: descendants?.labels ?? [],
     });
   }
+  const unaddedResults = descendants?.unaddedResults ?? 0;
+  if (!params.deferUnaddedResultsNotice) {
+    void recordUnaddedSubagentResults({
+      requesterSessionKey: controller.controllerSessionKey,
+      requesterAgentId: controller.controllerAgentId,
+      count: unaddedResults,
+    });
+  }
   if (failure && !settledNative && !descendants && !execAborted && !params.parentStopAccepted?.()) {
     throw commandErrors.length > 0
       ? new AggregateError([failure.error, ...commandErrors], "Request cancellation was incomplete")
@@ -290,7 +302,7 @@ export async function abortControlledSubagents(params: {
   }
   if (commandErrors.length > 0) {
     return {
-      ...(descendants ?? { killed: 0, labels: [] }),
+      ...(descendants ?? nothingStopped),
       killed,
       cancelledRequesters,
       status: "error" as const,
@@ -304,7 +316,7 @@ export async function abortControlledSubagents(params: {
   }
   return descendants || execAborted || killed
     ? {
-        ...(descendants ?? { status: "ok" as const, killed: 0, labels: [] }),
+        ...(descendants ?? nothingStopped),
         killed,
         cancelledRequesters,
         execAborted: execAborted || descendants?.execAborted === true,

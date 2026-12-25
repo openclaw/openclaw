@@ -20,6 +20,7 @@ import type { AgentHarness } from "../../agents/harness/types.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import * as chatAbortDescendants from "../../agents/subagents/cancel-descendants.js";
 import { getSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { waitForUnaddedSubagentResultsNotice } from "../../agents/subagents/registry/subagent-unadded-results-notice.js";
 import { releaseSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
@@ -303,6 +304,43 @@ describe("descendant cascade ownership", () => {
         mainIdentity.sessionKey,
         peekSystemEventEntries(mainIdentity.sessionKey),
       );
+    }
+  });
+
+  it("adds one note for the results a Stop of several turns left out", async () => {
+    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+    const stopDescendants = vi
+      .spyOn(chatAbortDescendants, "abortControlledSubagents")
+      .mockImplementation(async (params) => ({
+        status: "ok",
+        killed: 0,
+        labels: [],
+        cancelledRequesters: [],
+        execAborted: false,
+        unaddedResults: params.requesterTurnRunId === "first-turn" ? 1 : 2,
+      }));
+    try {
+      const respond = await stop({
+        context: createChatAbortContext({
+          sources: ["first-turn", "second-turn"].map((runId) => [
+            runId,
+            mainRun({ connId: "request-owner" }),
+          ]),
+        }),
+        request: { sessionKey: mainIdentity.sessionKey },
+        client: requestOwner,
+      });
+      expect(requireLastRespondCall(respond)[0]).toBe(true);
+      expect(stopDescendants).toHaveBeenCalledTimes(2);
+      await waitForUnaddedSubagentResultsNotice(mainIdentity.sessionKey, mainIdentity.agentId);
+      const events = await loadTranscriptEvents(mainIdentity);
+      expect(
+        events.filter(
+          (event) => asOptionalRecord(event)?.customType === "subagent-results-not-added",
+        ),
+      ).toMatchObject([{ content: expect.stringContaining("3 finished subagents") }]);
+    } finally {
+      stopDescendants.mockRestore();
     }
   });
 
