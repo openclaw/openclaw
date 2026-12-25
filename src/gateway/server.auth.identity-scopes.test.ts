@@ -1097,7 +1097,9 @@ test("keeps a personal sign-in when the same browser signs in with the shared to
     const personalToken = responseAuth(person.connected)?.deviceToken;
     expect(personalToken).toMatch(/^person\./);
 
-    const shared = await tailscale(login, { ...options, prePairDevice: false, token: "secret" });
+    const signInShared = () =>
+      tailscale(login, { ...options, prePairDevice: false, token: "secret" });
+    const shared = await signInShared();
     await expectProfile(shared.ws, GATEWAY_OWNER_PROFILE_ID);
     expect(responseAuth(shared.connected)).not.toHaveProperty("deviceToken");
     const replay = await tailscale(login, {
@@ -1108,51 +1110,64 @@ test("keeps a personal sign-in when the same browser signs in with the shared to
     expect(responseAuth(replay.connected)?.deviceToken).toBe(personalToken);
     expect((await rpcReq(person.ws, "status")).ok).toBe(true);
 
-    const added = await rpcReq<{ id: string }>(shared.ws, "cron.add", {
-      name: "Garden check",
-      schedule: { kind: "every", everyMs: 3_600_000 },
-      sessionTarget: "isolated",
-      wakeMode: "now",
-      payload: { kind: "agentTurn", message: "Check the garden." },
-      delivery: { mode: "none" },
-    });
-    expect(added, JSON.stringify(added.error)).toMatchObject({ ok: true });
-    const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
-    const snapshot = expectDefined(
-      jobs.find((job) => job.id === added.payload?.id)?.operatorSource?.source.snapshot,
-      "saved shared-token sign-in",
-    );
-    const restore = () =>
-      restoreGatewayOperatorSource({
-        snapshot,
-        context: {
-          getRuntimeConfig,
-          sharedGatewaySessionGenerationState: new SharedGatewaySessionGenerationState({
-            current: snapshot.sharedGeneration,
-            required: null,
-          }),
-        },
-        assertCurrent() {},
+    const saveWork = async (ws: WebSocket) => {
+      const added = await rpcReq<{ id: string }>(ws, "cron.add", {
+        name: "Garden check",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "Check the garden." },
+        delivery: { mode: "none" },
       });
-    (await restore()).release();
-    expect(await revokeDeviceToken({ deviceId, role: "operator" })).toMatchObject({ ok: true });
-    await expect(restore()).rejects.toThrow("The sign-in it was started with is no longer valid");
+      expect(added, JSON.stringify(added.error)).toMatchObject({ ok: true });
+      const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
+      const snapshot = expectDefined(
+        jobs.find((job) => job.id === added.payload?.id)?.operatorSource?.source.snapshot,
+        "saved shared-token sign-in",
+      );
+      return () =>
+        restoreGatewayOperatorSource({
+          snapshot,
+          context: {
+            getRuntimeConfig,
+            sharedGatewaySessionGenerationState: new SharedGatewaySessionGenerationState({
+              current: snapshot.sharedGeneration,
+              required: null,
+            }),
+          },
+          assertCurrent() {},
+        });
+    };
+    const ended = "The sign-in it was started with is no longer valid";
+    const browser = { deviceId, role: "operator" };
 
+    const beforeRotation = await saveWork(shared.ws);
+    (await beforeRotation()).release();
+    expect(await rotateDeviceToken(browser)).toMatchObject({ ok: true });
+    await expect(beforeRotation()).rejects.toThrow(ended);
+
+    const beforeApproval = await saveWork((await signInShared()).ws);
+    (await beforeApproval()).release();
+    expect(await revokeDeviceToken(browser)).toMatchObject({ ok: true });
+    await expect(beforeApproval()).rejects.toThrow(ended);
     const paired = expectDefined(await getPairedDevice(deviceId), "revoked browser");
     const pending = await requestDevicePairing({
-      deviceId,
+      ...browser,
       publicKey: paired.publicKey,
-      role: "operator",
       scopes: UPGRADE_SCOPES,
       clientId: CONTROL_UI_CLIENT.id,
       clientMode: CONTROL_UI_CLIENT.mode,
     });
-    const approved = await approveDevicePairing(pending.request.requestId, {
-      callerScopes: ["operator.admin"],
-    });
-    expect(approved?.status).toBe("approved");
-    expect((await getPairedDevice(deviceId))?.tokens?.operator?.revokedAtMs).toBeUndefined();
-    await expect(restore()).rejects.toThrow("The sign-in it was started with is no longer valid");
+    expect(
+      await approveDevicePairing(pending.request.requestId, { callerScopes: ["operator.admin"] }),
+    ).toMatchObject({ status: "approved" });
+    await expect(beforeApproval()).rejects.toThrow(ended);
+
+    const beforeSecondRevoke = await saveWork((await signInShared()).ws);
+    (await beforeSecondRevoke()).release();
+    expect(await revokeDeviceToken(browser)).toMatchObject({ ok: true });
+    expect(await rotateDeviceToken(browser)).toMatchObject({ ok: true });
+    await expect(beforeSecondRevoke()).rejects.toThrow(ended);
   });
 });
 
