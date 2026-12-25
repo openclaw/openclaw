@@ -21,7 +21,7 @@ Automations run inside the Gateway, so the Gateway must be running for schedules
 - A job targeting `session:<key>` waits until that conversation is idle.
 - Up to eight jobs run at once, or up to 16 if at least 1 GiB of memory is free. More due jobs wait. A provider rate limit or overload can lower the limit for that provider's jobs until it recovers.
 - A job that cannot start yet retries after 30 seconds, then at growing intervals up to five minutes. The Automations page shows the reason and next retry, and warns after five attempts.
-- An automation runs as its owner, whoever edits it or starts it. Each run uses the access the owner has at that moment, and never more than they had when they saved the job. If the owner no longer exists, it does not run. See [Who a job runs as](/automation/cron-jobs/managing-jobs#who-a-job-runs-as).
+- An automation runs as its owner, whoever edits it or starts it. Each run uses the access the owner had when the job was last saved, limited by their current role. If the owner no longer exists, it does not run. See [Who a job runs as](/automation/cron-jobs/managing-jobs#who-a-job-runs-as).
 
 **While running**
 
