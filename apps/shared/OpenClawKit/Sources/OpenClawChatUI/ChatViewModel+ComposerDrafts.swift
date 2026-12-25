@@ -95,6 +95,7 @@ extension OpenClawChatViewModel {
         to replacement: OpenClawChatViewModel) -> @MainActor () -> OpenClawChatViewModel?
     {
         replacement.input = self.input
+        replacement.sessionPresence.mentionPicks = self.composerMentionPicks
         let resolve = replacement.composerModelResolver()
         self.composerDraftSync.replacementComposer = resolve
         return resolve
@@ -383,7 +384,7 @@ extension OpenClawChatViewModel {
                     restoring: failure)
                 if case .moved = result {
                     // Edit retires an older restore notice; set before a switch can return early.
-                    self.composerNoticesBySession[key] = notice
+                    self.composerNoticesBySession[key] = notice.map(ComposerNotice.restored)
                 }
                 // After a switch the stored draft already has the move; the
                 // unbind save carried the merged composer.
@@ -431,9 +432,31 @@ extension OpenClawChatViewModel {
         }
     }
 
+    enum ComposerNotice {
+        case restored(String)
+        case missingAttachment(String)
+
+        var text: String {
+            switch self {
+            case let .restored(text), let .missingAttachment(text): text
+            }
+        }
+    }
+
     /// Why a restored message is back in this session's composer; cleared by the next edit or send.
     public var composerNotice: String? {
-        self.composerNoticesBySession[self.visibleComposerKey]
+        self.composerNoticesBySession[self.visibleComposerKey]?.text
+    }
+
+    var inlineComposerNotice: String? {
+        #if os(iOS)
+        guard case let .missingAttachment(text) = self.composerNoticesBySession[self.visibleComposerKey] else {
+            return nil
+        }
+        return text
+        #else
+        return self.composerNotice
+        #endif
     }
 
     func clearComposerNotice() {
@@ -572,9 +595,12 @@ extension OpenClawChatViewModel {
         self.composerDraftStorage.positions = positions
         self.composerDraftKey = key
         if text != typed {
+            let picks = history.isRecalling ? history.stashedPicks : self.composerMentionPicks
+            let offset = text.utf16.count - typed.utf16.count
             history.resetNavigation()
             self.inputHistoriesBySession[key] = history
             self.applyComposerDraft(text: text, attachments: loaded + typedAttachments)
+            self.sessionPresence.mentionPicks = picks.map { $0.shifted(by: offset) }
         } else {
             self.applyComposerDraft(text: self.input, attachments: loaded + typedAttachments)
         }

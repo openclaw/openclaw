@@ -5,6 +5,7 @@ import path from "node:path";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { saveRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { createFixtureLifetime } from "openclaw/plugin-sdk/test-env";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -87,6 +88,7 @@ async function listenSmsTestServer(server: ReturnType<typeof createServer>): Pro
 
 afterEach(async () => {
   const failures: unknown[] = [];
+  const directories = stateDirs.splice(0).toReversed();
   const fixtures = heldFixtures.splice(0);
   for (const fixture of fixtures) {
     fixture.retire();
@@ -94,11 +96,6 @@ afterEach(async () => {
   for (const callbacks of [
     () => fixtures.map((fixture) => fixture.drain),
     () => disposers.splice(0).toReversed(),
-    () =>
-      stateDirs
-        .splice(0)
-        .toReversed()
-        .map((stateDir) => () => rm(stateDir, { recursive: true, force: true })),
   ]) {
     for (const dispose of callbacks()) {
       try {
@@ -109,6 +106,18 @@ afterEach(async () => {
     }
   }
   vi.useRealTimers();
+  try {
+    await closeOpenClawStateDatabaseAsync();
+    for (const stateDir of directories) {
+      try {
+        await rm(stateDir, { recursive: true, force: true });
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+  } catch (error) {
+    failures.push(error);
+  }
   if (failures.length) {
     throw new AggregateError(failures, "SMS ingress fixture cleanup failed");
   }

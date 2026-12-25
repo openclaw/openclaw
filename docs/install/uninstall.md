@@ -31,6 +31,11 @@ If the service cannot be removed, state and workspaces are kept and the command 
 with an error. It also stops if it cannot remove shell completion from a shell profile.
 Fix the reported problem and retry.
 
+On macOS, removing the service does not delete its log. `openclaw uninstall` and
+`openclaw gateway uninstall` print where it is: `~/Library/Logs/openclaw/gateway.log`, or
+`gateway-<profile>.log` for a profile. The node service log is `node.log` or
+`node-<profile>.log` in the same directory. Delete the file yourself if you do not need it.
+
 Preview what will be removed (safe):
 
 ```bash

@@ -236,6 +236,7 @@ export type UiSettings = {
   dismissedReadOnlyConfigNotice?: string;
   openLinksInControlUiBrowser?: boolean;
   openLinksExternally?: boolean;
+  openGitHubLinksExternally?: boolean;
 };
 
 export type UiPreferences = Omit<UiSettings, "token">;

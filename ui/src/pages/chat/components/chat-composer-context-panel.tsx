@@ -258,30 +258,33 @@ export function ChatComposerContextPanel(
   };
   const details = (total: () => SessionCostTotal | null = () => null) => (
     <>
-      <div class="context-usage__actions">
-        <button
-          type="button"
-          class="context-usage__open"
-          disabled={!props.onOpenContext}
-          onClick={() => props.onOpenContext?.()}
-        >
-          {t("chat.sessionDetails.contextOpen")}
-          <Icon name="chevronRight" />
-        </button>
-        <ContextCompactButton
-          onCompact={props.onCompact}
-          compactionStatus={props.compactionStatus}
-          runActive={props.runActive}
-          connected={props.connected !== false}
-        />
-      </div>
+      <Show when={props.onOpenContext || props.onCompact}>
+        <div class="context-usage__actions">
+          <Show when={props.onOpenContext}>
+            <button
+              type="button"
+              class="context-usage__open"
+              onClick={() => props.onOpenContext?.()}
+            >
+              {t("chat.sessionDetails.contextOpen")}
+              <Icon name="chevronRight" />
+            </button>
+          </Show>
+          <ContextCompactButton
+            onCompact={props.onCompact}
+            compactionStatus={props.compactionStatus}
+            runActive={props.runActive}
+            connected={props.connected !== false}
+          />
+        </div>
+      </Show>
       <div class="context-usage__separator" />
 
       <UsageTable total={total} />
     </>
   );
   return (
-    <section class="context-usage__popover" aria-label={t("chat.composer.contextUsage.title")}>
+    <>
       <Show when={props.model}>
         {(context) => (
           <>
@@ -334,6 +337,6 @@ export function ChatComposerContextPanel(
           {t("chat.composer.contextUsage.quotaAccountUnknown")}
         </p>
       </Show>
-    </section>
+    </>
   );
 }

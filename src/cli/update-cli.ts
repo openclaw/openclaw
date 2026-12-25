@@ -7,7 +7,9 @@ import { withoutFileLogging } from "../logging/state.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { CheckReleaseResult } from "../update/check-release.js";
-import { inheritOptionFromParent } from "./command-options.js";
+import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
+import { formatCliCommand } from "./command-format.js";
+import { inheritOptionFromParent, listExplicitOptionFlagsExcept } from "./command-options.js";
 import { CliArgumentError, ExpectedCliError } from "./expected-cli-error.js";
 import { formatHelpExamples } from "./help-format.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
@@ -292,7 +294,11 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
         reason: expired.message,
         surfaces: [],
       };
-      const deadline = setTimeout(() => controller.abort(expired), timeoutMs);
+      const cancelDeadline = scheduleAbsoluteDeadline(
+        performance.now() + timeoutMs,
+        () => controller.abort(expired),
+        () => performance.now(),
+      );
       let result = timeoutResult;
       try {
         const { withSqliteReadOnlyWorkerScope } =
@@ -311,7 +317,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
           throw error;
         }
       } finally {
-        clearTimeout(deadline);
+        cancelDeadline();
         releaseExitGate();
         finished.resolve();
       }
@@ -596,6 +602,12 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
     )
     .action(
       createUpdateLeafAction(async (opts, command) => {
+        const [unsupported] = listExplicitOptionFlagsExcept(update, new Set(["json", "timeout"]));
+        if (unsupported) {
+          throw new CliArgumentError(
+            `${unsupported} is not supported for \`openclaw update status\`. Run \`${formatCliCommand("openclaw update status")}\` instead.`,
+          );
+        }
         const { updateStatusCommand } = await import("./update-cli/status.js");
         await updateStatusCommand({
           json: Boolean(opts.json) || inheritedUpdateJson(command),

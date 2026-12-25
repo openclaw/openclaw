@@ -120,7 +120,7 @@ export async function projectUsageCostQuartersInWorker(params: {
   readFreshness: (
     markers: readonly SqliteSessionFileMarker[],
   ) => Promise<Array<{ mtimeMs: number; generation: string | null } | undefined>>;
-  isCacheStore: (marker: SqliteSessionFileMarker) => boolean;
+  isCacheStore: (marker: SqliteSessionFileMarker) => boolean | undefined;
   readCache: <T>(read: (db: EngineConnection) => T, empty: () => T) => Promise<T>;
   scan: Parameters<typeof readUsageCostReportEntry>[0]["scan"];
   throwIfCancelled: () => void;
@@ -495,7 +495,7 @@ export async function projectUsageCostQuartersInWorker(params: {
             }
           }
           const kept = reportSources
-            ? readKeptUsageSourcesInDatabase(db, operation, params.isCacheStore)
+            ? readKeptUsageSourcesInDatabase(db, operation, params.isCacheStore).kept
             : [];
           const keptSessions = new Set(kept.map((source) => source.session_id));
           const checked = overviewRead.checked;

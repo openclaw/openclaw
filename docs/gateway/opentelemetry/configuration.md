@@ -63,6 +63,7 @@ Nothing is exported until `diagnostics.otel.enabled` is `true`.
 | `metricNamePrefix`                                  | string  | `openclaw.`     | Replaces the prefix of OpenClaw metrics.                                                                                                                        |
 | `captureContent`                                    | boolean | `false`         | Exports prompt, reply and tool content. Read [Privacy and content capture](/gateway/opentelemetry/privacy-and-trace-context#privacy-and-content-capture) first. |
 | `controlUi`                                         | boolean | `false`         | [Traces the Control UI](#trace-the-control-ui) in the browser.                                                                                                  |
+| `postgresTraceComment`                              | boolean | `false`         | Adds the [trace parent](/gateway/opentelemetry/spans-and-events#gateway-spans) to sampled PostgreSQL store queries.                                             |
 
 `metricNamePrefix` includes the separator: `"acme."` exports `openclaw.tokens` as `acme.tokens`, and `""` exports `tokens`. It must start with an ASCII letter, use only letters, digits, underscores, dots, hyphens and slashes, and have at most 128 characters. `gen_ai.*` metrics keep their names. Changing the prefix renames your metric series, so update dashboards and alerts.
 
@@ -88,6 +89,14 @@ Config keys win over environment variables. A signal-specific variable wins over
 | `OTEL_LOG_LEVEL`                                                                                                                                                                                                                  | Not applied by the plugin. A preloaded SDK can use it.                                                                                                   |
 | `OTEL_SEMCONV_STABILITY_OPT_IN`                                                                                                                                                                                                   | `gen_ai_latest_experimental` uses the latest GenAI span names, `CLIENT` span kind, and `gen_ai.provider.name` instead of `gen_ai.system`.                |
 | `OPENCLAW_OTEL_PRELOADED`                                                                                                                                                                                                         | `1` when another preload or host process already registered OpenTelemetry. The plugin then uses those trace and metric providers and never changes them. |
+
+When several Gateways share a collector, use `service.instance.id` to match Gateway and Control UI spans. By default it identifies the running Gateway process, and `service.version` is the OpenClaw version. For a stable label across restarts, set a unique ID for each Gateway:
+
+```bash
+export OTEL_RESOURCE_ATTRIBUTES=service.instance.id=gateway-blue,deployment.environment.name=production
+```
+
+`OTEL_RESOURCE_ATTRIBUTES` requires the `env` detector, which is enabled by default. If you customize `OTEL_NODE_RESOURCE_DETECTORS`, keep `env` in the list. Put it after `serviceinstance` if you use both, so your configured ID takes precedence.
 
 ### Migrate from Jaeger propagation
 
@@ -127,15 +136,15 @@ Set `diagnostics.otel.controlUi: true` to follow a Control UI click through the 
 
 - **Who is traced.** Only Control UI clients with `operator.write`. Reload the page to resume tracing after a client switches Gateway, reconnects without that scope, or the option was off.
 - **Not available** with `OPENCLAW_OTEL_PRELOADED=1` or `OTEL_SDK_DISABLED=true`.
-- **Collector access.** The browser sends its data to the Gateway, which exports it as `<serviceName>-control-ui`. Browsers never see the collector endpoint.
+- **Collector access.** The browser sends its data to the Gateway, which exports it as `<serviceName>-control-ui`. Browser spans inherit the Gateway’s service instance ID, version, namespace, deployment environment name, host name and process ID when available. They do not inherit the machine ID, command arguments or other resource attributes. Browsers never see the collector endpoint.
 - **Sampling.** `sampleRate` applies to whole browser sessions. A changed rate applies to new sessions. A sampler that keeps nothing also turns Control UI tracing off.
 - **Logs.** With `logs` on and `logsExporter` `otlp` or `both`, JS errors, web vitals and session events become log records with `openclaw.source=control-ui`. Error messages need `captureContent`. See [privacy](/gateway/opentelemetry/privacy-and-trace-context#control-ui-browser-telemetry).
 
-| Browser span                          | What it covers                                                                                                                                                                                                             |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ui.click`, `ui.keydown`, `ui.submit` | An interaction that starts a Gateway request within 250 ms. Ends with its last request, or later if the page stays busy. In Chromium it has `ui.longtask.count`, `ui.longtask.total_ms` and `ui.longtask.max_ms`.          |
-| `gateway.rpc <method>`                | One Gateway request. Failures have `rpc.error_code`. Requests the UI cancels have `rpc.outcome=aborted` and no error status.                                                                                               |
-| `ui.chat.reply`                       | The wait from sending a chat message until the reply starts. `ui.chat.outcome` is `first_output`, `final`, `error`, `aborted` or `timeout` (after 120 s). An `accepted` event marks when the Gateway accepted the message. |
-| `ui.gateway.connect`                  | One reconnect, with `ui.gateway.reconnect`, `ui.gateway.retries` and `ui.gateway.error_code`.                                                                                                                              |
+| Browser span                          | What it covers                                                                                                                                                                                                                               |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ui.click`, `ui.keydown`, `ui.submit` | An interaction that starts a Gateway request, including a chat send after preparation. Ends with its last request, or later if the page stays busy. In Chromium it has `ui.longtask.count`, `ui.longtask.total_ms` and `ui.longtask.max_ms`. |
+| `gateway.rpc <method>`                | One Gateway request. Failures have `rpc.error_code`. Requests the UI cancels have `rpc.outcome=aborted` and no error status.                                                                                                                 |
+| `ui.chat.reply`                       | The wait from sending a chat message until the reply starts. `ui.chat.outcome` is `first_output`, `final`, `error`, `aborted` or `timeout` (after 120 s). An `accepted` event marks when the Gateway accepted the message.                   |
+| `ui.gateway.connect`                  | One reconnect, with `ui.gateway.reconnect`, `ui.gateway.retries` and `ui.gateway.error_code`.                                                                                                                                                |
 
-A request that starts inside a click's 250 ms window is counted under that click, even when something else triggered it.
+While an interaction still admits requests, requests started within 250 ms of it or its most recent request join that interaction, even when something else triggered them. A newer interaction normally becomes the parent for new requests. An ordinary composer send retains its original submitting interaction through asynchronous preparation for up to 10 seconds, even if you click elsewhere meanwhile. A delayed send does not reopen ordinary request admission. A submission that never sends does not create an interaction span by itself.

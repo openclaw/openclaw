@@ -33,7 +33,7 @@ The rest of this page applies when no profile is required.
 5. Approve the launch when prompted. If you deny it, nothing starts.
 
 <Warning>
-Approval lets Codex run processes and use files anywhere the node's OS account can. The workspace sets only the starting directory. Use a separate low-privilege account if you need isolation.
+Approving the launch does not override [Codex's native execution permissions](/plugins/codex-harness/placement#native-execution-permissions). The workspace is not an OS sandbox. Use a separate low-privilege node account to limit what the exec-server itself can access.
 </Warning>
 
 Limits:

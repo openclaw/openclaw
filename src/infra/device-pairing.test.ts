@@ -572,6 +572,24 @@ describe("device pairing tokens", () => {
     await expect(verify(rotated.token, "new-generation")).resolves.toEqual({ ok: true, issuer });
   });
 
+  test("replaces an outdated personal token that did not come from a trusted proxy", async () => {
+    await pairDevice(["operator.read"], browserIdentity);
+    const signIn = (generation: string) =>
+      ensureDeviceToken({
+        deviceId: "browser-device-1",
+        role: "operator",
+        scopes: ["operator.read"],
+        person: {
+          profileId: "person-1",
+          deviceScopes: ["operator.read"],
+          authPolicy: { generation, grantGeneration: "", authMethod: "tailscale" },
+        },
+      });
+    const issued = requireValue(await signIn("old"), "personal token");
+    const replaced = requireValue(await signIn("new"), "replacement token");
+    expect(replaced.token).not.toBe(issued.token);
+  });
+
   test("keeps ambiguous legacy device tokens valid across shared gateway auth rotation", async () => {
     const token = await setupOperatorToken(["operator.read"]);
     const params = { deviceId: "device-1", role: "operator", scopes: ["operator.read"] };

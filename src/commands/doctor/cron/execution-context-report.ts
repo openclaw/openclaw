@@ -21,8 +21,7 @@ export type ScheduledContextReport = {
   pauses: Array<{
     job: JobRef;
     parentSessionKey: string;
-    cause: "removed" | "archived" | "worktree-missing";
-    worktreePath?: string;
+    cause: "removed" | "archived";
   }>;
   unbound: Array<{ job: JobRef; parentSessionKey: string }>;
   runtimeOwner: Array<{ job: JobRef; cliBackend: string }>;
@@ -68,7 +67,6 @@ export function classifyScheduledJob(
         job: ref,
         parentSessionKey: result.parentSessionKey,
         cause: result.reason,
-        ...(result.worktreePath ? { worktreePath: result.worktreePath } : {}),
       });
     }
     return;
@@ -126,7 +124,6 @@ function describeLostField(change: LostField): string {
 const PAUSE_CAUSE: Record<ScheduledContextReport["pauses"][number]["cause"], string> = {
   removed: "was removed",
   archived: "is archived",
-  "worktree-missing": "has a missing worktree",
 };
 
 function section(heading: string, lines: string[], footer?: string): string[] {
@@ -150,9 +147,7 @@ export function formatScheduledContextReport(report: ScheduledContextReport): st
       `${pluralize(report.pauses.length, "automation")} will pause at the next run because the conversation that created ${report.pauses.length === 1 ? "it" : "them"} is unavailable:`,
       report.pauses.map(
         (entry) =>
-          `- ${label(entry.job)}: \`${entry.parentSessionKey}\` ${PAUSE_CAUSE[entry.cause]}${
-            entry.worktreePath ? ` (\`${entry.worktreePath}\`)` : ""
-          }`,
+          `- ${label(entry.job)}: \`${entry.parentSessionKey}\` ${PAUSE_CAUSE[entry.cause]}`,
       ),
       `  Restore the conversation and run ${formatCliCommand("openclaw automations enable <id>")} after a pause, or recreate the automation from another conversation.`,
     ),

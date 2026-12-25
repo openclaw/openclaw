@@ -437,8 +437,8 @@ describe("pw-tools-core aria snapshot storage", () => {
   );
 
   it("stores only complete refs after truncating ai snapshots", async () => {
-    const first = '- button "Visible" [ref=e1]';
-    const second = `- button "Hidden ${"X".repeat(100)} 🙂" [ref=e2]`;
+    const first = '- button "Visible" [ref=f3e1]';
+    const second = `- button "Hidden ${"X".repeat(100)} 🙂" [ref=f3e2]`;
     const marker = "[...TRUNCATED - page too large]";
     const ariaSnapshotMock = vi.fn().mockResolvedValue(`${first}\n${second}`);
     const page = makeAriaSnapshotPage(ariaSnapshotMock);
@@ -450,12 +450,12 @@ describe("pw-tools-core aria snapshot storage", () => {
     });
 
     expect(result).toMatchObject({ snapshot: `${first}\n\n${marker}`, truncated: true });
-    expect(result.refs).toEqual({ e1: { role: "button", name: "Visible" } });
+    expect(result.refs).toEqual({ f3e1: { role: "button", name: "Visible" } });
     expect(publishRefs).toHaveBeenLastCalledWith({
       page,
       cdpUrl: target.cdpUrl,
       targetId: target.targetId,
-      refs: { e1: { role: "button", name: "Visible" } },
+      refs: { f3e1: { role: "button", name: "Visible" } },
       mode: "aria",
     });
   });

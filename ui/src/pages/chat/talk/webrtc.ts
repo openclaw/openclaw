@@ -289,9 +289,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           return;
         }
         try {
+          this.stop({ emitClosed: false });
           this.ctx.callbacks.onStatus?.("idle");
         } finally {
-          this.stop();
+          this.ctx.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
         }
         return;
       case "input_transcript.added":

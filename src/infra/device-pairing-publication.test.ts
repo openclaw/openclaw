@@ -30,7 +30,9 @@ import {
 } from "./device-pairing-node.js";
 import {
   captureDevicePairingPublication,
+  findPublishedNodePairingLifetime,
   getPublishedPairedDeviceBinding,
+  peekPublishedNodePairingLifetime,
 } from "./device-pairing-publication.js";
 import { readDevicePairingNodeSnapshot } from "./device-pairing-store-readonly.js";
 import { persistDevicePairingStoreState } from "./device-pairing-store.js";
@@ -298,31 +300,64 @@ test.for([
   },
 );
 
-test("requires a fresh snapshot for untouched rows after uncertain settlement", async () => {
-  const { node } = await seedOther();
-  const { admission } = captureOpenClawStateWorkerContext({
-    env: { ...process.env, OPENCLAW_STATE_DIR: baseDir },
-  });
-  const publication = captureDevicePairingPublication(admission);
-  expect(publication.readDevice("node")).toEqual(node);
-  const stopped = createDeferredCore();
-  publication.beginMutation().finish(false, stopped.promise);
-  publication.beginMutation().publish({
-    kind: "devicePairing",
-    beforeRevision: "previous",
-    revision: "current",
-    changed: [],
-  });
-  stopped.resolve();
-  await stopped.promise;
-  expect(publication.readDevice("node")).toBeUndefined();
-  expect(publication.readNodes()).toBeUndefined();
-  expect(() => getPublishedPairedDeviceBinding("node", baseDir)).toThrow(
-    /current worker publication/,
-  );
-  await readDevicePairingNodeSnapshot(baseDir);
-  expect(getPublishedPairedDeviceBinding("node", baseDir)).not.toBeNull();
-});
+test.each(["empty", "other device"] as const)(
+  "requires a fresh snapshot for untouched rows after uncertain settlement (%s delta)",
+  async (delta) => {
+    const { node, other } = await seedOther();
+    const changed =
+      delta === "empty"
+        ? []
+        : [
+            {
+              deviceId: other.deviceId,
+              binding: getPublishedPairedDeviceBinding(other.deviceId, baseDir),
+              device: { ...other, lastSeenAtMs: 2 },
+            },
+          ];
+    const { admission } = captureOpenClawStateWorkerContext({
+      env: { ...process.env, OPENCLAW_STATE_DIR: baseDir },
+    });
+    const publication = captureDevicePairingPublication(admission);
+    expect(publication.readDevice("node")).toEqual(node);
+    const lifetimes = () =>
+      inState(async () => [
+        findPublishedNodePairingLifetime("node"),
+        peekPublishedNodePairingLifetime("node"),
+      ]);
+    const [held, cached] = await lifetimes();
+    expect(held).toBeDefined();
+    expect(cached).toBe(held);
+    const stopped = createDeferredCore();
+    publication.beginMutation().finish(false, stopped.promise);
+    const uncertain = await lifetimes();
+    publication.beginMutation().publish({
+      kind: "devicePairing",
+      beforeRevision: "previous",
+      revision: "current",
+      changed,
+    });
+    stopped.resolve();
+    await stopped.promise;
+    if (delta === "other device") {
+      expect(publication.readDevice(other.deviceId)?.lastSeenAtMs).toBe(2);
+    }
+    expect(publication.readDevice("node")).toBeUndefined();
+    expect(publication.readNodes()).toBeUndefined();
+    expect(() => getPublishedPairedDeviceBinding("node", baseDir)).toThrow(
+      /current worker publication/,
+    );
+    const unrelated = await lifetimes();
+    expect({ uncertain, unrelated }).toEqual({
+      uncertain: [undefined, undefined],
+      unrelated: [undefined, undefined],
+    });
+    await readDevicePairingNodeSnapshot(baseDir);
+    expect(getPublishedPairedDeviceBinding("node", baseDir)).not.toBeNull();
+    const [confirmed, confirmedCache] = await lifetimes();
+    expect(confirmed).toBe(held);
+    expect(confirmedCache).toBe(held);
+  },
+);
 
 test.each(["lookup", "pending read", "token revocation"] as const)(
   "keeps unrelated node authority when a %s publishes a revision the cache missed",

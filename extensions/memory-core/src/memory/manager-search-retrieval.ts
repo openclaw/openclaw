@@ -341,13 +341,16 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     if (result.path.error) {
       log.warn(`memory search: path keyword query failed: ${result.path.error}`);
     }
-    const bodyResults = result.body.rows;
-    const pathResults = result.path.rows;
+    const bodyResults = result.body.rows.map((entry) => Object.assign(entry, { pathScore: 0 }));
     const merged = this.mergeKeywordSearchHits(
-      [bodyResults.map((entry) => Object.assign(entry, { pathScore: 0 })), pathResults],
+      [bodyResults.slice(0, limit), result.path.rows],
       exactPathQuery,
     );
-    const results = this.limitKeywordSearchHits(merged, limit);
+    const selected = this.limitKeywordSearchHits(merged, limit);
+    const results = this.mergeKeywordSearchHits(
+      [selected, bodyResults.slice(limit)],
+      exactPathQuery,
+    ).toSorted(compareKeywordSearchHits);
     return result.recallData ? this.applyRecallMetadata(results, result.recallData) : results;
   }
 

@@ -57,7 +57,7 @@ import {
   sessionWorkspaceForHost,
 } from "./components/chat-session-workspace-state.ts";
 import { createInputHistoryNavigation } from "./input-history-request.ts";
-import { handleChatDraftChange, resetChatInputHistoryNavigation } from "./input-history.ts";
+import { cancelChatInputRecall, handleChatDraftChange } from "./input-history.ts";
 import {
   activeQueuedMessageEdit,
   beginQueuedMessageEdit,
@@ -286,7 +286,7 @@ export function createPageState(
       historyLoad: loadChatHistory(state, { supersedeInFlight: true, fresh: true }),
     });
   state.resetToolStream = () => resetToolStream(state);
-  state.resetChatInputHistoryNavigation = () => resetChatInputHistoryNavigation(state);
+  state.resetChatInputHistoryNavigation = () => cancelChatInputRecall(state);
   state.scrollToBottom = (options) => {
     resetChatScroll(state);
     scheduleChatScroll(state, true, Boolean(options?.smooth), { source: "manual" });

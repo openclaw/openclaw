@@ -1,13 +1,21 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { observeCandidateGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
+import { buildEmbeddedAttemptToolRunContext } from "../../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
+import {
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
+import { getReplyPayloadMetadata } from "../reply-payload.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
+import { buildEmbeddedRunContext } from "./agent-runner-utils.js";
 import {
   createFollowupTurnTestTurn as createTurn,
   executeFollowupTurnForTest as executeFollowupTurn,
@@ -100,6 +108,36 @@ describe("executeFollowupTurn queue overflow notice", () => {
 });
 
 describe("executeFollowupTurn", () => {
+  it.each([
+    ["telegram", "direct", "123", "telegram:123"],
+    ["telegram", "group", "-100456", "telegram:-100456"],
+    ["feishu", "direct", "oc_chat", "user:ou_sender"],
+    ["telegram", "group", undefined, "telegram:-100789"],
+  ] as const)(
+    "keeps the captured chat separate from the requester and route for queued %s %s tools (%s)",
+    async (channel, chatType, chatId, to) => {
+      const turn = createTurn();
+      turn.queued.originatingChannel = channel;
+      turn.queued.originatingChatType = chatType;
+      turn.queued.originatingChatId = chatId;
+      turn.queued.originatingTo = to;
+      turn.queued.originatingThreadId = chatType === "group" ? 42 : undefined;
+      const { sessionCtx } = await executeTestTurn({ turn });
+      const plugin = createChannelTestPluginBase({ id: channel });
+      const registry = createTestRegistry([{ pluginId: channel, plugin, source: "test" }]);
+      const embedded = withPluginRuntimeRegistryScope(registry, () =>
+        buildEmbeddedRunContext({ run: turn.queued.run, sessionCtx, hasRepliedRef: undefined }),
+      );
+      expect(buildEmbeddedAttemptToolRunContext(embedded)).toMatchObject({
+        nativeChannelId: chatId,
+        senderId: "user-1",
+        agentAccountId: "acct-1",
+        messageTo: to,
+        messageThreadId: turn.queued.originatingThreadId,
+      });
+    },
+  );
+
   it.each(["edit", "failure", "delete"])("keeps history on queued opener %s", async (action) => {
     const q = createQueueCase({ mode: "followup", debounceMs: 0 });
     let body = "Thursday";
@@ -737,6 +775,10 @@ describe("executeFollowupTurn lifecycle", () => {
             ? { isError: true, text: expect.not.stringContaining("NO_REPLY") }
             : { text: "" },
       });
+      assert(result.execution.outcome.kind === "rejected");
+      expect(getReplyPayloadMetadata(result.execution.outcome.payload)?.genericRunFailure).toBe(
+        visible || expectation !== "optional" ? true : undefined,
+      );
       expect(fail).toHaveBeenCalledWith("run_failed", failure);
       expect(receipt.agentTurnOwner).toBe(operation);
     },

@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import { describe, expect, it, vi } from "vitest";
 import { resolveAgentDir } from "../../../agents/agent-scope.js";
 import { upsertAuthProfileAsync } from "../../../agents/auth-profiles/profiles.js";
 import * as authStoreRuntime from "../../../agents/auth-profiles/store-runtime.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { SqliteSnapshotCleanupError } from "../../../infra/sqlite-lifecycle-errors.js";
+import { useAgentDatabaseDirectories } from "../../../state/openclaw-agent-db-lifecycle.test-support.js";
 import { preserveImplicitOpenAIPrimary } from "./implicit-openai-primary.js";
 
 type ProviderRow = NonNullable<NonNullable<OpenClawConfig["models"]>["providers"]>[string];
@@ -28,7 +28,7 @@ const LEGACY_META = { lastTouchedVersion: "2026.11.6" };
 const OPENAI_KEY = { OPENAI_API_KEY: "sk-test" };
 
 describe("preserveImplicitOpenAIPrimary", () => {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempDirs = useAgentDatabaseDirectories();
 
   function run(cfg: OpenClawConfig, credentials: Record<string, string> = {}) {
     const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-implicit-primary-"), ...credentials };

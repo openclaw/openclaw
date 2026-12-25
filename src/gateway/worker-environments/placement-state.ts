@@ -15,7 +15,7 @@ const WORKER_SESSION_PLACEMENT_TRANSITIONS = {
   draining: ["reconciling"],
   reconciling: ["local", "reclaimed", "failed"],
   reclaimed: ["requested"],
-  failed: ["local", "requested"],
+  failed: ["local", "requested", "active"],
 } as const satisfies Record<WorkerSessionPlacementState, readonly WorkerSessionPlacementState[]>;
 
 export function parseWorkerSessionPlacementState(value: string): WorkerSessionPlacementState {

@@ -247,6 +247,11 @@ internal fun ChatMessage.isForwardedBoundary(): Boolean =
   role.trim().equals("assistant", ignoreCase = true) &&
     provenance?.kind == "inter_session" && provenance.sourceTool == "sessions_send"
 
+internal fun ChatMessage.isHiddenHarnessContext(): Boolean =
+  role == "user" &&
+    provenance?.kind == "internal_system" &&
+    provenance.sourceTool == "cli_harness_context"
+
 /** Build transcript rows in source order so hidden turn boundaries fence tool groups. */
 private fun buildTranscriptTimeline(
   messages: List<ChatMessage>,
@@ -279,7 +284,7 @@ private fun buildTranscriptTimeline(
         flushToolActivity()
         toolScope = toolScopes[index]
       }
-      if (message.turnBoundary || message.isForwardedBoundary()) {
+      if (message.turnBoundary || message.isForwardedBoundary() || message.isHiddenHarnessContext()) {
         flushToolActivity()
         pendingTurnBoundary = true
       }
@@ -550,6 +555,7 @@ private fun classifyTranscriptMessage(
 
   val provenance = message.provenance
   if (message.role == "user" && provenance?.kind == "internal_system") {
+    if (message.isHiddenHarnessContext()) return null
     val rawBody = chatMessagePlainText(message.content).removePrefix("[System] ")
     val (label, body) =
       when (provenance.sourceTool) {
@@ -571,6 +577,17 @@ private fun classifyTranscriptMessage(
     return ChatTimelineItem.SystemNotice(
       key = "system-notice:$keySuffix",
       label = label,
+      body = body,
+    )
+  }
+
+  if (message.role == "assistant" && message.deliveryMirror?.kind == "model-fallback") {
+    val body = chatMessagePlainText(message.content)
+    if (body.isBlank()) return null
+    val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
+    return ChatTimelineItem.SystemNotice(
+      key = "system-notice:model-fallback:$keySuffix",
+      label = nativeString("System"),
       body = body,
     )
   }
@@ -607,7 +624,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
       calls.clear()
       turnRunId = null
     }
-    if (message.transcriptMarker == null && message.role.equals("user", ignoreCase = true)) {
+    if (message.transcriptMarker == null && message.startsUserTurn()) {
       val continuesRun = turnRunId != null && message.steerTargetRunId == turnRunId
       if (!continuesRun) {
         // Known runs can finish after a newer prompt. Only unattributed calls are
@@ -698,7 +715,11 @@ private fun coalesceToolActivity(
   return merged.values.toList()
 }
 
-private fun ChatMessage.startsToolScope(): Boolean = role.equals("user", ignoreCase = true) || turnBoundary || isForwardedBoundary() || transcriptMarker != null
+private fun ChatMessage.startsUserTurn(): Boolean =
+  role.equals("user", ignoreCase = true) &&
+    (content.isEmpty() || content.any { it.toolActivity == null || !it.type.equals("toolResult", ignoreCase = true) })
+
+private fun ChatMessage.startsToolScope(): Boolean = startsUserTurn() || turnBoundary || isForwardedBoundary() || transcriptMarker != null
 
 internal fun ChatMessage.toolScopeKey(): String = idempotencyKey ?: entryId ?: id
 

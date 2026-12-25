@@ -31,6 +31,7 @@ import { readPersonalCatalogProfiles } from "../../agents/auth-profiles/sqlite-r
 import type { RuntimeAuthProfileStore } from "../../agents/auth-profiles/types.js";
 import {
   hasPermanentSignInFailure,
+  hasRejectedSetupSignIn,
   isActiveUnusableWindow,
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
@@ -38,6 +39,7 @@ import { resolveLegacyInheritedAuthAgentId } from "../../agents/legacy-inherited
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { signInNeedsApiKeyForVoice } from "../../agents/voice-sign-in-policy.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
@@ -239,7 +241,7 @@ async function refreshAfterCredentialMutation(
     return undefined;
   } catch (error) {
     log.warn(`credential change saved but auth refresh failed: ${formatForLog(error)}`);
-    return "Model auth changes were saved, but the Gateway could not refresh them. Run `openclaw gateway restart` to apply the saved changes.";
+    return `Model auth changes were saved, but the Gateway could not refresh them. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply the saved changes.`;
   }
 }
 
@@ -625,6 +627,10 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           !explicitConfigApiKeyProviders.has(providerKey)
             ? { ...rawApiKey, shadowedByProfiles: true as const }
             : rawApiKey;
+        const rejected =
+          (!apiKey || apiKey.shadowedByProfiles) &&
+          effectiveProfileOrder.length > 0 &&
+          effectiveProfileOrder.every((id) => hasRejectedSetupSignIn(store, id));
         const hasRefreshableProfile = prov.profiles.some(
           (profile) => profile.type === "oauth" || profile.type === "token",
         );
@@ -632,8 +638,9 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           provider: prov.provider,
           authProvider: authProviderKey,
           displayName: resolveProviderDisplayName(prov.provider, nameSources),
-          status:
-            apiKey && !hasRefreshableProfile && rollup.status === "missing"
+          status: rejected
+            ? "missing"
+            : apiKey && !hasRefreshableProfile && rollup.status === "missing"
               ? "static"
               : rollup.status,
           expiry: buildExpiry(rollup.remainingMs, rollup.expiresAt),
@@ -672,7 +679,10 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             const profile: ModelAuthStatusProvider["profiles"][number] = {
               profileId: prof.profileId,
               type: prof.type,
-              status: prof.status,
+              status:
+                rejected && effectiveProfileOrder.includes(prof.profileId)
+                  ? "missing"
+                  : prof.status,
               reasonCode: prof.reasonCode,
               source: configBoundProfileIds.has(prof.profileId)
                 ? "config"
@@ -837,6 +847,11 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         providerCapabilities,
         usageRefreshAt,
       };
+      if (includeProfileIdentity) {
+        result.sharedApiKeyProviders = sharedStore
+          ? "all"
+          : Object.keys(cfg.models?.providers ?? {}).map(normalizeProviderId);
+      }
       try {
         const personal = await readPersonalAccountStatus(options, now);
         Object.assign(result, personal);

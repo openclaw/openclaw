@@ -17,6 +17,7 @@ import {
   extractProviderWrappedHttpStatus,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import { CLAUDE_LIMIT_RESET_RE } from "../../shared/claude-cli-usage-limit.js";
 import { classifyFailoverReasonFromCode } from "./classification-rules.js";
 import {
   extractAuthWrappedTransientHttpStatus,
@@ -112,8 +113,6 @@ function maxDefined(...values: Array<number | undefined>): number | undefined {
   return defined.length > 0 ? Math.max(...defined) : undefined;
 }
 
-const CLAUDE_LIMIT_RESET_RE =
-  /\byou['’]ve hit your (?:(?:(?<kind>[\w-]+) )?limit ·|individual usage limit · (?:ask your admin for a higher limit · )?your (?<plan>session|weekly|5-hour|opus|sonnet|fable) limit) resets (?:(?<weekday>sun|mon|tue|wed|thu|fri|sat) |(?<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) (?<day>\d{1,2})(?:st|nd|rd|th)?,? (?:at )?)?(?<hour>1[0-2]|0?[1-9])(?::(?<minute>[0-5]\d))? ?(?<period>am|pm)(?: \((?<zone>[a-z][\w+/-]*)\))?(?=[.,;!\r\n]|$)/i;
 const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
 const WEEKDAYS = "sun mon tue wed thu fri sat".split(" ");
 const DAY_MS = 86_400_000;
@@ -123,9 +122,12 @@ function claudeResetSeconds(message: string | undefined, nowMs: number): number 
   if (!parts) {
     return undefined;
   }
-  const zone = parts.zone
-    ? resolveReportedTimeZone(parts.zone)
-    : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone =
+    parts.zone === undefined
+      ? Intl.DateTimeFormat().resolvedOptions().timeZone
+      : parts.zoneEnd === ")"
+        ? resolveReportedTimeZone(parts.zone)
+        : undefined;
   if (!zone) {
     return undefined;
   }

@@ -164,6 +164,14 @@ conversation partitions.
 If Knowledge reports that the vault root identity changed, stop retrying and ask
 the store owner to review recovery.
 
+An interrupted edit doesn't stop reads if it changes only one active record and
+`vault.json`, and hasn't changed either file yet. The rest of the scope must also match
+what Knowledge last recorded; if anything else changed, or if writes are turned
+off, reads stay blocked. Lookups and browsing keep returning the last published
+records, without the waiting edit. New saves stay blocked until the edit is
+finished or recovered. Other interrupted writes stop reads too: new records, edits to inactive records, edits that add source files,
+batches, corrections and partly installed files.
+
 ### Recover an interrupted edit after a device number change
 
 If a remount changed the device number, the store owner can review **one accepted
@@ -180,8 +188,10 @@ locations or partially installed edits, preserve the write for separate review.
 
 From a matching source checkout, select the Gateway's state directory and run
 the command as the store owner. It takes the Gateway's offline lock and opens
-only the named vault under that state directory. Use the original request,
-scope and saved and current `device:inode` pairs. The first run only checks
+only the named vault under that state directory. Use the original request ID
+and the scope reported by `knowledge_status` before the interruption: `private`
+or `conversation:<sessionId>`. The stored form `conversations/<sessionId>` also
+works. Supply the saved and current `device:inode` pairs. The first run checks
 the journal, checkpoint and files and prints the plan's SHA-256 digest.
 
 ```sh

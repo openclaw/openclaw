@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { isPersonalAutomationAction } from "../agents/tools/automations-tool-name.js";
 import {
@@ -174,7 +175,13 @@ export function captureOperatorToolGatewayContinuationContextInternal(
         client: captured
           ? mergePluginRuntimeClientInternal(
               resolved.client,
-              { operatorRunAuthority: captured.authority },
+              {
+                operatorRunAuthority: captured.authority,
+                operatorRoleActor: resolveGatewayOperatorRoleActor(resolved.client) ?? {
+                  kind: "operator",
+                  profileId: captured.authority.profileId,
+                },
+              },
               intersectOperatorScopes(
                 resolved.client.connect.scopes ?? [],
                 captured.authority.scopes,
@@ -598,6 +605,9 @@ export function resolveInProcessGatewayDispatch(
     ...(options?.sessionCreation ? { sessionCreation: options.sessionCreation } : {}),
     scopes: requestScopes,
   });
+  if (method === "chat.history") {
+    baseSyntheticClient.connect.caps = [GATEWAY_CLIENT_CAPS.CHAT_HISTORY_QUEUE_OBSERVATION];
+  }
   const scopedStreamClient = options?.nodeInvokeStream ? scope?.client : undefined;
   const syntheticClient = projectPluginRuntimeClientExecution({
     client: baseSyntheticClient,

@@ -84,6 +84,14 @@ export function prepareSessionNavigationHandoff(
   sessionNavigationHandoffs.set(owner, handoff);
 }
 
+export function peekSessionNavigationKey(
+  owner: SessionNavigationHandoffOwner,
+  pathname: string,
+): string | undefined {
+  const handoff = sessionNavigationHandoffs.get(owner);
+  return handoff?.pathname === pathname ? handoff.sessionKey : undefined;
+}
+
 export function consumeSessionNavigationHandoff(
   owner: SessionNavigationHandoffOwner,
   pathname: string,

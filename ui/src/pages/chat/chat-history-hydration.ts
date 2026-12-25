@@ -184,6 +184,7 @@ export async function hydrateChatHistory(
     );
   };
   try {
+    const openingStartedAt = performance.now();
     let admission = requests.subscriptionReady;
     while (admission) {
       const ready = await subscribeToSharedRequest(
@@ -202,16 +203,19 @@ export async function hydrateChatHistory(
           if (!isCurrent()) {
             return undefined;
           }
-          if (requests.subscriptionError) {
+          const failure = requests.subscriptionError;
+          if (failure) {
             setChatHistoryLoad(state, {
               phase: "failed",
               sessionKey,
               requestAgentId,
               startup: method === "chat.startup",
-              message: requests.subscriptionError,
+              ...failure,
               retryable: requests.historyLoad.phase === "failed" && requests.historyLoad.retryable,
             });
-            switchTiming?.finish("error");
+            if (failure.outcome) {
+              switchTiming?.finish(failure.outcome);
+            }
           }
           return undefined;
         }
@@ -232,6 +236,7 @@ export async function hydrateChatHistory(
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
     let response = await request(cursor, compactOpening);
+    const openingMs = performance.now() - openingStartedAt;
     if (!isCurrent()) {
       return undefined;
     }
@@ -378,6 +383,9 @@ export async function hydrateChatHistory(
       sessionId: string | null,
       projection: ReturnType<typeof getChatSessionProjection>,
     ) => {
+      if (previousSessionId && previousSessionId !== sessionId) {
+        delete state.chatLocalInputHistoryBySession?.[sessionKey];
+      }
       if (sessionId) {
         const row = response.sessionInfo;
         observeReconnectHistoryIdentity(
@@ -458,6 +466,7 @@ export async function hydrateChatHistory(
       compactPageRequested && !requests.acceptedHistory && previousMessages.length === 0
         ? sessionKey
         : undefined;
+    requests.compactOpeningMs = requests.compactOpeningSessionKey ? openingMs : undefined;
     const messages = Array.isArray(res.messages) ? res.messages : [];
     const nextPagination = resolveChatHistoryPagination(res);
     const visibleMessages = visibleChatHistoryMessages(messages);
@@ -637,6 +646,7 @@ export async function hydrateChatHistory(
       switchTiming?.cancel();
       return undefined;
     }
+    const outcome = classifyControlUiErrorOutcome(err);
     setChatHistoryLoad(state, {
       phase: "failed",
       sessionKey,
@@ -648,8 +658,8 @@ export async function hydrateChatHistory(
       retryable:
         isRetryableChatReadError(err, method) ||
         (err instanceof GatewayRequestError && err.retryable),
+      outcome,
     });
-    const outcome = classifyControlUiErrorOutcome(err);
     if (outcome) {
       switchTiming?.finish(outcome);
     } else {

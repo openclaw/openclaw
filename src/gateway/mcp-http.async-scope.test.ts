@@ -15,6 +15,11 @@ import {
   withGatewayToolCallerIdentity as withToolCaller,
 } from "../agents/tools/gateway-caller-context.js";
 import {
+  getGroupThreadTurn,
+  recordGroupThreadReply,
+  withGroupThreadTurn,
+} from "../auto-reply/group-thread-context.js";
+import {
   resolveSessionTranscriptReadFence as readTranscriptFence,
   runWithSessionTranscriptReadFence as withTranscriptFence,
 } from "../config/sessions/session-transcript-read-fence.js";
@@ -42,7 +47,11 @@ vi.mock("../agents/agent-tools.before-tool-call.js", () => ({
 vi.mock("./tool-resolution.js", () => ({ resolveGatewayScopedTools: resolveTools }));
 
 import { consumeCronCreatorAuthorityGrant } from "./cron-creator-authority-grant.js";
-import { revokeMcpLoopbackClientGrant } from "./mcp-grant-store.js";
+import {
+  activateMcpLoopbackClientGrantCapture,
+  revokeMcpLoopbackClientGrant,
+  transferMcpLoopbackClientGrant,
+} from "./mcp-grant-store.js";
 import * as mcp from "./mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "./mcp-http.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
@@ -563,4 +572,98 @@ it("cancels only the originating CLI grant's already-started tool", async () => 
     gates.forEach((gate) => gate.resolve());
     await Promise.allSettled(turns.map((turn) => turn.pending));
   }
+});
+
+describe("group turn of a command-line agent", () => {
+  async function setup() {
+    await ensureMcpLoopbackServer();
+    const { ownerToken: runtimeOwnerToken } = mcp.runtime();
+    const recorded: Record<string, Array<string | undefined>> = {};
+    execute.mockImplementation(async () => {
+      await Promise.resolve();
+      const messageId = getGroupThreadTurn()?.messageId;
+      recordGroupThreadReply({ text: `answer in ${messageId}` });
+      return { content: [{ type: "text", text: messageId ?? "no group turn" }] };
+    });
+    return {
+      recorded,
+      inTurn: <T>(messageId: string, run: () => Promise<T>) =>
+        withGroupThreadTurn(
+          {
+            turn: { agentId: "reviewer", name: "Reviewer", round: 1, messageId },
+            recordReply: ({ text }) => (recorded[messageId] ??= []).push(text),
+          },
+          run,
+        ),
+      grant: async (runId: string) => {
+        const admission = mcp.prepareAdmission(runId, "mcp-scope-proof");
+        admissions.push(admission);
+        return mcp.captureGrant(
+          {
+            context: { sessionKey: "agent:main:scope-proof", senderIsOwner: true },
+            runtimeOwnerToken,
+            admittedRunContext: await admission.admit("gateway", `gateway-${runId}`),
+            toolPolicyConfig: {},
+          },
+          `capture-${runId}`,
+        );
+      },
+      reuse: (session: { token: string }, next: { token: string; captureKey: string }) => {
+        const reused = { token: session.token, captureKey: `${next.captureKey}-reused` };
+        expect(
+          transferMcpLoopbackClientGrant({
+            sourceToken: next.token,
+            targetToken: session.token,
+            runtimeOwnerToken,
+          }),
+        ).toBe(true);
+        expect(
+          activateMcpLoopbackClientGrantCapture({ ...reused, runtimeOwnerToken }),
+        ).toBeTruthy();
+        return reused;
+      },
+    };
+  }
+  const answered = (text: string) => ({ result: { content: [{ text }], isError: false } });
+
+  it("records each answer in its own group, also when the next turn reuses the session", async () => {
+    const { recorded, inTurn, grant, reuse } = await setup();
+    const both = createDeferred();
+    let ready = 0;
+    const answerTogether = (id: string) =>
+      inTurn(id, async () => {
+        const session = await grant(id);
+        if (++ready === 2) {
+          both.resolve();
+        }
+        await both.promise;
+        expect(await callTool(session)).toMatchObject(answered(id));
+        return session;
+      });
+    const [session] = await Promise.all([answerTogether("group-a"), answerTogether("group-b")]);
+
+    await inTurn("group-a-next", async () => {
+      const reused = reuse(session, await grant("group-a-next"));
+      expect(await callTool(reused)).toMatchObject(answered("group-a-next"));
+    });
+    const direct = reuse(session, await grant("direct"));
+    expect(await callTool(direct)).toMatchObject(answered("no group turn"));
+
+    expect(recorded).toEqual({
+      "group-a": ["answer in group-a"],
+      "group-b": ["answer in group-b"],
+      "group-a-next": ["answer in group-a-next"],
+    });
+  });
+
+  it("runs a late tool call without recording an answer in the ended or the next turn", async () => {
+    const { recorded, inTurn, grant } = await setup();
+    const late = await inTurn("ended", () => grant("ended"));
+
+    await inTurn("next", async () => {
+      expect(await callTool(late)).toMatchObject(answered("no group turn"));
+    });
+
+    expect(recorded).toEqual({});
+  });
 });

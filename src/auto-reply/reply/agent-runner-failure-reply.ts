@@ -69,6 +69,7 @@ import {
 import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
+import type { InputProvenance } from "../../sessions/input-provenance.js";
 import {
   isProviderRefusalNoticeText,
   resolveSettledProviderRefusalNotice,
@@ -146,6 +147,7 @@ export function resolveReplyFailureSummary(params: {
               message: params.message,
               reason: facts.reason,
               attempts,
+              requestedAttempt: facts.requestedAttempt,
               provider: facts.provider,
               code: facts.code,
               rateLimitRetriesExhausted: facts.rateLimitRetriesExhausted,
@@ -521,33 +523,32 @@ export function renderPostCompactionModelFailurePayload(payload: ReplyPayload): 
     : payload;
 }
 
-export function resolveAgentRunFailureText(params: {
-  text: string;
+export function resolveAgentRunFailure(params: {
+  text?: string;
+  inputProvenance?: InputProvenance;
   replyExpectation: ReplyExpectation;
   isGenericRunnerFailure: boolean;
   visibleReplyDelivered: boolean;
-}): string {
-  return params.replyExpectation === "optional" &&
-    params.isGenericRunnerFailure &&
-    !params.visibleReplyDelivered
-    ? ""
-    : params.text;
+}): { text: string; suppressErrorNotice?: true } {
+  if (
+    !params.isGenericRunnerFailure ||
+    params.replyExpectation !== "optional" ||
+    params.visibleReplyDelivered
+  ) {
+    return { text: params.text ?? GENERIC_EXTERNAL_RUN_FAILURE_TEXT };
+  }
+  const source = params.inputProvenance;
+  return source?.kind === "internal_system" && source.sourceTool === "session_state"
+    ? { text: "", suppressErrorNotice: true }
+    : { text: "" };
 }
 
 export function buildTerminalAgentRunFailureReplyPayload(params: {
   replyExpectation: ReplyExpectation;
   visibleReplyDelivered: boolean;
 }): ReplyPayload {
-  return markAgentRunFailureReplyPayload(
-    {
-      text: resolveAgentRunFailureText({
-        ...params,
-        text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
-        isGenericRunnerFailure: true,
-      }),
-    },
-    true,
-  );
+  const { text } = resolveAgentRunFailure({ ...params, isGenericRunnerFailure: true });
+  return markAgentRunFailureReplyPayload({ text }, true);
 }
 
 export function shouldAppendRefusalToMediaOnlyReply(

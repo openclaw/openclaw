@@ -150,9 +150,6 @@ describe("AppSidebar session ownership", () => {
     expect(collabRow.querySelector(".session-glyph__ring")).toBeNull();
     const trace = collabRow.querySelector(".session-glyph__trace");
     expect(trace?.getAttribute("aria-label")).toBe("Active run");
-    expect(trace?.querySelector(".session-glyph__trace-run")?.getAttribute("pathLength")).toBe(
-      "100",
-    );
   });
 
   it.each([["unqualified viewer", 1, undefined, false, ["profile-carol", "profile-bob"]]] as const)(

@@ -6,15 +6,13 @@ import { SystemsChart } from "./systems-chart.tsx";
 import type { SystemsInventoryRow } from "./systems-data.ts";
 import {
   busyPercent,
+  formatFleetCores,
   isMachine,
   lastSeenAt,
-  machineSessions,
   systemAbilities,
 } from "./systems-fleet.ts";
 import { countLabel, formatBytes, formatLoad, rangeMs, sortMachines } from "./systems-format.ts";
-import { ExpandableList } from "./systems-machine-rail.tsx";
 import { HistoryError } from "./systems-machine.tsx";
-import { SessionLink } from "./systems-session-link.tsx";
 import { isSshMachine, systemName, systemPlatform, systemStatus } from "./systems-sidebar.tsx";
 import type { Systems } from "./systems-state.ts";
 import {
@@ -89,7 +87,7 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
       (entry) => entry.diskTotalBytes !== undefined && entry.diskAvailableBytes !== undefined,
     );
     return {
-      cores: sum(stats.map((entry) => entry.cpuCount)),
+      cores: stats.length ? formatFleetCores(online().filter((row) => !isSshMachine(row))) : "—",
       loadCores: sum(loaded.map((entry) => entry.cpuCount)),
       load: sum(loaded.map((entry) => entry.loadAverage![0])),
       memoryUsed: sum(stats.map((entry) => entry.memoryTotalBytes - entry.memoryFreeBytes)),
@@ -112,14 +110,6 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
       undefined,
     ),
   );
-  const sessions = createMemo(() =>
-    online().flatMap((machine) =>
-      machineSessions(machine, controller().state.rows).map((relation) => ({
-        machine,
-        relation,
-      })),
-    ),
-  );
   return (
     <div class="systems-fleet">
       <section class="systems-band" aria-label={t("systems.fleet")}>
@@ -133,7 +123,7 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
           </div>
           <div>
             <dt>{t("systems.cores")}</dt>
-            <dd class="systems-num">{totals().cores ?? "—"}</dd>
+            <dd class="systems-num">{totals().cores}</dd>
           </div>
           <div>
             <dt>{t("systems.busy")}</dt>
@@ -209,62 +199,39 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
           </div>
         </Show>
       </div>
-      <div class="systems-lower">
-        <section class="systems-panel" aria-label={t("systems.sessionsByMachine")}>
+      <Show when={offline().length}>
+        <section class="systems-panel" aria-label={t("systems.offline")}>
           <header>
-            <h2>{t("systems.sessionsByMachine")}</h2>
-            <span class="systems-num">{countLabel("systems.sessionCount", sessions().length)}</span>
+            <h2>{t("systems.offline")}</h2>
+            <span class="systems-num">{countLabel("systems.deviceCount", offline().length)}</span>
           </header>
-          <Show
-            when={sessions().length}
-            fallback={<p class="systems-panel__empty">{t("systems.noRelatedSessions")}</p>}
-          >
-            <ExpandableList items={sessions()} class="systems-session-list">
-              {(entry) => (
-                <>
-                  <span class="systems-session-list__machine text-ellipsis">
-                    {systemName(entry.machine)}
-                  </span>
-                  <SessionLink controller={controller()} relation={entry.relation} />
-                </>
+          <ul class="systems-offline-list">
+            <For each={offline()} keyed={(row) => row.environment.id}>
+              {(row) => (
+                <li>
+                  <button
+                    type="button"
+                    class="systems-focus"
+                    onClick={() => controller().select(row().environment.id)}
+                  >
+                    <i
+                      class="systems-dot"
+                      data-status={row().environment.status}
+                      aria-hidden="true"
+                    />
+                    <span class="text-ellipsis">{systemName(row())}</span>
+                    <span class="systems-num muted">
+                      {lastSeenAt(row()) === undefined
+                        ? systemStatus(row())
+                        : formatTimeAgo(props.now - lastSeenAt(row())!)}
+                    </span>
+                  </button>
+                </li>
               )}
-            </ExpandableList>
-          </Show>
+            </For>
+          </ul>
         </section>
-        <Show when={offline().length}>
-          <section class="systems-panel" aria-label={t("systems.offline")}>
-            <header>
-              <h2>{t("systems.offline")}</h2>
-              <span class="systems-num">{countLabel("systems.deviceCount", offline().length)}</span>
-            </header>
-            <ul class="systems-offline-list">
-              <For each={offline()} keyed={(row) => row.environment.id}>
-                {(row) => (
-                  <li>
-                    <button
-                      type="button"
-                      class="systems-focus"
-                      onClick={() => controller().select(row().environment.id)}
-                    >
-                      <i
-                        class="systems-dot"
-                        data-status={row().environment.status}
-                        aria-hidden="true"
-                      />
-                      <span class="text-ellipsis">{systemName(row())}</span>
-                      <span class="systems-num muted">
-                        {lastSeenAt(row()) === undefined
-                          ? systemStatus(row())
-                          : formatTimeAgo(props.now - lastSeenAt(row())!)}
-                      </span>
-                    </button>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </section>
-        </Show>
-      </div>
+      </Show>
     </div>
   );
 }
@@ -277,7 +244,7 @@ function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now
   const load = createMemo(() =>
     metricSeries(props.controller.telemetryHistory(props.row.environment.id), "load", from()),
   );
-  const sessionCount = () => machineSessions(props.row, props.controller.state.rows).length;
+  const abilities = createMemo(() => systemAbilities(props.row));
   const memoryUsed = () =>
     stats() ? stats()!.memoryTotalBytes - stats()!.memoryFreeBytes : undefined;
   return (
@@ -358,18 +325,17 @@ function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now
           />
         </div>
       </Show>
-      <footer class="systems-card__foot">
-        <span class="systems-abilities" aria-label={t("systems.canDo")}>
-          <For each={systemAbilities(props.row)}>
+      <Show when={abilities().length}>
+        <footer class="systems-card__foot" aria-label={t("systems.canDo")}>
+          <For each={abilities()}>
             {(ability) => (
               <span title={t(`systems.abilities.${ability.id}`)}>
                 <Icon name={ability.icon} />
               </span>
             )}
           </For>
-        </span>
-        <span class="muted">{countLabel("systems.sessionCount", sessionCount())}</span>
-      </footer>
+        </footer>
+      </Show>
     </button>
   );
 }

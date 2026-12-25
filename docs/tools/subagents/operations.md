@@ -27,10 +27,12 @@ Swarm collectors and ordinary children do not use each other's slots.
 
 ### Delivery backlog
 
-If a result cannot be delivered, OpenClaw keeps it and does not block new work.
-The Gateway logs a warning when 25 or more deliveries are suspended. Automatic
-delivery ends after seven days, and required completions then post a failure
-notice in the requester conversation.
+If the model runtime changes during initial preparation of a parent continuation,
+OpenClaw can make up to three preparation attempts. These attempts keep the
+original timeout and respect Stop. They do not repeat a turn that has started.
+
+If delivery still fails, OpenClaw saves the result in the requester conversation
+when possible instead of scheduling more delivery retries. New work is not blocked.
 
 Use `/subagents info <runId>` to see the captured result, delivery status, and
 original error. `cleanup: "delete"` and session cleanup can still remove the run
@@ -45,9 +47,9 @@ When a hidden sub-agent ends, OpenClaw stops the processes it started, including
 `background: true` services. To keep a service running, start it from the parent
 session. Visible sessions keep their processes until reset, delete, or archive.
 
-Archiving a session also archives its sub-agents. Sessions opened with
-`sessions_create` are not included. Restoring a session restores only that
-session.
+Archiving a session also archives its hidden sub-agents. Visible child sessions
+stay active, including those in other sidebar groups. Choose **Archive all** to
+include nested sessions. Restoring a session restores only that session.
 
 ### Gateway restart
 
