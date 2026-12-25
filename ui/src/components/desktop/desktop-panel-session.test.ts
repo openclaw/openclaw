@@ -111,9 +111,7 @@ describe("session desktop connection", () => {
       } satisfies EnvironmentSummary;
       const request = requests({
         "environments.session.status": () => ({
-          attachment: { sessionId: "sandbox-session" },
-          closed: false,
-          environment: { ...desktopEnvironment, desktop: false },
+          attachment: null,
           sandboxBrowser: { sessionId: "sandbox-session", environment },
         }),
         "desktop.observe": (params) => ({ ...observation, control: params?.control === true }),
@@ -127,7 +125,6 @@ describe("session desktop connection", () => {
           : { requestedSource: environment.id, documentMode: true, documentControl: true }),
       });
       await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
-      expect(rpcCalls(request, "environments.status")).toHaveLength(0);
       const statusCalls = rpcCalls(request, "environments.session.status");
       expect(statusCalls).toEqual(
         surface === "session"
@@ -137,7 +134,7 @@ describe("session desktop connection", () => {
             ]
           : [["environments.session.status", { sessionKey, agentId }]],
       );
-      expect(request).toHaveBeenLastCalledWith("desktop.observe", { source, control: false });
+      expect(request).toHaveBeenCalledWith("desktop.observe", { source, control: false });
       clickPanelButton(panel, 'button[aria-label="Take control"]');
       await waitForSolid(() =>
         expect(request).toHaveBeenLastCalledWith("desktop.observe", {
@@ -166,38 +163,43 @@ describe("session desktop connection", () => {
   it.each([
     { status: "starting", shown: "Starting your device" },
     { status: "error", shown: "Worker failed to start" },
-  ] as const)("keeps an open $status worker's status", async ({ status, shown }) => {
-    const worker = {
-      ...desktopEnvironment,
-      status,
-      desktop: false,
-      ...(status === "error"
-        ? {
-            worker: {
-              providerId: "test-worker",
-              state: "failed",
-              ageMs: 0,
-              attachedSessionIds: ["current-session"],
-              tunnelStatus: "stopped",
-              error: shown,
-            },
-          }
-        : {}),
-    } satisfies EnvironmentSummary;
-    const request = requests({
-      "environments.session.status": () => ({
-        attachment: { sessionId: "current-session" },
-        closed: false,
-        environment: worker,
-      }),
-    });
-    const { panel, connect } = await mount(request, {
-      requestedSource: { sessionKey: "agent:main:preview", sessionId: "current-session" },
-    });
-    await waitForSolid(() => expect(panel.textContent).toContain(shown));
-    expect(rpcCalls(request, "environments.status")).toHaveLength(0);
-    expect(connect).not.toHaveBeenCalled();
-  });
+    { status: "available", shown: "This desktop is unavailable" },
+  ] as const)(
+    "keeps an open $status worker without a desktop as the source",
+    async ({ status, shown }) => {
+      const worker = {
+        ...desktopEnvironment,
+        status,
+        desktop: false,
+        ...(status === "error"
+          ? {
+              worker: {
+                providerId: "test-worker",
+                state: "failed",
+                ageMs: 0,
+                attachedSessionIds: ["current-session"],
+                tunnelStatus: "stopped",
+                error: shown,
+              },
+            }
+          : {}),
+      } satisfies EnvironmentSummary;
+      const request = requests({
+        "environments.session.status": () => ({
+          attachment: { sessionId: "current-session" },
+          closed: false,
+          environment: worker,
+        }),
+      });
+      const { panel, connect } = await mount(request, {
+        requestedSource: { sessionKey: "agent:main:preview", sessionId: "current-session" },
+      });
+      await waitForSolid(() => expect(panel.textContent).toContain(shown));
+      expect(rpcCalls(request, "environments.session.status")).toHaveLength(1);
+      expect(rpcCalls(request, "environments.status")).toHaveLength(0);
+      expect(connect).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["session", "pop-out"] as const)(
     "shows why a sandbox browser %s cannot open and reconnects to the same browser",

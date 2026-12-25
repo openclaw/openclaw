@@ -216,6 +216,7 @@ it("discovers and observes an existing sandbox browser through the session opera
   const desktopSessionRegistry = createDesktopSessionRegistry();
   const environment = workerRecord({ state: "attached" });
   let attached = true;
+  let closedAtMs: number | null = 2;
   const service = workerService({
     getSessionAttachmentStatus: () =>
       attached
@@ -227,7 +228,7 @@ it("discovers and observes an existing sandbox browser through the session opera
               generation: 1,
               createdAtMs: 1,
               lastUsedAtMs: 1,
-              closedAtMs: null,
+              closedAtMs,
             },
             environment,
           }
@@ -246,14 +247,14 @@ it("discovers and observes an existing sandbox browser through the session opera
   const expectWorkerStatusWithoutSandbox = async (operator = client) => {
     const [ok, body] = await status(operator);
     expect(ok).toBe(true);
-    expect(body).toMatchObject({ closed: false });
+    expect(body).toMatchObject({ closed: closedAtMs !== null });
     expect(body).not.toHaveProperty("sandboxBrowser");
   };
   try {
     expect(await status()).toMatchObject([
       true,
       {
-        closed: false,
+        closed: true,
         sandboxBrowser: {
           sessionId: identity.sessionId,
           environment: { id: `sandbox:${identity.sessionKey}`, desktop: true },
@@ -271,17 +272,22 @@ it("discovers and observes an existing sandbox browser through the session opera
     expect(unreachable).toBe(false);
     expect(unreachableError.message).toMatch(/viewer did not answer/);
     binding!.HostPort = viewer.port;
-    environment.desktopAvailable = true;
+    // The browser tool caches the Gateway's own mounts under this engine.
+    expect(namespace).toHaveBeenLastCalledWith(containerEngine.DOCKER_SANDBOX_ENGINE);
+    closedAtMs = null;
     execute.mockClear();
-    await expectWorkerStatusWithoutSandbox();
-    expect(execute).not.toHaveBeenCalled();
-    environment.desktopAvailable = false;
-    for (const state of ["provisioning", "failed"] as const) {
-      environment.state = state;
+    for (const [state, desktopAvailable] of [
+      ["attached", true],
+      ["attached", false],
+      ["provisioning", false],
+      ["failed", false],
+    ] as const) {
+      Object.assign(environment, { state, desktopAvailable });
       await expectWorkerStatusWithoutSandbox();
       expect(execute).not.toHaveBeenCalled();
     }
-    environment.state = "attached";
+    Object.assign(environment, { state: "attached" });
+    closedAtMs = 2;
     const nonAdmin = createOperatorClient({
       profileId: owner.profileId,
       scopes: ["operator.read"],

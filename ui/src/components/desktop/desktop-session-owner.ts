@@ -390,10 +390,10 @@ export class DesktopSessionOwner {
           return { target: null };
         }
         const attached = attachedEnvironment(status);
-        if (attached && (attached.desktop || attached.status !== "available")) {
+        if (attached) {
           return { target: attached };
         }
-        const primary = attached ?? (await requestDesktopEnvironments(client, "gateway"))[0];
+        const [primary] = await requestDesktopEnvironments(client, "gateway");
         const findOtherSource = () => findSandboxBrowser(client, selected);
         if (primary?.desktop) {
           return { target: primary, findOtherSource };

@@ -158,7 +158,8 @@ are under `agents.defaults.sandbox.browser`:
 
 To watch a running browser, open **Desktop** in its session. If [Host Desktop](/gateway/config-browser-ui-desktop)
 is on, it opens first, and a **Sandbox browser** button in the controls switches between the two.
-Otherwise the pane opens the sandbox browser. An attached worker's own desktop always comes first.
+Otherwise the pane opens the sandbox browser. While a worker is attached to the session, Desktop
+shows that worker instead.
 The browser opens view-only. Choose **Take control** to use the keyboard and pointer. This needs
 `operator.admin`, `headless: false`, and `noVncEnabled: true`.
 

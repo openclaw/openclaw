@@ -284,12 +284,11 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
           throw new Error("Conversation environment target changed");
         }
         const environment = result && summarizeWorkerEnvironment(result.environment);
-        const attached = result?.attachment.closedAtMs === null ? environment : undefined;
         let sandboxBrowser;
         if (
           params.includeSandboxBrowser &&
           canObserveSandboxBrowser(options.client) &&
-          (!attached || (attached.status === "available" && !attached.desktop))
+          result?.attachment.closedAtMs !== null
         ) {
           try {
             const { resolveSandboxDesktopTarget, sandboxDesktopEnvironment } =

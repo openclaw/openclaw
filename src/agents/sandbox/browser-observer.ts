@@ -4,7 +4,7 @@ import { isAbortError } from "../../infra/abort-signal.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { computeSandboxBrowserRuntimeHash } from "./browser-config-hash.js";
 import { resolveSandboxBrowserDockerCreateConfig } from "./config.js";
-import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
+import { DOCKER_SANDBOX_ENGINE, SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { isDockerDaemonUnavailable } from "./container-image.js";
 import { containerState } from "./container-inspect.js";
 import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
@@ -120,7 +120,8 @@ export async function readSandboxBrowserObserverTarget(params: {
     });
     const mountPlan = await prepareSandboxMountPlanFilesystem(
       {
-        namespace: await resolveDockerSourceNamespace(engine),
+        // The browser tool's engine names the same daemon and shares its cached mounts.
+        namespace: await resolveDockerSourceNamespace(DOCKER_SANDBOX_ENGINE),
         workspaceDir: params.workspaceDir,
         agentWorkspaceDir: params.agentWorkspaceDir,
         skillsWorkspaceDir: params.skillsWorkspaceDir,
