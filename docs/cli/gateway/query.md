@@ -94,8 +94,10 @@ clients of the method get the same error, but `gateway call` prints the totals o
 with `--json`.
 
 Exit code `0` does not mean the totals are complete: a reply sent before the
-deadline can also be incomplete. A script that needs complete totals should
-require `cacheStatus.status` to be `fresh`.
+deadline can also be incomplete. `cacheStatus.status` is `fresh` when the totals
+cover all recorded usage, but some of that usage can still have no known price. A
+script that needs the full cost should also require `totals.missingCostEntries` to
+be `0`.
 
 ### `gateway stability`
 
