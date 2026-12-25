@@ -17,12 +17,16 @@ import { getPluginInstance, type PluginInstanceHandle } from "../plugins/plugin-
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { closeAgentAndStateDatabasesForTest } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import * as mcp from "./mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "./mcp-http.js";
 import * as captures from "./mcp-http.loopback-runtime.js";
 
 const fixtureLifetime = createFixtureLifetime();
-afterEach(() => fixtureLifetime.cleanup());
+afterEach(async () => {
+  await closeAgentAndStateDatabasesForTest();
+  await fixtureLifetime.cleanup();
+});
 
 it.for(["plain", "shared"] as const)(
   "observes %s results by reference across registry replacement despite observer errors",
