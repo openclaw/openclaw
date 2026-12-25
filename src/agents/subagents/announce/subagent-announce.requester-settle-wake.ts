@@ -33,7 +33,10 @@ import {
   getLatestLiveSubagentRunByChildSessionKey,
   listSubagentRunsForRequester,
 } from "../registry/subagent-registry-read.js";
-import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
+import type {
+  RequesterSettleWakeState,
+  SubagentRunRecord,
+} from "../registry/subagent-registry.types.js";
 import { observeSubagentRequesterDelivery } from "../registry/subagent-requester-delivery.js";
 import {
   buildRequesterSettleWakeIdentity,
@@ -137,18 +140,25 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     requesterSessionKey,
     pause,
   });
+  const endSavedInput = async (
+    runId: string,
+    { agentId, canonicalKey, storePath }: Awaited<ReturnType<typeof loadRequesterSessionEntry>>,
+  ) => {
+    if (!agentId || !storePath) {
+      return false;
+    }
+    const to = chatRef({ agentId, storePath, sessionKey: canonicalKey });
+    return endQueuedInput({ id: `${runId}:user`, to }, "restart-unrecoverable");
+  };
   const settleCoveredBatch = async (
     batch: readonly SubagentRunRecord[],
-    { agentId, canonicalKey, storePath }: Awaited<ReturnType<typeof loadRequesterSessionEntry>>,
+    requester: Awaited<ReturnType<typeof loadRequesterSessionEntry>>,
   ) => {
     const inputRunIds = new Set(
       batch.flatMap((entry) => entry.requesterSettleWake?.privateInput?.runId ?? []),
     );
-    if (agentId && storePath) {
-      const to = chatRef({ agentId, storePath, sessionKey: canonicalKey });
-      for (const runId of inputRunIds) {
-        await endQueuedInput({ id: `${runId}:user`, to }, "restart-unrecoverable");
-      }
+    for (const runId of inputRunIds) {
+      await endSavedInput(runId, requester);
     }
     await completeBatch(batch, readSharedBatchState(batch), { delivered: true, path: "direct" });
   };
@@ -405,18 +415,21 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     ) {
       return false;
     }
-    const state = { ...readSharedBatchState(settledBatch), ...admissionMarker };
-    const identity = buildRequesterSettleWakeIdentity({
-      requesterSessionKey,
-      requesterAgentId,
-      batchRunIds,
-      rearmGeneration: selectedState.rearmGeneration,
-      pause,
-      retainedWake: state,
-      hasPrivateCompletion: privateRows.length > 0,
-    });
-    const { batchKey } = identity;
-    const directIdempotencyKey = identity.runId;
+    let state: RequesterSettleWakeState = {
+      ...readSharedBatchState(settledBatch),
+      ...admissionMarker,
+    };
+    const buildIdentity = (retainedWake: RequesterSettleWakeState) =>
+      buildRequesterSettleWakeIdentity({
+        requesterSessionKey,
+        requesterAgentId,
+        batchRunIds,
+        rearmGeneration: selectedState.rearmGeneration,
+        pause,
+        retainedWake,
+        hasPrivateCompletion: privateRows.length > 0,
+      });
+    let identity = buildIdentity(state);
     let coveredBatches: SubagentRunRecord[][] = [];
     if (!pauseNotice && !followup && requesterRun?.pauseReason !== "sessions_yield") {
       const covered = await resolveSharedYieldWakes({
@@ -433,8 +446,26 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       if (!covered || !params.isSourceCurrent() || !refreshBatch()) {
         return false;
       }
-      coveredBatches = covered;
+      const savedRunId = state.privateInput?.runId;
+      if (covered.length === 0 || !savedRunId) {
+        coveredBatches = covered;
+      } else {
+        if (!parentOnly && (await endSavedInput(savedRunId, requester))) {
+          state = {
+            ...state,
+            status: "pending",
+            nextAttemptAt: Date.now(),
+            privateInput: undefined,
+          };
+          identity = buildIdentity(state);
+          coveredBatches = covered;
+        }
+        if (!params.isSourceCurrent() || !refreshBatch()) {
+          return false;
+        }
+      }
     }
+    const { batchKey, runId: directIdempotencyKey } = identity;
     activeContinuationRunId = directIdempotencyKey;
     const sourceReceiptAdmission = createRequesterSettleReceiptAdmission({
       requester,

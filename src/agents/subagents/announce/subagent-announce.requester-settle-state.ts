@@ -137,28 +137,29 @@ export async function resolveSharedYieldWakes(params: {
   }
   const { lastRunId, lifecycleRunId, sessionId } = requesterEntry;
   const turnRunId = lifecycleRunId ?? lastRunId;
+  if (turnRunId && params.wakeRunIds.includes(turnRunId)) {
+    return [];
+  }
   const isRequestedBy = (entries: readonly SubagentRunRecord[], runId: string | undefined) =>
     runId !== undefined && entries.some((entry) => hasRequesterWakeForRun(entry, runId));
   const wakes = readDeliveredYieldWakes(params.readRequesterRuns());
   const own = wakes.find(({ entries }) => entries.includes(required[0]!));
-  if (!turnRunId || !params.wakeRunIds.includes(turnRunId)) {
-    if (own && !isRequestedBy(own.entries, lifecycleRunId)) {
-      for (const later of wakes) {
-        if (canShareWake(own, later) && (await params.hasSettledDescendants(later))) {
-          return undefined;
-        }
+  if (own && !isRequestedBy(own.entries, lifecycleRunId)) {
+    for (const later of wakes) {
+      if (canShareWake(own, later) && (await params.hasSettledDescendants(later))) {
+        return undefined;
       }
     }
-    const identities = [canonicalKey, sessionId];
-    if (
-      turnRunId &&
-      (isRestartResumePending(requesterEntry) ||
-        hasSessionControllerRestartTurn(storePath, identities, agentId) ||
-        (!isRequestedBy(required, turnRunId) &&
-          isCompetingSessionControllerWorkActive(storePath, identities, agentId)))
-    ) {
-      return undefined;
-    }
+  }
+  const identities = [canonicalKey, sessionId];
+  if (
+    turnRunId &&
+    (isRestartResumePending(requesterEntry) ||
+      hasSessionControllerRestartTurn(storePath, identities, agentId) ||
+      (!isRequestedBy(required, turnRunId) &&
+        isCompetingSessionControllerWorkActive(storePath, identities, agentId)))
+  ) {
+    return undefined;
   }
   const covered: SubagentRunRecord[][] = [];
   if (!own) {

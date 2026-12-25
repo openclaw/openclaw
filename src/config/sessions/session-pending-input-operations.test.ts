@@ -12,7 +12,7 @@ import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { fold, owe, withhold } from "../../sessions/owed.js";
+import { endQueuedInput, fold, owe, withhold } from "../../sessions/owed.js";
 import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -251,6 +251,31 @@ it.each(["first", "last"])("refuses a shared exec turn after its %s result is st
       fold({ ...first, text: [first.text, other.text, last.text].join("\n") }, [other, last]),
     ).rejects.toBeInstanceOf(SessionPendingInputCustodyError);
     expect(snapshot()).toEqual(before);
+  }),
+);
+
+it.each([
+  { row: "queued", unused: true },
+  { row: "missing", unused: true },
+  { row: "failed", unused: true },
+  { row: "user-stop", unused: false },
+] as const)("reports whether a $row input can be replaced", ({ row, unused }) =>
+  withFixture(async ({ rows }) => {
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
+    const input = {
+      id: "wake:user",
+      to: chatRef({ ...scope, storePath }),
+      kind: "exec" as const,
+      text: "Saved wake",
+    };
+    if (row !== "missing") {
+      await owe(input);
+    }
+    if (row === "failed" || row === "user-stop") {
+      await withhold(input, row);
+    }
+    expect(await endQueuedInput(input, "restart-unrecoverable")).toBe(unused);
+    expect(rows("session_pending_inputs WHERE state = 'queued'")).toEqual([]);
   }),
 );
 

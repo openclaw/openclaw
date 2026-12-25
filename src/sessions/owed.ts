@@ -152,15 +152,19 @@ export async function endQueuedInput(
   item: OwedTarget,
   cause: SessionPendingInputEndCause,
   disposition: "cancelled" | "interrupted" = "cancelled",
-): Promise<void> {
+): Promise<boolean> {
   const opened = await openOwed(item);
   if (!opened) {
-    return;
+    return false;
   }
-  const { store, identity, pending } = opened;
+  const { store, identity, snapshot, pending } = opened;
   try {
     if (!pending) {
-      return;
+      return (
+        !snapshot.committed &&
+        snapshot.existing?.consumed_event_id == null &&
+        snapshot.existing?.end_cause !== "user-stop"
+      );
     }
     await store.mutate(
       {
@@ -175,6 +179,7 @@ export async function endQueuedInput(
       },
       () => {},
     );
+    return true;
   } finally {
     await store.release();
   }
