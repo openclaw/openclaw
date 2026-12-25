@@ -557,6 +557,62 @@ describe("cold current transcript lifecycle", () => {
     }
   });
 
+  it("keeps an acknowledged detachment when a later candidate fails", async () => {
+    const { scope, entry } = await createColdCurrentSession();
+    const second = { ...scope, sessionId: "detach-second", sessionKey: "agent:main:detach-second" };
+    await replaceSessionEntry(second, { sessionId: second.sessionId, updatedAt: 1 });
+    await replaceTranscriptEvents(second, [
+      { type: "session", id: second.sessionId, version: 3 },
+      messageEvent("second-question", null, { role: "user", content: "Second question" }),
+    ]);
+    await waitForSessionTranscriptIndexReconcile({ agentId: "main", path: scope.storePath });
+    setTranscriptActivity({ agentId: "main", path: scope.storePath }, second.sessionId, 1);
+    await runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
+    setColdArchiveTime({ agentId: "main", path: scope.storePath }, 1);
+    await replaceSessionEntry(scope, { ...entry, archivedAt: 1 });
+    await replaceSessionEntry(second, {
+      sessionId: second.sessionId,
+      updatedAt: 1,
+      archivedAt: 1,
+    });
+    let admissions = 0;
+    let current = true;
+    interceptReclamation((params) => {
+      if (params.diagnostics?.kind !== "cold-detach") {
+        return params;
+      }
+      return {
+        ...params,
+        withWriteAdmission: (run, diagnostics, operation) => {
+          admissions += 1;
+          if (admissions > 1) {
+            current = false;
+          }
+          return params.withWriteAdmission(run, diagnostics, operation);
+        },
+      };
+    });
+    const published: number[] = [];
+    await expect(
+      runSessionColdStorageMaintenance({
+        config: detachmentConfigs(scope.storePath).enabled,
+        assertCurrent: () => {
+          if (!current) {
+            throw new Error("Maintenance authorization revoked");
+          }
+        },
+        onProgress: (progress) => {
+          if (progress.detachedSessions !== undefined) {
+            published.push(progress.detachedSessions);
+          }
+        },
+      }),
+    ).rejects.toThrow("Maintenance authorization revoked");
+    expect(published).toContain(1);
+    expect(loadSessionEntry(scope)).toBeUndefined();
+    expect(loadSessionEntry(second)?.sessionId).toBe(second.sessionId);
+  });
+
   it("detaches an old archived file-backed session only when opted in", async () => {
     const { archivePath, scope, entry, database, descriptor } = await createColdCurrentSession();
     const chunks = readSessionColdChunks(database(), descriptor);
