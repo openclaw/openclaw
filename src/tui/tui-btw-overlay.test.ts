@@ -47,16 +47,19 @@ describe("side question presentation", () => {
     expect(openOverlay).not.toHaveBeenCalled();
   });
 
-  it("announces an empty final only for a side question that has not delivered an answer", () => {
+  it("keeps the wait and empty-final notices for the unanswered side question", () => {
+    vi.useFakeTimers();
     const { presenter, chatLog } = setup();
     presenter.noteRunId("answered");
     presenter.noteRunId("empty");
     presenter.showResult({ ...answer, runId: "answered" });
     presenter.forgetRunId("answered", "empty");
+    vi.advanceTimersByTime(60_000);
     presenter.forgetRunId("empty", "empty");
     presenter.forgetRunId("empty", "empty");
     expect(chatLog.addSystem.mock.calls).toEqual([
       ["Asking side question"],
+      ["Still waiting for a side answer."],
       ["btw ended without an answer."],
     ]);
   });

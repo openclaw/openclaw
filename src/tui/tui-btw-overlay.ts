@@ -72,9 +72,11 @@ export function createBtwPresenter(deps: {
         deps.chatLog.showBtw(params);
         return;
       }
-      stopWaiting();
       if (runId && runs.has(runId)) {
         runs.note(runId, "answered");
+      }
+      if (waiting && !runs.hasValue("waiting")) {
+        stopWaiting();
       }
       clear();
       handle = deps.openOverlay(
