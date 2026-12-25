@@ -81,6 +81,7 @@ import { createLiveTargetMatcher } from "../agents/test-helpers/live-target-matc
 import { mergeWorkspaceSetupState } from "../agents/workspace-state-store.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
+import { createConfigRuntimeEnv } from "../config/env-vars.js";
 import { clearRuntimeConfigSnapshot } from "../config/io.js";
 import {
   isSessionTranscriptProjectionUnavailableError,
@@ -6362,8 +6363,11 @@ describeLive("gateway live (dev agent, profile keys)", () => {
       return;
     }
     clearRuntimeConfigSnapshot();
+    const previousEnv = snapshotLiveEnv([
+      "OPENCLAW_AGENT_DIR",
+      ...Object.keys(createConfigRuntimeEnv(sourceConfig, {})),
+    ]);
     const runtimeEnv = enterProductionEnvForLiveRun();
-    const previousEnv = snapshotLiveEnv(["OPENCLAW_AGENT_DIR"]);
     const { startGatewayServerCore } = await import("./server-start.js");
 
     process.env.OPENCLAW_SKIP_CHANNELS = "1";
@@ -6421,46 +6425,52 @@ describeLive("gateway live (dev agent, profile keys)", () => {
           controlUi: { enabled: false },
         },
       };
-      const agentDir = resolveDefaultAgentDir({});
-      await ensureOpenClawModelsJson(cfg, agentDir);
-      const hostStore = ensureAuthProfileStore(agentDir, {
-        allowKeychainPrompt: false,
-      });
-      const { authStorage } = await discoverAuthStorageFacts(agentDir);
-      const modelRegistry = await discoverModelsAsync(authStorage, agentDir, { config: cfg });
-      const anthropic = modelRegistry.find("anthropic", "claude-opus-4-6") as Model | null;
-      const zai = modelRegistry.find("zai", "glm-5.1") as Model | null;
+      const preflight = await withEnvAsync(createConfigRuntimeEnv(cfg), async () => {
+        const agentDir = resolveDefaultAgentDir({});
+        await ensureOpenClawModelsJson(cfg, agentDir, {
+          providerDiscoveryProviderIds: providerIds,
+          providerDiscoveryEntriesOnly: true,
+        });
+        const hostStore = ensureAuthProfileStore(agentDir, {
+          allowKeychainPrompt: false,
+        });
+        const { authStorage } = await discoverAuthStorageFacts(agentDir);
+        const modelRegistry = await discoverModelsAsync(authStorage, agentDir, { config: cfg });
+        const anthropic = modelRegistry.find("anthropic", "claude-opus-4-6") as Model | null;
+        const zai = modelRegistry.find("zai", "glm-5.1") as Model | null;
 
-      if (!anthropic || !zai) {
-        throw new Error(
-          "z.ai fallback requires anthropic/claude-opus-4-6 and zai/glm-5.1 in the live model registry",
-        );
-      }
-      const anthropicAuth = await getApiKeyForModelCore({
-        model: anthropic,
-        cfg,
-        store: hostStore,
-        agentDir,
-        credentialPrecedence: resolveLiveCredentialPrecedence(
-          anthropic.provider,
-          REQUIRE_PROFILE_KEYS,
-        ),
+        if (!anthropic || !zai) {
+          throw new Error(
+            "z.ai fallback requires anthropic/claude-opus-4-6 and zai/glm-5.1 in the live model registry",
+          );
+        }
+        const anthropicAuth = await getApiKeyForModelCore({
+          model: anthropic,
+          cfg,
+          store: hostStore,
+          agentDir,
+          credentialPrecedence: resolveLiveCredentialPrecedence(
+            anthropic.provider,
+            REQUIRE_PROFILE_KEYS,
+          ),
+        });
+        const zaiAuth = await getApiKeyForModelCore({
+          model: zai,
+          cfg,
+          store: hostStore,
+          agentDir,
+          credentialPrecedence: resolveLiveCredentialPrecedence(zai.provider, REQUIRE_PROFILE_KEYS),
+        });
+        if (
+          REQUIRE_PROFILE_KEYS &&
+          [anthropicAuth, zaiAuth].some((auth) => !auth.source.startsWith("profile:"))
+        ) {
+          throw new Error(
+            "z.ai fallback requires stored auth profiles for both providers in profile-only mode",
+          );
+        }
+        return { hostStore, anthropic, zai, anthropicAuth, zaiAuth };
       });
-      const zaiAuth = await getApiKeyForModelCore({
-        model: zai,
-        cfg,
-        store: hostStore,
-        agentDir,
-        credentialPrecedence: resolveLiveCredentialPrecedence(zai.provider, REQUIRE_PROFILE_KEYS),
-      });
-      if (
-        REQUIRE_PROFILE_KEYS &&
-        [anthropicAuth, zaiAuth].some((auth) => !auth.source.startsWith("profile:"))
-      ) {
-        throw new Error(
-          "z.ai fallback requires stored auth profiles for both providers in profile-only mode",
-        );
-      }
 
       const agentId = GATEWAY_LIVE_AGENT_ID;
       tempStateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-live-zai-state-"));
@@ -6473,10 +6483,10 @@ describeLive("gateway live (dev agent, profile keys)", () => {
       await fs.writeFile(toolProbePath, `nonceA=${nonceA}\nnonceB=${nonceB}\n`);
 
       const isolatedStore = buildLiveGatewayAuthProfileStore({
-        store: hostStore,
+        store: preflight.hostStore,
         candidates: [
-          { model: anthropic, auth: anthropicAuth },
-          { model: zai, auth: zaiAuth },
+          { model: preflight.anthropic, auth: preflight.anthropicAuth },
+          { model: preflight.zai, auth: preflight.zaiAuth },
         ],
       });
       const tempAgentDir = path.join(tempStateDir, "agents", agentId, "agent");
@@ -6489,7 +6499,7 @@ describeLive("gateway live (dev agent, profile keys)", () => {
       };
       const nextCfg = buildLiveGatewayConfig({
         cfg: sanitizedCfg,
-        candidates: [anthropic, zai],
+        candidates: [preflight.anthropic, preflight.zai],
         liveAgentDir: tempAgentDir,
         liveAgentWorkspaceDir: workspaceDir,
       });
