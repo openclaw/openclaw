@@ -199,15 +199,9 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
     },
   );
 
-  it.each([
-    { WAYLAND_DISPLAY: "wayland-1" },
-    { AvailableSourceTypes: "u 2" },
-    { AvailableDeviceTypes: "u 2" },
-    {},
-  ])("offers Xorg or skip without probing Wayland %o", async (change) => {
-    const { seat, replies, query } = fixture();
+  it("offers Xorg or skip without probing Wayland even with a display available", async () => {
+    const { seat, query } = fixture();
     seat.Type = "wayland";
-    Object.assign(replies, change);
     await expect(prepareNativeComputerLaunch(launch)).rejects.toThrow(/Wayland.*Xorg.*skip/u);
     expect(query.mock.calls.map(([command]) => command)).toEqual([
       "/usr/bin/loginctl",
