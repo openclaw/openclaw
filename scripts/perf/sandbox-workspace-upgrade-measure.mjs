@@ -20,6 +20,7 @@ import {
   assertSandboxUpgradeProjectFiles,
   assertSandboxUpgradeRegistration,
   getSandboxEngineOperation,
+  readSandboxUpgradeBuildInfo,
 } from "./sandbox-workspace-upgrade-integrity.mjs";
 
 const { values } = parseArgs({
@@ -97,7 +98,6 @@ const json = (text) => {
   return results.at(-1);
 };
 const inspect = (id) => JSON.parse(docker(["inspect", id]))[0];
-const identity = (file) => JSON.parse(run("tar", ["-xOf", file, "package/dist/build-info.json"]));
 let expected;
 let engineInfo;
 try {
@@ -106,7 +106,9 @@ try {
     values["docker-daemon-id"],
     values["docker-data-root"],
   );
-  expected = Object.fromEntries(arms.map((arm) => [arm, identity(packages[arm])]));
+  expected = Object.fromEntries(
+    arms.map((arm) => [arm, readSandboxUpgradeBuildInfo(packages[arm], run)]),
+  );
   if (expected.before) {
     assert.notEqual(
       expected.before.commit,

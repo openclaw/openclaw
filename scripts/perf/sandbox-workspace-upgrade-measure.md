@@ -20,7 +20,8 @@ and requires an empty container inventory before launching any fixtures. It
 creates task-specific containers and images and removes only those resources. Cleanup
 continues after a client or Gateway shutdown error. If runtime removal cannot
 be verified, the workload reports and retains the fixture directory. Package tarballs must contain
-`dist/build-info.json`; their commits are recorded and compared. Supply each
+`dist/build-info.json` with the full source commit. Build from a Git checkout or set
+`GIT_COMMIT` to the full 40-character source SHA when building. Supply each
 archive's SHA-256 digest so the measured artifacts cannot change unnoticed.
 
 Both workloads use task-owned Docker client configuration and restricted environments
@@ -109,7 +110,7 @@ The before package must use the original parent workspace mount and retain the
 ordinary shared file. The candidate must satisfy the isolation and preservation
 assertions.
 
-Run the unpatched comparison with:
+Set `PROOF_BEFORE_SHA256` and `PROOF_AFTER_SHA256` to the verified archive digests, then run the comparison.
 
 ```bash
 DOCKER_HOST=unix:///proof/docker.sock \
@@ -117,9 +118,9 @@ DOCKER_HOST=unix:///proof/docker.sock \
   --docker-daemon-id "$PROOF_DOCKER_ID" \
   --docker-data-root /proof/docker-data \
   --before /proof/packages/before.tgz \
-  --before-sha256 <64-character-before-digest> \
+  --before-sha256 "$PROOF_BEFORE_SHA256" \
   --after /proof/packages/after.tgz \
-  --after-sha256 <64-character-after-digest> \
+  --after-sha256 "$PROOF_AFTER_SHA256" \
   --output /proof/results/sandbox-workspace-upgrade.jsonl
 ```
 

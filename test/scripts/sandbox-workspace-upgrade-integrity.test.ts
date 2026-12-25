@@ -333,13 +333,15 @@ it.runIf(process.platform === "linux" && process.getuid?.() !== 0)(
     const fixtureGateway = path.join(directory, "fixture-gateway");
     const before = path.join(directory, "before.tgz");
     const archive = path.join(directory, "after.tgz");
+    const unstamped = path.join(directory, "unstamped.tgz");
     const buildInfo = path.join(directory, "package", "dist", "build-info.json");
     await fs.mkdir(path.dirname(buildInfo), { recursive: true });
     for (const [file, commit] of [
       [before, "a"],
       [archive, "b"],
+      [unstamped, null],
     ] as const) {
-      await fs.writeFile(buildInfo, JSON.stringify({ commit: commit.repeat(40) }));
+      await fs.writeFile(buildInfo, JSON.stringify({ commit: commit?.repeat(40) ?? null }));
       execFileSync("tar", ["-czf", file, "-C", directory, "package"]);
     }
     const digest = createHash("sha256")
@@ -347,6 +349,9 @@ it.runIf(process.platform === "linux" && process.getuid?.() !== 0)(
       .digest("hex");
     const beforeDigest = createHash("sha256")
       .update(await fs.readFile(before))
+      .digest("hex");
+    const unstampedDigest = createHash("sha256")
+      .update(await fs.readFile(unstamped))
       .digest("hex");
     await fs.writeFile(inventory, "occupied");
     const callerConfig = path.join(directory, ".docker");
@@ -459,6 +464,33 @@ else if (!process.argv.at(-1).startsWith("openclaw@")) {
         expect(await fs.readFile(trace, "utf8")).toBe("info\nps\n");
       }
       await fs.rm(inventory);
+      const useUnstamped = (args: string[], file: string, sha256: string) => {
+        const replacements = new Map([
+          [file, unstamped],
+          [sha256, unstampedDigest],
+        ]);
+        return args.map((arg) => replacements.get(arg) ?? arg);
+      };
+      for (const [script, args] of [
+        [
+          "sandbox-workspace-upgrade-measure.mjs",
+          [...useUnstamped(common, archive, digest), "--after-only"],
+        ],
+        [
+          "sandbox-native-admission-measure.mjs",
+          [...common, ...useUnstamped(native, before, beforeDigest)],
+        ],
+      ] as const) {
+        const result = await runNodeScript(
+          [path.join("scripts/perf", script), ...args],
+          environment,
+          15_000,
+        );
+        expect(result.error).toBeUndefined();
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain("needs a full source commit");
+        expect(result.stderr).toContain("GIT_COMMIT");
+      }
       await fs.writeFile(
         path.join(directory, "sudo"),
         "#!/bin/sh\necho 'fixture cleanup denied' >&2\nexit 75\n",

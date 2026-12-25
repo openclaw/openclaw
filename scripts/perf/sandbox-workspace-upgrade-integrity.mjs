@@ -6,6 +6,15 @@ import { setTimeout as delay } from "node:timers/promises";
 export const SANDBOX_IDLE_STOP_MS = 15 * 60 * 1000;
 export const SANDBOX_MAX_IDLE_STOPS_PER_PASS = 32;
 
+export function readSandboxUpgradeBuildInfo(file, run) {
+  const info = JSON.parse(run("tar", ["-xOf", file, "package/dist/build-info.json"]));
+  assert(
+    typeof info?.commit === "string" && /^[a-f0-9]{40}$/u.test(info.commit),
+    `Benchmark package ${file} needs a full source commit. Build from a Git checkout or set GIT_COMMIT to its full 40-character SHA.`,
+  );
+  return info;
+}
+
 export async function waitForSandboxBenchmarkProcess(child, probe, label, timeout = 180_000) {
   const end = Date.now() + timeout;
   while (child.exitCode === null && child.signalCode === null) {

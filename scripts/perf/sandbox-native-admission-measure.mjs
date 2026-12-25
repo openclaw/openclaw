@@ -25,6 +25,7 @@ import {
   getSandboxEngineOperation,
   getSandboxIdleChatOverlaps,
   getSandboxIdleEligibleNames,
+  readSandboxUpgradeBuildInfo,
   SANDBOX_IDLE_STOP_MS,
   SANDBOX_MAX_IDLE_STOPS_PER_PASS,
   waitForSandboxBenchmarkProcess,
@@ -235,7 +236,7 @@ for (const arm of ["before", "after"]) {
   packages[arm] = {
     archive,
     sha256,
-    identity: JSON.parse(run("tar", ["-xOf", archive, "package/dist/build-info.json"])),
+    identity: readSandboxUpgradeBuildInfo(archive, run),
   };
 }
 assert.notEqual(packages.before.identity.commit, packages.after.identity.commit);
