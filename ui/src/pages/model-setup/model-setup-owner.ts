@@ -532,12 +532,21 @@ export function createModelSetup(
     }
   }
 
-  function dismissSuccess() {
-    state.activationState = { phase: "idle" };
-    if (routeData()?.firstRun === true) {
-      void detect();
+  function closeDiscovery() {
+    if (props.inlineCatalog) {
+      selectManualProvider("");
+      state.manualApiKey = "";
+      state.moreSignInOpen = false;
     }
     props.onClose?.();
+  }
+
+  function dismissSuccess() {
+    state.activationState = { phase: "idle" };
+    if (routeData()?.firstRun === true || props.inlineCatalog) {
+      void detect();
+    }
+    closeDiscovery();
   }
 
   const view = () => {
@@ -564,7 +573,7 @@ export function createModelSetup(
       resultsBelow: props.resultsBelow === true,
       agentLabel: props.agentLabel ?? "",
       credentialChoices: props.credentialChoices ?? [],
-      onClose: props.onClose,
+      onClose: closeDiscovery,
       onDiscoveryShown: () => {
         if (state.wizardState.phase === "idle") {
           wizardReturnFocus?.focus({ preventScroll: true });
