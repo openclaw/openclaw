@@ -310,7 +310,7 @@ function primaryFailureCause(
     recorded === "none" ||
     recorded === "unknown" ||
     recorded === primary ||
-    run.reason === "state-migrated-no-rollback"
+    (recorded === "state-migration-failed" && run.reason === "state-migrated-no-rollback")
   ) {
     return primary;
   }
