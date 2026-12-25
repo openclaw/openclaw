@@ -380,15 +380,15 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             event.turn?.id ?? (role === "assistant" ? this.assistantTurn?.id : undefined);
           const active = role === "assistant" ? this.assistantTurn : undefined;
           const text = event.turn?.transcript;
-          // Without turn.created the final can supply an ID, but a conflicting
-          // snapshot cannot claim the delegation already speaking on this call.
+          // Before turn.created, a named final needs matching speech to claim
+          // the readback. An empty final settles it only once the ID is known.
           const unrelated = active?.id
             ? turnId !== active.id
-            : active?.prefix &&
+            : active?.prefix !== undefined &&
               turnId &&
-              typeof text === "string" &&
-              text.trim() &&
-              !text.trimStart().startsWith(active.prefix.trimEnd());
+              (typeof text !== "string" ||
+                !text.trim() ||
+                !text.trimStart().startsWith(active.prefix.trimEnd()));
           if (unrelated) {
             // A late final belongs to its own history entry. It must not end
             // the current readback or switch the call back to listening.
