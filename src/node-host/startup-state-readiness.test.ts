@@ -16,7 +16,10 @@ import {
   resetExecApprovalsMigrationGateForTest,
 } from "../infra/exec-approvals-migration-gate.js";
 import { readExecApprovalsConfigRow as approvals } from "../infra/exec-approvals-sqlite.js";
-import { loadExecApprovalsReadOnly } from "../infra/exec-approvals-store.js";
+import {
+  loadExecApprovalsReadOnly,
+  updateExecApprovalsForMaintenance,
+} from "../infra/exec-approvals-store.js";
 import { readStartupMigrationWarning } from "../infra/state-migrations.messages.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
@@ -299,6 +302,44 @@ describe("node-host state readiness", () => {
     });
     expect(approvals(db)!.raw_json).toBe(nativePolicy);
   });
+
+  it.each(entrypoints)(
+    "$name backfills a missing journal for mature node-local state before approvals save",
+    async ({ run: start }) => {
+      const sourceDir = fs.realpathSync(tempDirs.make("openclaw-node-journal-source-"));
+      const sourceEnv = { ...process.env, OPENCLAW_STATE_DIR: sourceDir };
+      seedMacNodeWorkerProofState(path.join(sourceDir, "state", "openclaw.sqlite"));
+      stateDb.openOpenClawStateDatabase({ env: sourceEnv });
+      await stateDb.closeOpenClawStateDatabaseAsync();
+      const sourcePath = path.join(sourceDir, "state", "openclaw.sqlite");
+      const source = new DatabaseSync(sourcePath);
+      try {
+        source.exec("DROP TABLE agent_deletion_journal");
+        source.exec("DELETE FROM agent_databases");
+        source.exec("DELETE FROM agent_provenance");
+      } finally {
+        source.close();
+      }
+      fs.mkdirSync(path.dirname(databasePath()), { recursive: true });
+      fs.copyFileSync(sourcePath, databasePath());
+
+      await expectAdmission(start);
+
+      const { db } = stateDb.openOpenClawStateDatabase({ env });
+      expect(
+        db.prepare("SELECT name FROM sqlite_schema WHERE name = 'agent_deletion_journal'").get(),
+      ).toEqual({ name: "agent_deletion_journal" });
+      expect(() =>
+        updateExecApprovalsForMaintenance((file) => ({
+          ...file,
+          agents: { main: { allowlist: [{ pattern: "/usr/bin/pmset" }] } },
+        })),
+      ).not.toThrow();
+      expect(loadExecApprovalsReadOnly().agents?.main?.allowlist).toMatchObject([
+        { pattern: "/usr/bin/pmset" },
+      ]);
+    },
+  );
 
   it("refuses malformed selected Gateway state without replacing it", async () => {
     const selectedPath = path.join(stateDir, "state", "openclaw.sqlite");
