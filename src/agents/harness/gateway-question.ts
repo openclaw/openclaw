@@ -201,7 +201,7 @@ export function registerPendingAgentQuestion(params: {
     attachRegistration: state.attachRegistration,
     setAnswer: (answer) => {
       state.answer = answer;
-      return answer.then(async (result) => {
+      const settledAnswer = answer.then(async (result) => {
         const settlement = state.answerSettlement;
         if (
           settlement &&
@@ -212,6 +212,8 @@ export function registerPendingAgentQuestion(params: {
         }
         return result;
       });
+      void settledAnswer.catch(() => undefined);
+      return settledAnswer;
     },
     isCancellationRequested: () => state.cancelRequested,
     dispose: () => {

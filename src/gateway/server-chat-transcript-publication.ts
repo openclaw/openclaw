@@ -120,6 +120,64 @@ export function createChatTranscriptPublication(params: {
       items.set(itemId, item);
     },
     retireTranscript: (event: InternalSessionTranscriptUpdate, publication?: Promise<boolean>) => {
+      const message = asNullableRecord(event.message);
+      const metadata = asNullableRecord(message?.["__openclaw"]);
+      const steerTargetRunId =
+        getTranscriptMessageRole(event.message) === "user" &&
+        typeof metadata?.steerTargetRunId === "string"
+          ? metadata.steerTargetRunId
+          : undefined;
+      if (steerTargetRunId && publication) {
+        const link = chatRunState.registry.peek(steerTargetRunId);
+        const context = getAgentRunContext(steerTargetRunId);
+        const clientRunId = link?.clientRunId ?? steerTargetRunId;
+        const sessionKey = link?.sessionKey ?? context?.sessionKey;
+        const run = chatRunState.runs.get(clientRunId);
+        if (
+          !run ||
+          !sessionKey ||
+          sessionKey !== event.sessionKey ||
+          (context?.sessionId && context.sessionId !== event.sessionId) ||
+          run.bufferIsCurrent?.() === false ||
+          isChatAbortMarkerCurrent(run.abortMarker, link)
+        ) {
+          return;
+        }
+        const pending: PendingPublication = currentPublication(clientRunId) ?? {
+          pending: 0,
+          isCurrent: () => {
+            const currentLink = chatRunState.registry.peek(steerTargetRunId);
+            const currentContext = getAgentRunContext(steerTargetRunId);
+            return (
+              chatRunState.runs.get(clientRunId) === run &&
+              (!currentLink || currentLink === link) &&
+              (!currentContext || currentContext === context)
+            );
+          },
+        };
+        pending.pending += 1;
+        pendingByRun.set(clientRunId, pending);
+        const release = () => {
+          pending.pending -= 1;
+          if (pending.pending > 0 || pendingByRun.get(clientRunId) !== pending) {
+            return;
+          }
+          pendingByRun.delete(clientRunId);
+          if (pending.isCurrent()) {
+            if (pending.terminal) {
+              pending.terminal();
+            } else {
+              pending.delta?.();
+            }
+          }
+        };
+        const settled = publication.then(release, release).catch((error: unknown) => {
+          logError(`gateway: deferred chat publication failed: ${formatErrorMessage(error)}`);
+        });
+        publications.add(settled);
+        void settled.then(() => publications.delete(settled));
+        return;
+      }
       const sourceRunId = readSessionTranscriptRunId(event.message);
       if (!sourceRunId || getTranscriptMessageRole(event.message) !== "assistant") {
         return;
