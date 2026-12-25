@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { execContainer } from "../../agents/sandbox/container-engine.js";
+import { updateRegistry } from "../../agents/sandbox/registry.js";
 import { acquireSandboxGatewayOwner } from "../../agents/sandbox/registry.test-support.js";
 import { inspectSharedSandboxWorkspaceFileRecovery } from "../../agents/sandbox/workspace-layout.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -84,7 +85,7 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
         { agentId: "main", sessionKey },
         { sessionId: "shared-files-upgrade", updatedAt: 1 },
       );
-      const request = async (operation: "list" | "get" | "reveal") => {
+      const request = async (operation: "list" | "get" | "reveal", expectedError?: RegExp) => {
         const method = `sessions.files.${operation}`;
         const respond = vi.fn();
         await handleGatewayRequest({
@@ -104,6 +105,14 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
           extraHandlers: sessionsFilesHandlers,
         });
         expect(respond).toHaveBeenCalledOnce();
+        if (expectedError) {
+          expect(respond.mock.calls[0]).toMatchObject([
+            false,
+            undefined,
+            { message: expect.stringMatching(expectedError) },
+          ]);
+          return;
+        }
         expect(respond.mock.calls[0]?.[2]).toBeUndefined();
         expect(respond.mock.calls[0]?.[0]).toBe(true);
         return respond.mock.calls[0]?.[1];
@@ -156,6 +165,44 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
       expect(
         vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps"),
       ).toHaveLength(1);
+      if (first === "get") {
+        const id = "b".repeat(64);
+        await updateRegistry({
+          containerName: "legacy-private",
+          sessionKey: "agent:private:main",
+          workspaceDir: state.statePath("disjoint"),
+          backendId: "docker",
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+          image: "test",
+        });
+        const previous = vi.mocked(execContainer).getMockImplementation()!;
+        vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+          if (args[0] === "ps") {
+            return { stdout: `${id}\tlegacy-private\n`, stderr: "", code: 0 };
+          }
+          if (args[0] === "inspect") {
+            return {
+              stdout: JSON.stringify({
+                Id: id,
+                State: { Running: true, Paused: false },
+                Labels: { "openclaw.sessionKey": "agent:another:main" },
+                ReadonlyRootfs: true,
+                Mounts: [
+                  { Type: "bind", Source: workspaceRoot, Destination: "/workspace", RW: true },
+                ],
+              }),
+              stderr: "",
+              code: 0,
+            };
+          }
+          return previous(engine, args, options);
+        });
+        await request("get", /exposes managed workspace root/u);
+        expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "inspect")).toBe(
+          true,
+        );
+      }
     });
   },
 );

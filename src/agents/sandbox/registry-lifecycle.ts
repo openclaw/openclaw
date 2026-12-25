@@ -14,6 +14,7 @@ import { registerOpenClawStatePathAsyncResource } from "../../state/openclaw-sta
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
+import { resetSandboxWorkspaceRuntimeAdmissions } from "./registry-currentness.js";
 import { withSandboxRegistryPublication } from "./registry-publication.js";
 import type { SandboxRegistryCleanupOperations } from "./registry.kernel.js";
 import type { SandboxRegistryEntry } from "./registry.types.js";
@@ -279,6 +280,7 @@ export function withSandboxRegistrySettlement<T>(
 
 export function prepareSandboxRegistryClose() {
   const context = captureOpenClawStateWorkerContext();
+  resetSandboxWorkspaceRuntimeAdmissions(context);
   const owner = lifetime(context);
   const gateway = owner.retainGateway();
   const detachProgress = attachSharedWorkspaceProgressReporter(context, () =>

@@ -9,6 +9,7 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
 import * as hostPaths from "./host-paths.js";
+import { captureSandboxWorkspaceRuntimeAdmission } from "./registry-currentness.js";
 import {
   readRegistry,
   type SandboxRegistryEntry,
@@ -109,6 +110,19 @@ async function selectSandbox(config: OpenClawConfig, sessionKey = "agent:main:ma
 beforeEach(() => {
   mocks.retire.mockReset().mockImplementation((params, inventory) => {
     inventory.retire(DOCKER_SANDBOX_ENGINE, "a".repeat(64), params.rootDir);
+    if (
+      params.config &&
+      params.scopeKey === "shared" &&
+      params.cfg.workspaceAccess === "none" &&
+      params.workspaceDir
+    ) {
+      captureSandboxWorkspaceRuntimeAdmission({
+        config: params.config,
+        cfg: params.cfg,
+        rootDir: hostPaths.resolveSandboxHostPathViaExistingAncestor(params.rootDir),
+        workspaceDir: hostPaths.resolveSandboxHostPathViaExistingAncestor(params.workspaceDir),
+      }).record();
+    }
   });
   mocks.markReady.mockReset().mockResolvedValue(undefined);
 });
@@ -589,60 +603,82 @@ it("rebuilds retained file recovery across roots and restart after switching to 
   }
 });
 
-it("revisits a completed shared root when an overlapping retirement is pending", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  const rootDir = path.join(state.root, "sandboxes");
-  const privateDir = path.join(rootDir, "workspace-" + "b".repeat(32));
-  await fs.mkdir(privateDir, { recursive: true });
-  const config: OpenClawConfig = { agents: { defaults: { sandbox: shared(rootDir) } } };
-  const run = () => runSharedSandboxWorkspaceRepair({ config, assertCurrent: owner.assertCurrent });
-  expect(await run()).toMatchObject({ pending: false, repaired: 1 });
-  expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([]);
-  const target = { key: "docker:workspace-repair", globalArgs: [] };
-  const runtime = await registerRuntime({
-    containerName: "pending-private",
-    sessionKey: "agent:private:workspace:" + "b".repeat(32),
-    backendId: "docker",
-    backendTarget: target,
-    workspaceDir: privateDir,
-  });
-  await writeSharedWorkspaceMigration(
-    runtime,
-    createSharedWorkspaceMigration({
+it.each(["root", "recorded workspace"])(
+  "revisits a completed shared root when an overlapping retirement is pending (%s)",
+  async (overlap) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "sandboxes");
+    const privateDir = path.join(rootDir, "workspace-" + "b".repeat(32));
+    await fs.mkdir(privateDir, { recursive: true });
+    const config: OpenClawConfig = { agents: { defaults: { sandbox: shared(rootDir) } } };
+    const run = () =>
+      runSharedSandboxWorkspaceRepair({ config, assertCurrent: owner.assertCurrent });
+    const target = { key: "docker:workspace-repair", globalArgs: [] };
+    const runtime = await registerRuntime({
+      containerName: "pending-private",
+      sessionKey: "agent:private:workspace:" + "b".repeat(32),
+      backendId: "docker",
+      backendTarget: target,
+      workspaceDir: privateDir,
+    });
+    expect(await run()).toMatchObject({ pending: false, repaired: 1 });
+    expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([]);
+    const params = { config, assertCurrent: owner.assertCurrent };
+    const selected = await selectSandbox(config);
+    await prepareSharedSandboxWorkspaceFileAccess(params, selected);
+    expect(mocks.retire).toHaveBeenCalledTimes(1);
+    await writeSharedWorkspaceMigration(
       runtime,
-      engine: DOCKER_SANDBOX_ENGINE,
-      target,
-      id: "b".repeat(64),
-      rootDir: privateDir,
-    }),
-  );
-  expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([rootDir]);
-  mocks.retire.mockRejectedValueOnce(new Error("Original engine is unavailable"));
-  await expect(
-    prepareSharedSandboxWorkspaceFileAccess(
-      { config, assertCurrent: owner.assertCurrent },
-      await selectSandbox(config),
-    ),
-  ).rejects.toThrow("Original engine is unavailable");
-  expect(await run()).toMatchObject({ repaired: 1 });
-  expect(mocks.retire).toHaveBeenCalledTimes(3);
-});
+      createSharedWorkspaceMigration({
+        runtime,
+        engine: DOCKER_SANDBOX_ENGINE,
+        target,
+        id: "b".repeat(64),
+        rootDir: overlap === "root" ? privateDir : path.join(state.root, "other"),
+      }),
+    );
+    expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([rootDir]);
+    mocks.retire.mockRejectedValueOnce(new Error("Original engine is unavailable"));
+    await expect(prepareSharedSandboxWorkspaceFileAccess(params, selected)).rejects.toThrow(
+      "Original engine is unavailable",
+    );
+    expect(await run()).toMatchObject({ repaired: 1 });
+    expect(mocks.retire).toHaveBeenCalledTimes(3);
+  },
+);
 
-it("checks a legacy shared registry row added after Files preparation", async () => {
+it("checks a legacy registry row added after Files preparation across backend selections", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   const rootDir = path.join(state.root, "sandboxes");
   await fs.mkdir(rootDir);
-  const config: OpenClawConfig = { agents: { defaults: { sandbox: shared(rootDir) } } };
+  const config: OpenClawConfig = {
+    agents: {
+      defaults: { sandbox: shared(rootDir) },
+      entries: { main: {}, second: { sandbox: { backend: "podman" } } },
+    },
+  };
   const params = { config, assertCurrent: owner.assertCurrent };
   const selected = await selectSandbox(config);
+  const second = await selectSandbox(config, "agent:second:main");
   await prepareSharedSandboxWorkspaceFileAccess(params, selected);
+  await prepareSharedSandboxWorkspaceFileAccess(params, second);
   await prepareSharedSandboxWorkspaceFileAccess(params, selected);
-  expect(mocks.retire).toHaveBeenCalledTimes(1);
-  await registerRuntime({ containerName: "previous-shared", workspaceDir: rootDir });
+  await prepareSharedSandboxWorkspaceFileAccess(params, second);
+  expect(mocks.retire.mock.calls.map(([runtime]) => runtime.cfg.backend)).toEqual([
+    "docker",
+    "podman",
+  ]);
+  await registerRuntime({
+    containerName: "previous-private",
+    sessionKey: "agent:private:main",
+    workspaceDir: path.join(state.root, "disjoint"),
+  });
   mocks.retire.mockRejectedValueOnce(new Error("Legacy runtime still exposes the parent"));
   await expect(prepareSharedSandboxWorkspaceFileAccess(params, selected)).rejects.toThrow(
     "Legacy runtime still exposes the parent",
   );
+  await prepareSharedSandboxWorkspaceFileAccess(params, second);
+  expect(mocks.retire).toHaveBeenCalledTimes(4);
 });
 
 it("keeps a failed root pending while preparing another root", async () => {

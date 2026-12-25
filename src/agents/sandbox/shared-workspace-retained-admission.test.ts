@@ -353,7 +353,7 @@ it("indexes concurrently retained runtimes in one bounded receipt pass", async (
   });
   receiptReads.enabled = true;
   await admit(rootDir, owner.assertCurrent);
-  expect(receiptReads.current).toBe(2);
+  expect(receiptReads.current).toBe(4);
   expect(receiptReads.target).toBeLessThanOrEqual(count * 2);
   expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
     1,

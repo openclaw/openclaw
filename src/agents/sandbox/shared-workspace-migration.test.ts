@@ -93,7 +93,8 @@ vi.mock("../exec-defaults.js", () => ({
   resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
 }));
 
-const state = useSandboxRegistryState("shared-workspace-migration-");
+let owner: ReturnType<typeof acquireSandboxGatewayOwner>;
+const state = useSandboxRegistryState("shared-workspace-migration-", () => owner?.release());
 const legacyId = "1".repeat(64);
 const dockerTarget = {
   key: "docker:migration-test-daemon",
@@ -208,6 +209,8 @@ beforeEach(async () => {
       }
       return { stdout, stderr: "", code: 0 };
     });
+  owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
 });
 
 it.each([
@@ -216,7 +219,6 @@ it.each([
 ] as const)(
   "inspects pathless shared records after changing to $scope scope (absent: $absent)",
   async ({ scope, backend, absent }) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
     config = {
       agents: {
         defaults: {
@@ -279,7 +281,6 @@ it.each([
 );
 
 it("does not infer a move source for a pathless shared record from an intentional checkout", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
   config = {
     agents: {
       defaults: { workspace: root, sandbox: { mode: "all", scope: "agent", workspaceRoot: root } },
@@ -302,8 +303,6 @@ it("does not infer a move source for a pathless shared record from an intentiona
 });
 
 it("ignores an unrelated unavailable recorded Podman target", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   legacyExists = false;
   await updateRegistry({
     containerName: "legacy-shared",
@@ -320,8 +319,6 @@ it("ignores an unrelated unavailable recorded Podman target", async () => {
 });
 
 it("inspects an older recorded Podman target when its registry path looks unrelated", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   legacyBackend = "podman";
   const target = { key: "recorded", globalArgs: ["--url", "unix:///tmp/recorded-podman.sock"] };
   await updateRegistry({
@@ -348,8 +345,6 @@ it("inspects an older recorded Podman target when its registry path looks unrela
 });
 
 it("detects a legacy bind through a configured-root symlink", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   const alias = path.join(state.root, "old-root-alias");
   await fs.symlink(root, alias);
   mounts[0]!.Source = alias;
@@ -359,8 +354,6 @@ it("detects a legacy bind through a configured-root symlink", async () => {
 });
 
 it("preserves an explicit bind in a Docker-in-Docker namespace", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   const other = path.join(state.root, "other");
   await fs.mkdir(other);
   config.agents!.defaults!.sandbox!.docker = { binds: ["/daemon-data/other:/explicit:ro"] };
@@ -383,8 +376,6 @@ it("preserves an explicit bind in a Docker-in-Docker namespace", async () => {
 });
 
 it("does not require Docker bind translation without a legacy Docker runtime", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   legacyExists = false;
   config.agents!.defaults!.sandbox!.backend = "ssh";
   vi.mocked(resolveDockerSourceNamespace).mockRejectedValue(new Error("outside Docker mounts"));
@@ -393,8 +384,6 @@ it("does not require Docker bind translation without a legacy Docker runtime", a
 });
 
 it("cancels a retirement reservation without disturbing the admitted runtime", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   const holder = await acquireSandboxRuntimeUse({ scopeKey: "shared" });
   const controller = new AbortController();
   const remove = vi.fn(async () => {});
@@ -414,8 +403,6 @@ it("cancels a retirement reservation without disturbing the admitted runtime", a
 });
 
 it("cancels execution settlement without releasing another run's custody", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await registerLegacy();
   const entry = (await readRegistry()).entries[0]!;
   const release = retainSandboxContainerUsage(entry.sessionKey);
@@ -430,8 +417,6 @@ it("cancels execution settlement without releasing another run's custody", async
 it.each(["docker", "podman"] as const)(
   "retains admission when an older recorded %s engine is unavailable",
   async (backend) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     await registerLegacy("shared", backend, true, {
       workspaceDir: path.join(state.root, "other-root"),
     });
@@ -451,8 +436,6 @@ it.each(["docker", "podman"] as const)(
 it.each([false, true])(
   "enforces configured read-only access on an unmarked primary workspace (writable=%s)",
   async (writable) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     config.agents!.defaults!.workspace = agentWorkspace;
     config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
     const layout = resolveSandboxWorkspaceLayoutPaths({
@@ -474,8 +457,6 @@ it.each([false, true])(
 );
 
 it("retains another unmarked primary workspace before restoring read-only sharing", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   config.agents!.defaults!.workspace = agentWorkspace;
   config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
   config.agents!.entries = { other: { workspace: agentWorkspace } };
@@ -493,8 +474,6 @@ it("retains another unmarked primary workspace before restoring read-only sharin
 });
 
 it("uses effective read-only access for a role-required workspace override", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
   const scopeKey = "agent:private:main";
   await registerLegacy(scopeKey);
@@ -538,8 +517,6 @@ function generatedDirectory() {
 }
 
 it("starts named private-runtime retention only after its exact replacement is ready", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   config.agents!.defaults!.sandbox!.scope = "session";
   const layout = resolveSandboxWorkspaceLayoutPaths({
     cfg: resolveSandboxConfigForAgent(config, "private"),
@@ -579,7 +556,6 @@ it.each([
 ] as const)(
   "preserves %s admission after allocation failure (existing owner=%s)",
   async (kind, existingOwner) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
     legacyExists = false;
     const workspace = path.join(state.root, "managed-projection");
     await fs.mkdir(workspace);
@@ -665,8 +641,6 @@ it.each([
 it.each(["docker", "podman"] as const)(
   "checks each physical %s bind identity once and observes changed aliases on the next admission",
   async (backend) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     legacyBackend = backend;
     config.agents!.defaults!.sandbox!.backend = backend;
     const alias = path.join(state.root, "engine-alias");
@@ -690,8 +664,6 @@ it.each(["docker", "podman"] as const)(
 );
 
 it("refreshes physical identities after retiring a runtime during admission", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   const alias = path.join(state.root, "engine-alias");
   const unrelated = path.join(state.root, "unrelated");
   await fs.mkdir(unrelated);
@@ -727,8 +699,6 @@ it("refreshes physical identities after retiring a runtime during admission", as
 });
 
 it("holds workspace transitions until its old writer is retired", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await fs.writeFile(path.join(root, "old-work.txt"), "recoverable work");
   await updateRegistry({
     backendTarget: dockerTarget,
@@ -784,8 +754,6 @@ it("holds workspace transitions until its old writer is retired", async () => {
 });
 
 it("preserves intentional binds and rejects an alias at the generated leaf", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   runtimeSharedWorkspaceCutover = true;
   const outside = path.join(state.root, "outside");
   await fs.mkdir(outside);
@@ -807,8 +775,6 @@ it("preserves intentional binds and rejects an alias at the generated leaf", asy
 });
 
 it("accepts a configured root alias without exposing a generated sibling", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   legacyExists = false;
   const alias = path.join(state.root, "configured-root");
   await fs.symlink(root, alias);
@@ -820,8 +786,6 @@ it("accepts a configured root alias without exposing a generated sibling", async
 });
 
 it("preserves an intentional workdir override after the managed-root cutover", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   runtimeConfigHash = "explicit-workdir-sharing";
   runtimeSharedWorkspaceCutover = true;
   await updateRegistry({
@@ -843,8 +807,6 @@ it("preserves an intentional workdir override after the managed-root cutover", a
 });
 
 it("checks the recorded engine after a root and requested-backend change", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   runtimeConfigHash = "matching-new-root-config";
   config.agents!.defaults!.sandbox!.backend = "ssh";
   await updateRegistry({
@@ -862,8 +824,6 @@ it("checks the recorded engine after a root and requested-backend change", async
 });
 
 it("retires a legacy browser root mount outside the image working directory", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   runtimeWorkdir = "/home/sandbox";
   await updateBrowserRegistry({
     containerName: "legacy-shared",
@@ -938,7 +898,6 @@ it.each([
   "cutover-listed",
   "cutover-inspected",
 ] as const)("only admits disjoint pruning on the original engine: %s", async (scenario) => {
-  using owner = acquireSandboxGatewayOwner(state.root);
   const privateWorkspace = path.join(root, "workspace-" + "c".repeat(32));
   await fs.mkdir(privateWorkspace);
   await registerLegacy("agent:private:main", "docker", false, {
@@ -992,7 +951,6 @@ it.each([
 });
 
 it("refreshes the physical runtime for each prune admission", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
   const privateWorkspace = path.join(root, "workspace-" + "c".repeat(32));
   await fs.mkdir(privateWorkspace);
   await registerLegacy("agent:private:main", "docker", false, { workspaceDir: privateWorkspace });
@@ -1022,7 +980,6 @@ it.each([
 ] as const)("recreates only the verified disjoint legacy generation: %j", async (scenario) => {
   const { backend, overlap } = scenario;
   const historicalRoot = "historicalRoot" in scenario;
-  using owner = acquireSandboxGatewayOwner(state.root);
   const privateWorkspace = path.join(root, "custom-private");
   await fs.mkdir(privateWorkspace);
   await fs.writeFile(path.join(privateWorkspace, "secret.txt"), "private work");
@@ -1094,8 +1051,6 @@ it.each([
 });
 
 it("retires an unmarked read-only root regardless of its historical scope name", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   mounts[0]!.RW = false;
   await registerLegacy("agent:former:main");
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
@@ -1105,8 +1060,6 @@ it("retires an unmarked read-only root regardless of its historical scope name",
 it.each([false, true])(
   "keeps retired private directories excluded across sandbox roots: %s",
   async (otherRoot) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     const copyRoot = otherRoot ? path.join(state.root, "other-sandboxes") : root;
     if (otherRoot) {
       await fs.mkdir(copyRoot);
@@ -1146,8 +1099,6 @@ it.each([false, true])(
 );
 
 it("adopts a registered runtime on the configured Docker daemon", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await updateRegistry({
     containerName: "legacy-shared",
     sessionKey: "shared",
@@ -1162,8 +1113,6 @@ it("adopts a registered runtime on the configured Docker daemon", async () => {
 });
 
 it("refuses a same-named generation from another owner", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await registerLegacy("shared", "docker", false);
   runtimeSessionKey = "agent:other:main";
   await expect(prepare()).rejects.toThrow("registered owner");
@@ -1171,8 +1120,6 @@ it("refuses a same-named generation from another owner", async () => {
 });
 
 it("adopts the inspected physical generation on the recorded daemon", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await registerLegacy("shared", "docker", false);
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   expect(legacyExists).toBe(false);
@@ -1180,8 +1127,6 @@ it("adopts the inspected physical generation on the recorded daemon", async () =
 });
 
 it("detects a historical shared mount within the current namespace root", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   const historicalRoot = generatedDirectory();
   await fs.mkdir(historicalRoot, { recursive: true });
   mounts[0]!.Source = historicalRoot;
@@ -1193,8 +1138,6 @@ it("detects a historical shared mount within the current namespace root", async 
 it.each(["caller", "deadline"] as const)(
   "cancels explicit recovery inspection on %s abort",
   async (cause) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     await registerLegacy("shared", "docker", false);
     const caller = new AbortController();
     const deadline = new AbortController();
@@ -1230,8 +1173,6 @@ it.each(["caller", "deadline"] as const)(
 it.each(["managed", "populated custom"] as const)(
   "removes only the confirmed absent legacy registry generation with a %s root",
   async (kind) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     const custom = kind === "populated custom";
     const workspaceRoot = custom ? path.join(state.root, "custom") : root;
     const sharedDir = path.join(workspaceRoot, "shared-a4d26868");
@@ -1279,7 +1220,6 @@ it.each(["managed", "populated custom"] as const)(
 );
 
 it("offers named browser recovery when the legacy config-hash label is absent", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
   await updateBrowserRegistry({
     containerName: "legacy-shared",
     sessionKey: "shared",
@@ -1319,8 +1259,6 @@ it.each([
 ] as const)(
   "retains %s recovery when its retirement inspection hits %s",
   async (surface, cause) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     await registerLegacy("shared", "docker", surface !== "discovered");
     expect(await readSharedWorkspaceMigrations(root)).toHaveLength(
       surface === "discovered" ? 0 : 1,
@@ -1386,8 +1324,6 @@ it.each([
 );
 
 it("retains a stale registry row if a runtime appears after the absence preview", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await registerLegacy("shared", "docker", false);
   legacyExists = false;
   const recovery = await prepareLegacySharedWorkspaceRecreation({
@@ -1402,8 +1338,6 @@ it("retains a stale registry row if a runtime appears after the absence preview"
 });
 
 it("settles a pending recovery after the operator removes the original generation", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await registerLegacy();
   vi.mocked(retainSharedWorkspaceRuntime).mockRejectedValue(
     new Error("start the writable runtime"),
@@ -1424,8 +1358,6 @@ it("settles a pending recovery after the operator removes the original generatio
 });
 
 it("retains a pending recovery when the original generation was renamed", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await registerLegacy();
   vi.mocked(retainSharedWorkspaceRuntime).mockRejectedValue(new Error("retention unavailable"));
   await expect(prepare()).rejects.toThrow("retention unavailable");
@@ -1453,8 +1385,6 @@ it("retains a pending recovery when the original generation was renamed", async 
 });
 
 it("checks a writable agent workspace beneath a legacy parent mount", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await registerLegacy();
   config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
   agentWorkspace = path.join(root, "private-agent");
@@ -1463,8 +1393,6 @@ it("checks a writable agent workspace beneath a legacy parent mount", async () =
 });
 
 it("checks a read-only agent workspace beneath a historical shared root", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await registerLegacy();
   config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
   config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "new-sandboxes");
@@ -1476,8 +1404,6 @@ it("checks a read-only agent workspace beneath a historical shared root", async 
 it.each(["docker", "podman"] as const)(
   "finds an unregistered parent mount on the configured %s backend",
   async (backend) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     legacyBackend = backend;
     config.agents!.defaults!.sandbox!.backend = backend;
     await expect(prepare()).rejects.toThrow("another or unfinished state owner");
@@ -1492,8 +1418,6 @@ it.each([
   ["ssh", "docker"],
   ["ssh", "podman"],
 ] as const)("leaves unrecorded %s/%s runtimes to their original engine", async (backend, other) => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   legacyBackend = other;
   config.agents!.defaults!.sandbox!.backend = backend;
   config.agents!.defaults!.sandbox!.browser = { enabled: true };
@@ -1521,8 +1445,6 @@ it.each([
 it.each(["docker", "podman"] as const)(
   "keeps an unavailable configured %s backend fail-closed",
   async (backend) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     legacyExists = false;
     config.agents!.defaults!.sandbox!.backend = backend;
     const execute = vi.mocked(execContainer).getMockImplementation()!;
@@ -1545,8 +1467,6 @@ it.each(["docker", "podman"] as const)(
 it.each(["docker", "podman"] as const)(
   "preserves intentionally shared writable workspaces with legacy %s custody",
   async (backend) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     config.agents!.defaults!.workspace = agentWorkspace;
     config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
     await registerLegacy("agent:main:main", backend, false, {
@@ -1562,8 +1482,6 @@ it.each(["docker", "podman"] as const)(
 it.each(["docker", "podman"] as const)(
   "preserves another scope's intentionally shared %s checkout with an auxiliary bind",
   async (backend) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     config.agents!.defaults!.workspace = agentWorkspace;
     config.agents!.entries = {
       other: { workspace: agentWorkspace },
@@ -1589,8 +1507,6 @@ it.each(["docker", "podman"] as const)(
 it.each(["docker", "podman"] as const)(
   "requires original-engine recovery only for a relevant unpinned legacy %s runtime",
   async (backend) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     config.agents!.defaults!.sandbox!.backend = "ssh";
     config.agents!.defaults!.sandbox!.browser = { enabled: false };
     await registerLegacy("shared", backend, false, {
@@ -1608,8 +1524,6 @@ it.each(["docker", "podman"] as const)(
 it.each(["absent", "intentional-sharing"] as const)(
   "automatically handles a recorded Docker daemon: %s",
   async (scenario) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     config.agents!.defaults!.workspace = agentWorkspace;
     config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
     await registerLegacy("agent:main:main", "docker", false, {
@@ -1624,8 +1538,6 @@ it.each(["absent", "intentional-sharing"] as const)(
 );
 
 it("does not borrow a same-named runtime's sharing policy from another Docker daemon", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   const layout = resolveSandboxWorkspaceLayoutPaths({
     cfg: resolveSandboxConfigForAgent(config, "private"),
     rawSessionKey: "agent:private:main",
@@ -1661,8 +1573,6 @@ it("does not borrow a same-named runtime's sharing policy from another Docker da
 });
 
 it("preserves an expressly configured legacy custom bind", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   const scopeKey = resolveSandboxWorkspaceLayoutPaths({
     cfg: resolveSandboxConfigForAgent(config, "private"),
     rawSessionKey: "agent:private:main",
@@ -1697,8 +1607,6 @@ it.each([
 ] as const)(
   "reuses only an exact translated private workspace in a containerized Gateway (%s)",
   async (sourceKind) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     const layout = resolveSandboxWorkspaceLayoutPaths({
       cfg: resolveSandboxConfigForAgent(config, "private"),
       rawSessionKey: "agent:private:main",
@@ -1779,8 +1687,6 @@ it.each([
   { worktree: true, translated: false, parent: "skills" },
   { worktree: true, translated: true, parent: "skills" },
 ] as const)("admits the selected writable workspace and skills (%j)", async (scenario) => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   config.agents!.defaults!.workspace = agentWorkspace;
   config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
   const sessionKey = "agent:private:main";
@@ -1859,8 +1765,6 @@ it.each([
 });
 
 it("reopens its own legacy workspace with protected skills and unrelated support mounts", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   const layout = resolveSandboxWorkspaceLayoutPaths({
     cfg: resolveSandboxConfigForAgent(config, "private"),
     rawSessionKey: "agent:private:main",
@@ -1893,8 +1797,6 @@ it("reopens its own legacy workspace with protected skills and unrelated support
 });
 
 it("waits for admitted container usage before retiring the generation", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await registerLegacy();
   const release = retainSandboxContainerUsage("shared");
   const waiting = Promise.withResolvers<void>();
@@ -1925,8 +1827,6 @@ it("waits for admitted container usage before retiring the generation", async ()
 it.each(["docker", "podman"] as const)(
   "retains recovered Podman work if the native store changes with %s configured",
   async (backend) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     config.agents!.defaults!.sandbox!.backend = backend;
     await registerLegacy("shared", "podman");
     vi.mocked(retainSharedWorkspaceRuntime).mockImplementationOnce(async (params) => {
@@ -1941,8 +1841,6 @@ it.each(["docker", "podman"] as const)(
 );
 
 it("retains an incomplete recovery and retries only that exact generation", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await registerLegacy();
   vi.mocked(retainSharedWorkspaceRuntime).mockRejectedValueOnce(new Error("retention unavailable"));
   await expect(prepare()).rejects.toThrow("retention unavailable");
@@ -1954,8 +1852,6 @@ it("retains an incomplete recovery and retries only that exact generation", asyn
 });
 
 it("does not remove another state owner's physical container", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   mounts[0]!.RW = false;
   await expect(prepare()).rejects.toThrow("another or unfinished state owner");
   expect(legacyExists).toBe(true);
@@ -1965,8 +1861,6 @@ it("does not remove another state owner's physical container", async () => {
 it.each(["docker", "podman"] as const)(
   "finishes a recovered %s generation after retention interrupted receipt publication",
   async (backend) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     await registerLegacy("shared", backend);
     vi.mocked(retainSharedWorkspaceRuntime).mockImplementationOnce(async (params) => {
       await retainLegacyRuntime(params);
@@ -1986,8 +1880,6 @@ it.each(["docker", "podman"] as const)(
 );
 
 it("resumes a retained generation after the configured workspace root changes", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await registerLegacy();
   vi.mocked(retainSharedWorkspaceRuntime).mockImplementationOnce(async (params) => {
     await retainLegacyRuntime(params);
@@ -2001,8 +1893,6 @@ it("resumes a retained generation after the configured workspace root changes", 
 });
 
 it("allows an unrelated workspace while a relevant recovery remains pending", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await registerLegacy();
   vi.mocked(retainSharedWorkspaceRuntime).mockRejectedValue(new Error("retention unavailable"));
   await expect(prepare()).rejects.toThrow("retention unavailable");
@@ -2013,8 +1903,6 @@ it("allows an unrelated workspace while a relevant recovery remains pending", as
 });
 
 it("confirms one unpinned legacy generation and preserves it before removal", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await updateRegistry({
     containerName: "legacy-shared",
     sessionKey: "shared",
@@ -2036,8 +1924,6 @@ it("confirms one unpinned legacy generation and preserves it before removal", as
 });
 
 it("refuses a different physical generation after the operator preview", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await updateRegistry({
     containerName: "legacy-shared",
     sessionKey: "shared",
@@ -2060,8 +1946,6 @@ it("refuses a different physical generation after the operator preview", async (
 it.each(["before", "after"] as const)(
   "requires the original selected Docker daemon %s preview",
   async (when) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     await registerLegacy("shared", "docker", false);
     const selectOther = () => vi.stubEnv("DOCKER_HOST", "unix:///tmp/different-docker.sock");
     if (when === "before") {
@@ -2082,8 +1966,6 @@ it.each(["before", "after"] as const)(
 );
 
 it("does not require legacy engine adoption for recorded sibling-layout generations", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   legacyExists = false;
   await updateBrowserRegistry({
     containerName: "new-browser",
@@ -2101,8 +1983,6 @@ it("does not require legacy engine adoption for recorded sibling-layout generati
 it.each(["docker", "podman"] as const)(
   "uses one %s inventory without inspecting cutover generations",
   async (backend) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     legacyExists = false;
     config.agents!.defaults!.sandbox!.backend = backend;
     config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
@@ -2157,8 +2037,6 @@ it.each(["docker", "podman"] as const)(
 );
 
 it("validates the selected Docker context before admitting a current-layout workspace", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   legacyExists = false;
   vi.stubEnv("DOCKER_CONTEXT", "selected");
   vi.mocked(execContainer).mockImplementation(async (_engine, args) => {
@@ -2178,8 +2056,6 @@ it("validates the selected Docker context before admitting a current-layout work
 it.each(["docker", "podman"] as const)(
   "reuses immutable %s layouts while checking each fresh workspace admission",
   async (backend) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     legacyExists = false;
     config.agents!.defaults!.sandbox!.backend = backend;
     config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
@@ -2284,8 +2160,6 @@ it.each(["docker", "podman"] as const)(
 );
 
 it("admits a workspace when the Gateway namespace proves a foreign legacy mount is disjoint", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await fs.mkdir(path.join(state.root, "foreign-workspace"));
   mounts[0]!.Source = "/daemon-data/foreign-workspace";
   vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
@@ -2303,8 +2177,6 @@ it.each([
 ])(
   "compares a legacy bind with the visible nested Gateway mount ($source)",
   async ({ source, retained }) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     await registerLegacy("agent:other:main", "docker", false, { workspaceDir: agentWorkspace });
     mounts[0]!.Source = source;
     vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
@@ -2318,8 +2190,6 @@ it.each([
 );
 
 it("requires original-owner recovery for an unregistered daemon-side alias", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   mounts[0]!.Source = "/daemon-alias";
   vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
     { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
@@ -2330,8 +2200,6 @@ it("requires original-owner recovery for an unregistered daemon-side alias", asy
 });
 
 it("keeps the registered workspace relevant after a recovery starts at another root", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await registerLegacy("shared", "docker", true, {
     recoveryRoot: path.join(state.root, "old-admission"),
   });
@@ -2350,8 +2218,6 @@ it("keeps the registered workspace relevant after a recovery starts at another r
 it.skipIf(
   process.platform !== "linux" && !(process.platform === "darwin" && process.getuid?.() === 0),
 )("automatically moves shared-root work through workspace admission", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   legacyExists = false;
   config.agents!.defaults!.sandbox!.scope = "shared";
   await fs.writeFile(path.join(root, "old-work.txt"), "shared-data");
@@ -2374,8 +2240,6 @@ it.skipIf(
 });
 
 it("retains an absent Podman owner whose original store was never recorded", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   const unrelated = path.join(state.root, "unrelated-root");
   await registerLegacy("shared", "podman", false, { workspaceDir: unrelated });
   legacyExists = false;
@@ -2387,8 +2251,6 @@ it("retains an absent Podman owner whose original store was never recorded", asy
 });
 
 it("recognizes a recorded Docker owner through a context alias of the same daemon", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   const unrelated = path.join(state.root, "unrelated-root");
   await registerLegacy("shared", "docker", false, { workspaceDir: unrelated });
   mounts[0]!.Source = unrelated;
@@ -2409,8 +2271,6 @@ it("recognizes a recorded Docker owner through a context alias of the same daemo
 });
 
 it("replays interrupted Docker recovery through a validated current alias", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
   await registerLegacy();
   vi.mocked(retainSharedWorkspaceRuntime).mockImplementationOnce(async (params) => {
     await retainLegacyRuntime(params);
@@ -2446,8 +2306,6 @@ it("replays interrupted Docker recovery through a validated current alias", asyn
 it.runIf(Boolean(process.env.OPENCLAW_TEST_SANDBOX_CASEFOLD_ROOT))(
   "retires a legacy bind whose source is a case alias even when its recorded workspace is disjoint",
   async () => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    owner.assertCurrent();
     root = await fs.mkdtemp(path.join(process.env.OPENCLAW_TEST_SANDBOX_CASEFOLD_ROOT!, "legacy-"));
     try {
       config.agents!.defaults!.sandbox!.workspaceRoot = root;

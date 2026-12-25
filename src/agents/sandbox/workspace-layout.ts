@@ -179,8 +179,11 @@ async function prepareSharedWorkspaceRepairs(
     ),
   ];
   const workspaces = recorded.map(({ entry }) => entry);
-  const repairPaths = pendingMigrations.map((migration) =>
-    resolveSandboxHostPathViaExistingAncestor(migration.rootDir),
+  const repairPaths = pendingMigrations.flatMap((migration) =>
+    [
+      migration.rootDir,
+      ...(migration.runtime.entry.workspaceDir ? [migration.runtime.entry.workspaceDir] : []),
+    ].map(resolveSandboxHostPathViaExistingAncestor),
   );
   for (const { entry, rootDir } of recorded) {
     if (entry.workspaceLayoutVersion === 1 || entry.sessionKey !== "shared") {
@@ -490,7 +493,10 @@ export async function prepareSharedSandboxWorkspaceFileAccess(
   }
   const files = { rootDir: paths.workspaceRoot, workspaceDir: paths.sandboxWorkspaceDir };
   params.assertCurrent();
-  const prepared = await readSharedWorkspaceFilePreparation(files, true);
+  const prepared = await readSharedWorkspaceFilePreparation(files, {
+    config: params.config,
+    cfg: selected.cfg,
+  });
   if (prepared) {
     params.assertCurrent();
     return prepared;

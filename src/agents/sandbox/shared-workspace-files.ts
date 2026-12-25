@@ -35,6 +35,7 @@ import {
   sameSandboxHostPath,
   resolveSandboxHostPathViaExistingAncestor,
 } from "./host-paths.js";
+import { captureSandboxWorkspaceRuntimeAdmission } from "./registry-currentness.js";
 import {
   readBrowserRegistry,
   readRegistry,
@@ -45,6 +46,7 @@ import {
 import type { SharedWorkspaceFilesMigration } from "./shared-workspace-migration.types.js";
 import { captureSharedWorkspaceProgress } from "./shared-workspace-progress.js";
 import { resolveSandboxWorkspaceDir } from "./shared.js";
+import type { SandboxConfig } from "./types.js";
 
 const log = createSubsystemLogger("sandbox");
 const managedLeaf = /^(?:workspace-[a-f0-9]{32}|[a-z0-9._-]{1,32}-[a-f0-9]{8})$/iu;
@@ -133,18 +135,21 @@ function retainedRootWarning(rootDir: string, workspaceDir: string): string {
 
 export async function readSharedWorkspaceFilePreparation(
   params: { rootDir: string; workspaceDir: string },
-  checkLegacyRuntimes = false,
+  runtime?: { config: OpenClawConfig; cfg: SandboxConfig },
   migrations?: readonly SharedWorkspaceFilesMigration[],
 ): Promise<SharedWorkspaceFilesMigration | undefined> {
-  const migration = await readSharedWorkspaceFilesMigration(
-    migrationTarget(
-      resolveSandboxHostPathViaExistingAncestor(params.rootDir),
-      resolveSandboxHostPathViaExistingAncestor(params.workspaceDir),
-    ),
-    migrations,
-    checkLegacyRuntimes,
+  const target = migrationTarget(
+    resolveSandboxHostPathViaExistingAncestor(params.rootDir),
+    resolveSandboxHostPathViaExistingAncestor(params.workspaceDir),
   );
-  return migration?.phase === "completed" ? migration : undefined;
+  const migration = await readSharedWorkspaceFilesMigration(target, migrations, Boolean(runtime));
+  if (migration?.phase !== "completed") {
+    return undefined;
+  }
+  if (runtime && !captureSandboxWorkspaceRuntimeAdmission({ ...runtime, ...target }).verified) {
+    return undefined;
+  }
+  return migration;
 }
 
 export async function sharedWorkspaceFilesReady(params: {
@@ -189,7 +194,7 @@ export async function sharedWorkspaceFilesRecoveryWarning(
   params: { rootDir: string; workspaceDir: string },
   migrations?: readonly SharedWorkspaceFilesMigration[],
 ): Promise<string | undefined> {
-  const migration = await readSharedWorkspaceFilePreparation(params, false, migrations);
+  const migration = await readSharedWorkspaceFilePreparation(params, undefined, migrations);
   return migration && fileRecoveryWarning(migration);
 }
 

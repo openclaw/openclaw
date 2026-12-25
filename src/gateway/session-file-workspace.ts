@@ -196,6 +196,7 @@ export async function prepareSessionFileWorkspace(
                 await import("../agents/sandbox/shared-workspace-files.js");
               return createSharedWorkspaceOriginalPathCheck(migration);
             }
+            return undefined;
           }
         : undefined,
     unscopedHostRoot: isUnscopedSessionHostWorkspace(
