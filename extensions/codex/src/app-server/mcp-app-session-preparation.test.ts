@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   start: vi.fn(),
   bundle: vi.fn(),
   user: vi.fn(),
+  connectionClass: "local-loopback",
   warn: vi.fn(),
   assert: vi.fn(),
   request: vi.fn(),
@@ -34,7 +35,7 @@ vi.mock("./binding-connection.js", () => ({
   resolveCodexBindingAppServerConnection: async () => ({
     appServer: {
       start: { transport: "stdio", args: [] },
-      connectionClass: "local",
+      connectionClass: mocks.connectionClass,
       requestTimeoutMs: 1000,
     },
   }),
@@ -121,6 +122,7 @@ function fixture() {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.assert.mockReset();
+  mocks.connectionClass = "local-loopback";
   mocks.acquire.mockResolvedValue({
     request: mocks.request,
     getServerVersion: () => "1",
@@ -162,6 +164,11 @@ describe("cold native MCP App session preparation", () => {
     expect(mocks.request).not.toHaveBeenCalled();
     expect(mocks.retain).toHaveBeenCalledOnce();
     expect(mocks.rollback).not.toHaveBeenCalled();
+  });
+  it("keeps the session key from a remote app-server", async () => {
+    mocks.connectionClass = "remote";
+    await prepareCodexMcpAppSession(fixture());
+    expect(mocks.user).toHaveBeenCalledWith({}, expect.objectContaining({ sessionKey: undefined }));
   });
   it("rolls back an unretained cold subscription", async () => {
     mocks.retain.mockResolvedValue(false);

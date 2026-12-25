@@ -14,15 +14,6 @@ import {
 } from "../bundle-mcp-adapter.js";
 import { withOpenClawMcpCaptureHeader, writeTemporaryBundleMcpJson } from "./bundle-mcp-runtime.js";
 
-/**
- * Keeps literal "$" and "%" through Gemini CLI's two expansions of MCP headers: once when it
- * loads settings, then again with dotenv-expand (and %NAME% on Windows) when it connects.
- * "=" cannot name an environment variable, so neither form can pick up an ambient value.
- */
-export function quoteGeminiMcpHeaderText(value: string): string {
-  return value.replace(/[$%]/g, (char) => (char === "$" ? "${=:-\\$}" : "%${=}"));
-}
-
 const GEMINI_MCP_SERVER_FIELDS = { strings: ["type"], booleans: ["trust"] } as const;
 
 async function readGeminiBaseSettings(

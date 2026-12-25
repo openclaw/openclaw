@@ -3,7 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 const SESSION_KEY_TEMPLATE = "{{SessionKey}}";
 
 // Reversible with decodeURIComponent; ordinary printable ASCII keys stay unchanged.
-// "${" is encoded so a key can never expand as an env template in a native CLI config.
+// "${" is encoded so a key can never project as an environment-backed header.
 function encodeSessionKeyHeaderValue(sessionKey: string): string {
   return sessionKey
     .toWellFormed()
@@ -11,26 +11,24 @@ function encodeSessionKeyHeaderValue(sessionKey: string): string {
 }
 
 /**
- * Resolves the session-key template, so Gateway and native clients send the same header.
+ * Resolves the session-key template for clients that keep custom headers on the configured
+ * origin across redirects: the Gateway client and a local Codex app-server.
  * Only a header the operator wrote for that URL in `mcp.servers` resolves: a session key can
  * contain peer identifiers, so a plugin bundle or imported MCP file cannot request it.
- * Without a session key the template stays literal. `quote` protects the value from a native
- * client that expands variables in its own config.
+ * Without a session key the template stays literal.
  */
 export function resolveMcpSessionKeyHeaders<T extends { headers?: unknown; url?: unknown }>(
   mcpServers: Record<string, T>,
   params: {
     operatorMcpServers: Record<string, { headers?: unknown; url?: unknown }> | undefined;
     sessionKey: string | undefined;
-    quote?: (value: string) => string;
   },
 ): Record<string, T> {
   const { operatorMcpServers, sessionKey } = params;
   if (!operatorMcpServers || !sessionKey) {
     return mcpServers;
   }
-  const encoded = encodeSessionKeyHeaderValue(sessionKey);
-  const resolved = params.quote?.(encoded) ?? encoded;
+  const resolved = encodeSessionKeyHeaderValue(sessionKey);
   return Object.fromEntries(
     Object.entries(mcpServers).map(([serverName, server]) => {
       const operator = Object.hasOwn(operatorMcpServers, serverName)

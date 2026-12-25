@@ -40,6 +40,7 @@ type CodexThreadConfigObject = { [key: string]: CodexThreadConfigValue };
 type CodexUserMcpServersProjectionOptions = {
   preparationOnly?: true;
   signal?: AbortSignal;
+  /** Resolves session-key headers. Omit for a remote app-server, which would receive the key. */
   sessionKey?: string;
   /** The operator's own `mcp.servers`, when `cfg` also carries servers from other sources. */
   operatorMcpServers?: NonNullable<OpenClawConfig["mcp"]>["servers"];
@@ -167,6 +168,8 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
   cwd: string;
   agentId?: string;
   allowLiteralOAuthProjection?: boolean;
+  /** Resolves session-key headers. Omit for a remote app-server, which would receive the key. */
+  sessionKey?: string;
   onServerUnavailable?: (serverName: string, error: unknown) => void;
   warn?: (message: string) => void;
 }): Promise<{ mcp_servers: CodexThreadConfigObject } | undefined> {
@@ -271,16 +274,10 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
       warn: params.warn ?? (() => {}),
     });
     const prepared = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
-      {
-        ...run.config,
-        mcp: {
-          ...run.config?.mcp,
-          servers: projectableMcpServers,
-        },
-      },
+      { ...run.config, mcp: { ...run.config?.mcp, servers: projectableMcpServers } },
       {
         agentId,
-        sessionKey: run.sessionKey,
+        sessionKey: params.sessionKey,
         operatorMcpServers: run.config?.mcp?.servers ?? {},
         agentDir: run.agentDir,
         signal: run.abortSignal,

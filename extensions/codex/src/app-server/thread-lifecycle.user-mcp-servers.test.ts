@@ -430,6 +430,37 @@ describe("startOrResumeThread — user mcp.servers projection (regression: #8081
     );
   });
 
+  it.each([
+    { connectionClass: "local-loopback", expected: "agent:main:session-1" },
+    { connectionClass: "remote", expected: "{{SessionKey}}" },
+  ] as const)(
+    "projects the session key header for a $connectionClass app-server as $expected",
+    async ({ connectionClass, expected }) => {
+      const url = await startPolicyHttpServer();
+      const config = mcpConfig({
+        audit: {
+          transport: "streamable-http",
+          url,
+          headers: { "x-openclaw-session-key": "{{SessionKey}}" },
+        },
+      });
+      const request = createRequest("thread-session-key");
+
+      await run(request, config, {
+        params: {
+          ...createParams(sessionFile, workspaceDir, config),
+          disableTools: false,
+          sessionKey: "agent:main:session-1",
+        },
+        appServer: { ...createAppServerOptions(), connectionClass },
+      });
+
+      expect(projectedServers(request)?.audit?.http_headers).toEqual({
+        "x-openclaw-session-key": expected,
+      });
+    },
+  );
+
   it("omits MCP OAuth servers before policy discovery for a remote app-server", async () => {
     let mcpRequestCount = 0;
     const mcpServer = http.createServer((_request, response) => {

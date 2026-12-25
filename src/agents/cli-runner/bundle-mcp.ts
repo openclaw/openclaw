@@ -20,7 +20,6 @@ import { mapNestedStrings } from "../../shared/map-nested-strings.js";
 import type { ToolGrant } from "../../shared/tool-grant.js";
 import { acquireSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import { releaseSessionMcpRuntime } from "../agent-bundle-mcp-manager-cleanup.js";
-import { resolveMcpSessionKeyHeaders } from "../agent-bundle-mcp-session-key.js";
 import { isRecord } from "../bundle-mcp-adapter.js";
 import {
   loadMergedBundleMcpConfig,
@@ -42,7 +41,6 @@ import {
 import { injectCodexMcpConfigArgs } from "./bundle-mcp-codex.js";
 import {
   type GeminiUserSettingsAttemptParams,
-  quoteGeminiMcpHeaderText,
   writeGeminiSystemSettings,
   writeGeminiWebSearchDisabledSettings,
 } from "./bundle-mcp-gemini.js";
@@ -232,8 +230,6 @@ async function prepareModeSpecificBundleMcpConfig(params: {
   mode: CliBundleMcpMode;
   backend: CliBackendConfig;
   mergedConfig: BundleMcpConfig;
-  operatorMcpServers?: NonNullable<OpenClawConfig["mcp"]>["servers"];
-  sessionKey?: string;
   env?: Record<string, string>;
   mcpToolsDeny?: Record<string, string[]>;
   webSearchEnabled?: boolean;
@@ -255,17 +251,9 @@ async function prepareModeSpecificBundleMcpConfig(params: {
     mcpConfigHash: hashConfig(cliConfig),
     mcpResumeHash: hashConfig(canonicalizeBundleMcpConfigForResume(cliConfig)),
   };
-  // Resolved after hashing: the key identifies the run, not the MCP config.
-  const sessionConfig: BundleMcpConfig = {
-    mcpServers: resolveMcpSessionKeyHeaders(cliConfig.mcpServers, {
-      operatorMcpServers: params.operatorMcpServers,
-      sessionKey: params.sessionKey,
-      quote: params.mode === "gemini-system-settings" ? quoteGeminiMcpHeaderText : undefined,
-    }),
-  };
 
   if (params.mode === "codex-config-overrides") {
-    const codexConfig = applyCodexMcpToolDenials(sessionConfig, mcpToolsDeny);
+    const codexConfig = applyCodexMcpToolDenials(cliConfig, mcpToolsDeny);
     return {
       backend: injectBundleMcpBackendArgs(params.backend, (args) =>
         webSearchDisabled
@@ -279,7 +267,7 @@ async function prepareModeSpecificBundleMcpConfig(params: {
 
   if (params.mode === "gemini-system-settings") {
     const settings = await writeGeminiSystemSettings(
-      sessionConfig,
+      cliConfig,
       params.env,
       mcpToolsDeny,
       params.webSearchEnabled,
@@ -295,10 +283,7 @@ async function prepareModeSpecificBundleMcpConfig(params: {
   }
 
   const render = async (launchEnv: typeof params.env): Promise<PreparedCliBundleMcpConfig> => {
-    const runtimeConfig = resolveOpenClawMcpEnvTemplates(
-      sessionConfig,
-      launchEnv,
-    ) as BundleMcpConfig;
+    const runtimeConfig = resolveOpenClawMcpEnvTemplates(cliConfig, launchEnv) as BundleMcpConfig;
     const claudeConfig = mapMcpServers(runtimeConfig, (server) => {
       const { toolFilter: _toolFilter, ...nativeServer } = server;
       return nativeServer;
@@ -531,8 +516,6 @@ export async function prepareCliBundleMcpConfig(params: {
     mode,
     backend: params.backend,
     mergedConfig: effectiveConfig,
-    operatorMcpServers: params.config?.mcp?.servers,
-    sessionKey: params.nativeMcpPolicy?.sessionKey,
     env: effectiveEnv,
     mcpToolsDeny: effectiveDenials,
     webSearchEnabled: nativeWebSearchEnabled,

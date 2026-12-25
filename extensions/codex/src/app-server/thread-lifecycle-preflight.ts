@@ -552,6 +552,8 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
           cwd: params.cwd,
           agentId: params.agentId ?? params.params.agentId,
           allowLiteralOAuthProjection: params.appServer.connectionClass !== "remote",
+          sessionKey:
+            params.appServer.connectionClass === "remote" ? undefined : params.params.sessionKey,
           warn: (message) => embeddedAgentLog.warn(message),
           onServerUnavailable: (serverName, error) =>
             embeddedAgentLog.warn("skipping unavailable MCP OAuth server", {
