@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { parseIngestOptions } from "./ingest-options.mjs";
 
 const USAGE =
   "Usage: node chat-transcript.mjs --input PATH --output-dir DIR --channel LABEL [--source-key KEY] [--max-bytes N]\n\n" +
@@ -13,20 +14,7 @@ async function run(argv) {
     process.stdout.write(USAGE);
     return;
   }
-  const options = new Map();
-  for (let index = 0; index < argv.length; index += 2) {
-    if (!argv[index]?.startsWith("--") || argv[index + 1] === undefined) {
-      throw new Error("Arguments must be --name value pairs");
-    }
-    options.set(argv[index].slice(2), argv[index + 1]);
-  }
-  const need = (name) => {
-    const value = options.get(name);
-    if (!value) {
-      throw new Error("--" + name + " is required");
-    }
-    return value;
-  };
+  const { options, need } = parseIngestOptions(argv);
   const maxBytes = Number(options.get("max-bytes") ?? 48000);
   if (!Number.isInteger(maxBytes) || maxBytes < 1000) {
     throw new Error("--max-bytes must be an integer of at least 1000");

@@ -10,12 +10,26 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../../routing/account-lookup.js";
 import { resolveLinkedDirectPeerId } from "../../routing/session-key.js";
+import { isSchedulerNoticeContextMessage } from "../../shared/transcript-model-context.js";
 
-const THREAD_SUFFIX_REGEX = /^(.*)(?::(?:thread|topic):\d+)$/i;
+const THREAD_SUFFIX_REGEX = /^(.*)(?::(?:thread|topic):\d+(\.\d+)?)$/i;
 const SESSION_HISTORY_PRELUDE = Symbol.for("openclaw.sessionHistoryPrelude");
 
-function stripThreadSuffix(value: string): string {
-  return value.match(THREAD_SUFFIX_REGEX)?.[1] ?? value;
+function stripThreadSuffix(
+  value: string,
+  identityLinks: Record<string, string[]> | undefined,
+): string {
+  const match = value.match(THREAD_SUFFIX_REGEX);
+  if (
+    match?.[2] &&
+    Object.keys(identityLinks ?? {}).some(
+      (canonical) =>
+        normalizeLowercaseStringOrEmpty(canonical) === normalizeLowercaseStringOrEmpty(value),
+    )
+  ) {
+    return value;
+  }
+  return match?.[1] ?? value;
 }
 
 export function limitHistoryTurns<T extends { role?: string }>(
@@ -36,13 +50,36 @@ export function limitHistoryTurns<T extends { role?: string }>(
     return messages;
   }
   const userTurnIndexes: number[] = [];
+  const admissionKeys = new Set<unknown>();
+  let previousRole = messages[conversationStart - 1]?.role;
+  let noticeStart: number | undefined;
   for (let i = conversationStart; i < messages.length; i++) {
+    const message = asOptionalRecord(messages[i]);
+    const key = message?.idempotencyKey;
+    // A late-resolved attachment is its own user row keyed `<admission>:late-media`. It
+    // continues that admission and never starts a turn; a row replay merged it into still does.
+    if (
+      asOptionalRecord(message?.["__openclaw"])?.lateMedia === true &&
+      typeof key === "string" &&
+      key.endsWith(":late-media") &&
+      admissionKeys.has(key.slice(0, -":late-media".length))
+    ) {
+      continue;
+    }
+    admissionKeys.add(key);
+    // Quoted scheduler context belongs to the user turn that follows it.
+    if (isSchedulerNoticeContextMessage(message)) {
+      noticeStart ??= i;
+      continue;
+    }
     if (
       messages[i]?.role === "user" &&
-      (!options.groupConsecutiveUserTurns || messages[i - 1]?.role !== "user")
+      (!options.groupConsecutiveUserTurns || previousRole !== "user")
     ) {
-      userTurnIndexes.push(i);
+      userTurnIndexes.push(noticeStart ?? i);
     }
+    noticeStart = undefined;
+    previousRole = messages[i]?.role;
   }
 
   const targetUserTurns = Math.floor(limit);
@@ -115,7 +152,7 @@ export function getHistoryLimitFromSessionKey(
         (candidate) =>
           candidate.kind !== "direct" ||
           candidate.userId === logicalPeerId ||
-          stripThreadSuffix(candidate.userId) === logicalPeerId,
+          stripThreadSuffix(candidate.userId, config.session?.identityLinks) === logicalPeerId,
       )
     : candidates;
   const resolved = matching.length === 1 ? matching[0] : undefined;
@@ -124,7 +161,10 @@ export function getHistoryLimitFromSessionKey(
     (candidates.every((candidate) => candidate.kind === candidates[0]?.kind)
       ? candidates[0]?.kind
       : undefined);
-  const userId = resolved && (logicalPeerId ?? stripThreadSuffix(resolved.userId));
+  const rawUserId = resolved?.userId;
+  const userId =
+    resolved &&
+    (logicalPeerId ?? stripThreadSuffix(resolved.userId, config.session?.identityLinks));
   const routedAccountId =
     route?.accountId ?? (candidates.length === 1 ? candidates[0]?.accountId : resolved?.accountId);
 
@@ -148,10 +188,16 @@ export function getHistoryLimitFromSessionKey(
     : undefined;
 
   if (kind === "direct") {
+    const decimalFallback =
+      !logicalPeerId &&
+      rawUserId &&
+      rawUserId !== userId &&
+      THREAD_SUFFIX_REGEX.exec(rawUserId)?.[2];
     const perDmLimit = userId
       ? resolveChannelEntryMatchWithFallback({
           entries: accountConfig?.dms ?? providerConfig.dms,
-          keys: [userId],
+          keys: decimalFallback ? [rawUserId] : [userId],
+          ...(decimalFallback ? { parentKeys: [userId] } : {}),
           normalizeKey: normalizeLowercaseStringOrEmpty,
         }).entry?.historyLimit
       : undefined;

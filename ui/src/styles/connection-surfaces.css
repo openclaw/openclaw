@@ -29,6 +29,14 @@
   line-height: 1;
 }
 
+.login-gate__brand picture {
+  display: block;
+}
+
+.login-gate__brand picture img {
+  display: block;
+}
+
 .login-gate__logo {
   width: 22px;
   height: 22px;

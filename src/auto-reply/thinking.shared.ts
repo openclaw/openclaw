@@ -41,6 +41,7 @@ export type ThinkingCatalogEntry = {
   baseUrl?: string;
   contextWindow?: number;
   contextTokens?: number;
+  parameterCount?: number;
   contextWindows?: ModelCatalogContextWindowOption[];
   contextWindowDefault?: string;
   contextWindowSource?: "synthetic";
@@ -48,11 +49,6 @@ export type ThinkingCatalogEntry = {
   configuredReasoning?: boolean;
   thinkingPolicyProvider?: string;
   thinkingLevelMap?: ThinkingLevelMap;
-  /**
-   * Effort metadata came from the provider's live model catalog, not operator
-   * config; internal provenance, never projected to clients. Providers owning a
-   * runtime capability cache may replace these fields with loaded capabilities.
-   */
   catalogReasoningEfforts?: boolean;
   input?: readonly ("text" | "image" | "audio" | "video" | "document")[];
   params?: Record<string, unknown>;
@@ -107,7 +103,7 @@ export function normalizeThinkLevel(raw?: string | null): ThinkLevel | undefined
       ["adaptive", "auto"],
       ["max", "maximum"],
       ["ultra"],
-      ["persistent"],
+      ["persistent", "persist"],
       ["xhigh", "extrahigh"],
     ]) ??
     normalizeAliasedLevel<ThinkLevel>(key, [
@@ -118,6 +114,19 @@ export function normalizeThinkLevel(raw?: string | null): ThinkLevel | undefined
       ["high", "ultrathink", "thinkhardest", "highest"],
     ])
   );
+}
+
+export function resolveThinkingPreference(
+  override: ThinkLevel | "default" | undefined,
+  sessionLevel?: string,
+) {
+  if (override && override !== "default") {
+    return { source: "turn", level: override } as const;
+  }
+  const level = override === "default" ? undefined : normalizeThinkLevel(sessionLevel);
+  return level
+    ? ({ source: "session", level } as const)
+    : ({ source: "default", level: undefined } as const);
 }
 
 export function isSessionDefaultDirectiveValue(raw?: string | null): boolean {

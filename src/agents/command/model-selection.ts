@@ -55,7 +55,7 @@ import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { findModelInCatalog } from "../model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
-import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import { prepareProvisionalModelProfile } from "../model-profile-selection.js";
 import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
 import { dedupeModelCatalogEntries } from "../model-selection-shared.js";
@@ -232,8 +232,6 @@ export async function resolveEmbeddedModelSelection(params: {
     hasStoredOverride && sessionEntry?.modelOverrideSource !== "default"
       ? sessionEntry?.modelOverrideSource
       : undefined;
-  let hasStoredAutoFallbackProvenance =
-    hasStoredOverride && hasSessionAutoModelFallbackProvenance(sessionEntry);
   const hasLegacyAutoFallbackOverrideWithoutOrigin =
     hasStoredOverride &&
     !isModelSelectionLocked(sessionEntry) &&
@@ -268,7 +266,6 @@ export async function resolveEmbeddedModelSelection(params: {
       });
   if (effectiveStoredOverride?.source === "parent") {
     storedModelOverrideSource = undefined;
-    hasStoredAutoFallbackProvenance = false;
   }
   const canUseStoredOverrideFields = sessionEntry?.modelOverrideSource !== "default";
   const storedProviderOverride = hasLegacyAutoFallbackOverrideWithoutOrigin
@@ -614,10 +611,14 @@ export async function resolveEmbeddedModelSelection(params: {
   }
   const thinkingCatalog = catalogForThinking.length > 0 ? catalogForThinking : undefined;
   const thinkingModel = findModelInCatalog(catalogForThinking, provider, model);
-  const preparedModelProfile = prepareCandidateModelProfile({
+  const preparedModelProfile = prepareProvisionalModelProfile({
+    sessionEntry: sessionEntryForAttempt ?? sessionEntry,
+    config: params.cfg,
+    agentId: params.sessionAgentId,
     provider,
     modelId: model,
     wireModelId: thinkingModel?.id,
+    selectedModel: thinkingModel,
     modelParams: thinkingModel?.params,
     runtime: thinkingRuntime,
     policy: resolveProviderModelProfilePolicy({ provider }),
@@ -694,7 +695,10 @@ export async function resolveEmbeddedModelSelection(params: {
     storedProviderOverride,
     storedModelOverride,
     storedModelOverrideSource,
-    hasStoredAutoFallbackProvenance,
+    hasStoredAutoFallbackProvenance:
+      hasStoredOverride &&
+      effectiveStoredOverride?.source !== "parent" &&
+      hasSessionAutoModelFallbackProvenance(sessionEntry, { provider, model }),
     autoFallbackPrimaryProbe,
     sessionEntryForAttempt,
     thinkingCatalog,

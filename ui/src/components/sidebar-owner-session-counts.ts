@@ -13,7 +13,6 @@ const QUERY = {
   includeLastMessage: false,
   includeGlobal: false,
   includeUnknown: false,
-  excludeSubagents: true,
   excludeCron: true,
   excludeSystem: true,
   excludeDock: true,

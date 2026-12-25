@@ -13,6 +13,7 @@ import {
   consumeStructuredReplaySafeToolCall,
   consumeTrackedToolExecutionStarted,
 } from "./agent-tools.before-tool-call.state.js";
+import { readApplyPatchSummary } from "./apply-patch-summary.js";
 import {
   visibleMessageText,
   progressPostKey,
@@ -55,7 +56,6 @@ import {
   hasMessagingRichContent,
   isMiddlewareToolResultError,
   loadHookRunnerGlobal,
-  readApplyPatchSummary,
   readExecToolDetails,
   readMessagingText,
   resolveFallbackToolTerminalObserver,
@@ -382,6 +382,7 @@ export async function prepareToolExecutionEnd(
   if (didDeliverMessagingResult && confirmedMessageTarget) {
     ctx.state.messagingToolSentTargets.push({
       ...confirmedMessageTarget,
+      ...(messageDelivery?.partialDelivery ? { partialDelivery: true as const } : {}),
       ...(post ? { [progressPostKey]: post } : {}),
       ...sentText,
       ...(committedMediaUrls.length > 0 ? { mediaUrls: committedMediaUrls.slice() } : {}),

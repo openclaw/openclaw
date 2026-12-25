@@ -144,6 +144,7 @@ export function createSessionMaintenanceFollowup(params: {
   provider: string;
   model: string;
   auth: Pick<FollowupRun["run"], "authProfileId" | "authProfileIdSource">;
+  operatorAuthority?: FollowupRun["operatorAuthority"];
 }): FollowupRun {
   const { run, sessionEntry } = params;
   return {
@@ -186,6 +187,7 @@ export function createSessionMaintenanceFollowup(params: {
       senderIsOwner: false,
     },
     memoryAudienceSenderIsOwner: run.senderIsOwner === true,
+    ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   };
 }
 

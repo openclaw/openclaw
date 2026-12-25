@@ -11,10 +11,16 @@ import * as watcherModule from "../gateway/update-run-watcher.js";
 import * as windowsBoot from "../gateway/windows-boot-plugin-command.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import * as installStatus from "../infra/update-install-status.js";
 import * as pluginRecords from "../plugins/installed-plugin-index-records.js";
+import { readPersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store.js";
 import * as pluginLease from "../plugins/plugin-lifecycle-lease.js";
-import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
+import {
+  hasPluginLifecycleLeaseDemand,
+  withPluginLifecycleLease,
+  withPluginLifecycleLeaseAsync,
+} from "../plugins/plugin-lifecycle-lease.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import * as processExec from "../process/exec.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
@@ -22,6 +28,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { schedulePluginMaintenance } from "./gateway-trial.js";
@@ -148,6 +155,48 @@ it.each(["missing", "current", "trial"] as const)(
   },
 );
 
+it("keeps a plugin installed and enabled while maintenance waits for its turn", async () => {
+  await withOpenClawTestState(
+    { label: "install-during-maintenance", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+    async (state) => {
+      const pluginId = "maintenance-fixture";
+      const installPath = state.statePath("extensions", pluginId);
+      await state.writeConfig({ plugins: { entries: { [pluginId]: { enabled: false } } } });
+      await seedInstalledPluginIndex({});
+      const installing = createDeferred();
+      const finishInstall = createDeferred();
+      const install = withPluginLifecycleLeaseAsync({}, async (lease) => {
+        installing.resolve();
+        await finishInstall.promise;
+        await writeCliPluginFixture(
+          installPath,
+          pluginId,
+          { id: pluginId },
+          "export default { register() {} };\n",
+        );
+        const config = { plugins: { entries: { [pluginId]: { enabled: true } } } };
+        await state.writeConfig(config);
+        await pluginRecords.writePersistedInstalledPluginIndexInstallRecordsWithLease(
+          { [pluginId]: { source: "archive", installPath, version: "1.0.0" } },
+          { config, lease },
+        );
+      });
+      await installing.promise;
+      const maintenance = maintainPlugins(maintenanceOptions);
+      try {
+        await vi.waitFor(() => expect(hasPluginLifecycleLeaseDemand()).toBe(true), 10_000);
+      } finally {
+        finishInstall.resolve();
+        await Promise.all([install, maintenance]);
+      }
+      expect(await readPersistedInstalledPluginIndex()).toMatchObject({
+        installRecords: { [pluginId]: { source: "archive", installPath, version: "1.0.0" } },
+        plugins: [{ pluginId, enabled: true }],
+      });
+    },
+  );
+});
+
 it("fails explicitly on unreadable serving state instead of deferring", async () => {
   await withOpenClawTestState({ label: "unreadable-plugin-schema" }, async (state) => {
     await state.writeConfig({ plugins: { allow: [] } });
@@ -206,14 +255,19 @@ it("converges plugins after a ready Gateway has migrated the deferred serving st
         killed: false,
         termination: "exit",
       }));
+      const scheduler = createTestGatewayScheduler();
+      const lifecycle = createGatewayUpdateLifecycle(scheduler);
       try {
-        schedulePluginMaintenance();
+        await lifecycle.initialize();
+        schedulePluginMaintenance({});
         await Promise.all(backgroundWork);
         expect(run).toHaveBeenCalledOnce();
+        expect(installation).toHaveBeenCalledOnce();
         const result = await run.mock.results[0]?.value;
         expect(result && JSON.parse(result.stdout)).toMatchObject({ status: "ok", changed: false });
       } finally {
         await Promise.all(backgroundWork);
+        await Promise.all([lifecycle.stop(), scheduler.stop()]);
         run.mockRestore();
         installation.mockRestore();
         reload.mockRestore();
@@ -222,6 +276,24 @@ it("converges plugins after a ready Gateway has migrated the deferred serving st
     },
   );
 });
+
+it.each([
+  { nixMode: "1", scheduled: 0 },
+  { nixMode: undefined, scheduled: 1 },
+])(
+  "schedules boot plugin maintenance $scheduled time(s) with OPENCLAW_NIX_MODE=$nixMode",
+  ({ nixMode, scheduled }) => {
+    vi.stubEnv("OPENCLAW_NIX_MODE", nixMode);
+    const wake = vi.spyOn(watcherModule, "wakeUpdateRunWatcher").mockReturnValue(true);
+    try {
+      schedulePluginMaintenance({});
+      expect(wake).toHaveBeenCalledTimes(scheduled);
+    } finally {
+      wake.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("closes the ClawHub request and releases the lease on CLI interruption", async ({ signal }) => {
   await withOpenClawTestState(

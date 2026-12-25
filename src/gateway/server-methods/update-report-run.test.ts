@@ -109,7 +109,7 @@ function expectError(respond: unknown, error: Record<string, unknown>) {
   expect(respond).toHaveBeenCalledWith(false, undefined, expect.objectContaining(error));
 }
 
-function expectText(text: string | undefined, contains: string[] = [], excludes: string[] = []) {
+function expectText(text: string | undefined, contains: string[], excludes: string[]) {
   for (const value of contains) {
     expect(text).toContain(value);
   }
@@ -118,15 +118,13 @@ function expectText(text: string | undefined, contains: string[] = [], excludes:
   }
 }
 
-async function expectNoReport({ github = true } = {}) {
+async function expectNoReport() {
   expect(await reportFiles()).toEqual([]);
-  if (github) {
-    expect(mocks.runGh).not.toHaveBeenCalled();
-  }
+  expect(mocks.runGh).not.toHaveBeenCalled();
 }
 
-function ghResult(stdout = "", status = 0) {
-  return { started: true, status, stdout: Buffer.from(stdout) };
+function ghResult(stdout = "") {
+  return { started: true, status: 0, stdout: Buffer.from(stdout) };
 }
 function ghPhases() {
   return mocks.runGh.mock.calls.map(([args]) => args[0]);

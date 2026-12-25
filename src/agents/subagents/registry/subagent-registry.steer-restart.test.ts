@@ -604,6 +604,23 @@ describe("subagent registry steer restarts", () => {
     expect(run.completion?.fallbackCapturedAt).toBe(1234);
   });
 
+  it("carries a held reply when a restart replaces the running continuation", async () => {
+    await registerRun({
+      runId: "run-held-old",
+      childSessionKey: "agent:main:subagent:held",
+      task: "held reply",
+    });
+    await updateRun("run-held-old", (draft) => {
+      draft.completion = { required: true, resultText: "early answer", capturedAt: 1234 };
+    });
+
+    const run = await replaceRunAfterSteer({
+      previousRunId: "run-held-old",
+      nextRunId: "run-held-new",
+    });
+    expect(run.completion).toMatchObject({ resultText: "early answer", capturedAt: 1234 });
+  });
+
   it("retries deferred parent cleanup after a descendant announces", async () => {
     let parentAttempts = 0;
     announceSpy.mockImplementation(async (params: unknown) => {
@@ -716,6 +733,49 @@ describe("subagent registry steer restarts", () => {
           expect.objectContaining({ childSessionKey, attachmentId }),
         );
         expectOnlyAnnouncement("run-resumed");
+      } finally {
+        await settleRootWork();
+      }
+    });
+
+    it("resumes every helper of one paused parent when their resumes overlap", async () => {
+      const settleRootWork = observeRootWork();
+      const batchRunIds = ["helper-1", "helper-2", "helper-3"];
+      const keyOf = (runId: string) => `agent:main:subagent:${runId}`;
+      const resumedIds = batchRunIds.map((runId) => `${runId}-resumed`);
+      try {
+        for (const runId of batchRunIds) {
+          await registerCompletionModeRun(runId, keyOf(runId), `${runId} task`);
+        }
+        for (const runId of batchRunIds) {
+          await updateRun(runId, (draft) => {
+            draft.execution.lifecycleGeneration = "previous-gateway";
+            draft.requesterSettleWake = {
+              status: "pending",
+              attemptCount: 0,
+              batchRunIds,
+              rearmGeneration: 1,
+              requesterYieldBatch: true,
+            };
+          });
+        }
+
+        const resumed = await Promise.allSettled(
+          batchRunIds.map((runId) =>
+            mod.adoptRestartRetainedSubagentRun({
+              childSessionKey: keyOf(runId),
+              runId: `${runId}-resumed`,
+            }),
+          ),
+        );
+
+        expect(resumed).toEqual(batchRunIds.map(() => ({ status: "fulfilled", value: true })));
+        const runs = listMainRuns();
+        expect(runs.map((run) => run.runId).toSorted()).toEqual(resumedIds);
+        for (const run of runs) {
+          expect(run.execution.status).toBe("running");
+          expect(run.requesterSettleWake?.batchRunIds).toEqual(resumedIds);
+        }
       } finally {
         await settleRootWork();
       }

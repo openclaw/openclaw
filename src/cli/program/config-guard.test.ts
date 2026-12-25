@@ -6,7 +6,10 @@ import { note } from "../../../packages/terminal-core/src/note.js";
 import { createPluginPackagingConfigIssues } from "../../commands/test-runtime-config-helpers.js";
 import type { ConfigSnapshotReadMeasure } from "../../config/io.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "../../config/types.js";
-import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
+import {
+  StateDatabaseAdmissionPendingError,
+  StateDatabaseOfflineMaintenanceError,
+} from "../../infra/gateway-state-owner-errors.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import {
   adoptProcessPluginCache,
@@ -98,6 +101,11 @@ describe("ensureConfigReady", () => {
 
   function preflightResult(snapshot = makeSnapshot()) {
     return { snapshot, baseConfig: {}, pluginCache: cache, pluginMetadataSnapshot: metadata };
+  }
+
+  function failedRead(cause: Error) {
+    const issue = { path: "", errorCode: "CONFIG_READ_FAILED", message: cause.message, cause };
+    return { ...makeSnapshot(), exists: true, valid: false, issues: [issue] };
   }
 
   function throwOnExit() {
@@ -219,10 +227,14 @@ describe("ensureConfigReady", () => {
       const held = new StateDatabaseOfflineMaintenanceError(
         statePath,
         "offline maintenance",
-        42,
+        process.pid,
         true,
       );
-      const unknown = new StateDatabaseOfflineMaintenanceError(statePath, "unknown namespace", 42);
+      const unknown = new StateDatabaseOfflineMaintenanceError(
+        statePath,
+        "unknown namespace",
+        process.pid,
+      );
       preflightMock
         .mockRejectedValueOnce(unknown)
         .mockRejectedValueOnce(held)
@@ -230,14 +242,14 @@ describe("ensureConfigReady", () => {
       await expect(guard("gateway start")).rejects.toBe(unknown);
       expect(readRuntime).not.toHaveBeenCalled();
       resetConfigGuardStateForTests();
-      readRuntime.mockResolvedValueOnce({ status: "running", pid: 41 });
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: process.ppid });
       await expect(guard("gateway start")).rejects.toBe(held);
       resetConfigGuardStateForTests();
-      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: process.pid });
       const owners = await import("../../infra/gateway-state-owner.js");
       using admission = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
       admission.mockImplementationOnce(() => {
-        throw held;
+        throw new StateDatabaseAdmissionPendingError(statePath, "publishing the next owner");
       });
       preflightMock.mockImplementationOnce(async () => {
         expect(admission).toHaveBeenCalledTimes(2);
@@ -246,17 +258,9 @@ describe("ensureConfigReady", () => {
       await guard("daemon start");
       expect(preflightMock).toHaveBeenCalledTimes(4);
       resetConfigGuardStateForTests();
-      const failed = makeSnapshot();
-      failed.exists = true;
-      failed.valid = false;
-      failed.issues.push(
-        Object.assign(
-          { path: "", errorCode: "CONFIG_READ_FAILED", message: held.message },
-          { cause: held },
-        ),
-      );
+      const failed = failedRead(held);
       preflightMock.mockResolvedValueOnce(preflightResult(failed));
-      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: process.pid });
       await guard("gateway start");
       expect(preflightMock).toHaveBeenCalledTimes(6);
       expectNoCalls(readSnapshotMock, runtime.exit);
@@ -265,7 +269,7 @@ describe("ensureConfigReady", () => {
         .mockRejectedValueOnce(held)
         .mockRejectedValueOnce(held)
         .mockResolvedValueOnce(preflightResult(failed));
-      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: process.pid });
       using clock = vi.spyOn(performance, "now");
       admission.mockImplementationOnce(() => {
         clock.mockReturnValue(performance.now() + 60_000);
@@ -275,6 +279,52 @@ describe("ensureConfigReady", () => {
       expect(preflightMock).toHaveBeenCalledTimes(10);
     } finally {
       resolve.mockRestore();
+    }
+  });
+
+  it.each([
+    { servicePid: process.ppid, holderPid: process.pid, local: true, waits: true },
+    { servicePid: process.pid, holderPid: process.ppid, local: true, waits: false },
+    { servicePid: process.pid, holderPid: process.ppid, local: true, waits: false, timeout: true },
+    { servicePid: process.ppid, holderPid: process.pid, local: false, waits: false },
+  ])("checks the local schema holder before retrying a worker read: %o", async (testCase) => {
+    const { servicePid, holderPid, local, waits } = testCase;
+    const services = await import("../../daemon/service.js");
+    const service = services.resolveGatewayService();
+    using resolve = vi.spyOn(services, "resolveGatewayService");
+    using clock = vi.spyOn(performance, "now");
+    resolve.mockReturnValue({
+      ...service,
+      readRuntime: async (_env, options) => {
+        if (testCase.timeout) {
+          clock.mockReturnValue(performance.now() + (options?.timeoutMs ?? 0) + 1);
+        }
+        return { status: "running", pid: servicePid };
+      },
+    });
+    const owners = await import("../../infra/gateway-state-owner.js");
+    using admission = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
+    const held = new StateDatabaseAdmissionPendingError(statePath, "schema lock", holderPid, local);
+    admission.mockImplementationOnce(() => {
+      throw held;
+    });
+    const refusal = new StateDatabaseAdmissionPendingError(statePath, "schema lock", holderPid);
+    preflightMock.mockRejectedValueOnce(refusal);
+    if (waits) {
+      await guard("gateway start");
+      expect(publishConfigMock).toHaveBeenCalled();
+    } else {
+      await expect(guard("gateway start")).rejects.toBe(refusal);
+    }
+    resetConfigGuardStateForTests();
+    preflightMock.mockResolvedValueOnce(preflightResult(failedRead(held)));
+    await guard("gateway start");
+    if (waits) {
+      expect(publishConfigMock).toHaveBeenCalledTimes(2);
+    } else {
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      expect(errorOutput(runtime)).toContain("/tmp/openclaw.json");
+      expect(errorOutput(runtime)).toContain(held.message);
     }
   });
 
@@ -315,6 +365,8 @@ describe("ensureConfigReady", () => {
         action: "start",
         ok: false,
         result: "still-starting",
+        error: "The Gateway is still starting.",
+        hints: [formatCliCommand("openclaw gateway status --deep")],
       });
     } finally {
       vi.useRealTimers();
@@ -432,6 +484,53 @@ describe("ensureConfigReady", () => {
 
     expect(readSnapshotMock).toHaveBeenCalledTimes(2);
     expect(publishConfigMock).toHaveBeenCalledWith(undefined, {});
+  });
+
+  it("names the good copy instead of doctor when the config cannot be parsed", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-last-good-"));
+    const configPath = path.join(dir, "openclaw.json");
+    fs.writeFileSync(`${configPath}.last-good`, "{}");
+    recoveryMocks.isInteractive.mockReturnValue(true);
+    setInvalidSnapshot({
+      path: configPath,
+      raw: '{"gateway":{"mode":"lo',
+      issues: [
+        {
+          path: "",
+          message: "JSON5 parse failed",
+          errorCode: "CONFIG_SOURCE_INVALID",
+          source: configPath,
+        },
+      ],
+    });
+    try {
+      const commandRuntime = await runGuard("gateway run");
+      expect(errorOutput(commandRuntime)).toContain(`${configPath}.last-good`);
+      expect(errorOutput(commandRuntime)).not.toContain("doctor --fix");
+      expect(recoveryMocks.confirm).not.toHaveBeenCalled();
+      expect(commandRuntime.exit).toHaveBeenCalledWith(78);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("points at a broken include even when a comment precedes the root", async () => {
+    recoveryMocks.isInteractive.mockReturnValue(true);
+    const snapshot = setInvalidSnapshot({
+      raw: '// main config\n{"$include":"broken.json"}\n',
+      issues: [
+        {
+          path: "",
+          message: "JSON5 parse failed",
+          errorCode: "CONFIG_SOURCE_INVALID",
+          source: "/tmp/broken.json",
+        },
+      ],
+    });
+    expect(snapshot.path).not.toBe("/tmp/broken.json");
+    const commandRuntime = await runGuard("gateway run");
+    expect(errorOutput(commandRuntime)).toContain("Fix the include error shown above.");
+    expect(recoveryMocks.confirm).not.toHaveBeenCalled();
   });
 
   it("runs doctor and retries the config guard once after consent", async () => {

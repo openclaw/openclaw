@@ -1,3 +1,4 @@
+import { ChildProcess } from "node:child_process";
 import path from "node:path";
 import { setTimeout as realDelay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
@@ -24,7 +25,7 @@ const groupCommand = 'sleep 60 >/dev/null 2>&1 & child=$!; printf "%s %s\\n" "$$
 const secretInput = (createData: () => Buffer) => ({ fd: 3, createData });
 const startNode = (
   script: string,
-  options: Omit<Parameters<typeof startChildAdapter>[0], "argv" | "anchoredShellCommand"> = {},
+  options: Omit<Parameters<typeof startChildAdapter>[0], "argv" | "anchoredShellCommand">,
 ) =>
   startChildAdapter({
     argv: [process.execPath, "-e", script],
@@ -56,6 +57,121 @@ afterEach(async () => {
 });
 
 describeSpawnTransports("POSIX child lifecycle", (transport) => {
+  it.runIf(transport === "native" && !process.versions.bun).for([false, true])(
+    "settles native argv custody when cancellation precedes readiness (refused=%s)",
+    async (refused, { onTestFinished }) => {
+      const supervisor = createProcessSupervisor();
+      onTestFinished(() => supervisor.shutdown());
+      const onInputSubmitted = vi.fn();
+      const run = await supervisor.spawn({
+        mode: "child",
+        runId: "native-before-ready",
+        argv: refused
+          ? [path.join(tempDirs.make("missing-native-command-"), "missing"), "notice"]
+          : [process.execPath, "-e", "setInterval(() => {}, 1000)", "notice"],
+        exactEnv: true,
+        stdinMode: "pipe-closed",
+        onInputSubmitted,
+        initiateSpawn: (launch) => {
+          const child = launch();
+          if (!(child instanceof ChildProcess)) {
+            throw new Error("Expected a direct native child");
+          }
+          expect(child.pid !== undefined).toBe(!refused);
+          supervisor.cancel("native-before-ready", "manual-cancel");
+          return child;
+        },
+      });
+      expect(await run.wait()).toMatchObject({ reason: "manual-cancel" });
+      expect(onInputSubmitted).toHaveBeenCalledTimes(refused ? 0 : 1);
+    },
+  );
+
+  it.runIf(transport === "native" && !process.versions.bun).for([
+    { relay: false, partial: false },
+    { relay: false, partial: true },
+    { relay: true, partial: false },
+    { relay: true, partial: true },
+  ])(
+    "settles a scheduled pipe write only after possible delivery (relay=$relay, partial=$partial)",
+    async ({ relay, partial }, { signal, onTestFinished }) => {
+      if (relay && process.platform !== "linux") {
+        process.env.OPENCLAW_SERVICE_MARKER = "openclaw";
+      }
+      const marker = path.join(tempDirs.make("cli-input-"), "pid");
+      const onInputSubmitted = vi.fn();
+      const supervisor = createProcessSupervisor();
+      onTestFinished(() => supervisor.shutdown());
+      const starting = supervisor.spawn({
+        mode: "child",
+        argv: [
+          "/bin/sh",
+          "-c",
+          partial ? "dd bs=1 count=1 2>/dev/null" : 'exec 0<&-; echo "$$" > "$1"; exec sleep 60',
+          "fixture",
+          marker,
+        ],
+        exactEnv: relay ? undefined : true,
+        env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+        input: "x".repeat(1024 * 1024),
+        prepareInput: partial
+          ? undefined
+          : async () => {
+              activePids.add(await waitForPidFile(marker, signal));
+            },
+        onInputSubmitted,
+      });
+      if (partial) {
+        expect((await (await starting).wait()).stdout).toBe("x");
+      } else {
+        await expect(starting).rejects.toMatchObject({ code: "EPIPE" });
+      }
+      expect(onInputSubmitted).toHaveBeenCalledTimes(partial ? 1 : 0);
+    },
+  );
+
+  it.runIf(process.platform === "linux" && transport === "native")(
+    "protects the Gateway before a scheduled CLI can fork its first helper without a broker",
+    async () => {
+      const run = await createProcessSupervisor().spawn({
+        mode: "child",
+        argv: ["/bin/sh", "-c", 'echo "$PPID"; /bin/cat /proc/self/oom_score_adj & wait', "notice"],
+        env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+        input: "",
+        onInputSubmitted: vi.fn(),
+      });
+      const { stdout, exitCode } = await run.wait();
+      const [owner, score] = stdout.trim().split("\n");
+      expect(exitCode).toBe(0);
+      expect(score).toBe("1000");
+      expect(owner).not.toBe(String(process.pid));
+    },
+  );
+
+  it.skipIf(process.platform !== "linux").each(["argv", "stdin"])(
+    "keeps %s pending when the CLI is missing with OOM adjustment",
+    async (input) => {
+      const onInputSubmitted = vi.fn();
+      const run = await createProcessSupervisor()
+        .spawn({
+          mode: "child",
+          argv: [path.join(tempDirs.make("missing-cli-"), "missing")],
+          env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+          input: input === "stdin" ? "prompt" : "",
+          resolveArgs: () => (input === "argv" ? ["prompt"] : []),
+          onInputSubmitted,
+        })
+        .then(
+          (child) => child.wait(),
+          (error: unknown) => error,
+        );
+      expect({ run, submitted: onInputSubmitted.mock.calls.length }).toMatchObject({
+        run: { code: "ENOENT" },
+        submitted: 0,
+      });
+    },
+  );
+
   it.each(transport === "native" ? ["direct"] : ["direct", "service-managed"])(
     "preserves caller-selected argv0 through the %s path",
     async (mode) => {

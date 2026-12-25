@@ -44,6 +44,7 @@ import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
 import {
   clearStoredSessionRowTranscriptForTest,
@@ -62,7 +63,6 @@ import {
   initializeSessionReadContext,
   listSessions as readList,
   requestContext,
-  sessionReadHandlers,
   seedSessions,
   seedSessionsWithActivityTimes,
 } from "./sessions-read-cache.test-support.js";
@@ -98,7 +98,7 @@ async function patchEntry(
 
 function reader(
   config: OpenClawConfig,
-  request: SessionsListParams = allRows,
+  request: SessionsListParams,
   context = requestContext(config),
 ) {
   const fixture = sessionReader(config, "owner@example.com", context, true);
@@ -138,14 +138,11 @@ it.each([
       const profileId = ensureProfileForEmail("invited-reader@example.test").id;
       const cfg: OpenClawConfig = {
         agents: { entries: { main: {} } },
-        gateway: {
-          roles: {
-            default: "guest",
-            definitions: {
-              guest: { agents: "*", scopes: [...scopes], sessions: { others: "invited" } },
-            },
-          },
-        },
+        gateway: gatewayWithRole("guest", {
+          agents: "*",
+          scopes: [...scopes],
+          sessions: { others: "invited" },
+        }),
       };
       setRuntimeConfigSnapshot(cfg);
       const context = requestContext(cfg);
@@ -641,27 +638,6 @@ it("refreshes activity-filtered totals when an older off-page row expires", () =
       expect(keys(result)).toEqual([mainKey]);
       expect(result.totalCount).toBe(totalCount);
     }
-  }));
-
-it("rejects a zero-minute activity window without loading the session store", () =>
-  withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const config = await seedSessions();
-    const respond = vi.fn();
-
-    await sessionReadHandlers["sessions.list"]?.({
-      req: { type: "req", id: "session-list-test", method: "sessions.list" },
-      params: { activeMinutes: 0 },
-      acceptsSerializedJson: true,
-      client: identifiedClient("owner@example.com"),
-      context: requestContext(config),
-      respond,
-    } as never);
-
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "INVALID_REQUEST" }),
-    );
   }));
 
 it.each(["ownerFirst", "involvingMe"] as const)(

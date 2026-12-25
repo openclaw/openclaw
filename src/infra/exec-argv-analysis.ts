@@ -6,8 +6,8 @@ export async function analyzeArgvCommand(params: {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
 }): Promise<ExecCommandAnalysis> {
-  const argv = params.argv.filter((entry) => entry.trim().length > 0);
-  if (argv.length === 0) {
+  const argv = [...params.argv];
+  if (!argv[0]?.trim()) {
     return { ok: false, reason: "empty argv", segments: [] };
   }
   return {
@@ -17,7 +17,15 @@ export async function analyzeArgvCommand(params: {
         raw: argv.join(" "),
         argv,
         sourceArgv: [...params.argv],
-        resolution: await resolveCommandResolutionFromArgv(argv, params.cwd, params.env),
+        resolution: await resolveCommandResolutionFromArgv(
+          argv,
+          params.cwd,
+          params.env,
+          process.platform,
+          {
+            literalArgv: true,
+          },
+        ),
       },
     ],
   };

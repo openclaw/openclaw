@@ -24,6 +24,7 @@ import {
 } from "./components/chat-composer-menu.tsx";
 import "../../styles/base.css";
 import "../../styles/components.css";
+import "../../styles/layout.css";
 import "../../styles/chat/composer.css";
 import "../../styles/chat/composer-surface.css";
 import "../../styles/chat/composer-context-strip.css";
@@ -113,8 +114,10 @@ it.each([390, 2048])("fits skill rows at %ipx", async (width) => {
     }),
   );
   await click(".agent-chat__attach-menu .agent-chat__input-btn--attach");
+  await import("./components/chat-composer-plus-menu-content.tsx");
   await expect.poll(() => container.querySelector('[data-value="open-skills"]')).not.toBeNull();
   await click('[data-value="open-skills"]');
+  await import("./components/chat-composer-plus-menu-subview.tsx");
   await expect
     .poll(() => container.querySelector('.agent-chat__capability-menu [data-value^="skill:"]'))
     .not.toBeNull();
@@ -444,6 +447,35 @@ it.each(server.browser === "webkit" ? ["classic", "overlay"] : ["overlay"])(
     observer.disconnect();
   },
 );
+
+it("wraps the expanded idle label without displacing controls at 320px", async () => {
+  await resize(320, "agent-chat__composer-shell", 800);
+  container.style.letterSpacing = "0.2em";
+  mountSolid(
+    () => (
+      <div class="agent-chat__goal-float">
+        <ChatGoal
+          goal={createSessionGoalFixture("idle", "Check release notes")}
+          goalRunState="idle"
+          expanded
+          canAct
+          resumeBusy={false}
+          onGoalAction={vi.fn()}
+          onGoalEdit={vi.fn()}
+          onExpandedChange={vi.fn()}
+        />
+      </div>
+    ),
+    { container },
+  );
+  await afterLayout();
+  const label = query(".agent-chat__goal-label");
+  expect(label.textContent).toBe("Paused until next reply");
+  expectInside(label.getBoundingClientRect(), rect(".agent-chat__goal-copy"), true);
+  const card = query(".agent-chat__goal");
+  expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth + 1);
+  expectInside(rect(".agent-chat__goal-resume"), card.getBoundingClientRect(), true);
+});
 
 it.each([
   [320, "active"],

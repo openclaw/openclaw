@@ -2,29 +2,19 @@ import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { isRequestedExecTargetAllowed } from "./bash-tools.exec-target.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
 import { createCachedToolSchema } from "./schema/cached-schema.js";
 import { executionTitleSchema, optionalStringEnum } from "./schema/typebox.js";
 
 const EXEC_TOOL_HOST_VALUES = ["auto", "sandbox", "gateway", "node"] as const;
-const PROCESS_TOOL_ACTIONS = [
-  "list",
-  "poll",
-  "log",
-  "write",
-  "send-keys",
-  "submit",
-  "paste",
-  "kill",
-  "clear",
-  "remove",
-] as const;
 
 export const execSchema = Type.Object({
   title: executionTitleSchema(),
   command: Type.String({ description: "Shell command." }),
   workdir: Type.Optional(
     Type.String({
-      description: "Omit/empty string: default; whitespace-only invalid.",
+      description:
+        "Working directory for the command. Omit/empty string: default; whitespace-only invalid.",
     }),
   ),
   env: Type.Optional(
@@ -41,7 +31,7 @@ export const execSchema = Type.Object({
   awaitResults: Type.Optional(
     Type.Boolean({
       description:
-        "Result required to finish the task; wait for terminal collection. Not for detached servers.",
+        "Wait for a bounded command to finish. If it is still running after two minutes and process continuation is available, use the returned process handle. Not for detached servers.",
     }),
   ),
   background: Type.Optional(
@@ -53,7 +43,7 @@ export const execSchema = Type.Object({
   timeoutSeconds: Type.Optional(
     Type.Number({
       description:
-        "Seconds before this call returns; 0 disables the timeout. With awaitResults, on node hosts, or without the process tool, the command is stopped at that time; otherwise it keeps running in the background until the configured exec timeout (default 1800) and you get a handle. Larger values extend that limit. With background, it is the service lifetime.",
+        "With awaitResults, on nodes, or without a process handle, limits command runtime in seconds. Node approval can add time before launch. Otherwise returns a handle after this wait and lets the command run until the configured exec timeout (default 1800). Larger values extend that limit. With background, sets service lifetime. 0 disables the command timeout.",
     }),
   ),
   pty: Type.Optional(
@@ -96,7 +86,7 @@ export function createExecCompletionSchema(
 
 const execSchemas = createCachedToolSchema({
   key: (defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">) =>
-    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}`,
+    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}:${defaults?.sandbox?.placement === true}`,
   build: buildExecSchemas,
 });
 
@@ -104,12 +94,18 @@ function buildExecSchemas(
   defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
 ) {
   const sandboxAvailable = Boolean(defaults?.sandbox);
+  const placementSandbox = defaults?.sandbox?.placement === true;
   const configuredTarget = defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto");
   const hosts = EXEC_TOOL_HOST_VALUES.filter(
     (requestedTarget) =>
       requestedTarget === "auto" ||
       ((requestedTarget !== "sandbox" || sandboxAvailable) &&
-        isRequestedExecTargetAllowed({ configuredTarget, requestedTarget, sandboxAvailable })),
+        isRequestedExecTargetAllowed({
+          configuredTarget,
+          requestedTarget,
+          sandboxAvailable,
+          placementSandbox,
+        })),
   );
   const standard = Type.Object({
     ...execSchema.properties,
@@ -144,7 +140,7 @@ export function isProcessObservationAction(args: unknown): boolean {
 export const processSchema = Type.Object({
   action: Type.String({
     enum: [...PROCESS_TOOL_ACTIONS],
-    description: "Process action (list|poll|log|write|send-keys|submit|paste|kill|clear|remove)",
+    description: PROCESS_ACTION_GUIDANCE,
   }),
   sessionId: Type.Optional(Type.String({ description: "Required for every action except list." })),
   data: Type.Optional(Type.String({ description: "Data to write for write" })),

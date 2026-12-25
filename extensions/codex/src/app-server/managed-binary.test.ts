@@ -20,6 +20,7 @@ import {
   resolveManagedCodexNativeCommand as nativeCommand,
   setManagedCodexPluginRoot as setPluginRoot,
 } from "./managed-binary.js";
+import { resolveCodexAppServerSpawnInvocation } from "./transport-stdio.js";
 import { CODEX_APP_SERVER_VERSION as VERSION } from "./version.js";
 
 // mock-isolation: Selection owns the synthetic handshake; native probe proof stays separate.
@@ -32,6 +33,7 @@ beforeEach(() => {
   root = tempDirs.make("openclaw-codex-");
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   setPluginRoot(undefined);
   vi.restoreAllMocks();
 });
@@ -94,6 +96,28 @@ async function writePackageLauncher(owner: string): Promise<string> {
 }
 
 describe("managed Codex app-server binary", () => {
+  it.each(["/host/node", undefined])(
+    "resolves the standalone Codex launcher with host Node %s",
+    async (node) => {
+      const launcher = await writePackageLauncher(root);
+      vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+      const probe = vi.spyOn(runner, "resolveNodeRuntimeExecutableAsync").mockResolvedValue(node);
+      const start = await resolveStart({ preferInstalled: false });
+      expect(probe).toHaveBeenCalledOnce();
+      const invocation = () => resolveCodexAppServerSpawnInvocation(start, {});
+      if (!node) {
+        expect(invocation).toThrow(launcher);
+        expect(invocation).toThrow(/Install Node\.js or a native Codex/u);
+        return;
+      }
+      expect(invocation()).toMatchObject({
+        resolution: "node-entrypoint",
+        command: node,
+        argv: [launcher, ...start.args],
+      });
+      expect(probe).toHaveBeenCalledOnce();
+    },
+  );
   it("resolves native dependencies from the real package behind an isolated install shim", async () => {
     const platform = process.platform === "win32" ? "win32" : "linux";
     const modulesDir = path.join(root, "node_modules");

@@ -22,12 +22,11 @@ import { PluginRuntimeApplicationError, getPluginRuntimeGeneration } from "../pl
 import { runAfterPluginLifecycleCommit } from "../plugins/plugin-lifecycle-lease.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import type { ChannelKind, GatewayReloadPlan } from "./config-reload-plan.js";
-import { reloadPlanNeedsRecovery } from "./config-reload-recovery.js";
+import { reloadPlanNeedsRecovery, resolveRuntimeReloadPaths } from "./config-reload-recovery.js";
 import type { GatewayHotReloadApplication } from "./config-reload-status.types.js";
 import { commitHookTransformMappingReload } from "./hooks-mapping.js";
 import { resolveHooksConfig } from "./hooks.js";
 import type { GatewayCronExitWatcherHandoff } from "./server-cron-contract.js";
-import { reconcileOrphanedMemoryDreamingJobs } from "./server-cron-memory-dreaming-jobs.js";
 import { applyGatewayLaneConcurrency, resolveGatewayLaneConcurrency } from "./server-lanes.js";
 import { createGatewayActiveWorkTracker } from "./server-reload-active-work.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "./server-reload-agent-databases.js";
@@ -52,6 +51,7 @@ import {
 import { startGatewayCronWithLogging } from "./server-runtime-services.js";
 import { isChannelStartupSuppressedByEnvironment } from "./server-sidecar-startup-mode.js";
 import { resolveHookClientIpConfig } from "./server/hook-client-ip-config.js";
+import { reconcileTailscaleSandboxRoute } from "./tailscale-published-origin.js";
 
 const MCP_RUNTIME_RELOAD_DISPOSE_TIMEOUT_MS = 5_000;
 
@@ -228,8 +228,6 @@ export function createGatewayReloadHandlers(
         },
       };
     };
-    let activePluginChannelsAfterReload: ReadonlySet<ChannelKind> | null = null;
-    let pluginReloadAborted = false;
     let runtimeCommitted = false;
     let configCommitFailure: { error: unknown } | undefined;
     const failConfigCommit = (error: unknown): never => {
@@ -242,10 +240,7 @@ export function createGatewayReloadHandlers(
       !isRestartRetryStopped() &&
       params.getState().cronState === nextState.cronState;
     const isPluginReloadAborted = () =>
-      pluginReloadAborted ||
-      (!runtimeCommitted && !isCurrent()) ||
-      isRestartRetryStopped() ||
-      isLifecycleReloadAborted();
+      (!runtimeCommitted && !isCurrent()) || isRestartRetryStopped() || isLifecycleReloadAborted();
     let preparedModelRuntimeReplacementGateId: PreparedModelRuntimeReplacementGateId | undefined;
     let releasePreparedModelRuntimeDrain: (() => void) | undefined;
     let recoveryRestartScheduled = false;
@@ -367,11 +362,13 @@ export function createGatewayReloadHandlers(
       restartTransaction.settle("committed");
       recoveryRestartScheduled = true;
     };
+    const rejectGate = (error: unknown) => {
+      if (preparedModelRuntimeReplacementGateId) {
+        rejectPendingPreparedModelRuntimeReplacement(preparedModelRuntimeReplacementGateId, error);
+      }
+    };
     const scheduleRecoveryRestart = (surface: string, err?: unknown) => {
-      rejectPendingPreparedModelRuntimeReplacement(
-        preparedModelRuntimeReplacementGateId,
-        err ?? new Error(`prepared model runtime replacement stopped during ${surface}`),
-      );
+      rejectGate(err ?? new Error(`prepared model runtime replacement stopped during ${surface}`));
       if (
         plan.pluginLifecycle &&
         !reloadPlanNeedsRecovery(remainingPlan) &&
@@ -444,6 +441,8 @@ export function createGatewayReloadHandlers(
         throw new GatewayHotReloadRecoveryError(surface);
       }
     };
+    const cancellationError = () =>
+      createReloadCancellationError(!runtimeCommitted && publication?.isCurrent() === false);
     const isReloadOwnerActive = () => !isPluginReloadAborted();
     const reloadRetainedPluginServices = async () => {
       if (!remainingPlan.restartServices?.size || !isReloadOwnerActive()) {
@@ -458,13 +457,13 @@ export function createGatewayReloadHandlers(
         params.logReload.warn(`plugin services reload failed: ${formatErrorMessage(err)}`);
       }
     };
-    let pluginRuntimeApplication: GatewayPluginReloadResult["runtime"] | undefined;
+    let pluginReload: GatewayPluginReloadResult | undefined;
     try {
       if (plan.reloadPlugins) {
-        const result = await params.reloadPlugins({
+        pluginReload = await params.reloadPlugins({
           nextConfig,
           sourceConfig: publication ? publication.sourceConfig : nextConfig,
-          changedPaths: plan.changedPaths,
+          changedPaths: resolveRuntimeReloadPaths(plan),
           reloadPluginIds: plan.reloadPluginIds,
           restartServiceIds: plan.restartServices,
           pluginLifecycle: plan.pluginLifecycle,
@@ -475,27 +474,10 @@ export function createGatewayReloadHandlers(
           checkpoint: publication?.checkpoint,
           assertInvokerOwned: publication?.assertInvokerOwned,
         });
-        pluginReloadAborted = isPluginReloadAborted();
-        if (!pluginReloadAborted) {
-          pluginRuntimeApplication = result.runtime;
-          activePluginChannelsAfterReload = result.activeChannels;
-          params.pruneInactiveChannelAccountState(result.activeChannels);
+        if (isPluginReloadAborted()) {
+          throw cancellationError();
         }
-      }
-
-      const channelTargets = channelReloadTargets();
-      if (!pluginReloadAborted && channelTargets.size > 0 && !shouldSkipChannelRestart) {
-        const waitCancelled = await waitForActiveWorkBeforeChannelReload(
-          channelTargets,
-          isCurrent,
-          !runtimeCommitted,
-        );
-        pluginReloadAborted = waitCancelled && isPluginReloadAborted();
-      }
-      if (pluginReloadAborted) {
-        throw createReloadCancellationError(
-          !runtimeCommitted && publication?.isCurrent() === false,
-        );
+        params.pruneInactiveChannelAccountState(pluginReload.activeChannels);
       }
     } catch (error) {
       if (
@@ -525,10 +507,7 @@ export function createGatewayReloadHandlers(
           try {
             await refreshModelRuntimeSnapshots(nextConfig, isReloadOwnerActive);
           } catch (refreshError) {
-            rejectPendingPreparedModelRuntimeReplacement(
-              preparedModelRuntimeReplacementGateId,
-              refreshError,
-            );
+            rejectGate(refreshError);
             throw new PluginRuntimeApplicationError(
               `Plugin model/reply recovery failed: ${formatErrorMessage(refreshError)}. Retry the plugin reload or restart the Gateway. Original failure: ${formatErrorMessage(error)}`,
               error.details,
@@ -542,7 +521,7 @@ export function createGatewayReloadHandlers(
           }
         }
       } finally {
-        rejectPendingPreparedModelRuntimeReplacement(preparedModelRuntimeReplacementGateId, error);
+        rejectGate(error);
         releasePreparedModelRuntimeDrain?.();
         if (runtimeCommitted && error instanceof PluginRuntimeApplicationError) {
           await reloadRetainedPluginServices();
@@ -552,10 +531,27 @@ export function createGatewayReloadHandlers(
     } finally {
       releasePreparedModelRuntimeDrain?.();
     }
+    const waitBeforeCommit = !runtimeCommitted && !preparedModelRuntimeReplacementGateId;
+    const waitForChannels = async () => {
+      const targets = shouldSkipChannelRestart ? undefined : channelReloadTargets();
+      if (
+        targets?.size &&
+        (await waitForActiveWorkBeforeChannelReload(targets, isCurrent, !runtimeCommitted)) &&
+        isPluginReloadAborted()
+      ) {
+        const error = cancellationError();
+        rejectGate(error);
+        throw error;
+      }
+    };
+    if (waitBeforeCommit) {
+      await waitForChannels();
+    }
     try {
       await commitRuntime();
     } catch (err) {
       if (!runtimeCommitted) {
+        rejectGate(err);
         throw err;
       }
       scheduleRecoveryRestart("runtime commit", err);
@@ -589,20 +585,8 @@ export function createGatewayReloadHandlers(
         await reloadRetainedPluginServices();
       }
 
-      if (plan.reloadPlugins) {
-        const cleanupConfig = getRuntimeConfig();
-        const cleanupRegistry = params.getPluginRegistry();
-        await reconcileOrphanedMemoryDreamingJobs({
-          cron: nextState.cronState.cron,
-          cfg: cleanupConfig,
-          logger: params.logReload,
-          manifestRegistry: params.getPluginMetadataSnapshot?.()?.manifestRegistry,
-          isCurrent: () =>
-            ownsCron() &&
-            isReloadOwnerActive() &&
-            cleanupConfig === getRuntimeConfig() &&
-            cleanupRegistry === params.getPluginRegistry(),
-        });
+      if (!waitBeforeCommit) {
+        await waitForChannels();
       }
 
       if (plan.disposeMcpRuntimes) {
@@ -616,6 +600,10 @@ export function createGatewayReloadHandlers(
           timeoutMs: MCP_RUNTIME_RELOAD_DISPOSE_TIMEOUT_MS,
           onWarn: params.logReload.warn,
         });
+      }
+
+      if (plan.reconcileTailscaleSandbox) {
+        reconcileTailscaleSandboxRoute(nextConfig.mcp?.apps?.sandboxOrigin);
       }
 
       if (plan.restartGmailWatcher) {
@@ -658,7 +646,7 @@ export function createGatewayReloadHandlers(
         nextConfig,
         channelsToRestart,
         restartChannelAccounts,
-        activePluginChannelsAfterReload,
+        activePluginChannelsAfterReload: pluginReload?.activeChannels ?? null,
         shouldSkipChannelRestart,
         isLifecycleReloadAborted,
         getChannelAutostartSuppression,
@@ -681,7 +669,7 @@ export function createGatewayReloadHandlers(
         );
       }
       const status = recoveryRestartScheduled ? "applied-restart-required" : "applied";
-      return pluginRuntimeApplication ? { status, runtime: pluginRuntimeApplication } : status;
+      return pluginReload?.runtime ? { status, runtime: pluginReload.runtime } : status;
     });
   };
 

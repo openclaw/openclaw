@@ -240,7 +240,7 @@ export async function proveSharedSandboxCheckpoints(
   using first = await prepareSandboxCheckpointFixture(owner);
   using second = await prepareSandboxCheckpointFixture(owner);
   const withStore = workspaceStore.withLocalWorkspaceStore;
-  let scans = 0;
+  const scans: string[] = [];
   let beforeRun: (() => Promise<void>) | undefined;
   let afterScan: (() => Promise<void>) | undefined;
   vi.spyOn(workspaceStore, "withLocalWorkspaceStore").mockImplementation((params, run) =>
@@ -251,11 +251,10 @@ export async function proveSharedSandboxCheckpoints(
         manifest: async (row, action) => {
           const result = await store.manifest(row, action);
           if (
-            (action.kind === "scan" || (action.kind === "probe" && result.kind === "scan")) &&
-            !action.prehash &&
+            (action.kind === "scan" || action.kind === "probe") &&
             action.target === "canonical"
           ) {
-            scans++;
+            scans.push(action.prehash ? "live" : action.kind);
             await afterScan?.();
           }
           return result;
@@ -274,7 +273,7 @@ export async function proveSharedSandboxCheckpoints(
     };
     beforeRun = phase !== "captured" ? pause : undefined;
     afterScan = phase === "captured" ? pause : undefined;
-    scans = 0;
+    scans.length = 0;
     if (phase === "waiting") {
       await writeText(first.workspaceDir, "source.txt", "shared checkpoint\n");
     }
@@ -296,7 +295,7 @@ export async function proveSharedSandboxCheckpoints(
     }
     expect(results[0]).toEqual({ status: "fulfilled", value: undefined });
     expect(results[1]).toEqual({ status: "fulfilled", value: undefined });
-    expect.soft(scans).toBe(phase === "captured" || phase === "known mutation" ? 2 : 1);
+    expect.soft(scans).toEqual(phase === "waiting" ? ["live", "scan"] : ["live", "live", "scan"]);
     await expectText(owner.worktree.path, "source.txt", "shared checkpoint\n");
     if (phase === "captured") {
       await expectText(owner.worktree.path, "late.txt", "write after capture\n");
@@ -418,6 +417,47 @@ export async function proveWorkerOwnedArchive(owner: LocalWorkspaceOwner) {
   await expect(service.remove({ id: owner.worktree.id, reason: "idle-gc" })).rejects.toThrow(
     "Workspace integration is pending",
   );
+  const blocked = await service.gc({ readOwnerState: () => "idle" });
+  expect(blocked).toMatchObject({
+    outcome: "deferred",
+    removed: [],
+    failedCount: 0,
+    protectedCount: 1,
+    protectionReasons: { "pending-merge": 1 },
+    issues: [
+      {
+        id: owner.worktree.id,
+        stage: "idle",
+        outcome: "deferred",
+        reason: expect.stringContaining("Workspace integration is pending"),
+      },
+    ],
+  });
+  const git = await import("../../agents/worktrees/git.js");
+  const runGit = git.runGit;
+  const fault = vi.spyOn(git, "runGit").mockImplementation(async (cwd, args, options) => {
+    const result = await runGit(cwd, args, options);
+    return cwd === owner.worktree.path && args.join(" ") === "rev-parse --verify --quiet MERGE_HEAD"
+      ? { ...result, code: 128, stdout: "", stderr: "cannot read merge state" }
+      : result;
+  });
+  try {
+    expect(await service.gc({ readOwnerState: () => "idle" })).toMatchObject({
+      outcome: "partial",
+      removed: [],
+      failedCount: 1,
+      protectedCount: 0,
+      issues: [
+        {
+          stage: "idle",
+          outcome: "failed",
+          reason: expect.stringContaining("cannot read merge state"),
+        },
+      ],
+    });
+  } finally {
+    fault.mockRestore();
+  }
   observeManifest.mockRestore();
   expect(manifestActions).toEqual([]);
   expect(

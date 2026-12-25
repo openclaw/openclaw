@@ -8,7 +8,7 @@ import type {
   Usage,
 } from "@openclaw/llm-core";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { getAiTransportHost } from "../host.js";
 import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
@@ -231,6 +231,7 @@ function appendOpenAICompletionsReasoningDelta(
 export function readOpenAICompletionsReasoningBatch(
   delta: Record<string, unknown>,
   visibleReasoningDetailTypes: ReadonlySet<string>,
+  keepEveryAlias = false,
 ): OpenAICompletionsReasoningBatch {
   let deltas: OpenAICompletionsContentDelta[] | undefined;
   const mirroredThinking: string[] = [];
@@ -273,7 +274,9 @@ export function readOpenAICompletionsReasoningBatch(
           signature: field,
           text: value,
         });
-        break;
+        if (!keepEveryAlias) {
+          break;
+        }
       }
     }
   }
@@ -292,6 +295,7 @@ type OpenAIModeCompatInput = Omit<OpenAICompletionsCompat, "thinkingFormat"> & {
   thinkingFormat?: string;
   requiresStringContent?: boolean;
   strictMessageKeys?: boolean;
+  toolSchemaProfile?: string;
   unsupportedToolSchemaKeywords?: unknown;
   omitEmptyArrayItems?: unknown;
   visibleReasoningDetailTypes?: string[];
@@ -337,7 +341,11 @@ export function parseOpenAICompletionsUsage(
     prompt_tokens_details?: { cache_creation_input_tokens?: number };
   },
   model: Model,
-  options?: { includeReasoningTokens?: boolean },
+  options?: {
+    includeReasoningTokens?: boolean;
+    /** The lifetime the request's Anthropic cache markers asked for; labels the cache write. */
+    cacheWriteTtl?: "5m" | "1h";
+  },
 ): MutableAssistantOutput["usage"] {
   const { cacheRead, cacheWrite, cacheTelemetry } = resolveOpenAICacheSplit({
     read:
@@ -368,6 +376,8 @@ export function parseOpenAICompletionsUsage(
     output,
     cacheRead,
     cacheWrite,
+    ...(cacheWrite > 0 && options?.cacheWriteTtl === "5m" ? { cacheWrite5m: cacheWrite } : {}),
+    ...(cacheWrite > 0 && options?.cacheWriteTtl === "1h" ? { cacheWrite1h: cacheWrite } : {}),
     ...(cacheTelemetry ? { cacheTelemetry } : {}),
     ...(options?.includeReasoningTokens !== false && reasoningTokens !== undefined
       ? { reasoningTokens }
@@ -537,4 +547,35 @@ function readOpenAICompletionsContentPartDeltas(content: unknown): OpenAIComplet
     return [{ kind: "text", text }];
   }
   return [];
+}
+
+export function inlineOpenAIResponsesAudio(payload: unknown, replacement: unknown): unknown {
+  const body = asOptionalObjectRecord(replacement ?? payload);
+  if (!Array.isArray(body?.input)) {
+    return replacement;
+  }
+  let input: unknown[] | undefined;
+  for (const [index, item] of body.input.entries()) {
+    const message = asOptionalObjectRecord(item);
+    if (message?.role !== "user" || !Array.isArray(message.content)) {
+      continue;
+    }
+    let content: unknown[] | undefined;
+    for (const [offset, part] of message.content.entries()) {
+      const block = asOptionalObjectRecord(part);
+      const audio =
+        block?.type === "input_audio" ? asOptionalObjectRecord(block.input_audio) : undefined;
+      if (typeof audio?.data !== "string" || (audio.format !== "wav" && audio.format !== "mp3")) {
+        continue;
+      }
+      content ??= [...message.content];
+      const mime = audio.format === "wav" ? "audio/wav" : "audio/mpeg";
+      content[offset] = { type: "input_audio", audio_url: `data:${mime};base64,${audio.data}` };
+    }
+    if (content) {
+      input ??= [...body.input];
+      input[index] = { ...message, content };
+    }
+  }
+  return input ? { ...body, input } : replacement;
 }

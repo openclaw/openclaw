@@ -4,6 +4,7 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -173,17 +174,20 @@ describe("anthropic provider replay hooks", () => {
     expect(classify({ code: "RATE_LIMIT_ERROR" })).toBe("rate_limit");
     expect(classify({ code: "API_ERROR" })).toBe("server_error");
     expect(classify({ errorType: "UNKNOWN_ERROR", code: "INSUFFICIENT_QUOTA" })).toBeUndefined();
-    expect(
-      classify({
-        status: 429,
-        errorType: "rate_limit_error",
-        errorMessage:
-          '429 {"error":{"type":"rate_limit_error","details":{"disabled_reason":"org_level_disabled","error_code":"credits_required","exhausted_included_allowance":false}}}',
-      }),
-    ).toBe("billing");
+    for (const errorMessage of [
+      '429 {"error":{"type":"rate_limit_error","details":{"disabled_reason":"org_level_disabled","error_code":"credits_required","exhausted_included_allowance":false}}}',
+      '429 {"error":{"type":"rate_limit_error","message":"You have reached your API usage limits: ...","details":{"error_code":"enforced_spend_limit_reached"}}}',
+    ]) {
+      expect(classify({ status: 429, errorType: "rate_limit_error", errorMessage })).toBe(
+        "billing",
+      );
+    }
     for (const errorMessage of [
       "The response did not include credits_required",
       '{"error":{"details":{"error_code":"credits_required_extra"}}}',
+      "The response did not include enforced_spend_limit_reached",
+      '{"error":{"details":{"error_code":"enforced_spend_limit_reached_extra"}}}',
+      '{"error":{"details":{"error_code":"schema_compilation_rate_limit_exceeded"}}}',
     ]) {
       expect(classify({ status: 429, errorType: "rate_limit_error", errorMessage })).toBe(
         "rate_limit",
@@ -200,7 +204,7 @@ describe("anthropic provider replay hooks", () => {
       { auth: { profiles: { "anthropic:api": { provider: "anthropic", mode: "api_key" } } } },
     );
 
-    for (const id of ["opus-4-6", "sonnet-5-5", "sonnet-5", "sonnet-4-6"]) {
+    for (const id of ["opus-4-6", "sonnet-5-6", "sonnet-5-5", "sonnet-5", "sonnet-4-6"]) {
       expect(next?.agents?.defaults?.models?.[`anthropic/claude-${id}`]?.params).toMatchObject({
         cacheRetention: "short",
       });
@@ -466,7 +470,7 @@ describe("anthropic provider replay hooks", () => {
       "Anthropic setup-token input cannot be stored with --secret-input-mode ref. Use --secret-input-mode plaintext.",
     ], // pragma: allowlist secret
     [{ tokenExpiresIn: "nope" }, "Invalid --token-expires-in"],
-    [{ token: "" }, "Anthropic setup-token auth requires --token with a valid setup-token."],
+    [{ token: "" }, "Anthropic setup-token auth requires a valid setup-token via --token."],
   ] satisfies Array<
     [
       Parameters<NonNullable<(typeof provider.auth)[number]["validateNonInteractive"]>>[0]["opts"],
@@ -489,7 +493,9 @@ describe("anthropic provider replay hooks", () => {
     });
 
     if (error) {
-      await expect(validation).rejects.toThrow(error);
+      const cause = await Promise.resolve(validation).catch((err: unknown) => err);
+      expect(cause).toBeInstanceOf(Error);
+      expect(redactSensitiveText(String(cause), { mode: "tools" })).toContain(error);
     } else {
       await expect(validation).resolves.toBe(true);
     }

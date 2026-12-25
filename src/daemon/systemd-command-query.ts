@@ -26,7 +26,7 @@ export async function createSystemdCommandQuery(
     const SYSTEMD_MANAGER_QUERY_TIMEOUT_MS = 5_000;
     const timeoutMs =
       opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : SYSTEMD_MANAGER_QUERY_TIMEOUT_MS;
-    const deadlineAt = budget.now() + timeoutMs;
+    const deadlineAt = budget.now() + Math.min(timeoutMs, opts?.checkDeadline?.() ?? timeoutMs);
     const inspection = opts?.requireLoaded ? opts.loadForInspection : undefined;
     const scope = opts?.systemdReadTarget?.scope ?? "user";
     const peer = opts?.systemdReadBinding;
@@ -86,6 +86,7 @@ export async function createSystemdCommandQuery(
           : inspection?.assertReadCurrent) ?? inspection?.assertCurrent,
     });
     const query = async (args: string[], signatures: string[]): Promise<unknown[] | null> => {
+      opts?.checkDeadline?.();
       if (managerPeer) {
         try {
           return await managerPeer.query(args, signatures, deadlineAt);

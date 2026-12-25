@@ -39,6 +39,7 @@ const TelnyxConfigSchema = z
     apiKey: z.string().min(1).optional(),
     connectionId: z.string().min(1).optional(),
     publicKey: z.string().min(1).optional(),
+    noiseSuppression: z.boolean().optional(),
   })
   .strict();
 export type TelnyxConfig = z.infer<typeof TelnyxConfigSchema>;
@@ -178,6 +179,7 @@ const VoiceCallRealtimeConfigSchema = z
     consultPolicy: VoiceCallRealtimeConsultPolicySchema.default("auto"),
     consultThinkingLevel: VoiceCallRealtimeConsultThinkingLevelSchema.optional(),
     consultFastMode: z.boolean().optional(),
+    inboundConsultSessionKey: z.string().trim().min(1).optional(),
     tools: z.array(RealtimeToolSchema).default([]),
     fastContext: VoiceCallRealtimeFastContextConfigSchema.default(
       VoiceCallRealtimeFastContextConfigSchema.parse({}),

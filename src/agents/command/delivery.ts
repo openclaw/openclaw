@@ -20,6 +20,7 @@ import { createReplyMediaPathNormalizer } from "../../auto-reply/reply/reply-med
 import {
   filterMessagingToolMediaDuplicates,
   hasEnabledDeliveryOperation,
+  omitRewrittenSentMedia,
   resolveMessagingToolPayloadDedupe,
 } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import { resolveResponsePrefixTemplate } from "../../auto-reply/reply/response-prefix-template.js";
@@ -387,6 +388,7 @@ export async function deliverAgentCommandResult(
     let suppressionReason: NormalizeReplySkipReason | undefined;
     for (const payload of inputPayloads) {
       const outcome = normalizeReplyPayloadOutcome(payload, {
+        providerNotice: { cfg, channel: deliver ? channel : undefined },
         responsePrefix,
         applyChannelTransforms: deliver,
         responsePrefixContext,
@@ -430,9 +432,10 @@ export async function deliverAgentCommandResult(
       return replyPayloads;
     }
     const sentTexts = result.messagingToolSentTexts ?? [];
-    const sentMediaUrls = result.messagingToolSentMediaUrls ?? [];
+    const unchangedSent = await omitRewrittenSentMedia(result);
+    const sentMediaUrls = unchangedSent.sentMediaUrls ?? [];
     const implicitToolAccountId = turnSourceAccountId ?? defaultAccountId;
-    const sentTargets = (result.messagingToolSentTargets ?? []).flatMap((target) => {
+    const sentTargets = unchangedSent.messagingToolSentTargets.flatMap((target) => {
       if (target.accountId || !resolvedAccountId) {
         return [target];
       }

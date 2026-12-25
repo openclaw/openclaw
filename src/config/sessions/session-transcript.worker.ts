@@ -14,6 +14,7 @@ import { serveOwnedWorkerTasks } from "../../infra/worker-task-server.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import type { SessionIdentityEvidenceResult } from "./session-accessor.sqlite-entry-availability.js";
 import { isSessionHistoryReadOperation } from "./session-history-read-operation-kind.js";
+import { readSharedClockMs } from "./session-history-read-spans.js";
 import { encodeSessionTranscriptRequestError } from "./session-history-worker-errors.js";
 import type { SessionTranscriptMaintenanceRead } from "./session-transcript-hydration.types.js";
 import { withSessionTranscriptProjectionReceipt } from "./session-transcript-projection-facts-scope.js";
@@ -52,14 +53,20 @@ const memoryPressure = diagnosticsChannel("openclaw.memory.critical");
 
 export const startHostedWorker = serveOwnedWorkerTasks(
   async (input, channel, control): Promise<TranscriptReply | UsageCostWorkerReply> => {
+    // SAFETY: The paired runtime constructs this request; the SQLite snapshot validates admission.
+    const request = input as SessionTranscriptWorkerRequest | UsageCostWorkerInput;
+    const readStartedAt =
+      request.kind === "history-page" && request.timed ? readSharedClockMs() : undefined;
+    const stampReply = (reply: TranscriptReply): TranscriptReply =>
+      readStartedAt === undefined
+        ? reply
+        : { ...reply, readAt: { startedAt: readStartedAt, endedAt: readSharedClockMs() } };
     const heap = process.versions.bun ? undefined : getHeapStatistics();
     if (heap && heap.used_heap_size >= heap.heap_size_limit * 0.8) {
       memoryPressure.publish(undefined);
     }
     releaseReadValidation ??= (await import("../../state/openclaw-agent-db-validation-cache.js"))
       .releaseOpenClawAgentDatabaseReadValidation;
-    // SAFETY: The paired runtime constructs this request; the SQLite snapshot validates admission.
-    const request = input as SessionTranscriptWorkerRequest | UsageCostWorkerInput;
     if (request.kind === "transcript-match") {
       request.request.diagnostics = {
         caller: request.request.caller,
@@ -345,6 +352,17 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           : undefined;
         return { kind: request.kind, unarchived: count.value, diskBytes };
       }
+      if (request.kind === "cold-store-idle") {
+        const { isColdStoreIdle } = await import("./session-cold-storage-selection.js");
+        return {
+          kind: request.kind,
+          idle: isColdStoreIdle(
+            { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
+            request,
+            () => control.throwIfCancelled(),
+          ),
+        };
+      }
       if (request.kind === "cold-metadata" || request.kind === "cold-storage-inventory") {
         const cold = await import("./session-cold-storage-read.worker.js");
         const options = { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) };
@@ -453,8 +471,18 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         };
       }
       if (request.kind === "session-store-projection") {
-        const { readSessionStoreProjection } = await import("./session-entry-read.worker.js");
-        return readSessionStoreProjection(request);
+        if (!channel) {
+          throw new Error("Session store projection requires its host channel");
+        }
+        const { readSessionStoreProjection } = await import("./session-entry-list.worker.js");
+        return readSessionStoreProjection(
+          request,
+          async (entries) => {
+            const response = await channel.request(entries);
+            response.consumed();
+          },
+          control,
+        );
       }
       if (request.kind === "session-store-summary") {
         const { readSessionStoreSummaryReadOnly } =
@@ -486,7 +514,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         const result = withOpenClawAgentDatabaseReadOnly(
           (database) =>
             readWithCanonicalSessionReaderContinuation(database, request.continuation, () =>
-              readSessionMembershipFactsInDatabase(database, request.sessionKeys),
+              readSessionMembershipFactsInDatabase(database, request.sessionKeys, request.seed),
             ),
           { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
         );
@@ -671,34 +699,39 @@ export const startHostedWorker = serveOwnedWorkerTasks(
       );
     };
     try {
-      return "database" in request
-        ? await withHistoryDatabase(
-            request.database,
-            request.kind === "history-page"
-              ? request.request.kind === "summary"
-                ? `history.${request.request.params.query.kind}`
-                : `history.${request.request.kind}`
-              : request.kind === "transcript-hydration"
-                ? `transcript-hydration.${request.caller ?? "session-manager"}`
-                : request.kind,
-            () => withSessionTranscriptProjectionReceipt(request.projectionReceipt, readRequest),
-            request.validation,
-            request.kind === "transcript-match"
-              ? request.request.diagnostics
-              : request.kind === "transcript-maintenance" &&
-                  diagnosticMaintenanceOperations.has(request.request.operation)
-                ? { maintenanceOperation: request.request.operation }
+      return stampReply(
+        "database" in request
+          ? await withHistoryDatabase(
+              request.database,
+              request.kind === "history-page"
+                ? request.request.kind === "summary"
+                  ? `history.${request.request.params.query.kind}`
+                  : `history.${request.request.kind}`
+                : request.kind === "transcript-hydration"
+                  ? `transcript-hydration.${request.caller ?? "session-manager"}`
+                  : request.kind,
+              () => withSessionTranscriptProjectionReceipt(request.projectionReceipt, readRequest),
+              request.validation,
+              request.kind === "transcript-match"
+                ? request.request.diagnostics
+                : request.kind === "transcript-maintenance" &&
+                    diagnosticMaintenanceOperations.has(request.request.operation)
+                  ? { maintenanceOperation: request.request.operation }
+                  : undefined,
+              request.readCustody,
+              request.creationClaim
+                ? {
+                    witness: request.creationClaim,
+                    assertCurrent: () => control.throwIfCancelled(),
+                  }
                 : undefined,
-            request.readCustody,
-            request.creationClaim
-              ? { witness: request.creationClaim, assertCurrent: () => control.throwIfCancelled() }
-              : undefined,
-          )
-        : { ok: true, value: await readRequest() };
+            )
+          : { ok: true, value: await readRequest() },
+      );
     } catch (error) {
       const encoded = encodeSessionTranscriptRequestError(error, request);
       if (encoded) {
-        return { ok: false, error: encoded };
+        return stampReply({ ok: false, error: encoded });
       }
       throw error;
     }

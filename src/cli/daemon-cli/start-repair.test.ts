@@ -396,6 +396,17 @@ describe("repairLoadedGatewayServiceForStart", () => {
     expectNoPlanning(service);
   });
 
+  it("keeps the selected service in repair and replacement commands", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    vi.stubEnv("OPENCLAW_STATE_DIR", resolve(homeEnv.HOME, ".openclaw-work"));
+    const { service, params } = repairFixture();
+    await expect(repairLoadedGatewayServiceForStart(params)).rejects.toThrow(
+      /openclaw --profile work gateway start.*openclaw --profile work gateway install --force/,
+    );
+    expectNoPlanning(service);
+  });
+
   it("fails restart repair when the post-install probe returns false", async () => {
     const { service, params } = repairFixture({}, false);
     await expect(

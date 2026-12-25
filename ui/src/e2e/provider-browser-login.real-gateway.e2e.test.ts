@@ -18,6 +18,7 @@ import {
   loginSessionKey,
   type ProviderBrowserLoginOptions,
   loginProvider,
+  connectPairedGateway,
   startProviderBrowserLoginFixture,
 } from "./provider-browser-login.test-support.ts";
 
@@ -145,19 +146,9 @@ suite.define(() => {
           }),
         );
         await page.goto(`${loginOrigin}/settings/model-providers`);
-        const secret = page.getByLabel("Gateway secret", { exact: true });
-        await secret.waitFor();
+        await page.getByLabel("Gateway secret", { exact: true }).waitFor();
         expect(await page.evaluate(() => window.isSecureContext)).toBe(true);
-        await secret.fill(fixture.instance.gatewayToken);
-        await page.locator(".login-gate__connect").click();
-        await page.locator('[data-kind="pairing-required"]').waitFor();
-        const devices = await fixture.instance.cli(["devices", "list", "--json"]);
-        expect(devices.code, devices.stderr).toBe(0);
-        const pending = JSON.parse(devices.stdout).pending;
-        expect(pending).toHaveLength(1);
-        const approved = await fixture.instance.cli(["devices", "approve", pending[0].requestId]);
-        expect(approved.code, approved.stderr).toBe(0);
-        await waitForControlUiGatewayReady(page);
+        await connectPairedGateway(page, fixture.instance);
         const modal = page.locator("openclaw-modal-dialog");
         const modalButton = (name: string) => modal.getByRole("button", { name, exact: true });
         const closeModal = async (name: string) => {

@@ -115,6 +115,7 @@ export function prepareLocalWorkspaceFingerprints(
       currentRecords: FileRecords,
       currentTreeRef: string,
       invalidatedPaths?: ReadonlySet<string>,
+      judgedAtMs = scanStartedAtMs,
     ) {
       if (invalidatedPaths && !decoded) {
         return null;
@@ -168,11 +169,8 @@ export function prepareLocalWorkspaceFingerprints(
         }
         const observed = changed.get(entryPath);
         if (!observed) {
-          if (invalidatedPaths) {
-            bytes.writeBigInt64LE(RACY_CTIME_NS, targetOffset + 8);
-            continue;
-          }
-          return null;
+          bytes.writeBigInt64LE(RACY_CTIME_NS, targetOffset + 8);
+          continue;
         }
         const fields = observed.identity.split(":");
         const statDev = sourceDevice(BigInt(fields[1]!));
@@ -183,7 +181,7 @@ export function prepareLocalWorkspaceFingerprints(
         const ctimeNs = BigInt(fields[5]!);
         bytes.writeBigUInt64LE(BigInt(fields[2]!), targetOffset);
         bytes.writeBigInt64LE(
-          (observed.reusable ?? workspaceCtimeIsReusable(ctimeNs, scanStartedAtMs))
+          (observed.reusable ?? workspaceCtimeIsReusable(ctimeNs, judgedAtMs))
             ? ctimeNs
             : RACY_CTIME_NS,
           targetOffset + 8,

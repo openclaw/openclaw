@@ -290,13 +290,30 @@ export function runWithTurnObjectOwner<T>(operation: object, run: () => T): T {
   return scope ? storage.run(scope, run) : run();
 }
 
+export function bindTurnObjectScope<Args extends unknown[], Result>(
+  run: (...args: Args) => Result,
+): (...args: Args) => Result {
+  const scope = storage.getStore();
+  if (!scope) {
+    return run;
+  }
+  return (...args) => {
+    classifyReplyScope(storage.getStore(), scope.harness, scope.trigger);
+    return storage.run(scope, run, ...args);
+  };
+}
+
 export function runWithTurnObjectCensus<T>(
   harness: CensusHarness | undefined,
   trigger: CensusTrigger,
   context: object | undefined,
   execute: () => Promise<T>,
   resultOutcome: (result: T) => CensusOutcome,
-  signal?: AbortSignal,
+  options?: {
+    signal?: AbortSignal;
+    preserveParentReply?: true;
+    isAbortedError?: (error: unknown) => boolean;
+  },
 ): Promise<T> {
   const scope = census.createScope(harness, trigger);
   if (!scope) {
@@ -305,7 +322,7 @@ export function runWithTurnObjectCensus<T>(
   const parent = storage.getStore();
   const effectiveTrigger = trigger === "other" ? (parent?.trigger ?? trigger) : trigger;
   census.classify(scope, harness, effectiveTrigger);
-  if (harness !== "acp") {
+  if (!options?.preserveParentReply) {
     classifyReplyScope(parent, harness, effectiveTrigger);
   }
   census.register(scope, "attempt_context", context);
@@ -315,8 +332,13 @@ export function runWithTurnObjectCensus<T>(
       const result = await execute();
       outcome = resultOutcome(result);
       return result;
+    } catch (error) {
+      if (options?.isAbortedError?.(error)) {
+        outcome = "aborted";
+      }
+      throw error;
     } finally {
-      census.settle(scope, signal?.aborted ? "aborted" : outcome);
+      census.settle(scope, options?.signal?.aborted ? "aborted" : outcome);
     }
   });
 }

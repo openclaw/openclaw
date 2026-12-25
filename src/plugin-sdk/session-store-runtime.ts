@@ -52,10 +52,17 @@ import {
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import { readTranscriptStatsAsync as readAccessorTranscriptStatsAsync } from "../config/sessions/session-transcript-stats.js";
-import { normalizeResolvedMaintenanceConfigInput } from "../config/sessions/store-maintenance.js";
+import {
+  normalizeResolvedMaintenanceConfigInput,
+  resolveMaintenanceConfigFromInput,
+} from "../config/sessions/store-maintenance.js";
 import type { ResolvedSessionMaintenanceConfigInput } from "../config/sessions/store-maintenance.js";
 import type { AmbientTranscriptWatermark, SessionEntry } from "../config/sessions/types.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import { isPluginRegistryRetired } from "../plugins/registry-lifecycle.js";
+import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import {
@@ -73,6 +80,7 @@ export {
   getSessionEntryByIdAsync,
 } from "./session-store-runtime-internal.js";
 export { SessionStoreAgentIdRequiredError } from "../config/sessions/paths.js";
+export { resolveMaintenanceConfigFromInput as resolveSessionMaintenanceConfig };
 export { rethrowIncognitoSessionError } from "../state/incognito-session-error.js";
 
 export {
@@ -587,7 +595,7 @@ async function createSessionStoreBackup(params: {
   const { createVerifiedSqliteSnapshot } = await import("../infra/sqlite-snapshot.js");
   const { captureBackupSqliteSourceGroup, planBackupSqliteSourceGroups } =
     await import("../infra/backup-sqlite-source-groups.js");
-  const { embedSessionColdArchivesInSnapshot } =
+  const { prepareSessionArchiveSnapshot } =
     await import("../config/sessions/session-cold-storage-backup.js");
   const { withSessionColdBackupCustody } = await import("../infra/session-cold-backup-custody.js");
   const storePath = path.resolve(params.storePath);
@@ -613,14 +621,15 @@ async function createSessionStoreBackup(params: {
     }
     const physicalPath = await fs.realpath(sourcePath);
     const groups = await planBackupSqliteSourceGroups([{ path: physicalPath, identity }]);
+    await using embed = await prepareSessionArchiveSnapshot(sqlitePath, params.backupDir);
     await captureBackupSqliteSourceGroup(groups.get(physicalPath)!, () =>
-      withSessionColdBackupCustody(() =>
+      withSessionColdBackupCustody(async () =>
         createVerifiedSqliteSnapshot({
           sourcePath: physicalPath,
           targetPath,
           preserveRowIds: true,
-          transform: (database) =>
-            embedSessionColdArchivesInSnapshot({ database, sourceStorePath: storePath }),
+          captureSource: embed,
+          transform: embed.embed,
         }),
       ),
     );
@@ -628,8 +637,28 @@ async function createSessionStoreBackup(params: {
 }
 
 export async function cleanupSessionLifecycleArtifacts(
-  params: SessionLifecycleArtifactsCleanupParams,
+  params:
+    | SessionLifecycleArtifactsCleanupParams
+    | { agentId: string; sessionKey: string; storePath: string; env?: NodeJS.ProcessEnv },
 ): Promise<SessionLifecycleArtifactsCleanupResult> {
+  if (!("sessionKeySegmentPrefix" in params)) {
+    const { agentId, sessionKey, env } = params;
+    const registry =
+      getPluginRuntimeGenerationRegistry() ?? getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+    const remove = () =>
+      deleteAccessorSessionEntryLifecycle({
+        agentId,
+        env,
+        storePath: resolveExplicitSessionStorePathForScope(params) ?? params.storePath,
+        target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        archiveTranscript: false,
+        deleteTranscriptWithoutArchive: true,
+      });
+    const { deleted } = await (registry && isPluginRegistryRetired(registry)
+      ? runOutsidePluginRuntimeGenerationScope(remove)
+      : remove());
+    return { removedEntries: deleted ? 1 : 0, archivedTranscriptArtifacts: 0 };
+  }
   const storePath =
     params.storePath ??
     resolveSessionStorePathCore(params.sessionStore, {

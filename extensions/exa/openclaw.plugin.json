@@ -1,6 +1,9 @@
 {
   "id": "exa",
   "categories": ["web"],
+  "homepage": "https://exa.ai/",
+  "privacyPolicyUrl": "https://exa.ai/privacy-policy",
+  "termsOfServiceUrl": "https://exa.imgix.net/site/documents/terms-of-service.pdf",
   "activation": {
     "onStartup": false
   },

@@ -8,13 +8,13 @@ title: "Core runtime helpers"
 sidebarTitle: "Core runtime helpers"
 ---
 
-What `api.runtime` exposes to plugin code, and the ownership rules for the
-matching provider registrations. Part of the [Plugin architecture
-internals](/plugins/architecture-internals) guide.
+Part of the [Plugin architecture internals](/plugins/architecture-internals) guide.
 
 ## Runtime helpers
 
-Plugins can access selected core helpers via `api.runtime`. For TTS:
+Plugins can call selected core helpers through `api.runtime`.
+
+### Speech
 
 ```ts
 const clip = await api.runtime.tts.textToSpeech({
@@ -33,15 +33,11 @@ const voices = await api.runtime.tts.listVoices({
 });
 ```
 
-Notes:
-
-- `textToSpeech` returns the normal core TTS output payload for file/voice-note surfaces.
-- Uses core `tts` configuration and provider selection.
-- Returns PCM audio buffer + sample rate. Plugins must resample/encode for providers.
-- `listVoices` is optional per provider. Use it for vendor-owned voice pickers or setup flows.
-- Core passes a resolved request deadline to provider `listVoices` hooks; provider-specific timeout settings may override it.
-- Voice listings can include richer metadata such as locale, gender, and personality tags for provider-aware pickers.
-- Telephony needs a provider that implements `synthesizeTelephony`; core skips providers without it and reports `unsupported_for_telephony`. Bundled providers that implement it: `azure-speech`, `elevenlabs`, `fish-audio-speech`, `google`, `gradium`, `inworld`, `openai`, `tts-local-cli`, and `xai`. `microsoft` does not.
+- Both calls use the core `tts` configuration and provider selection.
+- `textToSpeech` returns the normal core TTS output for file/voice-note surfaces.
+- `textToSpeechTelephony` returns a PCM audio buffer and sample rate. Resample or encode it for your telephony provider.
+- `listVoices` is optional per provider. Listings can include locale, gender, and personality tags. Core passes a request deadline to the hook; provider-specific timeout settings may override it.
+- Telephony needs a provider that implements `synthesizeTelephony`. Core skips the others and reports `unsupported_for_telephony`. Bundled providers that implement it: `azure-speech`, `elevenlabs`, `fish-audio-speech`, `google`, `gradium`, `inworld`, `openai`, `tts-local-cli`, and `xai`. `microsoft` does not.
 
 Plugins can also register speech providers via `api.registerSpeechProvider(...)`.
 
@@ -61,17 +57,12 @@ api.registerSpeechProvider({
 });
 ```
 
-Notes:
+Keep TTS policy, fallback, and reply delivery in core. The legacy Microsoft `edge` input
+is normalized to the `microsoft` provider id.
 
-- Keep TTS policy, fallback, and reply delivery in core.
-- Use speech providers for vendor-owned synthesis behavior.
-- Legacy Microsoft `edge` input is normalized to the `microsoft` provider id.
-- The preferred ownership model is company-oriented: one vendor plugin can own
-  text, speech, image, and future media providers as OpenClaw adds those
-  capability contracts.
+### Media understanding
 
-For image/audio/video understanding, plugins register one typed
-media-understanding provider instead of a generic key/value bag:
+Register one typed provider for image, audio, and video understanding:
 
 ```ts
 api.registerMediaUnderstandingProvider({
@@ -83,18 +74,11 @@ api.registerMediaUnderstandingProvider({
 });
 ```
 
-Notes:
+Keep orchestration, fallback, config, and channel wiring in core, and vendor behavior in
+the provider plugin. Video generation follows the same pattern with
+`api.registerVideoGenerationProvider(...)` and `api.runtime.videoGeneration.*`.
 
-- Keep orchestration, fallback, config, and channel wiring in core.
-- Keep vendor behavior in the provider plugin.
-- Additive expansion should stay typed: new optional methods, new optional
-  result fields, new optional capabilities.
-- Video generation already follows the same pattern:
-  - core owns the capability contract and runtime helper
-  - vendor plugins register `api.registerVideoGenerationProvider(...)`
-  - feature/channel plugins consume `api.runtime.videoGeneration.*`
-
-For media-understanding runtime helpers, plugins can call:
+Plugins can call these helpers:
 
 ```ts
 const image = await api.runtime.mediaUnderstanding.describeImageFile({
@@ -134,8 +118,7 @@ const extraction = await api.runtime.mediaUnderstanding.extractStructuredWithMod
 });
 ```
 
-For audio transcription, plugins can use either the media-understanding runtime
-or the older STT alias:
+For audio transcription:
 
 ```ts
 const { text } = await api.runtime.mediaUnderstanding.transcribeAudioFile({
@@ -146,18 +129,15 @@ const { text } = await api.runtime.mediaUnderstanding.transcribeAudioFile({
 });
 ```
 
-Notes:
+- `extractStructuredWithModel(...)` needs at least one image input. Text inputs are
+  supplemental context.
+- `transcribeAudioFile(...)` uses the core audio configuration (`tools.media.audio`) and
+  provider fallback order. It returns `{ text: undefined }` when there is no
+  transcription, for example for skipped or unsupported input.
 
-- `api.runtime.mediaUnderstanding.*` is the preferred shared surface for
-  image/audio/video understanding.
-- `extractStructuredWithModel(...)` is the plugin-facing interface for bounded
-  provider-owned image-first extraction. Include at least one image input;
-  text inputs are supplemental context. Product plugins own their routes and
-  schemas while OpenClaw owns the provider/runtime boundary.
-- Uses core media-understanding audio configuration (`tools.media.audio`) and provider fallback order.
-- Returns `{ text: undefined }` when no transcription output is produced (for example skipped/unsupported input).
+### Subagents
 
-Plugins can also launch background subagent runs through `api.runtime.subagent`:
+Launch background subagent runs through `api.runtime.subagent`:
 
 ```ts
 const result = await api.runtime.subagent.run({
@@ -170,18 +150,13 @@ const result = await api.runtime.subagent.run({
 });
 ```
 
-Notes:
+- `provider` and `model` override one run. They do not change the session.
+- An admin-scoped Gateway request can use overrides. Runs that your plugin starts outside a Gateway request need operator opt-in with `plugins.entries.<id>.subagent.allowModelOverride: true`. Otherwise a run with an override is rejected; runs without one still work.
+- `plugins.entries.<id>.subagent.allowedModels` restricts overrides to specific `provider/model` targets, or `"*"` for any target.
+- `toolsAlsoAllow` accepts exact, uniquely owned tool names registered by the calling plugin. Core and ambiguous names are rejected. Operator allowlists and denies still apply.
+- `api.runtime.subagent.deleteSession(...)` can delete only sessions that your plugin created. Deleting other sessions requires an admin-scoped Gateway request.
 
-- `provider` and `model` are optional per-run overrides, not persistent session changes.
-- `toolsAlsoAllow` accepts exact, uniquely owned tool names registered by the calling plugin. Core and ambiguous names are rejected. It is additive to the normal profile, but operator allowlists and denies remain authoritative.
-- OpenClaw only honors those override fields for trusted callers.
-- For plugin-owned fallback runs, operators must opt in with `plugins.entries.<id>.subagent.allowModelOverride: true`.
-- Use `plugins.entries.<id>.subagent.allowedModels` to restrict trusted plugins to specific normalized `provider/model` targets, or `"*"` to allow any target explicitly.
-- Untrusted plugin subagent runs still work, but override requests are rejected instead of silently falling back.
-- Plugin-created subagent sessions are tagged with the creating plugin id. Fallback `api.runtime.subagent.deleteSession(...)` may delete those owned sessions only; arbitrary session deletion still requires an admin-scoped Gateway request.
-
-For web search, plugins can consume the shared runtime helper instead of
-reaching into the agent tool wiring:
+### Web search
 
 ```ts
 const providers = api.runtime.webSearch.listProviders({
@@ -197,14 +172,8 @@ const result = await api.runtime.webSearch.search({
 });
 ```
 
-Plugins can also register web-search providers via
-`api.registerWebSearchProvider(...)`.
-
-Notes:
-
-- Keep provider selection, credential resolution, and shared request semantics in core.
-- Use web-search providers for vendor-specific search transports.
-- `api.runtime.webSearch.*` is the preferred shared surface for feature/channel plugins that need search behavior without depending on the agent tool wrapper.
+Register a web-search provider with `api.registerWebSearchProvider(...)`. Keep provider
+selection, credential resolution, and shared request semantics in core.
 
 ### `api.runtime.imageGeneration`
 

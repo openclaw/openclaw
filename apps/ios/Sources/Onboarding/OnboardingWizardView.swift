@@ -44,7 +44,6 @@ struct OnboardingWizardView: View {
     @State private var pendingTargetSuppression = GatewayPendingTargetSuppression()
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var showGatewayProblemDetails: Bool = false
-    @State private var lastPairingAutoResumeAttemptAt: ContinuousClock.Instant?
     @State private var stagedGatewaySetupLink: GatewayConnectDeepLink?
     @State private var qrCodeCompletion = OnboardingQRCodeCompletion()
     @State private var setupCode: String = ""
@@ -121,16 +120,10 @@ struct OnboardingWizardView: View {
     }
 
     var body: some View {
-        let pairingRetry = self.pairingRetrySchedule
         self.lifecycleContent
             .onChange(of: self.scenePhase) { _, newValue in
                 guard newValue == ScenePhase.active else { return }
                 self.applyPendingGatewaySetupLinkIfNeeded()
-            }
-            .task(id: pairingRetry) {
-                if let pairingRetry {
-                    await self.runPairingRetry(pairingRetry)
-                }
             }
     }
 
@@ -1104,42 +1097,6 @@ extension OnboardingWizardView {
         Task { await self.retryLastAttempt() }
     }
 
-    private var pairingRetrySchedule: OnboardingPairingRetrySchedule? {
-        guard self.scenePhase == .active, self.step == .auth, self.issue.needsPairing,
-              self.connectingGateway == nil, self.appModel.connection.isPausedOnlyForPairing
-        else { return nil }
-
-        let activeEntry = GatewaySettingsStore.activeGatewayEntry()
-        let target: OnboardingPairingRetrySchedule.Target
-        switch self.gatewayController.pendingGatewayRetryKind ?? activeEntry?.kind {
-        case .discovered:
-            target = .discovered(stableID: activeEntry?.stableID)
-        case .manual, .none:
-            guard let stableID = self.currentManualGatewayStableID else { return nil }
-            target = .manual(stableID: stableID, useTLS: self.manualTLS)
-        }
-        return OnboardingPairingRetrySchedule(
-            target: target,
-            gatewayGeneration: self.appModel.gatewayConnectGeneration,
-            lastAttempt: self.lastPairingAutoResumeAttemptAt)
-    }
-
-    private func runPairingRetry(_ schedule: OnboardingPairingRetrySchedule) async {
-        let clock = ContinuousClock()
-        do {
-            try await clock.sleep(until: schedule.deadline(startingAt: clock.now))
-        } catch {
-            return
-        }
-        guard !Task.isCancelled, self.pairingRetrySchedule == schedule else { return }
-
-        Task { @MainActor in
-            guard self.pairingRetrySchedule == schedule else { return }
-            self.lastPairingAutoResumeAttemptAt = clock.now
-            await self.retryLastAttempt(silent: true)
-        }
-    }
-
     private func updateConnectionIssue(problem: GatewayConnectionProblem?, statusText: String) {
         let wasOnAuthStep = self.step == .auth
         let next = GatewayConnectionIssue.detect(problem: problem)
@@ -1505,14 +1462,12 @@ extension OnboardingWizardView {
         }
     }
 
-    private func retryLastAttempt(silent: Bool = false) async {
-        self.connectingGateway = silent ? .retryAutomatically : .retry
+    private func retryLastAttempt() async {
+        self.connectingGateway = .retry
         self.localConnectionFailure = nil
         // Keep current auth/pairing issue sticky while retrying to avoid Step 3 UI flip-flop.
-        if !silent {
-            self.connectMessage = "Retrying…"
-            self.statusLine = "Retrying last connection…"
-        }
+        self.connectMessage = "Retrying…"
+        self.statusLine = "Retrying last connection…"
         defer { self.connectingGateway = nil }
 
         switch self.gatewayController.pendingGatewayRetryKind ?? GatewaySettingsStore.activeGatewayEntry()?.kind {
@@ -1532,9 +1487,7 @@ extension OnboardingWizardView {
                 await self.connectCurrentManualGateway(host: host, port: port, forceReconnect: true)
                 return
             }
-            if !silent {
-                self.setConnectionFailure("No connection to retry. Check the gateway host and port.")
-            }
+            self.setConnectionFailure("No connection to retry. Check the gateway host and port.")
         }
     }
 
@@ -1579,20 +1532,5 @@ extension OnboardingWizardView {
         }
         guard problem.retryable else { return }
         await self.retryLastAttempt()
-    }
-}
-
-struct OnboardingPairingRetrySchedule: Equatable {
-    enum Target: Equatable {
-        case discovered(stableID: String?)
-        case manual(stableID: String, useTLS: Bool)
-    }
-
-    let target: Target
-    let gatewayGeneration: UInt64
-    let lastAttempt: ContinuousClock.Instant?
-
-    func deadline(startingAt now: ContinuousClock.Instant) -> ContinuousClock.Instant {
-        self.lastAttempt?.advanced(by: .seconds(6)) ?? now.advanced(by: .seconds(2))
     }
 }

@@ -1,7 +1,4 @@
-import {
-  resolveUiTypeScriptPath,
-  uiTypeScriptPathGlob,
-} from "../../test/vitest/vitest.ui-paths.mjs";
+import { uiTypeScriptPathGlob } from "../../test/vitest/vitest.ui-paths.mjs";
 
 const pageStyles = {
   about: [
@@ -22,7 +19,7 @@ const pageStyles = {
   ],
   agents: [
     "ui/src/styles/agents.css",
-    "ui/src/styles/dreams.css",
+    "ui/src/styles/memory-wiki-panel.css",
     "ui/src/styles/settings-controls.css",
     "ui/src/styles/settings.css",
     "ui/src/styles/sidebar-markdown.css",
@@ -205,7 +202,6 @@ function pageWatch(
 }
 
 const ownerWatches: readonly UiE2eOwnerWatch[] = [
-  pageWatch("ui/src/e2e/activity-current-work.e2e.test.ts", ["activity", "chat"]),
   pageWatch(
     "ui/src/e2e/activity-polish.e2e.test.ts",
     ["activity"],
@@ -228,6 +224,15 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
       "ui/src/lib/session-pull-requests.ts",
       "ui/src/pages/activity/activity-page.tsx",
       "ui/src/pages/activity/session-activity-git.ts",
+    ],
+  ),
+  // Running and queued work on entry and reconnect, before browser events arrive.
+  pageWatch(
+    "ui/src/e2e/activity-session-refresh.e2e.test.ts",
+    ["activity", "chat"],
+    [
+      "ui/src/pages/activity/activity-page-state.ts",
+      "ui/src/pages/activity/session-activity-owner.ts",
     ],
   ),
   pageWatch("ui/src/e2e/activity-session-recaps.e2e.test.ts", ["activity"]),
@@ -664,7 +669,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     [
       "ui/src/components/tooltip.ts",
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -703,7 +708,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     [
       "ui/src/lib/chat/outbox-store.ts",
       "ui/src/pages/chat/components/chat-sent-comments.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch("ui/src/e2e/chat-send-ack-ownership.e2e.test.ts", ["chat", "config"]),
@@ -719,7 +724,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     [
       "ui/src/pages/chat/chat-pane.ts",
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -727,7 +732,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -737,7 +742,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
       ...sessionMenuOwnerRoots,
       "ui/src/components/command-palette.tsx",
       "ui/src/pages/chat/chat-pane.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -754,7 +759,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -779,7 +784,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -1552,7 +1557,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat", "terminal"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -2097,4 +2102,4 @@ export const UI_E2E_SMOKE_TEST_FILES: readonly string[] = [
   "ui/src/e2e/new-session-page.provisional-navigation.e2e.test.ts",
   "ui/src/e2e/connection-settings.e2e.test.ts",
   "ui/src/e2e/appearance-accent-selection.e2e.test.ts",
-].map((file) => resolveUiTypeScriptPath(file));
+];

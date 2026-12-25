@@ -7,6 +7,11 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import {
+  getRpcSourceExpiresAt,
+  type RpcSourceRef,
+} from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -15,6 +20,7 @@ import {
   listActiveSessionsForShutdown,
 } from "../active-sessions-shutdown-tracker.js";
 import * as agentHandlerHelpers from "../agent-turn/agent-handler-helpers.js";
+import * as agentTurnService from "../agent-turn/agent-turn-service.js";
 import * as sessionProject from "./session-create-project.js";
 
 const configMocks = vi.hoisted(() => ({
@@ -53,14 +59,14 @@ vi.mock("../../agents/prepared-model-runtime.js", async (importOriginal) => {
     ...actual,
     acquireAgentRunPreparedModelRuntime: vi.fn(async (input, options) => {
       preparedRuntimeMocks.acquired(
-        getPreparedModelRuntimeBorrowedSnapshot(options.pluginGeneration),
+        getPreparedModelRuntimeBorrowedSnapshot(options.selectedPluginGeneration),
         preparedRuntimeMocks.releaseDispatch.mock.calls.length,
       );
       return {
         run: <T>(run: () => T): T => run(),
         [Symbol.asyncDispose]: preparedRuntimeMocks.releaseSelected,
         snapshot: input,
-        pluginGeneration: options.pluginGeneration,
+        pluginGeneration: options.selectedPluginGeneration,
       };
     }),
     async loadPublishedGatewayReplyDispatchRuntime({
@@ -105,7 +111,8 @@ beforeEach(async () => {
   configMocks.storePath = path.join(configMocks.workspaceDir, "sessions.json");
   setRuntimeConfigSnapshot(configMocks.getRuntimeConfig());
   agentCommandFromIngress.mockClear();
-  Object.values(preparedRuntimeMocks).forEach((mock) => mock.mockClear());
+  Object.values(preparedRuntimeMocks).forEach((mock) => mock.mockReset());
+  vi.mocked(acquireAgentRunPreparedModelRuntime).mockReset();
   await fs.writeFile(configMocks.storePath, "{}\n", "utf8");
 });
 
@@ -117,27 +124,158 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each(["immediate", "deferred workspace", "superseded catalog"] as const)(
-  "settles runtime custody with %s preparation",
-  async (preparation) => {
+it.each<{
+  preparation: string;
+  sourceTool?: "subagent_announce" | "subagent_settle";
+  hostCompletion?: boolean;
+  superseded?: number;
+  otherError?: boolean;
+  releaseFails?: boolean;
+  attempts: number;
+  accepted: boolean;
+}>([
+  { preparation: "immediate", attempts: 1, accepted: true },
+  { preparation: "deferred workspace", attempts: 1, accepted: true },
+  { preparation: "superseded catalog", superseded: 1, attempts: 1, accepted: false },
+  {
+    preparation: "announce retry",
+    sourceTool: "subagent_announce",
+    hostCompletion: true,
+    superseded: 2,
+    attempts: 3,
+    accepted: true,
+  },
+  {
+    preparation: "settle retry",
+    sourceTool: "subagent_settle",
+    hostCompletion: true,
+    superseded: 2,
+    attempts: 3,
+    accepted: true,
+  },
+  {
+    preparation: "uncorrelated announce",
+    sourceTool: "subagent_announce",
+    superseded: 1,
+    attempts: 1,
+    accepted: false,
+  },
+  {
+    preparation: "exhausted announce",
+    sourceTool: "subagent_announce",
+    hostCompletion: true,
+    superseded: 3,
+    attempts: 3,
+    accepted: false,
+  },
+  {
+    preparation: "other failure",
+    sourceTool: "subagent_announce",
+    hostCompletion: true,
+    otherError: true,
+    attempts: 1,
+    accepted: false,
+  },
+  {
+    preparation: "failed release",
+    sourceTool: "subagent_announce",
+    hostCompletion: true,
+    superseded: 1,
+    releaseFails: true,
+    attempts: 1,
+    accepted: false,
+  },
+])(
+  "settles runtime custody with $preparation preparation",
+  async ({
+    preparation,
+    sourceTool,
+    hostCompletion,
+    superseded = 0,
+    otherError,
+    releaseFails,
+    attempts,
+    accepted,
+  }) => {
     const caseId = preparation.replaceAll(" ", "-");
-    const sessionKey = `agent:main:subagent:create-test-${caseId}`;
+    const sessionKey = sourceTool ? "agent:main:main" : `agent:main:subagent:create-test-${caseId}`;
     const runId = `idem-agent-create-event-${caseId}`;
+    if (sourceTool) {
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey, storePath: configMocks.storePath },
+        { sessionId: "completion-parent-session", updatedAt: Date.now() },
+      );
+    }
     vi.spyOn(agentHandlerHelpers, "canPrepareAgentSessionWorktree").mockReturnValue(
       preparation === "deferred workspace",
     );
     vi.spyOn(sessionProject, "prepareSessionWorkspaceForRun").mockResolvedValue(undefined);
-    if (preparation === "superseded catalog") {
-      vi.mocked(acquireAgentRunPreparedModelRuntime).mockRejectedValueOnce(
-        new PreparedModelRuntimePublicationSupersededError(),
+    const acquire = vi.mocked(acquireAgentRunPreparedModelRuntime);
+    for (let refusal = 0; refusal < superseded; refusal += 1) {
+      acquire.mockRejectedValueOnce(new PreparedModelRuntimePublicationSupersededError());
+    }
+    if (otherError) {
+      acquire.mockRejectedValueOnce(
+        new Error("Model runtime changed before this turn started. Retry the request."),
       );
+    }
+    const childSessionKey = "agent:main:subagent:completion-source";
+    if (hostCompletion) {
+      const createService = agentTurnService.createAgentTurnService;
+      vi.spyOn(agentTurnService, "createAgentTurnService").mockImplementation((...args) => {
+        const service = createService(...args);
+        const start = service.startTurn;
+        service.startTurn = (request) =>
+          start({
+            ...request,
+            subagentCompletions: [{ runId: "completed-child-run", sessionKey: childSessionKey }],
+          });
+        return service;
+      });
     }
     const broadcastToConnIds = vi.fn();
     const respond = vi.fn();
     let execution: Promise<unknown> | undefined;
+    let source: RpcSourceRef | undefined;
+    let deadline: number | undefined;
+    let released = 0;
+    preparedRuntimeMocks.releaseDispatch.mockImplementation(async () => {
+      await Promise.resolve();
+      released += 1;
+      if (releaseFails) {
+        throw new PreparedModelRuntimePublicationSupersededError("lease disposal failed");
+      }
+    });
+    preparedRuntimeMocks.captured.mockImplementation(() => {
+      const current = rpcSourceTesting.get(runId);
+      expect(current).toBeDefined();
+      source ??= current;
+      deadline ??= source && getRpcSourceExpiresAt(source);
+      expect(deadline).toBeTypeOf("number");
+      expect(current).toBe(source);
+      expect(current && getRpcSourceExpiresAt(current)).toBe(deadline);
+      expect(current?.input.phase).toBe("preparing");
+      expect(released).toBe(preparedRuntimeMocks.captured.mock.calls.length - 1);
+      expect(respond).not.toHaveBeenCalled();
+      expect(agentCommandFromIngress).not.toHaveBeenCalled();
+    });
 
     await agentRunHandler({
-      params: { message: "hi", sessionKey, idempotencyKey: runId },
+      params: {
+        message: "hi",
+        sessionKey,
+        idempotencyKey: runId,
+        ...(sourceTool
+          ? {
+              expectedExistingSessionId: "completion-parent-session",
+              inputProvenance: {
+                kind: "inter_session",
+                sourceTool,
+                sourceSessionKey: childSessionKey,
+              },
+            }
+          : {}),
+      },
       respond,
       context: {
         trackExecution: (work: () => Promise<void>) => (execution = trackAsyncWork(work)),
@@ -150,25 +288,35 @@ it.each(["immediate", "deferred workspace", "superseded catalog"] as const)(
         getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
         broadcastToConnIds,
       } as never,
-      client: null,
+      client: sourceTool
+        ? {
+            connect: {
+              minProtocol: 1,
+              maxProtocol: 1,
+              client: { id: "gateway-client", version: "test", platform: "test", mode: "backend" },
+              scopes: ["operator.write"],
+            },
+            internal: { syntheticClient: true },
+          }
+        : null,
       isWebchatConnect: () => false,
       req: { id: "req-agent-create-event" } as never,
     });
 
     const responseCall = respond.mock.calls[0];
     await execution;
-    expect(preparedRuntimeMocks.releaseDispatch).toHaveBeenCalledOnce();
-    expect(preparedRuntimeMocks.releaseSelected).toHaveBeenCalledTimes(
-      preparation === "superseded catalog" ? 0 : 1,
-    );
-    if (preparation === "superseded catalog") {
+    expect(preparedRuntimeMocks.captured).toHaveBeenCalledTimes(attempts);
+    expect(acquire).toHaveBeenCalledTimes(attempts);
+    expect(preparedRuntimeMocks.releaseDispatch).toHaveBeenCalledTimes(attempts);
+    expect(preparedRuntimeMocks.releaseSelected).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    if (!accepted) {
       expect(responseCall?.[0]).toBe(false);
       expect(responseCall?.[2]).toMatchObject({
         code: "UNAVAILABLE",
         message: "Model runtime changed before this turn started. Retry the request.",
-        retryable: true,
-        retryAfterMs: 0,
+        ...(otherError ? {} : { retryable: true, retryAfterMs: 0 }),
       });
+      expect(respond).toHaveBeenCalledOnce();
       expect(execution).toBeUndefined();
       expect(agentCommandFromIngress).not.toHaveBeenCalled();
       expect(rpcSourceTesting.has(runId)).toBe(false);
@@ -181,9 +329,16 @@ it.each(["immediate", "deferred workspace", "superseded catalog"] as const)(
       expect.objectContaining({ runId }),
     ]);
     expect(preparedRuntimeMocks.acquired).toHaveBeenCalledExactlyOnceWith(
-      preparedRuntimeMocks.captured.mock.calls[0]?.[0],
-      0,
+      preparedRuntimeMocks.captured.mock.calls.at(-1)?.[0],
+      attempts - 1,
     );
+    expect(agentCommandFromIngress).toHaveBeenCalledOnce();
+    expect(respond.mock.calls.filter(([, payload]) => payload?.status === "accepted")).toHaveLength(
+      1,
+    );
+    if (sourceTool) {
+      return;
+    }
     await vi.waitFor(
       () => {
         expect(broadcastToConnIds.mock.calls[0]).toEqual([

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Native gh external-I/O fixture. No installed identity or live-service fallback.
 import fs from "node:fs/promises";
 const config = JSON.parse(await fs.readFile(new URL(process.argv[2]), "utf8"));
 const args = process.argv.slice(3);

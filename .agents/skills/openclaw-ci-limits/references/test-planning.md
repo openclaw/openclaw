@@ -8,8 +8,9 @@
 - Matrix concurrency: fast/check 12; Node 96 (including RunsOn, retries and all manual/qualification dispatches) except 130 for automatic same-repository PR first attempts on non-frozen Blacksmith or hybrid Node plans. Windows: 5 outside ordinary PRs. Measure provider capacity and elapsed time natively.
 - Enforce [compact, final Node and registration caps](investigation.md#registration-budget-math) even for precise plans. Plugin fallback: 50 rows. Reserve appended plugin Node rows before compacting hosted tooling. Dist counts toward compact only. Fail preflight on excess inventory.
 - When selected outside ordinary PRs, Windows consumes the complete two package-script inventories and balances
-  whole files into up to five rows. Current measured inputs need five to keep
-  the longest prediction below 420 seconds (four predict 489, five predict 412). Each
+  whole files into up to five rows. The 420-second target is soft when an
+  indivisible file exceeds it: the measured worker-deployment file occupies one
+  row with a 931-second prediction including setup. Each
   row retains serial projects and shared file fixtures. Self-hosted Windows uses
   four Vitest workers; hosted fallback uses one. Selected files enable file
   parallelism while single-file project budgets remain unchanged.

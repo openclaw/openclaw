@@ -1,4 +1,3 @@
-// Test environment tests validate shared env setup helpers.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -72,7 +71,6 @@ function expectEnvAbsent(keys: string[]) {
   expect(keys.filter((key) => process.env[key] !== undefined)).toEqual([]);
 }
 
-// Compare every key without printing ambient credentials in assertion failures.
 function changedEnvKeys(expected: NodeJS.ProcessEnv): string[] {
   return [...new Set([...Object.keys(expected), ...Object.keys(process.env)])].filter(
     (key) => expected[key] !== process.env[key],
@@ -581,6 +579,26 @@ describe("installTestEnv", () => {
 
       testEnv.cleanup();
       for (const [key, value] of Object.entries(supervisorEnv)) {
+        expect(process.env[key]).toBe(value);
+      }
+    },
+  );
+
+  it.each(["live-aware", "hermetic"] as const)(
+    "isolates and restores container and session bus variables in %s mode",
+    async (mode) => {
+      const containerEnv = {
+        DISTROBOX_ENTER_PATH: "/usr/bin/distrobox-enter",
+        CONTAINER_ID: "dev-box",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      };
+      setEnv(containerEnv);
+
+      const testEnv = await install({ mode });
+
+      expectEnvAbsent(Object.keys(containerEnv));
+      testEnv.cleanup();
+      for (const [key, value] of Object.entries(containerEnv)) {
         expect(process.env[key]).toBe(value);
       }
     },

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
+  assertRequiredPlacementSandbox,
   installSessionPlacementAdmissionProvider,
   withRequiredSessionPlacement,
   withLocalSessionPlacementTurnSettlement,
@@ -182,6 +183,40 @@ describe("required worker run admission", () => {
     await expect(retainedUse!()).rejects.toThrow("required placement authority ended");
   });
 
+  it("runs the admitted placement's turn on the Gateway only with its placement sandbox", async () => {
+    let current = true;
+    install(async (_identity, task) =>
+      task(() => {
+        if (!current) {
+          throw new Error("required placement authority ended");
+        }
+      }),
+    );
+    const run = vi.fn(localResult);
+    const other = { ...turn, sessionId: "other-session", sessionKey: "agent:main:other" };
+    await withRequiredSessionPlacement(identity, {}, async () => {
+      await expect(withSessionPlacementTurnAdmission(turn, turn, run)).resolves.toEqual({
+        meta: { durationMs: 1 },
+      });
+      expect(() => assertRequiredPlacementSandbox(identity.sessionId, true)).not.toThrow();
+      expect(() => assertRequiredPlacementSandbox(identity.sessionId, false)).toThrow(
+        "Gateway execution is disabled",
+      );
+      expect(() => assertRequiredPlacementSandbox(other.sessionId, false)).not.toThrow();
+      await expect(withSessionPlacementTurnAdmission(other, other, run)).rejects.toThrow(
+        "Gateway execution is disabled",
+      );
+      current = false;
+      await expect(withSessionPlacementTurnAdmission(turn, turn, run)).rejects.toThrow(
+        "required placement authority ended",
+      );
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+    await expect(withSessionPlacementTurnAdmission(turn, turn, run)).rejects.toThrow(
+      "Gateway execution is disabled",
+    );
+  });
+
   it("preserves standalone local execution when the requirement is absent", async () => {
     state.config = {};
     await expect(
@@ -192,4 +227,22 @@ describe("required worker run admission", () => {
       result,
     );
   });
+
+  it.each(["runtime", "candidate"])(
+    "honors the required profile in the %s config",
+    async (source) => {
+      const explicitConfig = source === "candidate" ? state.config : {};
+      if (source === "candidate") {
+        state.config = {};
+      }
+      const run = vi.fn(localResult);
+      await expect(
+        withRequiredSessionPlacement({ sessionId: "helper" }, { config: explicitConfig }, run),
+      ).rejects.toThrow("available Gateway placement owner");
+      await expect(
+        withSessionPlacementTurnAdmission(turn, { ...turn, config: explicitConfig }, run),
+      ).rejects.toThrow("Gateway execution is disabled");
+      expect(run).not.toHaveBeenCalled();
+    },
+  );
 });

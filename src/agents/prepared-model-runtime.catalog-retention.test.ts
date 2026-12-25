@@ -1,3 +1,4 @@
+import { providerConfig } from "./model-catalog-fixtures.test-support.js";
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { setImmediate } from "node:timers/promises";
@@ -88,17 +89,11 @@ it("releases a retired settled batch sibling while the surviving catalog and aut
     entries: [{ provider: "custom", id: "model", name: "Model" }],
     routeVariants: [],
   }));
-  const config = {
-    models: {
-      providers: {
-        custom: {
-          baseUrl: "https://retention.invalid/v1",
-          api: "openai-completions" as const,
-          models: [],
-        },
-      },
-    },
-  };
+  const config = providerConfig("custom", {
+    baseUrl: "https://retention.invalid/v1",
+    api: "openai-completions" as const,
+    models: [],
+  });
   await publishSettledCatalogBatch(config);
   const survivorInput = fixture.agentInput("survivor", config);
   const retiringInput = fixture.agentInput("retiring", config);
@@ -138,17 +133,11 @@ it("releases superseded catalog inventories across neutral reloads", async () =>
     entries: [{ provider: "custom", id: "model", name: "Model" }],
     routeVariants: [],
   }));
-  const config = {
-    models: {
-      providers: {
-        custom: {
-          baseUrl: "https://retention.invalid/v1",
-          api: "openai-completions" as const,
-          models: [],
-        },
-      },
-    },
-  };
+  const config = providerConfig("custom", {
+    baseUrl: "https://retention.invalid/v1",
+    api: "openai-completions" as const,
+    models: [],
+  });
   const inventories: WeakRef<object>[] = [];
   const generations = 6;
   for (let generation = 0; generation < generations; generation++) {
@@ -349,17 +338,11 @@ it("keeps retained catalog auth facts without retaining a superseded build snaps
     entries: [{ provider: "custom", id: "model", name: "Model" }],
     routeVariants: [],
   }));
-  const config = {
-    models: {
-      providers: {
-        custom: {
-          baseUrl: "https://retention.invalid/v1",
-          api: "openai-completions" as const,
-          models: [],
-        },
-      },
-    },
-  };
+  const config = providerConfig("custom", {
+    baseUrl: "https://retention.invalid/v1",
+    api: "openai-completions" as const,
+    models: [],
+  });
   await refreshPreparedModelRuntimeSnapshots(config, {
     gatewayLifecycle: true,
     catalogMode: "static",

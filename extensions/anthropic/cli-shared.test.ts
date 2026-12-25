@@ -373,6 +373,34 @@ describe("resolveClaudeCliExecutionArgs", () => {
     );
   });
 
+  it.each([false, true])("keeps one-turn side-question restrictions with search=%s", (search) => {
+    const args = executionArgs({
+      executionMode: "side-question",
+      baseArgs: argv(
+        "-p --model chosen-model --fallback-model fallback-a --fallback-model=fallback-b",
+        "--max-turns 9 --max-turns=12 --disallowedTools WebSearch,Bash --allowedTools Read",
+        "--mcp-config unwanted.json --plugin-dir unwanted --append-system-prompt unwanted",
+      ),
+      toolAvailability: { native: search ? ["WebSearch"] : [], openClaw: [] },
+    });
+    const value = (flag: string) =>
+      args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
+    expect(value("--tools")).toBe(search ? "WebSearch" : "");
+    expect(value("--max-turns")).toBe("1");
+    expect(args.filter((arg) => arg === "--max-turns")).toHaveLength(1);
+    expect(args).not.toContain("--max-turns=12");
+    expect(value("--disallowedTools")).toBe("Bash,WebSearch,mcp__*");
+    expect(args).toContain("--strict-mcp-config");
+    expect(args).toContain("--no-session-persistence");
+    expect(args).toContain("--disable-slash-commands");
+    expect(args).toContain("chosen-model");
+    expect(args).not.toContain("unwanted");
+    expect(args).not.toContain("unwanted.json");
+    expect(args.includes("--fallback-model")).toBe(!search);
+    expect(args.includes("--fallback-model=fallback-b")).toBe(!search);
+    expect(value("--allowedTools")).toBe(search ? "WebSearch" : undefined);
+  });
+
   it("forces isolated no-tool one-shot args for side-question execution", () => {
     expect(
       executionArgs({
@@ -504,7 +532,7 @@ describe("normalizeClaudeBackendConfig", () => {
   it("runs native Claude login through the CLI transport without forwarding credentials", () => {
     const prepared = prepare(backend, { executionMode: "agent" });
 
-    expect(prepared).toEqual(expect.objectContaining({ execute: expect.any(Function) }));
+    expect(prepared).toEqual(expect.objectContaining({ executeV2: expect.any(Function) }));
     expect(prepared).not.toHaveProperty("secretInput");
     expect(prepared).not.toHaveProperty("env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR");
     expect(prepared).not.toHaveProperty("env.CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR");

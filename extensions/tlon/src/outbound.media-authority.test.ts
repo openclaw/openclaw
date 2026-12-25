@@ -18,7 +18,9 @@ type Phase =
   | "secret"
   | "allocation"
   | "upload"
-  | "poke";
+  | "poke"
+  | "confirmation"
+  | "close";
 type RequestRecord = { phase: Phase; url: string; dispatchCount: number };
 const fixtureCleanups: Array<() => Promise<void>> = [];
 
@@ -56,6 +58,7 @@ function createFixture(
   const entered = createDeferred<Response>();
   const resume = createDeferred<void>();
   const pending: Promise<unknown>[] = [];
+  const acknowledgements = new Map<string, number>();
   fixtureCleanups.push(async () => {
     for (const account of accounts) {
       account.controller.abort(account.revoked);
@@ -116,7 +119,12 @@ function createFixture(
       } else if (url.pathname === "/~/scry/genuine/secret.json") {
         phase = "secret";
       } else if (url.pathname.startsWith("/~/channel/")) {
-        phase = "poke";
+        phase =
+          init?.method === "GET"
+            ? "confirmation"
+            : typeof init?.body === "string" && JSON.parse(init.body)[0]?.action === "delete"
+              ? "close"
+              : "poke";
       } else {
         throw new Error(`Unexpected Tlon fixture path: ${url.pathname}`);
       }
@@ -129,7 +137,7 @@ function createFixture(
       expect(method).toBe(
         phase === "login"
           ? "POST"
-          : phase === "allocation" || phase === "upload" || phase === "poke"
+          : phase === "allocation" || phase === "upload" || phase === "poke" || phase === "close"
             ? "PUT"
             : "GET",
       );
@@ -211,11 +219,25 @@ function createFixture(
           if (typeof init?.body !== "string") {
             throw new Error("Expected the Tlon poke JSON body");
           }
-          const body: unknown = JSON.parse(init.body);
+          const body: Array<{ id: number }> = JSON.parse(init.body);
           account.pokes.push(body);
+          acknowledgements.set(url.href, body[0]!.id);
           response = new Response(null, { status: 204 });
           break;
         }
+        case "confirmation":
+          response = new Response(
+            `data: ${JSON.stringify({
+              id: acknowledgements.get(url.href),
+              response: "poke",
+              ok: "ok",
+            })}\n\n`,
+            { headers: { "Content-Type": "text/event-stream" } },
+          );
+          break;
+        case "close":
+          response = new Response(null, { status: 204 });
+          break;
       }
       if (pauseAt?.ship === account.ship && pauseAt.phase === phase) {
         entered.resolve(response);
@@ -302,7 +324,8 @@ function expectDelivered(account: Account, result: ChannelMessageSendResult, med
   expect(account.uploadCanceled).toHaveBeenCalledTimes(1);
   expect(
     account.requests.every(
-      ({ phase, dispatchCount }) => dispatchCount === (phase === "poke" ? 1 : 0),
+      ({ phase, dispatchCount }) =>
+        dispatchCount === (["poke", "confirmation", "close"].includes(phase) ? 1 : 0),
     ),
   ).toBe(true);
 }

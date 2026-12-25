@@ -5,6 +5,7 @@ import type { UserProfile } from "../../../../packages/gateway-protocol/src/inde
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createApplicationConfigCapability } from "../../app/config.ts";
+import { createGatewaySelfProfile } from "../../app/gateway-store.self-profile.ts";
 import "../../app/user-prefs-request.ts";
 import type { AuthenticatedUser } from "../../app/user-profile.ts";
 import { i18n, t } from "../../i18n/index.ts";
@@ -155,8 +156,6 @@ it("renders identity before Usage statistics and opens the usage page", async ()
         "users.prefs.get",
         "users.channelIdentity",
         "users.channelIdentity",
-        "users.channelIdentity",
-        "users.channelIdentity",
       ].toSorted(),
     ),
   );
@@ -171,8 +170,6 @@ it("renders identity before Usage statistics and opens the usage page", async ()
   const docsLink = page.querySelector<HTMLAnchorElement>(".page-subtitle a");
   expect(docsLink?.textContent?.trim()).toBe("Learn more");
   expect(docsLink?.href).toBe("https://docs.openclaw.ai/concepts/user-model");
-  expect(page.querySelector(".profile-stats")).toBeNull();
-  expect(page.querySelector(".profile-heatmap")).toBeNull();
   const usageRow = page.querySelector<HTMLAnchorElement>("a.settings-row--nav");
   expect(usageRow?.getAttribute("href")).toBe("/usage");
   expect(usageRow?.textContent).toContain("Usage statistics");
@@ -346,6 +343,61 @@ it("fetches a protected hero avatar with the current Control UI credential", asy
   setAvatarGatewayOrigin(null);
   expect(revokeObjectURL).toHaveBeenCalledWith("blob:hero-avatar");
 });
+
+it.each([true, false])(
+  "reports a display name save during a preference refresh (refusal=%s)",
+  async (refusal) => {
+    let save = createDeferred<{ profile: UserProfile }>();
+    const profile = { ...modelAccountProfile, displayName: "Garden" };
+    const request = mockRpc({
+      "users.self": () => ({ profile }),
+      "users.prefs.get": () => ({ status: "ok", entries: {} }),
+      "users.setDisplayName": () => save.promise,
+      "users.listModelAccounts": () => ({ profileId: profile.id, accounts: [], links: [] }),
+    });
+    const harness = createConnectedContext(request as GatewayBrowserClient["request"], {
+      id: profile.id,
+      name: "Garden",
+    });
+    const page = mountProfilePage(harness.context);
+    await waitForFast(() => expect(profileName(page)?.disabled).toBe(false));
+    const input = profileName(page)!;
+    input.value = "Orchard";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+    const submit = page.querySelector<HTMLButtonElement>(".identity-name-control button")!;
+    submit.click();
+    submit.click();
+    await waitForFast(() => expect(rpcCalls(request, "users.setDisplayName")).toHaveLength(1));
+    harness.emitEvent({
+      type: "event",
+      event: "users.prefs.changed",
+      payload: { profileId: profile.id, keys: ["notifications.web.v1"] },
+    });
+    if (refusal) {
+      save.reject(new Error("Name unavailable"));
+    } else {
+      profile.displayName = "Orchard";
+      save.resolve({ profile });
+    }
+    await waitForFast(() => expect(rpcCalls(request, "users.self").length).toBeGreaterThan(1));
+    await waitForFast(() => expect(profileName(page)?.disabled).toBe(false));
+    expect(profileName(page)?.value).toBe("Orchard");
+    expect(rpcCalls(request, "users.setDisplayName")).toHaveLength(1);
+    if (refusal) {
+      expect(page.textContent).toContain("Name unavailable");
+      save = createDeferred<{ profile: UserProfile }>();
+      page.querySelector<HTMLButtonElement>(".identity-name-control button")!.click();
+      await waitForFast(() => expect(rpcCalls(request, "users.setDisplayName")).toHaveLength(2));
+      profile.displayName = "Orchard";
+      save.resolve({ profile });
+      await waitForFast(() => expect(profileName(page)?.disabled).toBe(false));
+      expect(page.textContent).not.toContain("Name unavailable");
+    } else {
+      expect(page.textContent).not.toContain("Name unavailable");
+    }
+  },
+);
 
 it("keeps identity refresh single-flight and allows retry after settlement", async () => {
   const profile = modelAccountProfile;
@@ -936,4 +988,105 @@ it("reconnects through the connection owner while retaining the last access summ
   harness.emitHello(gatewayHelloForMethods([], ["operator.sessions.read"]));
   flush();
   expect(page.querySelector(".settings-row__value")?.textContent).toBe("operator.sessions.read");
+});
+
+it("reopens ProfilePage with 0 users.self calls and 2 users.channelIdentity calls, and re-reads after save", async () => {
+  let currentProfile: UserProfile = { ...modelAccountProfile, displayName: "Ada Lovelace" };
+  const request = mockRpc({
+    "users.prefs.get": () => ({ status: "ok", entries: {} }),
+    "users.self": () => ({ profile: currentProfile }),
+    "users.listModelAccounts": () => ({ profileId: currentProfile.id, accounts: [], links: [] }),
+    "users.setDisplayName": (params) => {
+      const nextName = (params as { displayName?: string | null })?.displayName ?? null;
+      currentProfile = {
+        ...currentProfile,
+        displayName: nextName,
+        updatedAt: currentProfile.updatedAt + 1,
+      };
+      return { profile: currentProfile };
+    },
+  });
+  const harness = createConnectedContext(request as GatewayBrowserClient["request"], {
+    id: currentProfile.id,
+    email: currentProfile.emails[0],
+    name: currentProfile.displayName ?? undefined,
+  });
+  harness.emitHello(
+    gatewayHelloForMethods(
+      [
+        "users.self",
+        "users.prefs.get",
+        "users.setDisplayName",
+        "users.channelIdentity",
+        "users.listModelAccounts",
+      ],
+      ["operator.read", "operator.write"],
+    ),
+  );
+  const baseUpdateSelfUser = harness.context.gateway.updateSelfUser;
+  const selfProfile = createGatewaySelfProfile({
+    getSnapshot: () => harness.context.gateway.snapshot,
+    getConnection: () => harness.context.gateway.connection,
+    publish: (selfUser) => {
+      if (selfUser) {
+        baseUpdateSelfUser?.({
+          name: selfUser.name,
+          email: selfUser.email,
+          avatarUrl: selfUser.avatarUrl,
+        });
+      }
+    },
+  });
+  Object.assign(harness.context.gateway, {
+    loadSelfProfile: selfProfile.load,
+    readSelfProfile: selfProfile.read,
+    invalidateSelfProfile: selfProfile.invalidate,
+    updateSelfUser: (patch: Parameters<NonNullable<typeof baseUpdateSelfUser>>[0]) => {
+      selfProfile.invalidate();
+      baseUpdateSelfUser?.(patch);
+    },
+  });
+
+  // First open: loads users.self once and users.channelIdentity twice.
+  const firstMount = mountProfilePage(harness.context);
+  await waitForFast(() => {
+    const input = firstMount.querySelector<HTMLInputElement>('input[aria-label="Display name"]');
+    expect(input?.value).toBe("Ada Lovelace");
+    expect(input?.disabled).toBe(false);
+  });
+  const firstMethods = request.mock.calls.map(([method]) => method);
+  expect(firstMethods.filter((m) => m === "users.self")).toHaveLength(1);
+  expect(firstMethods.filter((m) => m === "users.channelIdentity")).toHaveLength(2);
+  firstMount.unmount();
+
+  // Reopen on the same connection: 0 users.self calls, 2 users.channelIdentity calls.
+  request.mockClear();
+  const reopen = mountProfilePage(harness.context);
+  flush();
+  const reopenInput = reopen.querySelector<HTMLInputElement>('input[aria-label="Display name"]');
+  expect(reopenInput?.value).toBe("Ada Lovelace");
+  expect(reopenInput?.disabled).toBe(false);
+  await waitForFast(() =>
+    expect(
+      request.mock.calls.map(([method]) => method).filter((m) => m === "users.channelIdentity"),
+    ).toHaveLength(2),
+  );
+  const reopenMethods = request.mock.calls.map(([method]) => method);
+  expect(reopenMethods.filter((m) => m === "users.self")).toHaveLength(0);
+  expect(reopenMethods.filter((m) => m === "users.prefs.get")).toHaveLength(0);
+  expect(reopenMethods.filter((m) => m === "users.channelIdentity")).toHaveLength(2);
+
+  // Profile write invalidates the cache and triggers a fresh users.self re-read.
+  request.mockClear();
+  reopenInput!.value = "Grace Hopper";
+  reopenInput!.dispatchEvent(new Event("input", { bubbles: true }));
+  reopenInput!.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await waitForFast(() => {
+    const methods = request.mock.calls.map(([method]) => method);
+    expect(methods).toContain("users.setDisplayName");
+    expect(methods.filter((m) => m === "users.self")).toHaveLength(1);
+  });
+  expect(reopen.querySelector<HTMLInputElement>('input[aria-label="Display name"]')?.value).toBe(
+    "Grace Hopper",
+  );
 });

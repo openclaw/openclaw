@@ -7,8 +7,8 @@ import { resetSessionControllerStateForTest } from "../../sessions/session-lifec
 import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
 import { formatAbortReplyText, resolveAbortReplyOutcome } from "./abort.js";
 import { handleStopCommand } from "./commands-session-abort.js";
+import { buildSessionCommandTestParams } from "./commands-session-params.test-support.js";
 import type { HandleCommandsParams } from "./commands-types.js";
-import { parseInlineSessionDirectives } from "./directive-handling.parse.js";
 import { dispatchReplyFromConfig } from "./dispatch-from-config.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { buildTestCtx } from "./test-ctx.js";
@@ -30,6 +30,18 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
+const stopMessage = {
+  Body: "/stop",
+  CommandBody: "/stop",
+  RawBody: "/stop",
+  Provider: "slack",
+  Surface: "slack",
+  From: "slack:U12345678",
+  To: "slack:G12345678",
+  SenderId: "U12345678",
+  CommandAuthorized: true,
+} as const;
+
 async function idleStopParams(): Promise<HandleCommandsParams> {
   const root = await dirs.make("case");
   const storePath = path.join(root, "sessions.json");
@@ -38,23 +50,13 @@ async function idleStopParams(): Promise<HandleCommandsParams> {
   const entry = { sessionId: "session-a", updatedAt: Date.now() };
   await replaceSessionEntry({ storePath, sessionKey }, entry);
   const ctx = buildTestCtx({
-    Body: "/stop",
-    CommandBody: "/stop",
-    RawBody: "/stop",
-    Provider: "slack",
-    Surface: "slack",
-    From: "slack:U12345678",
-    To: "slack:G12345678",
-    SenderId: "U12345678",
+    ...stopMessage,
     CommandSource: "native",
-    CommandAuthorized: true,
     SessionKey: "slack:slash:U12345678",
     CommandTargetSessionKey: sessionKey,
   });
-  return {
-    cfg,
-    ctx,
-    command: {
+  return buildSessionCommandTestParams(
+    {
       commandBodyNormalized: "/stop",
       rawBodyNormalized: "/stop",
       isAuthorizedSender: true,
@@ -64,28 +66,25 @@ async function idleStopParams(): Promise<HandleCommandsParams> {
       surface: "slack",
       ownerList: [],
     },
-    agentId: "main",
-    directives: parseInlineSessionDirectives(""),
-    elevated: { enabled: false, allowed: false, failures: [] },
-    sessionKey: ctx.SessionKey ?? "",
-    runtimePolicySessionKey: ctx.SessionKey ?? "",
-    sessionStore: { [sessionKey]: entry },
-    storePath,
-    workspaceDir: root,
-    defaultGroupActivation: () => "always",
-    resolvedVerboseLevel: "off",
-    resolvedReasoningLevel: "off",
-    resolvedBlockStreamingBreak: "text_end",
-    resolveDefaultThinkingLevel: async () => undefined,
-    provider: "openai",
-    model: "gpt-test",
-    contextTokens: 1000,
-    isGroup: true,
-    opts: {
-      isCommandTargetCurrent: () =>
-        loadSessionEntry({ storePath, sessionKey })?.sessionId === entry.sessionId,
+    {
+      cfg,
+      ctx,
+      elevated: { enabled: false, allowed: false, failures: [] },
+      sessionKey: ctx.SessionKey ?? "",
+      sessionStore: { [sessionKey]: entry },
+      storePath,
+      workspaceDir: root,
+      defaultGroupActivation: () => "always",
+      resolvedBlockStreamingBreak: "text_end",
+      model: "gpt-test",
+      contextTokens: 1000,
+      isGroup: true,
+      opts: {
+        isCommandTargetCurrent: () =>
+          loadSessionEntry({ storePath, sessionKey })?.sessionId === entry.sessionId,
+      },
     },
-  };
+  );
 }
 
 it("/stop with no turn but a finished sub-agent's command running says it stopped work", async () => {
@@ -99,60 +98,30 @@ it("/stop with no turn but a finished sub-agent's command running says it stoppe
   });
 });
 
-it("idle /stop twice says nothing was running, not its own message as queued", async () => {
-  stopChildren.mockImplementation(async (params) => {
-    await params.beforeKill?.(() => {});
-    return { stopped: 0, failed: 0 };
-  });
-  const base = await idleStopParams();
-  const ctx = buildTestCtx({
-    Body: "/stop",
-    CommandBody: "/stop",
-    RawBody: "/stop",
-    Provider: "slack",
-    Surface: "slack",
-    From: "slack:U12345678",
-    To: "slack:G12345678",
-    SenderId: "U12345678",
-    CommandAuthorized: true,
-    SessionKey: sessionKey,
-  });
-  for (const _ of [1, 2]) {
-    const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
-    const sendFinalReply = vi.spyOn(dispatcher, "sendFinalReply");
-    await dispatchReplyFromConfig({ ctx, cfg: base.cfg, dispatcher, replyOptions: base.opts });
-    expect(sendFinalReply).toHaveBeenCalledWith(
-      expect.objectContaining({ text: "⚙️ Nothing was running." }),
-    );
-  }
-});
-
-it("idle /stop counts the batched messages its channel dropped", async () => {
-  stopChildren.mockImplementation(async (params) => {
-    await params.beforeKill?.(() => {});
-    return { stopped: 0, failed: 0 };
-  });
-  const base = await idleStopParams();
-  const ctx = buildTestCtx({
-    Body: "/stop",
-    CommandBody: "/stop",
-    RawBody: "/stop",
-    Provider: "slack",
-    Surface: "slack",
-    From: "slack:U12345678",
-    To: "slack:G12345678",
-    SenderId: "U12345678",
-    CommandAuthorized: true,
-    SessionKey: sessionKey,
-    CommandCancelledQueuedCount: 1,
-  });
-  const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
-  const sendFinalReply = vi.spyOn(dispatcher, "sendFinalReply");
-  await dispatchReplyFromConfig({ ctx, cfg: base.cfg, dispatcher, replyOptions: base.opts });
-  expect(sendFinalReply).toHaveBeenCalledWith(
-    expect.objectContaining({ text: "⚙️ Cancelled 1 queued message." }),
-  );
-});
+it.each([
+  { dropped: {}, repeats: 2, text: "⚙️ Nothing was running." },
+  {
+    dropped: { CommandCancelledQueuedCount: 1 },
+    repeats: 1,
+    text: "⚙️ Cancelled 1 queued message.",
+  },
+])(
+  "idle chat /stop dispatched $repeats time(s) reports $text",
+  async ({ dropped, repeats, text }) => {
+    stopChildren.mockImplementation(async (params) => {
+      await params.beforeKill?.(() => {});
+      return { stopped: 0, failed: 0 };
+    });
+    const { cfg, opts } = await idleStopParams();
+    const ctx = buildTestCtx({ ...stopMessage, SessionKey: sessionKey, ...dropped });
+    for (let attempt = 0; attempt < repeats; attempt++) {
+      const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
+      const sendFinalReply = vi.spyOn(dispatcher, "sendFinalReply");
+      await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyOptions: opts });
+      expect(sendFinalReply).toHaveBeenCalledWith(expect.objectContaining({ text }));
+    }
+  },
+);
 
 const idle: SessionStopOutcome = {
   aborted: false,

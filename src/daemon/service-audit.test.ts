@@ -24,6 +24,12 @@ import {
 } from "./test-helpers/service-audit-fixtures.js";
 import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
+const isWSLMock = vi.hoisted(() => vi.fn(async () => false));
+vi.mock("../infra/wsl.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/wsl.js")>()),
+  isWSL: isWSLMock,
+}));
+
 type AuditOptions = Parameters<typeof inspectGatewayServiceConfig>[0];
 type Audit = Awaited<ReturnType<typeof inspectGatewayServiceConfig>>;
 const findIssue = (result: Audit, code: string) =>
@@ -35,6 +41,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let runtimePinStateDir: string;
 beforeEach(() => {
   resetServiceAuditMocks();
+  isWSLMock.mockResolvedValue(false);
   runtimePinStateDir = tempDirs.make("service-audit-runtime-pin-");
 });
 
@@ -421,39 +428,46 @@ describe("auditGatewayServiceConfig systemd", () => {
   });
 
   it.each([
-    ["5s", true],
-    ["1min 30s", false],
-    ["0", false],
-    ["infinity", false],
-    [undefined, false],
-  ] as const)("reports host shutdown limits separately (%s)", async (timeout, warned) => {
-    await drainingUnit();
-    manager([
-      "LoadState=loaded",
-      ...network.slice(0, 2),
-      "RestartUSec=5s",
-      "KillMode=mixed",
-      "TimeoutStopUSec=5min 30s",
-      "ControlGroup=/user.slice/user-1000.slice/user@1000.service/app.slice/openclaw-audit.service",
-    ]);
-    execSystemctlMock.mockResolvedValue(
-      nativeExit(
-        timeout ? `LoadState=loaded\nTimeoutStopUSec=${timeout}` : "",
-        "",
-        timeout ? 0 : 1,
-      ),
-    );
-    const result = await auditUnit(321);
-    expect(systemdCodes(result)).toEqual(warned ? ["systemd-user-manager-stop-timeout"] : []);
-    if (warned) {
-      expectIssue(result, codes.systemdUserManagerStopTimeout, {
-        message: expect.stringContaining(
-          "/etc/systemd/system/user@1000.service.d/zz-openclaw-stop-timeout.conf",
+    ["5s", true, false],
+    ["5s", true, true],
+    ["1min 30s", false, true],
+    ["0", false, false],
+    ["infinity", false, false],
+    [undefined, false, false],
+  ] as const)(
+    "reports host shutdown limits separately ($0, WSL=$2)",
+    async (timeout, warned, wsl) => {
+      await drainingUnit();
+      isWSLMock.mockResolvedValue(wsl);
+      manager([
+        "LoadState=loaded",
+        ...network.slice(0, 2),
+        "RestartUSec=5s",
+        "KillMode=mixed",
+        "TimeoutStopUSec=5min 30s",
+        "ControlGroup=/user.slice/user-1000.slice/user@1000.service/app.slice/openclaw-audit.service",
+      ]);
+      execSystemctlMock.mockResolvedValue(
+        nativeExit(
+          timeout ? `LoadState=loaded\nTimeoutStopUSec=${timeout}` : "",
+          "",
+          timeout ? 0 : 1,
         ),
-        detail: "user@1000.service: 5s (system manager)",
-      });
-    }
-  });
+      );
+      const result = await auditUnit(321);
+      expect(systemdCodes(result)).toEqual(warned ? ["systemd-user-manager-stop-timeout"] : []);
+      if (warned) {
+        expectIssue(result, codes.systemdUserManagerStopTimeout, {
+          message: expect.stringContaining(
+            "/etc/systemd/system/user@1000.service.d/zz-openclaw-stop-timeout.conf",
+          ),
+          detail: "user@1000.service: 5s (system manager)",
+        });
+        const message = findIssue(result, codes.systemdUserManagerStopTimeout)?.message;
+        expect(message?.includes("initTimeout under [boot] in /etc/wsl.conf")).toBe(wsl);
+      }
+    },
+  );
 
   it("does not repair masked manager defaults or fall back to the base unit", async () => {
     await writeUnit(["KillMode=control-group"]);
@@ -497,6 +511,11 @@ describe("auditGatewayServiceConfig systemd", () => {
       expect(issue?.message).toContain(`missing: ${missing}`);
       if (host) {
         expect(issue?.message).toContain("user@1234.service lacks io");
+        expect(issue?.message).toContain("/etc/systemd/system/user@1234.service.d/override.conf");
+        expect(issue?.message).toContain("Delegate=pids memory cpu io");
+        expect(issue?.message).toContain("host controller support and enclosing slice policy");
+        expect(issue?.message).toContain("daemon-reload and recheck delegation");
+        expect(issue?.message).toContain("reboot");
         expect(issue?.message).not.toContain("doctor --fix");
         expect(issue?.repair).toBe("host");
       } else {
@@ -505,6 +524,66 @@ describe("auditGatewayServiceConfig systemd", () => {
       }
     },
   );
+
+  it("distinguishes recent delegation changes from persistent controller restrictions", async () => {
+    await drainingUnit();
+    const user = "/user.slice/user-1234.slice/user@1234.service";
+    const group = `${user}/app.slice/openclaw-audit.service`;
+    manager([
+      "LoadState=loaded",
+      "ActiveState=active",
+      `ControlGroup=${group}`,
+      "Delegate=yes",
+      "DelegateSubgroup=gateway",
+    ]);
+    const read = fs.readFile.bind(fs);
+    using _ = vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+      if (args[0] === path.join("/sys/fs/cgroup", group, "cgroup.controllers")) {
+        return "cpu memory pids";
+      }
+      if (args[0] === path.join("/sys/fs/cgroup", user, "cgroup.controllers")) {
+        return "cpu io memory";
+      }
+      return read(...args);
+    });
+    const issue = findIssue(await auditUnit(), codes.systemdExecDelegation);
+    expect(issue?.message).toContain("missing: io");
+    expect(issue?.message).toContain("user@1234.service lists io");
+    expect(issue?.message).toContain(
+      "If you just changed delegation, run systemctl --user daemon-reexec",
+    );
+    expect(issue?.message).toContain("restart the Gateway");
+    expect(issue?.message).toContain("enclosing slices");
+    expect(issue?.message).toContain("DisableControllers=");
+    expect(issue?.repair).toBe("host");
+  });
+
+  it("keeps the generic delegation advice when the user-manager controllers are unreadable", async () => {
+    await drainingUnit();
+    const user = "/user.slice/user-1234.slice/user@1234.service";
+    const group = `${user}/app.slice/openclaw-audit.service`;
+    manager([
+      "LoadState=loaded",
+      "ActiveState=active",
+      `ControlGroup=${group}`,
+      "Delegate=yes",
+      "DelegateSubgroup=gateway",
+    ]);
+    const read = fs.readFile.bind(fs);
+    using _ = vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+      if (args[0] === path.join("/sys/fs/cgroup", group, "cgroup.controllers")) {
+        return "cpu memory pids";
+      }
+      if (args[0] === path.join("/sys/fs/cgroup", user, "cgroup.controllers")) {
+        throw new Error("unreadable");
+      }
+      return read(...args);
+    });
+    const issue = findIssue(await auditUnit(), codes.systemdExecDelegation);
+    expect(issue?.message).toContain("Inspect controller delegation");
+    expect(issue?.message).not.toContain("lists io");
+    expect(issue?.repair).toBe("host");
+  });
 
   it("reports an older manager's missing subgroup support as a host repair", async () => {
     await drainingUnit();

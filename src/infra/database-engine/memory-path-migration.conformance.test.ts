@@ -186,9 +186,30 @@ describe.skipIf(!connection)("PostgreSQL memory path index migration", () => {
         schema_version: agentEngineSchema.version,
       });
       expect(memoryRows(current)).toEqual(beforeRows);
-      const retainedIndexNames = new Set(afterIndexes.map((index) => index.name));
-      expect(indexes(current).filter((index) => retainedIndexNames.has(index.name))).toEqual(
-        afterIndexes,
+      // v49 replaces the two voice indexes and retires the general cache time index.
+      // Every other v36 index must still have its original definition and physical OID.
+      const currentIndexes = indexes(current);
+      const changedCacheIndexes = new Set([
+        "idx_agent_cache_updated",
+        "idx_agent_voice_session_open_scope",
+        "idx_agent_voice_session_open_updated",
+      ]);
+      const retained = afterIndexes.filter((index) => !changedCacheIndexes.has(String(index.name)));
+      const retainedNames = new Set(retained.map((index) => index.name));
+      expect(currentIndexes.filter((index) => retainedNames.has(index.name))).toEqual(retained);
+      expect(currentIndexes.filter((index) => changedCacheIndexes.has(String(index.name)))).toEqual(
+        [
+          {
+            name: "idx_agent_voice_session_open_scope",
+            oid: expect.any(String),
+            definition: `CREATE INDEX idx_agent_voice_session_open_scope ON ${current.schema}.cache_entries USING btree (open_voice_agent_id, open_voice_session_key, open_voice_origin) WHERE (open_voice_updated_at IS NOT NULL)`,
+          },
+          {
+            name: "idx_agent_voice_session_open_updated",
+            oid: expect.any(String),
+            definition: `CREATE INDEX idx_agent_voice_session_open_updated ON ${current.schema}.cache_entries USING btree (open_voice_updated_at) WHERE (open_voice_updated_at IS NOT NULL)`,
+          },
+        ],
       );
       expect(current.prepare("SELECT * FROM session_transcript_cold_archive_chunks").all()).toEqual(
         [],

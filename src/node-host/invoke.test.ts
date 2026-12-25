@@ -22,6 +22,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import * as nodeRunCommand from "./invoke-run-command.js";
 import { handleInvoke, type NodeInvokeRequestPayload } from "./invoke.js";
 import type { SkillBinsProvider } from "./runtime-skill-bins.js";
@@ -333,6 +334,54 @@ describe("node host invoke", () => {
     expect(secondController.signal.aborted).toBe(false);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "finds the first executable for system.which after invalid PATH hits",
+    async () => {
+      const first = tempDirs.make("which-first-");
+      const second = tempDirs.make("which-second-");
+      fs.mkdirSync(path.join(first, "tool"));
+      fs.writeFileSync(path.join(first, "helper"), "", { mode: 0o600 });
+      const bins = ["tool", "helper"];
+      for (const bin of bins) {
+        fs.writeFileSync(path.join(second, bin), "", { mode: 0o700 });
+      }
+      const { result } = await withEnvAsync({ PATH: [first, second].join(path.delimiter) }, () =>
+        invokeCommand("system.which", { bins }),
+      );
+      expect(JSON.parse(expectDefined(result.payloadJSON, "system.which response"))).toEqual({
+        bins: { tool: path.join(second, "tool"), helper: path.join(second, "helper") },
+      });
+    },
+  );
+
+  it("keeps Windows system.which extension lookup and aliases that deny stat", async () => {
+    const dir = tempDirs.make("which-alias-");
+    const alias = path.join(dir, "alias.exe");
+    fs.writeFileSync(alias, "");
+    const build = path.join(dir, "build.cli.py");
+    fs.writeFileSync(build, "");
+    const stat = fs.statSync;
+    const spy = vi.spyOn(fs, "statSync").mockImplementation((...args) => {
+      if (String(args[0]).endsWith("alias.exe")) {
+        throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+      }
+      return Reflect.apply(stat, fs, args);
+    });
+    try {
+      const { result } = await withMockedWindowsPlatform(() =>
+        withEnvAsync({ PATH: dir, PATHEXT: ".CLI.PY;.EXE" }, () =>
+          invokeCommand("system.which", { bins: ["alias", "build"] }),
+        ),
+      );
+      expect(JSON.parse(expectDefined(result.payloadJSON, "system.which response"))).toEqual({
+        bins: { alias, build },
+      });
+      expect(spy.mock.calls.some(([file]) => file === alias)).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it.each(["Projects "])("lists and reopens node-host directory %j", async (directory) => {
     const root = fs.realpathSync(tempDirs.make("openclaw-node-fs-listdir-"));
     fs.mkdirSync(path.join(root, "Projects"));
@@ -381,6 +430,7 @@ describe("node host invoke", () => {
         ask: "off",
         askFallback: "deny",
         autoAllowSkills: false,
+        allowAlways: true,
       },
     },
   ])("returns a redacted exec approvals snapshot $label", async ({ params, resolvedDefaults }) => {

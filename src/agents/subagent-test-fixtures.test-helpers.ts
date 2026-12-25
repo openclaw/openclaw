@@ -21,6 +21,12 @@ export function isSubagentRegistryWriteCommand(
   return command.type === "subagents.persistChanges";
 }
 
+export function isSubagentCompletionMutation(
+  command: Parameters<DomainScope["execute"]>[0],
+): command is Extract<WorkerCommand, { type: "sessionDelivery.mutateSubagentCompletion" }> {
+  return command.type === "sessionDelivery.mutateSubagentCompletion";
+}
+
 type GatewayRequest = { method?: string };
 type GatewayResponse<TRequest, TResult> =
   | TResult

@@ -13,13 +13,13 @@ import { modelKey } from "../../shared/model-key.js";
 import {
   createLlmCompleteError as completionError,
   isLlmOperatorAuthorizationError,
-  withLlmRuntimeLifecycleErrors,
 } from "./runtime-llm-error.js";
 import {
   assertSupportedExecutionMode,
   isIsolatedAgentRuntimeRequest,
   runIsolatedAgentRuntimeCompletion,
 } from "./runtime-llm-isolated.js";
+import { withLlmRuntimeLifecycleErrors } from "./runtime-llm-lifecycle-error.js";
 import { bindLlmOperatorAuthority } from "./runtime-llm-operator-authority.js";
 import type { LlmCompleteParams, LlmCompleteResult } from "./runtime-llm.types.js";
 import { writeRuntimeLog } from "./runtime-logging.js";
@@ -37,7 +37,7 @@ import {
   type RuntimeLlmAuthority,
 } from "./runtime-model-policy.js";
 import { finalizePluginModelUsage } from "./runtime-model-usage.js";
-import type { PluginRuntimeCore, RuntimeLogger } from "./types-core.js";
+import type { RuntimeLogger } from "./types-core.js";
 
 export type { RuntimeLlmAuthority } from "./runtime-model-policy.js";
 
@@ -156,10 +156,10 @@ export async function finalizePluginLlmCompletion(params: {
   return { ...params.result, usage };
 }
 
-export function createRuntimeLlm(
-  options: CreateRuntimeLlmOptions = {},
-): Pick<PluginRuntimeCore["llm"], "complete"> {
-  const llm: Pick<PluginRuntimeCore["llm"], "complete"> = {
+export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
+  complete: ReturnType<typeof bindLlmOperatorAuthority>;
+} {
+  const llm = {
     complete: bindLlmOperatorAuthority(options.authority?.caller, async (params, source) => {
       const authority = resolveInvocationAuthority(options.authority, source.agentBinding);
       const caller = resolveTrustedCaller(authority);
@@ -281,6 +281,8 @@ export function createRuntimeLlm(
           agentId,
           provider: selection.provider,
           model: selection.modelId,
+          assertFallbackAllowed:
+            requestedModel || useUtilityModel ? undefined : assertCompletionModelAllowed,
           authProfileId:
             executionProfile ??
             requestedModelProfile ??
@@ -419,6 +421,7 @@ export function createRuntimeLlm(
                     model: current.model,
                     auth: current.auth,
                     cfg,
+                    agentId,
                     context,
                     options: {
                       maxTokens: asFiniteNumber(params.maxTokens),

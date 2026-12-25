@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { rawDataToString } from "../../packages/gateway-client/src/websocket-data.ts";
 import { createGatewayWsClient } from "../../scripts/lib/gateway-ws-client.js";
+import { measureFirstChat } from "../../scripts/perf/team-shape-first-chat.js";
 
 async function makeClient(handler?: (ws: WebSocket) => void, openTimeoutMs = 8000) {
   const server = createServer();
@@ -16,7 +17,6 @@ async function makeClient(handler?: (ws: WebSocket) => void, openTimeoutMs = 800
   onTestFinished(async () => {
     closing = true;
     client?.close();
-    // Join both peers and TCP sockets, including after a failed assertion.
     for (const peer of wss?.clients ?? []) {
       peer.terminate();
     }
@@ -39,7 +39,6 @@ async function makeClient(handler?: (ws: WebSocket) => void, openTimeoutMs = 800
     wss = new WebSocketServer({ server });
     wss.on("connection", handler);
   } else {
-    // Leave upgrades open to exercise pre-handshake close and timeout paths.
     server.on("upgrade", () => {});
   }
   await new Promise<void>((resolve) => {
@@ -94,6 +93,58 @@ describe("createGatewayWsClient", () => {
       interval: 10,
     });
   });
+});
+
+it.each(["open", "poll"])("leaves the first-chat %s refusal to the measurement", async (phase) => {
+  const sessionKey = "agent:main:dashboard:synthetic";
+  const sessionId = "synthetic-session";
+  const runId = "synthetic-run";
+  const refusal = {
+    code: "UNAVAILABLE",
+    message: "history changed",
+    retryable: true,
+    retryAfterMs: 1,
+  };
+  const methods: string[] = [];
+  let input = "";
+  let refused = false;
+  const client = await makeClient((ws) => {
+    ws.on("message", (raw) => {
+      const { id, method, params } = JSON.parse(rawDataToString(raw));
+      methods.push(method);
+      if (method === "chat.history" && !refused && (phase === "open" || params.inputRunIds)) {
+        refused = true;
+        ws.send(JSON.stringify({ type: "res", id, ok: false, error: refusal }));
+        return;
+      }
+      const sessionInfo = { key: sessionKey, hasActiveRun: false };
+      let payload;
+      if (method === "chat.send") {
+        input = params.message;
+        payload = { runId };
+      } else if (params.inputRunIds?.includes(runId)) {
+        payload = {
+          sessionId,
+          sessionInfo,
+          messages: [{ role: "assistant", content: input.replace("INPUT_", "DONE_") }],
+          inputReceipts: [{ runId, state: "consumed" }],
+          pendingInputs: { total: 0 },
+        };
+      } else {
+        payload = { sessionId, sessionInfo, messages: [] };
+      }
+      ws.send(JSON.stringify({ type: "res", id, ok: true, payload }));
+    });
+  });
+  await client.waitOpen();
+  const measured = measureFirstChat(client, [sessionKey], performance.now());
+  if (phase === "open") {
+    await expect(measured).rejects.toThrow(`chat.history: ${JSON.stringify(refusal)}`);
+    expect(methods).toEqual(["chat.history"]);
+  } else {
+    await expect(measured).resolves.toMatchObject({ historyRetries: 1 });
+    expect(methods).toEqual(["chat.history", "chat.send", "chat.history", "chat.history"]);
+  }
 });
 
 it.each(["ready", "stalled retry", "deadline", "other refusal", "not opted in"])(

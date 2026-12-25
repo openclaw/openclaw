@@ -21,6 +21,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { makeClient as makeBroadcastClient } from "./server-broadcast.test-helpers.js";
 import { createGatewayConnectionState } from "./server-connection-state.js";
 import { systemHandlers } from "./server-methods/system.js";
@@ -241,18 +242,11 @@ describe("gateway connection state", () => {
       const other = ensureProfileForEmail("event-policy-other@example.test");
       const config = (others: "none" | "view"): OpenClawConfig => ({
         agents: { entries: { main: {} } },
-        gateway: {
-          roles: {
-            default: "reader",
-            definitions: {
-              reader: {
-                sessions: { others },
-                agents: ["main"],
-                scopes: ["operator.sessions.read"],
-              },
-            },
-          },
-        },
+        gateway: gatewayWithRole("reader", {
+          sessions: { others },
+          agents: ["main"],
+          scopes: ["operator.sessions.read"],
+        }),
       });
       const restricted = config("none");
       const relaxed = config("view");

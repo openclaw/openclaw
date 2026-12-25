@@ -122,7 +122,9 @@ function formatGitHubLinkLabel(url: URL): string {
   return ["github.com", ...path].join("/");
 }
 
-export function createMarkdownParser(): MarkdownItParser {
+export function createMarkdownParser(
+  isHostFileHref = isHostLocalMarkdownFileHref,
+): MarkdownItParser {
   const markdownParser = new MarkdownIt({
     html: true,
     breaks: true,
@@ -171,7 +173,12 @@ export function createMarkdownParser(): MarkdownItParser {
         const pattern = self.re.get_http_validator();
         const quote = text.indexOf('"', pos);
         pattern.lastIndex = pos;
-        return pattern.exec(quote < 0 ? text : text.slice(0, quote))?.[0].length ?? 0;
+        const match = pattern.exec(quote < 0 ? text : text.slice(0, quote))?.[0] ?? "";
+        const github =
+          /^\/\/(?:www\.)?github\.com(?::\d+)?\/[\w-]+(?:\/[\w.-]+(?:\/(?:(?:issues|pull)\/\d+|commit\/[\da-f]+)\/?)?)?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30FC\uFF01-\uFF60])/iu.exec(
+            match,
+          );
+        return github?.[0].length ?? match.length;
       },
     });
   }
@@ -309,7 +316,7 @@ export function createMarkdownParser(): MarkdownItParser {
                   ? localTarget !== undefined
                     ? localTarget
                     : (parseMarkdownFileLinkTarget(decodedHref, { authored: true }) ??
-                      (isHostLocalMarkdownFileHref(decodedHref)
+                      (isHostFileHref(decodedHref)
                         ? splitMarkdownFileLineSuffix(decodedHref.trim())
                         : null))
                   : null);

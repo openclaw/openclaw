@@ -4,6 +4,7 @@ import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session
 import {
   chatMetadataSessionFields,
   type ChatMetadataSessionEntry,
+  readChatMetadataSessionField,
 } from "./server-methods/chat-metadata-contract.js";
 
 export function sessionModelRevision(
@@ -11,13 +12,14 @@ export function sessionModelRevision(
   workerInference?: "worker",
   runtimeOwnership?: AgentHarnessSessionRuntimeOwnership | null,
 ): string | undefined {
+  // Native bindings live outside the row; only their owner can certify an unchanged selection.
   if (resolveSessionPinnedHarnessId(entry) && runtimeOwnership === undefined) {
     return undefined;
   }
   return createHash("sha256")
     .update(
       JSON.stringify([
-        ...chatMetadataSessionFields.map((field) => entry?.[field]),
+        ...chatMetadataSessionFields.map((field) => readChatMetadataSessionField(entry, field)),
         workerInference,
         runtimeOwnership?.auth,
         runtimeOwnership?.modelRef?.provider,

@@ -25,6 +25,15 @@ it("uses the scoped check outcome without hiding catalog or account problems", (
   };
   mount({ ...viewProps, probeResults: { openai: partial } }, container);
   expect(status()).toBe("Access verified with warnings");
+  const mixed = {
+    ...partial,
+    results: [
+      { label: "Chat", status: "ok" as const },
+      { label: "Audio", status: "skipped" as const },
+    ],
+  };
+  mount({ ...viewProps, probeResults: { openai: mixed } }, container);
+  expect(status()).toBe("Ready");
   for (const [catalogStatus, label] of [
     ["auth-rejected", "Can’t access the provider’s model list"],
     ["unavailable", "Models unavailable"],
@@ -305,7 +314,7 @@ it("does not prescribe OAuth sign-in for a rejected API key with excluded OAuth 
 
 it.each([
   ["missing_credential", "A credential needs attention"],
-  ["refresh_failed", "Sign-in expired"],
+  ["refresh_failed", "Access unconfirmed"],
   ["expired", "Refreshing"],
 ] as const)(
   "preserves selected static-token expiry beside an excluded OAuth %s reason",
@@ -366,13 +375,13 @@ it("keeps one signal per state: the row speaks for an only account, not beside o
 
   const healthy = { profileId: "example:healthy", type: "oauth" as const, status: "ok" as const };
   const several = mount(props({ cards: [card({ ...rejected, profiles: [healthy, failing] })] }));
-  expect(accountStatus(failing.profileId, several)).toBe("Sign-in expired");
+  expect(accountStatus(failing.profileId, several)).toBe("Access unconfirmed");
   expect(accountStatus(healthy.profileId, several)).toBe("");
 
   const besideKey = mount(
     props({ cards: [card({ ...rejected, apiKey: { source: "config" }, profiles: [failing] })] }),
   );
-  expect(accountStatus(failing.profileId, besideKey)).toBe("Sign-in expired");
+  expect(accountStatus(failing.profileId, besideKey)).toBe("Access unconfirmed");
 });
 
 it("counts a provider's only unavailable model in the singular", () => {

@@ -58,16 +58,16 @@ import {
   detachNativeAttempt,
   embeddedRunCleanupAttachment,
   getControllerEmbeddedAttachment,
+  getCurrentControllerEmbeddedRun,
   getEmbeddedRunAttachment,
   isCurrentEmbeddedRunAttachment,
   waitForEmbeddedRunOwnerSettlement,
   ACTIVE_EMBEDDED_RUNS_BY_RUN_ID,
   ACTIVE_EMBEDDED_RUNS_BY_FILE,
-  ACTIVE_EMBEDDED_RUN_SNAPSHOTS,
+  ACTIVE_EMBEDDED_RUN_PROMPTS,
   ABANDONED_EMBEDDED_RUNS,
   EMBEDDED_RUN_COMPLETION_CLAIMS,
   EMBEDDED_RUN_FORCED_TERMINAL_SETTLEMENTS,
-  type ActiveEmbeddedRunSnapshot,
   type AbandonedEmbeddedRun,
   type EmbeddedAgentQueueHandle,
   type EmbeddedRunCompletionClaim,
@@ -430,11 +430,10 @@ function projectActiveEmbeddedRunOwner(
   }
   const stop = (): "aborted" | "finalizing" | "unchanged" => {
     if (
-      (registration.operation
-        ? getControllerEmbeddedAttachment(registration.operation) !== registration
-        : getActiveNativeAttempt(registration.sessionId) !== handle) ||
-      getEmbeddedRunAttachment(handle) !== registration ||
-      ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(runId)?.handle !== handle
+      registration.operation
+        ? getCurrentControllerEmbeddedRun(runId) !== registration
+        : getActiveNativeAttempt(registration.sessionId) !== handle ||
+          ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(runId) !== registration
     ) {
       return "unchanged";
     }
@@ -494,17 +493,14 @@ export function resolveActiveEmbeddedRunOwnerByRunId(
   runId: string,
 ): ActiveEmbeddedRunOwner | undefined {
   const normalizedRunId = runId.trim();
-  const handle = normalizedRunId
-    ? ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(normalizedRunId)?.handle
-    : undefined;
-  if (!handle) {
+  const registration = ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(normalizedRunId);
+  if (!registration) {
     return undefined;
   }
-  const registration = getEmbeddedRunAttachment(handle);
-  const current = registration?.operation
-    ? getControllerEmbeddedAttachment(registration.operation) === registration
-    : registration && getActiveNativeAttempt(registration.sessionId) === handle;
-  return registration && current ? projectActiveEmbeddedRunOwner(registration, handle) : undefined;
+  const current = registration.operation
+    ? getCurrentControllerEmbeddedRun(normalizedRunId) === registration
+    : getActiveNativeAttempt(registration.sessionId) === registration.handle;
+  return current ? projectActiveEmbeddedRunOwner(registration, registration.handle) : undefined;
 }
 
 export type EmbeddedRunDrainTarget = NonNullable<ReturnType<typeof captureEmbeddedRunDrainTarget>>;
@@ -587,6 +583,23 @@ export function resolveActiveEmbeddedRunBySessionFile(
     : undefined;
 }
 
+/** The user prompt the session's current run is working on. */
+export function getActiveEmbeddedRunPrompt(sessionFile: string): string | undefined {
+  const attachment = resolveActiveEmbeddedRunBySessionFile(sessionFile);
+  return attachment && isCurrentEmbeddedRunAttachment(attachment)
+    ? ACTIVE_EMBEDDED_RUN_PROMPTS.get(attachment)
+    : undefined;
+}
+
+export function recordActiveEmbeddedRunPrompt(
+  attachment: ActiveEmbeddedRunAttachment | undefined,
+  prompt: string,
+): void {
+  if (attachment && isCurrentEmbeddedRunAttachment(attachment)) {
+    ACTIVE_EMBEDDED_RUN_PROMPTS.set(attachment, prompt);
+  }
+}
+
 export function resolveActiveEmbeddedRunSessionIdBySessionFile(
   sessionFile: string,
 ): string | undefined {
@@ -599,15 +612,6 @@ function clearActiveEmbeddedRunFiles(attachment: ActiveEmbeddedRunAttachment): v
       ACTIVE_EMBEDDED_RUNS_BY_FILE.delete(key);
     }
   }
-}
-
-export function getActiveEmbeddedRunSnapshot(
-  sessionFile: string,
-): ActiveEmbeddedRunSnapshot | undefined {
-  const attachment = resolveActiveEmbeddedRunBySessionFile(sessionFile);
-  return attachment && isCurrentEmbeddedRunAttachment(attachment)
-    ? ACTIVE_EMBEDDED_RUN_SNAPSHOTS.get(attachment)
-    : undefined;
 }
 
 export type AbortAndDrainEmbeddedAgentRunResult = {
@@ -806,7 +810,6 @@ export function attachActiveEmbeddedRun(
     clearEmbeddedRunAbortability(previousHandle);
     detachNativeAttempt(previousAttachment);
     clearActiveEmbeddedRunFiles(previousAttachment);
-    ACTIVE_EMBEDDED_RUN_SNAPSHOTS.delete(previousAttachment);
     EMBEDDED_RUN_FORCED_TERMINAL_SETTLEMENTS.delete(previousHandle);
   }
   try {
@@ -960,16 +963,6 @@ export function attachActiveEmbeddedRun(
   return attachment;
 }
 
-export function updateActiveEmbeddedRunSnapshot(
-  attachment: ActiveEmbeddedRunAttachment | undefined,
-  snapshot: ActiveEmbeddedRunSnapshot,
-) {
-  if (!attachment || !isCurrentEmbeddedRunAttachment(attachment)) {
-    return;
-  }
-  ACTIVE_EMBEDDED_RUN_SNAPSHOTS.set(attachment, snapshot);
-}
-
 export function detachActiveEmbeddedRun(
   sessionId: string,
   handle: EmbeddedAgentQueueHandle,
@@ -998,7 +991,6 @@ export function detachActiveEmbeddedRun(
   clearEmbeddedRunAbortability(handle);
   detachNativeAttempt(registration);
   clearActiveEmbeddedRunFiles(registration);
-  ACTIVE_EMBEDDED_RUN_SNAPSHOTS.delete(registration);
   notifyGatewayWorkMetricsChanged();
   if (operation && backend) {
     operation.detachBackend(backend.handle);

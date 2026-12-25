@@ -62,8 +62,7 @@ const invokeSystemRun = (
   params: Record<string, unknown>,
   extra?: Parameters<typeof callGatewayTool>[3],
 ) => callGatewayTool("node.invoke", {}, { ...nodeParams, command: "system.run", params }, extra);
-const waitForApproval = (opts: Parameters<typeof callGatewayTool>[1] = {}) =>
-  callGatewayTool("exec.approval.waitDecision", opts, approvalParams);
+const waitForApproval = () => callGatewayTool("exec.approval.waitDecision", {}, approvalParams);
 function capturedGatewayCall() {
   expect(mocks.callGateway).toHaveBeenCalledTimes(1);
   return expectDefined(mocks.callGateway.mock.calls[0]?.[0], "Gateway request");
@@ -135,6 +134,14 @@ describe("gateway tool defaults", () => {
     gatewayToken: "model-supplied-token",
     timeoutMs: "5000",
   };
+
+  it.each([
+    ["computer.status", { probe: false }, "computer-run-steps"],
+    ["chat.history", { sessionKey: "agent:main:main" }, "chat-history-queue-observation"],
+  ] as const)("advertises the capability for %s", async (method, params, cap) => {
+    await callGatewayTool(method, {}, params);
+    expect(capturedGatewayCall().caps).toContain(cap);
+  });
 
   it("ignores per-call Gateway URL and token arguments", async () => {
     vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "fallback-token");

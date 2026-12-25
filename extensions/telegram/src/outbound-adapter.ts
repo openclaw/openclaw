@@ -234,6 +234,7 @@ export async function sendTelegramPayloadMessages(params: {
     ...quote,
     ...(messageEffectId ? { messageEffectId } : {}),
     ...(payload.audioAsVoice === true ? { asVoice: true } : {}),
+    isSpeech: payload.spokenText !== undefined,
     ...(payload.videoAsNote === true ? { asVideoNote: true } : {}),
   };
   if (payload.location) {

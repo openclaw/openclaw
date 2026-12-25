@@ -53,7 +53,7 @@ export function assertLockedTranscriptWriteAllowed(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
   scope: SessionTranscriptWriteScope,
-): InternalSessionEntry | undefined {
+): Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision"> | undefined {
   assertSessionTranscriptHot(database.db, resolved.sessionId);
   const fencedScope = {
     ...scope,
@@ -68,7 +68,7 @@ export function assertLockedTranscriptWriteAllowed(
   ) {
     return undefined;
   }
-  const fresh = readSessionEntryRow(database, resolved.sessionKey);
+  const fresh = readSessionEntryRow(database, resolved.sessionKey, "list");
   const refusal = resolveTranscriptAppendRefusal(fresh?.entry, resolved, fencedScope);
   if (refusal) {
     throw new SessionTranscriptWriterClaimReboundError(refusal);

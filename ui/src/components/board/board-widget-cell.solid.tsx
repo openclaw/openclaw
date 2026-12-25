@@ -46,7 +46,11 @@ import {
   type BoardWidgetCellProps,
 } from "./board-widget-cell-options.ts";
 import { BoardWidgetError } from "./board-widget-error.tsx";
-import { createBoardWidgetFrame, BoardWidgetFrame } from "./board-widget-frame.tsx";
+import {
+  createBoardWidgetFrame,
+  BoardWidgetFrame,
+  BoardWidgetSandboxUnavailableError,
+} from "./board-widget-frame.tsx";
 import { BoardWidgetMenu } from "./board-widget-menu.tsx";
 import { CoreBoardWidget } from "./core-board-widget.tsx";
 
@@ -595,8 +599,11 @@ function BoardWidgetCellContent(
       >
         <Show when={!props.pageChrome}>
           <div class="board-widget__chrome">
-            <header class="board-widget__bar">
-              <Show when={canMutate()}>
+            <header
+              class="board-widget__bar"
+              style={props.fillsPage ? { "padding-inline-start": "16px" } : undefined}
+            >
+              <Show when={canMutate() && !props.fillsPage}>
                 <span
                   class="board-widget__drag-handle"
                   aria-hidden="true"
@@ -608,13 +615,13 @@ function BoardWidgetCellContent(
               <span class="board-widget__title" title={label()}>
                 {label()}
               </span>
-              <span class="board-widget__kind">
-                {props.widget!.contentKind === "mcp-app"
-                  ? t("board.widget.kindMcp")
-                  : props.widget!.contentKind === "plugin"
-                    ? contribution()?.label || t("board.widget.kindPlugin")
-                    : t("board.widget.kindHtml")}
-              </span>
+              <Show when={props.widget!.contentKind !== "plugin" || contribution()}>
+                <span class="board-widget__kind">
+                  {props.widget!.contentKind === "mcp-app"
+                    ? t("board.widget.kindMcp")
+                    : contribution()?.label || t("board.widget.kindHtml")}
+                </span>
+              </Show>
               <BoardGrantedCapabilities widget={props.widget!} />
               <Show when={canMutate() && (!fixedReport() || reportEntered())}>
                 <BoardWidgetMenu
@@ -641,7 +648,16 @@ function BoardWidgetCellContent(
           ]}
         >
           <Show when={bodyError()} fallback={<BodyBoundary />}>
-            {(failure) => <BoardWidgetError error={failure().error} />}
+            {(failure) => (
+              <BoardWidgetError
+                error={failure().error}
+                onRetry={
+                  failure().error instanceof BoardWidgetSandboxUnavailableError
+                    ? () => void props.callbacks?.frameLoadFailed(props.widget!.name)
+                    : undefined
+                }
+              />
+            )}
           </Show>
           <Show when={actionFailed() && props.widget!.grantState !== "pending"}>
             <div class="board-widget__error-overlay">
@@ -653,7 +669,7 @@ function BoardWidgetCellContent(
             </div>
           </Show>
         </div>
-        <Show when={canMutate() && !props.pageChrome}>
+        <Show when={canMutate() && !props.pageChrome && !props.fillsPage}>
           <span
             class="board-widget__resize-handle"
             aria-hidden="true"
@@ -680,6 +696,7 @@ export const BoardWidgetCell = defineSolidBridge<BoardWidgetCellProps, BoardWidg
       contentHeightPx: { default: undefined, attribute: false },
       fitAutoContent: { default: false, type: Boolean },
       pageChrome: { default: false, type: Boolean },
+      fillsPage: { default: false, type: Boolean },
       tabs: { default: [], attribute: false },
       session: { default: { sessionKey: "" }, attribute: false },
       sessionKey: { default: "", attribute: false },
