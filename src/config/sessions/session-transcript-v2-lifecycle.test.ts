@@ -281,7 +281,9 @@ it("restores chats archived before cleanup without damaging the forks that share
         query: "marker",
         limit: 25,
       })
-    ).hits.flatMap((hit) => [hit.sessionId, ...(hit.otherForks ?? []).map((f) => f.sessionId)]);
+    ).hits.flatMap((hit) =>
+      [hit.sessionId].concat((hit.otherForks ?? []).map((fork) => fork.sessionId)),
+    );
   const liveHistory = await loadSessionTranscriptEvents(grandchild);
   expect(liveHistory.slice(1)).toEqual(childHistory.slice(1));
   expect(await liveSearch()).toEqual([["grandchild", "question"]]);

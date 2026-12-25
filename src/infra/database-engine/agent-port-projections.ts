@@ -49,30 +49,32 @@ export const AGENT_PORT_PROJECTION_TABLES = [
   ...SESSION_USAGE_TABLES,
 ] as const;
 
-async function readPortRows(
+async function readPortTextValues(
   target: PortEndpoint,
   query: string,
   values: readonly string[] = [],
-): Promise<PortRow[]> {
-  if (target.engine === "postgres") {
-    return (await target.db.query<PortRow>(query, [...values])).rows;
-  }
-  return /* sqlite-allow-raw: offline port reads; the caller supplies only fixed SQL. */ target.db
-    .prepare(query.replaceAll(/\$\d+/g, "?"))
-    .all(...values);
+): Promise<string[]> {
+  const rows: PortRow[] =
+    target.engine === "postgres"
+      ? (await target.db.query<PortRow>(query, [...values])).rows
+      : /* sqlite-allow-raw: offline port reads; the caller supplies only fixed SQL. */ target.db
+          .prepare(query.replaceAll(/\$\d+/g, "?"))
+          .all(...values);
+  return rows.flatMap(({ value }) => (typeof value === "string" ? [value] : []));
 }
 
 async function readForkSessions(target: PortEndpoint): Promise<ReadonlySet<string> | undefined> {
-  const [present] = await readPortRows(
+  const [present] = await readPortTextValues(
     target,
     target.engine === "postgres"
-      ? "SELECT 1 AS present WHERE to_regclass('transcript_v2_ranges') IS NOT NULL"
-      : "SELECT 1 AS present FROM sqlite_schema WHERE name = 'transcript_v2_ranges'",
+      ? "SELECT 'present' AS value WHERE to_regclass('transcript_v2_ranges') IS NOT NULL"
+      : "SELECT 'present' AS value FROM sqlite_schema WHERE name = 'transcript_v2_ranges'",
   );
   return present
     ? new Set(
-        (await readPortRows(target, "SELECT DISTINCT session_id FROM transcript_v2_ranges")).map(
-          (row) => String(row.session_id),
+        await readPortTextValues(
+          target,
+          "SELECT DISTINCT session_id AS value FROM transcript_v2_ranges",
         ),
       )
     : undefined;
@@ -159,13 +161,11 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
     }
     const stored = forks?.has(sessionId)
       ? new Set(
-          (
-            await readPortRows(
-              target,
-              "SELECT event_id FROM transcript_event_identities WHERE session_id = $1",
-              [sessionId],
-            )
-          ).map((row) => String(row.event_id)),
+          await readPortTextValues(
+            target,
+            "SELECT event_id AS value FROM transcript_event_identities WHERE session_id = $1",
+            [sessionId],
+          ),
         )
       : undefined;
     if (target.engine === "sqlite") {

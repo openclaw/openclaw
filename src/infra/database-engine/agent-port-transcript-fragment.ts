@@ -79,9 +79,14 @@ export const agentTranscriptPortFragment: NonNullable<PortDescriptor["fragments"
   })),
   expectedCatalog: layouts.flatMap((layout): PostgresCatalogFact[] => {
     const table = layout.name;
-    return [
+    const facts: PostgresCatalogFact[] = [
       { table, kind: "table", value: null },
-      ...Object.entries(layout.columns).map(([name, type], index) => ({
+      { table, kind: "primaryKey", value: layout.pk },
+      { table, kind: "indexes", value: layout.indexes },
+      { table, kind: "checks", value: layout.checks },
+    ];
+    return facts.concat(
+      Object.entries(layout.columns).map(([name, type], index) => ({
         table,
         kind: "column" as const,
         value: {
@@ -93,10 +98,7 @@ export const agentTranscriptPortFragment: NonNullable<PortDescriptor["fragments"
           position: index + 1,
         },
       })),
-      { table, kind: "primaryKey", value: layout.pk },
-      ...layout.references.map((value) => ({ table, kind: "foreignKey" as const, value })),
-      { table, kind: "indexes", value: layout.indexes },
-      { table, kind: "checks", value: layout.checks },
-    ];
+      layout.references.map((value) => ({ table, kind: "foreignKey" as const, value })),
+    );
   }),
 };

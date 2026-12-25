@@ -13,9 +13,11 @@ import type {
   SessionsForkResult,
 } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
 import { resolveSessionStorePathCore } from "../../../../src/config/sessions/paths.js";
+import { resolveSessionTranscriptDatabasePath } from "../../../../src/config/sessions/session-accessor.transcript-target.js";
 import { readTranscriptExportSnapshotReadOnlySync } from "../../../../src/config/sessions/session-accessor.transcript.js";
 import { createTrackedProvider } from "../../../../src/gateway/test-helpers.tracked-provider.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../../../src/infra/kysely-sync.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../../../../src/infra/sqlite-database-admission.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../../../src/state/openclaw-agent-db-readonly.js";
 import type { TranscriptV2Database } from "../../../../src/state/openclaw-agent-transcript-v2-schema.js";
 import { isRecord } from "../../../../src/utils.js";
@@ -320,13 +322,15 @@ it(
         }),
       ).toMatchObject({ deleted: true, purgeStatus: "purged" });
       await gateway.restartAfterStateMutation(async ({ runtimeEnv: env }) => {
-        const snapshot = readTranscriptExportSnapshotReadOnlySync({
+        const scope = {
           agentId: "qa",
           env,
           storePath: resolveSessionStorePathCore(undefined, { agentId: "qa", env }),
           sessionKey: nested,
           sessionId: latest.sessionId,
-        });
+        };
+        retireSqliteDatabaseAdmissionForPath(resolveSessionTranscriptDatabasePath(scope));
+        const snapshot = readTranscriptExportSnapshotReadOnlySync(scope);
         expect(
           snapshot?.events.flatMap((event) =>
             isRecord(event) &&
