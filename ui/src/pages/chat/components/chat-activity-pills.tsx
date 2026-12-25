@@ -34,7 +34,7 @@ registerEnglishCatalog(registerGitHubEnglish);
 type OpenActivity = NonNullable<ChatActivityPillsProps["subagents"]>["onOpen"];
 
 type Tone = "normal" | "muted" | "ok" | "warn" | "danger" | "purple";
-type Glyph = IconName | "goal" | "bot" | "filledStop" | "spinner" | "github";
+type Glyph = IconName | "goal" | "bot" | "filledStop" | "running" | "spinner" | "github";
 type Badge = { icon: Glyph; tone: Tone; label: string };
 type PillView = {
   label: string;
@@ -54,13 +54,17 @@ function ActivityGlyph(props: { name: Glyph }) {
       name === "pause" ||
       name === "bot" ||
       name === "filledStop" ||
+      name === "running" ||
       name === "spinner" ||
       name === "github"
       ? undefined
       : name;
   };
   return (
-    <Show when={props.name !== "spinner"} fallback={<span class="activity-pill__spinner" />}>
+    <Show
+      when={props.name !== "running" && props.name !== "spinner"}
+      fallback={<span class={`activity-pill__spinner activity-pill__spinner--${props.name}`} />}
+    >
       <Show when={props.name !== "github"} fallback={<BrandIcon name="github" />}>
         <Show
           when={
@@ -174,7 +178,7 @@ function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): P
   } else if (!view.counts) {
     return { label: t("sessionProgressCard.composerTitle"), icon: "listChecks" };
   } else if (view.hasCurrentRunActivity) {
-    status = { icon: "spinner", tone: "normal", label: t("common.running") };
+    status = { icon: "running", tone: "normal", label: t("common.running") };
   } else if (view.complete) {
     status = { icon: "check", tone: "ok", label: t("common.completed") };
   } else if (view.effectiveSessionStatus === "timeout") {
@@ -245,7 +249,7 @@ function pullRequestView(
     (pr.state === "open" || pr.state === "draft") && status === "ready" ? pr.checks : undefined;
   const badge: Badge | undefined = checks
     ? {
-        icon: checks.state === "pending" ? "spinner" : checks.state === "passing" ? "check" : "x",
+        icon: checks.state === "pending" ? "running" : checks.state === "passing" ? "check" : "x",
         tone: checks.state === "passing" ? "ok" : checks.state === "failing" ? "danger" : "normal",
         label:
           checks.state === "passing"
@@ -643,7 +647,7 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
                         "--subagent-avatar-hue": fnv1aUtf16(agent().key) % 360,
                         "--avatar-bg": avatarColors(agent().key)[0],
                         "--avatar-ink": avatarColors(agent().key)[1],
-                        "--wave-delay": `${index() * 120}ms`,
+                        "--wave-delay": `${index() * 400}ms`,
                       }}
                     >
                       <ActivityGlyph name="bot" />
