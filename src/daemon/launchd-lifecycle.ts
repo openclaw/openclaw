@@ -195,6 +195,7 @@ async function ensureLaunchAgentLoadedAfterFailure(params: {
   plistPath: string;
   onMutation?: (mode: "enable" | "bootstrap") => void;
   assertCurrent?: () => void;
+  beforeEffect?: () => void;
   retryPendingTeardown?: boolean;
   preserveAutoStart?: boolean;
   deadline?: GatewayServiceControlArgs["deadline"];
@@ -289,6 +290,7 @@ async function prepareLaunchAgentActivation(
     plistPath,
     onMutation: reportMutation,
     assertCurrent,
+    beforeEffect: args.beforeEffect,
     preserveAutoStart,
     retryPendingTeardown: preserveDefinition,
     deadline,
@@ -310,7 +312,7 @@ async function prepareLaunchAgentActivation(
       ...options,
     });
     assertCurrent?.();
-    finishKickstart(await execLaunchctl(["kickstart", serviceTarget], deadline));
+    finishKickstart(await execLaunchctl(["kickstart", serviceTarget], deadline, args.beforeEffect));
   };
   return {
     serviceEnv,
@@ -323,7 +325,7 @@ async function prepareLaunchAgentActivation(
         return false;
       }
       assertCurrent?.();
-      const result = await execLaunchctl(["enable", serviceTarget], deadline);
+      const result = await execLaunchctl(["enable", serviceTarget], deadline, args.beforeEffect);
       if (result.code === 0) {
         if (!isUpdateOwnedGatewayServiceCommand()) {
           await clearLaunchAgentOperatorDisable(serviceEnv);
@@ -341,6 +343,7 @@ async function prepareLaunchAgentActivation(
       const start = await execLaunchctl(
         ["kickstart", ...(action === "restart" ? ["-k"] : []), serviceTarget],
         deadline,
+        args.beforeEffect,
       );
       if (await needsLaunchAgentBootstrap(start, serviceTarget, assertCurrent, deadline)) {
         await bootstrapAndStart({ skipEnable });
