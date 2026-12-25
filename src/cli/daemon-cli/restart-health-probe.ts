@@ -569,7 +569,12 @@ export async function inspectGatewayPortHealth(params: {
             !listenerOwnedByRuntimePid({ listener, runtimePid: expectedListenerPid }),
         )))
   ) {
-    return { portUsage, healthy: false };
+    return {
+      portUsage,
+      healthy: false,
+      probeError:
+        "Skipped health probe: could not verify listener ownership. Run openclaw gateway status --deep.",
+    };
   }
   const { reachable, probeError } = await confirmGatewayReachable({
     port: params.port,

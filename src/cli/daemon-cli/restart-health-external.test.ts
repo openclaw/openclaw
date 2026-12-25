@@ -99,6 +99,10 @@ it.each([4400, undefined])(
 
     expect(snapshot.healthy).toBe(false);
     expect(callGateway).not.toHaveBeenCalled();
+    const { renderGatewayPortHealthDiagnostics } = await import("./restart-health.js");
+    const diagnostic = renderGatewayPortHealthDiagnostics(snapshot).join("\n");
+    expect(diagnostic).toContain("could not verify listener ownership");
+    expect(diagnostic).toContain("openclaw gateway status --deep");
   },
 );
 
