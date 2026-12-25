@@ -1073,7 +1073,7 @@ it("keeps a future occurrence out of History when an early manual run is permane
     ownerProfileId: "fixture-operator",
   });
   apply(
-    { status: "error", errorClassification: { kind: "permanent" } },
+    { status: "error", errorClassification: { kind: "permanent" }, executionStarted: false },
     { scheduleMode: "preserve" },
   );
   expect(job.enabled).toBe(false);
