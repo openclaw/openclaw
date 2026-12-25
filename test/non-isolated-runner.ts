@@ -36,6 +36,7 @@ import {
 import { type JsdomResourceTracking, trackJsdomResources } from "./jsdom-resources.ts";
 import { trackNativeSdkTestGraph } from "./native-sdk-test-graph.ts";
 import { repositoryTestApiPublications } from "./repository-test-api-publications.ts";
+import { markTestRunnerDrainsDatabases } from "./setup-removed-databases.ts";
 import {
   drainSqliteTestAgentOwner,
   drainSqliteTestSingletons,
@@ -483,6 +484,11 @@ async function drainMockerResolveMocks(mocker: ModuleMocker | undefined): Promis
 
 export default class OpenClawNonIsolatedRunner extends TestRunner {
   declare onTaskUpdate: VitestTestRunner["onTaskUpdate"];
+
+  constructor(...args: ConstructorParameters<typeof TestRunner>) {
+    super(...args);
+    markTestRunnerDrainsDatabases();
+  }
 
   override importFile(...args: Parameters<TestRunner["importFile"]>) {
     // Vitest does not await onCollectStart's queue notification. Track resources
