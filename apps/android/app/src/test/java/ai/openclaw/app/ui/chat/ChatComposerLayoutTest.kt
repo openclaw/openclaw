@@ -67,6 +67,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.MediaStore
@@ -5163,7 +5164,7 @@ class ChatComposerLayoutTest {
         assertEquals(ChatComposerSendStartResult.Unavailable, model.chatComposerState.beginSend(owner).result)
       }
 
-      release.complete(listOf(attachment))
+      release.complete(attachment)
       composeRule.waitUntil {
         composeRule.runOnIdle { model.chatComposerState.attachments.value[owner] == listOf(attachment) }
       }
@@ -5196,6 +5197,72 @@ class ChatComposerLayoutTest {
       composeRule.onNodeWithText(attachment.fileName).assertDoesNotExist()
       composerEditor().assertTextEquals(caption)
       composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
+    }
+  }
+
+  @Test
+  fun filesPickerExplainsRejectedTypeAndKeepsTheDraftForTheNextPick() {
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),
+    )
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
+    val model = showChat(viewportHeight = { 720.dp })
+    val owner = model.captureChatShareOwner()
+    val existing = PendingAttachment("existing", "existing.pdf", "application/pdf", "YQ==")
+    val caption = "Keep this draft"
+    val directory = File(app.cacheDir, "chat-files").apply { mkdirs() }
+    val rejected = File.createTempFile("notes-", ".txt", directory)
+    val supported = File.createTempFile("sheet-", ".csv", directory)
+    val warning = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
+
+    fun pick(file: File?) {
+      composeRule.onNodeWithContentDescription(nativeString("Add attachment")).performClick()
+      composeRule.onNode(hasText(nativeString("Files")) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+      val request = checkNotNull(shadowOf(chatActivity).nextStartedActivityForResult)
+      assertEquals(Intent.ACTION_OPEN_DOCUMENT, request.intent.action)
+      assertEquals(listOf("*/*"), request.intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList())
+      val data = file?.let { Intent().setData(FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", it)) }
+      composeRule.runOnIdle {
+        assertTrue(
+          (chatActivity as ComponentActivity).activityResultRegistry.dispatchResult(
+            request.requestCode,
+            if (data == null) Activity.RESULT_CANCELED else Activity.RESULT_OK,
+            data,
+          ),
+        )
+      }
+    }
+
+    try {
+      supported.writeText("a,b")
+      composerEditor().performTextReplacement(caption)
+      composeRule.runOnIdle { model.chatComposerState.addAttachments(owner, listOf(existing)) }
+      pick(null)
+      composeRule.onNodeWithText(warning).assertDoesNotExist()
+      pick(rejected)
+      composeRule.waitUntil { model.chatComposerState.attachmentNotices.value[owner] == ChatComposerAttachmentNotice.UnsupportedType }
+      composeRule.onNodeWithText(warning).assertIsDisplayed()
+      composerEditor().assertTextEquals(caption)
+      assertEquals(listOf(existing), model.chatComposerState.attachments.value[owner])
+      composeRule.onNodeWithContentDescription(nativeString("Dismiss attachment warning")).performClick()
+      composeRule.onNodeWithText(warning).assertDoesNotExist()
+      pick(supported)
+      composeRule.waitUntil { model.chatComposerState.attachments.value[owner]?.size == 2 }
+      composeRule.onNodeWithText(supported.name).assertIsDisplayed()
+      composerEditor().assertTextEquals(caption)
+      composeRule.runOnIdle {
+        val request = requireNotNull(model.chatComposerState.beginSend(owner).request)
+        try {
+          assertEquals(caption, request.message)
+          assertEquals(listOf(existing.fileName, supported.name), request.attachments.map { it.fileName })
+          assertEquals("text/csv", request.attachments.last().mimeType)
+        } finally {
+          model.chatComposerState.completeSend(request, accepted = false)
+        }
+      }
+    } finally {
+      rejected.delete()
+      supported.delete()
     }
   }
 
@@ -6031,7 +6098,7 @@ class ChatComposerLayoutTest {
 
   private fun withDeferredPickerAttachment(
     caption: String,
-    assertions: (MainViewModel, PendingAttachment, CompletableDeferred<List<PendingAttachment>>) -> Unit,
+    assertions: (MainViewModel, PendingAttachment, CompletableDeferred<PendingAttachment>) -> Unit,
   ) {
     prefs.gatewayRegistry.upsert(
       GatewayRegistryEntry(
@@ -6051,13 +6118,13 @@ class ChatComposerLayoutTest {
         base64 = Base64.getEncoder().encodeToString("# Picked note".toByteArray()),
       )
     val entered = CompletableDeferred<Unit>()
-    val release = CompletableDeferred<List<PendingAttachment>>()
+    val release = CompletableDeferred<PendingAttachment>()
     composerEditor().performTextReplacement(caption)
     composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
     try {
       composeRule.runOnIdle {
         val authorization = requireNotNull(model.chatComposerState.beginMediaAcquisition(owner))
-        model.importChatComposerAttachments(owner, authorization, model.mainSessionKey.value, expectedCount = 1) {
+        model.importChatComposerAttachments(owner, authorization, model.mainSessionKey.value, listOf(Uri.EMPTY)) {
           entered.complete(Unit)
           release.await()
         }
@@ -6065,7 +6132,7 @@ class ChatComposerLayoutTest {
       composeRule.waitUntil { entered.isCompleted }
       assertions(model, attachment, release)
     } finally {
-      release.complete(emptyList())
+      release.cancel()
     }
   }
 

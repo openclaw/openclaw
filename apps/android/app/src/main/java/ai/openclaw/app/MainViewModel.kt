@@ -48,6 +48,7 @@ import ai.openclaw.app.ui.GatewayProxyAuthAction
 import ai.openclaw.app.ui.GatewaySavedAuthAction
 import ai.openclaw.app.ui.LaunchBrowserSignIn
 import ai.openclaw.app.ui.SettingsRoute
+import ai.openclaw.app.ui.chat.CHAT_COMPOSER_MAX_ATTACHMENTS
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
@@ -287,7 +288,6 @@ class MainViewModel internal constructor(
   private val prefs: SecurePrefs,
   savedStateHandle: SavedStateHandle,
   private val resolveShareMimeType: (Uri) -> String? = app.contentResolver::getType,
-  private val resolveShareDisplayName: (Uri) -> String? = { uri -> sharedAttachmentDisplayName(app.contentResolver, uri) },
   shareLaunchCapacity: Int = MAX_PENDING_CHAT_SHARES,
 ) : AndroidViewModel(app) {
   constructor(
@@ -1136,7 +1136,7 @@ class MainViewModel internal constructor(
         shareLaunchMutex.withLock {
           val request =
             withContext(Dispatchers.IO) {
-              parseShareLaunchIntent(retainedIntent, resolveShareMimeType, resolveShareDisplayName)
+              parseShareLaunchIntent(retainedIntent, resolveShareMimeType) { uri -> sharedAttachmentDisplayName(nodeApp.contentResolver, uri) }
             } ?: return@withLock
           if (!enqueueShareLaunch(request, owner)) reportShareLaunchOverflow()
         }
@@ -2014,20 +2014,32 @@ class MainViewModel internal constructor(
     owner: ChatComposerOwner,
     mediaAuthorizationId: String,
     mainSessionKey: String,
-    expectedCount: Int,
-    unsupportedCount: () -> Int = { 0 },
-    load: suspend () -> List<PendingAttachment>,
+    uris: List<Uri>,
+    load: suspend (Uri) -> PendingAttachment,
   ): Job? {
     val importId =
       chatComposerState.beginMediaImport(owner, mediaAuthorizationId, mainSessionKey) ?: return null
     return viewModelScope.launch(Dispatchers.IO) {
       try {
-        val loaded = runCatchingCancellable { load() }.getOrDefault(emptyList())
+        var unsupportedCount = 0
+        val loaded =
+          uris.take(CHAT_COMPOSER_MAX_ATTACHMENTS).mapNotNull { uri ->
+            try {
+              load(uri)
+            } catch (err: CancellationException) {
+              throw err
+            } catch (_: UnsupportedSharedAttachmentException) {
+              unsupportedCount += 1
+              null
+            } catch (_: Exception) {
+              null
+            }
+          }
         chatComposerState.completeMediaImport(
           importId = importId,
           candidates = loaded,
-          failedCount = (expectedCount - loaded.size).coerceAtLeast(0),
-          unsupportedCount = unsupportedCount().coerceAtLeast(0),
+          failedCount = uris.size - loaded.size,
+          unsupportedCount = unsupportedCount,
         )
       } catch (err: CancellationException) {
         chatComposerState.cancelMediaImport(importId)

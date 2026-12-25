@@ -11,7 +11,6 @@ import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.R
 import ai.openclaw.app.SessionCatalog
-import ai.openclaw.app.UnsupportedSharedAttachmentException
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
@@ -830,27 +829,8 @@ internal fun ChatScreen(
     }
     val importOwner =
       if (shouldMigrateComposerDraft(lease.owner, currentPickerOwner, currentPickerMainSessionKey)) currentPickerOwner else lease.owner
-    var unsupportedCount = 0
-    viewModel.importChatComposerAttachments(
-      owner = importOwner,
-      mediaAuthorizationId = lease.authorizationId,
-      mainSessionKey = currentPickerMainSessionKey,
-      expectedCount = uris.size,
-      unsupportedCount = { unsupportedCount },
-    ) {
-      unsupportedCount = 0
-      uris.take(CHAT_COMPOSER_MAX_ATTACHMENTS).mapNotNull { uri ->
-        try {
-          loadPickedMediaOrDocumentAttachment(resolver, uri)
-        } catch (err: CancellationException) {
-          throw err
-        } catch (_: UnsupportedSharedAttachmentException) {
-          unsupportedCount += 1
-          null
-        } catch (_: Exception) {
-          null
-        }
-      }
+    viewModel.importChatComposerAttachments(importOwner, lease.authorizationId, currentPickerMainSessionKey, uris) { uri ->
+      loadPickedMediaOrDocumentAttachment(resolver, uri)
     }
   }
   val pickImages =
@@ -904,6 +884,10 @@ internal fun ChatScreen(
 
       ChatComposerAttachmentNotice.UnsupportedType -> {
         nativeText("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
+      }
+
+      ChatComposerAttachmentNotice.MixedOmissions -> {
+        nativeText("Some files have unsupported types. Other attachments could not be added.")
       }
 
       ChatComposerAttachmentNotice.Image -> {
@@ -979,22 +963,12 @@ internal fun ChatScreen(
       // have been merged together, and disposal before this point leaves the head for retry.
       inputDrafts[ownerSnapshot] =
         mergeSharedChatText(sharedText = staged.text, currentInput = inputDrafts[ownerSnapshot])
-      val admissionOmissions = composerState.addAttachments(ownerSnapshot, staged.attachments)
-      val capOrBudgetOmissions =
-        (staged.droppedAttachmentCount - staged.unsupportedAttachmentCount).coerceAtLeast(0) + admissionOmissions
-      val notice =
-        chatAttachmentOmissionNotice(
-          unsupportedCount = staged.unsupportedAttachmentCount,
-          otherFailureCount = staged.failedAttachmentCount + capOrBudgetOmissions,
-        )
-      if (notice == ChatComposerAttachmentNotice.UnsupportedType) {
-        composerState.reportUnsupportedAttachment(ownerSnapshot, staged.unsupportedAttachmentCount)
-      } else if (notice == ChatComposerAttachmentNotice.Attachment) {
-        composerState.reportAttachmentOmission(
-          ownerSnapshot,
-          staged.failedAttachmentCount + staged.droppedAttachmentCount + admissionOmissions,
-        )
-      }
+      composerState.addAttachments(
+        ownerSnapshot,
+        staged.attachments,
+        omittedBeforeAdmission = staged.failedAttachmentCount + staged.droppedAttachmentCount,
+        unsupportedCount = staged.unsupportedAttachmentCount,
+      )
       viewModel.acknowledgeChatShareDraft(share.id, ownerSnapshot)
     }
   }
@@ -1440,9 +1414,6 @@ internal fun ChatScreen(
           }
         },
         onPickFile = {
-          // The allowlist still decides admission. An unfiltered picker lets an
-          // unsupported file be chosen so the composer can say so, instead of
-          // greying it out with no explanation.
           pickAttachment(filePickerOwnerCheckpoint) { pickMediaOrDocument.launch(arrayOf("*/*")) }
         },
         onLocation = { location ->

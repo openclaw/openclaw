@@ -1,5 +1,6 @@
 package ai.openclaw.app
 
+import android.content.ClipDescription
 import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
@@ -101,7 +102,12 @@ fun parseAssistantLaunchIntent(intent: Intent?): AssistantLaunchRequest? {
 fun parseShareLaunchIntent(
   intent: Intent?,
   resolveMimeType: (Uri) -> String?,
-  resolveDisplayName: (Uri) -> String? = { null },
+): ShareLaunchRequest? = parseShareLaunchIntent(intent, resolveMimeType) { null }
+
+internal fun parseShareLaunchIntent(
+  intent: Intent?,
+  resolveMimeType: (Uri) -> String?,
+  resolveDisplayName: (Uri) -> String?,
 ): ShareLaunchRequest? {
   val action = intent?.action ?: return null
   if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return null
@@ -134,24 +140,20 @@ fun parseShareLaunchIntent(
     (streamUris + clipUris)
       .filter { uri -> uri.scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true) }
       .distinct()
-  val fallbackMimeType =
-    sharedAttachmentMimeTypeForAdmission(intent.type)
-      ?.takeIf { sharedAttachmentKindForMimeType(it) != null }
   val resolved = mutableListOf<SharedAttachment>()
   var unsupportedAttachmentCount = 0
   for (uri in validUris) {
-    // Once the cap is full, further files are limit omissions, not type rejections.
     if (resolved.size >= MAX_SHARED_ATTACHMENT_COUNT) break
-    val providerMimeType = optionalShareMetadata { normalizeSharedAttachmentMimeType(resolveMimeType(uri)) }
+    val providerMimeType = optionalShareMetadata { resolveMimeType(uri) }
     val mimeType =
-      sharedAttachmentMimeTypeForAdmission(providerMimeType ?: fallbackMimeType) {
+      sharedAttachmentMimeTypeForAdmission(providerMimeType, intent.type) {
         optionalShareMetadata { resolveDisplayName(uri) }
       }
-    val kind =
-      sharedAttachmentKindForMimeType(mimeType) ?: run {
-        unsupportedAttachmentCount += 1
-        continue
-      }
+    val kind = sharedAttachmentKindForMimeType(mimeType)
+    if (kind == null) {
+      unsupportedAttachmentCount += 1
+      continue
+    }
     resolved += SharedAttachment(uri = uri, kind = kind, mimeType = requireNotNull(mimeType))
   }
   if (text == null && validUris.isEmpty()) return null
@@ -163,7 +165,6 @@ fun parseShareLaunchIntent(
   )
 }
 
-/** A picked or shared file is outside the curated allowlist from #110941. */
 internal class UnsupportedSharedAttachmentException : IllegalStateException("unsupported attachment")
 
 internal fun sharedAttachmentKindForMimeType(mimeType: String?): SharedAttachmentKind? {
@@ -179,38 +180,33 @@ internal fun sharedAttachmentKindForMimeType(mimeType: String?): SharedAttachmen
   }
 }
 
-/**
- * Maps provider MIME aliases onto the allowlisted type, and uses a display-name
- * extension only when the provider says nothing more specific than octet-stream.
- * Extensions cannot admit a type that is not already on the allowlist.
- */
 internal fun sharedAttachmentMimeTypeForAdmission(
   rawMimeType: String?,
-  displayName: () -> String? = { null },
+  fallbackMimeType: String?,
+  displayName: () -> String?,
 ): String? {
-  val canonical = canonicalSharedAttachmentMimeType(rawMimeType)
-  if (canonical != null && canonical != "application/octet-stream") return canonical
-  return allowlistedDocumentMimeTypeForDisplayName(displayName()) ?: canonical
+  val provider = canonicalSharedAttachmentMimeType(rawMimeType)
+  val fallback = canonicalSharedAttachmentMimeType(fallbackMimeType)
+  when (val primary = provider ?: fallback) {
+    null, "*/*", "application/octet-stream", "text/*", "application/*" -> Unit
+    else -> return primary
+  }
+  val filters = listOfNotNull(provider, fallback).filterNot { it == "application/octet-stream" }
+  val extensions =
+    ALLOWLISTED_DOCUMENT_EXTENSIONS.filterValues { documentType ->
+      filters.all { ClipDescription.compareMimeTypes(documentType, it) }
+    }
+  if (extensions.isEmpty()) return null
+  return displayName()?.trim()?.substringAfterLast('.', "")?.lowercase(Locale.US)?.let(extensions::get)
 }
 
-internal fun canonicalSharedAttachmentMimeType(mimeType: String?): String? {
+private fun canonicalSharedAttachmentMimeType(mimeType: String?): String? {
   val normalized = normalizeSharedAttachmentMimeType(mimeType) ?: return null
   return when (normalized) {
     "text/comma-separated-values", "text/x-csv" -> "text/csv"
     "text/x-markdown" -> "text/markdown"
     else -> normalized
   }
-}
-
-internal fun allowlistedDocumentMimeTypeForDisplayName(displayName: String?): String? {
-  val trimmed = displayName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-  val extension =
-    trimmed
-      .substringAfterLast('.', "")
-      .lowercase(Locale.US)
-      .takeIf { it.isNotEmpty() && !trimmed.equals(it, ignoreCase = true) }
-      ?: return null
-  return ALLOWLISTED_DOCUMENT_EXTENSIONS[extension]
 }
 
 internal fun sharedAttachmentDisplayName(

@@ -190,18 +190,15 @@ class ShareLaunchTest {
   }
 
   @Test
-  fun rejectsWildcardAudioWhenProviderMimeIsUnknown() {
-    val audio = Uri.parse("content://media/shared/unknown")
-    val parsed =
-      parseShare(
-        Intent(Intent.ACTION_SEND)
-          .setType("audio/*")
-          .putExtra(Intent.EXTRA_STREAM, audio),
-      )
-
-    requireNotNull(parsed)
-    assertEquals(emptyList<SharedAttachment>(), parsed.attachments)
-    assertEquals(1, parsed.droppedAttachmentCount)
+  fun onlyImageWildcardIsAdmittedWhenProviderMimeIsUnknown() {
+    val file = Uri.parse("content://media/shared/unknown")
+    for (type in listOf("image/*", "audio/*", "video/*")) {
+      val intent = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, file)
+      val parsed = requireNotNull(parseShareLaunchIntent(intent, { null }) { "report.csv" })
+      val expected = if (type == "image/*") listOf(SharedAttachment(file, SharedAttachmentKind.Image, type)) else emptyList()
+      assertEquals(expected, parsed.attachments)
+      assertEquals(if (type == "image/*") 0 else 1, parsed.droppedAttachmentCount)
+    }
   }
 
   @Test
@@ -263,93 +260,80 @@ class ShareLaunchTest {
         audio to "audio/mpeg",
         document to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       )
-    val parsed =
-      parseShare(
-        intent =
-          Intent(Intent.ACTION_SEND_MULTIPLE)
-            .setType("*/*")
-            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(image, audio, document)),
-        mimeTypes = mimeTypes,
-      )
+    for (envelope in listOf("*/*", "image/png")) {
+      val parsed =
+        parseShare(
+          intent =
+            Intent(Intent.ACTION_SEND_MULTIPLE)
+              .setType(envelope)
+              .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(image, audio, document)),
+          mimeTypes = mimeTypes,
+        )
 
-    requireNotNull(parsed)
-    assertEquals(
-      listOf(SharedAttachmentKind.Image, SharedAttachmentKind.Audio, SharedAttachmentKind.Document),
-      parsed.attachments.map(SharedAttachment::kind),
-    )
+      requireNotNull(parsed)
+      assertEquals(
+        listOf(SharedAttachmentKind.Image, SharedAttachmentKind.Audio, SharedAttachmentKind.Document),
+        parsed.attachments.map(SharedAttachment::kind),
+      )
+    }
   }
 
   @Test
-  fun acceptsCsvWhenProviderReportsCommaSeparatedValues() {
-    val sheet = Uri.parse("content://docs/shared/sample.csv")
-    val parsed =
-      parseShare(
-        intent =
-          Intent(Intent.ACTION_SEND)
-            .setType("text/comma-separated-values")
-            .putExtra(Intent.EXTRA_STREAM, sheet),
-        mimeTypes = mapOf(sheet to "text/comma-separated-values"),
-      )
-
-    requireNotNull(parsed)
-    assertEquals(SharedAttachmentKind.Document, parsed.attachments.single().kind)
-    assertEquals("text/csv", parsed.attachments.single().mimeType)
-    assertEquals(0, parsed.droppedAttachmentCount)
+  fun acceptsCsvAliasesAndAllowlistedNamesFromGenericProviders() {
+    val file = Uri.parse("content://docs/shared/42")
+    for (type in listOf("text/comma-separated-values", "text/x-csv", "application/octet-stream", "*/*", null)) {
+      val intent = Intent(Intent.ACTION_SEND).setType("*/*").putExtra(Intent.EXTRA_STREAM, file)
+      val parsed =
+        requireNotNull(
+          parseShareLaunchIntent(intent, { type }) {
+            if (type == "text/x-csv" || type == "text/comma-separated-values") throw AssertionError("Unexpected display name lookup")
+            "Report.CSV"
+          },
+        )
+      assertEquals(listOf(SharedAttachment(file, SharedAttachmentKind.Document, "text/csv")), parsed.attachments)
+      assertEquals(0, parsed.droppedAttachmentCount)
+      assertEquals(0, parsed.unsupportedAttachmentCount)
+    }
   }
 
   @Test
-  fun rejectsJsonAndReportsTheDrop() {
-    val payload = Uri.parse("content://docs/shared/sample.json")
-    val parsed =
-      parseShare(
-        intent =
-          Intent(Intent.ACTION_SEND)
-            .setType("application/json")
-            .putExtra(Intent.EXTRA_STREAM, payload),
-        mimeTypes = mapOf(payload to "application/json"),
-        displayNames = mapOf(payload to "sample.json"),
+  fun rejectsJsonAndPlainTextWithoutOverridingSpecificMimeTypes() {
+    val file = Uri.parse("content://docs/shared/42")
+    val files =
+      listOf(
+        "application/json" to "report.csv",
+        "text/plain" to "report.md",
+        "application/octet-stream" to "data.json",
+        "application/octet-stream" to "note.txt",
       )
-
-    requireNotNull(parsed)
-    assertEquals(emptyList<SharedAttachment>(), parsed.attachments)
-    assertEquals(1, parsed.droppedAttachmentCount)
-    assertEquals(1, parsed.unsupportedAttachmentCount)
+    for ((type, name) in files) {
+      val intent = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, file)
+      val parsed = requireNotNull(parseShareLaunchIntent(intent, { type }) { name })
+      assertTrue(parsed.attachments.isEmpty())
+      assertEquals(1, parsed.droppedAttachmentCount)
+      assertEquals(1, parsed.unsupportedAttachmentCount)
+    }
+    val explicitType = Intent(Intent.ACTION_SEND).setType("application/json").putExtra(Intent.EXTRA_STREAM, file)
+    for (provider in listOf(null, "*/*", "application/octet-stream")) {
+      val parsed = requireNotNull(parseShareLaunchIntent(explicitType, { provider }) { throw AssertionError("Unexpected display name lookup") })
+      assertTrue(parsed.attachments.isEmpty())
+      assertEquals(1, parsed.droppedAttachmentCount)
+      assertEquals(1, parsed.unsupportedAttachmentCount)
+    }
   }
 
   @Test
-  fun acceptsOctetStreamWhenDisplayNameIsAnAllowlistedDocument() {
-    val sheet = Uri.parse("content://docs/shared/sheet")
-    val parsed =
-      parseShare(
-        intent =
-          Intent(Intent.ACTION_SEND)
-            .setType("application/octet-stream")
-            .putExtra(Intent.EXTRA_STREAM, sheet),
-        mimeTypes = mapOf(sheet to "application/octet-stream"),
-        displayNames = mapOf(sheet to "sample.csv"),
-      )
-
-    requireNotNull(parsed)
-    assertEquals("text/csv", parsed.attachments.single().mimeType)
-    assertEquals(0, parsed.droppedAttachmentCount)
-  }
-
-  @Test
-  fun rejectsOctetStreamJsonEvenWhenTheDisplayNameSaysJson() {
-    val payload = Uri.parse("content://docs/shared/blob")
-    val parsed =
-      parseShare(
-        intent =
-          Intent(Intent.ACTION_SEND)
-            .setType("application/octet-stream")
-            .putExtra(Intent.EXTRA_STREAM, payload),
-        mimeTypes = mapOf(payload to "application/octet-stream"),
-        displayNames = mapOf(payload to "sample.json"),
-      )
-
-    requireNotNull(parsed)
-    assertEquals(emptyList<SharedAttachment>(), parsed.attachments)
-    assertEquals(1, parsed.droppedAttachmentCount)
+  fun infersOnlyDocumentsMatchingBothWildcardFamilies() {
+    val file = Uri.parse("content://docs/shared/42")
+    val intent = Intent(Intent.ACTION_SEND).setType("text/*").putExtra(Intent.EXTRA_STREAM, file)
+    for ((name, expected) in listOf("report.csv" to "text/csv", "notes.md" to "text/markdown", "report.pdf" to null)) {
+      val parsed = requireNotNull(parseShareLaunchIntent(intent, { null }) { name })
+      assertEquals(listOfNotNull(expected), parsed.attachments.map(SharedAttachment::mimeType))
+      assertEquals(if (expected == null) 1 else 0, parsed.unsupportedAttachmentCount)
+    }
+    val conflicting = requireNotNull(parseShareLaunchIntent(intent, { "application/*" }) { "report.pdf" })
+    assertTrue(conflicting.attachments.isEmpty())
+    assertEquals(1, conflicting.unsupportedAttachmentCount)
   }
 
   @Test
@@ -574,11 +558,5 @@ class ShareLaunchTest {
   private fun parseShare(
     intent: Intent,
     mimeTypes: Map<Uri, String> = emptyMap(),
-    displayNames: Map<Uri, String> = emptyMap(),
-  ): ShareLaunchRequest? =
-    parseShareLaunchIntent(
-      intent,
-      { uri -> mimeTypes[uri] },
-      { uri -> displayNames[uri] },
-    )
+  ): ShareLaunchRequest? = parseShareLaunchIntent(intent) { uri -> mimeTypes[uri] }
 }

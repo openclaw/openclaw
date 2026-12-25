@@ -4,6 +4,7 @@ import ai.openclaw.app.ChatDraft
 import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.ChatShareDraft
 import ai.openclaw.app.SharedAttachment
+import ai.openclaw.app.UnsupportedSharedAttachmentException
 import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES
@@ -498,12 +499,11 @@ internal suspend fun stageChatShareDraft(
       val candidate = loadAttachment(sharedAttachment)
       val admission = admitChatAttachments(attachments, listOf(candidate))
       attachments += admission.accepted
-      // A size or count omission is not a type rejection.
       droppedAttachmentCount += admission.omittedCount
     } catch (error: CancellationException) {
       // Screen disposal must leave the queue head unacknowledged for the next ChatScreen.
       throw error
-    } catch (_: ai.openclaw.app.UnsupportedSharedAttachmentException) {
+    } catch (_: UnsupportedSharedAttachmentException) {
       droppedAttachmentCount += 1
       unsupportedAttachmentCount += 1
     } catch (_: Exception) {
@@ -518,17 +518,6 @@ internal suspend fun stageChatShareDraft(
     unsupportedAttachmentCount = unsupportedAttachmentCount,
   )
 }
-
-/** Type rejection stays distinct from a read, size, or cap failure. */
-internal fun chatAttachmentOmissionNotice(
-  unsupportedCount: Int,
-  otherFailureCount: Int,
-): ChatComposerAttachmentNotice? =
-  when {
-    otherFailureCount > 0 -> ChatComposerAttachmentNotice.Attachment
-    unsupportedCount > 0 -> ChatComposerAttachmentNotice.UnsupportedType
-    else -> null
-  }
 
 internal fun appendChatDictationTranscript(
   currentInput: String,
