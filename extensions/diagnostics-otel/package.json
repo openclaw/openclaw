@@ -20,7 +20,7 @@
     "@opentelemetry/resources": "2.12.1",
     "@opentelemetry/sdk-logs": "0.223.2",
     "@opentelemetry/sdk-metrics": "2.12.1",
-    "@opentelemetry/sdk-trace": "2.12.1",
+    "@opentelemetry/sdk-trace": "3.2.0",
     "@opentelemetry/semantic-conventions": "1.44.0"
   },
   "devDependencies": {
