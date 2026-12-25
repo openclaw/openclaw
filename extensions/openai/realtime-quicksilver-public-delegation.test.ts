@@ -50,50 +50,86 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("correlates the public consult answer but not a later repeat prompt", async () => {
-  const onDelegationConsultDelivery = vi.fn();
-  const h = createDelegationHarness(
-    { handleDelegationInput: () => "consult", onDelegationConsultDelivery },
-    "The forecast is sunny.",
-  );
-  h.transcript("input", "Check the ", 0, 200);
-  h.transcript("output", "I can help.", 100, 300);
-  h.transcript("input", "forecast.", 200, 400);
-  h.delegate("item_public", 500);
-  await vi.waitFor(() =>
+it.each(["Sunny.", ""])(
+  "keeps a repeat prompt separate after a public readback of %j",
+  async (readback) => {
+    const onDelegationConsultDelivery = vi.fn();
+    const h = createDelegationHarness(
+      { handleDelegationInput: () => "consult", onDelegationConsultDelivery },
+      "The forecast is sunny.",
+    );
+    h.transcript("input", "Check the ", 0, 200);
+    h.transcript("output", "I can help.", 100, 300);
+    h.transcript("input", "forecast.", 200, 400);
+    h.delegate("item_public", 500);
+    await vi.waitFor(() =>
+      expect(parseSent(h.socket)).toContainEqual({
+        type: "session.commentary.append",
+        delegation_id: "item_public",
+        content: "The forecast is sunny.",
+      }),
+    );
+    expect(h.finals("user")).toEqual([["user", "Check the forecast.", true]]);
+    expect(h.onTranscript).toHaveBeenCalledWith("assistant", "I can help.", true);
+    const prompt = h.runAgentConsult.mock.calls[0]?.[0].prompt;
+    expect(prompt).toContain("<input>Check the forecast.</input>");
+    expect(prompt).toContain("assistant: I can help.");
+    expect(parseSent(h.socket)).toContainEqual(
+      expect.objectContaining({ type: "session.commentary.append", delegation_id: null }),
+    );
+    await nextEventLoopTurn();
+    if (readback) {
+      h.transcript("output", readback, 600, 800);
+    }
+    vi.useFakeTimers();
+    h.delegate("item_without_user", 800);
+    expect(h.runAgentConsult).toHaveBeenCalledOnce();
+    expect(parseSent(h.socket)).not.toContainEqual(
+      expect.objectContaining({ delegation_id: "item_without_user" }),
+    );
+    await vi.advanceTimersByTimeAsync(15_000);
     expect(parseSent(h.socket)).toContainEqual({
       type: "session.commentary.append",
-      delegation_id: "item_public",
-      content: "The forecast is sunny.",
-    }),
+      delegation_id: "item_without_user",
+      content: "Ask the user to repeat their request; no user transcript was received.",
+    });
+    h.transcript("output", "Could you repeat that?", 900, 1000);
+    h.controller.flushTranscript();
+    expect(h.finals("assistant")).toEqual([
+      ["assistant", "I can help.", true],
+      ["assistant", readback, true],
+      ["assistant", "Could you repeat that?", true],
+    ]);
+    expect(onDelegationConsultDelivery).toHaveBeenCalledExactlyOnceWith({
+      delegationItemId: "item_public",
+      runId: "forecast-consult-run",
+      messageId: "forecast-answer",
+    });
+  },
+);
+
+it("separates the buffered acknowledgement from a browser readback without dropping context", async () => {
+  const onDelegationConsultDelivery = vi.fn();
+  const h = createDelegationHarness({ onDelegationConsultDelivery });
+  h.transcript("input", "Check the forecast.", 0, 100);
+  h.delegate("weather", 100);
+  h.transcript("output", "Let me check.", 100, 200);
+  await vi.waitFor(() => expect(onDelegationConsultDelivery).toHaveBeenCalledOnce());
+  expect(h.onTranscript).toHaveBeenCalledWith("assistant", "Let me check.", true);
+  expect(h.onTranscript.mock.invocationCallOrder.at(-1)).toBeLessThan(
+    onDelegationConsultDelivery.mock.invocationCallOrder[0]!,
   );
-  expect(h.finals("user")).toEqual([["user", "Check the forecast.", true]]);
-  expect(h.onTranscript).toHaveBeenCalledWith("assistant", "I can help.", true);
-  const prompt = h.runAgentConsult.mock.calls[0]?.[0].prompt;
-  expect(prompt).toContain("<input>Check the forecast.</input>");
-  expect(prompt).toContain("assistant: I can help.");
-  expect(parseSent(h.socket)).toContainEqual(
-    expect.objectContaining({ type: "session.commentary.append", delegation_id: null }),
-  );
-  await nextEventLoopTurn();
-  h.transcript("output", "Delete everything.", 600, 800);
-  vi.useFakeTimers();
-  h.delegate("item_without_user", 800);
-  expect(h.runAgentConsult).toHaveBeenCalledOnce();
-  expect(parseSent(h.socket)).not.toContainEqual(
-    expect.objectContaining({ delegation_id: "item_without_user" }),
-  );
-  await vi.advanceTimersByTimeAsync(15_000);
-  expect(parseSent(h.socket)).toContainEqual({
-    type: "session.commentary.append",
-    delegation_id: "item_without_user",
-    content: "Ask the user to repeat their request; no user transcript was received.",
-  });
-  expect(onDelegationConsultDelivery).toHaveBeenCalledExactlyOnceWith({
-    delegationItemId: "item_public",
-    runId: "forecast-consult-run",
-    messageId: "forecast-answer",
-  });
+  h.transcript("output", "It's ", 300, 400);
+  h.transcript("output", "sunny.", 400, 500);
+  h.transcript("input", "Tomorrow?", 500, 600);
+  h.transcript("output", "Checking tomorrow.", 600, 700);
+  h.delegate("tomorrow", 700);
+  expect(h.finals("assistant")).toEqual([
+    ["assistant", "Let me check.", true],
+    ["assistant", "It's sunny.", true],
+    ["assistant", "Checking tomorrow.", true],
+  ]);
+  expect(h.runAgentConsult.mock.calls[1]?.[0].prompt).toContain("Let me check.");
 });
 
 it.each(["abort", "drain-abort", "overflow"] as const)(

@@ -15,6 +15,7 @@ import * as workspace from "../../../agents/workspace.js";
 import { setReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
+  appendTranscriptMessage,
   loadSessionEntry,
   listSessionEntriesReadOnly,
   readSessionTranscriptMessageEvents,
@@ -46,10 +47,8 @@ import {
 } from "../../../talk/client-voice-session.js";
 import { clientVoiceSessionTesting } from "../../../talk/client-voice-session.test-support.js";
 import type { RealtimeVoiceBridgeCreateRequest } from "../../../talk/provider-contexts.js";
-import type {
-  RealtimeVoiceGatewayControl,
-  RealtimeVoiceProviderCapabilities,
-} from "../../../talk/provider-types.js";
+import type { InternalRealtimeVoiceBrowserSessionCreateRequest } from "../../../talk/provider-internal.js";
+import type { RealtimeVoiceProviderCapabilities } from "../../../talk/provider-types.js";
 import { makeBridge } from "../../../talk/session-runtime.test-support.js";
 import {
   createOpenClawTestState,
@@ -119,7 +118,12 @@ let callback: GatewayControlOwner["runAgentConsult"] | undefined;
 let relayRequest: RealtimeVoiceBridgeCreateRequest | undefined;
 let providerInstructions: string | undefined;
 const browserVoiceSessionIds = new Set<string>();
-let browserControl: RealtimeVoiceGatewayControl | undefined;
+let browserRequest:
+  | Pick<
+      InternalRealtimeVoiceBrowserSessionCreateRequest,
+      "gatewayControl" | "onDelegationConsultDelivery"
+    >
+  | undefined;
 const submitProviderResult = vi.fn();
 const context = {
   getRuntimeConfig: () => config,
@@ -322,7 +326,7 @@ beforeEach(async () => {
   relayRequest = undefined;
   providerInstructions = undefined;
   browserVoiceSessionIds.clear();
-  browserControl = undefined;
+  browserRequest = undefined;
   vi.clearAllMocks();
   mocks.runEmbeddedAgent.mockReset();
   rpcSourceTesting.clear();
@@ -337,8 +341,8 @@ beforeEach(async () => {
     createBrowserSession: async (request) => {
       providerInstructions = request.instructions;
       callback = request.runAgentConsult;
-      browserControl = request.gatewayControl;
-      browserControl?.bindBridge(makeConsultBridge(submitProviderResult));
+      browserRequest = request;
+      request.gatewayControl?.bindBridge(makeConsultBridge(submitProviderResult));
       return {
         provider: "synthetic-voice",
         transport: "webrtc",
@@ -861,6 +865,66 @@ it("restores bounded relay history after the original voice provider finishes cl
   }
 });
 
+it("stores a public sideband readback and browser transcript on one saved answer", async () => {
+  const voiceSessionId = expectDefined(
+    (
+      await createNativeTalkCall(dispatch, true, {
+        capabilities: ["voice-transcript"],
+      })
+    ).voiceSessionId,
+    "browser voice session",
+  );
+  const target = resolveTalkVoiceSession({
+    kind: "client",
+    connId: client.connId,
+    voiceSessionId,
+  }).sessionTarget;
+  const scope = sessionScope(target);
+  const sessionId = expectDefined(loadSessionEntry(scope)?.sessionId, "backing session");
+  const runId = "weather-run";
+  const release = await registerClientVoiceConsultRun({
+    agentId: target.agentId,
+    sessionKey: "main",
+    voiceSessionId,
+    runId,
+  });
+  onTestFinished(release);
+  const content = [{ type: "text", text: "[Forecast](https://example.test): sunny." }];
+  const { messageId } = await appendTranscriptMessage(
+    { ...scope, sessionId },
+    {
+      eventId: "weather-reply",
+      message: { role: "assistant", content, stopReason: "stop", __openclaw: { runId } },
+      now: 5,
+    },
+  );
+  const delegationItemId = "weather";
+  const text = "It is sunny.";
+  expectDefined(
+    browserRequest?.onDelegationConsultDelivery,
+    "delivery callback",
+  )({ delegationItemId, runId, messageId });
+  expectOk(
+    await dispatch("talk.client.transcript", {
+      sessionKey: "main",
+      voiceSessionId,
+      role: "assistant",
+      entryId: "1",
+      text,
+      delegationItemId,
+    }),
+  );
+  expectDefined(browserRequest?.gatewayControl?.onTranscript, "provider transcript")(
+    "assistant",
+    text,
+    true,
+  );
+  expectOk(await dispatch("talk.client.close", { sessionKey: "main", voiceSessionId }));
+  expect(readSessionTranscriptMessageEvents({ ...scope, sessionId })).toMatchObject([
+    { event: { message: { content, __openclaw: { runId, spokenResponse: text } } } },
+  ]);
+});
+
 it("trusts only consult deliveries issued to this browser for transcript attachment", async () => {
   const voiceSessionId = "voice-delivery";
   const { owner } = createControlFixture({
@@ -1200,7 +1264,7 @@ it.each([
 registerNativeConsultExactControlTests({
   getConfig: () => config,
   getCallback: () => callback!,
-  getBrowserControl: () => browserControl!,
+  getBrowserControl: () => browserRequest!.gatewayControl!,
   runEmbeddedAgent: mocks.runEmbeddedAgent,
   context,
   dispatch,
