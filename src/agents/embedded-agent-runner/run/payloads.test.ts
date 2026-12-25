@@ -226,6 +226,8 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
       toolMetas: [ran],
       earlier: [{ text: note }],
     },
+    { name: "a lone final marker", text: `${note} <final/>`, toolMetas: [ran], earlier: [] },
+    { name: "an unclosed final tag", text: `<final>${note}`, toolMetas: [ran], earlier: [] },
     {
       name: "a quoted final tag",
       text: `${note} \`<final>x</final>\``,
@@ -256,6 +258,10 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
         assistantMessageIndex: 2,
       });
       expect(payloads).toMatchObject([...earlier, { text: "Both files are fine." }]);
+      const keepsNote = earlier.some((payload) => payload.text === note);
+      expect(getReplyPayloadMetadata(payloads.at(-1) ?? {})?.precedingInputNoteIndexes).toEqual(
+        keepsNote ? [0] : [0, 1],
+      );
     },
   );
 

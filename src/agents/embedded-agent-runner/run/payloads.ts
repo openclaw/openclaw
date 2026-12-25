@@ -484,8 +484,11 @@ export function buildEmbeddedRunPayloads(params: {
     }
   };
   let textStart = 0;
+  let messageStart = 0;
+  const noteIndexes: number[] = [];
   for (const segment of params.answerSegments ?? []) {
     const replyStart = replyItems.length;
+    const endsInNote = endsInToolNarration(segment, params.toolMetas ?? []);
     appendSegmentAnswer({
       assistantTexts: params.assistantTexts.slice(textStart, segment.textEnd),
       lastAssistant: segment.lastAssistant,
@@ -493,12 +496,16 @@ export function buildEmbeddedRunPayloads(params: {
       assistantMessageIndex: segment.messageEnd,
       keptAnswer: segment.keptAnswer,
       sourceReplyDeliveryState: segment.sourceReplyDeliveryState,
-      omitAssistantText: endsInToolNarration(segment, params.toolMetas ?? []),
+      omitAssistantText: endsInNote,
     });
     for (const reply of replyItems.slice(replyStart)) {
       setReplyPayloadMetadata(reply, { precedingInputAnswer: true });
     }
     textStart = segment.textEnd;
+    for (; messageStart < segment.messageEnd + Number(endsInNote); messageStart += 1) {
+      noteIndexes.push(messageStart);
+    }
+    messageStart = segment.messageEnd + 1;
   }
   appendSegmentAnswer({ ...params, assistantTexts: params.assistantTexts.slice(textStart) });
   replyItems.push(...sourceReplyStateFor([...pendingAuthoredReplies]).replyItems);
@@ -538,6 +545,9 @@ export function buildEmbeddedRunPayloads(params: {
         ...item,
         text: trimTextPreservingCode(item.text ?? "") || undefined,
       });
+      if (noteIndexes.length > 0) {
+        setReplyPayloadMetadata(payload, { precedingInputNoteIndexes: noteIndexes });
+      }
       if (
         item.isError === true &&
         params.sourceReplyDeliveryMode === "message_tool_only" &&

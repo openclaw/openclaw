@@ -1,15 +1,14 @@
 import type { AgentRunTimeoutPhase } from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import type { InlineCodeState } from "../../packages/markdown-core/src/code-spans.js";
 import type { FenceScanState } from "../../packages/markdown-core/src/fences.js";
-import { stripReasoningTagsFromMarkdown } from "../../packages/markdown-core/src/reasoning-tags-batch.js";
 import type { ReplyMediaAttachment } from "../auto-reply/reply-payload.js";
 import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-directives.js";
+import { findReplyEnvelope } from "../auto-reply/reply/tagged-reply-control.js";
 import type { ReasoningLevel } from "../auto-reply/thinking.js";
 import type { AgentItemEventData } from "../infra/agent-activity-events.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
 import { resolveRawAssistantAnswerText } from "../shared/assistant-answer-text.js";
 import { extractAssistantTextForPhase } from "../shared/chat-message-content.js";
-import { stripFinalTags } from "../shared/text/final-tags.js";
 import type { AcceptedSessionSpawn } from "./accepted-session-spawn.js";
 import type { LiveEditDiffProgressState } from "./embedded-agent-live-edit-diff.js";
 import type {
@@ -101,11 +100,6 @@ type AnswerSegment = {
   sourceReplyDeliveryState?: ReplyDeliveryState;
 };
 
-function hasFinalEnvelope(rawText: string): boolean {
-  const text = stripReasoningTagsFromMarkdown(rawText, { mode: "strict", scope: "all" });
-  return stripFinalTags(text) !== text;
-}
-
 export function endsInToolNarration(
   { keptAnswer, lastAssistant }: Pick<AnswerSegment, "keptAnswer" | "lastAssistant">,
   toolMetas: EmbeddedRunAttemptResult["toolMetas"],
@@ -114,7 +108,7 @@ export function endsInToolNarration(
     !keptAnswer &&
     lastAssistant.stopReason === "toolUse" &&
     !extractAssistantTextForPhase(lastAssistant, { phase: "final_answer" }) &&
-    !hasFinalEnvelope(resolveRawAssistantAnswerText(lastAssistant)) &&
+    !findReplyEnvelope(resolveRawAssistantAnswerText(lastAssistant)) &&
     lastAssistant.content.some(
       (block) =>
         block.type === "toolCall" &&

@@ -733,6 +733,7 @@ describe.each([false, true])("earlier block send outcome (routed: %s)", (routed)
 });
 
 describe.each([false, true])("voice and text in one message (routed: %s)", (routed) => {
+  const file = "https://example.com/report.pdf";
   const tts: { tagged: true; text: string; visibleText?: string } = { tagged: true, text: speech };
   const answer = (index: number, text: string | undefined, facts?: typeof tts) =>
     setReplyPayloadMetadata(
@@ -804,23 +805,40 @@ describe.each([false, true])("voice and text in one message (routed: %s)", (rout
   });
 
   it.each([
-    { name: "leaves the streamed note out of an", reply: { text: "Done." }, caption: "Done." },
+    { name: "a text answer", earlier: { text: "Done." }, notes: [], captions: ["Done."] },
+    { name: "a file", earlier: { mediaUrl: file }, notes: [0], captions: [undefined] },
     {
-      name: "keeps the streamed text of a file-only",
-      reply: { text: undefined, mediaUrl: "https://example.com/report.pdf" },
-      caption: "Checking. Done.",
+      name: "a file with streamed text",
+      earlier: { mediaUrl: file },
+      notes: [],
+      captions: ["Checking. Done."],
     },
-  ])("$name earlier answer", async ({ reply, caption }) => {
+    { name: "nothing", earlier: undefined, notes: [0], captions: [] },
+  ])("keeps old notes out of the captions after $name", async ({ earlier, notes, captions }) => {
     const sent = await run(
       () => undefined,
       async (_ctx, opts) => {
-        await opts?.onBlockReply?.(
-          setReplyPayloadMetadata({ text: "Checking. Done." }, { assistantMessageIndex: 0 }),
-        );
-        return [Object.assign(answer(0, undefined), reply), answer(2, "See you tomorrow.")];
+        for (const [index, text] of [
+          [0, "Checking. Done."],
+          [2, "See you tomorrow."],
+        ] as const) {
+          await opts?.onBlockReply?.(
+            setReplyPayloadMetadata({ text }, { assistantMessageIndex: index }),
+          );
+        }
+        return [
+          ...(earlier ? [Object.assign(answer(0, undefined), earlier)] : []),
+          answer(2, "See you tomorrow."),
+        ].map((reply) => setReplyPayloadMetadata(reply, { precedingInputNoteIndexes: notes }));
       },
     );
-    expect(sent.map((payload) => payload.text)).toEqual([caption, "See you tomorrow."]);
+    expect(sent.map((payload) => payload.text)).toEqual([...captions, "See you tomorrow."]);
+    expect(
+      vi
+        .mocked(ttsSynthesis.textToSpeechCore)
+        .mock.calls.map(([request]) => request.text)
+        .at(-1),
+    ).toBe("See you tomorrow.");
   });
 
   it.each([
@@ -843,11 +861,12 @@ describe.each([false, true])("voice and text in one message (routed: %s)", (rout
     expect(sent.map((payload) => [payload.text, payload.mediaUrl])).toEqual([
       ["Done.", audioPath],
       ...(retried ? [["Done.", undefined]] : []),
+      ...(all ? [["Done.", audioPath]] : []),
       ["See you tomorrow.", audioPath],
-      ...(retried ? [[all ? "Done." : undefined, audioPath]] : []),
+      ...(retried && !all ? [[undefined, audioPath]] : []),
     ]);
     if (retried) {
-      const recovered = sent.at(-1);
+      const recovered = sent.at(all ? 2 : -1);
       expect(recovered?.replyToId).toBe(all ? "40" : undefined);
       expect(recovered?.ttsSupplement?.visibleTextAlreadyDelivered === true).toBe(!all);
     }
