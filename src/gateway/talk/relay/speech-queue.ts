@@ -10,6 +10,8 @@ const RESPONSE_WAIT_MS = 10_000;
 type SpeechEntry = {
   owner: object;
   run: () => Array<void | Promise<void>>;
+  /** Called before the next entry runs if this one was played without being interrupted. */
+  onHeard?: () => void;
 };
 
 export type RelaySpeechHost = {
@@ -26,6 +28,8 @@ export class RelaySpeechQueue {
   private playbackEndsAt = 0;
   private entries: Array<SpeechEntry & { epoch: number | undefined }> = [];
   private timer?: ReturnType<typeof setTimeout>;
+  private onHeard?: () => void;
+  private audioStarted = false;
 
   constructor(private readonly host: RelaySpeechHost) {}
 
@@ -35,6 +39,7 @@ export class RelaySpeechQueue {
 
   noteOutputAudio(byteLength: number): void {
     this.noteResponseExpected();
+    this.audioStarted = true;
     const now = Date.now();
     this.playbackEndsAt =
       Math.max(now, this.playbackEndsAt) +
@@ -48,6 +53,7 @@ export class RelaySpeechQueue {
   noteOutputCleared(): void {
     this.respondingUntil = 0;
     this.playbackEndsAt = 0;
+    this.onHeard = undefined;
   }
 
   get hasEntries(): boolean {
@@ -83,6 +89,11 @@ export class RelaySpeechQueue {
       if (!entry) {
         return;
       }
+      if (this.audioStarted && !this.host.isContinuous()) {
+        this.onHeard?.();
+      }
+      this.onHeard = entry.onHeard;
+      this.audioStarted = false;
       const submitted = async () => {
         await Promise.all(entry.run().map((result) => Promise.resolve(result)));
       };

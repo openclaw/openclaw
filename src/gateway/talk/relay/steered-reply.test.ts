@@ -62,7 +62,7 @@ describe("steered realtime relay consults", () => {
     );
   }
 
-  function startConsult(callId: string) {
+  function startConsult(callId: string, consultRunId = `run-${callId}`) {
     request.onToolCall?.({
       itemId: `item-${callId}`,
       callId,
@@ -70,7 +70,7 @@ describe("steered realtime relay consults", () => {
       args: { question: callId },
     });
     relay.activeAgentToolCalls.set(callId, {
-      run: { runId: `run-${callId}`, sessionKey: "agent:main:main" },
+      run: { runId: consultRunId, sessionKey: "agent:main:main" },
     } as RelayAgentRunRegistration);
   }
 
@@ -234,6 +234,60 @@ describe("steered realtime relay consults", () => {
     }
     expect(results()).toEqual([["second", { result: "one" }]]);
     expect(laterTexts()).toEqual(["two", "three", "four", "There are more messages in the chat."]);
+  });
+
+  describe("closing message", () => {
+    beforeEach(() => {
+      startConsult("first", runId);
+      steer("second");
+    });
+
+    const closing = () => results().filter(([callId]) => callId === "first");
+
+    it("leaves out replies that were heard", async () => {
+      reply("The answer");
+      await playResponse();
+      reply("Halfway done");
+      await playResponse();
+      await end();
+      submit("first", { result: "Before\n\nThe answer\n\nHalfway done\n\nAll done" });
+      expect(closing()).toEqual([["first", { result: "Before\n\nAll done" }]]);
+    });
+
+    it("keeps a reply that was interrupted", async () => {
+      reply("The answer");
+      request.onAudio(Buffer.alloc(48 * PLAYBACK_MS));
+      request.onClearAudio("barge-in");
+      await end();
+      submit("first", { text: "The answer\n\nAll done" });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(closing()).toEqual([["first", { text: "The answer\n\nAll done" }]]);
+    });
+
+    it("keeps a reply that produced no audio", async () => {
+      reply("The answer");
+      await end();
+      submit("first", { result: "The answer" });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(closing()).toEqual([["first", { result: "The answer" }]]);
+    });
+
+    it("keeps a reply that was too long to be spoken in full", async () => {
+      const long = "word ".repeat(400).trim();
+      reply(long);
+      await playResponse();
+      await end();
+      submit("first", { result: long });
+      expect(closing()).toEqual([["first", { result: long }]]);
+    });
+
+    it("closes silently when everything was heard", async () => {
+      reply("The answer");
+      await playResponse();
+      await end();
+      submit("first", { result: "The answer" });
+      expect(closing()).toEqual([["first", delivered, silent]]);
+    });
   });
 
   it("submits results directly when nothing was steered", async () => {
