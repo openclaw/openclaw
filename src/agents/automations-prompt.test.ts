@@ -5,7 +5,8 @@ import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gate
 import { prepareAutomationsPrompt, preparePrivateChatAudience } from "./automations-prompt.js";
 import { promptDelta } from "./embedded-agent-runner/session-prompt-delta.js";
 
-vi.mock("../state/user-channel-identity-operations.js", () => ({
+vi.mock("../state/user-channel-identity-operations.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/user-channel-identity-operations.js")>()),
   listCanonicalUserChannelIdentities: async (profileId: string) =>
     profileId === "ana"
       ? [{ profileId, identity: { channelId: "synology-chat", accountId: "home", senderId: "5" } }]
