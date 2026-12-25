@@ -46,7 +46,7 @@ struct ChatActivityPillRow<ProgressMenu: View>: View {
                 self.scrollingPills(status: isRestoredDraft ? nil : self.status)
             }
             if isRestoredDraft, let status = self.status {
-                ChatStatusStripFace(status: status)
+                ChatStatusStripFace(status: status, hasActivityRow: hasActivities)
                     .frame(width: self.column.columnWidth)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .clipped()

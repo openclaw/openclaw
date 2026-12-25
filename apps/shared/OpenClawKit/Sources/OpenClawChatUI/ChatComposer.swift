@@ -1564,8 +1564,11 @@ extension OpenClawChatComposer {
 
     private var textMaxHeight: CGFloat {
         #if os(iOS)
-        if self.dynamicTypeSize.isAccessibilitySize, self.viewModel.composerStatuses.pill != nil {
-            return self.scaledBodyLineHeight * (self.viewModel.replyTarget == nil ? 2 : 1)
+        if self.dynamicTypeSize.isAccessibilitySize {
+            let statuses = self.viewModel.composerStatuses
+            if statuses.pill != nil || (self.isFocused && statuses.strip?.id == OpenClawChatStatus.restoredDraftID) {
+                return self.scaledBodyLineHeight * (self.viewModel.replyTarget == nil ? 2 : 1)
+            }
         }
         #endif
         #if os(macOS)

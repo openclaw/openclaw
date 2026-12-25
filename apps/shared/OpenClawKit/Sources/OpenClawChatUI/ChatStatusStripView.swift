@@ -158,6 +158,7 @@ struct ChatStatusStripView: View {
 
 struct ChatStatusStripFace: View {
     let status: OpenClawChatStatus
+    var hasActivityRow = false
     var hasDetails = false
     var showsDetails: Binding<Bool> = .constant(false)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -216,13 +217,19 @@ struct ChatStatusStripFace: View {
         .padding(.trailing, status.isWide ? ChatStatusStripMetrics.inset - 8 : ChatStatusStripMetrics.inset)
         .frame(minHeight: ChatStatusStripMetrics.height)
         .frame(maxWidth: status.isWide ? .infinity : nil)
-        .fixedSize(horizontal: false, vertical: self.dynamicTypeSize > .large)
+        .fixedSize(
+            horizontal: false,
+            vertical: self.dynamicTypeSize > .large || status.id == OpenClawChatStatus.restoredDraftID)
         // While the capsule widens, the arriving action already sits at its final place; the capsule's own
         // edge hides it until it gets there.
         .clipShape(RoundedRectangle(cornerRadius: ChatStatusStripMetrics.radius, style: .continuous))
         .modifier(CleanChatComposerSurface(cornerRadius: ChatStatusStripMetrics.radius))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-status-strip")
+    }
+
+    private var compactDraft: Bool {
+        self.status.id == OpenClawChatStatus.restoredDraftID && !self.hasActivityRow && self.dynamicTypeSize <= .large
     }
 
     private func message(_ status: OpenClawChatStatus) -> some View {
@@ -236,7 +243,7 @@ struct ChatStatusStripFace: View {
         .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .subheadline))
         .foregroundStyle(OpenClawChatTheme.assistantText)
         // Room above and below wrapped lines; one line still fits the 44 pt the action sets.
-        .padding(.vertical, 10)
+        .padding(.vertical, self.compactDraft ? 3 : 10)
         // Full width: the sentence takes the row up to the action, which keeps its own width.
         .frame(maxWidth: status.isWide ? .infinity : nil, alignment: .leading)
         .layoutPriority(1)
@@ -277,6 +284,13 @@ struct ChatStatusStripFace: View {
                 Text(verbatim: compact)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        } else if status.id == OpenClawChatStatus.restoredDraftID {
+            let reason = Text(verbatim: status.text).fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .vertical) {
+                reason
+                ScrollView { reason }
+            }
+            .frame(maxHeight: ChatStatusStripMetrics.height * 5)
         } else {
             Text(verbatim: status.text)
                 .fixedSize(horizontal: false, vertical: true)
