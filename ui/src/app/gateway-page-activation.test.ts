@@ -275,15 +275,18 @@ it("keeps a slow socket after sleep when its reply trails the fresh one", async 
   expect(wsInstances).toHaveLength(2);
 });
 
-it("keeps the full deadline for a one-time command sent during the wake check", async () => {
+it.each([
+  ["a one-time command", "chat.send", { detachedCommand: true } as const],
+  ["an approval decision", "approval.resolve", undefined],
+])("keeps the full deadline for %s sent during the wake check", async (_, method, options) => {
   const { socket, snapshot } = await connectRecovery();
   await sleepWithoutPageEvent();
   await vi.advanceTimersByTimeAsync(600);
-  const command = snapshot.client.request("chat.send", {}, { detachedCommand: true });
+  const command = snapshot.client.request(method, {}, options);
   wsInstances[1]!.emitOpen();
   await vi.advanceTimersByTimeAsync(10_000);
   expect(socket.lastClose).toBeNull();
-  const { id } = JSON.parse(socket.sent.findLast((frame) => frame.includes("chat.send"))!);
+  const { id } = JSON.parse(socket.sent.findLast((frame) => frame.includes(method))!);
   socket.emitMessage({ type: "res", id, ok: true, payload: {} });
   await expect(command).resolves.toEqual({});
   expect(wsInstances).toHaveLength(2);
@@ -303,18 +306,23 @@ it("keeps the full deadline while an accepted install awaits its result", async 
   await expect(install).resolves.toEqual({ ok: true });
 });
 
-it("drops the wake check when the tab is hidden before it ends", async () => {
+it("starts a new wake check after a quick switch away and back", async () => {
   const { socket, visibility } = await connectRecovery();
   await vi.advanceTimersByTimeAsync(300);
   window.dispatchEvent(new FocusEvent("focus"));
   await vi.advanceTimersByTimeAsync(800);
   wsInstances[1]!.emitOpen();
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(200);
   visibility.mockReturnValue("hidden");
   document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(100);
+  visibility.mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(400);
+  expect(socket.lastClose).toBeNull();
+  socket.emitMessage({ type: "res", id: healthProbes(socket).at(-1)!.id, ok: true, payload: {} });
   await vi.advanceTimersByTimeAsync(20_000);
   expect(socket.lastClose).toBeNull();
-  expect(wsInstances).toHaveLength(2);
 });
 
 it("keeps the full deadline when a stalled page still has a request uploading", async () => {

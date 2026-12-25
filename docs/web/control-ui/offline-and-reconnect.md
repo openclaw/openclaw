@@ -34,15 +34,15 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 
 ### Retry timing
 
-| Behavior                              | Timing                                                |
-| ------------------------------------- | ----------------------------------------------------- |
-| First automatic retry                 | About 1 second                                        |
-| Later retries                         | Up to 15 seconds apart, or longer if the Gateway asks |
-| Retries while the Gateway starts      | Up to 8 seconds apart, or longer if the Gateway asks  |
-| Silent connection, nothing pending    | Checked after about 60 seconds                        |
-| Silent connection, request pending    | Checked after about 5 seconds                         |
-| Return to the tab, or wake from sleep | Checked at once                                       |
-| Request with no reply or acceptance   | Connection treated as failed after 60 seconds         |
+| Behavior                                                     | Timing                                                |
+| ------------------------------------------------------------ | ----------------------------------------------------- |
+| First automatic retry                                        | About 1 second                                        |
+| Later retries                                                | Up to 15 seconds apart, or longer if the Gateway asks |
+| Retries while the Gateway starts                             | Up to 8 seconds apart, or longer if the Gateway asks  |
+| Silent connection, nothing pending                           | Checked after about 60 seconds                        |
+| Silent connection, request pending                           | Checked after about 5 seconds                         |
+| Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
+| Request with no reply or acceptance                          | Connection treated as failed after 60 seconds         |
 
 Hidden tabs do not check the connection. They recover when you return to them or
 when the network comes back.

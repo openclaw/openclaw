@@ -76,8 +76,32 @@ const WAKE_DIAL_TIMEOUT_MS = 1_500;
 const SLEEP_LOSES_REQUESTS_MS = 15_000;
 const STALE_OPENING_MS = 8_000;
 
-function isPageHidden(): boolean {
-  return typeof document !== "undefined" && document.visibilityState !== "visible";
+const pause = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+async function opensFreshSocket(url: string, signal: AbortSignal): Promise<boolean> {
+  const opened = Promise.withResolvers<boolean>();
+  const fail = () => opened.resolve(false);
+  const timeout = setTimeout(fail, WAKE_DIAL_TIMEOUT_MS);
+  const stopListening = listen(signal, "abort", fail);
+  let socket: ReturnType<typeof createBrowserGatewaySocket> | undefined;
+  try {
+    socket = createBrowserGatewaySocket(url, {
+      open: () => opened.resolve(true),
+      message: () => {},
+      error: fail,
+      close: fail,
+    });
+    return await opened.promise;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+    stopListening();
+    socket?.close(1000, "wake check");
+  }
 }
 
 function watchTime() {
@@ -578,7 +602,7 @@ export class GatewayBrowserClient {
     if (!this.connected || this.#maxInboundSilenceMs === null) {
       return;
     }
-    if (isPageHidden()) {
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") {
       this.#clearInboundSilenceProbe();
       return;
     }
@@ -657,21 +681,14 @@ export class GatewayBrowserClient {
   }
 
   #mayReplaceEarly(probe: SilenceProbe): boolean {
-    if (this.#inboundSilenceProbe === probe && isPageHidden()) {
-      this.#clearInboundSilenceProbe();
-    }
     return this.#inboundSilenceProbe === probe && this.#unrepeatable.size === 0;
   }
 
   async #replaceSilentSocket(probe: SilenceProbe): Promise<void> {
-    const pause = (ms: number) =>
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, ms);
-      });
     await pause(Math.max(WAKE_REPLY_GRACE_MS, 2 * this.#lastProbeRoundTripMs));
     while (this.#mayReplaceEarly(probe)) {
       const started = watchTime();
-      const reachable = await this.#opensFreshSocket(probe.abort.signal);
+      const reachable = await opensFreshSocket(this.gatewayUrl, probe.abort.signal);
       const waiting = watchTime();
       const graceMs = reachable
         ? Math.max(
@@ -688,29 +705,6 @@ export class GatewayBrowserClient {
       ) {
         this.forceReconnect("inbound silence probe timeout");
       }
-    }
-  }
-
-  async #opensFreshSocket(signal: AbortSignal): Promise<boolean> {
-    const opened = Promise.withResolvers<boolean>();
-    const fail = () => opened.resolve(false);
-    const timeout = setTimeout(fail, WAKE_DIAL_TIMEOUT_MS);
-    const stopListening = listen(signal, "abort", fail);
-    let socket: ReturnType<typeof createBrowserGatewaySocket> | undefined;
-    try {
-      socket = createBrowserGatewaySocket(this.gatewayUrl, {
-        open: () => opened.resolve(true),
-        message: () => {},
-        error: fail,
-        close: fail,
-      });
-      return await opened.promise;
-    } catch {
-      return false;
-    } finally {
-      clearTimeout(timeout);
-      stopListening();
-      socket?.close(1000, "wake check");
     }
   }
 
@@ -908,7 +902,7 @@ export class GatewayBrowserClient {
             requestOptions,
           )
         : this.#chatEvents.request<T>(this.#client, method, params, requestOptions);
-    if (longOperation || options?.detachedCommand) {
+    if (longOperation || options?.detachedCommand || method === "approval.resolve") {
       const settle = () => this.#unrepeatable.delete(request);
       this.#unrepeatable.add(request);
       void request.then(settle, settle);
