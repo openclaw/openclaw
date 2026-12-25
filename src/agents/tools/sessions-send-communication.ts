@@ -12,6 +12,7 @@ import {
   readInProcessSubagentResume,
 } from "../../gateway/in-process-subagent-resume.js";
 import { requestSessionCommunicationApproval } from "../../gateway/session-communication-approval.js";
+import { sourceReadersMayReadTarget } from "../../gateway/session-reply-readers.js";
 import { withSessionSendDelivery } from "../../gateway/session-send-delivery.js";
 import { resolveSessionChildController } from "../../gateway/session-utils-core.js";
 import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
@@ -625,7 +626,15 @@ export async function prepareSessionsSendCommunication(params: {
           sessionId,
           archived: archivedAt !== undefined,
         });
-        mayReadTarget = access.allowed;
+        mayReadTarget =
+          access.allowed &&
+          sourceReadersMayReadTarget({
+            config: currentPolicyConfig(),
+            source: source[0]?.entry,
+            sourceChannel: inputProvenance.sourceChannel,
+            sourceRunId: run?.runId,
+            target: readTarget.entry,
+          });
       }
       await refresh();
       if (

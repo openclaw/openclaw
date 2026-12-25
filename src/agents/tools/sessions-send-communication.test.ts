@@ -143,6 +143,8 @@ const askSend = { communication: { send: "ask" } } satisfies Partial<SessionEntr
 const neverSend = { communication: { send: "never" } } satisfies Partial<SessionEntry>;
 const askReceive = { communication: { receive: "ask" } } satisfies Partial<SessionEntry>;
 const neverReceive = { communication: { receive: "never" } } satisfies Partial<SessionEntry>;
+const completionOwnerSessionKey = "agent:main:telegram:group:42";
+const publicShare = { id: "a".repeat(48), sessionId: "source", createdAt: 1 };
 const selfOnly: OpenClawConfig = { tools: { sessions: { visibility: "self" } } };
 function expectNoApprovalOrDelivery(input: ReturnType<typeof operation>) {
   expect(input.callGateway).not.toHaveBeenCalled();
@@ -471,7 +473,19 @@ describe("sessions_send communication boundary", () => {
     expect(input.callGateway).toHaveBeenCalledOnce();
   });
 
-  it.each([
+  it.each<{
+    sender: string;
+    mayRead: boolean;
+    agentId?: string;
+    sendOnly?: boolean;
+    child?: boolean;
+    policy?: Parameters<typeof wrapToolWithSessionReadInvocationPolicy>[1];
+    others?: "none" | "invited" | "view";
+    channel?: string;
+    answersFor?: "channel" | "web chat";
+    source?: Partial<SessionEntry>;
+    target?: Partial<SessionEntry>;
+  }>([
     { sender: "a session of the same agent", agentId: "main", mayRead: true },
     { sender: "an agent that may read the chat", agentId: "worker", mayRead: true },
     { sender: "an agent that may only send", agentId: "worker", sendOnly: true, mayRead: false },
@@ -482,8 +496,18 @@ describe("sessions_send communication boundary", () => {
       mayRead: false,
     },
     { sender: "a parent limited to its children", agentId: "main", child: true, mayRead: true },
+    { sender: "a chat, for a Draft", target: { visibility: "draft" }, mayRead: false },
+    { sender: "a chat others may view", others: "view", mayRead: true },
+    { sender: "a chat, with invited-only roles", others: "invited", mayRead: false },
+    { sender: "a chat, with roles limited to own chats", others: "none", mayRead: false },
+    { sender: "a chat with a public link", source: { publicShare }, mayRead: false },
+    { sender: "a turn or job that answers in Telegram", channel: "telegram", mayRead: false },
+    { sender: "a job without a channel", channel: undefined, mayRead: false },
+    { sender: "a visible child", source: { completionOwnerSessionKey }, mayRead: false },
+    { sender: "a run that answers a channel's agent", answersFor: "channel", mayRead: false },
+    { sender: "a run that answers a web chat", answersFor: "web chat", mayRead: true },
   ])("records whether $sender may read the target", async (row) => {
-    const { agentId, sendOnly, child, policy = {}, mayRead } = row;
+    const { agentId = "main", sendOnly, child, policy = {}, mayRead } = row;
     const agentToAgent = sendOnly ? { send: ["main"] } : undefined;
     state.config = {
       agents: { entries: { main: {}, worker: { tools: { agentToAgent } } } },
@@ -491,11 +515,29 @@ describe("sessions_send communication boundary", () => {
         sessions: { visibility: child ? "tree" : sendOnly ? "agent" : "all" },
         agentToAgent: { enabled: true, allow: ["main", "worker"] },
       },
+      ...(row.others
+        ? {
+            gateway: {
+              roles: {
+                default: "guest",
+                definitions: {
+                  guest: { sessions: { others: row.others }, agents: "*", scopes: [] },
+                },
+              },
+            },
+          }
+        : {}),
     };
-    const source = endpoint("source", {}, agentId);
-    const input = operation(source, child ? childOf(source) : endpoint("target"));
+    const source = endpoint("source", row.source, agentId);
+    const input = operation(source, child ? childOf(source) : endpoint("target", row.target));
+    const { runId } = state.caller.operationalRunInstance;
+    const claim = claimAgentRunContext(runId, {
+      replyOwnedByPeerSession: row.answersFor !== undefined,
+      webChatMayJoinPeerRun: row.answersFor === "web chat",
+    });
     const inputProvenance = {
       kind: "inter_session" as const,
+      sourceChannel: "channel" in row ? row.channel : "webchat",
       sourceTool: "sessions_send",
       sourceSessionKey: input.source.sessionKey,
     };
@@ -526,6 +568,7 @@ describe("sessions_send communication boundary", () => {
       policy,
     );
     await send.execute("send", {});
+    releaseAgentRunContext(runId, claim);
     expect(recorded).toBe(mayRead);
   });
 
