@@ -339,7 +339,7 @@ export function catalogToolOperation(
       return { label: describeDeliveries(targets), delivery: true, hasTarget: true };
     }
     const broadcast = args?.action === "broadcast";
-    if (state && (state !== "sent" || broadcast || args?.action === "send")) {
+    if (state && (state !== "sent" || broadcast || !args?.action || args.action === "send")) {
       if (state === "dryRun") {
         const action = broadcast ? "broadcast" : "send";
         return {

@@ -139,10 +139,9 @@ export function readMessageDelivery(
     return { state: "held" };
   }
   const confirmed =
-    action &&
     outcome !== "failed" &&
-    (fact?.status === "settled" ||
-      (action !== "broadcast" && (evidence === "sent" || evidence === "identified")));
+    ((action && fact?.status === "settled") ||
+      (action !== "broadcast" && (evidence === "sent" || (action && evidence === "identified"))));
   if (confirmed) {
     return { state: "sent" };
   }

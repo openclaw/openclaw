@@ -213,6 +213,12 @@ it("keeps an explicit channel failure apart from an unconfirmed send", () => {
   );
 });
 
+it("counts a confirmed send whose original call is missing", () => {
+  const call = { ...channel({ ok: true, deliveryStatus: "sent" }), args: {} };
+  expectSummary([call], "Sent message");
+  expectSummary([call, sends.sent], "Sent 2 messages");
+});
+
 it("reads a recipient's outcome from the payload as well as the send result", () => {
   const call = broadcast("sent");
   const results = [
