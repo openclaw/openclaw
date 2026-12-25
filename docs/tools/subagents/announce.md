@@ -27,6 +27,13 @@ Children should return a meaningful result or say exactly what blocks them.
 
 After `sessions_yield`, each finished child wakes the parent. The wake names the
 siblings still working, so the parent can act on ready results or yield again.
+If the parent already read several results while it was busy, they share one wake
+after its current turn, also after a Gateway restart. In that turn it can finish
+anything it still owes you. A result gets its own wake if the parent has not read
+it yet, if its answer belongs in a different conversation, if another session is
+waiting for that answer, or if the newer results still wait for another child.
+Results only share a wake if the same person started them with the same access.
+If OpenClaw cannot tell, each one gets its own wake.
 
 A completion report does not carry the original person's permissions. When the
 completion turn can only use a restricted `message` tool, it can send the result,

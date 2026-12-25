@@ -22,7 +22,7 @@ export function matchesWorkerPlacementTarget(
 
 export function isExactAttachedEnvironment(
   environment: WorkerEnvironmentRecord | undefined,
-  placement: Extract<WorkerSessionPlacementRecord, { state: "active" | "draining" }>,
+  placement: Extract<WorkerSessionPlacementRecord, { state: "active" | "draining" | "failed" }>,
 ): boolean {
   return Boolean(
     environment &&

@@ -1976,6 +1976,7 @@ src/plugins/plugin-registry.ts
 src/plugins/plugin-retention-diagnostics.ts
 src/plugins/plugin-return-value.ts
 src/plugins/plugin-tool-execution.ts
+src/plugins/plugin-turn-handover-eligibility.ts
 src/plugins/plugin-runtime-artifact-fingerprint.ts
 src/plugins/plugin-runtime-artifact-identity.ts
 src/plugins/plugin-runtime-artifact-resolution.ts
@@ -2933,6 +2934,7 @@ src/agents/bash-tools.exec-output.ts
 src/agents/bash-tools.process-actions.ts
 src/agents/embedded-agent-helpers/image-errors.ts
 src/agents/embedded-agent-helpers/sanitize-user-facing-text.ts
+src/agents/embedded-agent-helpers/thinking-rejection.ts
 src/agents/embedded-agent-helpers/user-facing-text.ts
 src/agents/embedded-agent-runner/cache-ttl-checkpoint.ts
 src/agents/exec-approval-result.ts

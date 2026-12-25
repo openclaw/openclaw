@@ -229,7 +229,7 @@ function readTranscriptEventsFromDatabase<T>(
       database.db,
       prepareTranscriptEventReadQuery(database, sessionId, options)
         .select([
-          options.projection === "reset-boundary"
+          options.projection
             ? transcriptEventResetNavigationSql(database.db).as("event_json")
             : transcriptEventJsonSql(database.db).as("event_json"),
         ])

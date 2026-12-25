@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { prepareSessionNavigationHandoff } from "../lib/sessions/navigation-handoff.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import {
   CONTROL_UI_INTERACTIONS_METHOD,
@@ -96,9 +97,10 @@ function createFakeGateway(
 
 function createFakeRouter(initialPath: string | null = null) {
   let pathname = initialPath;
+  let matches: { location: { pathname: string }; data: { sessionKey?: string } }[] = [];
   const listeners = new Set<() => void>();
   const router = {
-    getState: () => ({ location: pathname ? { pathname } : undefined }),
+    getState: () => ({ location: pathname ? { pathname } : undefined, matches }),
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -109,11 +111,13 @@ function createFakeRouter(initialPath: string | null = null) {
 
   return {
     router,
-    navigate: (nextPath: string) => {
+    // Like the real router, the previous match stays active while the next one loads.
+    navigate: (nextPath: string, sessionKey?: string) => {
       pathname = nextPath;
       for (const listener of listeners) {
         listener();
       }
+      matches = [{ location: { pathname: nextPath }, data: { sessionKey } }];
     },
   };
 }
@@ -260,6 +264,69 @@ describe("startControlUiInteractionTiming", () => {
       for (const sample of samples) {
         expect(Object.keys(sample).toSorted()).toEqual(["durationMs", "interaction", "outcome"]);
       }
+    } finally {
+      stop();
+    }
+  });
+
+  it("cancels a claimed switch when its chat is left, not when its title changes", async () => {
+    vi.useFakeTimers();
+    const { gateway, requests, setPhase } = createFakeGateway();
+    const { router, navigate } = createFakeRouter("/chat/main");
+    const stop = startControlUiInteractionTiming(gateway, router, "", () => true);
+
+    try {
+      setPhase("connected");
+      claimControlUiAppOpen()?.finish("ok");
+      flushRaf();
+
+      navigate("/chat/main/first-title-12345678");
+      const left = claimControlUiSessionSwitch();
+      vi.advanceTimersByTime(3_000);
+      navigate("/chat/main");
+      navigate("/chat/main/first-title-12345678", "agent:main:first");
+      const shown = claimControlUiSessionSwitch();
+      vi.advanceTimersByTime(500);
+      prepareSessionNavigationHandoff(
+        gateway,
+        "/chat/main/second-title-12345678",
+        "agent:main:first",
+      );
+      navigate("/chat/main/second-title-12345678", "agent:main:first");
+      expect(claimControlUiSessionSwitch()).toBeNull();
+      vi.advanceTimersByTime(500);
+      left?.finish("ok");
+      shown?.finish("ok");
+      flushRaf();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      const samples = extractSamples(requests).filter(
+        ({ interaction }) => interaction === "switch_session",
+      );
+      expect(samples.map(({ outcome }) => outcome)).toEqual(["ok"]);
+      expect(Number(samples[0]?.durationMs)).toBeGreaterThanOrEqual(1_000);
+      expect(Number(samples[0]?.durationMs)).toBeLessThan(3_000);
+    } finally {
+      stop();
+    }
+  });
+
+  it("times a switch between chats that share a short id", async () => {
+    vi.useFakeTimers();
+    const { gateway, setPhase } = createFakeGateway();
+    const { router, navigate } = createFakeRouter("/chat/main");
+    const stop = startControlUiInteractionTiming(gateway, router, "", () => true);
+
+    try {
+      setPhase("connected");
+      const open = (slug: string) => {
+        const path = `/chat/main/${slug}-12345678`;
+        prepareSessionNavigationHandoff(gateway, path, `agent:main:${slug}`);
+        navigate(path, `agent:main:${slug}`);
+        return claimControlUiSessionSwitch();
+      };
+      expect(open("alpha")).not.toBeNull();
+      expect(open("beta")).not.toBeNull();
     } finally {
       stop();
     }
