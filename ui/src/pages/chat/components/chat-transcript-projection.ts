@@ -190,13 +190,8 @@ export function projectChatTranscript(
       ? (props.runId ?? chatItemsInput.soleActiveRunId)
       : undefined;
   const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs, props.messages);
-  const {
-    workingIndicator,
-    activityRunId,
-    activityGroupKey,
-    runningActivityGroupKey,
-    runOutputTokens,
-  } = projectTranscriptActivity(chatItems, props, pendingSteerForMessage);
+  const { activityRunId, activityGroupKey, runningActivityGroupKey, runOutputTokens } =
+    projectTranscriptActivity(chatItems, props, pendingSteerForMessage);
   const expandedToolCards = getExpandedToolCards(props.sessionKey);
   const expandedUserMessages = getExpandedUserMessages(props.sessionKey);
   const transcriptChainOptions = {
@@ -366,14 +361,8 @@ export function projectChatTranscript(
     startupLabel,
     retryAt: props.retryAt,
     waitingApproval: props.waitingApproval,
-    waitingSubagents: subagents.wait
-      ? {
-          ...subagents.wait,
-          startedAt: workingIndicator?.request?.askedAt ?? subagents.wait.startedAt,
-        }
-      : undefined,
-    runningSubagents: subagents.running,
-    onOpenSubagents: subagents.listed ? actions.onOpenSubagents : undefined,
+    subagentLabel: subagents.line,
+    onOpenSubagents: actions.onOpenSubagents,
     runOutputTokens,
     questionPrompts,
     ...messageDisclosures,
