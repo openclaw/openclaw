@@ -10,7 +10,10 @@ const EXEC_TOOL_HOST_VALUES = ["auto", "sandbox", "gateway", "node"] as const;
 
 export const execSchema = Type.Object({
   title: executionTitleSchema(),
-  command: Type.String({ description: "Shell command." }),
+  command: Type.String({
+    description:
+      "Shell command. For literal Markdown/JSON, prefer file tools that can write to the intended destination. If the destination shell and exec policy allow POSIX heredocs, quote the delimiter (<<'EOF') to suppress expansion.",
+  }),
   workdir: Type.Optional(
     Type.String({
       description:
