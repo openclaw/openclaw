@@ -543,8 +543,9 @@ export async function withForkGateway(
             mode = "fork";
             return anchorTurn(sessionKey);
           },
-          fork: (turn, params, caller = client) =>
-            caller.request<MethodResult>(
+          fork: (turn, params, caller = client) => {
+            mode = "fork";
+            return caller.request<MethodResult>(
               "forkproof.run",
               {
                 sessionKey: turn.sessionKey,
@@ -553,7 +554,8 @@ export async function withForkGateway(
                 ...params,
               },
               { timeoutMs: 120_000 },
-            ),
+            );
+          },
           ownFork: (sessionKey, tools) => {
             mode = "fork";
             return client.request<MethodResult>(

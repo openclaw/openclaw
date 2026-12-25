@@ -417,3 +417,98 @@ it("keeps the original request's process custody across CLI loopback callbacks",
     }
   }
 });
+
+it("routes background exec completion to currentMessagingTarget over MCP loopback", async ({
+  signal,
+}) => {
+  const sessionId = "mcp-loopback-messaging-target";
+  const sessionKey = "agent:main:discord:channel:thread-1";
+  const session = { agentId: "main", sessionKey, sessionId };
+  sessionKeys.push(sessionKey);
+  const entry = {
+    sessionId,
+    lifecycleRevision: "original",
+    updatedAt: Date.now(),
+    sessionStartedAt: Date.now(),
+    permissionMode: "full" as const,
+  };
+  await replaceSessionEntry({ agentId: "main", sessionKey }, entry);
+  const runId = `${sessionId}-source`;
+  const admission = prepareSystemAgentRunAdmission(config, runId, "main", "exec-completion-test");
+  admissions.push(admission);
+  const storePath = resolveSessionStorePathCore(config.session?.store, { agentId: "main" });
+  const loopback = expectDefined(
+    await openHarnessToolLoopback({
+      attempt: {
+        config,
+        ...session,
+        sessionEntry: entry,
+        sessionTarget: { ...session, storePath },
+        sessionFile: state.path(`${sessionId}.jsonl`),
+        workspaceDir: state.workspaceDir,
+        cwd: state.workspaceDir,
+        provider: "acp-antigravity",
+        modelId: "stub",
+        modelHasVision: false,
+        prompt: "Start background exec from auto-thread.",
+        skillsSnapshot: { prompt: "", skills: [] },
+        senderIsOwner: true,
+        messageProvider: "discord",
+        messageChannel: "discord",
+        currentChannelId: "channel:parent-1",
+        currentMessagingTarget: "channel:thread-1",
+        runId,
+        timeoutMs: 60_000,
+        abortSignal: signal,
+        admittedRunContext: await admission.admit("embedded"),
+      },
+      config,
+      assertActive: () => admission.assertCurrent(),
+      signal,
+      options: { hostOwnedTools: ["exec", "process"] },
+    }),
+    "native harness loopback",
+  );
+  loopbacks.push(loopback);
+  const enqueueSpy = vi.mocked(sessionEvents.enqueueBatchedSessionEventForHost);
+  const callsBefore = enqueueSpy.mock.calls.length;
+  const receiptsBefore = receipts.length;
+  try {
+    const response = await fetch(loopback.url, {
+      method: "POST",
+      signal,
+      headers: { ...loopback.headers, "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "exec",
+          arguments: {
+            command: `node -e "process.stdout.write('MCP_THREAD_OK\\n')"`,
+            background: true,
+          },
+        },
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(await mcp.readMcpPayload(response)).toMatchObject({ result: { isError: false } });
+    await withinTest(waitForExecScope(sessionKey), signal);
+    await withinTest(
+      vi.waitFor(() => {
+        const match = enqueueSpy.mock.calls
+          .slice(callsBefore)
+          .find(([, params]) => params?.sessionKey === sessionKey);
+        expect(match?.[1]?.deliveryContext).toMatchObject({
+          channel: "discord",
+          to: "channel:thread-1",
+        });
+      }),
+      signal,
+    );
+  } finally {
+    const created = receipts.slice(receiptsBefore);
+    created.forEach((receipt) => receipt.cancel());
+    await Promise.all(created.map((receipt) => receipt.settled));
+  }
+});

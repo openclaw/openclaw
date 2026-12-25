@@ -1,6 +1,5 @@
 import path from "node:path";
 import { afterAll, afterEach, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { withAcpSessionEntryRead } from "../../acp/runtime/session-meta-read.js";
 import type { readAcpSessionEntry } from "../../acp/runtime/session-meta.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -15,6 +14,7 @@ import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import type { ReplyPayload } from "../types.js";
 import type * as AbortRuntime from "./abort.runtime.js";
 import type { FastAbortResult } from "./abort.types.js";
@@ -155,7 +155,7 @@ const pluginConversationBindingMocks = vi.hoisted(() => ({
   shownFallbackNoticeBindingIds: new Set<string>(),
 }));
 export const mockSessionStorePath = path.join(
-  useAutoCleanupTempDirTracker(afterAll).make("openclaw-dispatch-sessions-"),
+  useSessionStoreTempDirs(afterAll, "openclaw-dispatch-sessions-").make(),
   "mock-sessions.json",
 );
 const sessionStoreMocks = vi.hoisted(() => ({

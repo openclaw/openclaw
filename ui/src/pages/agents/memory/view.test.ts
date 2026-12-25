@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { i18n } from "../../../i18n/index.ts";
+import { captureI18nStateForTesting } from "../../../i18n/lib/translate.test-support.ts";
 import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
 import {
   renderMemoryWikiPanelView,
@@ -290,6 +292,27 @@ describe("memoryWikiPanel view", () => {
       .find((b) => b.textContent === "Browse Knowledge")!
       .click();
     expect(onOpenKnowledge).toHaveBeenLastCalledWith();
+  });
+
+  it("updates the open wiki date when the display language changes", async () => {
+    const restore = captureI18nStateForTesting();
+    try {
+      viewState.openReviewPanel = "wiki";
+      viewState.expandedWikiCards["syntheses/travel-system.md"] = true;
+      const container = renderView();
+      await i18n.setLocale("de");
+      const date = new Date("2026-04-10T10:00:00.000Z");
+      expect(container.textContent).toContain(
+        date.toLocaleString("de", {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+        }),
+      );
+    } finally {
+      await restore();
+    }
   });
 
   it("keeps non-report wiki overview rows on details", () => {

@@ -203,6 +203,14 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       return;
     }
     if (
+      event.repeat &&
+      event.key === "Enter" &&
+      (!(event.target instanceof HTMLTextAreaElement) || event.metaKey || event.ctrlKey)
+    ) {
+      event.preventDefault();
+      return;
+    }
+    if (
       event.key === "Enter" &&
       (event.metaKey || event.ctrlKey) &&
       !event.altKey &&
@@ -249,6 +257,9 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
         next.focus();
         return;
       }
+    }
+    if (event.repeat) {
+      return;
     }
     const index = Number(event.key) - 1;
     const option = optionAt(index);

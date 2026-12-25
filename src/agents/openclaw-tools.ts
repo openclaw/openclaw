@@ -704,6 +704,8 @@ function* createOpenClawToolsSteps(
     }),
     createSessionsHistoryTool({
       ...sessionLookupToolOptions,
+      modelContextWindowTokens: options?.modelContextWindowTokens,
+      getToolResultMaxBytes: options?.getToolResultMaxBytes,
       ...(sessionReadAgentOnly && typeof historyAfter === "function"
         ? {
             recoveryExhausted:
