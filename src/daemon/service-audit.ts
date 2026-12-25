@@ -1,6 +1,7 @@
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { formatCliCommand } from "../cli/command-format.js";
 import { resolveInlineCommandMatch } from "../infra/shell-inline-command.js";
 import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
 import { detectRespawnSupervisor } from "../infra/supervisor-markers.js";
@@ -19,6 +20,7 @@ import { auditGatewayRuntime, SERVICE_RUNTIME_AUDIT_CODES } from "./service-audi
 import { auditScheduledTaskDefinition } from "./service-audit-schtasks.js";
 import {
   auditSystemdUnit,
+  hasSystemdUnitUnsetEnvKey,
   isUnmanagedSystemdDefinition,
   SYSTEMD_SERVICE_AUDIT_CODES,
 } from "./service-audit-systemd.js";
@@ -79,6 +81,7 @@ export const SERVICE_AUDIT_CODES = {
   gatewayManagedEnvEmbedded: "gateway-managed-env-embedded",
   gatewayPortMismatch: "gateway-port-mismatch",
   gatewayEgressProxyEnvEmbedded: "gateway-egress-proxy-env-embedded",
+  gatewayMallocArenaMaxMissing: "gateway-malloc-arena-max-missing",
   gatewayProxyEnvEmbedded: "gateway-proxy-env-embedded",
   gatewayTokenMismatch: "gateway-token-mismatch",
   gatewayTokenDrift: "gateway-token-drift",
@@ -411,6 +414,18 @@ export function checkManagedServiceEnvDrift(params: {
       };
 }
 
+function hasOperatorMallocArenaMaxReset(command: GatewayServiceCommand): boolean {
+  const managedEnvironment = command?.managedDefinition?.environment;
+  if (managedEnvironment && Object.hasOwn(managedEnvironment, "MALLOC_ARENA_MAX")) {
+    return true;
+  }
+  const overrides = command?.managedOverrides?.environment;
+  if (typeof overrides !== "object" || !overrides) {
+    return false;
+  }
+  return Boolean(overrides.resetInline || overrides.keys?.includes("MALLOC_ARENA_MAX"));
+}
+
 export async function auditGatewayServiceConfig(params: {
   env: Record<string, string | undefined>;
   command: GatewayServiceCommand;
@@ -513,6 +528,44 @@ export async function auditGatewayServiceConfig(params: {
       Boolean(params.expectedCommand),
     );
     definitionUnmanaged = isUnmanagedSystemdDefinition(params.env, params.command);
+    const expectedMallocArenaMax = normalizeOptionalString(
+      params.expectedDurableEnvironment?.MALLOC_ARENA_MAX,
+    );
+    if (
+      params.command &&
+      expectedMallocArenaMax &&
+      !Object.hasOwn(environment, "MALLOC_ARENA_MAX") &&
+      !hasOperatorMallocArenaMaxReset(params.command)
+    ) {
+      const unsetPaths = [
+        ...new Set(
+          definitionDrift
+            .filter(
+              (fact): fact is ServiceDefinitionDrift & { sourcePath: string } =>
+                fact.key === "Service.UnsetEnvironment" && typeof fact.sourcePath === "string",
+            )
+            .map((fact) => fact.sourcePath),
+        ),
+      ];
+      const unsetInUnit =
+        unsetPaths.length > 0 && (await hasSystemdUnitUnsetEnvKey(unsetPaths, "MALLOC_ARENA_MAX"));
+      if (!unsetInUnit) {
+        issues.push({
+          code: SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
+          message: `Gateway service does not set MALLOC_ARENA_MAX (default ${expectedMallocArenaMax} on Linux); run \`${formatCliCommand("openclaw gateway install --force", params.env)}\` or set it in the service environment.`,
+          environmentKeys: ["MALLOC_ARENA_MAX"],
+          level: "recommended",
+        });
+        definitionDrift.push({
+          kind: "outdated",
+          key: "Environment.MALLOC_ARENA_MAX",
+          current: null,
+          expected: expectedMallocArenaMax,
+          sourcePath: params.command.sourcePath,
+          message: `Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets ${expectedMallocArenaMax}.`,
+        });
+      }
+    }
   }
 
   try {

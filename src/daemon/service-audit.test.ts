@@ -672,6 +672,159 @@ describe("auditGatewayServiceConfig systemd", () => {
       inspection.mockRestore();
     }
   });
+
+  it("reports missing MALLOC_ARENA_MAX with outdated drift on Linux systemd", async () => {
+    await drainingUnit();
+    manager([
+      "LoadState=loaded",
+      ...network.slice(0, 2),
+      "RestartUSec=5s",
+      "KillMode=mixed",
+      "TimeoutStopUSec=5min 30s",
+    ]);
+    const result = await audit(
+      {
+        sourcePath: unitPath,
+        definitionPaths: [unitPath],
+      },
+      {
+        env: { ...env(), OPENCLAW_PROFILE: "test" },
+        expectedDurableEnvironment: { MALLOC_ARENA_MAX: "2" },
+      },
+    );
+    expectIssue(result, codes.gatewayMallocArenaMaxMissing, {
+      level: "recommended",
+      environmentKeys: ["MALLOC_ARENA_MAX"],
+      message: expect.stringContaining("openclaw --profile test gateway install --force"),
+    });
+    expect(result.definitionDrift).toContainEqual({
+      kind: "outdated",
+      key: "Environment.MALLOC_ARENA_MAX",
+      current: null,
+      expected: "2",
+      sourcePath: unitPath,
+      message: expect.stringContaining("Environment.MALLOC_ARENA_MAX"),
+    });
+  });
+
+  it.each(["4", "8", "", "0"] as const)(
+    "preserves custom owner MALLOC_ARENA_MAX=%j without findings or drift",
+    async (value) => {
+      await drainingUnit();
+      manager([
+        "LoadState=loaded",
+        ...network.slice(0, 2),
+        "RestartUSec=5s",
+        "KillMode=mixed",
+        "TimeoutStopUSec=5min 30s",
+      ]);
+      const result = await audit(
+        {
+          environment: { PATH: "/usr/local/bin:/usr/bin:/bin", MALLOC_ARENA_MAX: value },
+          sourcePath: unitPath,
+          definitionPaths: [unitPath],
+        },
+        {
+          env: env(),
+          expectedDurableEnvironment: { MALLOC_ARENA_MAX: "2" },
+        },
+      );
+      expect(hasIssue(result, codes.gatewayMallocArenaMaxMissing)).toBe(false);
+      expect(result.definitionDrift ?? []).not.toContainEqual(
+        expect.objectContaining({ key: "Environment.MALLOC_ARENA_MAX" }),
+      );
+    },
+  );
+
+  it.each([
+    {
+      name: "drop-in UnsetEnvironment",
+      command: { managedOverrides: { environment: { keys: ["MALLOC_ARENA_MAX"] } } },
+      unitLines: [],
+    },
+    {
+      name: "drop-in inline Environment reset",
+      command: { managedOverrides: { environment: { resetInline: true as const } } },
+      unitLines: [],
+    },
+    {
+      name: "base-unit UnsetEnvironment",
+      command: {},
+      unitLines: ["UnsetEnvironment=MALLOC_ARENA_MAX"],
+    },
+  ])("respects intentional MALLOC_ARENA_MAX unset via $name", async ({ command, unitLines }) => {
+    await writeUnit([...network, "KillMode=mixed", "TimeoutStopSec=330", ...unitLines]);
+    manager([
+      "LoadState=loaded",
+      ...network.slice(0, 2),
+      "RestartUSec=5s",
+      "KillMode=mixed",
+      "TimeoutStopUSec=5min 30s",
+    ]);
+    const result = await audit(
+      {
+        ...command,
+        sourcePath: unitPath,
+        definitionPaths: [unitPath],
+      },
+      {
+        env: env(),
+        expectedDurableEnvironment: { MALLOC_ARENA_MAX: "2" },
+      },
+    );
+    expect(hasIssue(result, codes.gatewayMallocArenaMaxMissing)).toBe(false);
+    expect(result.definitionDrift ?? []).not.toContainEqual(
+      expect.objectContaining({ key: "Environment.MALLOC_ARENA_MAX" }),
+    );
+  });
+
+  it("still reports missing MALLOC_ARENA_MAX when unrelated drop-in or unset exists", async () => {
+    await writeUnit([
+      ...network,
+      "KillMode=mixed",
+      "TimeoutStopSec=330",
+      "UnsetEnvironment=OTHER_VAR",
+    ]);
+    manager([
+      "LoadState=loaded",
+      ...network.slice(0, 2),
+      "RestartUSec=5s",
+      "KillMode=mixed",
+      "TimeoutStopUSec=5min 30s",
+    ]);
+    const result = await audit(
+      {
+        managedOverrides: { environment: { keys: ["OTHER_VAR"] } },
+        sourcePath: unitPath,
+        definitionPaths: [unitPath],
+      },
+      {
+        env: env(),
+        expectedDurableEnvironment: { MALLOC_ARENA_MAX: "2" },
+      },
+    );
+    expect(hasIssue(result, codes.gatewayMallocArenaMaxMissing)).toBe(true);
+    expect(result.definitionDrift).toContainEqual(
+      expect.objectContaining({ kind: "outdated", key: "Environment.MALLOC_ARENA_MAX" }),
+    );
+  });
+
+  it.each(["darwin", "win32"] as const)(
+    "does not report MALLOC_ARENA_MAX on non-Linux platform %s",
+    async (platform) => {
+      const result = await audit(
+        {},
+        {
+          platform,
+          expectedDurableEnvironment: { MALLOC_ARENA_MAX: "2" },
+        },
+      );
+      expect(hasIssue(result, codes.gatewayMallocArenaMaxMissing)).toBe(false);
+      expect(result.definitionDrift ?? []).not.toContainEqual(
+        expect.objectContaining({ key: "Environment.MALLOC_ARENA_MAX" }),
+      );
+    },
+  );
 });
 
 describe("managed service environment drift", () => {

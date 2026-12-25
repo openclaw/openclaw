@@ -133,7 +133,9 @@ export function formatGatewayServiceRepairPreview(params: {
         ? [
             `Shutdown budget (${finding.key}): ${String(finding.current)} -> ${String(finding.expected)}`,
           ]
-        : [],
+        : finding.kind === "outdated" && finding.key === "Environment.MALLOC_ARENA_MAX"
+          ? [`MALLOC_ARENA_MAX: ${finding.current ?? "not set"} -> ${String(finding.expected)}`]
+          : [],
     ),
     ...unresolvedFindings.map((finding) => `Will remain: ${finding.message} ${finding.fixHint}`),
   ].join("\n");
@@ -154,8 +156,14 @@ export function reportServiceDefinitionDrift(audit: ServiceConfigAudit) {
 export function isServiceInstallationOnlyRepair(audit: ServiceConfigAudit): boolean {
   return (
     !audit.definitionDriftError &&
-    !audit.definitionDrift?.length &&
-    audit.issues.every((issue) => issue.code === SERVICE_AUDIT_CODES.gatewayEntrypointMismatch)
+    (audit.definitionDrift ?? []).every(
+      (finding) => finding.kind === "outdated" && finding.key === "Environment.MALLOC_ARENA_MAX",
+    ) &&
+    audit.issues.every(
+      (issue) =>
+        issue.code === SERVICE_AUDIT_CODES.gatewayEntrypointMismatch ||
+        issue.code === SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
+    )
   );
 }
 
@@ -186,6 +194,7 @@ export function isPreservedLaunchdTimeoutWarning(audit: ServiceConfigAudit): boo
 export function isServiceDefinitionOnlyRepair(audit: ServiceConfigAudit): boolean {
   const policyCodes: ReadonlySet<string> = new Set([
     SERVICE_AUDIT_CODES.gatewayEgressProxyEnvEmbedded,
+    SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
     SERVICE_AUDIT_CODES.systemdAfterNetworkOnline,
     SERVICE_AUDIT_CODES.systemdWantsNetworkOnline,
     SERVICE_AUDIT_CODES.systemdRestartSec,
@@ -216,6 +225,7 @@ export async function canRepairRuntime(
     SERVICE_AUDIT_CODES.gatewayPathMissing,
     SERVICE_AUDIT_CODES.gatewayPathMissingDirs,
     SERVICE_AUDIT_CODES.gatewayPathNonMinimal,
+    SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing,
   ]);
   return (
     !layout?.entrypointSourceCheckout &&
@@ -267,6 +277,8 @@ export function isOperatorOwnedServiceIssue(
       });
     case SERVICE_AUDIT_CODES.gatewayEgressProxyEnvEmbedded:
       return hasOverride(issue.environmentKeys ?? []);
+    case SERVICE_AUDIT_CODES.gatewayMallocArenaMaxMissing:
+      return hasOverride(issue.environmentKeys ?? ["MALLOC_ARENA_MAX"]);
     case SERVICE_AUDIT_CODES.gatewayProxyEnvEmbedded:
       return hasGatewayServiceEnvironmentOverride(
         command,

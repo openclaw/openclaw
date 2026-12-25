@@ -804,6 +804,169 @@ describe("maybeRepairGatewayServiceConfig", () => {
       expect(mocks.install).not.toHaveBeenCalled();
     });
   });
+
+  it.each(["standalone", "with-systemd-policy"] as const)(
+    "repairs missing MALLOC_ARENA_MAX in doctor --fix --non-interactive (%s)",
+    async (scenario) => {
+      mockProcessPlatform("linux");
+      Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+      await withTempDir("openclaw-doctor-malloc-fix-", async (tmp) => {
+        const pkgRoot = path.join(tmp, "pkg");
+        const stateDir = path.join(tmp, "state");
+        const unitPath = path.join(tmp, ".config/systemd/user/openclaw-gateway.service");
+        await fs.mkdir(path.join(pkgRoot, "dist"), { recursive: true });
+        await fs.mkdir(stateDir, { recursive: true });
+        await fs.mkdir(path.dirname(unitPath), { recursive: true });
+        await fs.writeFile(
+          path.join(pkgRoot, "package.json"),
+          JSON.stringify({ name: "openclaw", version: "2026.12.25" }),
+        );
+        const entrypoint = path.join(pkgRoot, "dist/index.js");
+        await fs.writeFile(entrypoint, "export {};\n");
+        await fs.writeFile(unitPath, "[Service]\nExecStart=/usr/bin/node gateway\n");
+        const command = {
+          ...createGatewayCommand(entrypoint),
+          sourcePath: unitPath,
+          definitionPaths: [unitPath],
+        };
+        const plan = {
+          ...createGatewayCommand(entrypoint),
+          workingDirectory: tmp,
+          environment: { PATH: "/usr/bin:/bin", MALLOC_ARENA_MAX: "2" },
+          environmentValueSources: { PATH: "inline" as const, MALLOC_ARENA_MAX: "inline" as const },
+        };
+        mocks.readCommand.mockResolvedValue(command);
+        mocks.readRuntime.mockResolvedValue({ status: "running" });
+        mocks.buildGatewayInstallPlan.mockResolvedValue(plan);
+        mocks.install.mockResolvedValue(undefined);
+        mocks.auditGatewayServiceConfig.mockResolvedValue({
+          ok: false,
+          issues: [
+            {
+              code: "gateway-malloc-arena-max-missing",
+              message:
+                "Gateway service does not set MALLOC_ARENA_MAX (default 2 on Linux); run `openclaw gateway install --force` or set it in the service environment.",
+              environmentKeys: ["MALLOC_ARENA_MAX"],
+              level: "recommended",
+            },
+            ...(scenario === "with-systemd-policy"
+              ? [
+                  {
+                    code: "systemd-kill-mode-control-group",
+                    message: "KillMode=mixed is required",
+                    level: "recommended" as const,
+                  },
+                ]
+              : []),
+          ],
+          definitionDrift: [
+            {
+              kind: "outdated",
+              key: "Environment.MALLOC_ARENA_MAX",
+              current: null,
+              expected: "2",
+              sourcePath: unitPath,
+              message: "Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets 2.",
+            },
+            ...(scenario === "with-systemd-policy"
+              ? [
+                  {
+                    kind: "outdated" as const,
+                    key: "Service.KillMode",
+                    current: "control-group",
+                    expected: "mixed",
+                    sourcePath: unitPath,
+                    message: "Systemd Service.KillMode differs from the installer value mixed.",
+                  },
+                ]
+              : []),
+          ],
+        });
+
+        const runtime = makeDoctorIo();
+        await withEnvAsync(
+          {
+            HOME: tmp,
+            XDG_CONFIG_HOME: undefined,
+            OPENCLAW_PROFILE: undefined,
+            OPENCLAW_SYSTEMD_UNIT: undefined,
+            OPENCLAW_STATE_DIR: stateDir,
+          },
+          async () => {
+            await maybeRepairGatewayServiceConfig(
+              { gateway: {} },
+              "local",
+              runtime,
+              createDoctorPrompter({
+                runtime,
+                options: { repair: true, nonInteractive: true },
+              }),
+              { writeConfig: mocks.writeConfig },
+            );
+          },
+        );
+
+        expect(runtime.error).not.toHaveBeenCalled();
+        expectNoteContaining("MALLOC_ARENA_MAX: not set -> 2", "Gateway service repair preview");
+        expect(mocks.install).toHaveBeenCalledWith(
+          expect.objectContaining({
+            environment: expect.objectContaining({ MALLOC_ARENA_MAX: "2" }),
+          }),
+        );
+      });
+    },
+  );
+
+  it("reports missing MALLOC_ARENA_MAX with install hint and skips rewrite on source checkouts", async () => {
+    mockProcessPlatform("linux");
+    Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+    await withSourceCheckout(async (entrypoint) => {
+      const command = createGatewayCommand(entrypoint);
+      mocks.readCommand.mockResolvedValue(command);
+      mocks.readRuntime.mockResolvedValue({ status: "running" });
+      mocks.buildGatewayInstallPlan.mockResolvedValue({
+        ...command,
+        environment: { PATH: "/usr/bin:/bin", MALLOC_ARENA_MAX: "2" },
+      });
+      mocks.auditGatewayServiceConfig.mockResolvedValue({
+        ok: false,
+        issues: [
+          {
+            code: "gateway-malloc-arena-max-missing",
+            message:
+              "Gateway service does not set MALLOC_ARENA_MAX (default 2 on Linux); run `openclaw gateway install --force` or set it in the service environment.",
+            environmentKeys: ["MALLOC_ARENA_MAX"],
+            level: "recommended",
+          },
+        ],
+        definitionDrift: [
+          {
+            kind: "outdated",
+            key: "Environment.MALLOC_ARENA_MAX",
+            current: null,
+            expected: "2",
+            message: "Gateway service Environment.MALLOC_ARENA_MAX is missing; installer sets 2.",
+          },
+        ],
+      });
+
+      await maybeRepairGatewayServiceConfig(
+        { gateway: {} },
+        "local",
+        makeDoctorIo(),
+        createDoctorPrompter({
+          runtime: makeDoctorIo(),
+          options: { repair: true, nonInteractive: true },
+        }),
+        { writeConfig: mocks.writeConfig },
+      );
+
+      configNote("MALLOC_ARENA_MAX");
+      configNote("openclaw gateway install --force");
+      expectNoNoteContaining("openclaw doctor --fix", "Gateway service config");
+      expectNoServiceWrite("stage", "install");
+    });
+  });
 });
 
 describe("maybeResolveDuelingSystemdGatewayScopes", () => {
