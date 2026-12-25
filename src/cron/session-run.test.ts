@@ -249,7 +249,7 @@ describe("scheduled session prompts", () => {
           const check = options.scheduledAutomation?.beforeDeliver;
           assert(check);
           expect(options.deliveryContext?.accountId).toBe(
-            "accountId" in admitted ? (admitted.accountId ?? "default") : baseRoute.accountId,
+            "accountId" in admitted ? admitted.accountId : baseRoute.accountId,
           );
           if (allowed) {
             await expect(check()).resolves.toBeUndefined();

@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -127,7 +128,12 @@ export function createSessionEventReplyDelivery(params: {
       ) {
         return;
       }
-      const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
+      const deliverReply = await prepareSessionEventDelivery(
+        params.options.scheduledAutomation
+          ? { ...route, accountId: route.accountId ?? DEFAULT_ACCOUNT_ID }
+          : route,
+        params.assertCurrent,
+      );
       state.deliveryAttempted = true;
       if (job?.payload.kind === "agentTurn") {
         const { resolveStaleCronDeliveryError } =
