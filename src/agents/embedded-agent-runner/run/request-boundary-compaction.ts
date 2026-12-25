@@ -15,6 +15,8 @@ import {
   deferBoundaryMaintenanceOnce,
   isEngineCompactionDeclined,
 } from "../../context-pressure.js";
+import { classifyFailoverSignal } from "../../failover/classify.js";
+import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import {
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
@@ -617,9 +619,17 @@ export function createRequestBoundaryCompaction(params: {
         ? "Request-boundary compaction committed nothing; stopping before the history limit"
         : "Request-boundary compaction committed nothing; continuing without it",
     );
-    if (alreadyFailed && compactionError) {
-      log.warn(`Required summary failed: ${formatErrorMessage(compactionError)}`);
+    const failure = compactionError && formatErrorMessage(compactionError);
+    const failureKind =
+      failure && classifyFailoverSignal({ message: failure, provider: model.provider })?.kind;
+    if (
+      alreadyFailed &&
+      failure &&
+      (failureKind ? failureKind === "context_overflow" : isLikelyContextOverflowError(failure))
+    ) {
+      log.warn(`Required summary was refused as too long: ${failure}`);
+      return continueWithoutCompaction();
     }
-    return continueWithoutCompaction(alreadyFailed ? undefined : compactionError);
+    return continueWithoutCompaction(compactionError);
   };
 }

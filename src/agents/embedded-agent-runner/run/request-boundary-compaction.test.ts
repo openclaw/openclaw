@@ -144,6 +144,7 @@ type Reply =
   | "slow-summary"
   | "slow-done"
   | "billing-error"
+  | "overloaded"
   | "too-long";
 let requests: Payload[];
 let requestUrls: string[];
@@ -154,7 +155,13 @@ let slowDeltas: number;
 const anthropicEvents = (
   reply: Exclude<
     Reply,
-    "tool-unless-none" | "hang" | "slow-summary" | "slow-done" | "billing-error" | "too-long"
+    | "tool-unless-none"
+    | "hang"
+    | "slow-summary"
+    | "slow-done"
+    | "billing-error"
+    | "overloaded"
+    | "too-long"
   >,
 ) => {
   const toolBlock = { type: "tool_use", id: "toolu_fixture", name: "lookup", input: {} };
@@ -258,10 +265,12 @@ beforeEach(() => {
     requests.push(payload);
     const next = replies.shift() ?? "done";
     if (next === "too-long") {
-      return Response.json(
-        { error: { type: "invalid_request_error", message: "prompt is too long" } },
-        { status: 400 },
-      );
+      const message = "Your input exceeds the context window of this model.";
+      return Response.json({ error: { type: "invalid_request_error", message } }, { status: 400 });
+    }
+    if (next === "overloaded") {
+      const error = { type: "overloaded_error", message: "Overloaded" };
+      return Response.json({ type: "error", error }, { status: 529 });
     }
     if (next === "billing-error") {
       return new Response(
@@ -1048,15 +1057,34 @@ describe("history guard compaction at the request boundary", () => {
     safe?: boolean;
     contextTokens?: number;
     next?: Reply[];
+    message?: string;
     sent: number;
   }>([
     { name: "summarizes at a safe boundary", next: ["summary"], sent: 3 },
     { name: "stops at an unsafe boundary", safe: false, sent: 2 },
     { name: "stops there over the window too", safe: false, contextTokens: 130_000, sent: 2 },
     { name: "stops after one refused round", next: ["too-long", "length"], sent: 4 },
+    {
+      name: "reports an overload after a refusal for length",
+      next: ["too-long", "overloaded"],
+      message: "Overloaded",
+      sent: 4,
+    },
+    {
+      name: "reports a billing failure",
+      next: ["billing-error", "billing-error"],
+      message: "Insufficient Balance",
+      sent: 4,
+    },
   ])(
     "at the history limit after a cut-off summary: $name",
-    async ({ safe = true, contextTokens = 100, next = [], sent }) => {
+    async ({
+      safe = true,
+      contextTokens = 100,
+      next = [],
+      message = HISTORY_SUMMARY_FAILED_MESSAGE,
+      sent,
+    }) => {
       const { scope, writer } = await stored();
       for (let i = 0; i < 14; i++) {
         await appendTurn(writer, i);
@@ -1079,7 +1107,7 @@ describe("history guard compaction at the request boundary", () => {
         expect(error).toBeInstanceOf(RequestBoundaryCompactedSignal);
         expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
       } else {
-        expect(error).toMatchObject({ message: HISTORY_SUMMARY_FAILED_MESSAGE });
+        expect(error).toMatchObject({ message: expect.stringContaining(message) });
       }
     },
   );
